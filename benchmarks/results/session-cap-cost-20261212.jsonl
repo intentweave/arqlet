@@ -1,0 +1,9 @@
+{"counters":true,"load":53.7529296875,"measure":"environment","nodes":100000,"reps":9}
+{"load":41.02197265625,"minMs":1455.7,"op":"patch_add_10_now","p50MInstr":16958,"p50Ms":1521.6,"reps":9,"session":"uncapped"}
+{"load":41.02197265625,"minMs":1481.8,"op":"patch_add_10_now","p50MInstr":16924,"p50Ms":1579.1,"reps":9,"session":"capped"}
+{"load":28.6787109375,"minMs":12.5,"op":"patch_add_10_defer","p50MInstr":223,"p50Ms":16.9,"reps":9,"session":"uncapped"}
+{"load":28.6787109375,"minMs":13.2,"op":"patch_add_10_defer","p50MInstr":260,"p50Ms":17.5,"reps":9,"session":"capped"}
+{"load":21.712890625,"minMs":1736.5,"op":"patch_add_1000_now","p50MInstr":17122,"p50Ms":2329.9,"reps":9,"session":"uncapped"}
+{"load":21.712890625,"minMs":1715.5,"op":"patch_add_1000_now","p50MInstr":17105,"p50Ms":2120.7,"reps":9,"session":"capped"}
+{"load":25.798828125,"minMs":1614.4,"op":"patch_change_10_labels_now","p50MInstr":16971,"p50Ms":1993.1,"reps":9,"session":"uncapped"}
+{"load":25.798828125,"minMs":1370.9,"op":"patch_change_10_labels_now","p50MInstr":16975,"p50Ms":1658.0,"reps":9,"session":"capped"}

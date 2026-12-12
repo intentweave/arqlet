@@ -48,7 +48,8 @@ def local_index(root):
 OPERATIONS = {"import", "add", "toggle", "reveal", "filter", "patch", "trace", "neighbourhood", "details", "find", "digest", "openScope", "expandScope", "evictScope", "referenceBlocks", "compactBookmark", "readBookmark", "peek", "query", "queryWrite", "batch", "payload", "diff", "change", "changesSince", "index", "layout", "layoutMode", "content", "memory", "release", "direction", "refine", "structuredRefine", "configure", "optionDefaults", "measure", "shape", "scene", "move", "strategy", "routing", "metrics", "routeConflicts", "componentRefine", "containerRefine", "elkLayout", "overview", "overviewTrace", "overviewNeighbourhood", "refineProgressive", "intent", "restore", "port", "settle", "pin", "referenceCreate", "referenceRefresh", "referenceReroute", "referenceValidate", "referenceCanonical", "referenceSvg", "referenceFromSvg", "referenceReproduce", "referenceRepair", "communities"}
 MAX_BODY = 64_000_000
 # Operations a session runs on its own view (besides OPERATIONS): start it from a snapshot, hand its snapshot out.
-SESSION_OPERATIONS = {"load", "export"}
+# Provisional (#590): `sessionLimit` sets the byte cap of a session (`{"session": "open", "maxBytes": n}` does it on open).
+SESSION_OPERATIONS = {"load", "export", "sessionLimit"}
 MAX_SESSIONS = 32
 # Provisional (#396): the operations on sources, views and the view cache (`POST /api/views`). The browser sees random keys for
 # sources and views; the backend passes the time of leases (`now`, ms), the browser never does.
@@ -233,7 +234,13 @@ class SessionHost:
                 if session == "open":
                     if len(self.keys) >= MAX_SESSIONS:
                         return 503, {"ok": False, "error": "Too many sessions; close one"}
-                    opened = self._ask({"session": "open"})
+                    message = {"session": "open"}
+                    if body.get("maxBytes") is not None:
+                        cap = body["maxBytes"]
+                        if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
+                            return 400, {"ok": False, "error": "maxBytes must be a whole number of at least 1"}
+                        message["maxBytes"] = cap
+                    opened = self._ask(message)
                     key = secrets.token_hex(16)
                     self.keys[key] = opened["session"]
                     return 200, {"ok": True, "session": key}

@@ -133,6 +133,8 @@ pub(crate) struct Batch {
     pub start_revision: u64,
     pub start_content_revision: u64,
     pub writes: u64,
+    /// Provisional (#590): what the writes recorded, in the portable model of `crate::cap`; only kept while the session has a cap.
+    pub bytes: u64,
     seq: u64,
     nodes: HashMap<String, NodeEntry>,
     edges: HashMap<String, EdgeEntry>,
@@ -345,6 +347,7 @@ impl Batch {
             start_revision,
             start_content_revision,
             writes: 0,
+            bytes: 0,
             seq: 0,
             nodes: HashMap::new(),
             edges: HashMap::new(),

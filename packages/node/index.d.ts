@@ -56,8 +56,15 @@ export type NativeRun = ((request: EngineRequest) => Promise<EngineResponse>) & 
    * so the answers are the same either way. `'copy'` (default): a write builds beside the revision and readers never wait. The choice
    * is this session's alone; the native engine throws on any other value, and `createSession` checks it first. The `writes` hint (the request's first `op`) is best effort: a misclassified
    * request costs a needless take-out or a copy, never a wrong answer.
+   *
+   * Provisional (#590): `maxBytes` is an opt-in byte cap for the session, a whole number of at least 1, in the engine's portable
+   * model (not the heap: it is the same figure on native and WASM). A growing request (`import`, `load`, `patch`, `change`, `diff`,
+   * `payload`, `queryWrite`, `expandScope`, a batch's `write` and `commit`) that would take the session over it answers
+   * `{ok: false, error: 'tooLarge', bytes, cap, held}` and changes nothing; the open batch counts. The cap does not stop the
+   * process from running out of memory elsewhere, it makes that unlikely; set it below the machine with a safety factor measured
+   * with `memory`. A capped session does not take the in-place path.
    */
-  openSession(options?: {writes?: 'copy' | 'inPlace'}): Promise<NativeSession>;
+  openSession(options?: {writes?: 'copy' | 'inPlace'; maxBytes?: number}): Promise<NativeSession>;
   sessions(): SessionList;
   /** Provisional (#491): how many reads took the engine's exclusive way so far (a measurement). */
   exclusiveReads(): number;

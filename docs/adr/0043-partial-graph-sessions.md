@@ -151,6 +151,7 @@ engine → host:  an answer, or another demand with round + 1
   the resident part; a run that touched an incomplete part is discarded, never answered (as #278). The host loads, applies the
   blocks in one step, and sends the request again. This keeps the core synchronous and pure, and it is the same protocol in all
   three deployment modes.
+  Queries and traversals use this protocol over a query-local overlay: [ADR 0044](0044-scope-demand-queries.md) (proposed, #582).
 - **Demand unit (proposed here, as ADR 0032 proposed):** the engine names **adjacency of a node set**; a host may return a
   larger block (a subtree, a page) as long as it is complete for what was asked. Subtrees and ranges are storage and eviction
   units inside the session, not demand names. Reason: the engine knows only what the query needs; the host knows its store's cheap unit.
@@ -315,7 +316,7 @@ the peak of a diff or import exceeds what the process allows. If none holds at 1
 
 ## Addendum (2026-12-11): the step plan for #448, and step 1 as built
 
-Status: steps 1, 2, 3, 4, 5a and 6 are built (provisional, opt-in; step 3 in part, see "Step 3 as built", "Step 4 as built", "Step 5a as built" and "Step 6 as built"); the other steps are a plan. Issues #448 (the whole), #446 (the contract, steps 1 and
+Status: steps 1, 2, 3, 4, 5a, 5b and 6 are built (provisional, opt-in; step 3 in part, see "Step 3 as built", "Step 4 as built", "Step 5a as built", "Step 5b as built" and "Step 6 as built"); the other steps are a plan (step 8 is designed in ADR 0044). Issues #448 (the whole), #446 (the contract, steps 1 and
 7), #447 (steps 3 and 5). The order below follows risk: what needs no session first, then the session, then growth, then memory.
 Each step is a PR and is only done when its gates hold. Gates that apply to every step: `cargo fmt --all -- --check`, `cargo check
 --workspace --locked`, `cargo test --workspace --profile fast --locked`, new tests also in the debug profile, default answers and
@@ -330,9 +331,10 @@ results file.
 | 2 (built) | A **session on a scope**: `openScope` with `open: true` (or the same blocks to `import`) makes a session over the members with the scope, the store revision, the stubs and the boundary counts kept beside the snapshot (not in the canonical graph). Only the neighbourhood kind exists in step 2; scope `all` does not exist yet (it arrives with the other kinds in step 5, and a session without a scope is the ordinary one). `completeness` on the reads `details`, `find`, `neighbourhood`, `trace` and `query` of such a session. Not built in step 2: `completeness` on layout metadata (step 3) and a query that reaches a stub demanding or refusing (it flags `reason: "scope"` instead; demand belongs to step 4). **Scoped snapshot:** `export`/`load` carry scope, stubs, counts and store revision, so a replica (split mode, browser) restores without the store and says it is partial | A scoped session's layout equals the layout of an ordinary import of the same members (stubs add nothing yet); a scoped snapshot restored equals the session it came from; a snapshot without a scope is byte-identical to today; a replica never claims completeness |
 | 3 (built in part) | **Open ends in layout and scene** (#447), behind an option (`appearance.openEnds`), default off. Stubs as greyed nodes at their place in the hierarchy (needs the ancestor chain, which `reparented` and the ancestor stubs of step 1 already carry); unresolved and no-target ends as one short segment per node with a count, in flow direction; boundary edges to stubs as aggregated edges (`liftEdges` path). **Built:** the segments with counts, for all three kinds of end including stubs. **Not built:** stubs as nodes, the aggregation via `liftEdges`, and therefore the quality gates on lifted edges below (nothing is lifted yet; the segments are placed after the layout and move nothing). See "Step 3 as built" | Quality gates of lifted edges: valid geometry, edges in logical direction, 0 line-node hits, crossings and bends against the same view without the option; default fingerprints identical |
 | 4 (built) | **Expansion** (`expandScope`): the stubs of a frontier, or k more hops from a node, as one demand round and one new session revision. The loaded block is merged through the patch path under `expectedRevision` and `expectedLayoutVersion`; a block of another store revision is `stale`, and the request repeats from round 0 (section 7). Session-private: the declared scope's cache key does not move (section 1) | Opening scope S then expanding to T gives the same members, stubs and boundary as opening T at once, and the same scene after the patch path's own validity gates; stale and torn blocks refused; a replica expands through its backend |
-| 5 (5a built: `subtree`) | **Scope kinds by the store:** `subtree`, `labels`, `query` through `loadScope` (the store evaluates, the engine receives members, stubs, open ends and counts); the unresolved and no-target ends as their own counters; refresh by reload (the safe default), diff of the part where the host can give one | A scope's answer equals the same scope evaluated over the full graph by an independent evaluator; the cache key is `(source, revision, scope digest)` with the digest as in section 1 |
+| 5 (5a built: `subtree`; 5b built: `labels`; `query` open) | **Scope kinds by the store:** `subtree`, `labels`, `query` through `loadScope` (the store evaluates, the engine receives members, stubs, open ends and counts); the unresolved and no-target ends as their own counters; refresh by reload (the safe default), diff of the part where the host can give one | A scope's answer equals the same scope evaluated over the full graph by an independent evaluator; the cache key is `(source, revision, scope digest)` with the digest as in section 1 |
 | 6 (built, refined) | **Eviction to stubs** within a budget (`budget: {nodes?, bytes?}` of `openScope`; refined in "Step 6 as built": distance from the anchors instead of least recently used, the declared scope pinned, `evictScope`), originally within `blockBudgetBytes`: the block table, least recently used among blocks loaded beyond the declared scope, pinned views, refusal `budget` when the floor does not fit | An evicted block's nodes are stubs again with their boundary counts raised; the visible part is never evicted; the answers after eviction and reload equal those without eviction; memory counted by `memory()` and `estimate`; measured before any claim (section 9) |
 | 7 | **The host adapter for a real store** (PostgreSQL jsonb first, `benchmarks/results/storage-pg-jsonb-20261210.md`), the conformance suite of ADR 0042, and the three deployment modes' transport (backend loads and the browser asks it; browser-only loads in the page) | The conformance suite on the reference adapter and on the store; the round-trip cost per demand round measured on the machine and revision recorded |
+| 8 (proposed) | **Queries and traversals that demand their missing frontier and resume** (#582): the structure counterpart of the property demand on the `query` operation, over a query-local overlay of blocks, with budgets, a completeness record and the classification of what may be answered partially. Design and stages 8a to 8f in [ADR 0044](0044-scope-demand-queries.md) | The equivalence oracle (query on a partial session with demand = query on the full graph), block tampering, the session byte-identical after a query; measured before any latency claim (ADR 0044 section 9) |
 
 ### Step 1 as built
 
@@ -617,6 +619,69 @@ SHA-256 digest of section 1 (the `scopeKey` is still the canonical text) and the
   fresh); expansion at an ancestor and at a far end; refused parameters; text path = value path; block order and padding; completeness, open ends, export and
   load, write refusal; a 30-level chain. Native = WASM = Node module: the line `scope subtree` of `tools/platform-parity.mjs`. Default fingerprints
   identical (see the run recorded in the PR).
+- **API status:** provisional.
+
+### Step 5b as built (#587, provisional): the `labels` scope
+
+- **Scope.** `{kind: "labels", kinds: [..], anchors?: [..], hops?}`. Without anchors the members are every node whose kind is in `kinds`. With
+  anchors they are the nodes of those kinds within `hops` edges (either direction, any edge type; `hops` defaults to 1, at most `MAX_HOPS`) of an
+  anchor. `hops` without anchors, an empty `kinds` or `anchors`, and any other key (no direction or edge types) are refused (`error: "scope"`).
+  Canonical form: sorted keys, sorted and deduplicated `kinds` and `anchors`, `hops` written whenever there are anchors, e.g.
+  `{"anchors":["m1"],"hops":1,"kind":"labels","kinds":["module"]}`.
+- **Decision: a path runs over nodes of the kinds only.** An intermediate node of another kind is not crossed: the scope is the subgraph of the
+  kinds around the anchors, so a signal two hops from a module through a hardware node is not within two hops (the host asks for the other
+  kind with `moreKinds` and gets the larger scope). An anchor is the start whatever its kind; it is a member only if it is of the kinds (an anchor
+  of another kind has the members next to it as members and is a stub). Why: the engine then needs the adjacency of members only (plus the anchors),
+  and the declared scope can be read again from the session's own members and boundary after a `load` (eviction pins it); crossing other kinds would
+  make the declared members depend on nodes the session does not hold.
+- **Members and the rest** are as for the other kinds: the members' adjacency is complete; an edge with one member end is a boundary entry and its
+  far end a stub (`boundary`); the containment ancestors of members are stubs of reason `ancestor` (a member whose parent is no member is in
+  `reparented`). There is no `child` stub: a labels scope cuts no containment. Zero members is a valid, complete, empty scope.
+- **Block contract (additive, optional).** A new demand, `{on: "kind", kinds: [..], limit, after?: {kind: id}}`, and a new block, `{on: "kind", kinds,
+  revision, complete: true, nodes, kindCounts: {kind: n}, byKind: {kind: [ids]}, more?: [kinds]}`. `kindCounts` is the host's count of all the
+  nodes of a kind; `byKind` lists them ascending by id (after the cursor `after`, at most `limit` per kind); `nodes` carries the listed nodes and
+  their ancestors. The order of a list and the cursor `after` are the **byte order** of the ids (UTF-8, as `str` compares in Rust; not a locale collation: a host that
+  sorts or pages by a collation breaks the cursor). A list that is a page is named in `more` and must advance: it lists at least one id the blocks do not hold
+  yet (a repeated page, or one that ignored `after`, is `blockMismatch` instead of being demanded for ever); the demand after it carries `after[kind]` = the last id
+  collected and `limit` = `maxDemand`, so no demand names or loads more than `maxDemand` ids. Certified like edges and children, each case
+  `blockMismatch` with nothing applied: a count that differs from the lists at the end of the kind (above or below), a node listed twice, listed
+  under a kind it is not of or missing from the block, a node of a certified kind that any block of the request (or, on an expansion, the session:
+  a member or a stub) holds and the list lacks, two blocks that disagree on a count, a kind block that carries edges, counts or children, a
+  `kindCounts` or `byKind` for a kind the block does not answer, a page with more to come that lists nothing new. Limit, as for edges and children: a host
+  that drops a node *consistently* (list, count, and the node appearing in no other block) cannot be told from a store without it. An anchored labels
+  scope asks for the adjacency of the anchors, then of the members it reaches, and needs no list of a kind (a reached node carries its kind). The
+  adjacency of the members of a labels scope is demanded `maxDemand` ids a round (never `demandTooLarge`: the volume of a kind is not known before it
+  is listed), so a large kind takes several rounds and the host's round cap bounds them. Old blocks stay valid and `referenceBlocks` answers an adjacency
+  demand with the same bytes as before; it answers the kind demand (`kinds`, `after`, `limit`).
+- **Expansion.** `expandScope` on a labels scope grows by `at` with `hops` (and `direction`, `edgeTypes`) as for a neighbourhood (any kind joins; default
+  `at`: the `boundary` stubs), by `moreKinds: [..]`, or both (the union). `moreKinds` without anchors adds every node of the new kinds (a kind the scope
+  declares is left out; nothing new is `expanded: false`); with anchors it is the scope opened with the kinds added: the declared `kinds`, the kinds
+  of the earlier expansions (`partial.expansions[*].moreKinds`) and this request's `moreKinds`, the same anchors and hops. So expanding by `A` and then by
+  `B` equals opening `kinds + A + B` at once, also for a node reachable only through `A` nodes, and after an export and a load (the record carries
+  `moreKinds`). This holds while nothing was evicted in between: an evicted `A` node is a stub, and the later traversal reads it from the blocks, but
+  `A` is not re-added unless it is expanded again. Each round of an anchored `moreKinds` traverses the reached part again from the anchors (the session
+  keeps nothing between rounds), so a large kind costs its adjacency demand once per hop level and per expansion; this is not measured. `hops`, `direction` and `edgeTypes` need `at` when `moreKinds` is given. `depth`, `moreDepth` and `moreHops` are refused on a labels
+  scope, and `moreKinds` on a neighbourhood or subtree scope (`error: "scope"`). The scope key does not move; `partial.expansions` records `{at, hops?,
+  moreKinds?}` (`at` is `[]` for kinds alone). Staleness, `blockMismatch`, the unchanged session on refusal, the patch and fresh merge, the cleared
+  log and the write refusal are as in step 4.
+- **Eviction (step 6) works on labels scopes.** Pinned is the declared scope: the members of the declared kinds (anchored: those within the hops, read
+  again from the members, their edges and the boundary entries that name a non-member anchor), so `moreKinds` members and members from `at` are evictable.
+  The distance for the order is measured from the declared members. `budget`, `evictScope` `keep` and `drop` and the refusals are unchanged; an evicted
+  part expanded again gives the same state.
+- **`partial` record.** No new field of `PartialScope`; the expansion records may carry `moreKinds`. `check_partial_shape` and `validate_partial` refuse a
+  `moreKinds` that is not a non-empty array of strings, a `moreKinds` in the record of a scope that is not a labels scope, a `labels` scope that does not
+  parse, and, for a labels scope without anchors, a stub of one of its kinds (all of them are members). `export` and `load` round-trip; a damaged
+  record is refused on both paths.
+- **Not built:** `moreHops` for a labels scope, crossing other kinds, a typed npm method, a playground control, `query` scopes.
+- **Tests.** `scope_labels::` in `crates/runtime/tests/scope_labels.rs`: members, edges, boundary, stubs, `reparented` and completeness equal an independent
+  evaluator for nineteen (kinds, anchors, hops) combinations (cycle, self-loops, parallel edges, an unresolved and a target-less edge across the border; the
+  scene equals an ordinary import); the canonical key and refused scopes; the demand, the block and old blocks; paging within `maxDemand`; thirteen ways a host
+  can tamper with the kind blocks and two on an expansion, each `blockMismatch` with the session unchanged; stale blocks; expanding by kinds equals opening
+  the larger scope (patch and fresh, scene byte for byte with fresh), also in two to four steps and after an export and a load; a repeated page and an adjacency
+  block without `ids` are refused; expanding at nodes equals the evaluator; refused parameters; eviction (evict then
+  expand again, pinned declared members, a node budget making room, refusals); text path = value path, block order and padding; export, load and damaged records;
+  completeness, open ends and refused writes. Native = WASM = Node module: the line `scope labels` of `tools/platform-parity.mjs`. Default fingerprints identical
+  (no default path changed).
 - **API status:** provisional.
 
 ### Step 6 as built (#448, provisional): a memory budget and eviction

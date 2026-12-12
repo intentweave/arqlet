@@ -226,6 +226,8 @@ mod scope;
 mod scope_evict;
 #[path = "scope_expand.rs"]
 mod scope_expand;
+#[path = "scope_labels.rs"]
+mod scope_labels;
 #[path = "scope_session.rs"]
 mod scope_session;
 #[path = "scope_subtree.rs"]
@@ -234,6 +236,8 @@ mod scope_subtree;
 mod search_cost;
 #[path = "separate_containers.rs"]
 mod separate_containers;
+#[path = "session_cap.rs"]
+mod session_cap;
 #[path = "session_store.rs"]
 mod session_store;
 #[path = "shape_change.rs"]

@@ -114,6 +114,7 @@ impl SessionStore {
             &message["session"],
             &message["sessions"],
             &message["close"],
+            &message["maxBytes"],
             Body::Value(&message["request"]),
         )
     }
@@ -132,6 +133,8 @@ impl SessionStore {
             sessions: Value,
             #[serde(default)]
             close: Value,
+            #[serde(default, rename = "maxBytes")]
+            max_bytes: Value,
             #[serde(default, borrow)]
             request: Option<&'a serde_json::value::RawValue>,
         }
@@ -146,6 +149,7 @@ impl SessionStore {
                 &message.session,
                 &message.sessions,
                 &message.close,
+                &message.max_bytes,
                 Body::Text(message.request.map(|r| r.get())),
             ),
             None => match serde_json::from_str::<Value>(line) {
@@ -160,6 +164,7 @@ impl SessionStore {
         session: &Value,
         sessions: &Value,
         close: &Value,
+        max_bytes: &Value,
         request: Body<'_>,
     ) -> String {
         self.clock += 1;
@@ -172,10 +177,24 @@ impl SessionStore {
         match session {
             Value::String(s) if s == "open" => {
                 self.next += 1;
+                let mut session = EngineSession::new();
+                // Provisional (#590): `{"session": "open", "maxBytes": n}` gives the session a byte cap (see `crate::cap`).
+                if !max_bytes.is_null() {
+                    match max_bytes.as_u64().filter(|n| *n >= 1) {
+                        Some(n) => {
+                            session.set_max_bytes(Some(n));
+                        }
+                        None => {
+                            self.next -= 1;
+                            return json!({"ok": false, "error": "maxBytes must be a whole number of at least 1"})
+                                .to_string();
+                        }
+                    }
+                }
                 self.open.insert(
                     self.next,
                     Kept {
-                        session: EngineSession::new(),
+                        session,
                         bytes: 0,
                         used: self.clock,
                     },

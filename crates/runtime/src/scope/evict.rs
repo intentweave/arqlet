@@ -21,8 +21,8 @@ use super::*;
 use arqlet_model::Node as GNode;
 
 /// What a node and an edge cost beside their strings (the portable model of the budget's `bytes`).
-const NODE_FIXED: u64 = 112;
-const EDGE_FIXED: u64 = 96;
+pub(crate) const NODE_FIXED: u64 = 112;
+pub(crate) const EDGE_FIXED: u64 = 96;
 
 /// The budget of a session: at most `nodes` members and/or `bytes` of the model in this module.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,7 +81,7 @@ impl Sizes {
 }
 
 /// The length of the compact JSON text of a value (without building it).
-fn text_len(v: &Value) -> u64 {
+pub(crate) fn text_len(v: &Value) -> u64 {
     match v {
         Value::Null => 4,
         Value::Bool(b) => {
@@ -106,13 +106,13 @@ fn text_len(v: &Value) -> u64 {
     }
 }
 
-fn node_bytes(n: &GNode) -> u64 {
+pub(crate) fn node_bytes(n: &GNode) -> u64 {
     NODE_FIXED
         + (n.id.len() + n.kind.len() + n.label.len() + n.parent_id.as_ref().map_or(0, String::len))
             as u64
 }
 
-fn edge_bytes(e: &Edge) -> u64 {
+pub(crate) fn edge_bytes(e: &Edge) -> u64 {
     EDGE_FIXED
         + (e.id.len() + e.kind.len() + e.source.len() + e.target.as_ref().map_or(0, String::len))
             as u64
@@ -382,6 +382,61 @@ fn declared(p: &PartialScope, nodes: &[GNode], edges: &[Edge]) -> Result<BTreeSe
                 }
             }
         }
+        Scope::Labels(l) => {
+            // The nodes of the kinds, all of them or those within `hops` edges of the anchors along paths of those kinds. A path
+            // runs over members only, and an anchor that is no member (of another kind) joins them through the boundary entries
+            // that name it as the far end, so the set is read again from the session's own state.
+            let kind_of: BTreeMap<&str, &str> = nodes
+                .iter()
+                .map(|n| (n.id.as_str(), n.kind.as_str()))
+                .collect();
+            let in_kinds = |id: &str| {
+                kind_of
+                    .get(id)
+                    .is_some_and(|k| l.kinds.iter().any(|x| x == k))
+            };
+            match &l.anchors {
+                None => reached.extend(
+                    nodes
+                        .iter()
+                        .filter(|n| in_kinds(&n.id))
+                        .map(|n| n.id.clone()),
+                ),
+                Some(anchors) => {
+                    let mut next_to: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+                    for e in edges {
+                        if let Some(t) = e.target.as_deref() {
+                            next_to.entry(e.source.as_str()).or_default().push(t);
+                            next_to.entry(t).or_default().push(e.source.as_str());
+                        }
+                    }
+                    for b in &p.boundary {
+                        if let (Some(m), Some(o)) = (b["member"].as_str(), b["other"].as_str()) {
+                            next_to.entry(m).or_default().push(o);
+                            next_to.entry(o).or_default().push(m);
+                        }
+                    }
+                    let mut seen: BTreeSet<&str> = anchors.iter().map(String::as_str).collect();
+                    let mut frontier: Vec<&str> = seen.iter().copied().collect();
+                    for _ in 0..l.hops {
+                        let mut next: Vec<&str> = Vec::new();
+                        for id in frontier {
+                            for o in next_to.get(id).into_iter().flatten() {
+                                if in_kinds(o) && seen.insert(o) {
+                                    next.push(o);
+                                }
+                            }
+                        }
+                        frontier = next;
+                    }
+                    reached.extend(
+                        seen.into_iter()
+                            .filter(|id| in_kinds(id))
+                            .map(str::to_string),
+                    );
+                }
+            }
+        }
         Scope::Subtree(s) => {
             if ids.contains(s.root.as_str()) {
                 let mut kids: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -411,11 +466,13 @@ fn declared(p: &PartialScope, nodes: &[GNode], edges: &[Edge]) -> Result<BTreeSe
     Ok(reached)
 }
 
-/// The members the declared scope starts from: the anchors, or the root.
-fn origins(p: &PartialScope) -> Result<Vec<String>, Value> {
+/// The members the declared scope starts from: the anchors, or the root; for a labels scope the members of the declared scope
+/// (all of them are at distance 0: what an expansion brings is measured from them).
+fn origins(p: &PartialScope, nodes: &[GNode], edges: &[Edge]) -> Result<Vec<String>, Value> {
     Ok(match parse_scope(&p.scope)? {
         Scope::Neighbourhood(s) => s.anchors,
         Scope::Subtree(s) => vec![s.root],
+        Scope::Labels(_) => declared(p, nodes, edges)?.into_iter().collect(),
     })
 }
 
@@ -614,7 +671,9 @@ pub(crate) fn make_room(
     pinned.extend(named(&expanded.at));
     pinned.extend(expanded.nodes.iter().map(|n| n.id.clone()));
     let pinned = with_ancestors(&all_nodes, pinned);
-    let mut focus: BTreeSet<String> = origins(&expanded.partial)?.into_iter().collect();
+    let mut focus: BTreeSet<String> = origins(&expanded.partial, &all_nodes, &all_edges)?
+        .into_iter()
+        .collect();
     focus.extend(named(keep));
     focus.extend(named(&expanded.at));
     let distance = distances(&all_nodes, &all_edges, &focus);

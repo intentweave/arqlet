@@ -850,6 +850,8 @@ export interface ResidentSession {
 /** Provisional (ADR 0041, decision 5, addendum): what `openSession` takes; see `createSession`'s `writes`. */
 export interface OpenSessionOptions {
   writes?: 'copy' | 'inPlace';
+  /** Provisional (#590): a byte cap for the session (see `createSession`'s `maxBytes`). */
+  maxBytes?: number;
 }
 
 /** Creates a session on an engine `run`, synchronous (`loadEngine`) or asynchronous (`workerRun`). */
@@ -867,6 +869,15 @@ export function createSession(
      * same either way. The native engine's choice for this session alone; the WASM engine, a worker and the backend ignore it, and so does the second factory, `run.openSession()` taking no options (`createOverviewSession`, and the `openSession(): Promise<ResidentSession>` of `workerRun` and `httpRun`).
      */
     writes?: 'copy' | 'inPlace';
+    /**
+     * Provisional (#590): an opt-in byte cap for a resident session, a whole number of at least 1, in the engine's portable model
+     * (the same figure on native and WASM; not the heap). A growing request (`import`, `load`, `patch`, `change`, `diff`,
+     * `payload`, `queryWrite`, `expandScope`, a batch's `write` and `commit`) that would take the session over it answers
+     * `{ok: false, error: 'tooLarge', bytes, cap, held}` and changes nothing (the revision, the content, the log and the open batch
+     * stay); the open batch counts. Sent as the request `sessionLimit` after the session is opened (and again after a recovery or
+     * a recycle), so every engine and the backend take it. A session that is not resident has no cap.
+     */
+    maxBytes?: number;
     /**
      * Provisional (ADR 0019): keep the snapshot in the engine. Requests carry only the change and answers bring the
      * scene; `snapshot` is then the session's state (revision, layout version, collapsed containers). `'auto'` (default):

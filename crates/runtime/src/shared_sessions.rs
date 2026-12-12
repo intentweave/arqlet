@@ -110,6 +110,10 @@ impl Default for Session {
 
 impl Session {
     fn new(writes: Writes) -> Self {
+        Self::with_cap(writes, None)
+    }
+
+    fn with_cap(writes: Writes, max_bytes: Option<u64>) -> Self {
         let empty = EngineSession::default();
         let revision = Arc::new(Revision {
             key: empty.publish_key(),
@@ -119,7 +123,7 @@ impl Session {
         });
         Session {
             in_place: writes == Writes::InPlace,
-            writer: Mutex::default(),
+            writer: Mutex::new(empty_writer(max_bytes)),
             published: Mutex::new(Published {
                 revision: Some(revision),
                 building: false,
@@ -130,6 +134,12 @@ impl Session {
             changed: Condvar::new(),
         }
     }
+}
+
+fn empty_writer(max_bytes: Option<u64>) -> EngineSession {
+    let mut session = EngineSession::default();
+    session.set_max_bytes(max_bytes);
+    session
 }
 
 /// The weight (`Revision::bytes`) from which the replaced revision is dropped on a thread of its own (#551).
@@ -226,7 +236,8 @@ impl Session {
         };
         // Outside the lock: it may walk a cache.
         writer.absorb_revision(&revision.session);
-        if !write || writer.in_place_nodes() < in_place_from {
+        // A capped session (#590) keeps the old revision to put back, so the in-place path would only copy.
+        if !write || writer.max_bytes().is_some() || writer.in_place_nodes() < in_place_from {
             return Some(false);
         }
         let bytes = revision.bytes;
@@ -404,6 +415,13 @@ impl SharedSessionStore {
     /// arrives meanwhile waits for the write, and one that holds the revision makes the write copy. Only for sessions that nobody
     /// reads while they are written. The answers do not depend on it.
     pub fn open_with(&self, writes: Writes) -> u64 {
+        self.open_with_cap(writes, None)
+    }
+
+    /// Provisional (#590): `open_with`, with a byte cap for the session in the portable model of `crate::cap` (`None`: none). A
+    /// growing request that would take the session over it is refused with `tooLarge` and changes nothing. A capped session
+    /// does not take the in-place path (the answers are the same).
+    pub fn open_with_cap(&self, writes: Writes, max_bytes: Option<u64>) -> u64 {
         let mut book = self.book();
         book.clock += 1;
         book.next += 1;
@@ -411,7 +429,7 @@ impl SharedSessionStore {
         book.open.insert(
             id,
             Kept {
-                session: Arc::new(Session::new(writes)),
+                session: Arc::new(Session::with_cap(writes, max_bytes)),
                 bytes: 0,
                 used,
                 active: 0,
