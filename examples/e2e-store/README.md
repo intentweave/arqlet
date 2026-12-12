@@ -72,9 +72,8 @@ index (`EXPLAIN QUERY PLAN`), and the adapter's blocks against `referenceBlocks`
 
 ## Not in 0.16, the next slices
 
-- **Refresh by diff** (#585, not merged): `refreshScope` after a store write. The scenario is a `test.todo` in `scenarios.test.mjs`;
-  `World.insertEdge` and `removeEdge` already write to the store and the graph beside it, which is what the scenario needs.
-- **Queries with demand** (#582, ADR 0044): a query on a scope session that loads its frontier from the store (`test.todo`).
+- **Refresh by diff** (#585) is a scenario now: after store writes `Pair.refresh` brings both sessions to the new revision and the oracle and a scope opened afresh are the expected state.
+- **Queries with demand** (#582, ADR 0044): a query on a scope session that loads its frontier from the store (`test.todo`): it needs an engine built with the cargo feature `query`, which the harness and its CI do not build.
 - Writes through the engine, ingest (ADR 0045) and binary file sets (ADR 0046).
 
 ## Findings the harness works around

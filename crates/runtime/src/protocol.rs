@@ -226,6 +226,12 @@ pub enum Request {
         #[serde(flatten)]
         body: Map<String, Value>,
     },
+    /// Provisional (#585): `refreshScope` brings a scope session to a newer store revision by diff; it needs the session, so
+    /// the stateless operation refuses.
+    RefreshScope {
+        #[serde(flatten)]
+        body: Map<String, Value>,
+    },
     /// Provisional (#448, step 6): `evictScope` takes members of a scope session back to stubs; it needs the session, so the
     /// stateless operation refuses.
     EvictScope {
@@ -963,6 +969,7 @@ impl Request {
             Some("digest") => return Ok(Request::Digest { body: body() }),
             Some("openScope") => return Ok(Request::OpenScope { body: body() }),
             Some("expandScope") => return Ok(Request::ExpandScope { body: body() }),
+            Some("refreshScope") => return Ok(Request::RefreshScope { body: body() }),
             Some("evictScope") => return Ok(Request::EvictScope { body: body() }),
             Some("referenceBlocks") => return Ok(Request::ReferenceBlocks { body: body() }),
             Some("compactBookmark") => return Ok(Request::CompactBookmark { body: body() }),
@@ -1567,6 +1574,9 @@ fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) ->
         ),
         Request::ExpandScope { .. } => Response::Encoded(
             serde_json::json!({"ok": false, "error": "session", "message": "expandScope grows the scope of a scope session (openScope with open: true); the stateless operation has none"}).to_string(),
+        ),
+        Request::RefreshScope { .. } => Response::Encoded(
+            serde_json::json!({"ok": false, "error": "session", "message": "refreshScope brings a scope session to a newer store revision (openScope with open: true); the stateless operation has none"}).to_string(),
         ),
         Request::EvictScope { .. } => Response::Encoded(
             serde_json::json!({"ok": false, "error": "session", "message": "evictScope takes members of a scope session back to stubs (openScope with open: true); the stateless operation has none"}).to_string(),
