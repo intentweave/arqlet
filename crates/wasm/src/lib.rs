@@ -270,11 +270,58 @@ fn grew(by: usize) {
     PEAK.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Provisional (#615): the bytes to allocate and free again after an allocation grew the linear memory to `memory` bytes.
+/// dlmalloc on `wasm32` grows the memory in steps of about 110 KiB, and every `memory.grow` costs more the larger the
+/// memory is (and makes V8 collect garbage), which made a 450k-node `load` take 111 s. A reserve of `max(16 MiB, memory / 8)`
+/// that is allocated and freed at once makes dlmalloc grow in one large step and keep the room as free top space, so the
+/// next allocations do not grow. The reserve never takes the memory above 3 GiB (`RESERVE_CEILING`): it is clamped to the
+/// room below it, and 0 (skipped) when that is under 1 MiB, so a request near 4 GiB finds the room it found before.
+const RESERVE_FLOOR: usize = 16 << 20;
+const RESERVE_CEILING: usize = 3 << 30;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn reserve_after_grow(memory: usize) -> usize {
+    let room = RESERVE_CEILING.saturating_sub(memory);
+    RESERVE_FLOOR.max(memory / 8).min(room) & !((1 << 20) - 1)
+}
+
+/// After an allocation that grew the memory (`pages_before` is `memory_size(0)` before it): allocate and free the reserve
+/// through `System` (not `Vec` or `Box`: their failure path aborts; a null result is ignored). The module is
+/// single-threaded and `System` is called directly, so the wrapper is not entered again. `LIVE` and `PEAK` are not touched.
+#[cfg(target_arch = "wasm32")]
+unsafe fn reserve_if_grown(pages_before: usize) {
+    use std::alloc::GlobalAlloc;
+    let pages = core::arch::wasm32::memory_size(0);
+    if pages == pages_before {
+        return;
+    }
+    let reserve = reserve_after_grow(pages * 65_536);
+    if reserve > 0 {
+        let layout = std::alloc::Layout::from_size_align_unchecked(reserve, 16);
+        let p = std::alloc::System.alloc(layout);
+        if !p.is_null() {
+            std::alloc::System.dealloc(p, layout);
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn pages_now() -> usize {
+    core::arch::wasm32::memory_size(0)
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn pages_now() -> usize {
+    0
+}
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn reserve_if_grown(_pages_before: usize) {}
+
 unsafe impl std::alloc::GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let before = pages_now();
         let p = std::alloc::System.alloc(layout);
         if !p.is_null() {
             grew(layout.size());
+            reserve_if_grown(before);
         }
         p
     }
@@ -283,6 +330,7 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
         LIVE.fetch_sub(layout.size(), std::sync::atomic::Ordering::Relaxed);
     }
     unsafe fn realloc(&self, p: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        let before = pages_now();
         let q = std::alloc::System.realloc(p, layout, size);
         if !q.is_null() {
             if size >= layout.size() {
@@ -290,6 +338,7 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
             } else {
                 LIVE.fetch_sub(layout.size() - size, std::sync::atomic::Ordering::Relaxed);
             }
+            reserve_if_grown(before);
         }
         q
     }
@@ -315,4 +364,34 @@ fn with_heap(request: &str, answer: String) -> String {
     #[cfg(not(target_arch = "wasm32"))]
     let linear = None;
     arqlet_runtime::memory::with_adapter_heap_peak(request, answer, live, Some(peak), linear)
+}
+
+#[cfg(test)]
+mod reserve_tests {
+    use super::{reserve_after_grow, RESERVE_CEILING};
+    const MIB: usize = 1 << 20;
+
+    #[test]
+    fn reserve_is_16_mib_or_an_eighth_of_the_memory() {
+        assert_eq!(reserve_after_grow(MIB), 16 * MIB);
+        assert_eq!(reserve_after_grow(128 * MIB), 16 * MIB);
+        assert_eq!(reserve_after_grow(800 * MIB), 100 * MIB);
+        assert_eq!(reserve_after_grow(1296 * MIB), 162 * MIB);
+    }
+
+    #[test]
+    fn reserve_never_takes_the_memory_above_the_ceiling() {
+        for memory in (0..=4096).step_by(37).map(|m| m * MIB) {
+            let r = reserve_after_grow(memory);
+            assert!(r == 0 || memory + r <= RESERVE_CEILING, "{memory} + {r}");
+        }
+        // About 2.8 GiB: clamped to the room below 3 GiB.
+        assert_eq!(reserve_after_grow(2900 * MIB), 172 * MIB);
+        // The 450k case: a request of about 700 MiB at about 3.1 GiB finds the room it found before (no reserve).
+        assert_eq!(reserve_after_grow(3174 * MIB), 0);
+        assert_eq!(reserve_after_grow(RESERVE_CEILING), 0);
+        assert_eq!(reserve_after_grow(4096 * MIB), 0);
+        // Under 1 MiB of room: skipped.
+        assert_eq!(reserve_after_grow(RESERVE_CEILING - MIB / 2), 0);
+    }
 }

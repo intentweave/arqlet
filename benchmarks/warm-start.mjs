@@ -60,7 +60,7 @@ async function engine() {
       },
     };
   }
-  const wasm = readFileSync(join(root, 'target/wasm32-unknown-unknown/release/arqlet_wasm.wasm'));
+  const wasm = readFileSync(process.env.WARM_START_WASM ?? join(root, 'target/wasm32-unknown-unknown/release/arqlet_wasm.wasm'));
   const {instance} = await WebAssembly.instantiate(wasm, {env: {lw_now: () => performance.now(), lw_publish: () => {}}});
   const api = instance.exports;
   const id = api.lw_session_open();
@@ -97,12 +97,13 @@ async function timed(name, e, request, extra = {}) {
   ok(r);
   const cpu = process.cpuUsage(cpu0);
   emit({what: name, ms: round(r.ms), copyInMs: r.copyInMs && round(r.copyInMs), copyOutMs: r.copyOutMs && round(r.copyOutMs),
-    cpuMs: round((cpu.user + cpu.system) / 1000), answerMiB: mib(r.answer.length), requestMiB: mib(request.length),
+    cpuMs: round((cpu.user + cpu.system) / 1000), answerMiB: mib(r.answer.length), answerSha256: createHash('sha256').update(r.answer).digest('hex').slice(0, 16), requestMiB: mib(request.length),
     wasmMemoryMiB: e.memory && mib(e.memory()), maxRssMiB: mib(process.resourceUsage().maxRSS * 1024), ...extra});
   return r;
 }
 
 const e = await engine();
+// `WARM_START_WASM=path` runs another build of the module (before and after comparisons, #615).
 try {
   if (step === 'baseline') {
     const request = loadRequest();
