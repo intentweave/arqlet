@@ -1908,6 +1908,40 @@ fn memory_run(variant: &str) {
                 json!({"entries": by_id.len()}),
             );
         }
+        "compact" => {
+            // #605 stage 1 (ADR 0048): the interned columns of the same lists. Not wired into a session.
+            let ip = instructions();
+            let mut g: arqlet_model::Graph = serde_json::from_str(&text).unwrap();
+            let parse_minstr = instructions().zip(ip).map(|(a, b)| (a - b) as f64 / 1e6);
+            settle();
+            let typed_as_parsed = live() - before.0;
+            let capacities = (g.nodes.capacity(), g.edges.capacity());
+            // The same lists with the growth slack of the parse (`Vec` capacity past the length) given back.
+            g.nodes.shrink_to_fit();
+            g.edges.shrink_to_fit();
+            settle();
+            let typed = (live(), live16());
+            let i0 = instructions();
+            let c = arqlet_model::compact::CompactGraph::build(&g.nodes, &g.edges).unwrap();
+            let build_minstr = instructions().zip(i0).map(|(a, b)| (a - b) as f64 / 1e6);
+            settle();
+            let elements = (g.nodes.len() + g.edges.len()) as f64;
+            let after = (live(), live16());
+            let compact_bytes = after.0 - typed.0;
+            let i1 = instructions();
+            let (nodes, edges) = (c.to_nodes(), c.to_edges());
+            let materialize_minstr = instructions().zip(i1).map(|(a, b)| (a - b) as f64 / 1e6);
+            let equal = nodes == g.nodes && edges == g.edges[..];
+            println!(
+                "{}",
+                json!({"measure": "compact", "compactLiveBytes": compact_bytes, "compactHeapBytes": c.heap_bytes(),
+                    "typedLiveBytes": typed.0 - before.0, "typedAsParsedLiveBytes": typed_as_parsed,
+                    "typedAsParsedBytesPerElement": typed_as_parsed as f64 / elements, "nodeCapacity": capacities.0, "edgeCapacity": capacities.1, "elements": elements as u64,
+                    "compactBytesPerElement": compact_bytes as f64 / elements,
+                    "typedBytesPerElement": (typed.0 - before.0) as f64 / elements,
+                    "parseMinstr": parse_minstr, "buildMinstr": build_minstr, "materializeMinstr": materialize_minstr, "roundTripEqual": equal})
+            );
+        }
         "session-deferred" | "session-l1000" | "session-l10000" | "session-nodes-l1000" => {
             let (limit, extra): (usize, Value) = match variant {
                 "session-deferred" => (

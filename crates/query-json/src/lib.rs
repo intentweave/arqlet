@@ -29,10 +29,9 @@
 #![forbid(unsafe_code)]
 
 use arqlet_model::GraphRead;
-use arqlet_query::demand::{self, Target, Watching};
+use arqlet_query::demand::{self, Anchors, Frontier, Target, Watching};
 use arqlet_query::{
-    execute, execute_counted, execute_partial_report, EdgeId, GraphStore, Limits, NodeId,
-    Value as Cell,
+    execute_counted, execute_frontier, EdgeId, GraphStore, Limits, NodeId, Value as Cell,
 };
 use arqlet_query_model::{value_of, ModelIndex, ModelStore, PayloadSource, VIRTUAL_KEYS};
 use serde_json::{json, Value};
@@ -65,6 +64,47 @@ pub fn run(
     run_stoppable(graph, payload, v, None)
 }
 
+/// Provisional (ADR 0044, stage 8a): the nodes of a partial graph (a scope session's overlay) whose adjacency the graph holds only
+/// in part, and the ids the store certified absent. See [`run_partial`].
+#[derive(Clone, Debug, Default)]
+pub struct PartialEnds {
+    /// The ids of the nodes that are open ends: stubs whose adjacency no block has resolved.
+    pub open: BTreeSet<String>,
+    /// The ids a block declared the store does not have (certified absence): a query that names one of them by id needs no more.
+    pub absent: BTreeSet<String>,
+}
+
+/// Provisional (ADR 0044, stage 8a): `run` over the graph of a partial session (members, stubs and the nodes of the blocks the host
+/// loaded), with the open ends `ends` names. Request: as `run`, with `demand: {structure: true, maxDemand?}` and `round`.
+///
+/// A run that reads the edges of an open end (an expansion, a variable-length walk, `shortestPath`, `EXISTS`) is not an answer: its
+/// answer is `{ok: false, error: "demand", demand: {blocks: [{on: "adjacency", ids, direction: "both"}], round}, demandSize,
+/// steps}` with the ids of those nodes, once each, sorted, and the ids a plan names (`{id: 'x'}`) that the graph neither has nor
+/// certified absent. More than `demand.maxDemand` ids (default 10 000) load nothing: `{ok: false, error: "demandTooLarge", ...}`.
+/// The host loads the blocks and repeats the request with all of them and the demand's `round`. A run that reads no open end gives
+/// the answer of `run`, with `completeness: {complete, rows?, reason?}`: `complete` is false (`rows: "subset"`, `reason: "scan"`)
+/// when the plan scans nodes that no id names, because a scan ranges over the nodes the graph holds; `rows` is then `"subset"` for
+/// a monotone plan and `"unknown"` for one with an aggregation, `OPTIONAL MATCH`, `LIMIT`, `SKIP`, `shortestPath` or `EXISTS`.
+/// With `complete: true` the rows are those of the full graph up to row order and tie-breaks (the overlay orders by id, the full
+/// graph by store order): a total `ORDER BY` gives the identical sequence. Only the first of the reasons (`scan`, `properties`)
+/// is named.
+pub fn run_partial(
+    graph: &impl GraphRead,
+    payload: &dyn PayloadSource,
+    ends: &PartialEnds,
+    v: &Value,
+    stop: Option<Stop>,
+) -> Result<Outcome, String> {
+    run_with(
+        ModelStore::new(graph, payload).with_open_ends(&ends.open),
+        graph,
+        payload,
+        v,
+        stop,
+        Some(ends),
+    )
+}
+
 /// `run` that asks `stop` (provisional, #353).
 pub fn run_stoppable(
     graph: &impl GraphRead,
@@ -72,7 +112,14 @@ pub fn run_stoppable(
     v: &Value,
     stop: Option<Stop>,
 ) -> Result<Outcome, String> {
-    run_with(ModelStore::new(graph, payload), graph, payload, v, stop)
+    run_with(
+        ModelStore::new(graph, payload),
+        graph,
+        payload,
+        v,
+        stop,
+        None,
+    )
 }
 
 /// Provisional (ADR 0039, step 1): a write query answered as a change, never applied: `{ok: true, applied: false,
@@ -228,6 +275,7 @@ pub fn run_indexed_stoppable(
         payload,
         v,
         stop,
+        None,
     )
 }
 
@@ -237,6 +285,7 @@ fn run_with(
     payload: &dyn PayloadSource,
     v: &Value,
     stop: Option<Stop>,
+    ends: Option<&PartialEnds>,
 ) -> Result<Outcome, String> {
     let text = v["query"]
         .as_str()
@@ -316,8 +365,26 @@ fn run_with(
     }
     let failed = |e: arqlet_query::QueryError| format!("query {}: {}", e.class.as_str(), e.message);
     let mut steps: Option<u64> = None;
+    // Stage 8a: on a partial graph the plan's scans say what the answer is about, and the run says which open ends it read.
+    let structure = match ends {
+        Some(ends) => Some((
+            structure_request(v)?,
+            demand::scan_anchors(&plan, &params),
+            ends,
+        )),
+        None => None,
+    };
     let (result, truncated, exceeded) = if payload.on_demand() {
-        match run_on_demand(&plan, &store, payload, &params, limits, partial, v)? {
+        match run_on_demand(
+            &plan,
+            &store,
+            payload,
+            &params,
+            limits,
+            partial,
+            v,
+            structure.as_ref(),
+        )? {
             Ok(result) => result,
             Err(demanded) => {
                 return Ok(Outcome {
@@ -327,6 +394,22 @@ fn run_with(
                 })
             }
         }
+    } else if let Some((request, anchors, ends)) = &structure {
+        let (result, counted, frontier) = execute_frontier(&plan, &store, &params, limits, partial);
+        // A run the host cancelled answers the cancel, not a demand the host no longer wants.
+        if !stopped(&result) {
+            if let Some(demanded) =
+                structure_demand(&store, &frontier, anchors, ends, request, counted)
+            {
+                return Ok(Outcome {
+                    answer: demanded,
+                    nodes: Vec::new(),
+                    edges: Vec::new(),
+                });
+            }
+        }
+        steps = Some(counted);
+        result.map_err(failed)?
     } else {
         let (result, counted) = if partial {
             execute_counted(&plan, &store, &params, limits, true)
@@ -421,11 +504,119 @@ fn run_with(
     if store.ignored_payload() > 0 {
         answer["ignoredContent"] = json!(store.ignored_payload());
     }
+    if let Some((_, anchors, _)) = &structure {
+        // No open end was read: the rows are what the graph the run saw holds. They are the full graph's unless a scan ranged over
+        // the nodes of a part (the runtime adds the revision, the rounds and what it loaded). Over a scan the rows are a subset of
+        // the full graph's only for a monotone plan; with an aggregation, `OPTIONAL MATCH`, `LIMIT`, `SKIP`, `shortestPath` or an
+        // existence test, a missing node can change a row or add one, so nothing is claimed ("unknown", a known 8a gap: stage 8c
+        // refuses or demands it).
+        answer["completeness"] = if anchors.unanchored {
+            let rows = if anchors.non_monotone {
+                "unknown"
+            } else {
+                "subset"
+            };
+            json!({"complete": false, "rows": rows, "reason": "scan"})
+        } else {
+            json!({"complete": true})
+        };
+    }
     Ok(Outcome {
         answer,
         nodes: seen.nodes,
         edges: seen.edges,
     })
+}
+
+/// Whether the run ended because the host's `stop` said so.
+fn stopped<T>(result: &Result<T, arqlet_query::QueryError>) -> bool {
+    matches!(result, Err(e) if e.message == arqlet_query::CANCELLED)
+}
+
+/// What a request for the structure demand of a partial graph asks (stage 8a).
+struct StructureRequest {
+    /// The most ids one demand may name.
+    max_ids: usize,
+    round: u64,
+}
+
+/// `demand: {structure: true, maxDemand?}` and `round`. The other keys of the ADR's request (`maxRounds`, `maxOverlay`) are stage
+/// 8b: a request that names them is refused, not ignored.
+fn structure_request(v: &Value) -> Result<StructureRequest, String> {
+    let demand = v
+        .get("demand")
+        .filter(|d| !d.is_null())
+        .and_then(Value::as_object)
+        .ok_or("query `demand` must be an object ({structure: true, maxDemand?})")?;
+    if let Some(key) = demand
+        .keys()
+        .find(|k| !matches!(k.as_str(), "structure" | "maxDemand"))
+    {
+        return Err(format!(
+            "query demand.{key} is not supported yet (stage 8a takes `structure` and `maxDemand`)"
+        ));
+    }
+    let max_ids = match demand.get("maxDemand") {
+        None | Some(Value::Null) => 10_000,
+        Some(n) => n
+            .as_u64()
+            .ok_or("query demand.maxDemand must be a whole number")?
+            .min(usize::MAX as u64) as usize,
+    };
+    let round = match v.get("round") {
+        None | Some(Value::Null) => 0,
+        Some(n) => n.as_u64().ok_or("query round must be a whole number")?,
+    };
+    Ok(StructureRequest { max_ids, round })
+}
+
+/// The demand of a run on a partial graph (stage 8a), or `None` when it read no open end and every id the plan names is known: the
+/// adjacency of the nodes it read through an open end, and the ids it names that the graph neither has nor certified absent, once
+/// each, sorted. The run's rows or error are not an answer when this is `Some`.
+fn structure_demand(
+    store: &ModelStore<'_, impl GraphRead>,
+    frontier: &Frontier,
+    anchors: &Anchors,
+    ends: &PartialEnds,
+    request: &StructureRequest,
+    steps: u64,
+) -> Option<Value> {
+    let mut ids: BTreeSet<String> = frontier
+        .nodes
+        .iter()
+        .map(|n| store.node_id(*n).to_string())
+        .collect();
+    ids.extend(
+        anchors
+            .ids
+            .iter()
+            .filter(|id| !store.has_node(id) && !ends.absent.contains(*id))
+            .cloned(),
+    );
+    if ids.is_empty() {
+        return None;
+    }
+    if ids.len() > request.max_ids {
+        return Some(json!({
+            "ok": false,
+            "error": "demandTooLarge",
+            "message": "the demand is over the limit; nothing is loaded",
+            "demandSize": ids.len(),
+            "maxDemand": request.max_ids,
+            "steps": steps,
+        }));
+    }
+    let size = ids.len();
+    Some(json!({
+        "ok": false,
+        "error": "demand",
+        "demand": {
+            "blocks": [{"on": "adjacency", "ids": ids, "direction": "both"}],
+            "round": request.round.saturating_add(1),
+        },
+        "demandSize": size,
+        "steps": steps,
+    }))
 }
 
 /// What the request asks of a demand: the limits and the round.
@@ -542,6 +733,7 @@ impl Needs {
 /// names the kinds of those elements instead, if that fits `maxDemand` (the host loads one column), else the ids if those
 /// fit. To spare a round, the keys the plan names (`demand::analyze`) are added by id for the elements they are read from,
 /// where that is no more than `maxDemandIds` per key. The host loads and repeats; each round is a fresh, deterministic run.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn run_on_demand(
     plan: &arqlet_query::Plan,
     store: &ModelStore<'_, impl GraphRead>,
@@ -550,6 +742,7 @@ fn run_on_demand(
     limits: Limits,
     partial: bool,
     v: &Value,
+    structure: Option<&(StructureRequest, Anchors, &PartialEnds)>,
 ) -> Result<Result<(arqlet_query::ResultSet, bool, bool), Value>, String> {
     let request = demand_request(v)?;
     let node_known = |n: NodeId, key: &str| {
@@ -560,11 +753,17 @@ fn run_on_demand(
         VIRTUAL_KEYS.contains(&key) || payload.edge_known(store.edge_id(e), store.edge_type(e), key)
     };
     let watching = Watching::new(store, &node_known, &edge_known).declare_known(&VIRTUAL_KEYS);
-    let result = if partial {
-        execute_partial_report(plan, &watching, params, limits)
-    } else {
-        execute(plan, &watching, params, limits).map(|r| (r, false, false))
-    };
+    let (result, counted, frontier) = execute_frontier(plan, &watching, params, limits, partial);
+    // Structure first (stage 8a): what is not loaded of the graph is asked for before the properties of what is not resident yet.
+    if let Some((request, anchors, ends)) = structure {
+        if !stopped(&result) {
+            if let Some(demanded) =
+                structure_demand(store, &frontier, anchors, ends, request, counted)
+            {
+                return Ok(Err(demanded));
+            }
+        }
+    }
     let missed = watching.missed();
     if missed.is_empty() {
         return result
