@@ -173,6 +173,32 @@ Open until stage 2 is designed in detail:
 - the form of the delta (flat types or compact);
 - the read cost of base plus delta on the hot paths, measured against the flat form.
 
+#### Two implementations side by side until the compact path is accepted
+
+The flat form (today's `Vec<Node>`/`Vec<Edge>` with `String` ids) stays as a second implementation of the same read API (section 3,
+steps 1 and 2) until the compact path has passed its gates. It is the baseline for function, quality and performance:
+
+- **Selected at session open, not at build time.** A session option (`graphForm: "flat" | "compact"`, `flat` the default and omitted
+  from serialized output) picks the form, so both run in the same binary, through `dispatch`, native and WASM, and in all three
+  deployment modes.
+- **Differential tests.** An environment switch sets the default form for a whole test run. CI runs the runtime tests, the end-to-end
+  harness (`examples/e2e-store`) and the platform parity once per form, and asserts byte-identical answers between the forms. The flat
+  path is the oracle; no new expected values are written for the compact path.
+- **Same measurements.** The memory and latency drivers (`scopes_memory`, the serve-target measurement of #586) run both forms
+  interleaved on the same revision.
+- **No cost on the flat path.** The hot read paths are generic over the form (monomorphized), not `dyn`. The default fingerprints and the
+  existing measurements check that the flat path does not get slower.
+- **Gates for switching the default:**
+  - the full suite, the fingerprints and the parity are identical in both forms;
+  - the memory target is met on real ids, not only synthetic ones;
+  - instructions and latency of the serve operations are within a stated threshold of the flat form.
+- **Removal is a separate decision.** After the switch, the flat form stays as reference and fallback for at least one release. The
+  flat types also remain where the delta uses them (above).
+
+This bounds the risk of stage 2: each step lands behind the option with the old path unchanged, and a regression shows up as a
+difference between the two forms in the existing tests, not as a changed answer for users. The cost is double maintenance of the read
+path while both exist, and a longer CI; the gates exist so the two paths do not stay forever.
+
 The acceptance criteria of this ADR are unchanged.
 
 ## Acceptance (as requests and answers)
