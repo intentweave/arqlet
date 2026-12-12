@@ -37,3 +37,20 @@ The test passes in the fast and the debug profile.
 | after `malloc_zone_pressure_relief` (the macOS trim of `trimMemory`) | 0 | 163.6 / 162.3 / 171.4 | 159 / 157 / 167 |
 
 On this machine, in this measurement, macOS does not give the memory back: with the heap at 0, RSS and footprint are unchanged by the trim. Read `heapBytes`, not RSS. On Linux glibc `trimMemory()` (`malloc_trim`) returns it: about 190 to 200 MB to 15 to 27 MB (`rss-554-linux-20261211.md`, measured there, not here). The engine does not trim by itself; the host calls `trimMemory()`.
+
+## Addendum: `phys_footprint` from `task_info` (owner request, same day)
+
+The question: RSS counts pages that `malloc_zone_pressure_relief` marked reusable, `phys_footprint` (Activity Monitor, jetsam) does not, so was RSS the wrong metric? The driver `crates/runtime/examples/lens_memory.rs` now reads `task_info(mach_task_self_, TASK_VM_INFO)` directly (a `#[cfg(target_os = "macos")]` extern block, no crate; `null` elsewhere) and prints `taskResidentMB`, `physFootprintMB` (differences to the baseline taken after the example's own graph is gone) and `reusableMB` (absolute). Same machine, Apple M3, macOS 27.2.1, but the load average was 45 to 66 (other agents; the machine was compressing memory), revision 4043844b plus the driver change, `fast` build, 40,000 nodes, 3 runs (raw lines: `lens-view-close-20261212-phys-run{1,2,3}.jsonl`).
+
+| step | heap | phys_footprint run 1 / 2 / 3 | task resident run 1 / 2 / 3 |
+|---|---|---|---|
+| source opened | 32.8 | 56.3 / 57.4 / 54.7 | 58.9 / 60.0 / 57.4 |
+| 3 lens views laid out | 78.1 | 158.0 / 203.0 / 204.5 | 162.4 / below baseline / below baseline |
+| views closed | 32.8 | 158.0 / 203.0 / 204.5 | same |
+| source closed | 0 | 158.0 / 203.0 / 204.5 | same |
+| after the trim | 0 | 158.0 / 203.0 / 204.5 | same |
+
+- `phys_footprint` does not drop after the trim in any of the 3 runs, nor after the views close or the source closes. So by the metric that Activity Monitor and jetsam use, this measurement does not show macOS giving the memory back. RSS was not the misleading metric here: `phys_footprint` agrees with it (and with the `footprint` tool of the first table).
+- `reusableMB` (absolute) is 214 to 216 MB at the first step (pages the example's own graph build freed and the baseline trim marked reusable), and 0 to 0.3 MB at every later step in the runs shown (57.5 MB in an earlier run of 3 that was not kept). So the trim at the end did not turn the freed pages of the views into reusable pages, which is what would lower `phys_footprint`; it stays at its peak. Why `malloc_zone_pressure_relief` finds nothing to release after the close is not established here.
+- "Task resident below baseline" (shown as 0.0) means the resident set fell under the starting value: the system was compressing or paging under the load, so RSS figures from this load are not comparable with the first table (taken at load 11 to 23). `phys_footprint` stayed stable across the steps.
+- Not measured: a run on an idle machine, which is what would settle whether the system reclaims reusable pages when it is not under pressure.
