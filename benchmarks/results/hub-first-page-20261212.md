@@ -5,28 +5,35 @@ The query `MATCH (n {id: <hub>})-[*1..3]-(m) RETURN count(DISTINCT m) AS c` on t
 Before this change it answered `demandTooLarge` and no rows (`serve-targets-20261212.md`). Now it takes `demand.onTooLarge: "page"`.
 
 - **Machine:** Apple M3 (8 cores, 16 GB), macOS 27.2.1, rustc 1.99.0, `--release` (thin LTO), cargo feature `query`.
-- **Revision:** branch `hub-first-page`, code of `e410f99d` plus the driver's `PAGE_LIMIT` and trace lines (committed after; they change only the driver).
-- **Load:** **very high and shared**: 1-minute load average 25 to 69 during the rows below (given per row). Wall times are inflated by an unknown
-  factor; instructions retired (`Mi`) do not move with load and are the figure to compare.
-- **n:** 3 repetitions per row (the hub rows of the driver), so "p95" is the maximum. No claim of a stable p95.
-- **Command:** `PAGE_LIMIT=<k> target/release/examples/scopes_memory ops 7 traverse` (the case `var-length 1..3 first page, hub`); the row
-  `var-length 1..3, hub` (no key) is from the same binary's run at load 42.
+- **Revisions.** Rows A: the binary built from `439ecb48` (branch `hub-first-page`, clean tree), the final code of the review fixes
+  (default `maxDemand` 1,000 in page mode, bounded left-out set, query hash in the token). Rows B (k = 10,000, an earlier run): built from
+  `e410f99d` plus the driver's `PAGE_LIMIT` and trace lines (a working-tree edit, committed as `3a2076f7`), where the engine code had no
+  default of 1,000 and no token bound; the rows are kept for the comparison of k, not as the final code.
+- **Load:** shared machine. 1-minute load average: A 23 to 25; B 25 to 49. Wall times are inflated by an unknown factor; **instructions retired
+  (`Mi`) do not move with load and are the figure to compare between rows.**
+- **n:** 3 repetitions per row. **p95 is not measured**: with n = 3 the "p95" column is the maximum, and no claim about a p95 is made.
+- **Command:** `target/release/examples/scopes_memory ops 7 traverse` (cases `var-length 1..3, hub` and `var-length 1..3 first page, hub`);
+  rows B with `PAGE_LIMIT=<k>`.
 
-| Row | maxDemand k | rounds | engine ms p50 / max (n=3) | engine Minstr p50 | host ms p50 | load | loaded nodes / edges | left out (still open) | answer |
+| Row | k (`maxDemand`) | rounds | engine Minstr p50 | engine ms p50 / max (n=3) | host ms p50 | load | loaded nodes / edges | left out | answer |
 |---|---|---|---|---|---|---|---|---|---|
-| no key (refusal) | 10,000 | 3 | 1,131 / 1,711 | 4,109 | 262 | 42 | n/a | n/a | `demandTooLarge`, no rows |
-| first page | 1,000 | 4 | 982 / 1,955 | 5,445 | 128 | 49 | 38,622 / 20,360 | 4,285 | incomplete page, `rows: "unknown"` (count) |
-| first page | 10,000 (default) | 4 | 8,367 / 8,793 | 34,764 | 430 | 25 | 103,806 / 110,431 | 1,032 | incomplete page, `rows: "unknown"` (count) |
+| A: no key, the refusal | 10,000 (the default without the key) | 3 | 4,109 | 339 / 342 | 50 | 25 | n/a | n/a | `demandTooLarge`, no rows |
+| A: first page | 1,000 (the default of page mode) | 4 | 5,446 | 468 / 489 | 64 | 23 | 38,622 / 20,360 | 4,285 | incomplete page, `rows: "unknown"` (count) |
+| B: first page | 1,000 (set by `PAGE_LIMIT`, earlier code) | 4 | 5,445 | 982 / 1,955 | 128 | 49 | 38,622 / 20,360 | 4,285 | same |
+| B: first page | 10,000 | 4 | 34,764 | 8,367 / 8,793 | 430 | 25 | 103,806 / 110,431 | 1,032 | incomplete page, `rows: "unknown"` (count) |
 
 Demands per round: k = 10,000: 67, 2,564, 10,000 (1,032 left out); k = 1,000: 67, 1,000 (1,564 left out), 1,000 (4,285 left out in all).
-The `leftOut` token of the k = 1,000 page carries 4,285 ids of about 100 characters each (hundreds of KB, estimated, not printed: the driver keeps `leftOutTokenBytes` in the answer, which the row output truncates).
+
+**Size of the `leftOut` token (measured, rows A):** 4 bytes in round 0 (empty), 160,555 bytes (about 157 KiB, 1,564 ids) after round 1, and
+**443,053 bytes (about 433 KiB, 4,285 ids)** after round 2, the one the host sends back with the last round. That is within the bound
+(10,000 ids, 1 MiB of ids); at k = 10,000 the set was 1,032 ids.
 
 ## Reading
 
-- The page is **an answer** where there was none, but at the default limit it costs 34.8 GI (8.4 s at load 25): the 10,000 blocks of the cut round
-  are validated again by the final round and are the cost. The 1 s target for a hub traversal is **not met at the default `maxDemand`**; at k = 1,000
-  the page took 982 ms p50 at load 49 (5.4 GI, 38,622 nodes), within 1 s at p50 on a loaded machine, n = 3, not demonstrated for p95.
-- The first page is a function of k: a smaller k is a smaller, cheaper page and more pages to fetch. A host that wants the 1 s target asks with a small
-  `maxDemand` (about 1,000 here), and fetches `after` for more.
-- The count in these rows is a lower bound the engine does not claim (`rows: "unknown"`); a monotone `RETURN DISTINCT m.id` would be `subset`.
-- Not measured: the second page, the byte size of the left-out token on the wire, an idle machine.
+- By instructions, the first page at k = 1,000 costs 5,446 Mi against 4,109 Mi for the refusal (1.33 times), and 34,764 Mi at k = 10,000
+  (6.4 times the k = 1,000 page). Wall time follows instructions at a comparable load: 468 ms for the page against 339 ms for the refusal in rows A.
+- The 1 s traversal target is met by the page at k = 1,000 in rows A (n = 3, load 23, maximum 489 ms) and **not** at k = 10,000 (8.4 s at load 25).
+  Rows B at k = 1,000 (982 ms, maximum 1,955 ms at load 49) are the same work at twice the load. No p95 claim.
+- The cost is the repeat: the blocks of the cut round are validated again by every later round of the page (a follow-up lever, ADR 0044 addendum).
+- The choice of 1,000 is from this one graph and one hub; the sweep k = 250 to 5,000 on an idle machine is open.
+- Not measured: the second page, an idle machine, a wire size beyond the token bytes above.
