@@ -202,8 +202,8 @@ test('refreshScopeWith brings the session to a newer store revision, as a scope 
   const session = createSession(engine);
   const {loadBlocks} = host(engine);
   assert.equal((await session.openScopeWith(scope, loadBlocks, {revision, options})).ok, true);
-  // At revision 4 the store has a new edge c-f (f becomes a stub) and one edge b-c less.
-  const next = {...graph, edges: [...graph.edges.filter(e => e.id !== 'e6'), {id: 'e7', kind: 'calls', source: 'c', target: 'f'}]};
+  // At revision 4 the store has a new edge d-f (f becomes a stub) and one edge b-c less.
+  const next = {...graph, edges: [...graph.edges.filter(e => e.id !== 'e6'), {id: 'e7', kind: 'calls', source: 'd', target: 'f'}]};
   const nextBlocks = async demand => engine({op: 'referenceBlocks', graph: next, revision: 4, demands: demand.blocks});
   // Blocks of the old revision are refused as stale and change nothing.
   const stale = await session.refreshScopeWith(4, undefined, loadBlocks);
