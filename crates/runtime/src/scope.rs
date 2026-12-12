@@ -812,7 +812,7 @@ pub fn open_scope_response(v: &Value) -> Value {
 }
 
 /// `openScope` with the bounds of a session: the same answer, but a scope whose member count is known to exceed a bound is refused
-/// as soon as the blocks in hand show it (`viewLimit`, `budget`: `members` is the count known then, `atLeast: true`), before the
+/// as soon as the blocks in hand show it (`viewLimit`, `budget`: `wanted` is the count known then, `atLeast: true`), before the
 /// traversal asks for the next round.
 pub(crate) fn open_scope_capped(v: &Value, cap: &Cap) -> Value {
     match open_scope(v, cap) {
@@ -836,15 +836,16 @@ impl Cap {
         if let Some(limit) = self.view.filter(|l| known > *l) {
             return Err(json!({"ok": false, "error": "viewLimit",
                 "message": format!("the scope has at least {known} members, over the view limit of {limit}; nothing is loaded further and nothing is applied"),
-                "members": known, "atLeast": true, "limit": limit}));
+                "wanted": known, "atLeast": true, "limit": limit}));
         }
         if let Some(nodes) = self.budget_nodes.filter(|n| known > *n) {
             return Err(json!({"ok": false, "error": "budget",
                 "message": format!("the scope has at least {known} members, over the budget of {nodes} nodes, which a session never holds less than; nothing is loaded further and nothing is applied"),
                 "budget": {"nodes": nodes, "bytes": self.budget_bytes},
-                "pinned": {"members": known, "nodes": known},
-                "wanted": {"nodes": known},
-                "members": known, "atLeast": true}));
+                // The same keys as the refusal of `evict` (`pinned`, `wanted`); the bytes cannot be known from a count: `null`.
+                "pinned": {"members": known, "nodes": known, "bytes": null},
+                "wanted": {"nodes": known, "bytes": null},
+                "atLeast": true}));
         }
         Ok(())
     }

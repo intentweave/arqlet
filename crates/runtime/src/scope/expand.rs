@@ -655,6 +655,13 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                     for n in &next {
                         reach.insert(n.clone(), d + 1);
                     }
+                    cap.check(
+                        graph.nodes.len()
+                            + reach
+                                .keys()
+                                .filter(|id| in_union(id) && !is_member(id))
+                                .count(),
+                    )?;
                     frontier = next.into_iter().collect();
                 }
                 for id in reach.keys().filter(|id| in_union(id)) {

@@ -574,6 +574,8 @@ export interface ScopeResult extends SessionResult {
   /** `expandScope`: false when it reached nothing new (nothing changed); such an answer carries no `snapshot`: read `session.snapshot` or `exportSnapshot()`. */
   expanded?: boolean;
   added?: {nodes: number; edges: number};
+  /** `layout: 'defer'` (#598): no scene in the answer; the first request that needs the drawing lays it out. */
+  layoutPending?: boolean;
 }
 
 /** Provisional (#448): a scope operation answers with its result, or asks for blocks (`demand`), or is refused. */
@@ -589,11 +591,12 @@ export interface ScopeDemandAnswer {
   maxRounds?: number;
   storeRevision?: number | string;
   /**
-   * Provisional (#598), `viewLimit` and `budget`: the scope has at least `members` members (`atLeast: true`; exactly when
-   * false), over `limit` (the view limit) or over `budget.nodes`. Refused as soon as the blocks in hand show it, before the next
-   * level is asked for; nothing is applied.
+   * Provisional (#598), `viewLimit`: the scope has `wanted` members, at least (`atLeast: true`) or exactly (false), over `limit`
+   * (the view limit). For `budget` the same keys as step 6 (`budget`, `pinned`, `wanted: {nodes, bytes}`, with `bytes: null` in an
+   * early refusal) and `atLeast`. Refused as soon as the blocks in hand show it, before the next level is asked for; nothing is
+   * applied.
    */
-  members?: number;
+  wanted?: number | {nodes: number; bytes: number | null};
   atLeast?: boolean;
   limit?: number;
 }

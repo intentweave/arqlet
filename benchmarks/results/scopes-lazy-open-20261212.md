@@ -8,8 +8,8 @@ deferred open, column `view`) and `LAZY=1` (the expansion cases open without lay
 
 - **Machine:** Apple M3 (8 cores, 16 GB), macOS 27.2.1, rustc 1.99.0, `--release` (thin LTO), cargo feature `query`. Shared with
   other agents.
-- **Before:** main `132879b1` with the new driver copied in (the engine is main's). **After:** this branch (`scope-open-lazy`, the
-  commit that carries this file). Seed 586 (the default), same generated graph (176,000 nodes, 385,605 edges).
+- **Before:** main `132879b1` with the new driver copied in (the engine is main's). **After:** this branch (`scope-open-lazy`) at `f7e5dc6f` (the engine code the figures were taken with; later commits of the branch change
+  tests, documents and the refusal's key names only). Seed 586 (the default), same generated graph (176,000 nodes, 385,605 edges).
 - **Commands** (repetitions 5 for `open,limit`, 7 for `nb,expand`; 3 for the largest layouts, as the driver caps them):
 
 ```sh
@@ -34,7 +34,7 @@ LAZY=1 $E ops 7 expand                             # after: open and expansion w
 1. `openScope` (`open: true`) already took `layout: "defer"` and `scene: false` (the `structure` variant of #586); `expandScope` now
    takes `layout: "defer"` (the patch path with the layout left). No new default: the default open and expansion are unchanged.
 2. A scope that is known to exceed the view limit (10,000 members) or the nodes of its budget is refused from the blocks in hand,
-   with `{error: "viewLimit", members, atLeast, limit}` (or `budget`), before the demand for the next level.
+   with `{error: "viewLimit", wanted, atLeast, limit}` (or `budget`), before the demand for the next level.
 
 ## Open without layout, then the first view (subtree, run in one process each, perRound)
 
@@ -112,7 +112,7 @@ The refusal is as early as the blocks make the count known: a subtree knows the 
 for building them and for the engine to read them (4.2 s: the engine validates every block of a request before the traversal; a
 cheaper check there would need the counts before the blocks, which is a protocol change that this change does not make).
 
-The answer is `{"ok": false, "error": "viewLimit", "message", "members": 10814, "atLeast": true, "limit": 10000}`. `atLeast` is true
+The answer is `{"ok": false, "error": "viewLimit", "message", "wanted": 10814, "atLeast": true, "limit": 10000}`. `atLeast` is true
 because the traversal stopped at the first level that shows the excess; `expandScope` refuses with the exact count when the
 check is made after an eviction (`atLeast: false`). The refusal changes no state (tests: `scope_lazy::a_refused_open_and_a_refused_expansion_change_nothing`).
 
