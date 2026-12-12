@@ -69,6 +69,10 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             "colorBy" => {
                 color::source_of(v)?;
             }
+            // Provisional (#296, section 17): purity of the clusters under the naming rule's partition.
+            "purity" => {
+                color::purity_of(v)?;
+            }
             // Provisional (#355): read by `hierarchy_of`, with the groups.
             "compressGroups" => {
                 value
@@ -1808,6 +1812,9 @@ fn positions_only(v: &Value) -> bool {
         && v["shownBy"].as_bool() != Some(true)
         // The values depend on the request's source (section 17), as the mapping of `shownBy` does.
         && v["options"].get("colorBy").is_none_or(Value::is_null)
+        && v["options"]
+            .get("purity")
+            .is_none_or(|p| p.is_null() || p == &Value::Bool(false))
         && v.get("focus").is_none_or(Value::is_null)
 }
 

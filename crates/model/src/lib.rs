@@ -4739,8 +4739,8 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub colors: Option<OverviewColors>,
-    /// Provisional (#296, ADR 0034 section 17), for a request with `options.colorBy` or a `naming` rule that is a partition
-    /// (`parent`, `property:<key>`): how pure each cluster is in that partition.
+    /// Provisional (#296, ADR 0034 section 17), for a request with `options.colorBy`, or with `options.purity: true` and a `naming`
+    /// rule that is a partition (`parent`, `property:<key>`): how pure each cluster is in that partition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub purity: Option<OverviewPurity>,
@@ -4832,9 +4832,11 @@ pub struct OverviewCut {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OverviewColors {
-    /// The request's `colorBy` (`kind`, `depth:<k>` or `dimension:<id>`).
+    /// The request's `colorBy` (`kind`, `depth:<k>` or `dimension:<id>`). An empty kind is no value; a node that several groups of
+    /// a dimension list takes the first declared group.
     pub source: String,
-    /// The values in byte order of their text: the table `color` indexes. The whole table, also in a cut answer.
+    /// The values in byte order of their text: the table `color` indexes. In a `nodeBudget` answer only the values the shown nodes
+    /// use (compare with the uncut answer by text, not by index).
     pub values: Vec<String>,
     /// Per node (indexed as `ids`), the index into `values`, or -1 for none. A cluster has the most common value of its members.
     #[cfg_attr(feature = "ts", ts(type = "number[]"))]

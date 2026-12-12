@@ -5,11 +5,13 @@
  */
 export type OverviewColors = {
 /**
- * The request's `colorBy` (`kind`, `depth:<k>` or `dimension:<id>`).
+ * The request's `colorBy` (`kind`, `depth:<k>` or `dimension:<id>`). An empty kind is no value; a node that several groups of
+ * a dimension list takes the first declared group.
  */
 source: string,
 /**
- * The values in byte order of their text: the table `color` indexes. The whole table, also in a cut answer.
+ * The values in byte order of their text: the table `color` indexes. In a `nodeBudget` answer only the values the shown nodes
+ * use (compare with the uncut answer by text, not by index).
  */
 values: Array<string>,
 /**

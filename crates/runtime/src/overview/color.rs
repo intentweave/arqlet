@@ -24,14 +24,23 @@ pub(super) enum Source {
 const REASON: &str =
     "Overview option colorBy must be \"kind\", \"depth:<k>\" or \"dimension:<id>\"";
 
-/// The source `options.colorBy` gives, `None` when it is not there.
-pub(super) fn source_of(v: &Value) -> Result<Option<Source>, String> {
+/// Whether `options.purity` asks for the purity of the clusters under the naming rule's partition (without `colorBy`).
+pub(super) fn purity_of(v: &Value) -> Result<bool, String> {
+    match v["options"].get("purity") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err("Overview option purity must be true or false".into()),
+    }
+}
+
+/// The text and the source `options.colorBy` gives, `None` when it is not there.
+pub(super) fn source_of(v: &Value) -> Result<Option<(String, Source)>, String> {
     let Some(value) = v["options"].get("colorBy").filter(|c| !c.is_null()) else {
         return Ok(None);
     };
     let text = value.as_str().ok_or(REASON)?;
-    match text {
-        "kind" => Ok(Some(Source::Kind)),
+    let source = match text {
+        "kind" => Ok(Source::Kind),
         _ => {
             if let Some(k) = text.strip_prefix("depth:") {
                 let k = k
@@ -39,14 +48,15 @@ pub(super) fn source_of(v: &Value) -> Result<Option<Source>, String> {
                     .ok()
                     .filter(|_| k.bytes().all(|b| b.is_ascii_digit()))
                     .ok_or(REASON)?;
-                Ok(Some(Source::Depth(k)))
+                Ok(Source::Depth(k))
             } else if let Some(id) = text.strip_prefix("dimension:").filter(|id| !id.is_empty()) {
-                Ok(Some(Source::Dimension(id.into())))
+                Ok(Source::Dimension(id.into()))
             } else {
                 Err(format!("{REASON}, not \"{text}\""))
             }
         }
-    }
+    }?;
+    Ok(Some((text.to_string(), source)))
 }
 
 /// What the answer's `colors` and `purity` are, for the nodes of the whole hierarchy.
@@ -61,7 +71,7 @@ fn values_of<'a>(source: &'a Graph, by: &Source) -> Result<Vec<Option<Cow<'a, st
     Ok(match by {
         Source::Kind => nodes
             .iter()
-            .map(|n| Some(Cow::Borrowed(n.kind.as_str())))
+            .map(|n| (!n.kind.is_empty()).then_some(Cow::Borrowed(n.kind.as_str())))
             .collect(),
         Source::Depth(k) => {
             let by_id = naming::id_index(source);
@@ -108,15 +118,13 @@ fn values_of<'a>(source: &'a Graph, by: &Source) -> Result<Vec<Option<Cow<'a, st
 pub(super) fn of(v: &Value, h: &Hierarchy, source: &Graph) -> Result<Option<Colored>, String> {
     let by = source_of(v)?;
     let rule = naming::rule_of(v)?.filter(|r| !matches!(r, Rule::HubsExcluded));
+    let asked = purity_of(v)?;
+    if asked && by.is_none() && rule.is_none() {
+        return Err("Overview option purity needs colorBy, or a naming rule that is a partition (\"parent\" or \"property:<key>\")".into());
+    }
     let (text, values): (String, Vec<Option<Cow<str>>>) = match (&by, &rule) {
-        (Some(by), _) => (
-            v["options"]["colorBy"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-            values_of(source, by)?,
-        ),
-        (None, Some(rule)) => {
+        (Some((text, by)), _) => (text.clone(), values_of(source, by)?),
+        (None, Some(rule)) if asked => {
             let by_id = naming::id_index(source);
             let text = match rule {
                 Rule::Property(key) => format!("naming:property:{key}"),
@@ -129,8 +137,10 @@ pub(super) fn of(v: &Value, h: &Hierarchy, source: &Graph) -> Result<Option<Colo
                     .collect(),
             )
         }
-        (None, None) => return Ok(None),
+        _ => return Ok(None),
     };
+    // The hierarchy's real nodes are the graph's, then the groups and references a lens added.
+    debug_assert!(values.len() <= h.real);
     // The table in byte order, so that an index orders as its text does (a tie goes to the smaller index).
     let table: BTreeSet<&str> = values.iter().flatten().map(|c| c.as_ref()).collect();
     let table: Vec<&str> = table.into_iter().collect();
@@ -216,9 +226,27 @@ impl Colored {
                 Some(at) => at.iter().map(|i| i.map_or(none, |i| all[i])).collect(),
             }
         }
-        o.colors = self.colors.map(|c| OverviewColors {
-            color: pick(c.color, &at, -1),
-            ..c
+        o.colors = self.colors.map(|c| {
+            let color = pick(c.color, &at, -1);
+            if at.is_none() {
+                return OverviewColors { color, ..c };
+            }
+            // A cut answer's table holds the values its shown nodes use, in byte order (the indices ascend with the text).
+            let used: std::collections::BTreeSet<i64> =
+                color.iter().copied().filter(|&c| c >= 0).collect();
+            let renumber: HashMap<i64, i64> = used
+                .iter()
+                .enumerate()
+                .map(|(n, &u)| (u, n as i64))
+                .collect();
+            OverviewColors {
+                source: c.source,
+                values: used.iter().map(|&u| c.values[u as usize].clone()).collect(),
+                color: color
+                    .iter()
+                    .map(|c| renumber.get(c).copied().unwrap_or(-1))
+                    .collect(),
+            }
         });
         o.purity = self.purity.map(|p| OverviewPurity {
             share: pick(p.share, &at, -1.),

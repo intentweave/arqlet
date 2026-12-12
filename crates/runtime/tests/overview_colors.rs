@@ -229,17 +229,24 @@ fn colors_change_labels_only() {
 }
 
 #[test]
-fn purity_follows_the_naming_rule_when_there_is_no_colorby() {
-    let o = call(&request(json!({"naming": "parent"})));
+fn purity_follows_the_naming_rule_when_it_is_asked_for_and_there_is_no_colorby() {
+    let o = call(&request(json!({"naming": "parent", "purity": true})));
     assert!(o.get("colors").is_none(), "{o}");
     assert_eq!(o["purity"]["source"], json!("naming:parent"));
     assert_eq!(shares(&o), (1.0, 1.0, 1.0));
-    let o = call(&request(json!({"naming": "property:kind"})));
+    let o = call(&request(json!({"naming": "property:kind", "purity": true})));
     assert_eq!(o["purity"]["source"], json!("naming:property:kind"));
     assert_eq!(shares(&o), (0.75, 1.0, 0.5));
-    // A rule that is no partition gives no purity.
-    let o = call(&request(json!({"naming": "hubs-excluded"})));
-    assert!(o.get("purity").is_none(), "{o}");
+    // A rule that is no partition has none to ask for.
+    for options in [
+        json!({"naming": "hubs-excluded", "purity": true}),
+        json!({"purity": true}),
+        json!({"purity": 1}),
+    ] {
+        let r = answer(&request(options.clone()));
+        assert_eq!(r["ok"], json!(false), "{options}: {r}");
+        assert!(r["error"].as_str().unwrap().contains("purity"), "{r}");
+    }
     // `colorBy` wins over the rule.
     let o = call(&request(
         json!({"naming": "property:kind", "colorBy": "dimension:team"}),
@@ -255,11 +262,14 @@ fn a_cut_answer_holds_the_colors_and_purity_of_the_uncut_one() {
         let mut r = request(json!({"colorBy": by}));
         r["nodeBudget"] = json!(10);
         let cut = call(&r);
-        assert_eq!(
-            cut["colors"]["values"], full["colors"]["values"],
-            "{by}: the whole table"
-        );
         let (full_ids, cut_ids) = (ids(&full), ids(&cut));
+        // The table of the cut answer is the values its nodes use, in byte order.
+        let mut used: Vec<String> = (0..cut_ids.len())
+            .filter_map(|i| color_name(&cut, i))
+            .collect();
+        used.sort();
+        used.dedup();
+        assert_eq!(values(&cut), used, "{by}: the table of the shown nodes");
         assert!(cut_ids.len() < full_ids.len(), "{by}: a cut");
         assert!(
             !cut["cut"]["collapsed"].as_array().unwrap().is_empty(),
@@ -275,10 +285,7 @@ fn a_cut_answer_holds_the_colors_and_purity_of_the_uncut_one() {
         );
         for (i, id) in cut_ids.iter().enumerate() {
             let at = full_ids.iter().position(|f| f == id).unwrap();
-            assert_eq!(
-                cut["colors"]["color"][i], full["colors"]["color"][at],
-                "{by}: {id}"
-            );
+            assert_eq!(color_name(&cut, i), color_name(&full, at), "{by}: {id}");
             assert_eq!(
                 cut["purity"]["share"][i], full["purity"]["share"][at],
                 "{by}: {id}"
@@ -395,6 +402,19 @@ fn a_lens_view_reads_the_option_of_its_lens() {
     assert_eq!(o["purity"], w["purity"]);
     assert_eq!(values(o), ["crate", "fn", "method"]);
     assert_eq!(value_of(o, "r1n05").as_deref(), Some("method"));
+    let budgeted = parse(store.view_run(
+        view["view"].as_u64().unwrap(),
+        &json!({"op": "overview", "nodeBudget": 100}).to_string(),
+    ));
+    assert_eq!(budgeted["ok"], json!(true), "{budgeted}");
+    assert_eq!(
+        value_of(&budgeted["overview"], "r1n05").as_deref(),
+        Some("method")
+    );
+    let none_cut = (0..ids(&budgeted["overview"]).len())
+        .filter(|&i| color_name(&budgeted["overview"], i).is_none())
+        .count();
+    assert_eq!(none_cut, 3, "the groups have none in a cut answer too");
     // The three groups the lens added have no value, and no cluster is there to have a purity.
     let n = ids(o).len();
     let none = (0..n).filter(|&i| color_name(o, i).is_none()).count();
@@ -417,4 +437,164 @@ fn the_colors_are_the_same_for_any_thread_count() {
             assert_eq!(want.get_or_insert(text.clone()), &text, "{by} at {threads}");
         }
     }
+}
+
+#[test]
+fn a_request_with_only_a_naming_rule_has_no_purity() {
+    // As before this option existed: the naming rules change names only.
+    for naming in ["parent", "property:kind", "hubs-excluded"] {
+        let o = call(&request(json!({"naming": naming})));
+        assert!(
+            o.get("purity").is_none() && o.get("colors").is_none(),
+            "{naming}: {o}"
+        );
+        let off = call(&request(json!({"naming": naming, "purity": false})));
+        assert_eq!(o.to_string(), off.to_string(), "{naming}");
+    }
+}
+
+#[test]
+fn positions_only_with_the_purity_opt_in_is_answered_whole() {
+    let mut session = OverviewSession::default();
+    let first = session.run(&request(json!({"naming": "parent", "purity": true})), 1);
+    assert_eq!(first["ok"], json!(true), "{first}");
+    let again = |s: &mut OverviewSession, options: Value| {
+        let mut r =
+            json!({"op": "overview", "options": options, "start": {}, "positionsOnly": true});
+        r["options"]["communities"] = json!(30);
+        r["options"]["naming"] = json!("parent");
+        s.run(&r, 1)
+    };
+    let with = again(&mut session, json!({"purity": true}));
+    assert_eq!(
+        with["overview"]["purity"]["source"],
+        json!("naming:parent"),
+        "{with}"
+    );
+    let without = again(&mut session, json!({}));
+    assert_eq!(
+        without["overview"]["positionsOnly"],
+        json!(true),
+        "{without}"
+    );
+}
+
+/// The ring graph with every kind emptied.
+fn graph_without_kinds() -> Value {
+    let mut g = graph();
+    for n in g["nodes"].as_array_mut().unwrap() {
+        n["kind"] = json!("");
+    }
+    g
+}
+
+#[test]
+fn an_empty_kind_is_no_value_and_a_cluster_without_values_has_share_zero() {
+    let mut r = request(json!({"colorBy": "kind"}));
+    r["graph"] = graph_without_kinds();
+    let o = call(&r);
+    assert_eq!(values(&o), Vec::<String>::new());
+    assert!(o["colors"]["color"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c == &json!(-1)));
+    // Twenty members, none with a value: a share of 0, and the colour is -1.
+    assert_eq!(shares(&o), (0.0, 0.0, 0.0));
+}
+
+#[test]
+fn depth_beyond_a_nodes_depth_is_no_value_and_a_cycle_of_parents_ends() {
+    let o = call(&request(json!({"colorBy": "depth:5"})));
+    assert_eq!(values(&o), Vec::<String>::new());
+    assert!(o["colors"]["color"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c == &json!(-1)));
+    // Two nodes that are each other's parent: the walk up ends, whatever the answer is.
+    let g = json!({"nodes": [
+        {"id": "a", "kind": "fn", "parentId": "b"}, {"id": "b", "kind": "fn", "parentId": "a"},
+        {"id": "c", "kind": "fn"}], "edges": []});
+    let r = answer(&json!({"op": "overview", "graph": g, "options": {"colorBy": "depth:0"}}));
+    let again = answer(&json!({"op": "overview", "graph": g, "options": {"colorBy": "depth:0"}}));
+    assert_eq!(r, again, "{r}");
+}
+
+#[test]
+fn an_empty_graph_has_empty_colors() {
+    let r = answer(
+        &json!({"op": "overview", "graph": {"nodes": [], "edges": []},
+        "options": {"colorBy": "kind"}}),
+    );
+    assert_eq!(r["ok"], json!(true), "{r}");
+    assert_eq!(r["overview"]["colors"]["values"], json!([]));
+    assert_eq!(r["overview"]["colors"]["color"], json!([]));
+}
+
+#[test]
+fn malformed_and_overflowing_depths_are_refused() {
+    for by in [
+        "depth:+1",
+        "depth:1.0",
+        "depth: 1",
+        "depth:99999999999999999999",
+        "depth:",
+        "depth:1 ",
+    ] {
+        let r = answer(&request(json!({"colorBy": by})));
+        assert_eq!(r["ok"], json!(false), "{by}: {r}");
+        assert!(
+            r["error"].as_str().unwrap().contains("colorBy"),
+            "{by}: {r}"
+        );
+    }
+}
+
+const KINDS: [&str; 5] = ["a", "b", "c", "d", "e"];
+
+#[test]
+fn a_cut_answer_has_the_table_of_its_shown_nodes_and_none_for_what_has_no_value() {
+    // Five roots and a budget of three: three of them shown and `cut:rest` that gathers the others.
+    let nodes: Vec<Value> = (0..5)
+        .map(|i| json!({"id": format!("n{i}"), "kind": KINDS[i], "label": format!("n{i}")}))
+        .collect();
+    let r = answer(
+        &json!({"op": "overview", "graph": {"nodes": nodes, "edges": []},
+        "options": {"communities": 0, "colorBy": "kind"}, "nodeBudget": 3}),
+    );
+    assert_eq!(r["ok"], json!(true), "{r}");
+    let o = &r["overview"];
+    let at = ids(o)
+        .iter()
+        .position(|i| i == "cut:rest")
+        .expect("cut:rest");
+    assert_eq!(o["colors"]["color"][at], json!(-1));
+    assert_eq!(o["purity"]["share"][at], json!(-1.0));
+    // The table holds the kinds of the shown roots only, in byte order; every index is in it.
+    let table = values(o);
+    assert!(
+        table.len() < 5 && table.windows(2).all(|w| w[0] < w[1]),
+        "{table:?}"
+    );
+    for (i, id) in ids(o).iter().enumerate() {
+        if id != "cut:rest" {
+            assert_eq!(
+                color_name(o, i).as_deref(),
+                Some(KINDS[id[1..].parse::<usize>().unwrap()]),
+                "{id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_node_in_no_group_has_none_in_a_cut_answer_too() {
+    let mut r = request(json!({"colorBy": "dimension:team"}));
+    r["nodeBudget"] = json!(64);
+    let o = call(&r);
+    assert_eq!(ids(&o).len(), 64);
+    assert_eq!(value_of(&o, "r2n05"), None);
+    assert_eq!(value_of(&o, "Alpha"), None);
+    assert_eq!(value_of(&o, "r2n04").as_deref(), Some("blue"));
 }

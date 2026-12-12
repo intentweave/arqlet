@@ -138,8 +138,8 @@ ignoredCounts?: OverviewIgnoredCounts,
  */
 colors?: OverviewColors,
 /**
- * Provisional (#296, ADR 0034 section 17), for a request with `options.colorBy` or a `naming` rule that is a partition
- * (`parent`, `property:<key>`): how pure each cluster is in that partition.
+ * Provisional (#296, ADR 0034 section 17), for a request with `options.colorBy`, or with `options.purity: true` and a `naming`
+ * rule that is a partition (`parent`, `property:<key>`): how pure each cluster is in that partition.
  */
 purity?: OverviewPurity,
 /**
