@@ -1654,6 +1654,191 @@ fn part_reads(c: &Ctx) {
     }
 }
 
+/// The `neighbourhood` read at 1 to 3 hops on a scope session (a subtree of about 3,000 members, and a neighbourhood scope of 2 hops
+/// around an ordinary node of degree 3 to 6): a traversal without demand, which reads only what the session holds. The traversal with
+/// demand (#612) is `part_traverse_query`.
+fn part_traverse(c: &Ctx) {
+    let h = &c.h;
+    let Some(root) = h
+        .tree_roots
+        .iter()
+        .copied()
+        .find(|r| (2_500..=3_500).contains(&h.sub_size[*r as usize]))
+    else {
+        return;
+    };
+    let members = h.descendants(root, None);
+    let mut rng = Rng(9);
+    let mut anchor = 0usize;
+    let mut tries = 0;
+    while !(3..=6).contains(&h.degree(anchor)) || h.hubs.contains(&(anchor as u32)) {
+        anchor = rng.below(h.nodes.len());
+        tries += 1;
+        assert!(tries < 1_000_000, "no node of degree 3 to 6");
+    }
+    let cases = [
+        (
+            "subtree 3000",
+            json!({"kind": "subtree", "root": h.nodes[root as usize].id}),
+            members.clone(),
+        ),
+        (
+            "neighbourhood 2 hops",
+            json!({"kind": "neighbourhood", "anchors": [h.nodes[anchor].id], "hops": 2}),
+            h.within(&[anchor as u32], 2),
+        ),
+    ];
+    for (name, scope, mem) in cases {
+        let mut s = opened(h, scope, json!({}));
+        let picks: Vec<u32> = (0..64).map(|_| mem[rng.below(mem.len())]).collect();
+        for hops in 1..=3u32 {
+            let mut runs = Vec::new();
+            for k in 0..c.reps.max(20) {
+                let t = Instant::now();
+                let i0 = instructions();
+                let a = s.run_value(&json!({"op": "neighbourhood", "nodeId": h.nodes[picks[k % 64] as usize].id, "hops": hops}));
+                let ms = t.elapsed().as_secs_f64() * 1e3;
+                let mi = match (i0, instructions()) {
+                    (Some(a0), Some(a1)) => a1.saturating_sub(a0) as f64 / 1e6,
+                    _ => 0.,
+                };
+                runs.push(Served {
+                    engine_ms: ms,
+                    minstr: mi,
+                    rounds: 1,
+                    answer: json!({"ok": a["ok"]}),
+                    ..Default::default()
+                });
+            }
+            report(
+                "traverse",
+                &format!("neighbourhood op, {hops} hops on {name}"),
+                "single",
+                &runs,
+                json!({"scopeMembers": mem.len()}),
+            );
+        }
+    }
+}
+
+/// The traversal of #586 with the demand of #612 (ADR 0044, stage 8a): a Cypher query on a scope session that demands the adjacency
+/// of the stubs it reads; the host (the indexed twin) answers, the query repeats with all blocks. Engine time (all rounds), host
+/// time and rounds are separate. Queries that the executor refuses are reported with their error.
+#[cfg(feature = "query")]
+fn part_traverse_query(c: &Ctx) {
+    let h = &c.h;
+    let Some(root) = h
+        .tree_roots
+        .iter()
+        .copied()
+        .find(|r| (2_500..=3_500).contains(&h.sub_size[*r as usize]))
+    else {
+        return;
+    };
+    let mem = h.descendants(root, None);
+    let mut rng = Rng(11);
+    let mut s = opened(
+        h,
+        json!({"kind": "subtree", "root": h.nodes[root as usize].id}),
+        json!({"layout": "defer", "scene": false}),
+    );
+    let picks: Vec<u32> = (0..64).map(|_| mem[rng.below(mem.len())]).collect();
+    let hub = h.nodes[h.hubs[0] as usize].id.clone();
+    // (name, the query of an anchor id and another member's id)
+    type Make = Box<dyn Fn(&str, &str) -> String>;
+    let cases: Vec<(&str, Make)> = vec![
+        (
+            "one hop",
+            Box::new(|id, _| format!("MATCH (n {{id: '{id}'}})-[r]-(m) RETURN count(r) AS c")),
+        ),
+        (
+            "var-length 1..2",
+            Box::new(|id, _| {
+                format!("MATCH (n {{id: '{id}'}})-[*1..2]-(m) RETURN count(DISTINCT m) AS c")
+            }),
+        ),
+        (
+            "var-length 1..3",
+            Box::new(|id, _| {
+                format!("MATCH (n {{id: '{id}'}})-[*1..3]-(m) RETURN count(DISTINCT m) AS c")
+            }),
+        ),
+        (
+            "shortestPath to a member",
+            Box::new(|id, other| {
+                format!("MATCH p = shortestPath((a {{id: '{id}'}})-[*..6]-(b {{id: '{other}'}})) RETURN length(p) AS l")
+            }),
+        ),
+    ];
+    let hub_in_session = mem.contains(&h.hubs[0]);
+    for (name, make) in &cases {
+        for (label, ids) in [
+            (
+                "ordinary member",
+                picks
+                    .iter()
+                    .map(|i| h.nodes[*i as usize].id.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            ("hub", vec![hub.clone()]),
+        ] {
+            let mut runs = Vec::new();
+            let reps = if label == "hub" { 3 } else { c.reps.max(10) };
+            for k in 0..reps {
+                let id = ids[k % ids.len()].replace('\'', "");
+                let other = h.nodes[picks[(k + 7) % 64] as usize].id.replace('\'', "");
+                let mut other = other;
+                if other == id {
+                    other = h.nodes[picks[(k + 8) % 64] as usize].id.replace('\'', "");
+                }
+                let q = make(&id, &other);
+                let mut blocks: Vec<Value> = Vec::new();
+                let mut out = Served::default();
+                for round in 0..60u64 {
+                    let req = json!({"op": "query", "query": q, "demand": {"structure": true}, "blocks": blocks, "round": round, "storeRevision": 1});
+                    let i0 = instructions();
+                    let t = Instant::now();
+                    let a = s.run_value(&req);
+                    out.engine_ms += t.elapsed().as_secs_f64() * 1e3;
+                    if let (Some(a0), Some(a1)) = (i0, instructions()) {
+                        out.minstr += a1.saturating_sub(a0) as f64 / 1e6;
+                    }
+                    out.rounds += 1;
+                    if a["error"] == "demand" {
+                        let t = Instant::now();
+                        let new = h.answer(&a["demand"]["blocks"], &json!(1));
+                        out.host_ms += t.elapsed().as_secs_f64() * 1e3;
+                        blocks.extend(new);
+                        continue;
+                    }
+                    out.answer = json!({"ok": a["ok"], "error": a["error"], "rows": a["rows"]});
+                    break;
+                }
+                assert!(
+                    !out.answer.is_null(),
+                    "the demand never ended for {q} after {} rounds",
+                    out.rounds
+                );
+                runs.push(out);
+            }
+            let first = runs[0]
+                .answer
+                .to_string()
+                .chars()
+                .take(200)
+                .collect::<String>();
+            report(
+                "traverse-query",
+                &format!("{name}, {label}"),
+                "demand",
+                &runs,
+                json!({"firstAnswer": first, "errors": runs.iter().filter_map(|r| r.answer["error"].as_str().map(String::from)).collect::<Vec<_>>(),
+                    "answered": runs.iter().filter(|r| r.answer["ok"] == true).count(), "hubInSession": hub_in_session, "sessionMembers": mem.len()}),
+            );
+        }
+    }
+}
+
 /// The block-building cost of `referenceBlocks` itself (the graph travels in the request), against the indexed host.
 fn part_reference(c: &Ctx) {
     let h = &c.h;
@@ -1754,6 +1939,11 @@ fn ops(reps: usize, parts: &str) {
     if want("reads") {
         part_reads(&c);
     }
+    if want("traverse") {
+        part_traverse(&c);
+        #[cfg(feature = "query")]
+        part_traverse_query(&c);
+    }
 }
 
 // ---- #583: memory ----
@@ -1776,6 +1966,7 @@ fn settle() {
 }
 
 /// `memory VARIANT`: one variant per process, so that no other part of the run is in the heap or the resident set.
+/// `compact` reads the graph file named by `GRAPH_FILE` when it is set (the generated graph is then only the baseline of the counters).
 /// Variants: `typed` (the model's graph and its index), `session-deferred`, `session-l1000`, `session-l10000`,
 /// `session-nodes-l1000` (the same nodes without edges), `scope-structure` and `scope-layout` (a scope session on the largest subtree).
 fn memory_run(variant: &str) {
@@ -1851,6 +2042,9 @@ fn memory_run(variant: &str) {
         .unwrap()
     } else if scope_variant {
         String::new()
+    } else if let (Some(file), "compact") = (std::env::var_os("GRAPH_FILE"), variant) {
+        // #605: the compact form of a graph read from a file (an export), in place of the generated one.
+        std::fs::read_to_string(file).unwrap()
     } else {
         h.text()
     };
@@ -1942,13 +2136,19 @@ fn memory_run(variant: &str) {
                     "parseMinstr": parse_minstr, "buildMinstr": build_minstr, "materializeMinstr": materialize_minstr, "roundTripEqual": equal})
             );
         }
-        "session-deferred" | "session-l1000" | "session-l10000" | "session-nodes-l1000" => {
+        "session-deferred"
+        | "session-l1000"
+        | "session-l1000-deferred"
+        | "session-l10000"
+        | "session-nodes-l1000" => {
             let (limit, extra): (usize, Value) = match variant {
                 "session-deferred" => (
                     10_000,
                     json!({"options": {"levelOfDetail": {"depth": 0}}, "layout": "defer", "scene": false}),
                 ),
                 "session-l10000" => (10_000, json!({"scene": false})),
+                // #583 lever 2: the same session with its first layout left for later; the first view is asked for below.
+                "session-l1000-deferred" => (1_000, json!({"scene": false, "layout": "defer"})),
                 _ => (1_000, json!({"scene": false})),
             };
             let store = SharedSessionStore::with_limit(None);
@@ -1979,6 +2179,21 @@ fn memory_run(variant: &str) {
                 mem,
                 json!({"ok": ok, "peakAboveStartMB": mb(peak), "limit": limit}),
             );
+            if variant == "session-l1000-deferred" {
+                // The first view: what it costs to bring the layout in (time, and the heap after it).
+                let t = Instant::now();
+                let a = store.run(id, "{\"op\":\"scene\"}");
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                let ok = a.contains("\"ok\":true");
+                drop(a);
+                settle();
+                let m: Value = serde_json::from_str(&store.run(id, "{\"op\":\"memory\"}")).unwrap();
+                gap(
+                    "  after the first view (scene)",
+                    start,
+                    json!({"ok": ok, "firstViewMs": ms, "memoryTotalBytes": m["total"], "memoryParts": m["parts"]}),
+                );
+            }
             // The revision copy: a one-node patch, with the copy-on-write default.
             let patch = "{\"op\":\"patch\",\"patch\":{\"nodes\":[{\"id\":\"zz::added:1\",\"kind\":\"function\",\"label\":\"\"}]},\"layout\":\"defer\",\"scene\":false}";
             let b = (live(), live16());
@@ -2080,6 +2295,6 @@ fn main() {
         }
         Some("ops") => ops(args.get(2).and_then(|r| r.parse().ok()).unwrap_or(15), args.get(3).map(String::as_str).unwrap_or("all")),
         Some("memory") => memory_run(args.get(2).map(String::as_str).unwrap_or("typed")),
-        _ => eprintln!("usage (needs `--features query`, see the top of the file): scopes_memory shape | ops [REPS] [host,open,limit,nb,expand,evict,exportload,reads] | memory VARIANT"),
+        _ => eprintln!("usage (needs `--features query`, see the top of the file): scopes_memory shape | ops [REPS] [host,open,limit,nb,expand,evict,exportload,reads,traverse] | memory VARIANT"),
     }
 }

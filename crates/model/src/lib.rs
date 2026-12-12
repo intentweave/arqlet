@@ -5,7 +5,7 @@ pub mod compact;
 pub mod source;
 pub use source::SourceGraph;
 pub mod read;
-pub use read::{GraphRead, GraphRef, Whole};
+pub use read::{is_foreign_ref, GraphRead, GraphRef, Whole, FOREIGN_REF};
 pub mod clock;
 pub mod detail;
 pub mod grouping;

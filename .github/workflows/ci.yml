@@ -143,7 +143,7 @@ jobs:
       - run: node packages/node/build.mjs --profile fast --features query
         env:
           RUSTUP_TOOLCHAIN: stable
-      - run: node --test packages/node/index.test.mjs packages/node/recovery.test.mjs
+      - run: node --test packages/node/index.test.mjs packages/node/recovery.test.mjs packages/node/bytes.test.mjs packages/node/bytes-limit.test.mjs
       # The storage-adapter harness (#607, examples/e2e-store): an SQLite store (node:sqlite) answers the engine's block demands
       # and the host's scenarios are checked against referenceBlocks on the whole graph. Runs on the WASM engine build.sh built.
       - run: node examples/e2e-store/run.mjs

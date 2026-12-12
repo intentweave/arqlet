@@ -73,7 +73,7 @@ Rules that keep it safe and deterministic:
   entries are coded against: then its coded descendants (at most `MAX_REF_DEPTH` levels deep, but any number of children) are re-encoded
   whole or against the new id, and their chunks are copied too. An insert never changes another entry. (The alternative, chunk
   boundaries that store ids whole, costs the saving of the first entry of each chunk, about 1 in 1,024, and is the fallback if re-encoding
-  shows up in a measurement.) The prototype of stage 1 uses positions
+  shows up in a measurement. Section 6 proposes the reverse: front coding only within a chunk, with an immutable base and a delta.) The prototype of stage 1 uses positions
   because a built list is immutable.
 - **`SourceGraph::from_arc`** lends the flat graph (a `Weak`) and copies it into chunks. At the stage that wires the compact form the
   chunks become compact chunks, `flat()` makes a `Graph` from them as it does now, and `from_arc` still lends.
@@ -119,14 +119,106 @@ later minor version of the format may add a front-coded section; until then the 
 
 ### 5. Stages
 
-1. **(built, this change)** `crates/model/src/compact.rs`: `CompactGraph` (build from the node and edge lists, materialize, round trip,
+1. **(built)** `crates/model/src/compact.rs`: `CompactGraph` (build from the node and edge lists, materialize, round trip,
    `heap_bytes`), tests that pin the round trip including unresolved ends, self-loops, parallel edges, `Some(0)` weights, parent cycles,
    duplicate ids, more than 256 kinds. Not wired: no session, answer, snapshot or fingerprint can change. Measured in
    `benchmarks/results/interning-20261212.md`.
-2. `GraphRead` returns values; `ChunkedVec` of compact chunks with stable keys; `SourceGraph` holds them; `flat()` and `restrict` read them.
+   The gate on real ids (`benchmarks/results/interning-real-ids-20261212.md`): an export of this repository, 8,170 elements (under the 10,000
+   asked for), 227.4 B per element as parsed, 175.0 B trimmed, 47.6 B compact (-72.8 % against trimmed; the synthetic -90.5 % does not hold,
+   likely because symbols and edges there have hash-like ids that cannot be shared). Build 0.14 and materialize 0.26 of a parse.
+2. **Step 1 (built, this change):** the column read API next to the `&Node` methods of `GraphRead`: `parent_of(at) -> Option<u32>`,
+   `ends(at) -> (u32, Option<u32>)`, `with_node_id` and `with_edge_id` (a closure lent the id). A reference is a position (the first node of
+   that id, as a duplicate resolves in `IdIndex::first`) or, with the top bit set (`FOREIGN_REF`, `is_foreign_ref`), names no node: an
+   unresolved end or a dangling parent. Default implementations are derived from `node` and `edge` by a scan (O(nodes) per reference), so the
+   trait change breaks no implementer (`arqlet-query-model`'s example store compiles unchanged); the wrappers (`&T`, `Arc`, `Box`,
+   `GraphRef`, `Whole`) forward, so an override is reached. `CompactGraph` has the same four methods inherently, in O(1) for references.
+   `u32` safety: positions are below `MAX_IDS` (2^30), `build` refuses more; the default panics rather than wrap for a position past
+   it. No reader is migrated, no `graphForm` option, no answer changes. Tests compare the column answers with those implied by the
+   `Node` and `Edge` fields on unresolved ends, dangling parents, self-loops, parallel edges and duplicate ids, for `Graph`,
+   `SourceGraph`, `GraphRef`, `Whole`, `&T`, `Arc` and `Box`, and for `CompactGraph` (not for the `Chunks` store of the query-model example,
+   which uses the defaults), and the flat and compact columns are asserted equal on the same fixture. A test implementer with sentinel
+   overrides pins that `&T`, `Arc` and `Box` forward (`GraphRef` and `Whole` hold only types that use the defaults, so their forwarding
+   is pinned by the equal answers only). Foreign values are not comparable (the flat default answers one value, the compact list one per id), and the column API has no
+   way to read the id of a foreign reference: readers keep using `&Node` and `&Edge` for that until a later step adds one.
+   Next: readers that only follow references move to it (the id table, the query index), with an
+   indexed override on the flat graph, then the rest of this stage.
+   Rest of stage 2: `GraphRead` returns values; `ChunkedVec` of compact chunks with stable keys; `SourceGraph` holds them; `flat()` and `restrict` read them.
    Needs the fingerprints, the parity and the full test suite; touches the files other open work edits (`engine_session.rs`, `scope/*`).
 3. The id table and the query index read the compact columns (compact adjacency, lever 4 of the design note); the interner shared across revisions.
 4. Binary `load` copies the columns (ADR 0046 stage 2).
+
+### 6. Proposed direction for stage 2: an immutable base plus a delta (proposed, 2026-12-12)
+
+Compact columns and revisions pull in opposite directions when one structure must serve both:
+
+| Compact columns want | Revisions want |
+|---|---|
+| `u32` positions, densely packed | an identity that is stable across revisions (diff, `changesSince`, cursors, `storeRevision`) |
+| front coding against the parent, so an entry depends on other bytes | writes that stay local: a write copies its own chunk, O(change) |
+| large immutable arrays (a binary load, mmap) | small pieces shared by `Arc` and replaced one at a time |
+| build once, then read | change continuously while readers hold older revisions |
+| append-only tables (kinds, heads) | long sessions where things also go away |
+
+The proposed direction does not ask one structure for both. It splits them into two layers, as column stores with a main and a delta part
+and LSM trees do:
+
+1. **An immutable base per revision.** It is compact, columnar and front-coded, and can be loaded from the binary format (ADR 0046).
+   Readers share it by `Arc`. A base is never written in place.
+2. **A small delta on top.** It holds the changes since the base, keyed by stable keys (section 2). A read sees the base plus the delta.
+   The delta may use the flat types.
+3. **Compaction.** When the delta passes a size (a share of the base, measured), a new base is built from the base plus the delta, as a
+   new revision. Readers of the old revision keep the old base. Compaction is also where the append-only tables are rebuilt and where
+   stable keys may be renumbered, so the bounds of section 1 (2^31 keys, 256 kinds) are met there.
+
+Two rules keep the cost of compaction local:
+
+- **Front coding only within a chunk.** The first entry of each chunk stores its id whole, and an entry is coded only against a
+  parent in the same chunk. A chunk then decodes without other chunks, and a compaction rebuilds only the chunks the delta touches. This
+  costs about 1 in 1,024 entries of the saving. It reverses the stage 2 rule of section 2 (re-encoding coded descendants across chunks),
+  which becomes the alternative if the measured saving of cross-chunk coding is large.
+- **Stable keys wherever a reference outlives a revision.** `parent`, `source` and `target` in the delta, cursors and diffs name keys,
+  not positions. The `key -> position` map is itself chunked. Positions stay valid inside one immutable base.
+
+Why this fits the two paths:
+
+- **A host that serves pinned revisions read-only.** It needs the base only: no delta, no compaction, and the full saving of the compact form.
+- **A host that builds whole revisions** (the ingest build buffer, the row diff). It writes a new base per revision and diffs bases;
+  it does not need fine-grained mutation of a base.
+- **Fine-grained writes with structural sharing** (#521, #580, #528: the editor and playground sessions). They go to the delta.
+
+Open until stage 2 is designed in detail:
+
+- the compaction threshold and whether compaction runs inline or is requested by the host;
+- the form of the delta (flat types or compact);
+- the read cost of base plus delta on the hot paths, measured against the flat form.
+
+#### Two implementations side by side until the compact path is accepted
+
+The flat form (today's `Vec<Node>`/`Vec<Edge>` with `String` ids) stays as a second implementation of the same read API (section 3,
+steps 1 and 2) until the compact path has passed its gates. It is the baseline for function, quality and performance:
+
+- **Selected at session open, not at build time.** A session option (`graphForm: "flat" | "compact"`, `flat` the default and omitted
+  from serialized output) picks the form, so both run in the same binary, through `dispatch`, native and WASM, and in all three
+  deployment modes.
+- **Differential tests.** An environment switch sets the default form for a whole test run. CI runs the runtime tests, the end-to-end
+  harness (`examples/e2e-store`) and the platform parity once per form, and asserts byte-identical answers between the forms. The flat
+  path is the oracle; no new expected values are written for the compact path.
+- **Same measurements.** The memory and latency drivers (`scopes_memory`, the serve-target measurement of #586) run both forms
+  interleaved on the same revision.
+- **No cost on the flat path.** The hot read paths are generic over the form (monomorphized), not `dyn`. The default fingerprints and the
+  existing measurements check that the flat path does not get slower.
+- **Gates for switching the default:**
+  - the full suite, the fingerprints and the parity are identical in both forms;
+  - the memory target is met on real ids, not only synthetic ones;
+  - instructions and latency of the serve operations are within a stated threshold of the flat form.
+- **Removal is a separate decision.** After the switch, the flat form stays as reference and fallback for at least one release. The
+  flat types also remain where the delta uses them (above).
+
+This bounds the risk of stage 2: each step lands behind the option with the old path unchanged, and a regression shows up as a
+difference between the two forms in the existing tests, not as a changed answer for users. The cost is double maintenance of the read
+path while both exist, and a longer CI; the gates exist so the two paths do not stay forever.
+
+The acceptance criteria of this ADR are unchanged.
 
 ## Acceptance (as requests and answers)
 
