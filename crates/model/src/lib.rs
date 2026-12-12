@@ -1,5 +1,6 @@
 //! Portable graph and resumable scene contract for the first prototype.
 pub mod chunked;
+pub mod compact;
 pub mod source;
 pub use source::SourceGraph;
 pub mod read;

@@ -100,6 +100,14 @@ later minor version of the format may add a front-coded section; until then `loa
   size of the compact list against the typed lists (`typed`: 205.6 MB; the whole graph 325 B per element).
 - `load` and `import` do not slow by more than a few percent in instructions retired once the compact form is wired (stage 2); stage 1 adds none.
 
+## Stage 1 result (2026-12-12)
+
+Measured in `benchmarks/results/interning-20261212.md`: the 561,605 elements of the driver's graph are 366.2 B per element as typed lists and
+30.9 B per element as `CompactGraph` (-91.6 %), and round-trip exactly. Front coding against the parent's id needed a second form
+(heads `<source>::<type>:` differ between a parent and a child, so the *path* after the type is what is shared). The cost to bound in stage 2:
+materializing every id walks the parent chain (5.3 G instructions for the whole graph against 1.5 G for the JSON parse), so the wired form
+must keep ids as `u32` on the read paths and decode only at the boundary; `MAX_REF_DEPTH` is the lever.
+
 ## Alternatives considered
 
 - **`Arc<str>` or a `Id` newtype in `Node` and `Edge`.** Smaller edit than the trait change, but it changes the public types, and
