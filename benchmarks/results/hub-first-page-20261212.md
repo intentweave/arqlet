@@ -19,7 +19,7 @@ Before this change it answered `demandTooLarge` and no rows (`serve-targets-2026
 | first page | 10,000 (default) | 4 | 8,367 / 8,793 | 34,764 | 430 | 25 | 103,806 / 110,431 | 1,032 | incomplete page, `rows: "unknown"` (count) |
 
 Demands per round: k = 10,000: 67, 2,564, 10,000 (1,032 left out); k = 1,000: 67, 1,000 (1,564 left out), 1,000 (4,285 left out in all).
-The `leftOut` token of the k = 1,000 page carries 4,285 ids (its size is in the answers of `scopes_memory`, field `leftOutTokenBytes`).
+The `leftOut` token of the k = 1,000 page carries 4,285 ids of about 100 characters each (hundreds of KB, estimated, not printed: the driver keeps `leftOutTokenBytes` in the answer, which the row output truncates).
 
 ## Reading
 
@@ -29,4 +29,4 @@ The `leftOut` token of the k = 1,000 page carries 4,285 ids (its size is in the 
 - The first page is a function of k: a smaller k is a smaller, cheaper page and more pages to fetch. A host that wants the 1 s target asks with a small
   `maxDemand` (about 1,000 here), and fetches `after` for more.
 - The count in these rows is a lower bound the engine does not claim (`rows: "unknown"`); a monotone `RETURN DISTINCT m.id` would be `subset`.
-- Not measured: the second page, the byte size of the left-out token on the wire (the driver records it per answer), an idle machine.
+- Not measured: the second page, the byte size of the left-out token on the wire, an idle machine.
