@@ -22,6 +22,7 @@ pub(crate) mod evict;
 pub(crate) mod expand;
 #[cfg(feature = "query")]
 pub(crate) mod overlay;
+pub(crate) mod refresh;
 
 /// The most hops a neighbourhood scope may have.
 pub const MAX_HOPS: u64 = 16;

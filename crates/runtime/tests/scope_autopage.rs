@@ -49,6 +49,10 @@ fn graph() -> Value {
 }
 
 fn serve(session: &mut EngineSession, request: Value, graph: &Value) -> Value {
+    serve_at(session, request, graph, 7)
+}
+
+fn serve_at(session: &mut EngineSession, request: Value, graph: &Value, revision: u64) -> Value {
     let mut blocks: Vec<Value> = Vec::new();
     for round in 0..20 {
         let mut r = request.clone();
@@ -59,7 +63,7 @@ fn serve(session: &mut EngineSession, request: Value, graph: &Value) -> Value {
             return answer;
         }
         let loaded = call(
-            json!({"op": "referenceBlocks", "graph": graph, "revision": 7, "demands": answer["demand"]["blocks"]}),
+            json!({"op": "referenceBlocks", "graph": graph, "revision": revision, "demands": answer["demand"]["blocks"]}),
         );
         blocks.extend(loaded["blocks"].as_array().unwrap().clone());
     }
@@ -587,4 +591,59 @@ fn the_default_false_and_a_custom_value_round_trip_through_a_snapshot() {
     );
     let answer = expand(&mut t, &big, json!({"at": ["h"], "hops": 1}));
     assert_eq!(answer["page"]["limit"], 250, "{answer}");
+}
+
+#[test]
+fn a_refresh_keeps_the_option_the_default_and_the_opt_out() {
+    let big = big_hub();
+    // The store moved on: one more neighbour of the hub (521), at store revision 8.
+    let mut moved = big.clone();
+    moved["nodes"].as_array_mut().unwrap().push(node("zz"));
+    moved["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(edge("e999", "calls", "h", "zz"));
+    for (given, key, limit) in [
+        (json!({}), json!(null), Some(250)),
+        (
+            json!({"above": 100, "page": 40}),
+            json!({"above": 100, "page": 40}),
+            Some(40),
+        ),
+        (json!({"autoPage": false}), json!(false), None),
+    ] {
+        let extra = if given.get("autoPage").is_some() {
+            given.clone()
+        } else {
+            json!({"autoPage": given.clone()})
+        };
+        let extra = if given == json!({}) { json!({}) } else { extra };
+        let mut s = open(&big, 1, extra);
+        let refreshed = serve_at(
+            &mut s,
+            json!({"op": "refreshScope", "storeRevision": 8, "scene": false, "layout": "defer"}),
+            &moved,
+            8,
+        );
+        assert_eq!(refreshed["ok"], true, "{given}: {refreshed}");
+        assert_eq!(
+            s.run_value(&json!({"op": "export"}))["snapshot"]["partial"]["autoPage"],
+            key,
+            "{given}"
+        );
+        let answer = serve_at(
+            &mut s,
+            json!({"op": "expandScope", "at": ["h"], "hops": 1, "scene": false, "layout": "defer", "storeRevision": 8}),
+            &moved,
+            8,
+        );
+        assert_eq!(answer["ok"], true, "{given}: {answer}");
+        match limit {
+            Some(l) => assert_eq!(answer["page"]["limit"], l, "{given}: {answer}"),
+            None => {
+                assert!(answer["page"].is_null(), "{given}: {answer}");
+                assert_eq!(answer["added"]["nodes"], 521);
+            }
+        }
+    }
 }
