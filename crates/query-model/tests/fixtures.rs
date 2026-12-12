@@ -1,7 +1,7 @@
 //! The adapter against the independent oracle (ADR 0021, M5a): every supported case of `examples/cypher/` is run over a
 //! `ModelStore` built from the real `arqlet_model::Graph`, and its rows are compared with the oracle's. The same cases run
 //! in `arqlet-query-cypher` over a store made of the raw JSON; passing here too shows that the adapter agrees with it.
-use arqlet_model::{Graph, GraphRead};
+use arqlet_model::Graph;
 use arqlet_query::{Limits, Value};
 use arqlet_query_cypher::run;
 use arqlet_query_model::{ModelStore, Payload};
@@ -18,7 +18,10 @@ fn fixture(path: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
 }
 
-fn to_json(store: &ModelStore<'_, impl GraphRead>, v: &Value) -> serde_json::Value {
+fn to_json(
+    store: &ModelStore<'_, impl arqlet_model::read::LendingRead>,
+    v: &Value,
+) -> serde_json::Value {
     match v {
         Value::Null => serde_json::Value::Null,
         Value::Bool(b) => serde_json::json!(b),
@@ -162,7 +165,10 @@ fn payload_for_unknown_ids_is_ignored_and_counted_and_a_large_integer_is_refused
     assert!(e.contains("nested") && e.contains("i64"), "{e}");
 }
 
-fn rows_of(store: &ModelStore<'_, impl GraphRead>, rows: &[Vec<Value>]) -> Vec<String> {
+fn rows_of(
+    store: &ModelStore<'_, impl arqlet_model::read::LendingRead>,
+    rows: &[Vec<Value>],
+) -> Vec<String> {
     rows.iter()
         .map(|r| {
             serde_json::Value::Array(r.iter().map(|v| to_json(store, v)).collect()).to_string()

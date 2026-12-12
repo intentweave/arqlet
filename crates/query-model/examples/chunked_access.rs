@@ -9,7 +9,7 @@
 #[path = "common/chunked.rs"]
 mod chunked;
 
-use arqlet_model::{Graph, GraphRead};
+use arqlet_model::Graph;
 use arqlet_query_model::ModelIndex;
 use chunked::{ops_of, probes_of, run_op, Chunks, OPS, SEED};
 use serde_json::json;
@@ -69,7 +69,7 @@ fn measure<T>(reps: usize, mut f: impl FnMut() -> T) -> (f64, Option<u64>) {
     (times[times.len() / 2], instructions)
 }
 
-fn run<G: GraphRead>(
+fn run<G: arqlet_model::read::LendingRead>(
     size: usize,
     variant: &str,
     graph: &G,

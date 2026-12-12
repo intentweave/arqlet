@@ -431,7 +431,9 @@ const GONE: u32 = u32::MAX;
 impl ModelIndex {
     /// Indexes the graph. Cost: one pass over the nodes and the edges, and the id tables.
     pub fn new(graph: &impl GraphRead) -> ModelIndex {
-        let (node_ids, repeat) = Table::last(graph.node_count(), |i| graph.node(i).id.as_str());
+        let (node_ids, repeat) = Table::last(graph.node_count(), |i| {
+            arqlet_model::read::node_id(graph, i)
+        });
         let mut index = ModelIndex {
             node_ids,
             repeated_node_id: repeat.is_some(),
@@ -456,7 +458,7 @@ impl ModelIndex {
             index.edges.push((i as u32, source, target));
         }
         let (edge_ids, _) = Table::first(index.edges.len(), |p| {
-            graph.edge(index.edges[p].0 as usize).id.as_str()
+            arqlet_model::read::edge_id(graph, index.edges[p].0 as usize)
         });
         index.edge_ids = edge_ids;
         index.fold_rows();
@@ -519,7 +521,7 @@ impl ModelIndex {
     /// The last node with this id.
     fn node_of(&self, graph: &impl GraphRead, id: &str) -> Option<u32> {
         self.node_ids
-            .get(id, |p| graph.node(p).id.as_str())
+            .get(id, |p| arqlet_model::read::node_id(graph, p))
             .map(|p| p as u32)
     }
 
@@ -569,8 +571,9 @@ impl ModelIndex {
 
     /// The place in `edges` of the resolved edge with this id.
     fn edge_of(&self, graph: &impl GraphRead, id: &str) -> Option<usize> {
-        self.edge_ids
-            .get(id, |p| graph.edge(self.edges[p].0 as usize).id.as_str())
+        self.edge_ids.get(id, |p| {
+            arqlet_model::read::edge_id(graph, self.edges[p].0 as usize)
+        })
     }
 
     /// How many payload entries name an id the graph does not have (or an unresolved edge). Cost: the entries of the payload.
@@ -812,7 +815,7 @@ impl ModelIndex {
                     GONE => None,
                     q => Some(q as usize),
                 },
-                |p| new.node(p).id.as_str(),
+                |p| arqlet_model::read::node_id(new, p),
             );
             // Labels.
             let mut label_of = Vec::with_capacity(kept_nodes + added_nodes);
@@ -874,15 +877,18 @@ impl ModelIndex {
 
         // 3. Added nodes.
         if !removing {
-            self.node_ids = self
-                .node_ids
-                .extended(new.node_count(), old_nodes, |p| new.node(p).id.as_str());
+            self.node_ids = self.node_ids.extended(new.node_count(), old_nodes, |p| {
+                arqlet_model::read::node_id(new, p)
+            });
         }
         self.nodes = new.node_count();
         for (k, node) in patch.nodes.iter().enumerate() {
             let at = kept_nodes + k;
             if new.node(at).id != node.id
-                || self.node_ids.get(&node.id, |p| new.node(p).id.as_str()) != Some(at)
+                || self
+                    .node_ids
+                    .get(&node.id, |p| arqlet_model::read::node_id(new, p))
+                    != Some(at)
             {
                 return Err("an added node is not where the patch puts it");
             }
@@ -911,7 +917,7 @@ impl ModelIndex {
         }
         let table = {
             let edges = &self.edges;
-            let id_of = |p: usize| new.edge(edges[p].0 as usize).id.as_str();
+            let id_of = |p: usize| arqlet_model::read::edge_id(new, edges[p].0 as usize);
             match renumber {
                 Some((table, edge_map, _)) => table.renumbered(
                     edges.len(),
@@ -1119,17 +1125,19 @@ impl<'a, G: GraphRead> ModelStore<'a, G> {
             total,
         }
     }
+}
 
+impl<G: arqlet_model::read::LendingRead> ModelStore<'_, G> {
     /// The id of a node of the graph.
     pub fn node_id(&self, node: NodeId) -> &str {
-        &self.graph.node(node.0 as usize).id
+        &self.graph.node_lent(node.0 as usize).id
     }
 
     /// The id of an edge of the graph.
     pub fn edge_id(&self, edge: EdgeId) -> &str {
         &self
             .graph
-            .edge(self.index.edges[edge.0 as usize].0 as usize)
+            .edge_lent(self.index.edges[edge.0 as usize].0 as usize)
             .id
     }
 }
@@ -1138,7 +1146,7 @@ fn payload_value(map: Option<&BTreeMap<String, Value>>, key: &str) -> Value {
     map.and_then(|m| m.get(key)).cloned().unwrap_or(Value::Null)
 }
 
-impl<G: GraphRead> GraphStore for ModelStore<'_, G> {
+impl<G: arqlet_model::read::LendingRead> GraphStore for ModelStore<'_, G> {
     fn can_seek(&self, probe: arqlet_query::SeekProbe<'_>) -> bool {
         use arqlet_query::SeekProbe as P;
         match probe {
@@ -1166,11 +1174,11 @@ impl<G: GraphRead> GraphStore for ModelStore<'_, G> {
     }
 
     fn node_label(&self, node: NodeId) -> &str {
-        &self.graph.node(node.0 as usize).kind
+        &self.graph.node_lent(node.0 as usize).kind
     }
 
     fn node_property(&self, node: NodeId, key: &str) -> Value {
-        let n = &self.graph.node(node.0 as usize);
+        let n = &self.graph.node_lent(node.0 as usize);
         match key {
             "id" => Value::String(n.id.clone()),
             "kind" => Value::String(n.kind.clone()),
@@ -1187,14 +1195,14 @@ impl<G: GraphRead> GraphStore for ModelStore<'_, G> {
     fn edge_type(&self, edge: EdgeId) -> &str {
         &self
             .graph
-            .edge(self.index.edges[edge.0 as usize].0 as usize)
+            .edge_lent(self.index.edges[edge.0 as usize].0 as usize)
             .kind
     }
 
     fn edge_property(&self, edge: EdgeId, key: &str) -> Value {
         let e = &self
             .graph
-            .edge(self.index.edges[edge.0 as usize].0 as usize);
+            .edge_lent(self.index.edges[edge.0 as usize].0 as usize);
         match key {
             "id" => Value::String(e.id.clone()),
             "kind" => Value::String(e.kind.clone()),
