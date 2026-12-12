@@ -77,6 +77,17 @@ ordering criterion). ADR 0043's scope kinds are instances. This ADR proposes sta
 scope and combine two (a union of seeds, a rule per seed set). Whether the rule is a closed list or a predicate is open (see the
 open questions).
 
+This needs a **way to write a subgraph definition** (a lens expression), which does not exist yet:
+
+- **Queries with neighbours**: the rows of a query, then an expansion (hops, direction, edge types, an ordering and a bound).
+- **Manual definitions**: a list of ids, or explicit steps through the graph (from this node, along these edge types). Both are
+  expressible as a query (a match on ids, a path pattern), so they need no form of their own; the expression only has to accept a
+  query where it accepts seeds.
+- **Set operations, later**: the union, intersection and difference of two definitions (query 1 + query 2, query 1 restricted to
+  the members of a subtree or a community). Not in the first step, but the form must leave room for them.
+
+The form (a small JSON structure around queries, or the query language itself) is open; an ADR of its own designs it.
+
 ### 3. The compact graph is the prerequisite
 
 If the structure is large, lens latency is the load time of the structure. It must be small and shareable:
@@ -88,6 +99,12 @@ If the structure is large, lens latency is the load time of the structure. It mu
   `Content` is today), bounded, evictable and refilled from the store on a read (`loadProperties`). Traversals and queries run on
   the slim structure and read payload only where a predicate or a result column needs it (the property demand exists, #278). New:
   a byte budget and an eviction order for the payload, and a payload revision independent of the structure's.
+- **Content for the visualization, demanded per lens.** A lens shows more than ids and kinds: type, status, a description, a colour,
+  a symbol, temporal information (valid from, changed at) and similar fields, for rendering and for reading the view. A lens names
+  the fields it displays; they are demanded with its members and loaded progressively, like the rest of the payload, and fall
+  under the same budget. Nothing is displayed from a field that is not loaded without saying so.
+- **Edges too.** Relations carry payload and content as nodes do (a type, a status, a weight, a description, time). Everything
+  in this section applies to edges in the same way: their own lists, the same cache, the same per-lens demand of display fields.
 - **Revisions as overlays.** A revision is a base plus overlays with stable keys (ADR 0041 and the mapping of ADR 0042). A payload
   cache per revision is one more overlay on the same pattern, not a second mechanism.
 
@@ -108,13 +125,28 @@ as the revision. The adapter capability (an optional method next to `loadBlocks`
 core stays pure and the engine still never calls the adapter: the host does, as in ADR 0042, and a host whose adapter lacks the
 capability falls back to 2 and 3. Answers keep saying what they did not cover (ADR 0043 section 5, ADR 0044 section 6).
 
-### 5. Whole-graph layout stays and is not pushed further
+### 5. A lens is not the resident graph
+
+The resident graph is what the session holds; a lens is a view of part of it. The two differ and drift apart over time:
+
+- **The resident graph grows over switches.** Each new lens may demand structure and content that the earlier ones did not need,
+  and an expand adds to it. What stays resident is bounded by the budget and eviction of the session (ADR 0043 section 6 for the
+  structure, section 3 above for the payload), not by the current lens.
+- **A lens may show more than is resident.** An overlay, such as a precomputed overview or layout of the whole model, does not
+  require the whole model resident. The proposed form: load the overlay's layout for everything (positions and the grouping tree),
+  but only the top level of its groups (the top communities, the roots) as structure and content; then load members, edges and
+  content progressively as the user zooms, opens a group or expands, the same way content is demanded.
+- **Open:** whether this is the general rule (every lens starts at the top of its abstraction and loads downwards) or the
+  behaviour of overlays only; and what an overlay must carry so it is usable without the structure beneath it (group sizes,
+  aggregated edges between groups, their counts).
+
+### 6. Whole-graph layout stays and is not pushed further
 
 The layouts, the single pass and the benchmarks for a whole graph remain, keep their fingerprints and keep working in the three
 deployment modes. No new work on them is proposed for 0.17 beyond keeping them green. It is one lens: the one whose subgraph is
 everything.
 
-### 6. Success is lens latency
+### 7. Success is lens latency
 
 The measures for 0.17:
 
@@ -150,6 +182,14 @@ on the full graph.
    an unbounded budget; payload was evicted and demanded again; the structure was not touched.
 7. **Revisions.** Request: a write creating revision n+1 while a lens of revision n is open. Answer: the open lens still reads n;
    a new lens reads n+1; the shared structure is not copied (the memory of both is the base plus the delta).
+8. **An overlay without the whole model.** Request: open an overlay of the whole model. Answer: the scene of its top-level groups,
+   with the overlay's layout; the store was asked for the top level only. Opening one group answers its members and edges, at the
+   positions the overlay gave, after a demand for that group only.
+9. **Display fields of nodes and edges.** Request: a lens naming display fields (status, a colour, a time) for nodes and for
+   edges. Answer: the scene carries those fields for its members and edges; fields not yet loaded are demanded, and until then are
+   marked missing, never silently empty.
+10. **Set operations (later).** Request: a lens whose subgraph is the intersection of two query definitions. Answer: the members
+   both definitions give on the full graph.
 
 ## Alternatives considered
 
@@ -173,7 +213,7 @@ Open issues of milestone 0.17 on 2026-12-12 (`gh issue list --milestone 0.17`), 
 This ADR does not change milestones, labels or issues. "To be filed" names work no issue covers yet.
 
 **1. Foundations (compact graph, payload, overlays; first, the rest runs on them)**
-- Baseline of lens latency (section 6): to be filed; the reference for everything below
+- Baseline of lens latency (section 7): to be filed; the reference for everything below
 - #605 id interning (ADR 0048), #583 memory of a structure-only session, #600 binary graph and snapshot format (ADR 0046)
 - #521 structural sharing of chunked arrays, #550 cost of full passes over a chunked graph, #580 copy-on-write on the unbounded
   path, #528 in-place patch on the unbounded path
@@ -184,12 +224,15 @@ This ADR does not change milestones, labels or issues. "To be filed" names work 
 **2. Lens definition (subgraph, abstraction)**
 - #326 scope sessions ADR and #446 storage adapter ADR (both specified; close against ADR 0043 and 0042)
 - #607 reference storage adapter: the first store to measure lens latency against
-- Seed set plus expansion rule as a lens part (section 2): ADR to be written
+- Seed set plus expansion rule as a lens part, and the lens expression (queries with neighbours, ids and steps as queries, set
+  operations later; section 2): ADR to be written
+- Display fields of nodes and edges demanded per lens (section 3): to be filed
 - #531 carry hierarchy index and clustering across patches, #464 multiple membership, #641 drill-down level 4 and domain rules,
   #255 carried partition switch, #265 overview session follow-ups, #425 normalize commuting view edits
 
 **3. Exploration (expand, evict, pivot, continue in the store)**
 - #448 load and expand a reachable context, #447 open ends in layout and scene
+- Overlays without the whole model: top-level groups first, members and content loaded progressively (section 5): to be filed
 - #582 demand queries (stages 8b to 8f), #639 do not validate blocks of a cut round twice, #314 prebuilt traversal structures,
   #577 host functions through the demand protocol
 - Continuation in the store (section 4): adapter capability and a token bound to the query, to be filed; #607 and #282 (relational
@@ -205,6 +248,10 @@ Proposed order: 1, starting with the baseline and #605; then 2 and 3 interleaved
 against; 4 as capacity allows.
 
 ## Open questions
+
+- The form of a lens expression (section 2): JSON around queries or the query language itself; and when set operations come.
+- Overlays (section 5): top level first as the general rule, or for overlays only; what an overlay carries without its structure.
+- Which display fields a lens may name, and whether a host can declare defaults per kind (for nodes and edges).
 
 - Is the expansion rule a closed list (hops, direction, edge filter, count bound, ordering key) or a predicate in the query language?
 - Does a lens own its scope in the session (lens = scope + grouping + rendering), or does it name a scope the session holds?
