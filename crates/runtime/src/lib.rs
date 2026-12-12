@@ -1514,6 +1514,8 @@ pub(crate) fn defer_import(
 pub(crate) fn defer_prepared(mut prepared: PreparedImport) -> (Snapshot, deferred::Initial) {
     let laid_out = prepared.take_laid_out();
     let snapshot = prepared.placeholder(laid_out);
+    // (#583) The placeholder holds the whole graph (chunked); the prepared import does not hold it a second time.
+    prepared.release_whole();
     (snapshot, deferred::Initial { prepared })
 }
 
@@ -1606,6 +1608,39 @@ impl PreparedImport {
         match self {
             PreparedImport::Projected { projected, .. } => *projected = graph,
             PreparedImport::Plain { graph: slot, .. } => *slot = graph,
+        }
+    }
+
+    /// (#583) Lets go of the whole graph of a bounded import (the pending first layout of a session holds it in the placeholder
+    /// snapshot, chunked, and the import would hold it flat as well: the structure twice until the first layout).
+    pub(crate) fn release_whole(&mut self) {
+        if let Some(bounds) = self.bounds_mut() {
+            bounds.full = std::sync::Arc::new(bounds.full.shell());
+        }
+    }
+
+    /// (#583) Takes the whole graph back from the placeholder (`release_whole`), for the first layout, which records it in the
+    /// snapshot it makes (moved into chunks there: the flat copy is gone again when the layout is made).
+    pub(crate) fn restore_whole(&mut self, whole: Option<&arqlet_model::SourceGraph>) {
+        if let (Some(bounds), Some(whole)) = (self.bounds_mut(), whole) {
+            bounds.full = std::sync::Arc::new(whole.to_graph());
+        }
+    }
+
+    /// (#583) The whole graph a bounded import holds flat (`release_whole` lets it go); `None` for an import without a bound.
+    pub(crate) fn held_whole(&self) -> Option<&Graph> {
+        match self {
+            PreparedImport::Projected { bounded, .. } | PreparedImport::Plain { bounded, .. } => {
+                bounded.as_ref().map(|b| &*b.full)
+            }
+        }
+    }
+
+    fn bounds_mut(&mut self) -> Option<&mut Bounds> {
+        match self {
+            PreparedImport::Projected { bounded, .. } | PreparedImport::Plain { bounded, .. } => {
+                bounded.as_mut()
+            }
         }
     }
 

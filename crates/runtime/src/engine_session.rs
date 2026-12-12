@@ -1513,6 +1513,7 @@ impl EngineSession {
         let mut prepared = initial.prepared;
         let shell = placeholder.graph.shell();
         prepared.put_laid_out(std::mem::replace(&mut placeholder.graph, shell));
+        prepared.restore_whole(placeholder.full_graph.as_deref());
         match crate::layout_prepared_keeping(prepared) {
             Ok((mut snapshot, _)) => {
                 snapshot.revision = placeholder.revision;
@@ -1531,6 +1532,7 @@ impl EngineSession {
             }
             Err((error, mut prepared)) => {
                 placeholder.graph = prepared.take_laid_out();
+                prepared.release_whole();
                 pending.initial = Some(Box::new(crate::deferred::Initial { prepared }));
                 self.snapshot.set(placeholder);
                 self.pending = Some(pending);
@@ -2770,6 +2772,15 @@ impl EngineSession {
         // The record of a scope session (#583): the stubs and boundary entries, JSON values; not counted before.
         if let Some(partial) = &self.partial {
             parts.insert("partialScope".into(), json!(memory::partial(partial)));
+        }
+        // The whole graph a pending first layout holds beside the placeholder's (#583: none since the import lets it go).
+        if let Some(whole) = self
+            .pending
+            .as_ref()
+            .and_then(|p| p.initial.as_ref())
+            .and_then(|i| i.prepared.held_whole())
+        {
+            parts.insert("pendingImport".into(), json!(memory::graph(whole)));
         }
         parts.insert("content".into(), json!(self.content.heap_bytes()));
         parts.insert("changeLog".into(), json!(self.log.heap_estimate()));
