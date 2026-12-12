@@ -232,6 +232,8 @@ mod scope_expand;
 mod scope_labels;
 #[path = "scope_lazy.rs"]
 mod scope_lazy;
+#[path = "scope_autopage.rs"]
+mod scope_autopage;
 #[path = "scope_page.rs"]
 mod scope_page;
 #[path = "scope_query_demand.rs"]

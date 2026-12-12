@@ -1,0 +1,361 @@
+//! The automatic first page at hubs (ADR 0043 step 6d, provisional): the session option `autoPage: {above, page}` of `openScope`. An
+//! `expandScope` at a hub that brings more than `above` new members answers as the explicit request with `limit: page` would; below
+//! it, nothing changes. The graph is built by hand, so every expected value is known from its construction.
+use arqlet_runtime::engine_session::EngineSession;
+use serde_json::{json, Value};
+
+/// The hub `h` has 120 new neighbours (80 by `calls` out of it, 40 by `owns` into it, one of them with a parallel edge) and a self-loop;
+/// the small hub `s` has 30 (no more than `above`). The root `r` reaches both.
+const BIG: usize = 120;
+const SMALL: usize = 30;
+const ABOVE: usize = 50;
+const PAGE: usize = 20;
+
+fn call(request: Value) -> Value {
+    serde_json::from_str(&arqlet_runtime::dispatch(&request.to_string())).unwrap()
+}
+
+fn node(id: &str) -> Value {
+    json!({"id": id, "kind": "k", "label": id})
+}
+
+fn edge(id: &str, kind: &str, s: &str, t: &str) -> Value {
+    json!({"id": id, "kind": kind, "source": s, "target": t})
+}
+
+fn graph() -> Value {
+    let mut nodes = vec![node("r"), node("h"), node("s")];
+    let mut edges = vec![
+        edge("a-root", "calls", "r", "h"),
+        edge("a-small", "calls", "r", "s"),
+        edge("a-loop", "calls", "h", "h"),
+    ];
+    for i in 0..BIG {
+        let n = format!("n{i:03}");
+        nodes.push(node(&n));
+        if i < 80 {
+            edges.push(edge(&format!("e{i:03}"), "calls", "h", &n));
+        } else {
+            edges.push(edge(&format!("f{i:03}"), "owns", &n, "h"));
+        }
+    }
+    for i in 0..SMALL {
+        let n = format!("m{i:03}");
+        nodes.push(node(&n));
+        edges.push(edge(&format!("g{i:03}"), "calls", "s", &n));
+    }
+    edges.push(edge("e999", "owns", "n003", "h"));
+    json!({"nodes": nodes, "edges": edges})
+}
+
+fn serve(session: &mut EngineSession, request: Value, graph: &Value) -> Value {
+    let mut blocks: Vec<Value> = Vec::new();
+    for round in 0..20 {
+        let mut r = request.clone();
+        r["blocks"] = json!(blocks);
+        r["round"] = json!(round);
+        let answer = session.run_value(&r);
+        if answer["error"] != "demand" {
+            return answer;
+        }
+        let loaded = call(
+            json!({"op": "referenceBlocks", "graph": graph, "revision": 7, "demands": answer["demand"]["blocks"]}),
+        );
+        blocks.extend(loaded["blocks"].as_array().unwrap().clone());
+    }
+    panic!("the demand never ended");
+}
+
+fn scope(hops: u64) -> Value {
+    json!({"kind": "neighbourhood", "anchors": ["r"], "hops": hops})
+}
+
+fn open_request(hops: u64, extra: &Value) -> Value {
+    let mut request = json!({"op": "openScope", "open": true, "scope": scope(hops), "revision": 7, "layout": "defer", "scene": false});
+    for (k, v) in extra.as_object().unwrap() {
+        request[k] = v.clone();
+    }
+    request
+}
+
+/// A session over the scope of `r` with `hops`, with `extra` in the open request (`autoPage`, `budget`, ...).
+fn open(g: &Value, hops: u64, extra: Value) -> EngineSession {
+    let mut session = EngineSession::default();
+    let answer = serve(&mut session, open_request(hops, &extra), g);
+    assert_eq!(answer["ok"], true, "{answer}");
+    session
+}
+
+fn auto() -> Value {
+    json!({"autoPage": {"above": ABOVE, "page": PAGE}})
+}
+
+fn expand(s: &mut EngineSession, g: &Value, request: Value) -> Value {
+    let mut r = json!({"op": "expandScope", "scene": false, "layout": "defer"});
+    for (k, v) in request.as_object().unwrap() {
+        r[k] = v.clone();
+    }
+    serve(s, r, g)
+}
+
+fn ids_of(s: &mut EngineSession, what: &str) -> Vec<String> {
+    let e = s.run_value(&json!({"op": "export"}));
+    let g = &e["snapshot"]["sourceGraph"];
+    let g = if g.is_null() {
+        &e["snapshot"]["graph"]
+    } else {
+        g
+    };
+    let mut ids: Vec<String> = g[what]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn members(s: &mut EngineSession) -> Vec<String> {
+    ids_of(s, "nodes")
+}
+
+fn edges_of(s: &mut EngineSession) -> Vec<String> {
+    ids_of(s, "edges")
+}
+
+fn expansions(s: &mut EngineSession) -> Value {
+    s.run_value(&json!({"op": "export"}))["snapshot"]["partial"]["expansions"].clone()
+}
+
+fn state(v: &Value) -> Value {
+    json!({"stubs": v["stubs"], "boundary": v["boundary"], "boundaryCounts": v["boundaryCounts"],
+        "reparented": v["reparented"], "completeness": v["completeness"]})
+}
+
+#[test]
+fn at_or_below_the_threshold_the_answer_is_what_it_was() {
+    let g = graph();
+    for hops in [0, 1] {
+        let mut plain = open(&g, hops, json!({}));
+        let mut paged = open(&g, hops, auto());
+        // The small hub: 30 new members, under 50.
+        let a = expand(&mut plain, &g, json!({"at": ["s"], "hops": 1}));
+        let b = expand(&mut paged, &g, json!({"at": ["s"], "hops": 1}));
+        assert_eq!(a["ok"], true, "{a}");
+        assert!(a["page"].is_null(), "{a}");
+        assert_eq!(a, b, "hops {hops}");
+        assert_eq!(members(&mut plain), members(&mut paged));
+        assert_eq!(expansions(&mut plain), expansions(&mut paged));
+    }
+    // Exactly `above` new members is not over it: with the threshold at 30 the small hub is not paged, at 29 it is.
+    let mut at = open(&g, 1, json!({"autoPage": {"above": SMALL, "page": 10}}));
+    let a = expand(&mut at, &g, json!({"at": ["s"], "hops": 1}));
+    assert!(a["page"].is_null(), "{a}");
+    assert_eq!(a["added"]["nodes"], SMALL);
+    let mut over = open(&g, 1, json!({"autoPage": {"above": SMALL - 1, "page": 10}}));
+    let b = expand(&mut over, &g, json!({"at": ["s"], "hops": 1}));
+    assert_eq!(b["page"]["limit"], 10, "{b}");
+    assert_eq!(b["added"]["nodes"], 10);
+}
+
+#[test]
+fn above_the_threshold_the_answer_is_the_explicit_page() {
+    let g = graph();
+    // The hub is a member (hops 1) and a stub (hops 0); the demand differs, the answer does not.
+    for hops in [0, 1] {
+        let mut explicit = open(&g, hops, json!({}));
+        let mut paged = open(&g, hops, auto());
+        let a = expand(
+            &mut explicit,
+            &g,
+            json!({"at": ["h"], "hops": 1, "limit": PAGE}),
+        );
+        let b = expand(&mut paged, &g, json!({"at": ["h"], "hops": 1}));
+        assert_eq!(a["ok"], true, "{a}");
+        assert_eq!(a["page"]["limit"], PAGE);
+        assert_eq!(a["page"]["remaining"], BIG - PAGE);
+        assert_eq!(a["completeness"]["complete"], false);
+        assert_eq!(a, b, "hops {hops}");
+        assert_eq!(members(&mut explicit), members(&mut paged));
+        assert_eq!(edges_of(&mut explicit), edges_of(&mut paged));
+        assert_eq!(expansions(&mut explicit), expansions(&mut paged));
+    }
+}
+
+#[test]
+fn the_continuation_fetches_the_rest_and_the_union_is_the_unpaged_expansion() {
+    let g = graph();
+    for hops in [0, 1] {
+        let mut whole = open(&g, hops, json!({}));
+        let all = expand(&mut whole, &g, json!({"at": ["h"], "hops": 1}));
+        assert!(all["page"].is_null(), "{all}");
+        let mut paged = open(&g, hops, auto());
+        let mut answer = expand(&mut paged, &g, json!({"at": ["h"], "hops": 1}));
+        let mut pages = 1;
+        while !answer["page"]["next"].is_null() {
+            // The host continues as with any page: the page's own size, the cursor and the store revision.
+            answer = expand(
+                &mut paged,
+                &g,
+                json!({"at": ["h"], "hops": 1, "limit": answer["page"]["limit"],
+                    "after": answer["page"]["next"], "storeRevision": answer["page"]["storeRevision"]}),
+            );
+            assert_eq!(answer["ok"], true, "{answer}");
+            pages += 1;
+        }
+        assert_eq!(pages, BIG / PAGE);
+        assert_eq!(answer["page"]["remaining"], 0);
+        assert_eq!(members(&mut paged), members(&mut whole));
+        assert_eq!(edges_of(&mut paged), edges_of(&mut whole));
+        assert_eq!(state(&answer), state(&all), "hops {hops}");
+    }
+}
+
+#[test]
+fn an_explicit_request_wins_over_the_option() {
+    let g = graph();
+    let mut s = open(&g, 1, auto());
+    // A larger explicit page is not cut to the option's.
+    let big = expand(&mut s, &g, json!({"at": ["h"], "hops": 1, "limit": 100}));
+    assert_eq!(big["page"]["limit"], 100, "{big}");
+    assert_eq!(big["added"]["nodes"], 100);
+    // A page that is larger than the hub brings it all, and says so.
+    let mut t = open(&g, 1, auto());
+    let everything = expand(
+        &mut t,
+        &g,
+        json!({"at": ["h"], "hops": 1, "limit": 100_000}),
+    );
+    assert_eq!(everything["added"]["nodes"], BIG);
+    assert!(everything["page"]["next"].is_null());
+    // `maxNew` is the host's own cap: the request is read as before (refused over the cap, unpaged under it).
+    let mut u = open(&g, 1, auto());
+    let refused = expand(&mut u, &g, json!({"at": ["h"], "hops": 1, "maxNew": 50}));
+    assert_eq!(refused["error"], "expansionTooLarge", "{refused}");
+    assert_eq!(refused["wanted"], BIG);
+    let unpaged = expand(&mut u, &g, json!({"at": ["h"], "hops": 1, "maxNew": 500}));
+    assert!(unpaged["page"].is_null(), "{unpaged}");
+    assert_eq!(unpaged["added"]["nodes"], BIG);
+}
+
+#[test]
+fn the_option_does_not_apply_where_a_page_has_no_meaning() {
+    let g = graph();
+    let mut plain = open(&g, 1, json!({}));
+    let mut s = open(&g, 1, auto());
+    // hops 0 brings nothing new; hops 2 is not paged (an explicit limit is refused for it too).
+    for request in [
+        json!({"at": ["h"], "hops": 0}),
+        json!({"at": ["h"], "hops": 2}),
+    ] {
+        let a = expand(&mut plain, &g, request.clone());
+        let b = expand(&mut s, &g, request);
+        assert_eq!(a, b);
+        assert!(b["page"].is_null(), "{b}");
+    }
+    assert_eq!(members(&mut plain), members(&mut s));
+}
+
+#[test]
+fn the_page_counts_against_a_budget_as_the_explicit_page_does() {
+    let g = graph();
+    // A budget of 60 nodes: the hub's 120 neighbours do not fit, the first page of 20 does (r, h, s and the 20).
+    let mut budgeted = open(
+        &g,
+        1,
+        json!({"autoPage": {"above": ABOVE, "page": PAGE}, "budget": {"nodes": 60}}),
+    );
+    let mut explicit = open(&g, 1, json!({"budget": {"nodes": 60}}));
+    let a = expand(
+        &mut explicit,
+        &g,
+        json!({"at": ["h"], "hops": 1, "limit": PAGE}),
+    );
+    let b = expand(&mut budgeted, &g, json!({"at": ["h"], "hops": 1}));
+    assert_eq!(a["ok"], true, "{a}");
+    assert_eq!(a, b);
+    // Without the option the whole hub is refused (it does not fit, and the members that are no longer needed are not enough).
+    let mut without = open(&g, 1, json!({"budget": {"nodes": 60}}));
+    let c = expand(
+        &mut without,
+        &g,
+        json!({"at": ["h"], "hops": 1, "keep": ["h", "r", "s"]}),
+    );
+    assert_eq!(c["ok"], false, "{c}");
+}
+
+#[test]
+fn the_option_is_read_strictly_and_kept_with_the_session() {
+    let g = graph();
+    let echoed = |extra: Value| {
+        let mut s = EngineSession::default();
+        let answer = serve(&mut s, open_request(1, &extra), &g);
+        (answer, s)
+    };
+    let (none, mut s) = echoed(json!({}));
+    assert!(none["autoPage"].is_null(), "{none}");
+    assert!(s.run_value(&json!({"op": "export"}))["snapshot"]["partial"]["autoPage"].is_null());
+    // `true` is the proposed values; a missing key takes its own; `false` and `null` are off.
+    let (on, _) = echoed(json!({"autoPage": true}));
+    assert_eq!(on["autoPage"], json!({"above": 500, "page": 250}), "{on}");
+    let (half, _) = echoed(json!({"autoPage": {"above": 80}}));
+    assert_eq!(half["autoPage"], json!({"above": 80, "page": 250}), "{half}");
+    for off in [json!(false), json!(null)] {
+        let (answer, _) = echoed(json!({"autoPage": off}));
+        assert_eq!(answer["ok"], true);
+        assert!(answer["autoPage"].is_null(), "{answer}");
+    }
+    for bad in [
+        json!({"above": 0}),
+        json!({"page": 0}),
+        json!({"above": "x"}),
+        json!("yes"),
+        json!({"above": 5, "other": 1}),
+        json!(3),
+    ] {
+        let (answer, _) = echoed(json!({"autoPage": bad.clone()}));
+        let text = answer.to_string();
+        assert!(
+            answer["ok"] != true && text.contains("autoPage"),
+            "{bad}: {answer}"
+        );
+    }
+    // The option travels in the snapshot: a restored session pages the same.
+    let (_, mut s) = echoed(auto());
+    let exported = s.run_value(&json!({"op": "export"}));
+    assert_eq!(
+        exported["snapshot"]["partial"]["autoPage"],
+        json!({"above": ABOVE, "page": PAGE})
+    );
+}
+
+#[test]
+fn the_result_does_not_depend_on_the_thread_count() {
+    let g = graph();
+    let mut results: Vec<(Value, Vec<String>)> = Vec::new();
+    for threads in [1, 4] {
+        let mut s = open(&g, 1, auto());
+        let mut answer = expand(
+            &mut s,
+            &g,
+            json!({"at": ["h"], "hops": 1, "threads": threads}),
+        );
+        let first = answer.clone();
+        while !answer["page"]["next"].is_null() {
+            answer = expand(
+                &mut s,
+                &g,
+                json!({"at": ["h"], "hops": 1, "limit": PAGE, "after": answer["page"]["next"],
+                    "storeRevision": 7, "threads": threads}),
+            );
+        }
+        let refined = s.run_value(&json!({"op": "refine", "threads": threads}));
+        let scene = s.run_value(&json!({"op": "scene"}));
+        results.push((
+            json!({"first": first, "last": answer, "refine": refined, "scene": scene}),
+            members(&mut s),
+        ));
+    }
+    assert_eq!(results[0], results[1]);
+}
