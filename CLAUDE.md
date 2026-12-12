@@ -113,6 +113,28 @@ Status: all three modes are implemented in the demo and tested (`ui-regression.m
 - Public WASM functions document safety contracts in `/// # Safety` sections; follow that pattern for any new `unsafe` FFI.
 - Documentation is split by role: product requirements and status go in `docs/specification.md` (English; update its status table and next steps when a decision or capability changes), design in `docs/architecture.md`, milestones in `docs/roadmap.md`, decisions in `docs/adr/`. README stays in English.
 
+## Working rules
+
+Our own wording, inspired by [Andrej Karpathy's notes on coding with LLM agents](https://x.com/karpathy/status/2015883857489522876).
+
+- **Assumptions are stated, not hidden.**
+  - Name each assumption and each reading of an ambiguous request.
+  - When a simpler approach exists, say so, and push back when a request looks wrong.
+  - In an interactive session, ask when the answer changes what you build.
+  - A background agent that cannot ask picks the most conservative reading, goes on, and lists the assumption in its report.
+- **The smallest change that solves the task.**
+  - No features, options or abstractions that nobody asked for.
+  - No error handling for states that cannot happen.
+  - Code that could be a quarter of its length is rewritten.
+  - This complements "Keep scaffold APIs explicitly marked provisional" and "Avoid new dependencies" above.
+- **Surgical edits.**
+  - Every changed line traces back to the task.
+  - Leave neighbouring code, comments and formatting alone, and match the existing style.
+  - Remove only what your own change made unused. Mention other dead code or problems in the report instead of fixing them on the side.
+- **Goals that can be checked.**
+  - Turn a task into a check before writing code. A bug gets a failing test first; a refactor keeps the tests green before and after; a speedup gets a before-and-after measurement (see "Benchmarks").
+  - For several steps, write a short plan with the check of each step, and loop until the checks pass.
+
 ## Before you finish a change
 
 1. Run `cargo fmt --all -- --check` and the Rust checks above. For changes touching the browser, WASM, runtime protocol or demo, also run `sh apps/playground/build.sh`.
