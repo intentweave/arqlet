@@ -353,3 +353,19 @@ These are keys of an `overview` request (a lens view takes them too), not layout
 | `options.boxWidth`, `options.boxHeight` | number > 0 | 40 and 24 | The size of a leaf's box; refused without `leafShape: "box"`. One size for all leaves: the graph carries no node size the overview reads. |
 
 The boxes do not overlap (the separation sees the enclosing disc), so the packing is looser than a rectangle packing would give; rectangle-aware separation is a separate step. Not measured for speed.
+
+## Overview grouping default (ADR 0034 section 13, #530)
+
+The `overview` operation (and a lens view's overview) opens on the **containment lens** unless told otherwise: `options.containment` absent means `{split: 120}`.
+The hierarchy is the graph's containment (`parentId`); a container with more than 120 children is divided into communities that nest under it, and a graph
+without any containment is divided as `options.communities` says. This is the answer the old default gave (measured, byte for byte, on the graphs in
+[results](../benchmarks/results/lens-default-20261212.md)); it is now stated and independent of the request's `nodeBudget`.
+
+| `options.containment` | Reading |
+|---|---|
+| absent | `{split: 120}`, or `{split: N}` when the request gives `communities: N` (0: never divide) |
+| `{split: N}` | divide a container with more than N children (N at least 1) |
+| `true`, `{}` | divide none: the containment as it stands |
+| `false` | the communities mode: `options.communities` divides every container above it (the default before 2026-12-12), `communityAlgorithm`, `naming` and the other community options as before |
+
+An explicit `containment` is part of the lens's key. The playground's overview page offers the grouping as a selector (containment, communities, by kind).
