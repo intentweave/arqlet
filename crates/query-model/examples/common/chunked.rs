@@ -1,5 +1,6 @@
 //! Shared by the two measurement drivers of #521 step (d2) (`chunked_access`, native; `chunked_access_wasm`, the same operations
 //! in a WASM module that Node times): the graph, the lists in chunks of K entries, and the operations measured.
+use arqlet_model::read::LendingRead;
 use arqlet_model::{Edge, Graph, GraphRead, Node};
 use arqlet_query::{Direction, EdgeId, GraphStore, NodeId};
 use arqlet_query_model::{ModelIndex, ModelStore, Payload};
@@ -67,16 +68,24 @@ impl<const K: usize> Chunks<K> {
 }
 
 impl<const K: usize> GraphRead for Chunks<K> {
+    type NodeRef<'a>
+        = &'a Node
+    where
+        Self: 'a;
+    type EdgeRef<'a>
+        = &'a Edge
+    where
+        Self: 'a;
     fn node_count(&self) -> usize {
         self.nodes.len()
     }
     fn edge_count(&self) -> usize {
         self.edges.len()
     }
-    fn node(&self, at: usize) -> &Node {
+    fn node(&self, at: usize) -> Self::NodeRef<'_> {
         &self.nodes[at]
     }
-    fn edge(&self, at: usize) -> &Edge {
+    fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         &self.edges[at]
     }
     fn node_iter(&self) -> impl Iterator<Item = &Node> {
@@ -93,6 +102,15 @@ impl<const K: usize> GraphRead for Chunks<K> {
     }
     fn address(&self) -> usize {
         self as *const Self as usize
+    }
+}
+
+impl<const K: usize> LendingRead for Chunks<K> {
+    fn node_lent(&self, at: usize) -> &Node {
+        &self.nodes[at]
+    }
+    fn edge_lent(&self, at: usize) -> &Edge {
+        &self.edges[at]
     }
 }
 
@@ -120,7 +138,7 @@ pub fn ops_of(op: usize, nodes: usize, edges: usize, probes: usize, names: usize
 }
 
 /// One run of measure `op` over `graph` with its `index`; a checksum of what it read, so that nothing is optimised away.
-pub fn run_op<G: GraphRead>(
+pub fn run_op<G: LendingRead>(
     op: usize,
     graph: &G,
     index: &ModelIndex,

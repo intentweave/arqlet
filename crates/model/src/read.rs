@@ -5,15 +5,25 @@
 //! `GraphRead` is the small read trait the query crates are generic over; `GraphRef` is the same as a `Copy` value (a match per
 //! access) for hosts that hold either. `Whole` is the owned, shared handle of either.
 use crate::{Edge, Graph, Node, SourceGraph};
+use std::ops::Deref;
 use std::sync::Arc;
 
 /// Reads of the node and edge lists of a graph, by position. Pure; no allocation.
 pub trait GraphRead {
+    /// What `node` returns: a flat graph lends `&Node` itself (no cost), a compact one (a later step) an owned wrapper that
+    /// derefs to the decoded node. Provisional (ADR 0048, stage 2, PR 1).
+    type NodeRef<'a>: Deref<Target = Node>
+    where
+        Self: 'a;
+    /// As `NodeRef`, for edges.
+    type EdgeRef<'a>: Deref<Target = Edge>
+    where
+        Self: 'a;
     fn node_count(&self) -> usize;
     fn edge_count(&self) -> usize;
     /// The node at `at` (panics when out of range, as a slice does).
-    fn node(&self, at: usize) -> &Node;
-    fn edge(&self, at: usize) -> &Edge;
+    fn node(&self, at: usize) -> Self::NodeRef<'_>;
+    fn edge(&self, at: usize) -> Self::EdgeRef<'_>;
     /// The nodes in order.
     fn node_iter(&self) -> impl Iterator<Item = &Node>;
     fn edge_iter(&self) -> impl Iterator<Item = &Edge>;
@@ -73,6 +83,108 @@ pub trait GraphRead {
     }
 }
 
+/// A `GraphRead` whose nodes and edges are lent as `&Node` and `&Edge` (every flat or chunked graph). A reader that must hand out
+/// a borrowed `&str` of a node (the `GraphStore` of the query layer) needs this until the store trait lends through a closure
+/// (ADR 0048 stage 2, a later step).
+pub trait LendingRead: GraphRead {
+    /// The node at `at`, lent for as long as the graph is borrowed.
+    fn node_lent(&self, at: usize) -> &Node;
+    fn edge_lent(&self, at: usize) -> &Edge;
+}
+
+impl LendingRead for Graph {
+    fn node_lent(&self, at: usize) -> &Node {
+        &self.nodes[at]
+    }
+    fn edge_lent(&self, at: usize) -> &Edge {
+        &self.edges[at]
+    }
+}
+impl LendingRead for SourceGraph {
+    fn node_lent(&self, at: usize) -> &Node {
+        &self.nodes()[at]
+    }
+    fn edge_lent(&self, at: usize) -> &Edge {
+        &self.edges()[at]
+    }
+}
+impl LendingRead for GraphRef<'_> {
+    fn node_lent(&self, at: usize) -> &Node {
+        match self {
+            GraphRef::Flat(g) => &g.nodes[at],
+            GraphRef::Chunked(g) => &g.nodes()[at],
+        }
+    }
+    fn edge_lent(&self, at: usize) -> &Edge {
+        match self {
+            GraphRef::Flat(g) => &g.edges[at],
+            GraphRef::Chunked(g) => &g.edges()[at],
+        }
+    }
+}
+impl LendingRead for Whole {
+    fn node_lent(&self, at: usize) -> &Node {
+        self.graph_ref().node(at)
+    }
+    fn edge_lent(&self, at: usize) -> &Edge {
+        self.graph_ref().edge(at)
+    }
+}
+impl<T: LendingRead + ?Sized> LendingRead for &T {
+    fn node_lent(&self, at: usize) -> &Node {
+        (**self).node_lent(at)
+    }
+    fn edge_lent(&self, at: usize) -> &Edge {
+        (**self).edge_lent(at)
+    }
+}
+impl<T: LendingRead + ?Sized> LendingRead for Arc<T> {
+    fn node_lent(&self, at: usize) -> &Node {
+        (**self).node_lent(at)
+    }
+    fn edge_lent(&self, at: usize) -> &Edge {
+        (**self).edge_lent(at)
+    }
+}
+impl<T: LendingRead + ?Sized> LendingRead for Box<T> {
+    fn node_lent(&self, at: usize) -> &Node {
+        (**self).node_lent(at)
+    }
+    fn edge_lent(&self, at: usize) -> &Edge {
+        (**self).edge_lent(at)
+    }
+}
+
+/// The id of a node or edge held through its reference (`GraphRead::NodeRef`), as something that derefs to the `str`: what
+/// `ids::Table` reads (`|p| node_id(&graph, p)`). For a flat graph the reference is `&Node`, so this is a `&str` in effect.
+pub struct IdOf<R>(R);
+
+impl<R: Deref<Target = Node>> Deref for IdOf<R> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0.id
+    }
+}
+
+/// The id of the node at `at`, for `ids::Table`.
+pub fn node_id<G: GraphRead + ?Sized>(graph: &G, at: usize) -> IdOf<G::NodeRef<'_>> {
+    IdOf(graph.node(at))
+}
+
+/// The id of the edge at `at`, for `ids::Table`.
+pub struct EdgeIdOf<R>(R);
+
+impl<R: Deref<Target = Edge>> Deref for EdgeIdOf<R> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0.id
+    }
+}
+
+pub fn edge_id<G: GraphRead + ?Sized>(graph: &G, at: usize) -> EdgeIdOf<G::EdgeRef<'_>> {
+    EdgeIdOf(graph.edge(at))
+}
+
 /// Provisional: a reference value with this bit set names no node (an end or a parent whose id is not a node's). Positions are
 /// below it. A flat graph answers exactly `FOREIGN_REF`; a compact one adds an index in the low bits (a value per distinct id).
 /// **Comparing two foreign values is meaningless**: they may be equal or not for the same id, by implementer. Test with
@@ -108,16 +220,24 @@ fn position_ref_within<'a>(
 }
 
 impl GraphRead for Graph {
+    type NodeRef<'a>
+        = &'a Node
+    where
+        Self: 'a;
+    type EdgeRef<'a>
+        = &'a Edge
+    where
+        Self: 'a;
     fn node_count(&self) -> usize {
         self.nodes.len()
     }
     fn edge_count(&self) -> usize {
         self.edges.len()
     }
-    fn node(&self, at: usize) -> &Node {
+    fn node(&self, at: usize) -> Self::NodeRef<'_> {
         &self.nodes[at]
     }
-    fn edge(&self, at: usize) -> &Edge {
+    fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         &self.edges[at]
     }
     fn node_iter(&self) -> impl Iterator<Item = &Node> {
@@ -138,16 +258,24 @@ impl GraphRead for Graph {
 }
 
 impl GraphRead for SourceGraph {
+    type NodeRef<'a>
+        = &'a Node
+    where
+        Self: 'a;
+    type EdgeRef<'a>
+        = &'a Edge
+    where
+        Self: 'a;
     fn node_count(&self) -> usize {
         self.nodes().len()
     }
     fn edge_count(&self) -> usize {
         self.edges().len()
     }
-    fn node(&self, at: usize) -> &Node {
+    fn node(&self, at: usize) -> Self::NodeRef<'_> {
         &self.nodes()[at]
     }
-    fn edge(&self, at: usize) -> &Edge {
+    fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         &self.edges()[at]
     }
     fn node_iter(&self) -> impl Iterator<Item = &Node> {
@@ -168,16 +296,24 @@ impl GraphRead for SourceGraph {
 }
 
 impl<T: GraphRead + ?Sized> GraphRead for &T {
+    type NodeRef<'a>
+        = T::NodeRef<'a>
+    where
+        Self: 'a;
+    type EdgeRef<'a>
+        = T::EdgeRef<'a>
+    where
+        Self: 'a;
     fn node_count(&self) -> usize {
         (**self).node_count()
     }
     fn edge_count(&self) -> usize {
         (**self).edge_count()
     }
-    fn node(&self, at: usize) -> &Node {
+    fn node(&self, at: usize) -> Self::NodeRef<'_> {
         (**self).node(at)
     }
-    fn edge(&self, at: usize) -> &Edge {
+    fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         (**self).edge(at)
     }
     fn node_iter(&self) -> impl Iterator<Item = &Node> {
@@ -210,16 +346,24 @@ impl<T: GraphRead + ?Sized> GraphRead for &T {
 }
 
 impl<T: GraphRead + ?Sized> GraphRead for Arc<T> {
+    type NodeRef<'a>
+        = T::NodeRef<'a>
+    where
+        Self: 'a;
+    type EdgeRef<'a>
+        = T::EdgeRef<'a>
+    where
+        Self: 'a;
     fn node_count(&self) -> usize {
         (**self).node_count()
     }
     fn edge_count(&self) -> usize {
         (**self).edge_count()
     }
-    fn node(&self, at: usize) -> &Node {
+    fn node(&self, at: usize) -> Self::NodeRef<'_> {
         (**self).node(at)
     }
-    fn edge(&self, at: usize) -> &Edge {
+    fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         (**self).edge(at)
     }
     fn node_iter(&self) -> impl Iterator<Item = &Node> {
@@ -252,16 +396,24 @@ impl<T: GraphRead + ?Sized> GraphRead for Arc<T> {
 }
 
 impl<T: GraphRead + ?Sized> GraphRead for Box<T> {
+    type NodeRef<'a>
+        = T::NodeRef<'a>
+    where
+        Self: 'a;
+    type EdgeRef<'a>
+        = T::EdgeRef<'a>
+    where
+        Self: 'a;
     fn node_count(&self) -> usize {
         (**self).node_count()
     }
     fn edge_count(&self) -> usize {
         (**self).edge_count()
     }
-    fn node(&self, at: usize) -> &Node {
+    fn node(&self, at: usize) -> Self::NodeRef<'_> {
         (**self).node(at)
     }
-    fn edge(&self, at: usize) -> &Edge {
+    fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         (**self).edge(at)
     }
     fn node_iter(&self) -> impl Iterator<Item = &Node> {
@@ -325,6 +477,14 @@ impl<'a> GraphRef<'a> {
 }
 
 impl GraphRead for GraphRef<'_> {
+    type NodeRef<'a>
+        = &'a Node
+    where
+        Self: 'a;
+    type EdgeRef<'a>
+        = &'a Edge
+    where
+        Self: 'a;
     fn node_count(&self) -> usize {
         match self {
             GraphRef::Flat(g) => g.nodes.len(),
@@ -337,13 +497,13 @@ impl GraphRead for GraphRef<'_> {
             GraphRef::Chunked(g) => g.edges().len(),
         }
     }
-    fn node(&self, at: usize) -> &Node {
+    fn node(&self, at: usize) -> Self::NodeRef<'_> {
         match self {
             GraphRef::Flat(g) => &g.nodes[at],
             GraphRef::Chunked(g) => &g.nodes()[at],
         }
     }
-    fn edge(&self, at: usize) -> &Edge {
+    fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         match self {
             GraphRef::Flat(g) => &g.edges[at],
             GraphRef::Chunked(g) => &g.edges()[at],
@@ -451,19 +611,27 @@ impl Whole {
 }
 
 impl GraphRead for Whole {
+    type NodeRef<'a>
+        = &'a Node
+    where
+        Self: 'a;
+    type EdgeRef<'a>
+        = &'a Edge
+    where
+        Self: 'a;
     fn node_count(&self) -> usize {
         self.graph_ref().node_count()
     }
     fn edge_count(&self) -> usize {
         self.graph_ref().edge_count()
     }
-    fn node(&self, at: usize) -> &Node {
+    fn node(&self, at: usize) -> Self::NodeRef<'_> {
         match self {
             Whole::Flat(g) => &g.nodes[at],
             Whole::Chunked(g) => &g.nodes()[at],
         }
     }
-    fn edge(&self, at: usize) -> &Edge {
+    fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         match self {
             Whole::Flat(g) => &g.edges[at],
             Whole::Chunked(g) => &g.edges()[at],
@@ -715,6 +883,35 @@ pub(crate) mod tests {
         }
     }
 
+    /// The associated reference types lend exactly the `&Node` and `&Edge` of the lists, through every reader and wrapper, and the
+    /// id helpers for `ids::Table` read the same ids.
+    #[test]
+    fn the_reference_types_yield_the_nodes_and_edges_of_the_lists() {
+        fn same(g: &impl GraphRead, want: &Graph) {
+            for (i, n) in want.nodes.iter().enumerate() {
+                assert_eq!(&*g.node(i), n);
+                assert_eq!(&*node_id(g, i), n.id.as_str());
+            }
+            for (i, e) in want.edges.iter().enumerate() {
+                assert_eq!(&*g.edge(i), e);
+                assert_eq!(&*edge_id(g, i), e.id.as_str());
+            }
+        }
+        let flat = awkward();
+        let source = SourceGraph::from_graph(flat.clone());
+        let whole = Whole::Chunked(Arc::new(source.clone()));
+        same(&flat, &flat);
+        same(&source, &flat);
+        same(&GraphRef::Chunked(&source), &flat);
+        same(&whole, &flat);
+        same(&&flat, &flat);
+        same(&Arc::new(flat.clone()), &flat);
+        same(&Box::new(flat.clone()), &flat);
+        let at = flat.nodes.len() - 1;
+        assert_eq!(flat.node_lent(at), &flat.nodes[at]);
+        assert_eq!(whole.node_lent(at), &flat.nodes[at]);
+    }
+
     #[test]
     fn a_position_is_below_the_foreign_flag_and_a_foreign_reference_names_no_node() {
         assert!(!is_foreign_ref(0) && !is_foreign_ref(FOREIGN_REF - 1));
@@ -749,16 +946,24 @@ pub(crate) mod tests {
     }
 
     impl GraphRead for Sentinel {
+        type NodeRef<'a>
+            = &'a Node
+        where
+            Self: 'a;
+        type EdgeRef<'a>
+            = &'a Edge
+        where
+            Self: 'a;
         fn node_count(&self) -> usize {
             self.base.node_count()
         }
         fn edge_count(&self) -> usize {
             self.base.edge_count()
         }
-        fn node(&self, at: usize) -> &Node {
+        fn node(&self, at: usize) -> Self::NodeRef<'_> {
             self.base.node(at)
         }
-        fn edge(&self, at: usize) -> &Edge {
+        fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
             self.base.edge(at)
         }
         fn node_iter(&self) -> impl Iterator<Item = &Node> {

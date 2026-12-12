@@ -69,7 +69,7 @@ fn measure<T>(reps: usize, mut f: impl FnMut() -> T) -> (f64, Option<u64>) {
     (times[times.len() / 2], instructions)
 }
 
-fn run<G: GraphRead>(
+fn run<G: arqlet_model::read::LendingRead>(
     size: usize,
     variant: &str,
     graph: &G,

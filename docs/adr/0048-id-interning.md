@@ -140,8 +140,26 @@ later minor version of the format may add a front-coded section; until then the 
    overrides pins that `&T`, `Arc` and `Box` forward (`GraphRef` and `Whole` hold only types that use the defaults, so their forwarding
    is pinned by the equal answers only). Foreign values are not comparable (the flat default answers one value, the compact list one per id), and the column API has no
    way to read the id of a foreign reference: readers keep using `&Node` and `&Edge` for that until a later step adds one.
-   Next: readers that only follow references move to it (the id table, the query index), with an
-   indexed override on the flat graph, then the rest of this stage.
+   Decision 2026-12-12: the flat types keep the scanning defaults (no index inside `Graph` or `SourceGraph`, no adapter); the flat
+   form stays the oracle and the column API is used where the graph is compact.
+   PR 1 (built): `GraphRead` returns values through associated types, `type NodeRef<'a>: Deref<Target = Node>` and `EdgeRef`
+   (`crates/model/src/read.rs`): the flat and chunked types and the wrappers return exactly `&Node` and `&Edge`, so nothing
+   changes for them, and a compact graph can later return an owned wrapper. `ids::Table` reads ids through `Deref<Target = str>`
+   (a `&str` still works); `read::node_id` and `read::edge_id` give a position's id. Readers that must hand out a borrowed `&str`
+   of a node (`ModelStore` as a `GraphStore`, `query-json`) take `read::LendingRead` (`node_lent`, `edge_lent`), implemented for
+   every type that lends `&Node`; it goes when `GraphStore` lends through a closure (PR 3). The iterators (`node_iter`, ...) still yield
+   `&Node` (PR 2). No answer, snapshot or fingerprint changes.
+   Plan, accepted 2026-12-12 (each a reviewable PR, flat form unchanged):
+   2. Implement `GraphRead` for `CompactGraph` (owned wrappers; iterators by value or a lending form), with differential tests that run
+      the generic readers on the flat and the compact form of the same fixtures (unresolved ends, dangling parents, self-loops, parallel
+      edges, duplicate ids) and compare byte for byte.
+   3. Move `ModelIndex`, `GraphIds`/`Positions` and the `GraphStore` of `ModelStore` to the column API and closures where they only follow
+      references or read ids; drop `LendingRead` where nothing needs it.
+   4. Make `scope/expand.rs`, `evict.rs` and `overlay.rs` generic over `GraphRead` (or columns plus a payload accessor).
+   5. The option `graphForm: "flat" | "compact"` (default `flat`, omitted from serialized output), the environment switch for the
+      default form of a test run, and the compact base in the structure-only session; the session tests once per form, and the
+      `memory` comparison of both forms.
+   6. Delta, compaction and the binary load (section 6).
    Rest of stage 2: `GraphRead` returns values; `ChunkedVec` of compact chunks with stable keys; `SourceGraph` holds them; `flat()` and `restrict` read them.
    Needs the fingerprints, the parity and the full test suite; touches the files other open work edits (`engine_session.rs`, `scope/*`).
 3. The id table and the query index read the compact columns (compact adjacency, lever 4 of the design note); the interner shared across revisions.

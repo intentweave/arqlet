@@ -168,18 +168,24 @@ impl<'a> IdIndex<'a> {
 impl Table {
     /// The table of `len` ids, `id_of(position)` reading them; the first position of an id that repeats wins. Also the
     /// position of the first id that repeats an earlier one (if any does).
-    pub fn first<'s>(len: usize, id_of: impl Fn(usize) -> &'s str) -> (Table, Option<usize>) {
+    pub fn first<S: std::ops::Deref<Target = str>>(
+        len: usize,
+        id_of: impl Fn(usize) -> S,
+    ) -> (Table, Option<usize>) {
         Self::build_keep(len, id_of, Keep::First)
     }
 
     /// `first`, but the last position of an id that repeats wins (what collecting into a map gives).
-    pub fn last<'s>(len: usize, id_of: impl Fn(usize) -> &'s str) -> (Table, Option<usize>) {
+    pub fn last<S: std::ops::Deref<Target = str>>(
+        len: usize,
+        id_of: impl Fn(usize) -> S,
+    ) -> (Table, Option<usize>) {
         Self::build_keep(len, id_of, Keep::Last)
     }
 
-    fn build_keep<'s>(
+    fn build_keep<S: std::ops::Deref<Target = str>>(
         len: usize,
-        id_of: impl Fn(usize) -> &'s str,
+        id_of: impl Fn(usize) -> S,
         keep: Keep,
     ) -> (Table, Option<usize>) {
         assert!(len <= MAX_IDS, "more ids than an index holds");
@@ -225,7 +231,12 @@ impl Table {
     /// The table of the same list with ids added after its end (`len` ids now, the first `from` as before), the first
     /// position of an id kept. The base is shared, not copied: the new ids get a small table of their own (the tail), unless
     /// they would outnumber a quarter of the base, when everything is built anew.
-    pub fn extended<'s>(&self, len: usize, from: usize, id_of: impl Fn(usize) -> &'s str) -> Table {
+    pub fn extended<S: std::ops::Deref<Target = str>>(
+        &self,
+        len: usize,
+        from: usize,
+        id_of: impl Fn(usize) -> S,
+    ) -> Table {
         assert!(len <= MAX_IDS, "more ids than an index holds");
         debug_assert!(from <= len);
         let covered = self.tail.as_ref().map_or(from, |(f, _)| *f);
@@ -248,12 +259,12 @@ impl Table {
     /// (`remap`: the new position of an old position, `None` for one that goes), with the ids from `fresh_from` on added.
     /// The slots keep their place (it depends on the id only), so no id is hashed but the new ones: a slot is renumbered or
     /// marked gone. Built anew when the table has no room, its probes grow too long, or it is not a plain hash table.
-    pub fn renumbered<'s>(
+    pub fn renumbered<S: std::ops::Deref<Target = str>>(
         &self,
         len: usize,
         fresh_from: usize,
         remap: impl Fn(usize) -> Option<usize>,
-        id_of: impl Fn(usize) -> &'s str,
+        id_of: impl Fn(usize) -> S,
     ) -> Table {
         assert!(len <= MAX_IDS, "more ids than an index holds");
         if let (Repr::Hashed { slots, mask }, None) = (&*self.repr, &self.tail) {
@@ -291,7 +302,11 @@ impl Table {
     }
 
     /// The position of `id` in the list `id_of` reads.
-    pub fn get<'s>(&self, id: &str, id_of: impl Fn(usize) -> &'s str) -> Option<usize> {
+    pub fn get<S: std::ops::Deref<Target = str>>(
+        &self,
+        id: &str,
+        id_of: impl Fn(usize) -> S,
+    ) -> Option<usize> {
         if let Some(p) = repr_get(&self.repr, id, &id_of) {
             return Some(p);
         }
@@ -325,13 +340,21 @@ impl Table {
     }
 
     /// The positions of the distinct ids (the first of each) ordered by id; for a caller that needs the order of ids.
-    pub fn positions_by_id<'s>(&self, len: usize, id_of: impl Fn(usize) -> &'s str) -> Vec<usize> {
+    pub fn positions_by_id<S: std::ops::Deref<Target = str>>(
+        &self,
+        len: usize,
+        id_of: impl Fn(usize) -> S,
+    ) -> Vec<usize> {
         let (sorted, _) = sort_positions(len, &id_of, Keep::First);
         sorted.into_iter().map(|p| p as usize).collect()
     }
 }
 
-fn repr_get<'s>(repr: &Repr, id: &str, id_of: &impl Fn(usize) -> &'s str) -> Option<usize> {
+fn repr_get<S: std::ops::Deref<Target = str>>(
+    repr: &Repr,
+    id: &str,
+    id_of: &impl Fn(usize) -> S,
+) -> Option<usize> {
     match repr {
         Repr::Hashed { slots, mask } => {
             let h = hash_id(id);
@@ -342,14 +365,14 @@ fn repr_get<'s>(repr: &Repr, id: &str, id_of: &impl Fn(usize) -> &'s str) -> Opt
                 if p == EMPTY {
                     return None;
                 }
-                if p != GONE && t == tag && id_of(p as usize) == id {
+                if p != GONE && t == tag && *id_of(p as usize) == *id {
                     return Some(p as usize);
                 }
                 at = (at + 1) & mask;
             }
         }
         Repr::Sorted(order) => order
-            .binary_search_by(|&p| id_of(p as usize).cmp(id))
+            .binary_search_by(|&p| (*id_of(p as usize)).cmp(id))
             .ok()
             .map(|k| order[k] as usize),
     }
@@ -357,15 +380,15 @@ fn repr_get<'s>(repr: &Repr, id: &str, id_of: &impl Fn(usize) -> &'s str) -> Opt
 
 /// Puts position `position` into the table unless an equal id sits in it (then keeps that one, or replaces it when `replace`).
 /// `Ok(Some(p))`: the position of the equal id. `Err`: a probe went past `MAX_RUN`.
-fn place<'s>(
+fn place<S: std::ops::Deref<Target = str>>(
     slots: &mut [(u32, u32)],
     mask: usize,
-    id_of: &impl Fn(usize) -> &'s str,
+    id_of: &impl Fn(usize) -> S,
     position: u32,
     replace: bool,
 ) -> Result<Option<u32>, ()> {
     let id = id_of(position as usize);
-    let h = hash_id(id);
+    let h = hash_id(&id);
     let tag = (h >> 32) as u32;
     let mut at = (h as usize) & mask;
     for _ in 0..MAX_RUN {
@@ -374,7 +397,7 @@ fn place<'s>(
             slots[at] = (tag, position);
             return Ok(None);
         }
-        if p != GONE && t == tag && id_of(p as usize) == id {
+        if p != GONE && t == tag && *id_of(p as usize) == *id {
             if replace {
                 slots[at] = (tag, position);
             }
@@ -405,18 +428,22 @@ fn longest_run(slots: &[(u32, u32)]) -> usize {
 
 /// The positions ordered by id, one for each distinct id (its first or last position), and the position of the first id that
 /// repeats an earlier one.
-fn sort_positions<'s>(
+fn sort_positions<S: std::ops::Deref<Target = str>>(
     len: usize,
-    id_of: &impl Fn(usize) -> &'s str,
+    id_of: &impl Fn(usize) -> S,
     keep: Keep,
 ) -> (Vec<u32>, Option<usize>) {
     let mut order: Vec<u32> = (0..len as u32).collect();
-    order.sort_unstable_by(|&a, &b| id_of(a as usize).cmp(id_of(b as usize)).then(a.cmp(&b)));
+    order.sort_unstable_by(|&a, &b| {
+        (*id_of(a as usize))
+            .cmp(&*id_of(b as usize))
+            .then(a.cmp(&b))
+    });
     let mut kept: Vec<u32> = Vec::with_capacity(order.len());
     let mut repeat: Option<usize> = None;
     for &p in &order {
         match kept.last_mut() {
-            Some(q) if id_of(*q as usize) == id_of(p as usize) => {
+            Some(q) if *id_of(*q as usize) == *id_of(p as usize) => {
                 // Positions of one id come in ascending order, so every later one has an equal id before it.
                 repeat = Some(repeat.map_or(p as usize, |r| r.min(p as usize)));
                 if keep == Keep::Last {
