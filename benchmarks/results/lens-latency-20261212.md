@@ -12,8 +12,8 @@ this file; it is the reference for later budgets, not a result. Native only, no 
   `crates/runtime/examples/scopes_memory.rs`, `benchmarks/README.md` "Lens latency"). The commit with the driver was made after the run;
   between the run and the commit only `cargo fmt` changed the source.
 - **Commands:** `scopes_memory ops 6 lens` (synthetic fixture, seed 586, scale 1.0: 176,000 nodes, 385,605 edges, the #586 graph) and
-  `GRAPH_FILE=benchmarks/datasets/code-10000.json scopes_memory ops 6 lens` (`benchmarks/overview/generate.py` output: 10,000 nodes,
-  15,111 resolved edges of 15,205; 94 unresolved ones left out). 6 repetitions per case, one fresh session per repetition; the order of the
+  `GRAPH_FILE=benchmarks/datasets/code-10000.json scopes_memory ops 6 lens` (`python3 benchmarks/overview/generate.py --nodes 10000 --seed 1 --out benchmarks/datasets/code-10000.json`, sha-256 `2fe8e1c65fd4a909c26f1bd3bb486a87847191b6781b9b89836c84830afd233b`, confirmed by regenerating: 10,000 nodes,
+  15,111 resolved edges of 15,205; 94 unresolved ones left out). 6 repetitions per case, one fresh session per repetition (n per row: see Tables); the order of the
   three groupings rotates by repetition, so each grouping is first, second and third twice. Columns: median, min, max of 6.
 - **Through:** `EngineSession::run_value` (the session's `dispatch`), one request after the other. The host is the reference store
   (`Synth::block`, in memory, indexed): it answers the demand rounds and its time is `hostMs`, outside the engine's `ms`.
@@ -24,7 +24,7 @@ this file; it is the reference for later budgets, not a result. Native only, no 
 
 - `openScope`: the scope is declared and its structure demanded (rounds served by the host), **no layout, no scene** (`layout: "defer"`).
 - `firstScene`: `{"op":"scene"}` on that session: the layout and the scene of the scope. **First lens = openScope + hostMs + firstScene** (noted after the row).
-- `overviewFirst(g)`: the first `overview` request on the session, which **carries the member graph in the request** (parse included), with grouping g.
+- `overviewFirst(g)`: the first `overview` request on the session, which **carries the member graph in the request** as a `serde_json::Value` through `run_value` (graph ingestion and grouping; no JSON text parse is timed, a host sending JSON text would see more), with grouping g.
   The overview takes its graph from the request, not from the scope: a lens over a scope is not built (ADR 0049 section 1, part 1 is new). So
   "switch" below is the overview's switch of grouping on a graph the session holds, not a switch on the scope's structure.
 - `switch(g, first time)`: a following overview request without graph, grouping g not computed before in this session. `switch(g, back, cached)`: g again after it was computed.
@@ -34,11 +34,11 @@ this file; it is the reference for later budgets, not a result. Native only, no 
 
 ## Tables
 
-## /tmp/lens-synth.jsonl
-uptime before: 23:28  up 3 days,  3:37, 3 users, load averages: 8,39 7,88 6,48
-{'graphFile': None, 'nodes': 176000, 'edges': 385605, 'seed': 586, 'scale': 1.0, 'reps': 6, 'build': 'release'}
+Columns: engine ms (median, min, max of n runs), host ms, demand rounds, total memory, bytes per resident node. n is 6 per row, except `switch(g, first time)` n=4 and `switch(g, back, cached)` n=2 per grouping (the grouping order rotates over the 6 repetitions).
 
-** subtree, 3000 members load 6.16
+### Synthetic fixture (`lens-latency-20261212-synthetic.jsonl`)
+
+#### subtree, 3000 members (load average at start: 6.16)
 | phase | ms median | min | max | host ms median | rounds | total MiB | B/node |
 |---|--:|--:|--:|--:|--:|--:|--:|
 | evictScope | 52.0 | 51.3 | 171.2 |  |  | 83.6 | 29208 |
@@ -56,7 +56,7 @@ uptime before: 23:28  up 3 days,  3:37, 3 users, load averages: 8,39 7,88 6,48
 | switch(flat, back, cached) | 0.9 | 0.9 | 0.9 |  |  | 85.5 | 29872 |
 | switch(flat, first time) | 71.0 | 70.6 | 72.1 |  |  | 84.8 | 29650 |
 
-** subtree small, 500 members load 5.99
+#### subtree small, 500 members (load average at start: 5.99)
 | phase | ms median | min | max | host ms median | rounds | total MiB | B/node |
 |---|--:|--:|--:|--:|--:|--:|--:|
 | evictScope | 11.8 | 11.2 | 12.8 |  |  | 12.5 | 26170 |
@@ -74,7 +74,7 @@ uptime before: 23:28  up 3 days,  3:37, 3 users, load averages: 8,39 7,88 6,48
 | switch(flat, back, cached) | 0.2 | 0.2 | 0.2 |  |  | 12.8 | 26808 |
 | switch(flat, first time) | 13.2 | 13.0 | 13.7 |  |  | 12.7 | 26593 |
 
-** neighbourhood 2 hops, 91 members load 5.99
+#### neighbourhood 2 hops, 91 members (load average at start: 5.99)
 | phase | ms median | min | max | host ms median | rounds | total MiB | B/node |
 |---|--:|--:|--:|--:|--:|--:|--:|
 | evictScope | 6.6 | 6.5 | 6.9 |  |  | 5.7 | 65708 |
@@ -91,12 +91,9 @@ uptime before: 23:28  up 3 days,  3:37, 3 users, load averages: 8,39 7,88 6,48
 | switch(containment, first time) | 9.0 | 8.8 | 9.4 |  |  | 5.7 | 66194 |
 | switch(flat, back, cached) | 0.0 | 0.0 | 0.0 |  |  | 5.8 | 66457 |
 | switch(flat, first time) | 9.2 | 8.8 | 9.4 |  |  | 5.7 | 66194 |
-uptime after: 23:29  up 3 days,  3:38, 3 users, load averages: 5,99 7,23 6,33
-## /tmp/lens-code10k.jsonl
-uptime before: 23:29  up 3 days,  3:38, 3 users, load averages: 5,99 7,23 6,33
-{'graphFile': 'code-10000.json', 'nodes': 10000, 'edges': 15111, 'seed': 586, 'scale': 1.0, 'reps': 6, 'build': 'release'}
+### code-10000 (`lens-latency-20261212-code-10000.jsonl`)
 
-** subtree, 2373 members load 5.75
+#### subtree, 2373 members (load average at start: 5.75)
 | phase | ms median | min | max | host ms median | rounds | total MiB | B/node |
 |---|--:|--:|--:|--:|--:|--:|--:|
 | evictScope | 6.4 | 6.1 | 7.4 |  |  | 8.5 | 3777 |
@@ -114,7 +111,7 @@ uptime before: 23:29  up 3 days,  3:38, 3 users, load averages: 5,99 7,23 6,33
 | switch(flat, back, cached) | 0.3 | 0.3 | 0.4 |  |  | 9.4 | 4174 |
 | switch(flat, first time) | 128.4 | 126.2 | 302.1 |  |  | 9.1 | 4042 |
 
-** neighbourhood 2 hops, 37 members load 5.75
+#### neighbourhood 2 hops, 37 members (load average at start: 5.75)
 | phase | ms median | min | max | host ms median | rounds | total MiB | B/node |
 |---|--:|--:|--:|--:|--:|--:|--:|
 | evictScope | 0.5 | 0.5 | 0.6 |  |  | 0.5 | 13391 |
@@ -131,15 +128,13 @@ uptime before: 23:29  up 3 days,  3:38, 3 users, load averages: 5,99 7,23 6,33
 | switch(containment, first time) | 2.2 | 2.2 | 2.4 |  |  | 0.5 | 13641 |
 | switch(flat, back, cached) | 0.0 | 0.0 | 0.0 |  |  | 0.5 | 13800 |
 | switch(flat, first time) | 2.2 | 2.2 | 2.3 |  |  | 0.5 | 13641 |
-uptime after: 23:29  up 3 days,  3:38, 3 users, load averages: 5,75 7,16 6,31
 
 ## Reading (this file's numbers only)
 
 - First lens on the 3,000-member subtree is dominated by the layout of the scene (6.2 s median of 7.4 s), not by the structure (open 1.1 s, 21 rounds); the
   500-member subtree takes 0.46 s, the 91-member neighbourhood 30 ms. The 2,373-member subtree of code-10000: 0.70 s (layout 0.63 s). The layout is the
   load-sensitive part (max 10.1 s against min 7.4 s over 6 runs).
-- Switching the grouping costs about as much as the overview's first request (71 to 98 ms for 3,000 members, 9 ms for 91), because a grouping not computed
-  before is computed; a grouping already in the session returns in under 1 ms. That is a cache hit, not a switch of lens.
+- Switching the grouping costs about as much as the overview's first request (71 to 98 ms for 3,000 members, 9 ms for 91), (the reason is not verified); a grouping already in the session returns in under 1 ms. That is a cache hit, not a switch of lens.
 - Expand, evict and a query pivot on a resident scope are small beside the first lens: 71 / 52 / 24 ms for the 3,000-member subtree, 12 / 7 / 3 ms for the neighbourhood.
 - Memory per resident member is 12 to 29 KB on the synthetic graph (ids of 60 to 200 characters) and 1.4 to 4 KB on code-10000 (ids of 7 characters), with the
   rest of the session in it; the small neighbourhoods show 13 to 68 KB because fixed session parts are spread over few members.

@@ -2199,9 +2199,15 @@ fn part_lens(c: &Ctx) {
                 json!({"kind": "subtree", "root": h.nodes[r as usize].id}),
                 m,
             ));
+        } else {
+            println!(
+                "{}",
+                json!({"part": "lens", "noCase": name, "reason": format!("no tree of 20 to {target} members")})
+            );
         }
     }
     let mut rng = Rng(646);
+    let mut found = false;
     for _ in 0..20_000 {
         let a = rng.below(h.nodes.len());
         if !(3..=6).contains(&h.degree(a)) {
@@ -2214,8 +2220,15 @@ fn part_lens(c: &Ctx) {
                 json!({"kind": "neighbourhood", "anchors": [h.nodes[a].id], "hops": 2}),
                 m,
             ));
+            found = true;
             break;
         }
+    }
+    if !found {
+        println!(
+            "{}",
+            json!({"part": "lens", "noCase": "neighbourhood", "reason": format!("no node of degree 3 to 6 with 30 to {max} members within 2 hops in 20,000 draws")})
+        );
     }
     for (name, scope, members) in &cases {
         let runs: Vec<Value> = (0..c.reps)
