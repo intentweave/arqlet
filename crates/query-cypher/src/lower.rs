@@ -575,9 +575,6 @@ impl Lowering<'_> {
         }
     }
 
-    /// A `WHERE`: kept as a filter unless it is always true (#411). A condition that holds for every row (a constant such as
-    /// `1 = 1`, `x IS NOT NULL` of a variable the pattern binds to a node or relationship, or such a term of an `AND`) is
-    /// left out, so that it does not stand between the step and the projection that a fast plan needs to see.
     /// The path predicates of the `WHERE` of a `MATCH` whose pattern is a `shortestPath` or `allShortestPaths` (the operation
     /// is in `self.ops[start..]`), for the search to use (#518). The `WHERE` stays as a filter after the search, so a mistake
     /// here can lose rows but never add one.
@@ -680,6 +677,9 @@ impl Lowering<'_> {
         }
     }
 
+    /// A `WHERE`: kept as a filter unless it is always true (#411). A condition that holds for every row (a constant such as
+    /// `1 = 1`, `x IS NOT NULL` of a variable the pattern binds to a node or relationship, or such a term of an `AND`) is
+    /// left out, so that it does not stand between the step and the projection that a fast plan needs to see.
     fn filter(&mut self, e: Expr) {
         let e = self.simplify(e);
         if !matches!(e, Expr::Literal(Value::Bool(true))) {
