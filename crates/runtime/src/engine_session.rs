@@ -2061,6 +2061,12 @@ impl EngineSession {
             ),
             None => None,
         };
+        // ADR 0043 step 6d: the automatic first page at hubs.
+        let auto_page = match v.get("autoPage") {
+            Some(a) => crate::scope::expand::stored_auto_page(a)
+                .map_err(|m| format!("openScope: autoPage: {m}"))?,
+            None => None,
+        };
         let cap = crate::scope::Cap {
             view: Some(crate::MAX_VIEW_LIMIT),
             budget_nodes: budget
@@ -2076,6 +2082,7 @@ impl EngineSession {
         let mut partial =
             crate::scope::partial_of(&scoped).ok_or("openScope answered without a scope")?;
         // Step 6: a budget. The declared scope is what a session never holds less than, so a scope that does not fit is refused.
+        partial.auto_page = auto_page;
         let mut size = None;
         if let Some(budget) = budget {
             let nodes: Vec<arqlet_model::Node> =
@@ -2133,6 +2140,9 @@ impl EngineSession {
         }
         if let Some(budget) = self.partial.as_ref().and_then(|p| p.budget.clone()) {
             answer["budget"] = budget;
+        }
+        if let Some(auto_page) = self.partial.as_ref().and_then(|p| p.auto_page.clone()) {
+            answer["autoPage"] = auto_page;
         }
         Ok(answer)
     }

@@ -745,10 +745,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     ...(blocks?.length ? {blocks} : {}), ...(round !== undefined ? {round} : {}), ...(maxDemand !== undefined ? {maxDemand} : {}),
     ...(revision !== undefined ? {revision} : {}), ...(storeRevision !== undefined ? {storeRevision} : {})});
   const openScope = (scope, init = {}) => {
-    const {options, layout, scene, budget, signal} = init;
+    const {options, layout, scene, budget, autoPage, signal} = init;
     if (!resident) return Promise.resolve({ok: false, error: 'openScope needs a resident session'});
     return enqueue(() => call(scopeRequest('openScope', {open: true, scope, ...(options ? {options} : {}),
-      ...(layout ? {layout} : {}), ...(budget ? {budget} : {}), ...(scene === false ? {scene: false} : {})}, init), {signal}));
+      ...(layout ? {layout} : {}), ...(budget ? {budget} : {}), ...(scene === false ? {scene: false} : {}),
+      ...(autoPage !== undefined ? {autoPage} : {})}, init), {signal}));
   };
   const expandScope = (options = {}, init = {}) => {
     const {signal} = init;

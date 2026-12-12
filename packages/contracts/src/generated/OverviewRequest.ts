@@ -5,6 +5,7 @@ import type { LensDefinition } from "./LensDefinition";
 import type { OverBudget } from "./OverBudget";
 import type { OverviewIntent } from "./OverviewIntent";
 import type { OverviewLayoutOptions } from "./OverviewLayoutOptions";
+import type { OverviewLeafShape } from "./OverviewLeafShape";
 import type { OverviewStart } from "./OverviewStart";
 import type { OverviewVersion } from "./OverviewVersion";
 
@@ -85,6 +86,13 @@ expand?: Array<string>,
  * request as stale (`stale: true`) when another overview was accepted since.
  */
 refines?: OverviewVersion,
+/**
+ * Provisional (#532, ADR 0034 section 14): `"box"` draws the leaves as boxes without ports or rows (`Overview::box_width`
+ * and `box_height`; the leaf's `r` is the half diagonal), merges parallel edges of one direction into one with a count, and turns
+ * `edgeData` on unless the request says otherwise. `"disc"` (the default, omitted) is as before. Not combined with `edgeIds` and
+ * the option `nodeRadius`.
+ */
+leafShape?: OverviewLeafShape,
 /**
  * Worker threads (native only); the answer is the same for any number.
  */

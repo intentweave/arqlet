@@ -293,6 +293,10 @@ const changed = {
   ],
 };
 requests.push(['overview with edge data', {op: 'overview', graph: changed, edgeData: true}]);
+// Leaves as boxes (#532, ADR 0034 section 14): the half diagonal as radius, merged parallel edges with counts, the same natively and in WASM.
+requests.push(['overview with boxes', {op: 'overview', graph: changed, leafShape: 'box'}]);
+requests.push(['overview with boxes of another size, 4 threads', {op: 'overview', graph: changed, leafShape: 'box', options: {boxWidth: 60, boxHeight: 10}, threads: 4}]);
+requests.push(['overview with boxes, cut by a node budget', {op: 'overview', graph: changed, leafShape: 'box', nodeBudget: 300}]);
 // The edges' ids (#241), alone and with the edge data: strings in the answer, in the same order natively and in WASM.
 requests.push(['overview with edge ids', {op: 'overview', graph: changed, edgeIds: true}]);
 requests.push(['overview with edge ids and edge data, continued by id', {op: 'overview', graph: changed, edgeIds: true, edgeData: true, start: {nodes: places}, threads: 4}]);
@@ -337,6 +341,12 @@ requests.push(
   ['overview within a node budget, edge data, 4 threads', {op: 'overview', graph: large, nodeBudget: 400, edgeData: true, threads: 4}],
   ['overview within a node budget, one container opened', {op: 'overview', graph: large, nodeBudget: 400, expand: [budgeted.ids[budgeted.cut.collapsed[0]], 'nope']}],
   ['overview within a node budget below the roots', {op: 'overview', graph: large, nodeBudget: 3, edgeData: true}],
+  // A second partition (#296, ADR 0034 section 17): colours by kind and by an ancestor, the purity of each cluster, the same
+  // within a node budget, and the purity by the naming rule (counts and divisions, byte order of the values).
+  ['overview coloured by kind', {op: 'overview', graph: large, options: {colorBy: 'kind'}}],
+  ['overview coloured by depth, 4 threads', {op: 'overview', graph: large, options: {colorBy: 'depth:1'}, threads: 4}],
+  ['overview coloured by kind within a node budget', {op: 'overview', graph: large, options: {colorBy: 'kind'}, nodeBudget: 400}],
+  ['overview purity by the naming rule', {op: 'overview', graph: large, options: {naming: 'property:kind'}}],
   ['overview refined from a node budget, continued by id', {op: 'overview', graph: large, nodeBudget: 2000, start: {nodes: budgetedPlaces, carry: true}}],
 );
 // Switching between two partitions from the old places (#239): the leaves of every container in groups of the host,
@@ -1001,6 +1011,72 @@ let pageDiffer = 0;
   });
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${pageDiffer ? 'DIFFERENT' : 'same     '} paged expansion (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
+// Automatic first page at hubs (ADR 0043 step 6d, provisional): a session opened with `autoPage` pages an unpaged expansion at the hub,
+// the continuation with the page's cursor, an explicit larger `limit` that wins. Same bytes in WASM, the native command and Node, and the
+// unpaged request answers as the explicit `limit` request does in a session without the option.
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const degree = new Map();
+  for (const e of base.edges) if (e.target && e.source !== e.target) for (const n of [e.source, e.target]) degree.set(n, (degree.get(n) ?? 0) + 1);
+  const hub = [...degree.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0][0];
+  const scope = {kind: 'neighbourhood', anchors: [hub], hops: 0};
+  const resolve = (request, send) => {
+    let blocks = [];
+    for (let round = 0; round < 8; round++) {
+      const answer = send({...request, blocks, round});
+      if (answer.error !== 'demand') return {blocks, round, answer};
+      blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
+    }
+    throw new Error('the demand never ended');
+  };
+  const opening = resolve({op: 'openScope', scope, revision: 1}, nativeCall);
+  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, scene: false, autoPage: {above: 1, page: 1}};
+  const request = {op: 'expandScope', at: [hub], hops: 1, scene: false};
+  // The demands of each step are answered once, in a probe session, so the script carries the blocks it needs.
+  const probe = wasmText.open();
+  const send = r => JSON.parse(wasmText.session(probe, JSON.stringify(r)));
+  send(open);
+  const page1 = resolve(request, send);
+  const cursor = page1.answer.page?.next;
+  const next = {...request, limit: 1, after: cursor, storeRevision: 1};
+  const page2 = resolve(next, send);
+  const all = resolve({...request, limit: 100000}, send);
+  wasmText.close(probe);
+  const script = [
+    open,
+    {...request, blocks: page1.blocks, round: page1.round},
+    {...next, blocks: page2.blocks, round: page2.round},
+    {...request, limit: 100000, blocks: all.blocks, round: all.round},
+    {op: 'export'},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(r => wasmText.session(handle, JSON.stringify(r)));
+  wasmText.close(handle);
+  const plain = wasmText.open();
+  wasmText.session(plain, JSON.stringify({...open, autoPage: undefined}));
+  const explicit = wasmText.session(plain, JSON.stringify({...script[1], limit: 1}));
+  wasmText.close(plain);
+  const lines = [{session: 'open'}, ...script.map(r => ({session: 1, request: r}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const r of script) viaNode.push(await session.text(JSON.stringify(r)));
+    await session.close();
+  }
+  const parsed = wasmAnswers.map(a => JSON.parse(a));
+  if (parsed[1].page?.limit !== 1 || !cursor || parsed[1].added?.nodes !== 1 || parsed[2].page?.limit !== 1 || explicit !== wasmAnswers[1]) {
+    pageDiffer++; console.error(`auto page: not answered as expected: ${wasmAnswers.slice(1, 4).map(a => a.slice(0, 120)).join(' | ')}`);
+  }
+  script.forEach((r, i) => {
+    if (binary[i] !== wasmAnswers[i]) { pageDiffer++; console.error(`auto page: native command and WASM differ: ${r.op} #${i}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { pageDiffer++; console.error(`auto page: native Node module and WASM differ: ${r.op} #${i}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${pageDiffer ? 'DIFFERENT' : 'same     '} auto page at a hub (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
 // A subtree scope (#448 step 5a, provisional): the demand with `children: true`, the open, the expansion at the child stubs (patch
 // path and fresh layout), a block of another store revision, a restore of the expanded scope. Every answer text must be the same

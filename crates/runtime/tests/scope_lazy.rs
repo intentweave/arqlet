@@ -52,7 +52,9 @@ fn serve(s: &mut EngineSession, request: Value, graph: &Value) -> (Value, usize)
 }
 
 fn open(s: &mut EngineSession, graph: &Value, scope: Value, extra: Value) -> (Value, usize) {
-    let mut request = json!({"op": "openScope", "open": true, "scope": scope, "revision": 7});
+    // The default automatic page (ADR 0043 step 6d) is off here: these tests are of the unpaged expansion and its refusals.
+    let mut request =
+        json!({"op": "openScope", "open": true, "scope": scope, "revision": 7, "autoPage": false});
     for (k, v) in extra.as_object().unwrap() {
         request[k] = v.clone();
     }

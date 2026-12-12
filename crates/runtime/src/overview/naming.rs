@@ -89,36 +89,47 @@ pub(super) fn cluster_labels(
             overview::cluster_labels_with(h, labels, &NamingRule::HubsExcluded { hub: &hub })
         }
         Rule::Parent | Rule::Property(_) => {
-            // The index of every source node by id, to find a parent (the last of equal ids, as the model resolves them).
-            let by_id: std::collections::BTreeMap<&str, usize> = source
-                .nodes
-                .iter()
-                .enumerate()
-                .map(|(i, n)| (n.id.as_str(), i))
-                .collect();
+            let by_id = id_index(source);
             let value = |i: usize| -> Option<String> {
                 if i >= known {
                     return None;
                 }
-                let node = &source.nodes[i];
-                let parent = |node: &arqlet_model::Node| {
-                    node.parent_id.as_deref().map(|p| {
-                        by_id
-                            .get(p)
-                            .map_or_else(|| p.to_string(), |&at| name_of(source, at))
-                    })
-                };
-                match rule {
-                    Rule::Parent => parent(node),
-                    Rule::Property(key) => match key.as_str() {
-                        "kind" => Some(node.kind.clone()),
-                        "label" => Some(name_of(source, i)),
-                        _ => node.parent_id.clone(),
-                    },
-                    Rule::HubsExcluded => None,
-                }
+                value_of(rule, source, &by_id, i)
             };
             overview::cluster_labels_with(h, labels, &NamingRule::MostCommon { value: &value })
         }
+    }
+}
+
+/// The index of every source node by id (the last of equal ids, as the model resolves them), to find a parent.
+pub(super) fn id_index(source: &Graph) -> std::collections::BTreeMap<&str, usize> {
+    source
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect()
+}
+
+/// The value of source node `i` under a rule that is a partition (`parent`, `property:<key>`), `None` for another rule or no value.
+pub(super) fn value_of(
+    rule: &Rule,
+    source: &Graph,
+    by_id: &std::collections::BTreeMap<&str, usize>,
+    i: usize,
+) -> Option<String> {
+    let node = &source.nodes[i];
+    match rule {
+        Rule::Parent => node.parent_id.as_deref().map(|p| {
+            by_id
+                .get(p)
+                .map_or_else(|| p.to_string(), |&at| name_of(source, at))
+        }),
+        Rule::Property(key) => match key.as_str() {
+            "kind" => Some(node.kind.clone()),
+            "label" => Some(name_of(source, i)),
+            _ => node.parent_id.clone(),
+        },
+        Rule::HubsExcluded => None,
     }
 }

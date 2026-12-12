@@ -1451,6 +1451,7 @@ pub(crate) fn partial_of(answer: &Value) -> Option<PartialScope> {
         expansions: Vec::new(),
         budget: None,
         evictions: Vec::new(),
+        auto_page: None,
     })
 }
 
@@ -1541,6 +1542,9 @@ pub(crate) fn check_partial_shape(snapshot: &Value) -> Result<(), String> {
     if let Some(b) = r.get("budget").filter(|x| !x.is_null()) {
         evict::parse_budget(b).map_err(|m| format!("load: partial.budget: {m}"))?;
     }
+    if let Some(a) = r.get("autoPage").filter(|x| !x.is_null()) {
+        expand::parse_auto_page(a).map_err(|m| format!("load: partial.autoPage: {m}"))?;
+    }
     if let Some(list) = r.get("evictions").filter(|x| !x.is_null()) {
         if !list.as_array().is_some_and(|l| evictions_shaped(l)) {
             return Err(EVICTIONS_SHAPE.into());
@@ -1557,6 +1561,9 @@ pub(crate) fn validate_partial(p: &PartialScope, graph: &Graph) -> Result<(), St
     }
     if let Some(b) = &p.budget {
         evict::parse_budget(b).map_err(|m| format!("load: partial.budget: {m}"))?;
+    }
+    if let Some(a) = &p.auto_page {
+        expand::parse_auto_page(a).map_err(|m| format!("load: partial.autoPage: {m}"))?;
     }
     if !evictions_shaped(&p.evictions) {
         return Err(EVICTIONS_SHAPE.into());
