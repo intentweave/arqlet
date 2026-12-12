@@ -2220,6 +2220,10 @@ fn scoped_answer(
     )?;
     let mut answer = outcome.answer;
     if answer["ok"] == json!(false) {
+        // The left-out set of a page is of this store revision (the host sends it back, and a changed store makes it `stale`).
+        if answer["demand"]["leftOut"].is_object() {
+            answer["demand"]["leftOut"]["storeRevision"] = partial.store_revision.clone();
+        }
         return Ok(answer);
     }
     if answer["explain"] == json!(true) {
@@ -2236,8 +2240,16 @@ fn scoped_answer(
     if watched.outside.get() && c["complete"] == json!(true) {
         c["complete"] = json!(false);
         c["reason"] = json!("properties");
+    } else if watched.outside.get() && c["page"]["left"].as_u64().unwrap_or(0) > 0 {
+        // A page that read a property of a node outside the session: an absent value is not a null (`IS NULL`, `<>`, `NOT =` on it
+        // can add rows), so nothing is claimed of the rows, and both reasons are named.
+        c["rows"] = json!("unknown");
+        c["reasons"] = json!(["demandSize", "properties"]);
     }
     c["storeRevision"] = partial.store_revision.clone();
+    if c["page"]["next"].is_object() {
+        c["page"]["next"]["storeRevision"] = partial.store_revision.clone();
+    }
     c["rounds"] = json!(v["round"].as_u64().unwrap_or(0));
     c["loaded"] = json!({"nodes": overlay.loaded_nodes, "edges": overlay.loaded_edges});
     Ok(answer)

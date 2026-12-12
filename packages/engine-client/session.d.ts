@@ -368,7 +368,26 @@ export interface QueryInit {
    * `shortestPath` picks may differ. A query needs a total `ORDER BY` for an identical sequence. `explain` with `demand` is
    * refused.
    */
-  demand?: {structure: true; maxDemand?: number};
+  demand?: {
+    structure: true;
+    maxDemand?: number;
+    /**
+     * Provisional (ADR 0044 addendum, the first page): `'page'` answers a demand over `maxDemand` with its first `maxDemand` ids
+     * (in id order) instead of `demandTooLarge`; the answer is marked incomplete (`reason: 'demandSize'`, `page`). `'refuse'`
+     * (default) is today's refusal. In page mode `maxDemand` defaults to 1 000 (not 10 000). `leftOut`, `after` and `maxLeftOut`
+     * need `'page'`. The host drives the loop itself: `session.js` has no helper for `leftOut` yet (`queryWith` is stage 8f).
+     */
+    onTooLarge?: 'refuse' | 'page';
+    /**
+     * The `demand.leftOut` of the last demand answer of the page: send it back, unchanged, with the next round. `storeRevision` and
+     * `q` are required: a token without them, or of another query, is an error; another store revision is `stale`.
+     */
+    leftOut?: ScopePageLeftOut;
+    /** The `page.next` of a marked answer, for the next page (a larger part, not a slice); same rules as `leftOut`. */
+    after?: ScopePageNext;
+    /** The most ids a left-out set may hold (default 10 000; also at most 1 MiB of ids); over it: `leftOutTooLarge`. */
+    maxLeftOut?: number;
+  };
   /** With `demand`: the adjacency blocks the host loaded so far (all of them, every round); they serve this request only. */
   blocks?: ScopeBlock[];
   /**
@@ -475,6 +494,25 @@ export interface QueryAnswer {
 
 export type ReadAnswer<T> = ({ok: true} & T & {completeness?: ScopeCompleteness}) | {ok: false; error: string};
 
+/** Provisional (ADR 0044 addendum): the ids a page left out of its demand, carried between the rounds of the page. */
+export interface ScopePageLeftOut {
+  n: number;
+  ids: string[];
+  /** The store revision the set was made at: required in a request. */
+  storeRevision: number | string;
+  /** A hash of the query text the set was made for: required in a request. */
+  q: string;
+}
+
+/** Provisional (ADR 0044 addendum): the cursor of the next page. */
+export interface ScopePageNext {
+  n: number;
+  /** The store revision the page was made at: required in a request. */
+  storeRevision: number | string;
+  /** A hash of the query text: required in a request. */
+  q: string;
+}
+
 /**
  * Provisional (#448, ADR 0043 step 2): on the reads (`neighbourhood`, `details`, `find`, `trace`, `query`) of a session opened on a
  * scope (`openScope`): whether the answer is complete or cut by the scope's boundary. Absent in a full session.
@@ -489,13 +527,20 @@ export interface ScopeCompleteness {
    * are those of the nodes the session holds, `rows: 'subset'`) or `properties` (the query read a property of a node outside the
    * scope, which is not the session's content).
    */
-  reason?: 'boundary' | 'scope' | 'scan' | 'properties';
+  reason?: 'boundary' | 'scope' | 'scan' | 'properties' | 'demandSize';
   /**
-   * Provisional (ADR 0044, 8a): with `reason: 'scan'`: `subset` (a plan with no aggregation, `OPTIONAL MATCH`, `LIMIT`, `SKIP`,
+   * Provisional (ADR 0044, 8a and the first page): with `reason: 'scan'` or `'demandSize'`: `subset` (a plan with no aggregation, `OPTIONAL MATCH`, `LIMIT`, `SKIP`,
    * `shortestPath` or `EXISTS`: every row is one of the full graph's) or `unknown` (any other plan: nothing is claimed about
-   * the rows; stage 8c refuses or demands it).
+   * the rows; stage 8c refuses or demands it). A page that also read a property outside the session is always `unknown`.
    */
   rows?: 'subset' | 'unknown';
+  /** Provisional (ADR 0044 addendum): when a page has two reasons (`['demandSize', 'properties']`), both; `reason` is the first. */
+  reasons?: Array<'demandSize' | 'properties'>;
+  /**
+   * Provisional (ADR 0044 addendum): with `demand.onTooLarge: 'page'`. `left` ids were left out of the page and read as open ends
+   * (`leftIds`: the first 32); `next` is the cursor for `demand.after`. Absent `left` ids, `{n, left: 0}` on a later page.
+   */
+  page?: {n: number; left: number; limit?: number; leftIds?: string[]; next?: ScopePageNext};
   /** Provisional (ADR 0044, 8a): the round of the request (the rounds of demand before it). */
   rounds?: number;
   /** Provisional (ADR 0044, 8a): what the request's blocks carry. */
@@ -554,6 +599,8 @@ export interface ScopeSpec {
 export interface ScopeDemand {
   blocks: Array<{on: 'adjacency'; ids: string[]; direction: 'both'}>;
   round: number;
+  /** Provisional (ADR 0044 addendum), a query with `demand.onTooLarge: 'page'`: the ids left out so far; send it back as `demand.leftOut`. */
+  leftOut?: ScopePageLeftOut;
 }
 
 /**

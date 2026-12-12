@@ -88,6 +88,13 @@ pub struct PartialEnds {
 /// With `complete: true` the rows are those of the full graph up to row order and tie-breaks (the overlay orders by id, the full
 /// graph by store order): a total `ORDER BY` gives the identical sequence. Only the first of the reasons (`scan`, `properties`)
 /// is named.
+///
+/// Provisional (ADR 0044, addendum "the first page"): with `demand.onTooLarge: "page"` a demand over `maxDemand` is not refused:
+/// the first `maxDemand` ids in id order are demanded, the others are left out of the page and carried in the demand answer as
+/// `demand.leftOut = {n, ids}` (the host sends it back as `demand.leftOut`); their open ends are read and not demanded. The page
+/// ends when nothing else is demanded, and its answer has `completeness: {complete: false, reason: "demandSize", rows: "subset" |
+/// "unknown", page: {n, limit, left, leftIds, next: {n}}}`; `demand.after: next` asks for the next page. Without the key the
+/// refusal is unchanged.
 pub fn run_partial(
     graph: &impl GraphRead,
     payload: &dyn PayloadSource,
@@ -504,22 +511,35 @@ fn run_with(
     if store.ignored_payload() > 0 {
         answer["ignoredContent"] = json!(store.ignored_payload());
     }
-    if let Some((_, anchors, _)) = &structure {
+    if let Some((request, anchors, _)) = &structure {
         // No open end was read: the rows are what the graph the run saw holds. They are the full graph's unless a scan ranged over
         // the nodes of a part (the runtime adds the revision, the rounds and what it loaded). Over a scan the rows are a subset of
         // the full graph's only for a monotone plan; with an aggregation, `OPTIONAL MATCH`, `LIMIT`, `SKIP`, `shortestPath` or an
         // existence test, a missing node can change a row or add one, so nothing is claimed ("unknown", a known 8a gap: stage 8c
-        // refuses or demands it).
-        answer["completeness"] = if anchors.unanchored {
-            let rows = if anchors.non_monotone {
-                "unknown"
-            } else {
-                "subset"
-            };
-            json!({"complete": false, "rows": rows, "reason": "scan"})
+        // refuses or demands it). The same holds for the ids a page left out (`onTooLarge: "page"`): the run read their open ends.
+        let class = if anchors.non_monotone {
+            "unknown"
+        } else {
+            "subset"
+        };
+        let left = request.left_read.borrow();
+        let mut record = if !left.is_empty() {
+            json!({"complete": false, "rows": class, "reason": "demandSize"})
+        } else if anchors.unanchored {
+            json!({"complete": false, "rows": class, "reason": "scan"})
         } else {
             json!({"complete": true})
         };
+        if request.paging && (!left.is_empty() || request.page > 1) {
+            record["page"] = if left.is_empty() {
+                json!({"n": request.page, "left": 0})
+            } else {
+                json!({"n": request.page, "limit": request.max_ids, "left": left.len(),
+                       "leftIds": left.iter().take(32).collect::<Vec<_>>(),
+                       "next": {"n": request.page, "q": request.query_hash}})
+            };
+        }
+        answer["completeness"] = record;
     }
     Ok(Outcome {
         answer,
@@ -538,36 +558,159 @@ struct StructureRequest {
     /// The most ids one demand may name.
     max_ids: usize,
     round: u64,
+    /// `onTooLarge: "page"` (ADR 0044, addendum "the first page"): a demand over `max_ids` is cut to its first `max_ids` ids instead
+    /// of refused.
+    paging: bool,
+    /// The page the request is for (1 for the first), from `leftOut.n` or `after.n + 1`.
+    page: u64,
+    /// The ids earlier rounds of the page left out (`leftOut.ids`): their open ends are read and not demanded.
+    left_out: BTreeSet<String>,
+    /// Set by `structure_demand` when the run reads no more to demand: the left-out ids it still read as open ends, or that
+    /// the graph neither has nor certified absent (a plan that names them, or a forged set).
+    left_read: std::cell::RefCell<Vec<String>>,
+    /// The most ids (and bytes of ids) a left-out set may hold; over it the page answers `leftOutTooLarge`.
+    max_left: usize,
+    /// A hash of the query text, carried in the page's tokens so that a token of another query is refused.
+    query_hash: String,
 }
 
-/// `demand: {structure: true, maxDemand?}` and `round`. The other keys of the ADR's request (`maxRounds`, `maxOverlay`) are stage
-/// 8b: a request that names them is refused, not ignored.
+/// The most ids of a left-out set unless the request says `demand.maxLeftOut` (provisional).
+pub const DEFAULT_MAX_LEFT_OUT: usize = 10_000;
+/// The most bytes of ids in a left-out set (provisional).
+pub const MAX_LEFT_OUT_BYTES: usize = 1 << 20;
+/// The default `maxDemand` of a page when the request names none (provisional; a sweep on an idle machine is open).
+pub const DEFAULT_PAGE_DEMAND: usize = 1_000;
+/// The largest page number a token may carry.
+const MAX_PAGE_NUMBER: u64 = 1_000_000;
+
+/// FNV-1a over the query text, in `u64` (identical on every platform), as 16 hex digits.
+fn query_hash(v: &Value) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in v["query"].as_str().unwrap_or_default().bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// `demand: {structure: true, maxDemand?, onTooLarge?, leftOut?, after?}` and `round`. The other keys of the ADR's request
+/// (`maxRounds`, `maxOverlay`) are stage 8b: a request that names them is refused, not ignored. `leftOut` and `after` (the first
+/// page's state and cursor, see [`run_partial`]) are only good with `onTooLarge: "page"`.
 fn structure_request(v: &Value) -> Result<StructureRequest, String> {
     let demand = v
         .get("demand")
         .filter(|d| !d.is_null())
         .and_then(Value::as_object)
         .ok_or("query `demand` must be an object ({structure: true, maxDemand?})")?;
-    if let Some(key) = demand
-        .keys()
-        .find(|k| !matches!(k.as_str(), "structure" | "maxDemand"))
-    {
+    if let Some(key) = demand.keys().find(|k| {
+        !matches!(
+            k.as_str(),
+            "structure" | "maxDemand" | "onTooLarge" | "leftOut" | "after" | "maxLeftOut"
+        )
+    }) {
+        // The text of 8a, unchanged: a request without the page keys is refused with the same bytes as before.
         return Err(format!(
             "query demand.{key} is not supported yet (stage 8a takes `structure` and `maxDemand`)"
         ));
     }
+    let paging = match demand.get("onTooLarge") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(s)) if s == "refuse" => false,
+        Some(Value::String(s)) if s == "page" => true,
+        Some(_) => return Err("query demand.onTooLarge must be \"refuse\" or \"page\"".into()),
+    };
     let max_ids = match demand.get("maxDemand") {
+        None | Some(Value::Null) if paging => DEFAULT_PAGE_DEMAND,
         None | Some(Value::Null) => 10_000,
         Some(n) => n
             .as_u64()
             .ok_or("query demand.maxDemand must be a whole number")?
             .min(usize::MAX as u64) as usize,
     };
+    let present = |key: &str| demand.get(key).filter(|d| !d.is_null());
+    if !paging
+        && (present("leftOut").is_some()
+            || present("after").is_some()
+            || present("maxLeftOut").is_some())
+    {
+        return Err(
+            "query demand.leftOut, demand.after and demand.maxLeftOut need demand.onTooLarge: \"page\""
+                .into(),
+        );
+    }
+    let max_left = match present("maxLeftOut") {
+        None => DEFAULT_MAX_LEFT_OUT,
+        Some(n) => n
+            .as_u64()
+            .ok_or("query demand.maxLeftOut must be a whole number")?
+            .min(usize::MAX as u64) as usize,
+    };
+    let query_hash = query_hash(v);
+    // A token (`leftOut`, `after`) names the store revision it was made at (compared by the runtime), the query it was made for,
+    // and its page number (bounded: a client's number is not trusted).
+    let token = |token: &Value, what: &str| -> Result<u64, String> {
+        if token.get("storeRevision").is_none_or(Value::is_null) {
+            return Err(format!("query demand.{what}.storeRevision is required"));
+        }
+        if token.get("q").and_then(Value::as_str) != Some(query_hash.as_str()) {
+            return Err(format!(
+                "query demand.{what} is of another query (its `q` is not this query's)"
+            ));
+        }
+        let n = token
+            .get("n")
+            .and_then(Value::as_u64)
+            .filter(|n| (1..=MAX_PAGE_NUMBER).contains(n))
+            .ok_or_else(|| {
+                format!("query demand.{what}.n must be a whole number from 1 to {MAX_PAGE_NUMBER}")
+            })?;
+        Ok(n)
+    };
+    if paging && max_ids == 0 {
+        return Err(
+            "query demand.onTooLarge: \"page\" needs demand.maxDemand of at least 1".into(),
+        );
+    }
+    let mut page = 1;
+    let mut left_out = BTreeSet::new();
+    if let Some(after) = present("after") {
+        page = token(after, "after")? + 1;
+    }
+    // With both, the left-out set wins: it is the state of the page being built, the cursor only starts it.
+    if let Some(left) = present("leftOut") {
+        page = token(left, "leftOut")?;
+        let ids = left
+            .get("ids")
+            .and_then(Value::as_array)
+            .ok_or("query demand.leftOut.ids must be a list of ids")?;
+        if ids.len() > max_left {
+            return Err(format!(
+                "query demand.leftOut holds {} ids, over the limit of {max_left} (maxLeftOut)",
+                ids.len()
+            ));
+        }
+        for id in ids {
+            left_out.insert(
+                id.as_str()
+                    .ok_or("query demand.leftOut.ids must be a list of ids")?
+                    .to_string(),
+            );
+        }
+    }
     let round = match v.get("round") {
         None | Some(Value::Null) => 0,
         Some(n) => n.as_u64().ok_or("query round must be a whole number")?,
     };
-    Ok(StructureRequest { max_ids, round })
+    Ok(StructureRequest {
+        max_ids,
+        round,
+        paging,
+        page,
+        left_out,
+        left_read: Default::default(),
+        max_left,
+        query_hash,
+    })
 }
 
 /// The demand of a run on a partial graph (stage 8a), or `None` when it read no open end and every id the plan names is known: the
@@ -593,21 +736,52 @@ fn structure_demand(
             .filter(|id| !store.has_node(id) && !ends.absent.contains(*id))
             .cloned(),
     );
+    // The first page: ids an earlier round of the page left out are read and not demanded; what is still open of them is told.
+    let mut left_out = request.left_out.clone();
+    if request.paging {
+        ids.retain(|id| !left_out.contains(id));
+    }
     if ids.is_empty() {
+        // What a left-out id still stands for: an open end the run read, or an id the graph neither has nor certified absent (a plan
+        // that names it, or an id nobody can vouch for: the answer must not be complete then).
+        let mut read = frontier
+            .nodes
+            .iter()
+            .map(|n| store.node_id(*n).to_string())
+            .filter(|id| left_out.contains(id))
+            .collect::<BTreeSet<_>>();
+        read.extend(
+            left_out
+                .iter()
+                .filter(|id| !store.has_node(id) && !ends.absent.contains(*id))
+                .cloned(),
+        );
+        *request.left_read.borrow_mut() = read.into_iter().collect();
         return None;
     }
-    if ids.len() > request.max_ids {
-        return Some(json!({
-            "ok": false,
-            "error": "demandTooLarge",
-            "message": "the demand is over the limit; nothing is loaded",
-            "demandSize": ids.len(),
-            "maxDemand": request.max_ids,
-            "steps": steps,
-        }));
+    let mut size = ids.len();
+    if size > request.max_ids {
+        if !request.paging {
+            return Some(json!({
+                "ok": false,
+                "error": "demandTooLarge",
+                "message": "the demand is over the limit; nothing is loaded",
+                "demandSize": size,
+                "maxDemand": request.max_ids,
+                "steps": steps,
+            }));
+        }
+        // The first `max_ids` ids in id order are demanded, the rest are left out of this page.
+        let cut = ids
+            .iter()
+            .nth(request.max_ids)
+            .cloned()
+            .expect("more than max_ids ids");
+        let rest = ids.split_off(&cut);
+        left_out.extend(rest);
+        size = ids.len();
     }
-    let size = ids.len();
-    Some(json!({
+    let mut answer = json!({
         "ok": false,
         "error": "demand",
         "demand": {
@@ -616,7 +790,26 @@ fn structure_demand(
         },
         "demandSize": size,
         "steps": steps,
-    }))
+    });
+    if !left_out.is_empty() {
+        let bytes: usize = left_out.iter().map(String::len).sum();
+        if left_out.len() > request.max_left || bytes > MAX_LEFT_OUT_BYTES {
+            return Some(json!({
+                "ok": false,
+                "error": "leftOutTooLarge",
+                "message": "the ids this page leaves out are over the limit; ask with a smaller query or a larger maxLeftOut",
+                "leftOut": left_out.len(),
+                "maxLeftOut": request.max_left,
+                "leftOutBytes": bytes,
+                "maxLeftOutBytes": MAX_LEFT_OUT_BYTES,
+                "demandSize": size,
+                "steps": steps,
+            }));
+        }
+        answer["demand"]["leftOut"] =
+            json!({"n": request.page, "ids": left_out, "q": request.query_hash});
+    }
+    Some(answer)
 }
 
 /// What the request asks of a demand: the limits and the round.
