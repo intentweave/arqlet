@@ -61,6 +61,15 @@ links: Array<number>,
  */
 busLines?: Array<OverviewBusLine>, stats: OverviewStats,
 /**
+ * Provisional (#532, ADR 0034 section 14), for a request with `leafShape: "box"`: the width of each node's box, indexed as
+ * `ids`; 0 for a container (a disc). A leaf's `r` is the half diagonal of its box.
+ */
+boxWidth?: Array<number>,
+/**
+ * Provisional (#532): the height of each node's box, as `box_width`.
+ */
+boxHeight?: Array<number>,
+/**
  * Provisional, for a request with `edgeData`: the edge kinds in order of first use.
  */
 edgeKinds?: Array<string>,

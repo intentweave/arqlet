@@ -342,3 +342,14 @@ Measured on the frozen inputs (`benchmarks/results/ports-candidate-20261021T1400
 the optimized view is better in 12 of 16 cases, equal in 4 (where the symmetric pipeline won), and worse in none.
 Bends drop in most cases. Plain optimized placement without the candidate, which had been worse in four cases, is no longer
 the published result.
+
+## Overview: leaves as boxes (#532, ADR 0034 section 14; provisional, opt-in)
+
+These are keys of an `overview` request (a lens view takes them too), not layout options of a snapshot.
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `leafShape` | `"disc"`, `"box"` | `"disc"` (omitted) | `"box"` draws the leaves of the overview as boxes without ports, rows or routed bends, a level between the clusters and the full layered view. The answer has `boxWidth` and `boxHeight` (indexed as `ids`; 0 for a container, which stays a disc), a leaf's `r` is the half diagonal of its box (so the arrangement is that of discs of that radius), and the edges stay index pairs, straight between the places: parallel edges of one direction become one with their count in `edgeWeight`, the two directions stay two edges, a self-loop stays one. `edgeData` is on unless the request sets it (an explicit `false` gives merged edges without a count). Not combined with `edgeIds` or the option `nodeRadius`. Unset or `"disc"`: answers are byte-identical to before. |
+| `options.boxWidth`, `options.boxHeight` | number > 0 | 40 and 24 | The size of a leaf's box; refused without `leafShape: "box"`. One size for all leaves: the graph carries no node size the overview reads. |
+
+The boxes do not overlap (the separation sees the enclosing disc), so the packing is looser than a rectangle packing would give; rectangle-aware separation is a separate step. Not measured for speed.

@@ -78,6 +78,13 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             "referenceEdges" => {
                 reference_edges_option(value)?;
             }
+            // Provisional (#532): the size of a leaf's box, read below with `leafShape`.
+            "boxWidth" | "boxHeight" => {
+                value
+                    .as_f64()
+                    .filter(|x| x.is_finite() && *x > 0.)
+                    .ok_or_else(|| format!("Overview option {key} must be a number > 0"))?;
+            }
             "chains" => {
                 options.chains = value
                     .as_bool()
@@ -124,7 +131,55 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             _ => return Err(format!("Unknown overview option: {key}")),
         }
     }
+    // Provisional (#532): a leaf drawn as a box takes the disc that encloses it as its radius.
+    match leaf_box_of(v)? {
+        Some((width, height)) => {
+            if o.contains_key("nodeRadius") {
+                return Err("Overview leafShape box does not combine with nodeRadius: the box gives the radius".into());
+            }
+            options.node_radius = box_radius(width, height);
+        }
+        None => {
+            for key in ["boxWidth", "boxHeight"] {
+                if o.contains_key(key) {
+                    return Err(format!("Overview option {key} needs leafShape box"));
+                }
+            }
+        }
+    }
     Ok(options)
+}
+
+/// Provisional (#532, ADR 0034 section 14): the default size of a leaf's box.
+const BOX_WIDTH: f64 = 40.;
+const BOX_HEIGHT: f64 = 24.;
+
+/// Provisional (#532): the box of a leaf when the request says `leafShape: "box"` (its width and height, from the options
+/// `boxWidth` and `boxHeight`); `None` for discs (`"disc"`, null or left out).
+fn leaf_box_of(v: &Value) -> Result<Option<(f64, f64)>, String> {
+    match v.get("leafShape") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s == "disc" => Ok(None),
+        Some(Value::String(s)) if s == "box" => {
+            let size = |key: &str, default: f64| {
+                v["options"]
+                    .get(key)
+                    .and_then(Value::as_f64)
+                    .unwrap_or(default)
+            };
+            Ok(Some((
+                size("boxWidth", BOX_WIDTH),
+                size("boxHeight", BOX_HEIGHT),
+            )))
+        }
+        Some(_) => Err("Overview leafShape must be \"disc\" or \"box\"".into()),
+    }
+}
+
+/// The radius of the disc that encloses a box (its half diagonal).
+fn box_radius(width: f64, height: f64) -> f64 {
+    use arqlet_model::math::PortableMath;
+    width.p_hypot(height) / 2.
 }
 
 /// Provisional (#211): the work budget of a request (`workBudget`) and what to do when it runs out (`overBudget`).
@@ -1486,6 +1541,13 @@ fn lay_out(
     let mut over: Vec<i64> = Vec::new();
     // `edgeData`: each edge's kind and weight in the answer.
     let edge_data = edge_data_of(v)?;
+    let leaf_box = leaf_box_of(v)?;
+    if leaf_box.is_some() && flag_of(v, "edgeIds")? {
+        return Err(
+            "Overview leafShape box does not combine with edgeIds: a merged edge has no single id"
+                .into(),
+        );
+    }
     // `containerStats` (#236): the inner-edge share and modularity per container, of the hierarchy alone.
     let container_stats = flag_of(v, "containerStats")?.then(|| stats_of(h));
     // `busRows`: the members of every node of shape `busLine`, from the resolved edges (other buses left out).
@@ -1761,6 +1823,8 @@ fn lay_out(
             overlaps: count(o.overlaps),
             references: reference_count,
         },
+        box_width: leaf_box.map(|(w, _)| leaf_column(h, w)),
+        box_height: leaf_box.map(|(_, hgt)| leaf_column(h, hgt)),
         edge_kinds,
         edge_kind,
         edge_weight,
@@ -1784,8 +1848,45 @@ fn lay_out(
     }
     // The nodes the budget left out leave the answer; a session keeps the places of all of them (radius -1 for those).
     let full = plan.map(|plan| plan.apply(&mut overview, h, levels.len(), edge_data));
+    if leaf_box.is_some() {
+        merge_parallel_edges(&mut overview);
+    }
     arqlet_model::clock::mark("arrays", t_arrays);
     Ok((overview, full))
+}
+
+/// Provisional (#532): one size per node, `size` for a leaf and 0 for a container.
+fn leaf_column(h: &overview::Hierarchy, size: f64) -> Vec<f64> {
+    h.children
+        .iter()
+        .map(|c| if c.is_empty() { round(size) } else { 0. })
+        .collect()
+}
+
+/// Provisional (#532): edges between the same two nodes in the same direction become one edge: the kind of the first, the weights
+/// added (when the answer has them), in the order of the first. The two directions stay two edges and a self-loop stays one.
+fn merge_parallel_edges(o: &mut Overview) {
+    let mut at: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
+    let (mut edges, mut kinds, mut weights): (Vec<u32>, Vec<u32>, Vec<u32>) =
+        (Vec::new(), Vec::new(), Vec::new());
+    for (k, pair) in o.edges.chunks_exact(2).enumerate() {
+        let weight = o.edge_weight.as_ref().map_or(1, |w| w[k]);
+        match at.get(&(pair[0], pair[1])) {
+            Some(&pos) => weights[pos] = weights[pos].saturating_add(weight),
+            None => {
+                at.insert((pair[0], pair[1]), weights.len());
+                edges.extend([pair[0], pair[1]]);
+                kinds.push(o.edge_kind.as_ref().map_or(0, |ks| ks[k]));
+                weights.push(weight);
+            }
+        }
+    }
+    if o.edge_kind.is_some() {
+        o.edge_kind = Some(kinds);
+        o.edge_weight = weights.iter().any(|&w| w > 1).then_some(weights);
+    }
+    o.stats.edges = (edges.len() / 2) as u32;
+    o.edges = edges;
 }
 
 /// Whether a request is answered with positions only: `positionsOnly`, and not `shownBy` (the mapping depends on the
@@ -1920,7 +2021,11 @@ fn compact_ignored(overview: &mut Overview, samples: usize) {
 
 /// The `edgeData` of a request.
 fn edge_data_of(v: &Value) -> Result<bool, String> {
-    flag_of(v, "edgeData")
+    // Provisional (#532): leaves as boxes turn it on when the request does not say (an explicit false is honoured).
+    match v.get("edgeData") {
+        None | Some(Value::Null) => Ok(leaf_box_of(v)?.is_some()),
+        _ => flag_of(v, "edgeData"),
+    }
 }
 
 /// A flag of a request (false when left out or null).

@@ -77,6 +77,14 @@ communityResolution?: number,
  */
 containment?: OverviewContainment,
 /**
+ * Provisional (#532, ADR 0034 section 14): the width of a leaf's box (40) with the request's `leafShape: "box"`; > 0.
+ */
+boxWidth?: number,
+/**
+ * Provisional (#532): the height of a leaf's box (24), as `box_width`.
+ */
+boxHeight?: number,
+/**
  * Provisional (#464, ADR 0034 section 15): `"attributed"` draws an edge at the references with the deepest common group,
  * once; needs a list of paths in `groups`. `"none"` (the default, omitted) draws every edge at the primary place.
  */

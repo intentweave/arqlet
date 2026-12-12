@@ -4640,6 +4640,15 @@ pub struct Overview {
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<OverviewBusLine>>"))]
     pub bus_lines: Vec<OverviewBusLine>,
     pub stats: OverviewStats,
+    /// Provisional (#532, ADR 0034 section 14), for a request with `leafShape: "box"`: the width of each node's box, indexed as
+    /// `ids`; 0 for a container (a disc). A leaf's `r` is the half diagonal of its box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub box_width: Option<Vec<f64>>,
+    /// Provisional (#532): the height of each node's box, as `box_width`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub box_height: Option<Vec<f64>>,
     /// Provisional, for a request with `edgeData`: the edge kinds in order of first use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -5619,10 +5628,28 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub refines: Option<OverviewVersion>,
+    /// Provisional (#532, ADR 0034 section 14): `"box"` draws the leaves as boxes without ports or rows (`Overview::box_width`
+    /// and `box_height`; the leaf's `r` is the half diagonal), merges parallel edges of one direction into one with a count, and turns
+    /// `edgeData` on unless the request says otherwise. `"disc"` (the default, omitted) is as before. Not combined with `edgeIds` and
+    /// the option `nodeRadius`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub leaf_shape: Option<OverviewLeafShape>,
     /// Worker threads (native only); the answer is the same for any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub threads: Option<u32>,
+}
+
+/// Provisional (#532, ADR 0034 section 14): how the leaves of an overview are drawn.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum OverviewLeafShape {
+    /// A disc of the leaf radius (the default; omitted).
+    Disc,
+    /// A box of `boxWidth` by `boxHeight` (40 by 24), without ports or rows.
+    Box,
 }
 
 /// Provisional (ADR 0034, #356): a lens, a named and reusable definition of how to show the same model: a grouping
@@ -5806,6 +5833,14 @@ pub struct OverviewLayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub containment: Option<OverviewContainment>,
+    /// Provisional (#532, ADR 0034 section 14): the width of a leaf's box (40) with the request's `leafShape: "box"`; > 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub box_width: Option<f64>,
+    /// Provisional (#532): the height of a leaf's box (24), as `box_width`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub box_height: Option<f64>,
     /// Provisional (#464, ADR 0034 section 15): `"attributed"` draws an edge at the references with the deepest common group,
     /// once; needs a list of paths in `groups`. `"none"` (the default, omitted) draws every edge at the primary place.
     #[serde(default, skip_serializing_if = "Option::is_none")]

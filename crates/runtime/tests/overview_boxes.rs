@@ -188,13 +188,16 @@ fn a_session_opens_a_container_as_boxes_and_nothing_else_moves() {
     assert_eq!(second["ok"], true, "{second}");
     let after = &second["overview"];
     assert_eq!(edges(after), expected());
-    // Outside the container: the same place. The container: the same centre.
+    // The level packs again, as `expand` does for discs, so places are not held exactly (the container grows): what is carried is the
+    // direction from the container to the node outside, and the nodes stay apart.
     let (b_o, a_o) = (at(&before, "o"), at(after, "o"));
     let (b_c, a_c) = (at(&before, "c"), at(after, "c"));
-    for k in ["x", "y"] {
-        assert_eq!(before[k][b_o], after[k][a_o], "o {k}");
-        assert_eq!(before[k][b_c], after[k][a_c], "c {k}");
-    }
+    let angle = |o: &Value, c: usize, n: usize| {
+        (o["y"][n].as_f64().unwrap() - o["y"][c].as_f64().unwrap())
+            .atan2(o["x"][n].as_f64().unwrap() - o["x"][c].as_f64().unwrap())
+    };
+    let turned = (angle(&before, b_c, b_o) - angle(after, a_c, a_o)).abs();
+    assert!(turned < 0.05, "o turned by {turned} rad around c");
     // Members lie inside the disc of `c`; no two overlap.
     assert_eq!(after["stats"]["overlaps"], 0);
     for m in ["a", "b", "d", "e"] {

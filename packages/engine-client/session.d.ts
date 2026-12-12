@@ -1076,7 +1076,9 @@ export interface OverviewSession {
    * paths in `groups`) draws an edge at the reference of a node whose group is deepest in common with the other end, once and in its logical direction (default `'none'`: every
    * edge at the primary place); `stats.references` counts the reference leaves in `stats.nodes`. `focus` on a reference id anchors that reference's place (it needs an earlier place
    * of that id); `details` and `find` on a lens view answer for the node of a reference, with `place` naming the reference. A node with places in a group and in an ancestor or
-   * descendant of it is refused. */
+   * descendant of it is refused. Provisional (ADR 0034 section 14, #532): `leafShape: 'box'` draws the leaves as boxes without ports or rows (`boxWidth` and `boxHeight` in the answer, sizes
+   * from `options.boxWidth` and `options.boxHeight`, default 40 by 24; a leaf's `r` is the half diagonal; parallel edges of one direction are merged with their count in `edgeWeight`, `edgeData` implied; not with `edgeIds`
+   * or `options.nodeRadius`). */
   layOut(request?: OverviewSessionRequest): Promise<OverviewAnswer>;
   /** Provisional: the paths between two nodes of the overview's graph, read only (`GraphTrace`). */
   trace(from: string, to: string, init?: {mode?: 'shortest' | 'all'; edgeKinds?: string[]}): Promise<ReadAnswer<GraphTrace>>;
