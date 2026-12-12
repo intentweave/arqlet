@@ -776,6 +776,26 @@ stubs, boundary, `evictions`, `reparented` and sizes of ten evictions and budget
   and layout of the members that go), which this step does not touch. The per-member byte figures and the pinned set are not kept between requests:
   they would have to be maintained by every writer of the scope (`expandScope`, `evictScope`, `load`) and the profile does not show them as the cost.
 
+### Step 6c as built (#599, provisional): the patch path of an eviction
+
+No protocol change and no change of any answer (the `scope_` tests; the default layout fingerprints are unchanged). After 6a, `evictScope` of 9,482
+members still cost about 2,450 Minstr (`benchmarks/results/evict-patch-path-20261212.md`).
+
+- **Profile.** The removal through the patch path is cheap (staging 2 %, the edge delta 1 %), and so are the answer's lists: the remaining state is
+  small, so `stubs`, `boundary` and `reparented` are under 1 % of the time and the answer's shape needs no delta or count form. What was not
+  proportional to the change was the layout of the few members that stay: `arqlet_layout::compute` with the previous drawing of 9,500 nodes took about
+  half of the operation, and 0.5 ms without it. Two places read the whole previous drawing: `compute_counted_buses` copied the snapshot to expand
+  bus lines (a no-op, and unused in one branch, for a drawing without a bus given as taps), and the layered construction built the port demand of every
+  node of the previous drawing, of which only the nodes of the new graph are read.
+- **Change.** The previous snapshot is borrowed when no bus is given as taps (`bus_line::has_tap_buses`); the port demand is made for the nodes of
+  the graph only (`port_demand_of`). Results are the same by construction.
+- **Measured** (instructions retired, shared machine, release): `evictScope` of 9,482 members 2,445 and 2,333 to 1,206 and 1,189 Minstr (-50 %), of 2,991
+  members 593 to 347 (-41 %); an expansion under a node budget is unchanged (a layout of 400 members). Wall time p50 228 to 129 ms and p95 417 to 195 ms
+  at the quietest loads, not demonstrated on an idle machine.
+- **Not done.** What remains (about a third each): the derivation in `explicit`, the removal with the copy of the request and the drop of the
+  replaced snapshot and scope record (all proportional to the members that go), and a small read of the previous drawing in the layout (about 18 ms).
+  A deferred layout (`layoutMode`) would save only the layout of the members that stay (about 15 %) and was not built.
+
 ### Step 6b as built (#584, provisional): paged expansion at hubs
 
 A hub has few neighbours that matter to one screen and thousands that do not (measured: degrees up to 2,600; expanding the neighbours of one hub in
