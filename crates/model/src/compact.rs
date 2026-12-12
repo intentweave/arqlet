@@ -12,7 +12,7 @@ use std::collections::HashMap;
 /// A reference column value for "none" (a node without parent, an edge without target).
 const NONE: u32 = u32::MAX;
 /// The top bit marks an index into the foreign table (a reference that names no node of the list).
-const FOREIGN: u32 = 1 << 31;
+const FOREIGN: u32 = crate::read::FOREIGN_REF;
 /// How many references front coding follows at most: bounds the work and rules out loops.
 const MAX_REF_DEPTH: u8 = 32;
 /// A shared head shorter than this is not worth a reference.
@@ -296,6 +296,49 @@ impl CompactGraph {
         } else {
             Some(self.node_id(r as usize))
         }
+    }
+
+    // The column API of `GraphRead`, by the same names (this list has no `&Node` to return, so it is not a `GraphRead`).
+    // `u32` references: a position below `FOREIGN_REF`, or a foreign value (`FOREIGN_REF | index` into the foreign table: the
+    // same id gives the same value). A position is below `MAX_IDS` (checked by `build`).
+
+    /// The parent of the node at `at`: `None` without one; a position; or a foreign value. Panics when out of range.
+    pub fn parent_of(&self, at: usize) -> Option<u32> {
+        let r = self.node_parent[at];
+        (r != NONE).then_some(r)
+    }
+
+    /// The source and the target of the edge at `at` (see `parent_of`). Panics when out of range.
+    pub fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        let t = self.edge_target[at];
+        (self.edge_source[at], (t != NONE).then_some(t))
+    }
+
+    /// Calls `f` with the id of the node at `at`, decoded into a scratch buffer and lent for the call (one buffer, no `String`).
+    /// Panics when out of range.
+    pub fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        let mut out = Vec::new();
+        self.decode_node_id(at, &mut out);
+        f(std::str::from_utf8(&out).expect("ids are stored as the bytes of valid UTF-8 strings"))
+    }
+
+    /// Calls `f` with the id of the edge at `at` (the head and the tail are joined in a scratch buffer when there is a head).
+    /// Panics when out of range.
+    pub fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        let (from, to) = (
+            self.edge_id_off[at] as usize,
+            self.edge_id_off[at + 1] as usize,
+        );
+        let tail =
+            std::str::from_utf8(&self.edge_id_bytes[from..to]).expect("edge ids are valid UTF-8");
+        if self.edge_head[at] == 0 {
+            return f(tail);
+        }
+        let head = &self.heads[self.edge_head[at] as usize - 1];
+        let mut id = String::with_capacity(head.len() + tail.len());
+        id.push_str(head);
+        id.push_str(tail);
+        f(&id)
     }
 
     /// The node at `at` as a `Node` (panics when out of range).

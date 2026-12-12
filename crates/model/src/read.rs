@@ -22,6 +22,72 @@ pub trait GraphRead {
     fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = &Edge>;
     /// Where the graph lives, to tell whether an index was made for this very object.
     fn address(&self) -> usize;
+
+    // ---- the column read API (provisional; #605, ADR 0048 section 3, step 1) ----------------------------------------------
+    //
+    // References as `u32` positions, ids lent as `&str`, no `Node` or `Edge` needed. A reference is either a position (below
+    // `FOREIGN_REF`: the first node of that id, as `IdIndex::first` resolves a duplicate) or a value with the top bit set, which
+    // names no node (an unresolved end, a dangling parent; see `is_foreign_ref`). The defaults are derived from `node` and `edge`
+    // and find a position by a scan, O(nodes) per call: correct for every implementer, meant to be overridden by one that keeps
+    // the columns (a compact list answers in O(1)). A reader that follows many references builds an index once instead.
+    // Positions are `u32` (`ids::MAX_IDS`, 2^30, is the bound of an index): a graph with more nodes than that panics when a
+    // reference to a node past the bound is asked, it never wraps.
+
+    /// The parent of the node at `at`: `None` for a node without one, else its position, or a foreign value when no node has
+    /// that id. A node that is its own parent answers its own position. Panics when `at` is out of range.
+    fn parent_of(&self, at: usize) -> Option<u32> {
+        self.node(at)
+            .parent_id
+            .as_deref()
+            .map(|id| position_ref(self.node_iter(), id))
+    }
+
+    /// The ends of the edge at `at`: the source (a position, or foreign), and the target (`None` for an edge without one,
+    /// else a position or foreign). Panics when `at` is out of range.
+    fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        let e = self.edge(at);
+        (
+            position_ref(self.node_iter(), &e.source),
+            e.target
+                .as_deref()
+                .map(|id| position_ref(self.node_iter(), id)),
+        )
+    }
+
+    /// Calls `f` with the id of the node at `at` and returns its result. The id is lent for the call only (a compact list
+    /// decodes it into a scratch buffer), so nothing is allocated for a flat one. Panics when `at` is out of range.
+    fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        f(&self.node(at).id)
+    }
+
+    /// As `with_node_id`, for the edge at `at`.
+    fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        f(&self.edge(at).id)
+    }
+}
+
+/// Provisional: a reference value with this bit set names no node (an end or a parent whose id is not a node's). Positions are
+/// below it. A flat graph answers exactly `FOREIGN_REF`; a compact one may add an index in the low bits (the same id, the same
+/// value), which is not part of the contract: test with `is_foreign_ref`.
+pub const FOREIGN_REF: u32 = 1 << 31;
+
+/// Provisional: whether a reference of the column API names no node.
+pub const fn is_foreign_ref(r: u32) -> bool {
+    r & FOREIGN_REF != 0
+}
+
+/// The reference to the first node with `id`: its position, or `FOREIGN_REF`. Panics for a position past `ids::MAX_IDS`.
+fn position_ref<'a>(mut nodes: impl Iterator<Item = &'a Node>, id: &str) -> u32 {
+    match nodes.position(|n| n.id == id) {
+        None => FOREIGN_REF,
+        Some(p) => {
+            assert!(
+                p < crate::ids::MAX_IDS,
+                "a position past MAX_IDS is not a u32 reference"
+            );
+            p as u32
+        }
+    }
 }
 
 impl GraphRead for Graph {
@@ -112,6 +178,18 @@ impl<T: GraphRead + ?Sized> GraphRead for &T {
     fn address(&self) -> usize {
         (**self).address()
     }
+    fn parent_of(&self, at: usize) -> Option<u32> {
+        (**self).parent_of(at)
+    }
+    fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        (**self).ends(at)
+    }
+    fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        (**self).with_node_id(at, f)
+    }
+    fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        (**self).with_edge_id(at, f)
+    }
 }
 
 impl<T: GraphRead + ?Sized> GraphRead for Arc<T> {
@@ -142,6 +220,18 @@ impl<T: GraphRead + ?Sized> GraphRead for Arc<T> {
     fn address(&self) -> usize {
         (**self).address()
     }
+    fn parent_of(&self, at: usize) -> Option<u32> {
+        (**self).parent_of(at)
+    }
+    fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        (**self).ends(at)
+    }
+    fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        (**self).with_node_id(at, f)
+    }
+    fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        (**self).with_edge_id(at, f)
+    }
 }
 
 impl<T: GraphRead + ?Sized> GraphRead for Box<T> {
@@ -171,6 +261,18 @@ impl<T: GraphRead + ?Sized> GraphRead for Box<T> {
     }
     fn address(&self) -> usize {
         (**self).address()
+    }
+    fn parent_of(&self, at: usize) -> Option<u32> {
+        (**self).parent_of(at)
+    }
+    fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        (**self).ends(at)
+    }
+    fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        (**self).with_node_id(at, f)
+    }
+    fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        (**self).with_edge_id(at, f)
     }
 }
 
@@ -258,6 +360,30 @@ impl GraphRead for GraphRef<'_> {
         match self {
             GraphRef::Flat(g) => g.address(),
             GraphRef::Chunked(g) => g.address(),
+        }
+    }
+    fn parent_of(&self, at: usize) -> Option<u32> {
+        match self {
+            GraphRef::Flat(g) => g.parent_of(at),
+            GraphRef::Chunked(g) => g.parent_of(at),
+        }
+    }
+    fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        match self {
+            GraphRef::Flat(g) => g.ends(at),
+            GraphRef::Chunked(g) => g.ends(at),
+        }
+    }
+    fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        match self {
+            GraphRef::Flat(g) => g.with_node_id(at, f),
+            GraphRef::Chunked(g) => g.with_node_id(at, f),
+        }
+    }
+    fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        match self {
+            GraphRef::Flat(g) => g.with_edge_id(at, f),
+            GraphRef::Chunked(g) => g.with_edge_id(at, f),
         }
     }
 }
@@ -356,6 +482,18 @@ impl GraphRead for Whole {
             Whole::Flat(g) => Arc::as_ptr(g) as usize,
             Whole::Chunked(g) => Arc::as_ptr(g) as usize,
         }
+    }
+    fn parent_of(&self, at: usize) -> Option<u32> {
+        self.graph_ref().parent_of(at)
+    }
+    fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        self.graph_ref().ends(at)
+    }
+    fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        self.graph_ref().with_node_id(at, f)
+    }
+    fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        self.graph_ref().with_edge_id(at, f)
     }
 }
 
