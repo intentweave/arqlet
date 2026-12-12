@@ -224,6 +224,8 @@ mod route_crossings;
 mod rows;
 #[path = "scope.rs"]
 mod scope;
+#[path = "scope_autopage.rs"]
+mod scope_autopage;
 #[path = "scope_evict.rs"]
 mod scope_evict;
 #[path = "scope_expand.rs"]
@@ -232,8 +234,6 @@ mod scope_expand;
 mod scope_labels;
 #[path = "scope_lazy.rs"]
 mod scope_lazy;
-#[path = "scope_autopage.rs"]
-mod scope_autopage;
 #[path = "scope_page.rs"]
 mod scope_page;
 #[path = "scope_query_demand.rs"]

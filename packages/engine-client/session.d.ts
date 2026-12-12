@@ -601,6 +601,8 @@ export interface OpenScopeInit extends ScopeInit {
   options?: Record<string, unknown>;
   layout?: 'defer';
   scene?: false;
+  /** Provisional (ADR 0043 step 6d): page a hub's one-hop expansion by itself over `above` new members (`true`: above 500, page 250). */
+  autoPage?: boolean | {above?: number; page?: number};
 }
 
 /** Provisional (#448): what a scope operation reports besides the session's state. */

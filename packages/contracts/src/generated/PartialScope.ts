@@ -47,4 +47,9 @@ budget?: unknown,
  * each `{ids, reason}` with `ids` the members that became stubs again and `reason` `"budget"` or `"explicit"`. Omitted
  * when there are none.
  */
-evictions?: Array<unknown>, };
+evictions?: Array<unknown>,
+/**
+ * Provisional (ADR 0043 step 6d): the automatic first page at hubs, `{above, page}` (`openScope` with `open: true` and
+ * `autoPage`). Omitted when the session has none, so a scope without it serializes as before.
+ */
+autoPage?: unknown, };

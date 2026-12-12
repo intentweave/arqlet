@@ -59,6 +59,8 @@ struct Request {
     edge_types: Option<BTreeSet<String>>,
     /// Step 6b (#584): the page of the first hop (`limit`, `after`) and the cap of the step (`maxNew`).
     page: Page,
+    /// Step 6d: the session's `autoPage` `(above, page)`, when it applies to this request (`at` with `hops: 1` and no page of its own).
+    auto_page: Option<(usize, usize)>,
 }
 
 /// Step 6b (#584, provisional): how many of the neighbours of `at` an expansion brings, and from where. Paging is by edge id.
@@ -109,6 +111,47 @@ fn parse_page(v: &Value) -> Result<Page, Value> {
         return Err(bad("after is the cursor of a page: it needs limit"));
     }
     Ok(page)
+}
+
+/// What `autoPage` proposes as the default when the owner accepts it (ADR 0043 step 6d).
+const AUTO_PAGE_ABOVE: u64 = 500;
+const AUTO_PAGE_PAGE: u64 = 250;
+
+/// Reads the `autoPage` of `openScope`: `true` (the proposed values), `{above?, page?}` (whole numbers of at least 1, a missing key
+/// takes the proposed value) or `false`/`null` (off, `None`). The result is the canonical `{above, page}` the session stores.
+pub(crate) fn parse_auto_page(a: &Value) -> Result<Option<Value>, String> {
+    let (mut above, mut page) = (AUTO_PAGE_ABOVE, AUTO_PAGE_PAGE);
+    match a {
+        Value::Null | Value::Bool(false) => return Ok(None),
+        Value::Bool(true) => {}
+        Value::Object(map) => {
+            if let Some(k) = map.keys().find(|k| *k != "above" && *k != "page") {
+                return Err(format!("unknown autoPage key {k:?} (above, page)"));
+            }
+            for (key, slot) in [("above", &mut above), ("page", &mut page)] {
+                match map.get(key) {
+                    None | Some(Value::Null) => {}
+                    Some(x) => match x.as_u64() {
+                        Some(n) if n >= 1 && n <= u64::from(u32::MAX) => *slot = n,
+                        _ => {
+                            return Err(format!(
+                                "autoPage {key} must be a whole number of at least 1"
+                            ))
+                        }
+                    },
+                }
+            }
+        }
+        _ => return Err("autoPage is true, false or an object {above?, page?}".into()),
+    }
+    Ok(Some(json!({"above": above, "page": page})))
+}
+
+/// The `(above, page)` of a session's `autoPage` (read and stored by `parse_auto_page`).
+fn auto_page_of(p: &PartialScope) -> Option<(usize, usize)> {
+    let a = p.auto_page.as_ref()?;
+    let n = |k: &str| usize::try_from(a.get(k)?.as_u64()?).ok();
+    Some((n("above")?, n("page")?))
 }
 
 fn text(b: &Value, k: &str) -> Option<String> {
@@ -235,6 +278,7 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
             direction: direction.unwrap_or(declared.direction),
             edge_types: edge_types.or(declared.edge_types),
             page: Page::default(),
+            auto_page: None,
         });
     }
     let hops = match v.get("hops") {
@@ -270,6 +314,10 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
             .collect(),
         Some(a) => strings(a, "at")?.into_iter().collect(),
     };
+    // Step 6d: the session's `autoPage` pages a hub the host did not ask to page (an explicit `limit`, `after` or `maxNew` wins).
+    let auto_page = (use_at && hops == 1 && !page.is_set())
+        .then(|| auto_page_of(p))
+        .flatten();
     Ok(Request {
         at: at.into_iter().collect(),
         labels,
@@ -279,6 +327,7 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
         direction: direction.unwrap_or(Direction::Both),
         edge_types,
         page,
+        auto_page,
     })
 }
 
@@ -339,6 +388,7 @@ fn parse_subtree(p: &PartialScope, v: &Value, declared: &Subtree) -> Result<Requ
             direction: Direction::Both,
             edge_types: None,
             page: Page::default(),
+            auto_page: None,
         });
     }
     let at: BTreeSet<String> = match v.get("at") {
@@ -370,6 +420,7 @@ fn parse_subtree(p: &PartialScope, v: &Value, declared: &Subtree) -> Result<Requ
         direction: Direction::Both,
         edge_types: None,
         page: Page::default(),
+        auto_page: None,
     })
 }
 
@@ -614,7 +665,9 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             frontier = next.into_iter().collect();
             continue;
         }
-        if d == 0 && (req.page.limit.is_some() || req.page.max_new.is_some()) {
+        if d == 0
+            && (req.page.limit.is_some() || req.page.max_new.is_some() || req.auto_page.is_some())
+        {
             // Step 6b (#584): the first hop is paged and/or capped. The candidates are the edges of `at` that lead to a node that
             // is no member (and is not in `at`), taken by edge id, so the pages do not depend on the order of the blocks.
             let mut cands: Vec<(String, String, &str, String, String)> = Vec::new();
@@ -654,65 +707,76 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             if let Some(after) = &req.page.after {
                 cands.retain(|c| c.0.as_str() > after.as_str());
             }
-            let mut taken: Vec<&str> = Vec::new();
-            let mut taken_set: BTreeSet<&str> = BTreeSet::new();
-            let mut last_edge: Option<&str> = None;
-            for c in &cands {
-                if taken_set.contains(c.4.as_str()) {
-                    continue;
+            // Step 6d: the session's `autoPage` pages this request as `limit: page` would, when the hop brings more than `above`
+            // new members; up to that, the request is expanded as without the option (the unpaged code below).
+            let mut limit = req.page.limit;
+            if let Some((above, page)) = req.auto_page {
+                let new_members: BTreeSet<&str> = cands.iter().map(|c| c.4.as_str()).collect();
+                if new_members.len() > above {
+                    limit = Some(page);
                 }
-                if req.page.limit.is_some_and(|l| taken.len() >= l) {
-                    break;
-                }
-                taken.push(c.4.as_str());
-                taken_set.insert(c.4.as_str());
-                last_edge = Some(c.0.as_str());
             }
-            let counts_of_edges = |keep: &dyn Fn(&str) -> bool| -> Vec<Value> {
-                let mut counts: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
-                for c in cands.iter().filter(|c| keep(c.4.as_str())) {
-                    *counts.entry((c.1.as_str(), c.2, c.3.as_str())).or_default() += 1;
+            if req.auto_page.is_none() || limit.is_some() {
+                let mut taken: Vec<&str> = Vec::new();
+                let mut taken_set: BTreeSet<&str> = BTreeSet::new();
+                let mut last_edge: Option<&str> = None;
+                for c in &cands {
+                    if taken_set.contains(c.4.as_str()) {
+                        continue;
+                    }
+                    if limit.is_some_and(|l| taken.len() >= l) {
+                        break;
+                    }
+                    taken.push(c.4.as_str());
+                    taken_set.insert(c.4.as_str());
+                    last_edge = Some(c.0.as_str());
                 }
-                counts
+                let counts_of_edges = |keep: &dyn Fn(&str) -> bool| -> Vec<Value> {
+                    let mut counts: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
+                    for c in cands.iter().filter(|c| keep(c.4.as_str())) {
+                        *counts.entry((c.1.as_str(), c.2, c.3.as_str())).or_default() += 1;
+                    }
+                    counts
                     .into_iter()
                     .map(|((node, direction, kind), count)| {
                         json!({"node": node, "direction": direction, "type": kind, "count": count})
                     })
                     .collect()
-            };
-            let distinct: BTreeSet<&str> = cands.iter().map(|c| c.4.as_str()).collect();
-            if let Some(cap) = req.page.max_new.filter(|cap| taken.len() > *cap) {
-                let mut e = refusal(
+                };
+                let distinct: BTreeSet<&str> = cands.iter().map(|c| c.4.as_str()).collect();
+                if let Some(cap) = req.page.max_new.filter(|cap| taken.len() > *cap) {
+                    let mut e = refusal(
                     "expansionTooLarge",
                     format!(
                         "the expansion would bring {} new members, over maxNew {cap}; nothing is applied (maxNew caps only the first hop: expand by limit and after, or by direction and edgeTypes)",
                         taken.len()
                     ),
                 );
-                e["wanted"] = json!(taken.len());
-                e["limit"] = json!(cap);
-                e["boundaryCounts"] = json!(counts_of_edges(&|_| true));
-                return Err(e);
-            }
-            if req.page.limit.is_some() {
-                let remaining = distinct.len() - taken.len();
-                let mut page = json!({"limit": req.page.limit, "next": null, "storeRevision": p.store_revision, "remaining": remaining,
+                    e["wanted"] = json!(taken.len());
+                    e["limit"] = json!(cap);
+                    e["boundaryCounts"] = json!(counts_of_edges(&|_| true));
+                    return Err(e);
+                }
+                if limit.is_some() {
+                    let remaining = distinct.len() - taken.len();
+                    let mut page = json!({"limit": limit, "next": null, "storeRevision": p.store_revision, "remaining": remaining,
                     "unloaded": counts_of_edges(&|o| !taken_set.contains(o))});
-                if let Some(after) = &req.page.after {
-                    page["after"] = json!(after);
+                    if let Some(after) = &req.page.after {
+                        page["after"] = json!(after);
+                    }
+                    if remaining > 0 {
+                        page["next"] = json!(last_edge);
+                    }
+                    paging = Some(page);
                 }
-                if remaining > 0 {
-                    page["next"] = json!(last_edge);
+                let next: BTreeSet<String> = taken.iter().map(|t| t.to_string()).collect();
+                for n in &next {
+                    depth.insert(n.clone(), d + 1);
                 }
-                paging = Some(page);
+                known_after(&depth)?;
+                frontier = next.into_iter().collect();
+                continue;
             }
-            let next: BTreeSet<String> = taken.iter().map(|t| t.to_string()).collect();
-            for n in &next {
-                depth.insert(n.clone(), d + 1);
-            }
-            known_after(&depth)?;
-            frontier = next.into_iter().collect();
-            continue;
         }
         for id in &frontier {
             let list = adj_of(id);
@@ -1113,7 +1177,14 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
     if let Some(t) = &req.edge_types {
         record["edgeTypes"] = json!(t);
     }
-    if let Some(l) = req.page.limit {
+    // An automatic page (step 6d) is recorded as the explicit page it equals.
+    let paged_by = req.page.limit.or_else(|| {
+        paging
+            .as_ref()
+            .and_then(|p| p["limit"].as_u64())
+            .and_then(|l| usize::try_from(l).ok())
+    });
+    if let Some(l) = paged_by {
         record["limit"] = json!(l);
         if let Some(after) = &req.page.after {
             record["after"] = json!(after);

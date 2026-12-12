@@ -300,7 +300,11 @@ fn the_option_is_read_strictly_and_kept_with_the_session() {
     let (on, _) = echoed(json!({"autoPage": true}));
     assert_eq!(on["autoPage"], json!({"above": 500, "page": 250}), "{on}");
     let (half, _) = echoed(json!({"autoPage": {"above": 80}}));
-    assert_eq!(half["autoPage"], json!({"above": 80, "page": 250}), "{half}");
+    assert_eq!(
+        half["autoPage"],
+        json!({"above": 80, "page": 250}),
+        "{half}"
+    );
     for off in [json!(false), json!(null)] {
         let (answer, _) = echoed(json!({"autoPage": off}));
         assert_eq!(answer["ok"], true);
