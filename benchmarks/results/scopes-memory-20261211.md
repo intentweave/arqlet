@@ -9,11 +9,14 @@ library (the accounting is in the example). Everything below comes from one driv
 - **Machine:** Apple M3 (8 cores, 16 GB), macOS 27.2.1 (Darwin 27.2.0), rustc 1.99.0. **Shared and loaded** by other agents'
   builds and tests (see "Load" below).
 - **Build:** `--release` (workspace profile: thin LTO), cargo feature `query` (for the one read that is a query).
-- **Revision:** main `b7f1bcc0` (merge of #581) plus the commit that adds this file and the example.
+- **Revision:** main `b7f1bcc0` (merge of #581) plus the driver as committed in this PR's first commit, `c0b22f85`. The driver was
+  not changed by the review fixes except for comments, the usage text and one fictional organisation name replaced by another of the same length (id lengths, so all byte counts, are unchanged).
 - **Seed:** 586 (`SEED=586`, the default). The generator uses integer and basic floating-point arithmetic only (no libm), so
   the graph is the same on every platform.
 - **Dates:** the runs were made on 2026-12-11 (evening) and 2026-12-12 (early morning); the file carries the first date.
-- **Units:** MB is 10^6 bytes. Memory figures are the counting allocator's *requested* bytes unless the column says "16 B
+- **Units:** memory values are MiB (2^20 bytes; the driver's `mb()` divides by 1,048,576), sizes of text and blocks in KiB or MiB,
+  GiB is 2^30 bytes; per-element bytes are MiB x 1,048,576 / elements. The per-element figures were corrected on review (the first
+  draft divided by 10^6, about 4.9 % too low). Memory figures are the counting allocator's *requested* bytes unless the column says "16 B
   granule" (each block rounded up to the 16 bytes the platform malloc hands out). "Element" is a node or an edge.
 
 Commands (from the repository root; `CARGO_BUILD_JOBS=3` was set):
@@ -61,10 +64,10 @@ counter>`.
 The 1-minute load average varied from 2 to 89 during the runs (other agents). Wall times are therefore **not stable**: the
 same case at the same instruction count took 4.2 s and 8.1 s (and 81 s and 176 s) in two places of one run. **Instructions
 retired** (`proc_pid_rusage`, whole process, in millions: "Minstr") are reported beside every engine time and do not move with
-load. Where the issue's targets are judged, the table says which run and load the number is from. Runs "A" and "B" below
-are two passes over the same cases, B started at a load of 6.7; in B the same instruction counts took up to twice as long as in
-A. The subtree rows were taken at a load of 2 to 6; the neighbourhood rows of run A were taken at 35 to 89 and are not used
-(run B replaces them).
+load. Where the issue's targets are judged, the table says which run and load the number is from. Runs "A" and "B" are two
+passes over the same cases (the subtree rows were taken once, before them). Loads by part: subtree rows 2 to 6; run A:
+`expandScope` and `evictScope` 6.7 to 10, reads 31, neighbourhoods 35 to 89 (not used: run B replaces them); run B: 7.0 to 15
+(`expandScope` 7.0 to 7.4, reads 7, neighbourhoods 6.7 to 15). In B the same instruction counts took up to twice as long as in A.
 
 ## Part 1 (#586): `openScope`, `expandScope`, `evictScope`, `export`, `load`, reads
 
@@ -75,8 +78,8 @@ A. The subtree rows were taken at a load of 2 to 6; the neighbourhood rows of ru
   therefore answers the demands with `Host::block`, an indexed twin that builds the same block (checked equal to
   `referenceBlocks` for four demands, `equal` column) and times it **separately** (`host ms` columns); `engine ms` is the time
   of `EngineSession::run_value` over all rounds. The engine is given blocks as JSON values, not text, so reading the request text
-  is not in the engine times; the JSON cost is measured once in the export/load table (about 2 to 3 ms per MB of text), and
-  each round resends **all** blocks (the final request is the `blocks MB` column).
+  is not in the engine times; the JSON cost is measured once in the export/load table (about 2 to 3 ms per MiB of text), and
+  each round resends **all** blocks (the final request is the `blocks MiB` column).
 - **Modes.** `perRound`: the host answers what is demanded (one level of containment, or one hop, per round).
   `oneRound`: the host sends the blocks of the whole closure with the first request (pre-sent), so there is one engine call.
 - **Variants.** `openScope` with `open: true` imports the members and **lays them out** and builds the scene. `structure` is
@@ -88,7 +91,7 @@ A. The subtree rows were taken at a load of 2 to 6; the neighbourhood rows of ru
 
 ### Block building by the reference host
 
-| demand | referenceBlocks ms p50 / p95 (n) | indexed host ms p50 / p95 | block KB | equal |
+| demand | referenceBlocks ms p50 / p95 (n) | indexed host ms p50 / p95 | block KiB | equal |
 |---|---|---|---|---|
 | 1 id | 179 / 211 | 0.0 / 0.1 | 6 | True |
 | 1 hub (2600 edges) | 177 / 178 | 7.1 / 7.9 | 2848 | True |
@@ -97,14 +100,14 @@ A. The subtree rows were taken at a load of 2 to 6; the neighbourhood rows of ru
 
 `referenceBlocks` costs 175 to 290 ms per demand at this graph size, **independent of the demand**: a traversal of 20 levels
 would spend 3.5 to 6 s there and none in the engine. A real adapter does not do this; the indexed twin (0.0 to 30 ms) is what
-the engine tables use. Block sizes: a hub's block is 2.8 MB, the whole 3,000-node subtree's 9.9 MB.
+the engine tables use. Block sizes: a hub's block is 2.8 MiB, the whole 3,000-node subtree's 9.6 MiB.
 
 ### `openScope`, subtree (`open: true`)
 
 Roots of trees of 60, 500, 3,000 and 9,500 nodes (depth 19, 20 levels), a 3,000-node root cut at depth 2, and two inner nodes of
 the 9,500-node tree. Loads of these rows: 2 to 6.
 
-| case | variant | mode | n | members | rounds | engine ms p50 / p95 | host ms p50 / p95 | engine+host p95 | engine Minstr p50 | blocks MB | ok |
+| case | variant | mode | n | members | rounds | engine ms p50 / p95 | host ms p50 / p95 | engine+host p95 | engine Minstr p50 | blocks MiB | ok |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | root of 60 | structure | perRound | 15 | 60 | 8.0 | 5.9 / 8.3 | 0.6 / 1.2 | 9.5 | 94 | 0.3 | yes |
 | root of 60 | structure | oneRound | 15 | 60 | 1.0 | 3.0 / 3.2 | 0.5 / 0.6 | 3.7 | 52 | 0.2 | yes |
@@ -134,14 +137,15 @@ Findings:
 
 - **Layout, not traversal, dominates the default open.** At 3,000 members the scope is resolved and imported in 1.0 s
   (`perRound`; 0.2 s pre-sent) and the open takes 10.6 s; at 9,500 members 4.2 s against 81 s (1.24 trillion instructions, counted
-  peak 5.0 GB, RSS 4.4 GB). At 500 members 92 ms against 357 ms. A scope of 164 members opens with layout in 57 ms, 441 members in 160 ms, 500 in 357 ms.
-- **One level per round costs 4 to 5 times the pre-sent form** for subtrees of 500 members or more (3,000: 1,043 ms against
-  205 ms; 9,500: 4,226 ms against 1,002 ms), because every round resends all blocks and the engine re-validates all of them
+  peak 4.9 GiB, RSS 4.3 GiB). At 500 members 92 ms against 357 ms. A scope of 164 members opens with layout in 57 ms, 441 members in 160 ms, 500 in 357 ms.
+- **One level per round costs about 4 to 5 times the pre-sent form** from 3,000 members up (3.4–3.9× at about 500; 3,000: 1,043 ms
+  against 205 ms; 9,500: 4,226 ms against 1,002 ms), because every round resends all blocks and the engine re-validates all of them
   (Minstr 13,757 against 2,840): the volume is quadratic in the levels, as ADR 0043 notes. In JSON text the final request of
-  the 9,500-node subtree is 49 MB (26 MB pre-sent), about 100 to 150 ms of parsing per round that the table does not include.
+  the 9,500-node subtree is 49 MiB (26 MiB pre-sent), about 100 to 150 ms of parsing per round that the table does not include.
 - **The 1 s traversal target** (p95, no layout) is met for subtrees up to about 3,000 members when pre-sent (211 ms) and
   *marginally missed* one level per round (1,058 ms); it is missed at 9,500 members in both forms (4.25 s and 1.14 s). With the
-  layout of the default open it is missed from about 1,000 members.
+  layout of the default open it is under 1 s only up to the measured 500 members (357 / 362 ms); nothing was measured between 500
+  and 3,000 members.
 - **The view limit.** `open: true` refuses more than 10,000 members (`View limit must be between 1 and 10000`): a 12,000-node
   subtree is resolved completely (21 rounds, 65,000 Minstr: 6.3 to 8.2 s at a load of 35 to 50) and **only then** refused, in both
   variants. Nothing refuses it early, and the host does not learn the size before paying for it.
@@ -150,7 +154,7 @@ Findings:
 
 Anchors: 15 random nodes of degree 3 to 6 and the largest hub (2,600 edges), 1 to 3 hops, both directions, all edge types.
 
-| case | variant | mode | n | members | rounds | engine ms p50 / p95 | host ms p50 / p95 | engine+host p95 | engine Minstr p50 | blocks MB | ok |
+| case | variant | mode | n | members | rounds | engine ms p50 / p95 | host ms p50 / p95 | engine+host p95 | engine Minstr p50 | blocks MiB | ok |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | ordinary node, 1 hops | structure | perRound | 15 | 4 (p95 6) | 3.0 | 0.8 / 2.7 | 0.2 / 0.5 | 3.2 | 12 | 0.1 | yes |
 | ordinary node, 1 hops | structure | oneRound | 15 | 4 (p95 6) | 1.0 | 0.7 / 1.9 | 0.1 / 0.4 | 2.2 | 11 | 0.1 | yes |
@@ -174,11 +178,11 @@ Anchors: 15 random nodes of degree 3 to 6 and the largest hub (2,600 edges), 1 t
 - The hub at 1 hop is 2,582 members: 336 / 380 ms resolved and imported, **1.5 s with layout** (p50 and p95). Pre-sent
   was slower at p95 (1,096 ms, one slow repetition at the end of the run: the same 4,100 Minstr, so it is load).
 - The hub at 2 hops is more than 10,000 members and **refused after resolving** (4 rounds, 47,800 Minstr, 11.4 s at B's load;
-  75 MB of blocks): the same late refusal as above. 3 hops from the hub would be 77,627 members (not run).
+  75 MiB of blocks): the same late refusal as above. 3 hops from the hub would be 77,627 members (not run).
 
 ### `expandScope`
 
-Run A had loads of 6.7 to 10; run B of 7.0 to 7.4. Same instruction counts, wall times about 1.5 to 2 times higher in B.
+Run A at loads of 6.7 to 10, run B at 7.0 to 7.4 (see "Load"). Same instruction counts, wall times about 1.5 to 2 times higher in B.
 "Ordinary stub" is a boundary stub of a 1-hop neighbourhood of an ordinary node; "hub, 0 hops" turns the hub (a stub) into a
 member (the demand is its adjacency of 2,600 edges, one round); "hub, 1 hop" also brings in its 2,581 neighbours.
 
@@ -215,8 +219,8 @@ member (the demand is its adjacency of 2,600 edges, one round); "hub, 1 hop" als
 - `evictScope` of 9,482 members is **270 to 442 ms at p50** and up to 687 ms at p95: over the 300 ms target for sessions of
   that size (it is 73 to 136 ms for 2,991). It is linear in the members evicted (about 25 to 45 µs per member at these loads).
 - The expansion under a budget takes **254 to 516 ms at p50** (p95 328 to 654 ms) for a change of about 100 nodes that evicts a
-  handful: 3,357 Minstr, against 205 to 956 for subtree expansions of similar size without a budget. The budget path recomputes the scope state of the whole session (sizes
-  by the portable model, the pinned set, the farthest-first order) on each expansion: it is the most expensive per node
+  handful: 3,357 Minstr, against 205 to 956 for subtree expansions of similar size without a budget. By inference from the code (not measured separately), the budget path recomputes the scope state of the whole session (sizes
+  by the portable model, the pinned set, the farthest-first order) on each expansion; if so it is the most expensive per node
   changed of the interactive operations, and over the 300 ms target at p95 in both runs on the 3,000-node tree.
 
 ### `export` and `load` of a scope session
@@ -225,12 +229,12 @@ Sessions opened with the default request (layout and scene), so the snapshot car
 
 | scope session | export JSON | export ms p50 (A / B) | JSON to_string ms (A / B) | JSON parse ms (A / B) | load from Value ms (A / B) | load from text ms (A / B) |
 |---|---|---|---|---|---|---|
-| scope session of 500-node subtree | 5.8 MB (11.8 KB per member) | 7.9 / 15 | 7.9 / 16 | 9.1 / 17 | 14 / 27 | 16 / 31 |
-| scope session of 3000-node subtree | 52.3 MB (17.9 KB per member) | 66 / 127 | 70 / 141 | 82 / 166 | 174 / 345 | 201 / 409 |
-| scope session of 9500-node subtree | 219.2 MB (23.6 KB per member) | 519 / 731 | 411 / 644 | 533 / 850 | 2172 / 3121 | 1898 / 2668 |
+| scope session of 500-node subtree | 5.8 MiB (11.8 KiB per member) | 7.9 / 15 | 7.9 / 16 | 9.1 / 17 | 14 / 27 | 16 / 31 |
+| scope session of 3000-node subtree | 52.3 MiB (17.9 KiB per member) | 66 / 127 | 70 / 141 | 82 / 166 | 174 / 345 | 201 / 409 |
+| scope session of 9500-node subtree | 219.2 MiB (23.6 KiB per member) | 519 / 731 | 411 / 644 | 533 / 850 | 2172 / 3121 | 1898 / 2668 |
 
-A scope session's snapshot is **12 to 24 KB per member**: the layout state dominates (`layeredPlans` and the rest of the
-snapshot, see part 2), so `export` of a large scope is a large document (219 MB at 9,500 members) and `load` takes 2.2 to 3.1 s.
+A scope session's snapshot is **12 to 24 KiB per member**: the layout state dominates (`layeredPlans` and the rest of the
+snapshot, see part 2), so `export` of a large scope is a large document (219 MiB at 9,500 members) and `load` takes 2.2 to 3.1 s.
 `load` from text is about the same as from a value plus the parse.
 
 ### Reads on a scope session
@@ -252,14 +256,14 @@ milliseconds (it is rebuilt from the snapshot on each call).
 | target (p95) | result |
 |---|---|
 | expansion below 300 ms (1 s at worst) | met for stubs of ordinary nodes, a hub as a member, a subtree stub and one level of children (7 to 233 ms); **not met** for a hub's neighbours (1.6 to 1.75 s), for an expansion that evicts (328 to 654 ms) and for `evictScope` of thousands of members (up to 687 ms) |
-| traversal below 1 s | met without layout for 1 to 3 hops from an ordinary node (p95 up to 703 ms), a hub at 1 hop (380 ms) and a subtree of up to 3,000 members when pre-sent (211 ms; 1.06 s one level per round); **not met** for 9,500 members (1.1 s pre-sent, 4.3 s per round), a hub at 2 hops (refused after 11 s), and **not met with the default layout** from about 1,000 members (3 hops 1.5 s, hub at 1 hop 1.5 s, 3,000 members 10.7 s, 9,500 members 89 s) |
+| traversal below 1 s | met without layout for 1 to 3 hops from an ordinary node (p95 up to 703 ms), a hub at 1 hop (380 ms) and a subtree of up to 3,000 members when pre-sent (211 ms; 1.06 s one level per round); **not met** for 9,500 members (1.1 s pre-sent, 4.3 s per round), a hub at 2 hops (refused after 11 s), and **not met with the default layout**, which is under 1 s only up to the measured 500 members (nothing measured between 500 and 3,000; 3 hops, p95 1,187 members, 1.5 s; hub at 1 hop 1.5 s; 3,000 members 10.7 s; 9,500 members 89 s) |
 
 ### The largest costs
 
-1. **Layout inside `openScope`** (and the scene): 10 s at 3,000 members, 81 s and 5 GB at 9,500, for scopes whose resolution
+1. **Layout inside `openScope`** (and the scene): 10 s at 3,000 members, 81 s and 4.9 GiB (counted peak) at 9,500, for scopes whose resolution
    takes 1 and 4 s. A host that wants interactive opens has to open without layout (`layout: "defer"`) or cap the scope far
    below the 10,000-member limit.
-2. **Block volume of the one-level-per-round protocol**: 4 to 5 times the pre-sent form at 500 or more members; it grows with
+2. **Block volume of the one-level-per-round protocol**: about 4 to 5 times the pre-sent form from 3,000 members up (3.4–3.9× at about 500); it grows with
    the square of the depth. Letting the host send the closure (subtree) in one round is the cheap fix on the host side.
 3. **Hubs**: a hub's neighbourhood (2,600) is 0.35 s to resolve and 1.5 s to lay out; two hops are refused after 11 s.
 4. **Late refusal** at the 10,000-member limit: the cost of resolving is paid in full first.
@@ -278,51 +282,56 @@ request and the answer are dropped and the engine's release thread has had 0.6 s
 
 | what | live heap (requested) | memory() | RSS | per element (live) |
 |---|---|---|---|---|
-| typed graph alone (`arqlet_model::Graph` from the JSON, what a session keeps as source graph) | 205.6 MB (222.3 MB at 16 B granule) | 205.6 MB (`memory::graph`) | | 366 B |
-| `GraphIndex::of_shared` of it (id table, parents, container flags, edge ends) | 19.5 MB | 19.5 MB | | 35 B |
-| ordinary session, limit 1,000, after the import | 388.0 MB (423.2 granule) | 383.7 MB | 974 MB above the start (peak live 665 MB) | 691 B |
-| the same after a one-node write | 400.8 MB | 396.3 MB | 992 MB | 714 B |
-| the same after a `find` and a `neighbourhood` read | **433.4 MB** | 396.6 MB | 861 MB at the end | **772 B** |
-| the nodes only (no edges), same steps, after the reads | 121.7 MB | 111.8 MB | 285 MB | 691 B per node |
-| ordinary session, limit 10,000, `levelOfDetail` depth 0, layout deferred, after the import | 630.7 MB | 586.4 MB | 757 to 1,198 MB | 1,123 B |
-| the same after a one-node write | 846.1 MB | 598.3 MB | | 1,507 B |
-| ordinary session, limit 10,000, layout now, after the import | 812.5 MB | 752.7 MB | 7,771 MB (one run; counted peak 33.4 GB, not repeated) | 1,447 B |
-| scope session, 9,500-member subtree (21,801 elements), structure (layout deferred, no scene) | **96.9 MB** | **16.9 MB** | 1,178 MB (peak live 894 MB, includes the host's blocks) | **4,444 B** |
-| the same with layout (scene not built) | 315.6 MB | 206.7 MB | 4,384 MB (peak live 4,982 MB) | 14,478 B |
+| typed graph alone (`arqlet_model::Graph` from the JSON, what a session keeps as source graph) | 205.6 MiB (222.3 MiB at 16 B granule) | 205.6 MiB (`memory::graph`) | | 384 B |
+| `GraphIndex::of_shared` of it (id table, parents, container flags, edge ends) | 19.5 MiB | 19.5 MiB | | 36 B |
+| ordinary session, limit 1,000, after the import | 388.0 MiB (423.2 granule) | 383.7 MiB | 974 MiB above the start (peak live 665 MiB) | 724 B |
+| the same after a one-node write | 400.8 MiB | 396.3 MiB | 992 MiB | 748 B |
+| the same after a `find` and a `neighbourhood` read | **433.4 MiB** | 396.6 MiB | 861 MiB at the end | **809 B** |
+| the nodes only (no edges), same steps, after the reads | 121.7 MiB | 111.8 MiB | 285 MiB | 725 B per node |
+| ordinary session, limit 10,000, `levelOfDetail` depth 0, layout deferred, after the import | 630.7 MiB | 586.4 MiB | 757 to 1,198 MiB | 1,178 B |
+| the same after a one-node write | 846.1 MiB | 598.3 MiB | | 1,580 B |
+| ordinary session, limit 10,000, layout now, after the import | 812.5 MiB | 752.7 MiB | 7,771 MiB (one run; counted peak 33.4 GiB, not repeated) | 1,517 B |
+| scope session, 9,500-member subtree (21,801 elements), structure (layout deferred, no scene) | **96.9 MiB** | **16.9 MiB** | 1,178 MiB (peak live 894 MiB, includes the host's blocks) | **4,661 B** |
+| the same with layout (scene not built) | 315.6 MiB | 206.7 MiB | 4,384 MiB (peak live 4,982 MiB) | 15,180 B |
 
 What this says about `memory()` and RSS:
 
 - For an **ordinary session `memory()` is accurate** (within 1 to 9 % of the live heap) except for two things it does not
-  see: the query index that the first `find` or `neighbourhood` builds (**+32.6 MB**, 8 % of the session; `structureIndex` in the
-  answer is 0.18 MB) and the old revision a write leaves while a reader holds it (see "revision copies").
-- For a **scope session `memory()` is 5.7 times too small** (16.9 MB against 96.9 MB): it does not count the scope record
+  see: the query index that the first `find` or `neighbourhood` builds (**+32.6 MiB**, 8 % of the session; `structureIndex` in the
+  answer is 0.18 MiB) and the old revision a write leaves while a reader holds it (see "revision copies").
+- For a **scope session `memory()` is 5.7 times too small** (16.9 MiB against 96.9 MiB): it does not count the scope record
   (`PartialScope`: the stubs, the boundary entries, `reparented`, expansions, evictions), which are JSON values. Estimated
-  with `memory::value` over the answer's lists it is 85.2 MB: 39,022 stubs and 19,724 boundary entries, about 1.4 KB each. A
+  with `memory::value` over the answer's lists it is 85.2 MiB: 39,022 stubs and 19,724 boundary entries, about 1.5 KB (1,521 B) each. A
   host that weighs sessions by `memory()` (the session store does) would under-count scope sessions by that factor.
 - **RSS is 2 to 12 times the live heap** (macOS, after pressure relief): 2.0 times for the ordinary session in the end, 2.5 after
-  the import (the import's peak of 665 MB, text and request and parse, leaves pages the allocator keeps), 12 times for the
+  the import (the import's peak of 665 MiB, text and request and parse, leaves pages the allocator keeps), 12 times for the
   scope session whose peak, in this driver, includes the host's blocks and request copies. `memory()` is the right
   budget quantity; RSS must be bounded by the import peak, not by the steady heap.
-- Per element the ordinary session costs **772 B** (706 B by `memory()`), and the scope session **4.4 KB** per member or inner
-  edge (777 B by `memory()`). The target is well under 100 B.
+- Per element the ordinary session costs **809 B** (741 B by `memory()`), and the scope session **4.7 KB** (4,661 B) per member or inner
+  edge (813 B by `memory()`). The target is well under 100 B.
 
-### Where the 433.4 MB of the ordinary session go (limit 1,000, after the reads)
+### Where the 433.4 MiB of the ordinary session go (limit 1,000, after the reads)
 
-The whole structure is held **twice**: `fullGraph` (364.6 MB by `memory()`) is two copies of 182.3 MB, a chunked copy
+The whole structure is held **twice**: `fullGraph` (364.6 MiB by `memory()`) is two copies of 182.3 MiB, a chunked copy
 (`SourceGraph`, structural sharing of revisions, #521) and the flat `Arc<Graph>` it was made from (`SourceGraph::from_arc`
-clones every node and edge and every string; the flat form is kept as the revision's flat form). One copy is 123.9 MB of
-strings and 58.4 MB of node and edge structs (104 bytes each, strings' headers included). The typed graph straight from the JSON is
-larger (205.6 MB) because its lists have 23.4 MB of spare capacity; the session's copies are trimmed.
+clones every node and edge and every string; the flat form is kept as the revision's flat form). One copy is 123.9 MiB of
+strings and 58.4 MiB of node and edge structs (104 bytes each, strings' headers included). The typed graph straight from the JSON is
+larger (205.6 MiB) because its lists have 23.4 MiB of spare capacity; the session's copies are trimmed.
 
-| component | MB | share | note |
+Caveat found on review: the string and struct lines of this table (and of the lever arithmetic below) were derived from the
+byte counts of the driver's `strings` line, and 104 B x 561,605 elements is 58.4 x 10^6 bytes, that is 55.7 MiB, not 58.4 MiB.
+They were not re-derived (the raw lines of the runs are not kept), so those lines may be about 4.9 % high against the other
+rows in MiB, and "unattributed" is correspondingly low. The totals, the measured rows above and the percentages (ratios) are not affected.
+
+| component | MiB | share | note |
 |---|---|---|---|
 | id strings, copy 1 | 120.1 | 27.7 % | node ids 18.2; `parentId` copies 15.6; edge `source`/`target` copies 79.5; edge ids 6.9 |
-| kind strings, copy 1 | 3.7 | 0.9 % | 21 node kinds in 176,000 strings, 26 edge kinds in 385,605 (at 16 B granule: 9.0 MB) |
+| kind strings, copy 1 | 3.7 | 0.9 % | 21 node kinds in 176,000 strings, 26 edge kinds in 385,605 (at 16 B granule: 9.0 MiB) |
 | node and edge structs, copy 1 | 58.4 | 13.5 % | 104 B each; most of it the three `String` headers and `Option` |
 | copy 2 (the other form of the same graph) | 182.3 | 42.1 % | the same three lines again |
-| id index | 12.6 | 2.9 % | `contentIds`, appears with the first write (22 B per element) |
-| adjacency | 32.6 | 7.5 % | the query index, built by the first `find`/`neighbourhood` (59 B per edge, 55 B per node); nodes only: 9.7 MB |
-| containment index | in copy 1/2 | | there is none beside `parentId`: 15.6 MB of parent-id copies per copy; `GraphIndex.parent` is 16 B a node when it is built |
+| id index | 12.6 | 2.9 % | `contentIds`, appears with the first write (24 B per element) |
+| adjacency | 32.6 | 7.5 % | the query index, built by the first `find`/`neighbourhood` (62 B per edge, 58 B per node); nodes only: 9.7 MiB |
+| containment index | in copy 1/2 | | there is none beside `parentId`: 15.6 MiB of parent-id copies per copy; `GraphIndex.parent` is 16 B a node when it is built |
 | view projection (`sourceGraph`, `viewGraph` of the 1,000-node view) | 3.5 | 0.8 % | |
 | layout state (`layeredPlans` 9.0, `snapshotRest` 5.5, `boxes` 0.7, `routes` 0.4) | 15.6 | 3.6 % | for a 1,000-node view |
 | unattributed | 4.6 | 1.1 % | |
@@ -330,16 +339,16 @@ larger (205.6 MB) because its lists have 23.4 MB of spare capacity; the session'
 
 Other shapes:
 
-- **Layout deferred, limit 10,000, `levelOfDetail` depth 0** (the shape of `regress_551`): 630.7 MB after the import: the two
+- **Layout deferred, limit 10,000, `levelOfDetail` depth 0** (the shape of `regress_551`): 630.7 MiB after the import: the two
   copies (364.6), a third structure for the view (`sourceGraph` 165.1, `viewGraph` 44.1) and 12.6 of snapshot. **One write
-  adds 215 MB** to the live heap while `memory()` grows by 12 MB: that is the **revision copy** (the store keeps the replaced
-  revision for readers and the patch copies the view's source graph; 209 MB is the size of `sourceGraph` plus `viewGraph`). At limit 1,000 the same write
-  adds 12.8 MB (the id table).
-- **Layout at limit 10,000** (layout now): 812.5 MB, of which the layout state is 388 MB (`layeredPlans` 248.5, `snapshotRest`
-  89.3, view 36.2, routes 8.9, boxes 5.2): 48 % of the session; the layout of 10,000 nodes peaked at 33 GB counted heap in the one run
-  (RSS 7.8 GB). Not repeated; it is a finding about the layout, not about the structure.
-- **Scope session of 9,500 members (21,801 elements)**: 96.9 MB structure only, of which the scope record is about 85 MB (88 %)
-  and the graph about 8.5 MB (390 B per element, as the typed graph); with the layout 315.6 MB: **layout state 218.8 MB, 23 KB
+  adds 215 MiB** to the live heap while `memory()` grows by 12 MiB: that is the **revision copy** (the store keeps the replaced
+  revision for readers and the patch copies the view's source graph; 209 MiB is the size of `sourceGraph` plus `viewGraph`). At limit 1,000 the same write
+  adds 12.8 MiB (the id table).
+- **Layout at limit 10,000** (layout now): 812.5 MiB, of which the layout state is 388 MiB (`layeredPlans` 248.5, `snapshotRest`
+  89.3, view 36.2, routes 8.9, boxes 5.2): 48 % of the session; the layout of 10,000 nodes peaked at 33 GiB counted heap in the one run
+  (RSS 7.6 GiB). Not repeated; it is a finding about the layout, not about the structure.
+- **Scope session of 9,500 members (21,801 elements)**: 96.9 MiB structure only, of which the scope record is about 85 MiB (88 %)
+  and the graph about 8.5 MiB (409 B per element, as the typed graph); with the layout 315.6 MiB: **layout state 218.8 MiB, 23 KiB
   per member** (`layeredPlans` 130.2, `snapshotRest` 52.5, routes 5.1, boxes 2.0). Its `export` is the same state in text.
 
 ### Bytes per element, by component (one copy, requested bytes)
@@ -348,33 +357,34 @@ Other shapes:
 |---|---|---|
 | node: struct 104 + id (103 avg) + parent-id copy (89 avg over all nodes) + kind (6.6) | about 303 | 176,000 nodes |
 | edge: struct 104 + `source` and `target` copies (206) + id (17.8) + kind (6.7) | about 335 | 385,605 edges |
-| typed graph overall (slack included) | 366 | |
-| session, two copies, index and view | 772 | the table above |
+| typed graph overall (slack included; 205.6 MiB / 561,605) | 384 | |
+| session, two copies, index and view (433.4 MiB / 561,605) | 809 | the table above |
 
 ## Estimates (not implemented: from the breakdown above)
 
-Baseline: the ordinary session, 433.4 MB, 772 B per element. Each line is an estimate from the measured byte counts of the
+Baseline: the ordinary session, 433.4 MiB, 809 B per element. Each line is an estimate from the measured byte counts of the
 table above; the compact layout assumes ids interned to `u32`, `source`, `target` and `parent` as `u32`, kinds as `u8`, node-id
-text prefix-shared along the containment path (path text of the nodes: 15.26 MB, of which 2.01 MB is new segment text once a
-child's path is its parent's plus a segment; the head `source::type:` 2.91 MB interned to two bytes), and an arena for the text.
+text prefix-shared along the containment path (path text of the nodes: 15.26 MiB, of which 2.01 MiB is new segment text once a
+child's path is its parent's plus a segment; the head `source::type:` 2.91 MiB interned to two bytes), and an arena for the text.
 
 | lever | arithmetic (per copy unless said) | estimated gain | session after |
 |---|---|---|---|
-| **Hold the whole graph once** (flat or chunked, not both) | copy 2 is 182.3 MB | **-182.3 MB (-42 %)** | 251.1 MB, 447 B |
-| **Id interning and prefix sharing**, edges and parents by index | edge ends and parent ids as `u32`: -79.5 -15.6 text and about -18 MB of struct; node ids prefix-shared: -15.8; kinds as `u8`: -16.7 (text 3.7 and 24-byte headers); and the remaining struct shrink (Node 104 to about 16 B, Edge 104 to about 20 B): the compact whole-structure layout is 6.2 MB for nodes (35 B each: 13 B text, 8 B reference, 4 parent, 2 kind/source, 8 hash slot) and 8.5 MB for edges (22 B each: 4 + 4 + 1 + 5 text + 8 reference) = 14.7 MB (26 B per element) | **-167.6 MB per copy (-92 %)**; with both copies -335 MB | 83.6 MB (149 B) after the single copy |
-| **Compact adjacency** (CSR, 4-byte indices; replaces the query index, `contentIds` and `GraphIndex.ends`, which is 32 B per edge) | CSR 8 B per edge and 8 per node = 4.5 MB plus an id table of 8 B a node, 1.4 MB, against 32.6 + 12.6 MB | **-39 MB (-9 %)** | 44.3 MB, 79 B |
-| **No layout state until a view is opened** | 15.6 + 3.5 MB at a 1,000-node view; 388 MB at a 10,000-node view | -19 MB (-4 %) at 1,000; **-388 MB (-48 %)** at 10,000; **-219 MB (-69 %)** for the 9,500-member scope session | 25.2 MB, **45 B per element** |
-| (scope sessions) **typed scope record** instead of JSON values | stubs and boundary as records of indices: about 12 B per stub and 16 B per boundary entry = 0.8 MB against 85 MB | **-84 MB (-87 % of the scope session)** | 12.9 MB, 590 B per element, then -219 MB lazy layout |
+| **Hold the whole graph once** (flat or chunked, not both) | copy 2 is 182.3 MiB | **-182.3 MiB (-42 % of the 433.4 MiB session)** | 251.1 MiB, 469 B |
+| **Id interning and prefix sharing**, edges and parents by index | edge ends and parent ids as `u32`: -79.5 -15.6 text and about -18 MiB of struct; node ids prefix-shared: -15.8; kinds as `u8`: -16.6 (text 3.7 and 24-byte headers, 12.9 MiB); and the remaining struct shrink (Node 104 to about 16 B, Edge 104 to about 20 B): the compact whole-structure layout is 5.9 MiB for nodes (35 B each: 13 B text, 8 B reference, 4 parent, 2 kind/source, 8 hash slot) and 8.1 MiB for edges (22 B each: 4 + 4 + 1 + 5 text + 8 reference) = 14.0 MiB (26 B per element) | **-168.3 MiB per copy (-92 % of the 182.3 MiB copy)**; with both copies -336.6 MiB (-78 % of the 433.4 MiB session) | 82.8 MiB (155 B) after the single copy |
+| **Compact adjacency** (CSR, 4-byte indices; replaces the query index, `contentIds` and `GraphIndex.ends`, which is 32 B per edge) | CSR 8 B per edge and 8 per node = 4.3 MiB plus an id table of 8 B a node, 1.3 MiB, against 32.6 + 12.6 MiB | **-39.6 MiB (-9 % of the 433.4 MiB session)** | 43.2 MiB, 81 B |
+| **No layout state until a view is opened** | 15.6 + 3.5 MiB at a 1,000-node view; 388 MiB at a 10,000-node view | -19.1 MiB (-4 % of the 433.4 MiB session at a 1,000-node view); **-388 MiB (-48 % of the 812.5 MiB session at a 10,000-node view)**; **-218.8 MiB (-69 % of the 315.6 MiB scope session)** for the 9,500-member scope session | 24.1 MiB, **45 B per element** |
+| (scope sessions) **typed scope record** instead of JSON values | stubs and boundary as records of indices: about 12 B per stub and 16 B per boundary entry = 0.75 MiB against 85.2 MiB | **-84.5 MiB (-87 % of the 96.9 MiB structure-only scope session)** | 12.4 MiB, 599 B per element, then -218.8 MiB lazy layout |
 
-The four levers together, on the ordinary session: 433.4 -> about 25 MB, **about 45 B per element** (an upper estimate: the 4.6
-MB that is unattributed is kept). Any one of "hold once" or "intern ids" alone does not reach 100 B: once is 447 B, interning
-both copies is 98 MB (175 B); together with the single copy they give 149 B, and the adjacency and the lazy view bring it under
-100. A budget of 1 to 2 GB per process would hold about 1.3 to 2.6 million elements of this shape at the present 772 B, and 22 to 44 million at 45 B (estimate).
+The four levers together, on the ordinary session: 433.4 -> about 24 MiB, **about 45 B per element** (an upper estimate: the 4.6
+MiB that is unattributed is kept; the string and struct lines carry the caveat above). Any one of "hold once" or "intern ids" alone does not reach 100 B: once is 469 B, interning
+both copies is 96.8 MiB (181 B); together with the single copy they give 155 B, and the adjacency and the lazy view bring it under
+100. A budget of 1 to 2 GiB per process would hold about 1.3 to 2.7 million elements of this shape at the present 809 B, and 24 to 48 million at 45 B (estimate). These counts are of the live heap only; RSS is about 2 times
+that (see above), so a limit on RSS holds about half as many.
 
 The three largest by estimated gain on the ordinary session: **(1) id interning and prefix sharing (-92 % of the structure)**,
 **(2) holding the graph once (-42 %)**, **(3) no layout state until a view opens (-48 % at a 10,000-node view; -4 % at 1,000)**;
 compact adjacency is fourth (-9 %). On a scope session the order is: typed scope record (-87 %), lazy layout (-69 % when
-laid out), interning (-7 MB of 8.5 MB graph).
+laid out), interning (-7 MiB of 8.5 MiB graph).
 
 ## What was not done, and limits
 
@@ -385,6 +395,6 @@ laid out), interning (-7 MB of 8.5 MB graph).
   files of run A (a duplicate of the 9,500-node case caused by a driver error, corrected and run again under "limit") are
   not used; their identical instruction counts (55,143 against 55,088 M) are what the load note above refers to.
 - The one-write steps of `session-l10000` and the reads of `session-deferred` were not completed: the first read after a
-  deferred layout of a 10,000-node view ran for more than nine minutes at 5.7 GB RSS before it was stopped.
+  deferred layout of a 10,000-node view ran for more than nine minutes at 5.7 GiB RSS before it was stopped.
 - Not measured: Linux, WASM, concurrent sessions, a real store adapter, scope by query or labels (not built yet), the
   `packages/node` adapter.

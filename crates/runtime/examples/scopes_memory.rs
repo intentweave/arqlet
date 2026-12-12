@@ -10,13 +10,13 @@
 //! `SEED` (default 586) seeds the generator; `SCALE` (default 1.0) scales node and edge counts for quick runs. Nothing is
 //! written to disk: the graph is generated at run time.
 //!
-//! The graph (all names are synthetic; trees of 12 000, 9 500, 3 000, 500 and 60 nodes and many small ones): 176 000 nodes, about 396 000 edges of 26 types, 25 000 roots, containment by `parentId`
-//! (this model has no containment edges: the 151 000 nodes with a parent are the containment relation, and the 396 000 edges are
+//! The graph (all names are synthetic; trees of 12 000, 9 500, 3 000, 500 and 60 nodes and many small ones): 176 000 nodes, 385 605 edges of 26 types, 25 000 roots, containment by `parentId`
+//! (this model has no containment edges: the 151 000 nodes with a parent are the containment relation, and the 385 605 edges are
 //! all other relations), ids `<source>::<type>:<path>` of 60 to 200 characters, a few hubs with one direction and two types.
 //!
 //! The host of the demand protocol is `referenceBlocks` in two forms: the operation itself (the graph travels in the request, one
 //! scan of all edges per demand; it measures what the reference adapter costs) and `Host::block`, an indexed twin that builds
-//! the same blocks (checked equal on three demands at the start) and is what the many repetitions use. Block building and engine
+//! the same blocks (checked equal on four demands at the start) and is what the many repetitions use. Block building and engine
 //! time are timed separately.
 use arqlet_model::{Edge, Node};
 use arqlet_runtime::engine_session::EngineSession;
@@ -86,6 +86,7 @@ fn instructions() -> Option<u64> {
         fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
     }
     let mut buffer = [0u64; 64];
+    // SAFETY: `buffer` is 64 `u64`s, larger than the `rusage_info_v4` struct flavor 4 fills (`<libproc.h>`); `getpid` has no preconditions.
     let ok = unsafe { proc_pid_rusage(getpid(), 4, buffer.as_mut_ptr()) } == 0;
     ok.then(|| buffer[2 + 29])
 }
@@ -99,6 +100,7 @@ fn load() -> f64 {
         fn getloadavg(averages: *mut f64, count: i32) -> i32;
     }
     let mut a = [0f64; 3];
+    // SAFETY: `a` has room for the 3 averages that are requested (`getloadavg(3)`).
     unsafe { getloadavg(a.as_mut_ptr(), 3) };
     a[0]
 }
@@ -129,6 +131,7 @@ fn trim() {
         }
     }
 }
+/// MiB (2^20 bytes), one decimal: every `*MB` field the driver prints is in MiB.
 fn mb(n: usize) -> f64 {
     (n as f64 / 1048576.0 * 10.).round() / 10.
 }
@@ -193,7 +196,7 @@ const SOURCES: [&str; 12] = [
     "k8s",
 ];
 const ORGS: [&str; 6] = [
-    "intentweave-platform",
+    "fabrikam-cloud-works",
     "acme-data-lake",
     "northwind-retail",
     "globex-payments",
@@ -1937,6 +1940,6 @@ fn main() {
         }
         Some("ops") => ops(args.get(2).and_then(|r| r.parse().ok()).unwrap_or(15), args.get(3).map(String::as_str).unwrap_or("all")),
         Some("memory") => memory_run(args.get(2).map(String::as_str).unwrap_or("typed")),
-        _ => eprintln!("usage: scopes_memory shape | ops [REPS] [host,open,limit,nb,expand,evict,exportload,reads] | memory VARIANT"),
+        _ => eprintln!("usage (needs `--features query`, see the top of the file): scopes_memory shape | ops [REPS] [host,open,limit,nb,expand,evict,exportload,reads] | memory VARIANT"),
     }
 }
