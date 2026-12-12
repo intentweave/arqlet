@@ -228,6 +228,8 @@ mod route_crossings;
 mod rows;
 #[path = "scope.rs"]
 mod scope;
+#[path = "scope_autopage.rs"]
+mod scope_autopage;
 #[path = "scope_evict.rs"]
 mod scope_evict;
 #[path = "scope_expand.rs"]

@@ -77,7 +77,8 @@ fn serve_with(session: &mut EngineSession, request: Value, graph: &Value, revers
 
 fn open(graph: &Value, scope: &Value) -> EngineSession {
     let mut session = EngineSession::default();
-    let request = json!({"op": "openScope", "open": true, "scope": scope, "revision": 7, "layout": "defer", "scene": false});
+    let request = json!({"op": "openScope", "open": true, "scope": scope, "revision": 7, "layout": "defer", "scene": false,
+        "autoPage": false}); // these tests are of the explicit page and of the unpaged expansion: the default automatic page is off
     let answer = serve_with(&mut session, request, graph, false);
     assert_eq!(answer["ok"], true, "{answer}");
     session

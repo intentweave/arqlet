@@ -966,6 +966,72 @@ let pageDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${pageDiffer ? 'DIFFERENT' : 'same     '} paged expansion (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// Automatic first page at hubs (ADR 0043 step 6d, provisional): a session opened with `autoPage` pages an unpaged expansion at the hub,
+// the continuation with the page's cursor, an explicit larger `limit` that wins. Same bytes in WASM, the native command and Node, and the
+// unpaged request answers as the explicit `limit` request does in a session without the option.
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const degree = new Map();
+  for (const e of base.edges) if (e.target && e.source !== e.target) for (const n of [e.source, e.target]) degree.set(n, (degree.get(n) ?? 0) + 1);
+  const hub = [...degree.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0][0];
+  const scope = {kind: 'neighbourhood', anchors: [hub], hops: 0};
+  const resolve = (request, send) => {
+    let blocks = [];
+    for (let round = 0; round < 8; round++) {
+      const answer = send({...request, blocks, round});
+      if (answer.error !== 'demand') return {blocks, round, answer};
+      blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
+    }
+    throw new Error('the demand never ended');
+  };
+  const opening = resolve({op: 'openScope', scope, revision: 1}, nativeCall);
+  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, scene: false, autoPage: {above: 1, page: 1}};
+  const request = {op: 'expandScope', at: [hub], hops: 1, scene: false};
+  // The demands of each step are answered once, in a probe session, so the script carries the blocks it needs.
+  const probe = wasmText.open();
+  const send = r => JSON.parse(wasmText.session(probe, JSON.stringify(r)));
+  send(open);
+  const page1 = resolve(request, send);
+  const cursor = page1.answer.page?.next;
+  const next = {...request, limit: 1, after: cursor, storeRevision: 1};
+  const page2 = resolve(next, send);
+  const all = resolve({...request, limit: 100000}, send);
+  wasmText.close(probe);
+  const script = [
+    open,
+    {...request, blocks: page1.blocks, round: page1.round},
+    {...next, blocks: page2.blocks, round: page2.round},
+    {...request, limit: 100000, blocks: all.blocks, round: all.round},
+    {op: 'export'},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(r => wasmText.session(handle, JSON.stringify(r)));
+  wasmText.close(handle);
+  const plain = wasmText.open();
+  wasmText.session(plain, JSON.stringify({...open, autoPage: undefined}));
+  const explicit = wasmText.session(plain, JSON.stringify({...script[1], limit: 1}));
+  wasmText.close(plain);
+  const lines = [{session: 'open'}, ...script.map(r => ({session: 1, request: r}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const r of script) viaNode.push(await session.text(JSON.stringify(r)));
+    await session.close();
+  }
+  const parsed = wasmAnswers.map(a => JSON.parse(a));
+  if (parsed[1].page?.limit !== 1 || !cursor || parsed[1].added?.nodes !== 1 || parsed[2].page?.limit !== 1 || explicit !== wasmAnswers[1]) {
+    pageDiffer++; console.error(`auto page: not answered as expected: ${wasmAnswers.slice(1, 4).map(a => a.slice(0, 120)).join(' | ')}`);
+  }
+  script.forEach((r, i) => {
+    if (binary[i] !== wasmAnswers[i]) { pageDiffer++; console.error(`auto page: native command and WASM differ: ${r.op} #${i}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { pageDiffer++; console.error(`auto page: native Node module and WASM differ: ${r.op} #${i}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${pageDiffer ? 'DIFFERENT' : 'same     '} auto page at a hub (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // A subtree scope (#448 step 5a, provisional): the demand with `children: true`, the open, the expansion at the child stubs (patch
 // path and fresh layout), a block of another store revision, a restore of the expanded scope. Every answer text must be the same
 // bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.

@@ -326,3 +326,22 @@ test('a query that demands its frontier is answered after the host loads the blo
   assert.ok(demanded.length >= 1, 'the walk leaves the scope');
   assert.deepEqual(demanded[0], ['e']);
 });
+
+test('openScope passes autoPage through: an expansion over the threshold answers the first page', {skip}, async () => {
+  const engine = await loadEngine();
+  const {loadBlocks} = host(engine);
+  const open = async init => {
+    const session = createSession(engine);
+    const opened = await session.openScopeWith({kind: 'neighbourhood', anchors: ['c'], hops: 0}, loadBlocks, {revision, ...init});
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    return session;
+  };
+  // c has two new neighbours (b, d). Above 1 the first page is one of them; without the option, both.
+  const paged = await (await open({autoPage: {above: 1, page: 1}})).expandScopeWith({at: ['c'], hops: 1}, loadBlocks, {revision});
+  assert.equal(paged.ok, true, JSON.stringify(paged));
+  assert.equal(paged.page?.limit, 1);
+  assert.equal(paged.added.nodes, 1);
+  const plain = await (await open({})).expandScopeWith({at: ['c'], hops: 1}, loadBlocks, {revision});
+  assert.equal(plain.page, undefined);
+  assert.equal(plain.added.nodes, 2);
+});

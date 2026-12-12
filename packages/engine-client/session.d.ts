@@ -604,6 +604,8 @@ export interface OpenScopeInit extends ScopeInit {
   options?: Record<string, unknown>;
   layout?: 'defer';
   scene?: false;
+  /** Provisional (ADR 0043 step 6d): a one-hop expansion at a hub over `above` new members answers the first `page` of them, with `page.next`. On by default (above 500, page 250); `false` turns it off. */
+  autoPage?: boolean | {above?: number; page?: number};
   /**
    * Provisional (#618, ADR 0043 step 6): a memory budget in model units (at least one key). Beyond it the session evicts the farthest
    * members that are not pinned in the same change; a declared scope that does not fit is refused (`budget`). Kept in the answers.

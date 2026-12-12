@@ -47,4 +47,10 @@ budget?: unknown,
  * each `{ids, reason}` with `ids` the members that became stubs again and `reason` `"budget"` or `"explicit"`. Omitted
  * when there are none.
  */
-evictions?: Array<unknown>, };
+evictions?: Array<unknown>,
+/**
+ * Provisional (ADR 0043 step 6d): the automatic first page at hubs (`openScope` with `open: true` and `autoPage`). Omitted
+ * for the default, above 500 new members a page of 250 (a record without the key has the default); `false` when the
+ * session opted out; else the canonical `{above, page}`.
+ */
+autoPage?: unknown, };

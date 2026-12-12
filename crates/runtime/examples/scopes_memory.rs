@@ -1179,6 +1179,10 @@ fn opened(h: &Synth, scope: Value, extra: Value) -> EngineSession {
         extra["layout"] = json!("defer");
         extra["scene"] = json!(false);
     }
+    // ADR 0043 step 6d: `AUTOPAGE=1` opens the sessions with `autoPage: true` (above 500, page 250); the unpaged hub expansion is then paged.
+    if std::env::var("AUTOPAGE").is_ok_and(|v| v == "1") {
+        extra["autoPage"] = json!(true);
+    }
     let r = serve(&mut s, h, &open_request(scope, extra), Vec::new(), 0.);
     assert_eq!(
         r.answer["ok"],
