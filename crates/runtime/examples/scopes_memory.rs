@@ -1806,7 +1806,7 @@ fn part_traverse_query(c: &Ctx) {
                 let mut blocks: Vec<Value> = Vec::new();
                 let mut out = Served::default();
                 let mut demand = if first_page {
-                    // PAGE_LIMIT: the page's `maxDemand` (default: the engine's 10,000).
+                    // PAGE_LIMIT: the page's `maxDemand` (default: the page mode's 1,000).
                     let mut d = json!({"structure": true, "onTooLarge": "page"});
                     if let Some(k) = std::env::var("PAGE_LIMIT")
                         .ok()
@@ -1832,9 +1832,10 @@ fn part_traverse_query(c: &Ctx) {
                     if a["error"] == "demand" {
                         if first_page && k == 0 {
                             eprintln!(
-                                "page round {round}: demandSize {}, left out {}",
+                                "page round {round}: demandSize {}, left out {}, token bytes {}",
                                 a["demandSize"],
-                                a["demand"]["leftOut"]["ids"].as_array().map_or(0, Vec::len)
+                                a["demand"]["leftOut"]["ids"].as_array().map_or(0, Vec::len),
+                                a["demand"]["leftOut"].to_string().len()
                             );
                         }
                         if let Some(left) = a["demand"].get("leftOut") {

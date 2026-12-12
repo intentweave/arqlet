@@ -679,7 +679,10 @@ repeated.
 **The request.** `demand: {structure: true, maxDemand: k, onTooLarge: "page"}`. The name follows `expansionTooLarge` and the paging of
 `expandScope` (#584: `limit`, `after`, `page.next`, `page.storeRevision`): `onTooLarge` is the answer to "too large", and `"page"` the
 only value besides the default (`"refuse"`, today's behaviour; any other value is an error). Without the key (or with `"refuse"`) the
-refusal is byte-identical to today's. Two more keys exist only with `onTooLarge: "page"` (else an error): `leftOut` and `after`, below.
+refusal is byte-identical to today's (the refusal of a later-stage key keeps the 8a text). Three more keys exist only with
+`onTooLarge: "page"` (else an error): `leftOut`, `after` and `maxLeftOut`, below. **In page mode `maxDemand` defaults to 1,000, not
+10,000** (the measurement: 1,000 is about 6 times cheaper in instructions than 10,000 for the hub walk); the sweep that would choose it
+(k = 250 to 5,000 on an idle machine) is still open.
 
 **What the first page is.** Rounds run as in 8a (the demand, the host's blocks, the repeat). The one change is in a round whose
 demand `D` (the open ends the run read plus the ids the plan names that are neither known nor certified absent, sorted by id) has
@@ -735,7 +738,9 @@ the demand limit, a cap on blocks per page, partial blocks, a server-held cursor
 derived from a stale cursor, and the client starts again from page 1 at the new revision. A block of another revision is
 `stale` as before. `leftOut` and `after` do not name the query: a client that sends a cursor of another query gets the page of the
 query it sends, correctly marked (it only has a wrong cut). `leftOut` carries every left id, so its size grows with the demand
-(about the id lengths times `D - k`); a cap on the token is open (the measurement records its size).
+(about the id lengths times `D - k`): it is **bounded**, by `maxLeftOut` (default 10,000 ids) and 1 MiB of ids; over either the page answers
+`{ok: false, error: "leftOutTooLarge", leftOut, maxLeftOut, leftOutBytes, maxLeftOutBytes}` and nothing is loaded (a client asks
+with a smaller query or a larger limit), and a request whose `leftOut` is over the limit is an error.
 
 **Not changed.** The default refusal; the demand without the key; `allowPartial`, `maxRounds` and `maxOverlay` stay refused as
 requests; `explain` with `demand`. Determinism: ids are sorted, no clock, no thread: the answer is identical at any `threads` value and
@@ -756,3 +761,32 @@ The expected values are derived by hand from the graph, not from the engine:
 5. `after` or `leftOut` with a `storeRevision` other than the session's: `stale`, no rows. `after` without `onTooLarge`: an error.
 6. The answers are the same for reversed and padded blocks, for `threads` 1 and 4, and as text and as value.
 7. Native equals WASM: a line in `tools/platform-parity.mjs` (the scope session section of that script has the frontier query).
+
+### Review corrections to the addendum (2026-12-12)
+
+- **What `left` counts.** The ids of the left-out set that the final run still stands for: an open end it read, **or an id the graph
+  neither has nor certified absent** (an anchor the plan names, as in a `UNION` of more anchors than `maxDemand`; or an id in a forged
+  set). A page is `complete: true` only when none is left; a forged or stale set can only make an answer incomplete, never complete.
+- **Properties.** A page that read a property of a node outside the session (`WHERE m.x IS NULL`, `<>`, `NOT =` on unloaded properties can
+  add rows, because an absent value is not a null) answers `rows: "unknown"` and `reasons: ["demandSize", "properties"]` (`reason` stays the
+  first). A complete answer still gets `reason: "properties"` as in 8a.
+- **Tokens.** `leftOut` and `after` require `storeRevision` (a missing one is an error, not accepted unchecked), `q` (an FNV-1a hash of the
+  query text, so a token of another query is an error; the parameters are not part of it, a client that changes them gets a correctly marked
+  page with a wrong cut) and `n` from 1 to 1,000,000. **Only the store revision is compared with the session's**, and that is enough: the
+  tokens carry no claim about the session's members. Every request re-certifies its blocks against the session as it is now (members from
+  `expandScope` or `evictScope` change what is a member, a stub or an open end, and the next request sees that), and the left-out set is
+  only a list of ids not to demand: an outdated set can leave out an id that has become a member or is loaded (it is not open then and not
+  counted) or an id that is still open (counted, the answer is incomplete). It never makes an incomplete answer complete.
+- **Termination.** The left-out set only grows within a page; every demand names ids that are not in it, each round loads at least one new
+  block (a demand names only ids the graph neither has nor resolved), and the graph is finite, so a page ends. The next page demands at least
+  one new id (the ids left out are open ends and not loaded) or ends complete. **Work is not bounded for an unbounded `[*]`**: the rounds of a
+  page are bounded by the hops of the pattern (`maxHops`, 64) times blocks of at most `maxDemand` ids per round, which is the component; a
+  host must cap the rounds of a page itself (`maxRounds` is not built, 8b) and a `maxSteps` stop still applies per run.
+- **Cost, a follow-up that is not built.** The blocks of the round that was cut are validated again by every later round of the page (the
+  text path parses and certifies all blocks each round): that repeat is most of the instructions of a page (`hub-first-page-20261212.md`).
+  Keeping the validated blocks between rounds (8f) is the cheaper lever.
+- **Criteria added.** A `UNION` of four anchors with `maxDemand` 2 (`left` 2, the next page complete); a forged left-out set; `OPTIONAL MATCH`,
+  `NOT EXISTS`, `LIMIT` and `SKIP` are `unknown`, `DISTINCT` with and without `ORDER BY` is `subset`; a page that reads an outside property
+  is `unknown`; `maxLeftOut`; tokens without a revision, of another query or with a wrong number are errors; the default of 1,000; four
+  generated graphs (a hub, parallel edges, self-loops, padding) where each page contains the page before, is a subset of the full answer,
+  and the last equals a full session (`scope_query_page::`).

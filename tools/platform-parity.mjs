@@ -641,10 +641,51 @@ let scopeDiffer = 0;
   const stub = resolved.boundary.find(b => b.end === 'stub').other;
   const stubBlocks = nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: [{on: 'adjacency', ids: [stub]}]}).blocks;
   const frontierQuery = {op: 'query', query: `MATCH (n {id: '${stub}'})-[r]->(m) RETURN r.id, m.id ORDER BY r.id`, demand: {structure: true}, storeRevision: 1};
-  // ADR 0044 addendum, the first page: a walk from the stub with `maxDemand: 1` and `onTooLarge: 'page'` (the demand, the cut left out,
-  // the marked page, the next page's demand, and a cursor of another store revision, which is stale).
-  const pageQuery = {op: 'query', query: `MATCH (n {id: '${stub}'})-[*1..2]->(m) RETURN DISTINCT m.id ORDER BY m.id`, storeRevision: 1};
+  // ADR 0044 addendum, the first page: a walk from the boundary stub with the most outgoing neighbours (more than `maxDemand: 1`, so
+  // the page must cut), driven here by a probe session: the demand with its left-out set, the marked page, the next page by its cursor,
+  // a cursor of another store revision (stale) and a token without its revision (an error). The script replays these requests.
+  const outDegree = id => new Set(base.edges.filter(e => e.source === id && e.target && e.target !== id).map(e => e.target)).size;
+  const pageStub = resolved.boundary.filter(b => b.end === 'stub').map(b => b.other).sort((x, y) => outDegree(y) - outDegree(x) || (x < y ? -1 : 1))[0];
+  const pageQuery = {op: 'query', query: `MATCH (n {id: '${pageStub}'})-[*1..2]->(m) RETURN DISTINCT m.id ORDER BY m.id`, storeRevision: 1};
   const paged = {structure: true, maxDemand: 1, onTooLarge: 'page'};
+  const pageRequests = [];
+  const pageAnswers = [];
+  {
+    const probe = wasmText.open();
+    wasmText.session(probe, JSON.stringify({op: 'openScope', open: true, scope, revision: 1, blocks, round: 3}));
+    const drive = request => {
+      pageRequests.push(request);
+      const answer = JSON.parse(wasmText.session(probe, JSON.stringify(request)));
+      pageAnswers.push(answer);
+      return answer;
+    };
+    let pblocks = [];
+    let demand = paged;
+    let last;
+    for (let round = 0; round < 40; round++) {
+      last = drive({...pageQuery, demand, blocks: pblocks, round});
+      if (last.error !== 'demand') break;
+      if (last.demand.leftOut) demand = {...demand, leftOut: last.demand.leftOut};
+      pblocks = [...pblocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: last.demand.blocks}).blocks];
+    }
+    const next = last.completeness?.page?.next;
+    if (next) {
+      drive({...pageQuery, demand: {...paged, after: {...next, storeRevision: 2}}, blocks: pblocks, round: 0});
+      const {storeRevision, ...bare} = next;
+      drive({...pageQuery, demand: {...paged, after: bare}, blocks: pblocks, round: 0});
+      drive({...pageQuery, demand: {...paged, after: next}, blocks: pblocks, round: 0});
+    }
+    wasmText.close(probe);
+  }
+  {
+    const cut = pageAnswers.some(a => a.demand?.leftOut?.ids?.length > 0);
+    const marked = pageAnswers.find(a => a.ok === true && a.completeness?.complete === false);
+    const n = pageAnswers.length;
+    if (!cut || !marked || !(marked.completeness.page?.left > 0) || pageAnswers[n - 3]?.error !== 'stale' || pageAnswers[n - 2]?.ok !== false || pageAnswers[n - 2]?.error === 'stale') {
+      scopeDiffer++;
+      console.error(`scope session: the first page did not cut, mark and refuse as expected (${pageStub}): ${JSON.stringify(pageAnswers.map(a => a.error ?? a.completeness?.complete)).slice(0, 300)}`);
+    }
+  }
   const script = [
     {op: 'openScope', open: true, scope, revision: 1, scene: false},
     {op: 'openScope', open: true, scope, revision: 1, blocks, round: 3},
@@ -657,9 +698,7 @@ let scopeDiffer = 0;
     frontierQuery,
     {...frontierQuery, blocks: stubBlocks, round: 1},
     {...frontierQuery, blocks: stubBlocks.map(b => ({...b, revision: 2})), round: 1},
-    {...pageQuery, demand: paged, blocks: stubBlocks, round: 1},
-    {...pageQuery, demand: {...paged, after: {n: 1, storeRevision: 1}}, blocks: stubBlocks, round: 1},
-    {...pageQuery, demand: {...paged, after: {n: 1, storeRevision: 2}}, blocks: stubBlocks, round: 1},
+    ...pageRequests,
     {op: 'find', query: anchor, storeRevision: 2},
     {op: 'patch', patch: {removeNodes: [anchor]}, expectedRevision: 0},
     {op: 'batch', action: 'begin'},
@@ -693,7 +732,6 @@ let scopeDiffer = 0;
   if (asked.error !== 'demand' || asked.demand?.blocks?.[0]?.ids?.[0] !== stub || resolvedQuery.ok !== true || resolvedQuery.completeness?.complete !== true || staleQuery.error !== 'stale') {
     scopeDiffer++; console.error(`scope session: the frontier query did not demand, resume and refuse a stale block as expected: ${wasmAnswers[demandAt].slice(0, 200)}`);
   }
-  if (JSON.parse(wasmAnswers[demandAt + 5]).error !== 'stale') { scopeDiffer++; console.error(`scope session: a cursor of another store revision was not refused as stale: ${wasmAnswers[demandAt + 5].slice(0, 200)}`); }
   if (JSON.parse(wasmAnswers[wasmAnswers.length - 1]).snapshot?.partial?.storeRevision !== 1) { scopeDiffer++; console.error('scope session: the restored session lost its scope'); }
   all.forEach((request, i) => {
     const tag = `${request.op} #${i}`;

@@ -2207,6 +2207,11 @@ fn scoped_answer(
     if watched.outside.get() && c["complete"] == json!(true) {
         c["complete"] = json!(false);
         c["reason"] = json!("properties");
+    } else if watched.outside.get() && c["page"]["left"].as_u64().unwrap_or(0) > 0 {
+        // A page that read a property of a node outside the session: an absent value is not a null (`IS NULL`, `<>`, `NOT =` on it
+        // can add rows), so nothing is claimed of the rows, and both reasons are named.
+        c["rows"] = json!("unknown");
+        c["reasons"] = json!(["demandSize", "properties"]);
     }
     c["storeRevision"] = partial.store_revision.clone();
     if c["page"]["next"].is_object() {
