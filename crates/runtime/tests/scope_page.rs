@@ -455,3 +455,47 @@ fn unresolved_and_target_less_edges_at_a_hub_are_no_neighbours() {
     );
     assert_eq!(snapshot_graph(&mut paged), snapshot_graph(&mut whole));
 }
+
+#[test]
+fn a_page_that_passes_the_view_limit_is_refused_and_changes_nothing() {
+    // A hub with 10,100 neighbours: a page of 10,050 would make 10,052 members, over the view limit of 10,000.
+    let mut nodes = vec![node("r"), node("h")];
+    let mut edges = vec![edge("a-root", "calls", "r", "h")];
+    for i in 0..10_100 {
+        let n = format!("n{i:05}");
+        nodes.push(node(&n));
+        edges.push(edge(&format!("e{i:05}"), "calls", "h", &n));
+    }
+    let g = json!({"nodes": nodes, "edges": edges});
+    let mut s = open(&g, &scope(&["r"], 1));
+    let _ = s.run_value(&json!({"op": "export"}));
+    let before = s.run_value(&json!({"op": "export"}));
+    let refused = expand(
+        &mut s,
+        &g,
+        json!({"at": ["h"], "hops": 1, "limit": 10_050}),
+        false,
+    );
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"], "viewLimit");
+    assert_eq!(refused["limit"], 10_000);
+    assert_eq!(refused["wanted"], 10_052);
+    assert_eq!(refused["atLeast"], true, "{refused}");
+    assert_eq!(s.run_value(&json!({"op": "export"})), before);
+    // maxNew is checked first: a cap under the page's size answers expansionTooLarge.
+    let capped = expand(
+        &mut s,
+        &g,
+        json!({"at": ["h"], "hops": 1, "limit": 10_050, "maxNew": 5}),
+        false,
+    );
+    assert_eq!(capped["error"], "expansionTooLarge", "{capped}");
+    // A page under the limit still goes through.
+    let ok = expand(
+        &mut s,
+        &g,
+        json!({"at": ["h"], "hops": 1, "limit": 500}),
+        false,
+    );
+    assert_eq!(ok["ok"], true, "{ok}");
+}
