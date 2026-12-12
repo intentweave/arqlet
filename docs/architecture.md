@@ -487,8 +487,9 @@ What is left, in the order of the estimated gain, each to be measured before it 
    shares the head and the parent's path), `u32` positions for `parent`, `source` and `target`, `u8` kinds from a table of at most
    256 kinds (more fall back to a wider index), an edge id as a base-36 counter when the host's ids are such. All indices are
    `u32` (never `usize` arithmetic: WASM is 32-bit), hashes in `u64`. The public `Node` and `Edge` types, the serde forms and the
-   answers stay as they are; the compact form is a second representation of `SourceGraph`'s chunks behind the same read trait
-   (`GraphRead`), so `restrict`, the query index and the id tables read it without a copy. It touches every reader of
+   answers stay as they are; the compact form is a second representation of `SourceGraph`'s chunks behind a read API
+   (ADR 0048: a `u32` column API, so `restrict`, the query index and the id tables read it without a copy; a reader that asks for a `Node`
+   gets a value, a copy, because `GraphRead`'s `&Node` cannot be lent from columns). It touches every reader of
    `Node::parent_id` and `Edge::source`, so it needs its own change with the fingerprints checked.
 2. **No layout and view state until a view is opened (-48 % at a 10,000-node view, -69 % on a scope session).** The layout
    state (`layeredPlans`, `snapshotRest`, the view's graph) is not needed to answer a structure read. A deferred import still keeps the

@@ -80,6 +80,41 @@ fn guarded(work: impl FnOnce() -> String) -> String {
     }
 }
 
+/// V8's longest string, in UTF-16 units (2^29 - 24, about 512 MiB). `ARQLET_STRING_LIMIT` lowers it for tests (read once).
+fn string_limit() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::env::var("ARQLET_STRING_LIMIT")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(536_870_888)
+            .min(536_870_888)
+    })
+}
+
+/// Provisional (#614): an answer text that V8 cannot hold as a string is replaced by a refusal that names the bytes calls
+/// (`runBytes`, `sessionRunBytes`), instead of the failure napi would raise while making the string. The call has run; a read
+/// changed nothing. The count is in UTF-16 units, made only when the byte length is over the limit (UTF-16 units never exceed bytes).
+fn fit(answer: String) -> String {
+    let limit = string_limit();
+    if answer.len() <= limit {
+        return answer;
+    }
+    let length = answer.encode_utf16().count();
+    if length <= limit {
+        return answer;
+    }
+    serde_json::json!({
+        "ok": false,
+        "error": "tooLargeForString",
+        "length": length,
+        "limit": limit,
+        "hint": "the answer is longer than a JavaScript string can be; repeat a read with the bytes call (run.bytes, session.bytes), which answers it in full; a write has taken effect",
+    })
+    .to_string()
+}
+
 /// The clock for phase timings (`timings: true` on a request), as the native binaries install it; the layout never reads
 /// it. Phase timings are collected once per process: with several calls running at once, a request's timings can include
 /// another's phases, and its final `clock::take()` returns and resets what the others collected so far.
@@ -128,6 +163,35 @@ impl NativeEngine {
             session: None,
             cancel: None,
             views,
+        })
+    }
+
+    /// Provisional (#614): `run` with the request as UTF-8 bytes and the answer as bytes, for texts above V8's string limit
+    /// (about 512 MiB). The same answer, byte for byte.
+    #[napi(ts_return_type = "Promise<Buffer>")]
+    pub fn run_bytes(&self, request: Buffer) -> AsyncTask<RunBytesTask> {
+        // Whether it is a view operation is decided in the task, off the main thread (the text may be hundreds of MiB).
+        AsyncTask::new(RunBytesTask {
+            request,
+            session: None,
+            cancel: None,
+            views: Some(Arc::clone(&self.views)),
+        })
+    }
+
+    /// Provisional (#614): `sessionRun` with the request as UTF-8 bytes and the answer as bytes (see `runBytes`).
+    #[napi(ts_return_type = "Promise<Buffer>")]
+    pub fn session_run_bytes(
+        &self,
+        id: u32,
+        request: Buffer,
+        cancel: Option<&CancelToken>,
+    ) -> AsyncTask<RunBytesTask> {
+        AsyncTask::new(RunBytesTask {
+            request,
+            session: Some((Arc::clone(&self.store), u64::from(id))),
+            cancel: cancel.map(|t| Arc::clone(&t.flag)),
+            views: None,
         })
     }
 
@@ -218,7 +282,7 @@ impl NativeEngine {
                 });
                 with_heap(&request, answer)
             });
-            callback.call(Ok(answer), ThreadsafeFunctionCallMode::NonBlocking);
+            callback.call(Ok(fit(answer)), ThreadsafeFunctionCallMode::NonBlocking);
         }));
     }
 
@@ -476,7 +540,7 @@ impl Task for ViewTask {
     }
 
     fn resolve(&mut self, _env: Env, output: String) -> napi::Result<String> {
-        Ok(output)
+        Ok(fit(output))
     }
 }
 
@@ -518,30 +582,85 @@ pub struct RunTask {
     views: Option<Arc<SharedViewStore>>,
 }
 
+impl RunTask {
+    /// One request's answer: stateless `dispatch`, a view operation, or a session's request.
+    fn answer(
+        request: &str,
+        session: &Option<(Arc<SharedSessionStore>, u64)>,
+        views: &Option<Arc<SharedViewStore>>,
+        cancel: Option<arqlet_runtime::guard::CancelFlag>,
+    ) -> String {
+        guarded(|| match session {
+            // As the WASM engine without a publication callback: a progressive refinement's intermediate results are
+            // dropped, its final answer is the same.
+            None => match views {
+                Some(views) => views.dispatch(request).unwrap_or_default(),
+                None => arqlet_runtime::dispatch_streaming(request, &mut |_| {}),
+            },
+            Some((store, id)) => {
+                let answer =
+                    arqlet_runtime::guard::run_cancellable(cancel, || store.run(*id, request));
+                with_heap(request, answer)
+            }
+        })
+    }
+}
+
 impl Task for RunTask {
     type Output = String;
     type JsValue = String;
 
     fn compute(&mut self) -> napi::Result<String> {
         let request = std::mem::take(&mut self.request);
-        Ok(guarded(|| match &self.session {
-            // As the WASM engine without a publication callback: a progressive refinement's intermediate results are
-            // dropped, its final answer is the same.
-            None => match &self.views {
-                Some(views) => views.dispatch(&request).unwrap_or_default(),
-                None => arqlet_runtime::dispatch_streaming(&request, &mut |_| {}),
-            },
-            Some((store, id)) => {
-                let answer = arqlet_runtime::guard::run_cancellable(self.cancel.take(), || {
-                    store.run(*id, &request)
-                });
-                with_heap(&request, answer)
-            }
-        }))
+        Ok(RunTask::answer(
+            &request,
+            &self.session,
+            &self.views,
+            self.cancel.take(),
+        ))
     }
 
     fn resolve(&mut self, _env: Env, output: String) -> napi::Result<String> {
-        Ok(output)
+        Ok(fit(output))
+    }
+}
+
+/// Provisional (#614): a request through `dispatch` or a session, as UTF-8 bytes in a `Buffer` (read in the pool's thread without a
+/// copy; the host must not modify, resize or transfer it until the promise settles, and the loader refuses a `SharedArrayBuffer`) and answered as the bytes of the answer text (moved into a `Buffer`, not copied), so that neither passes through a
+/// JavaScript string.
+pub struct RunBytesTask {
+    request: Buffer,
+    session: Option<(Arc<SharedSessionStore>, u64)>,
+    cancel: Option<arqlet_runtime::guard::CancelFlag>,
+    views: Option<Arc<SharedViewStore>>,
+}
+
+impl Task for RunBytesTask {
+    type Output = Vec<u8>;
+    type JsValue = Buffer;
+
+    fn compute(&mut self) -> napi::Result<Vec<u8>> {
+        let answer = match std::str::from_utf8(&self.request) {
+            Ok(request) => {
+                let views = if self.session.is_none()
+                    && arqlet_runtime::shared_views::ops::is_view_op(request)
+                {
+                    &self.views
+                } else {
+                    &None
+                };
+                RunTask::answer(request, &self.session, views, self.cancel.take())
+            }
+            Err(e) => {
+                serde_json::json!({"ok": false, "error": format!("The request is not UTF-8: {e}")})
+                    .to_string()
+            }
+        };
+        Ok(answer.into_bytes())
+    }
+
+    fn resolve(&mut self, _env: Env, output: Vec<u8>) -> napi::Result<Buffer> {
+        Ok(Buffer::from(output))
     }
 }
 
@@ -599,7 +718,7 @@ impl Task for ColumnsTask {
         (answer, columns): Self::Output,
     ) -> napi::Result<ColumnsAnswer> {
         Ok(ColumnsAnswer {
-            answer,
+            answer: fit(answer),
             columns: columns.into_iter().map(Buffer::from).collect(),
         })
     }
