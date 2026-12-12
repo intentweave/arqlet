@@ -70,6 +70,31 @@ export function nativeLoadError(options) {
   try { nativeBinding(options); return null; } catch (error) { return error; }
 }
 
+// Provisional (#614): requests above V8's string limit (2^29 - 24 units, about 512 MiB) cannot be a JavaScript string; they go to the
+// engine as bytes (`run.bytes`, `session.bytes`). `JSON.stringify` of such a request throws; the error names the bytes calls.
+function stringify(request) {
+  try {
+    return JSON.stringify(request);
+  } catch (error) {
+    if (error?.code === 'ERR_STRING_TOO_LONG' || (error instanceof RangeError && /string length/i.test(error.message))) {
+      throw Error('The request is too long for a JavaScript string (about 512 MiB); send it as UTF-8 bytes with run.bytes(buffer) or session.bytes(buffer)', {cause: error});
+    }
+    throw error;
+  }
+}
+
+// A request as a Buffer over the same memory (no copy) for `engine.runBytes`; anything else is a mistake.
+// The addon reads it on a pool thread until the promise settles: the caller must not modify, resize or transfer it meanwhile.
+// Memory that another thread could write (a SharedArrayBuffer) is refused.
+function asBuffer(request) {
+  if (!(request instanceof Uint8Array)) throw TypeError('bytes(request) takes the request as a Buffer or Uint8Array of UTF-8 JSON');
+  if (typeof SharedArrayBuffer !== 'undefined' && request.buffer instanceof SharedArrayBuffer) {
+    throw TypeError('bytes(request) does not take a SharedArrayBuffer: another thread could change it while the engine reads it; copy it into a Buffer first');
+  }
+  if (Buffer.isBuffer(request)) return request;
+  return Buffer.from(request.buffer, request.byteOffset, request.byteLength);
+}
+
 const READS = new Set(['query', 'neighbourhood', 'details', 'find', 'trace']);
 
 const views = {f32: Float32Array, u32: Uint32Array, i32: Int32Array, f64: Float64Array};
@@ -162,10 +187,13 @@ function call(schedule, CancelToken, send, body, {signal} = {}) {
 export function loadNativeEngine({path, sessionBytes} = {}) {
   const {NativeEngine, CancelToken} = nativeBinding({path});
   const engine = new NativeEngine(sessionBytes ?? undefined);
-  const run = async request => JSON.parse(await engine.run(JSON.stringify(request)));
+  const run = async request => JSON.parse(await engine.run(stringify(request)));
   run.kind = 'native';
   /** The answer text of a request, unparsed (the engine's bytes). */
   run.text = text => engine.run(text);
+  // Provisional (#614): the request as UTF-8 bytes (a Buffer or Uint8Array, read in place) and the answer as a Buffer: the same
+  // bytes as `text`, for requests and answers above V8's string limit.
+  run.bytes = request => engine.runBytes(asBuffer(request));
   run.sessions = () => JSON.parse(engine.sessions());
   // Provisional (#491): how many reads took the engine's exclusive way so far (a measurement).
   run.exclusiveReads = () => engine.exclusiveReads();
@@ -178,8 +206,14 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
     const text = (body, init) => call(schedule, CancelToken, (b, token) => (engine.sessionRead && isRead(b) ? readOnReadThreads(engine, id, b, token) : engine.sessionRun(id, b, token)), body, init);
     return {
       id,
-      run: (request, init) => text(JSON.stringify(request), init).then(JSON.parse),
+      run: (request, init) => text(stringify(request), init).then(JSON.parse),
       text,
+      // Provisional (#614): as `text`, with the request and the answer as bytes (see `run.bytes`). Ordered like a call that is not
+      // one of the reads; a signal aborted before the call is sent answers as a cancelled call does (the bytes of `cancelledText`).
+      bytes: (request, {signal} = {}) => {
+        const buffer = asBuffer(request);
+        return schedule(false, () => (signal?.aborted ? Buffer.from(cancelledText) : engine.sessionRunBytes(id, buffer)));
+      },
       close: () => serial(() => ({ok: engine.closeSession(id)})),
       // The scene as columns. The numbers are copies (they stay valid after later requests); the id tables are copies.
       columns: () => serial(async () => {
@@ -292,6 +326,23 @@ export async function loadEngine({engine = process.env.ARQLET_ENGINE || 'auto', 
   const {loadEngine: loadWasm} = await import('@arqlet/engine-client/engine.js');
   const run = await loadWasm(wasmUrl);
   run.kind = 'wasm';
+  // The interface promise of `bytes` for the fallback: through a string, so the string limit applies (no relief above 512 MiB).
+  const viaString = call => request => {
+    try {
+      return Promise.resolve(Buffer.from(JSON.stringify(call(JSON.parse(asBuffer(request).toString('utf8'))))));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  };
+  run.bytes = viaString(request => run(request));
+  if (run.openSession) {
+    const open = run.openSession.bind(run);
+    run.openSession = (...args) => {
+      const session = open(...args);
+      session.bytes = viaString(request => session.run(request));
+      return session;
+    };
+  }
   // With 'auto': why the native module was not used (a missing module, or the error of loading it).
   if (problem) run.fallbackReason = problem.message;
   return run;

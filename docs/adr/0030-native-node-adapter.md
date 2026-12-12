@@ -195,3 +195,56 @@ admission by memory (ADR 0024 item 3) matters for a native host.
   `release.yml`, `tools/release-check.mjs` and `docs/releasing.md` are in the plan of section 3 and the pull request).
 - Transferring columns without a copy (an external buffer over the session's memory needs a lifetime rule across
   requests; the copies are made on the pool thread).
+
+## Addendum (2026-12-12, #614): `Buffer` entry points for requests and answers above V8's string limit
+
+Provisional. Found while measuring #591 (`benchmarks/results/warm-start-20261212.md`): every napi entry point takes and returns a
+JavaScript string, and V8's strings are limited to 2^29 - 24 UTF-16 units (536,870,888, about 512 MiB). A `load` of a snapshot
+with its content, an `export` answer or an `import` request above that cannot pass through the addon, although the engine could
+hold it.
+
+### Decision
+
+- **The same JSON, as UTF-8 bytes in a `Buffer`.** New methods beside the string ones: `NativeEngine.runBytes(request: Buffer):
+  Promise<Buffer>` (as `run`, stateless `dispatch`) and `sessionRunBytes(id, request: Buffer, cancel?): Promise<Buffer>` (as
+  `sessionRun`). The loader (`@arqlet/node`) exposes them as `run.bytes(request)` and `session.bytes(request, init)` with
+  `Buffer | Uint8Array` in and `Buffer` out. The request is read in the pool's thread without a copy (see the buffer contract below); the answer is the engine's
+  own `String` handed to Node as the memory of a `Buffer` (no copy into a V8 heap string).
+- **Why not `dispatchFramed(json, bytes)` of ADR 0046 section 3.3.** That entry sends the JSON as a string and the bulk beside it,
+  and it needs the binary format (stage 1, gated by #591 and ADR 0045). The oversized part today is the JSON itself. A byte
+  variant of the existing text protocol needs no new format, no new protocol and no new graph semantics, and it composes with
+  3.3 later (the frame's JSON half can then be passed as bytes as well). It is also the smallest change that lifts the limit.
+- **A clear refusal, not `stringTooLong`.** A string call whose answer would exceed the limit (the answer is a UTF-16 count above
+  536,870,888) is not converted to a string; it answers `{"ok": false, "error": "tooLargeForString", "length": n, "limit":
+  536870888, "hint": "..."}`. The call has run: a read (`export`, `content`, `query`) changed nothing and is repeated with the bytes
+  call; a write whose answer is that large has taken effect, and the hint says so. On the loader side `run(request)` and `session.run` throw an `Error` that names the bytes
+  call when `JSON.stringify` of the request is itself too long (`ERR_STRING_TOO_LONG`).
+- **Buffer contract (option a: no copy, with a caveat).** The addon validates the request as UTF-8 on the pool thread and hands the
+  engine a `&str` over the live memory of the `Buffer`. The caller must therefore not modify, resize or transfer the buffer until
+  the promise settles; doing so is a host bug (a changed byte after validation would make the `&str` invalid). The loader refuses a
+  `Uint8Array` over a `SharedArrayBuffer` (`TypeError`), since another thread could write to it. A copy on the JS thread (option b)
+  was rejected: the point is data above 512 MiB. A `signal` of `session.bytes` is checked only before the call is sent. A write whose
+  string answer was refused as `tooLargeForString` has taken effect and its answer is lost; it is not repeated. `ARQLET_STRING_LIMIT`
+  can only lower the limit. The WASM fallback of `loadEngine` has `bytes` too (`run.bytes`, `session.bytes`), through a string: the
+  string limit applies there.
+- **Unchanged:** every string entry point, its answers, and the byte-for-byte identity of the answers with native binaries and
+  WASM. A bytes answer is the same bytes as the string answer would be (the string is the UTF-8 decoding of them).
+- **Not in this change:** sources and views (`openSource`, `viewRun`, ...), columns, `sessionRead` (reads are small and stay on
+  the read threads), and the WASM engine, whose limit is linear memory, not strings (a separate decision; ADR 0046 3.3 `lw_run_framed`).
+
+### Criteria (stated as requests and answers; written before the tests)
+
+1. **Round trip above 512 MiB.** On one session, `import` of a graph whose request is above 536,870,888 bytes through `bytes` answers
+   `ok: true`; `export` through `bytes` answers a `Buffer` above that size with `ok: true`; `load` of that snapshot (request above
+   the limit) into a second session answers `ok: true`; the snapshot in the `export` answer of the second session equals the first's byte for byte (the fields beside it, `laidOut` and `layoutState`, say whether a layout was pending and differ between an imported and a loaded session, as with the string API).
+2. **Identity with native.** For the same requests, the bytes answer equals the string answer byte for byte (small, always on), and
+   the big `import` answer equals the answer of the native binary's session process (`layout-command --sessions`) to the same request (opt-in).
+3. **Existing API unchanged.** All string calls answer as before; `packages/node` tests and `tools/platform-parity.mjs --node` pass
+   without change of their expectations.
+4. **Refusal.** In the string API, an `export` whose answer is above the limit answers `error: "tooLargeForString"` with the
+   length, the session unchanged and usable; the same request through `bytes` answers in full. A request that is not UTF-8 or not
+   JSON through `bytes` answers the engine's usual error answer, not a crash.
+5. **Cost.** No copy of the request in the addon (a `Buffer` is read in place); the answer is moved, not copied.
+
+The big cases are opt-in (`ARQLET_BIG_NODE_TESTS=1`; they need about 6 GiB free and a minute or more); the small bytes cases and the
+refusal's logic (with a lowered limit through `ARQLET_STRING_LIMIT`, a test hook read once at start) run always.
