@@ -25,6 +25,11 @@ path = "tests/all.rs"
 name = "timings"
 path = "tests/timings.rs"
 
+# Counts live bytes with its own global allocator, so no other test shares the binary (#554).
+[[test]]
+name = "lens_close_heap"
+path = "tests/lens_close_heap.rs"
+
 [features]
 benchmark-timings = ["arqlet-layout/benchmark-timings"]
 # The operation `query` (ADR 0021, M5b; provisional). Off by default; the query crates are published as provisional.
