@@ -73,7 +73,7 @@ communityResolution?: number,
 /**
  * Provisional (#530, ADR 0034 section 13): the hierarchy follows the containment (`parentId`). `true` or `{}` divides
  * no container into communities; `{split: N}` divides a container with more than N children; a graph without any
- * containment is divided as `communities` says. `false` is the default (omitted).
+ * containment is divided as `communities` says. Absent (omitted) is the default: `{split: 120}` (the request's `communities`, when it gives one); `false` is the communities of the old default.
  */
 containment?: OverviewContainment,
 /**

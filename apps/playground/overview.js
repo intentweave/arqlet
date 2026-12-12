@@ -9,6 +9,7 @@ import {openZoomViewer} from '@arqlet/viewer/zoom-viewer.js';
 import {coarseGraph, bloomStart} from './progressive.js';
 import {createEngineWorker} from '@arqlet/engine-client/engine.js';
 import {createOverviewSession, workerRun, httpRun} from '@arqlet/engine-client/session.js';
+import {groupingRequest as groupingRequestOf, carryPlaces, GROUPING_HINTS} from './grouping.js';
 
 const $ = id => document.getElementById(id);
 /** Milliseconds of a move to a new layout, and of a blend between representations. */
@@ -87,6 +88,8 @@ const execute = request => engine()(request);
 // The overview session of the mode (ADR 0019 for the overview): the graph is sent once and stays in the engine; a
 // relayout and a change of room send only what changed.
 let overviews = null, overviewsMode = null, overviewsGraph = null;
+// The lens the session was last given (`lenses` travel once: the client resends them itself when a request names the lens only).
+let lensesGiven = null;
 // The numbers as typed arrays (provisional, ADR 0019 step 4): only where the engine keeps columns, the WASM worker; the
 // backend answers JSON arrays, so the box does nothing there.
 const columnar = () => $('mode').value === 'browser' && $('columns').checked;
@@ -103,11 +106,18 @@ function overviewSession() {
 /** An overview of `graph`: on the graph the session has, else opening it (a continuation then sends the positions). */
 async function overviewOf(extra = {}) {
   const session = overviewSession();
-  if (overviewsGraph === graph) return session.layOut(request(extra));
+  if (overviewsGraph === graph) {
+    const result = await session.layOut(request(extra));
+    lensesGiven = $('grouping').value && result.ok ? {session, graph, name: $('grouping').value} : null;
+    return result;
+  }
   overviewsGraph = graph;
   const o = model?.overview;
-  const start = extra.start && o ? {...extra.start, x: o.x, y: o.y, r: o.r} : undefined;
+  // A new session has no earlier overview: a carry continues from the places of the model by id (`start.nodes`), other
+  // continuations (settle, moved) from its positions; never both.
+  const start = !extra.start || !o ? undefined : extra.start.carry ? {nodes: carryPlaces(o)} : {...extra.start, x: o.x, y: o.y, r: o.r};
   const result = await session.open(graph, request({...extra, ...(start ? {start} : {})}));
+  lensesGiven = $('grouping').value && result.ok ? {session, graph, name: $('grouping').value} : null;
   if (!result.ok && overviewsGraph === graph) overviewsGraph = null;
   return result;
 }
@@ -152,7 +162,7 @@ function request(extra = {}) {
     ...(number('hub-links') > 0 ? {hubs: {minLinks: Math.round(number('hub-links'))}} : {}),
     ...($('chains').checked ? {chains: true} : {}),
     ...($('bus-rows').checked ? {busRows: true} : {})};
-  const values = {threads: 4, options, intent: {decisions: Object.fromEntries(decisions)}, ...extra};
+  const values = {threads: 4, options, intent: {decisions: Object.fromEntries(decisions)}, ...groupingRequest(), ...extra};
   // The level of detail travels in the config set, so that the engine checks it (a config set needs its base: without
   // one it acts in the viewer only).
   const levelOfDetail = levelOfDetailOf();
@@ -160,8 +170,25 @@ function request(extra = {}) {
   return values;
 }
 
-/** A new layout of the graph. The user's decisions are kept unless `fresh` (a new graph). */
-async function layOut(fresh = true) {
+/** The grouping's request fields: the lens, and its definition only when this session has not been given it for this graph. */
+function groupingRequest() {
+  const name = $('grouping').value, fields = groupingRequestOf(name, graph);
+  const given = lensesGiven && lensesGiven.session === overviews && lensesGiven.graph === graph && lensesGiven.name === name;
+  return given ? {lens: fields.lens} : fields;
+}
+
+/** What the page shows, as `data-*` attributes of the body: read by the browser checks (`browser-checks/overview-grouping.mjs`) only: the grouping, the roots and the groups of the drawing. */
+function publish(overview) {
+  const ids = Array.from(overview.ids);
+  document.body.dataset.grouping = $('grouping').value || 'containment';
+  document.body.dataset.clusters = String(ids.filter((_, i) => model.children[i].length).length);
+  document.body.dataset.roots = JSON.stringify(ids.filter((_, i) => overview.parent[i] < 0));
+  document.body.dataset.groups = JSON.stringify(ids.filter(id => id.startsWith('group:')));
+  $('grouping-info').textContent = GROUPING_HINTS[$('grouping').value];
+}
+
+/** A new layout of the graph. The user's decisions are kept unless `fresh` (a new graph). `extra` joins the request. */
+async function layOut(fresh = true, extra = {}) {
   const ticket = ++epoch;
   $('run').disabled = $('relayout').disabled = true;
   scenes.clear(); zoom.setRevision(++revision); failed.clear(); shown = new Map(); grown = new Set(); collapsed = new Set(); roomKey = '';
@@ -173,7 +200,7 @@ async function layOut(fresh = true) {
     if (fresh) overviewsGraph = null;
     // Built in steps: a rough overview of the top levels first, shown at once, while the whole one is laid out.
     let rough = null;
-    const cut = fresh && $('progressive').checked ? coarseGraph(graph, {limit: 600, radius: number('node-radius')}) : null;
+    const cut = fresh && $('progressive').checked && !$('grouping').value ? coarseGraph(graph, {limit: 600, radius: number('node-radius')}) : null;
     if (cut) {
       const quick = await execute({op: 'overview', graph: cut.graph, options: request().options, radii: cut.radii, threads: 4});
       if (ticket !== epoch) return;
@@ -183,12 +210,13 @@ async function layOut(fresh = true) {
         status(`Rough overview of the top ${cut.cut + 1} levels (${cut.graph.nodes.length.toLocaleString()} nodes) in ${((performance.now() - started) / 1000).toFixed(2)} s; the whole one follows …`);
       }
     }
-    const result = await overviewOf();
+    const result = await overviewOf(extra);
     if (ticket !== epoch || result.stale) return;
     if (!result.ok) throw Error(result.error);
     const elapsed = performance.now() - started;
     if (rough) bloom(result.overview, rough);
-    else show(result.overview);
+    else show(result.overview, !fresh && !!extra.start?.carry && !!renderer);
+    publish(result.overview);
     const s = result.overview.stats;
     status(`${s.nodes.toLocaleString()} nodes in ${s.containers.toLocaleString()} clusters` +
       (s.communities ? ` (${s.communities} found as communities)` : '') + `, ${s.edges.toLocaleString()} edges` +
@@ -683,6 +711,8 @@ function step(from, to) {
 }
 
 $('run').onclick = () => layOut(true);
+// A switch of the grouping lays the same graph out again under another lens; the places carry over by id.
+$('grouping').onchange = () => { if (graph) layOut(false, {start: {carry: true}}); };
 $('relayout').onclick = () => { saveSettings(); layOut(false); };
 $('defaults').onclick = () => {
   for (const [id, value] of Object.entries(DEFAULTS)) $(id).value = value;
