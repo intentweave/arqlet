@@ -245,4 +245,34 @@ mod tests {
         let again = source.flat();
         assert_eq!(again.nodes.len(), 3000);
     }
+    /// #583 lever 2: `to_graph` of the chunks gives back the graph they were made from, in everything but the lists it splits: ports,
+    /// port bindings, buses, memberships, an unresolved target and a repeated id (the source does not validate).
+    #[test]
+    fn the_chunks_give_back_the_graph_they_were_made_from() {
+        let g: Graph = serde_json::from_value(serde_json::json!({
+            "nodes": [
+                {"id": "a", "kind": "k", "label": "a"},
+                {"id": "b", "kind": "k", "label": "b", "parentId": "a"},
+                {"id": "b", "kind": "k", "label": "again", "parentId": "a"}
+            ],
+            "edges": [
+                {"id": "e1", "kind": "c", "source": "a", "target": "b"},
+                {"id": "e2", "kind": "c", "source": "b", "target": null},
+                {"id": "e1", "kind": "c", "source": "b", "target": "a"}
+            ],
+            "ports": [{"id": "a.out", "nodeId": "a", "side": "right", "offset": 0.5}],
+            "edgePorts": [{"edgeId": "e1", "sourcePort": "a.out", "targetPort": null}],
+            "buses": [{"id": "bus", "edges": ["e1"]}],
+            "memberships": {"dimensions": [{"id": "team", "groups": [{"id": "g", "members": ["a", "b"]}]}]},
+            "defaultDirection": "tb"
+        }))
+        .unwrap();
+        let text = serde_json::to_string(&g).unwrap();
+        let source = SourceGraph::from_graph(g.clone());
+        assert_eq!(serde_json::to_string(&source.to_graph()).unwrap(), text);
+        assert_eq!(source.to_graph().nodes.len(), 3);
+        assert_eq!(source.to_graph().ports.len(), 1);
+        let shared = SourceGraph::from_arc(std::sync::Arc::new(g));
+        assert_eq!(serde_json::to_string(&shared.to_graph()).unwrap(), text);
+    }
 }
