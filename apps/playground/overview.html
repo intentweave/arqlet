@@ -30,6 +30,12 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0}td select{width:100%}
 <button id="toggle-panel" aria-pressed="true">Panel</button><span id="status" role="status">Loading …</span></header>
 <main><div id="stage"><canvas id="canvas"></canvas><canvas id="labels"></canvas><div id="crumbs"></div><div id="tip"></div></div>
 <aside id="panel">
+<h2>Grouping</h2>
+<div class="row"><label for="grouping">How the graph is grouped (a lens, ADR 0034)</label><select id="grouping" aria-label="Grouping">
+<option value="">Containment (default)</option>
+<option value="communities">Communities (Leiden, names without hubs)</option>
+<option value="kind">By kind (domain groups)</option></select></div>
+<div class="hint" id="grouping-info">The containment of the data first; a container with more than 120 children is divided into communities. Switching keeps the places of what stays.</div>
 <h2>Cluster</h2>
 <div id="cluster-name">Click a cluster to select it.</div>
 <div class="hint" id="cluster-info">Double-click zooms into it (and opens it when collapsed). Shift-click collapses or opens it.</div>

@@ -308,15 +308,15 @@ the `Arc` is the sharing) is the frame it follows.
 - **Measured** (`benchmarks/results/overview-index-20261210.md`; single runs on a loaded machine, load 22 to 58, native `fast` build, no WASM): a `focus` of a lens view takes 40 %, 47 to 54 % and 19 to 44 % less at 40k, 200k and 1M nodes than on the build before the index (the hierarchy share of it 112 to 27 ms at 40k and 5.2 and 3.9 s to 1.4 and 1.7 s at 1M); the cold first picture is not faster. A set with `derived` is 22 to 27 % larger and opens 8 to 14 % slower, and its first picture takes 44, 324 and 1,302 ms against 293, 982 and 10,145 ms from the plain set (40k, 200k, 1M).
 - **Not decided here:** an incremental carry over structural patches (above); sharing the per-node arrays of the answer (11 to 24 % of a first picture, a second floor); a storage adapter's own persistence of the index (#446).
 
-### 13. Containment as a lens mode (addendum, #530; provisional, status proposed until the default is decided)
+### 13. Containment as a lens mode, and the default (addendum, #530; provisional; default decided 2026-12-12)
 
 The containment (`parentId` of the canonical graph) is the hierarchy most graphs already have, and the overview always started from it: every
 hierarchy is the containment first, and communities then divide each container with more than `communities` children (120). That threshold
 is a screen heuristic and splits containers a reader knows by name; the `containment` mode keeps the containment and divides only where it
 cannot be followed.
 
-- **The option.** `options.containment: true` or `{split: N}` (a lens's `options` or a request's; `OverviewLayoutOptions.containment`; default `false`, omitted
-  from every key, snapshot and answer, so a request without it is byte for byte what it was). It is an option of the lens, not a new lens kind,
+- **The option.** `options.containment: true`, `{split: N}` or `false` (a lens's `options` or a request's; `OverviewLayoutOptions.containment`). **Absent is the
+  default since 2026-12-12 and means `{split: 120}`** (see "The default" below); `false` is the communities mode that was the default until then. It is an option of the lens, not a new lens kind,
   so it combines with `groups`: the groups are containers of the containment like any other.
 - **The rule.** A container (the top level included) is divided into communities when it has more children than `split`. `true` and `{}` have
   no `split`: nothing is divided, the containment is the answer (the default of the shorthand, chosen because a threshold is a decision about a
@@ -336,9 +336,20 @@ cannot be followed.
   of a hierarchy names a base of the same containment; the hierarchy key's `split` is null or a whole number of at least 1; a key that does not fit makes the set discard its derived data with a reason, as before.
 - **`focus`, `carry`, `expand`.** They work on the hierarchy as it is (carry by id, expand by container id), so they work unchanged; a `start`
   with places from a hierarchy of another budget continues by id, as across any lens switch.
-- **Not decided here:** whether this is the default of a view (the issue's open question: for every view, or above a size threshold), how the
-  communities inside a container are ordered and named (#296), and whether "flat" should also mean a single container of leaves under the budget.
-  The default is unchanged; the mode is opt-in until it is decided with measurements on real graphs.
+- **The default (decided 2026-12-12, owner; `benchmarks/results/lens-default-20261212.md`).** A view or overview without `options.containment` opens on the
+  containment lens with `split: 120` (`DEFAULT_CONTAINMENT_SPLIT`): the containment first, a container with more than 120 children divided into
+  communities, a graph without any containment divided as `communities` says. Communities stay available as an explicit choice (`containment: false`, or a
+  lens whose options say so). Where a request gives `communities: N` and no `containment`, the default lens divides at N (0: never), so such a request keeps
+  its answer. **The measurement decides the split, not whether to switch:** on layerweave-code (3,101 nodes), an Intentweave export of this repository (2,851), the
+  synthetic code graphs at 10,000 and 50,000 and the example graphs, `{split: 120}` has the cluster, community and largest-container counts of the old default and
+  its whole answer is byte for byte the old default's (the old default already followed the containment first; every source container keeps its id and label
+  in every mode, communities only nest under it). A smaller split divides more (code-10000: 338 communities at 60, 227 at 120, 107 at 250, none at 500 and for `true`), a larger one leaves
+  containers of up to 164 (layerweave-code) and 400 (code-10000) children undivided. 120 is the threshold readers and the playground's panel already know, so it was chosen, and it changes no
+  default answer. What changes: the hierarchy index keys of a default request now hold `containment` and `split` (so a lens set's `derived` data of an older
+  engine for a default lens is a miss, never wrong), the client's cluster key tells an absent `containment` from `false`, and a host that wants the old reading of
+  `communities` as the only knob sets `containment: false`. The layout fingerprints do not use the overview and are unchanged.
+- **Not decided here:** how the communities inside a container are ordered and named (#296, section 16 has the naming rules), and whether "flat" should also mean a single
+  container of leaves under the budget.
 - **Measured** (`benchmarks/results/lens-containment-20261210.md`; single runs, native `fast` build, machine load 9 to 14 on 8 cores, no WASM): at
   200k and 1M nodes, `nodeBudget: 2000` (run before the owner decision, with the budget as the threshold, which is `split: 2000` now), the mode does about the same work as the as-is containment (instructions retired within 4 %), and
   communities appear only in a container above the budget. Wall times of the runs are not comparable between modes (a factor of two between runs of
