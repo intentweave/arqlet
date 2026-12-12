@@ -94,6 +94,11 @@ export class Pair {
     return this.both((session, load) => session.expandScopeWith(request, load, {storeRevision: this.world.revision(), ...init}), label);
   }
 
+  /** `refreshScopeWith` on both: the engine demands the declared scope again at the store's current revision. */
+  refresh(options = undefined, init = {}, label = 'refresh') {
+    return this.both((session, load) => session.refreshScopeWith(this.world.revision(), options, load, init), label);
+  }
+
   // remove with #618 (the typed session methods will carry `evictScope` and `budget`).
   /** A scope operation the typed methods do not have (`evictScope`), as a session request. */
   apply(request, label = request.op) {
