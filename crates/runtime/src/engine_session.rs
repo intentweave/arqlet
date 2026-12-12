@@ -4309,6 +4309,19 @@ mod tests {
             let a = session.run_value(&json!({"op":"query","query":q}));
             assert_eq!(a["ok"], true, "{a}");
             assert_eq!(session.verify_query_index(), Ok(()), "edges {edges}");
+            // After a patch (an edge and its content added) the kept index is carried or built anew: valid either way.
+            let a = session.run_value(&json!({"op":"patch","scene":false,"patch":{"edges":[
+                {"id":"e6","kind":"calls","source":"n0","target":"n3"}]}}));
+            assert_eq!(a["ok"], true, "{a}");
+            let a = session.run_value(&json!({"op":"payload","set":{"edges":{"e6":{"k":2}}}}));
+            assert_eq!(a["ok"], true, "{a}");
+            let a = session.run_value(&json!({"op":"query","query":q}));
+            assert_eq!(a["ok"], true, "{a}");
+            assert_eq!(
+                session.verify_query_index(),
+                Ok(()),
+                "after a patch, edges {edges}"
+            );
             assert!(
                 session.query_cache.corrupt_order_for_tests(edges, "k"),
                 "no kept index for edges {edges}"

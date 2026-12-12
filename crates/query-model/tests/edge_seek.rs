@@ -359,6 +359,8 @@ fn edges_of_lists_the_edges_in_ascending_id_order() {
 /// #546: with many input rows (a second `MATCH` in front of the pattern) the seek's rows come in the scan's order: for each
 /// input row, by the node the expansion starts at, then by edge. An `OPTIONAL MATCH` runs its pattern as plain operations,
 /// row by row, so it never takes the seek (the candidates are not named and sorted per row); its rows are the scan's too.
+/// The test pins the row order and which plans seek. That the candidates are sorted once per call and not per input row is by
+/// construction (the pairs are built before the loop over the rows in `edge_seek_start`); no test counts the sorts.
 #[test]
 fn the_seek_keeps_the_scans_row_order_for_many_input_rows() {
     let (graph, payload) = world(9, 300, 1200);
