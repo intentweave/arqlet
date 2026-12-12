@@ -103,6 +103,13 @@ If the structure is large, lens latency is the load time of the structure. It mu
   a symbol, temporal information (valid from, changed at) and similar fields, for rendering and for reading the view. A lens names
   the fields it displays; they are demanded with its members and loaded progressively, like the rest of the payload, and fall
   under the same budget. Nothing is displayed from a field that is not loaded without saying so.
+- **Access control and provenance are content for now.** Nodes and edges may carry an access list, provenance (where an element
+  comes from, how it was produced or transformed) and variant and version metadata. They are content: in the payload lists, under
+  the same cache. Access control is the candidate to move into the structure later, because it decides what a view may show at all.
+  It typically applies to large subgraphs, not to single elements, so in the compact form it fits as a small table of subtree roots
+  to an interned access-list id, inherited along `parent` (one column of a few entries, not one value per element). The compact
+  base is columnar, so a column added later is a new column of the base and of the binary format (a format version, ADR 0046),
+  not a change of the existing ones.
 - **Edges too.** Relations carry payload and content as nodes do (a type, a status, a weight, a description, time). Everything
   in this section applies to edges in the same way: their own lists, the same cache, the same per-lens demand of display fields.
 - **Revisions as overlays.** A revision is a base plus overlays with stable keys (ADR 0041 and the mapping of ADR 0042). A payload
@@ -136,9 +143,12 @@ The resident graph is what the session holds; a lens is a view of part of it. Th
   require the whole model resident. The proposed form: load the overlay's layout for everything (positions and the grouping tree),
   but only the top level of its groups (the top communities, the roots) as structure and content; then load members, edges and
   content progressively as the user zooms, opens a group or expands, the same way content is demanded.
-- **Open:** whether this is the general rule (every lens starts at the top of its abstraction and loads downwards) or the
-  behaviour of overlays only; and what an overlay must carry so it is usable without the structure beneath it (group sizes,
-  aggregated edges between groups, their counts).
+- **Not a general rule.** "Start at the top and load downwards" fits overlays; it is not proposed for every lens. A later strategy
+  may instead prefetch what the defined lenses actually use (the members and fields shown, opened or queried) and fetch the
+  rest, most of which is never used, on demand. Whether that applies to the structure or only to the content is open; it needs
+  the usage of real lenses first.
+- **Open:** what an overlay must carry so it is usable without the structure beneath it (group sizes, aggregated edges between
+  groups, their counts).
 
 ### 6. Whole-graph layout stays and is not pushed further
 
@@ -252,6 +262,9 @@ against; 4 as capacity allows.
 - The form of a lens expression (section 2): JSON around queries or the query language itself; and when set operations come.
 - Overlays (section 5): top level first as the general rule, or for overlays only; what an overlay carries without its structure.
 - Which display fields a lens may name, and whether a host can declare defaults per kind (for nodes and edges).
+- A prefetch strategy by usage (section 5): for content only or also for structure, and from which signals.
+- Access control in the structure: when it moves out of the content, how a lens filters by it, and how an answer says that
+  elements were withheld.
 
 - Is the expansion rule a closed list (hops, direction, edge filter, count bound, ordering key) or a predicate in the query language?
 - Does a lens own its scope in the session (lens = scope + grouping + rendering), or does it name a scope the session holds?
