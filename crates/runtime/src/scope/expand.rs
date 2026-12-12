@@ -522,6 +522,21 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
         }
     };
 
+    // Provisional (#598): the view limit refuses by the count of the members known so far, as `openScope` does. A session with a
+    // budget may make room by eviction, so there the count is checked after the eviction (`engine_session`), not here.
+    let cap = Cap {
+        view: p.budget.is_none().then_some(crate::MAX_VIEW_LIMIT),
+        ..Default::default()
+    };
+    let known_after = |depth: &BTreeMap<String, usize>| {
+        cap.check(
+            graph.nodes.len()
+                + depth
+                    .keys()
+                    .filter(|id| !members.contains_key(id.as_str()))
+                    .count(),
+        )
+    };
     // The traversal, one depth per round.
     let mut depth: BTreeMap<String, usize> = BTreeMap::new();
     let mut paging: Option<Value> = None;
@@ -595,6 +610,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             for n in &next {
                 depth.insert(n.clone(), d + 1);
             }
+            known_after(&depth)?;
             frontier = next.into_iter().collect();
             continue;
         }
@@ -694,6 +710,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             for n in &next {
                 depth.insert(n.clone(), d + 1);
             }
+            known_after(&depth)?;
             frontier = next.into_iter().collect();
             continue;
         }
@@ -725,6 +742,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
         for n in &next {
             depth.insert(n.clone(), d + 1);
         }
+        known_after(&depth)?;
         frontier = next.into_iter().collect();
     }
     // Step 5b: the kinds that join a labels scope. Without anchors: every node of the new kinds (the certified lists); with anchors:
@@ -773,6 +791,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                 for id in wanted {
                     depth.entry(id.clone()).or_insert(0);
                 }
+                known_after(&depth)?;
             }
             Some(anchors) => {
                 let union: BTreeSet<&str> = l
@@ -832,6 +851,13 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                     for n in &next {
                         reach.insert(n.clone(), d + 1);
                     }
+                    cap.check(
+                        graph.nodes.len()
+                            + reach
+                                .keys()
+                                .filter(|id| in_union(id) && !is_member(id))
+                                .count(),
+                    )?;
                     frontier = next.into_iter().collect();
                 }
                 for id in reach.keys().filter(|id| in_union(id)) {
