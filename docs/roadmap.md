@@ -124,6 +124,13 @@ marks the frontier as stubs with boundary counts, loads structural blocks throug
 answer whether it depends on an incomplete part. Gated by a measurement first: how far one full session reaches at 1M, 5M and
 10M nodes with #262, #304 and #314. Not built; non-goal: distributed queries across sessions or pods.
 
+### 0.16 status (2026-12-12)
+
+0.16 is prepared: partial-graph scope sessions as built (open without layout, budgets and eviction, hub paging with `autoPage` on by
+default, `refreshScope`, queries that demand their frontier; ADR 0043, 0044), the memory levers (#583, #614, #615, #590), lenses
+(#530, #532, #296) and the query follow-ups (#518, #539, #546). Open for 0.17 and later: what the 0.17 entry below lists, and the parts
+of 0.16 that the entry below names and that are not built.
+
 ### 0.15 status and what follows (2026-12-10)
 
 0.15 (milestone "Revisions and write path, slow paths", 20 issues closed) is prepared: revisions as versions with shared marks
