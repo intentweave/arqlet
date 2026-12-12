@@ -240,6 +240,59 @@ test('refreshScopeWith: the store revision is the argument, an init.revision doe
   assert.equal(session.snapshot.layoutPending, true);
 });
 
+// Provisional (#618): `budget` goes through `openScope`, `evictScope` is typed, and the answers keep `budget`, `scopeSize`, `evicted`.
+// Expected values by hand: the path a-b-c-d-e-f, scope c with 1 hop = {b, c, d}; a budget of 4 nodes holds one more.
+test('openScope carries a budget; expansion past it evicts the farthest member, and the answers keep budget, scopeSize and evicted', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  const {loadBlocks} = host(engine);
+  const opened = await session.openScopeWith(scope, loadBlocks, {revision, options, budget: {nodes: 4}});
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+  assert.deepEqual(opened.budget, {nodes: 4});
+  assert.equal(opened.scopeSize.nodes, 3);
+  // e joins: 4 members, within the budget, nothing evicted.
+  const e = await session.expandScopeWith({at: ['e']}, loadBlocks, {storeRevision: revision});
+  assert.equal(e.ok, true, JSON.stringify(e));
+  assert.equal(e.scopeSize.nodes, 4);
+  assert.deepEqual(e.budget, {nodes: 4});
+  // f joins: 5 would be over, so the farthest member that is not pinned (e, three hops from c... after the declared b, c, d) goes.
+  const f = await session.expandScopeWith({at: ['f']}, loadBlocks, {storeRevision: revision});
+  assert.equal(f.ok, true, JSON.stringify(f));
+  assert.deepEqual(f.evicted, ['e']);
+  assert.equal(f.scopeSize.nodes, 4);
+  assert.deepEqual(sorted((await session.exportSnapshot()).sourceGraph.nodes.map(n => n.id)), ['b', 'c', 'd', 'f']);
+});
+
+test('evictScope: drop and keep, absent ids, a pinned member and a nothing-to-do answer', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  const {loadBlocks} = host(engine);
+  assert.equal((await session.openScopeWith(scope, loadBlocks, {revision, options})).ok, true);
+  assert.equal((await session.expandScopeWith({at: ['e', 'a']}, loadBlocks, {storeRevision: revision})).ok, true);
+  const members = async () => sorted((await session.exportSnapshot()).sourceGraph.nodes.map(n => n.id));
+  assert.deepEqual(await members(), ['a', 'b', 'c', 'd', 'e']);
+  // The declared scope is pinned: refused, nothing changes.
+  const pinned = await session.evictScope({drop: ['c']}, {storeRevision: revision});
+  assert.deepEqual([pinned.ok, pinned.error], [false, 'pinned']);
+  assert.deepEqual(await members(), ['a', 'b', 'c', 'd', 'e']);
+  // Drop one member and name one that is none.
+  const dropped = await session.evictScope({drop: ['e', 'f']}, {storeRevision: revision});
+  assert.equal(dropped.ok, true, JSON.stringify(dropped));
+  assert.deepEqual([dropped.changed, dropped.evicted, dropped.absent], [true, ['e'], ['f']]);
+  assert.deepEqual(await members(), ['a', 'b', 'c', 'd']);
+  assert.ok(dropped.stubs.some(s => s.id === 'e'));
+  // Nothing to evict: the answer says so and keeps the evicted list.
+  const nothing = await session.evictScope({drop: ['e']}, {storeRevision: revision});
+  assert.deepEqual([nothing.ok, nothing.changed, nothing.evicted, nothing.absent], [true, false, [], ['e']]);
+  // keep: everything outside the declared scope that is not kept (or an ancestor of a kept one) goes.
+  const kept = await session.evictScope({keep: []}, {storeRevision: revision});
+  assert.equal(kept.ok, true, JSON.stringify(kept));
+  assert.deepEqual(kept.evicted, ['a']);
+  assert.deepEqual(await members(), ['b', 'c', 'd']);
+  // A stateless engine has no session for it.
+  assert.equal((await engine({op: 'evictScope', drop: ['a']})).error, 'session');
+});
+
 // Provisional (ADR 0044, stage 8a): a query with `demand: {structure: true}` on a scope session asks for the adjacency of the stubs
 // it reads and, with the blocks, answers what the full graph answers. Needs the engine built with the cargo feature `query`.
 test('a query that demands its frontier is answered after the host loads the blocks it names', {skip: existsSync(queryWasmUrl) ? false : 'no arqlet-engine-query.wasm'}, async () => {

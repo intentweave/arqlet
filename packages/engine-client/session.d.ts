@@ -601,6 +601,17 @@ export interface OpenScopeInit extends ScopeInit {
   options?: Record<string, unknown>;
   layout?: 'defer';
   scene?: false;
+  /**
+   * Provisional (#618, ADR 0043 step 6): a memory budget in model units (at least one key). Beyond it the session evicts the farthest
+   * members that are not pinned in the same change; a declared scope that does not fit is refused (`budget`). Kept in the answers.
+   */
+  budget?: ScopeBudget;
+}
+
+/** Provisional (#618): the budget of a scope session, in nodes and/or model bytes (not a heap measurement). */
+export interface ScopeBudget {
+  nodes?: number;
+  bytes?: number;
 }
 
 /** Provisional (#448): what a scope operation reports besides the session's state. */
@@ -622,6 +633,13 @@ export interface ScopeResult extends SessionResult {
   /** `expandScope`: false when it reached nothing new (nothing changed); such an answer carries no `snapshot`: read `session.snapshot` or `exportSnapshot()`. */
   expanded?: boolean;
   added?: {nodes: number; edges: number};
+  /** The budget the scope was opened with, and its size now (`openScope`, `expandScope`, `evictScope`, `refreshScope` of a session with a budget). */
+  budget?: ScopeBudget;
+  scopeSize?: {nodes: number; bytes: number};
+  /** The ids that went back to stubs (sorted); `evictScope` always has it, the others only when members went. */
+  evicted?: string[];
+  /** `evictScope`: the ids asked for that are no members. */
+  absent?: string[];
   /** `refreshScope`: true when the session now reads at the new store revision, false when it already did (nothing was applied). */
   refreshed?: boolean;
   /** `refreshScope`: false when nothing the session holds changed except the store revision it reads at. */
@@ -703,6 +721,18 @@ export interface ExpandScopeRequest {
   after?: string;
   /** Refuse (`expansionTooLarge`, nothing applied) a step whose first hop would bring more new members than this. */
   maxNew?: number;
+}
+
+/** Provisional (#618): the request of `evictScope`: `keep` or `drop` (one of them), as ADR 0043 step 6 states. */
+export interface EvictScopeRequest {
+  /** Everything that is not in the declared scope, in `keep` or an ancestor of those goes. */
+  keep?: string[];
+  /** Exactly these members go; one of the declared scope is refused as `pinned`. */
+  drop?: string[];
+  layout?: 'patch' | 'fresh' | 'defer';
+  scene?: false;
+  expectedRevision?: number;
+  expectedLayoutVersion?: number;
 }
 
 /** Provisional (#585): the request of `refreshScope` (besides the `storeRevision` it is given). */
@@ -821,6 +851,11 @@ export interface Session {
   expandScope(options?: ExpandScopeRequest, init?: ScopeInit): Promise<ScopeAnswer>;
   /** Provisional (#448): `expandScope` with the demand loop run against `loadBlocks`. */
   expandScopeWith(options: ExpandScopeRequest | undefined, loadBlocks: LoadBlocks, init?: ScopeLoopInit): Promise<ScopeAnswer>;
+  /**
+   * Provisional (#618): takes members back to stubs (`evictScope`), by `keep` or `drop`. Refusals (`pinned`, `budget`, `stale`)
+   * change nothing; ids that are no members are listed as `absent`; nothing to evict answers `{changed: false, evicted: []}`.
+   */
+  evictScope(options: EvictScopeRequest, init?: ScopeInit): Promise<ScopeAnswer>;
   /**
    * Provisional (#585): brings the session to the newer store revision `storeRevision` by diff (`refreshScope`). The declared scope is
    * demanded again at that revision (blocks read at it); the difference to what the session holds is applied as one change, the
