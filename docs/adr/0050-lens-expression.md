@@ -51,6 +51,8 @@ show at all, #653). The expression selects members; it neither names the fields 
 | 4 | Lens owns its scope or names one | The expression is a **value of the lens**; the session still holds one scope, which the lens opens or refreshes. A lens without `subgraph` uses the session's scope. |
 | 5 | Set operations | Room in the form, semantics stated, **a later step**. |
 | 6 | Evaluation on a partial graph | Rounds of demands, a bound by count, an answer that says what it did not cover; the token names the expression. |
+| 7 | Search (keyword, full text, vector) | A fourth seed kind, `search`, answered by the **host** through the demand protocol; ids with scores; the score is an ordering. Not Cypher. |
+| 8 | Own abstractions and own selectors | **Providers**: a grouping or a seed set is data keyed by stable ids, from one of three places (built in, precomputed at ingest, computed by the host on the fly), named in the lens. One hook, the demand protocol; the core stays pure. |
 
 ## Decision
 
@@ -175,6 +177,56 @@ is not monotone (a missing part of the right operand leaves too much in), so `mi
 complete, and is refused or demanded to completion otherwise. A union demands the union of the demands; an intersection must
 evaluate both operands. This is not Cypher's `UNION` (rows of two queries): these are sets of lens members. Not in the first step.
 
+### 7. Search seeds: keyword, full text, vector
+
+Keyword, full-text and vector (semantic) search select a subgraph too, but Cypher expresses them only in part (`CONTAINS` and
+`STARTS WITH` on one property; no ranking, no analyzers, no embeddings; #577 lists the gap). They are a fourth seed kind:
+
+```json
+{ "seeds": { "search": { "mode": "fulltext", "text": "retry policy", "fields": ["label", "description"],
+                         "kinds": ["fn"], "limit": 50, "minScore": 0.2 } } }
+```
+
+- `mode` is `keyword`, `fulltext` or `vector` (`vector` takes `text` or an `embedding`, and a named `index`); the keys beyond `mode`,
+  `kinds` and `limit` are passed to the host unread.
+- The engine never searches. It **demands** the search from the host (`demand: {on: "search", ...}`, the demand protocol of ADR 0044),
+  and the host answers with ids and scores from its index (the store's full-text index, a vector index, an external search service).
+  The engine then treats the ids like any other seeds (an id that is not resident demands its block) and the expansion runs as in
+  section 1.
+- The score is kept per member and is an ordering (`order: {by: "score"}`), so "the 50 best hits and their callers" is one
+  expression. Scores are host values: the engine compares them, never computes them, so native and WASM answer the same.
+- The query layer gets the same capability as a host function (#577 option (a)); a search seed is the lens-level spelling of it.
+  Semantic graphs (edges inferred by similarity) are ADR #455's question, not this ADR's.
+
+### 8. Abstractions and selectors from providers: the hook
+
+The built-in abstractions are containment, communities (`communityAlgorithm` `louvain` or `leiden`, `communityResolution`; ADR
+0034 and `overview.rs`) and a host-given `groups` (node id to a path of steps). Other algorithms, other parameters, or a domain's
+own grouping (by team, by subsystem, by access list) must not require a new engine release. The proposed rule is that **an
+abstraction or a seed set is data keyed by stable ids**, a partition or hierarchy (`groups`) or a set of ids with optional scores,
+and that it can come from three places:
+
+| provider | when it is computed | where it lives | example |
+|---|---|---|---|
+| **built in** | on demand, in the engine | the session (cached per lens) | containment, louvain/leiden with a resolution |
+| **precomputed** | at ingest, with the export (ADR 0045, 0046) | the store, as an artifact of a revision (a blob next to the graph) | communities of the whole model with an algorithm the engine lacks, an overlay layout (ADR 0049 section 5) |
+| **host, on the fly** | at request time, in the serving host | nowhere (or the host's cache) | another algorithm or parametrization, a search, a rule over properties the engine does not hold |
+
+- A lens names its provider: `groups: {provider: "name", params: {...}}` and `seeds: {provider: "name", params: {...}}` next to the
+  built-in spellings. A name the engine knows is built in; any other name is **demanded** from the host (`demand: {on: "groups"
+  | "seeds", provider, params, members?}`), exactly as blocks and searches are. The host answers from a precomputed artifact or
+  computes it; the engine does not care which. The answer carries the store revision, so a stale artifact is refused as a stale
+  block is.
+- This is the **one hook**: the engine stays pure and synchronous, providers live in hosts, and the same request runs in all three
+  deployment modes (in browser-only mode the host is the page, which may register a provider in JavaScript).
+- Nothing is converted into the canonical graph. A grouping is not a node or edge of the model; it is a view input (ADR 0034:
+  `groups` never changes the graph). The same holds for a seed set. This keeps a precomputed grouping usable across revisions as long
+  as its keys still exist (keys that vanished fall to the default group, as today).
+- The ingest path (precompute communities, build the export graph, store it as a blob, serve it) and the on-the-fly path are the same
+  mechanism with a different provider: precomputation is a cache of a provider's answer, keyed by revision and params.
+- Determinism: a provider's answer is input, like a block. Given the same answer, the engine's result is the same for any thread count
+  and platform. Whether a provider is deterministic is the host's affair; the answer may say so (`stable: true`) for caching.
+
 ## Reasons for the three decisions
 
 **A. JSON around queries, or the query language alone: JSON around queries.** The query language alone would be `MATCH ... RETURN n`
@@ -228,8 +280,19 @@ rendering. On a scope session the members and edges are equal and the answer als
 10. **Intersection (later step).** `{intersect: [E1, E2]}` with `E1` a query seed plus one hop and `E2` `{subtree: "mod-a"}`. Answer:
     the members both give on the full graph, induced edges; flagged `subset` while either operand's frontier is open; a `minus` with
     an incomplete right operand is refused.
+11. **A search seed.** `{search: {mode: "fulltext", text: "retry", kinds: ["fn"], limit: 10}}` with `expand {hops: 1, direction: "in"}`
+    and `order {by: "score"}`. Answer: one `search` demand to the host, then the hits and their callers, in score order; the same as
+    taking the host's ten ids as an id query on the full graph. Without a host answer: `demand`, never an empty lens.
+12. **A provider grouping.** `groups: {provider: "byTeam"}` that the engine does not know. Answer: a `groups` demand naming the
+    provider and the store revision; after the host's answer, the scene grouped by it, the same as sending that partition as plain
+    `groups`. The same lens served from a precomputed artifact answers byte-identically. An answer of an older revision is `stale`.
 
 ## Alternatives considered
+
+- **Search and custom algorithms inside the engine.** Embeddings, analyzers and arbitrary clustering libraries would enter the core
+  and break its purity and the dependency rule. Rejected: the engine compares and composes provider answers; it does not produce them.
+- **Groupings and selections as nodes and edges of the canonical graph.** Makes them queryable with Cypher, but a grouping per lens
+  and parametrization would multiply the model and its revisions. Rejected; a provider answer is a view input.
 
 - **The query language alone** (decision A). Rejected for containment, a per-level ordered bound, and rule inspectability. Sugar
   that compiles a `RETURN`-shaped form into the form is possible later.
@@ -248,6 +311,11 @@ a partial graph. The step plan of section 5 is the input of the adapter capabili
 to the model, the layout or the three modes.
 
 ## Open questions
+
+- Search seeds (section 7): the keys passed through to the host, a common score scale or per mode, and paging of hits (the token).
+- Providers (section 8): a registry of provider names per session or per host; how a precomputed artifact is found for a revision
+  (named in the store, ADR 0042); whether a provider may also answer aggregated edges for an overlay (ADR 0049 section 5); limits on
+  the size of a provider's answer.
 
 - **Community across a scope.** Computed on the induced subgraph, restricted from a clustering the store supplies, or carried across
   patches (#531)?
