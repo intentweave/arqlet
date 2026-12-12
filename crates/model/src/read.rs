@@ -22,6 +22,89 @@ pub trait GraphRead {
     fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = &Edge>;
     /// Where the graph lives, to tell whether an index was made for this very object.
     fn address(&self) -> usize;
+
+    // ---- the column read API (provisional; #605, ADR 0048 section 3, step 1) ----------------------------------------------
+    //
+    // References as `u32` positions, ids lent as `&str`, no `Node` or `Edge` needed. A reference is either a position (below
+    // `FOREIGN_REF`: the first node of that id, as `IdIndex::first` resolves a duplicate) or a value with the top bit set, which
+    // names no node (an unresolved end, a dangling parent; see `is_foreign_ref`). The defaults are derived from `node` and `edge`
+    // and find a position by a scan, O(nodes) per call: correct for every implementer, meant to be overridden by one that keeps
+    // the columns (a compact list answers in O(1)). A reader that follows many references builds an index once instead.
+    // Two foreign values are not comparable: a flat graph answers `FOREIGN_REF` for every one, a compact list a value per distinct
+    // id. A reader that needs the id of a foreign reference reads it from the `&Node` or `&Edge` (`parent_id`, `source`, `target`)
+    // until a later step adds a way (ADR 0048, section 5).
+    // Positions are `u32` (`ids::MAX_IDS`, 2^30, is the bound of an index): a graph with more nodes than that panics when a
+    // reference to a node past the bound is asked, it never wraps.
+
+    /// The parent of the node at `at`: `None` for a node without one, else its position, or a foreign value when no node has
+    /// that id. A node that is its own parent answers its own position. Panics when `at` is out of range.
+    ///
+    /// Cost: O(nodes) per call in the default (a scan); do not call it in a loop until the implementer overrides it.
+    fn parent_of(&self, at: usize) -> Option<u32> {
+        self.node(at)
+            .parent_id
+            .as_deref()
+            .map(|id| position_ref(self.node_iter(), id))
+    }
+
+    /// The ends of the edge at `at`: the source (a position, or foreign), and the target (`None` for an edge without one,
+    /// else a position or foreign). Panics when `at` is out of range.
+    ///
+    /// Cost: O(nodes) per call in the default (two scans); do not call it in a loop until the implementer overrides it.
+    fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        let e = self.edge(at);
+        (
+            position_ref(self.node_iter(), &e.source),
+            e.target
+                .as_deref()
+                .map(|id| position_ref(self.node_iter(), id)),
+        )
+    }
+
+    /// Calls `f` with the id of the node at `at` and returns its result. The id is lent for the call only (a compact list
+    /// decodes it into a scratch buffer), so nothing is allocated for a flat one. Panics when `at` is out of range.
+    fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        f(&self.node(at).id)
+    }
+
+    /// As `with_node_id`, for the edge at `at`.
+    fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        f(&self.edge(at).id)
+    }
+}
+
+/// Provisional: a reference value with this bit set names no node (an end or a parent whose id is not a node's). Positions are
+/// below it. A flat graph answers exactly `FOREIGN_REF`; a compact one adds an index in the low bits (a value per distinct id).
+/// **Comparing two foreign values is meaningless**: they may be equal or not for the same id, by implementer. Test with
+/// `is_foreign_ref`; the low bits are not part of the contract.
+pub const FOREIGN_REF: u32 = 1 << 31;
+
+/// Provisional: whether a reference of the column API names no node.
+pub const fn is_foreign_ref(r: u32) -> bool {
+    r & FOREIGN_REF != 0
+}
+
+/// The reference to the first node with `id`: its position, or `FOREIGN_REF`. Panics for a position past `ids::MAX_IDS`.
+fn position_ref<'a>(nodes: impl Iterator<Item = &'a Node>, id: &str) -> u32 {
+    position_ref_within(nodes, id, crate::ids::MAX_IDS)
+}
+
+/// `position_ref` with the bound as a parameter (so that a test can reach it without 2^30 nodes).
+fn position_ref_within<'a>(
+    mut nodes: impl Iterator<Item = &'a Node>,
+    id: &str,
+    limit: usize,
+) -> u32 {
+    match nodes.position(|n| n.id == id) {
+        None => FOREIGN_REF,
+        Some(p) => {
+            assert!(
+                p < limit,
+                "the node at position {p} is past the limit of {limit} positions of a u32 reference"
+            );
+            p as u32
+        }
+    }
 }
 
 impl GraphRead for Graph {
@@ -112,6 +195,18 @@ impl<T: GraphRead + ?Sized> GraphRead for &T {
     fn address(&self) -> usize {
         (**self).address()
     }
+    fn parent_of(&self, at: usize) -> Option<u32> {
+        (**self).parent_of(at)
+    }
+    fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        (**self).ends(at)
+    }
+    fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        (**self).with_node_id(at, f)
+    }
+    fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        (**self).with_edge_id(at, f)
+    }
 }
 
 impl<T: GraphRead + ?Sized> GraphRead for Arc<T> {
@@ -142,6 +237,18 @@ impl<T: GraphRead + ?Sized> GraphRead for Arc<T> {
     fn address(&self) -> usize {
         (**self).address()
     }
+    fn parent_of(&self, at: usize) -> Option<u32> {
+        (**self).parent_of(at)
+    }
+    fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        (**self).ends(at)
+    }
+    fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        (**self).with_node_id(at, f)
+    }
+    fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        (**self).with_edge_id(at, f)
+    }
 }
 
 impl<T: GraphRead + ?Sized> GraphRead for Box<T> {
@@ -171,6 +278,18 @@ impl<T: GraphRead + ?Sized> GraphRead for Box<T> {
     }
     fn address(&self) -> usize {
         (**self).address()
+    }
+    fn parent_of(&self, at: usize) -> Option<u32> {
+        (**self).parent_of(at)
+    }
+    fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        (**self).ends(at)
+    }
+    fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        (**self).with_node_id(at, f)
+    }
+    fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        (**self).with_edge_id(at, f)
     }
 }
 
@@ -258,6 +377,30 @@ impl GraphRead for GraphRef<'_> {
         match self {
             GraphRef::Flat(g) => g.address(),
             GraphRef::Chunked(g) => g.address(),
+        }
+    }
+    fn parent_of(&self, at: usize) -> Option<u32> {
+        match self {
+            GraphRef::Flat(g) => g.parent_of(at),
+            GraphRef::Chunked(g) => g.parent_of(at),
+        }
+    }
+    fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        match self {
+            GraphRef::Flat(g) => g.ends(at),
+            GraphRef::Chunked(g) => g.ends(at),
+        }
+    }
+    fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        match self {
+            GraphRef::Flat(g) => g.with_node_id(at, f),
+            GraphRef::Chunked(g) => g.with_node_id(at, f),
+        }
+    }
+    fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        match self {
+            GraphRef::Flat(g) => g.with_edge_id(at, f),
+            GraphRef::Chunked(g) => g.with_edge_id(at, f),
         }
     }
 }
@@ -357,10 +500,22 @@ impl GraphRead for Whole {
             Whole::Chunked(g) => Arc::as_ptr(g) as usize,
         }
     }
+    fn parent_of(&self, at: usize) -> Option<u32> {
+        self.graph_ref().parent_of(at)
+    }
+    fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        self.graph_ref().ends(at)
+    }
+    fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        self.graph_ref().with_node_id(at, f)
+    }
+    fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        self.graph_ref().with_edge_id(at, f)
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn graph(n: usize) -> Graph {
@@ -431,5 +586,286 @@ mod tests {
         let c = Whole::Chunked(Arc::new(SourceGraph::from_graph(graph(3))));
         assert!(a.ptr_eq(&b) && !a.ptr_eq(&c) && !c.ptr_eq(&a));
         assert_eq!(GraphRead::address(&a), GraphRead::address(&*flat));
+    }
+
+    // ---- the column API (#605, ADR 0048 section 3, step 1) -------------------------------------------------------------
+
+    /// What a reference is, with the value of a foreign one left out (its low bits are not part of the contract).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Ref {
+        Absent,
+        Foreign,
+        At(u32),
+    }
+
+    fn norm(r: u32) -> Ref {
+        if is_foreign_ref(r) {
+            Ref::Foreign
+        } else {
+            Ref::At(r)
+        }
+    }
+
+    /// Unresolved ends, dangling parents, a parent that is its own node, parallel edges, duplicate node and edge ids.
+    pub(crate) fn awkward() -> Graph {
+        serde_json::from_str(
+            r#"{"nodes":[
+                {"id":"a","kind":"k","label":"a"},
+                {"id":"b","kind":"k","label":"b","parentId":"a"},
+                {"id":"c","kind":"k","label":"c","parentId":"ghost"},
+                {"id":"d","kind":"k","label":"d","parentId":"d"},
+                {"id":"a","kind":"k","label":"second a","parentId":"b"},
+                {"id":"e","kind":"k","label":"e","parentId":"a"},
+                {"id":"","kind":"k","label":"empty id"}],
+              "edges":[
+                {"id":"e0","kind":"c","source":"a","target":"b"},
+                {"id":"e1","kind":"c","source":"a","target":"a"},
+                {"id":"e2","kind":"c","source":"b","target":"c"},
+                {"id":"e2","kind":"c","source":"b","target":"c"},
+                {"id":"e4","kind":"c","source":"ghost","target":"a"},
+                {"id":"e5","kind":"c","source":"a"},
+                {"id":"e6","kind":"c","source":"a","target":"ghost2"},
+                {"id":"e7","kind":"c","source":"ghost","target":"ghost"},
+                {"id":"e8","kind":"c","source":"","target":""},
+                {"id":"e9","kind":"c","source":"e","target":"d"}]}"#,
+        )
+        .unwrap()
+    }
+
+    /// The expectation, from the `&Node` and `&Edge` fields alone: a reference is the first node of that id, or foreign.
+    fn expected(g: &Graph) -> (Vec<Ref>, Vec<(Ref, Ref)>) {
+        let at = |id: &str| match g.nodes.iter().position(|n| n.id == id) {
+            Some(p) => Ref::At(p as u32),
+            None => Ref::Foreign,
+        };
+        let parents = g
+            .nodes
+            .iter()
+            .map(|n| n.parent_id.as_deref().map_or(Ref::Absent, at))
+            .collect();
+        let ends = g
+            .edges
+            .iter()
+            .map(|e| (at(&e.source), e.target.as_deref().map_or(Ref::Absent, at)))
+            .collect();
+        (parents, ends)
+    }
+
+    fn columns(g: &impl GraphRead) -> (Vec<Ref>, Vec<(Ref, Ref)>) {
+        let parents = (0..g.node_count())
+            .map(|i| g.parent_of(i).map_or(Ref::Absent, norm))
+            .collect();
+        let ends = (0..g.edge_count())
+            .map(|i| {
+                let (s, t) = g.ends(i);
+                (norm(s), t.map_or(Ref::Absent, norm))
+            })
+            .collect();
+        (parents, ends)
+    }
+
+    fn ids_by_closure(g: &impl GraphRead) -> (Vec<String>, Vec<String>) {
+        (
+            (0..g.node_count())
+                .map(|i| g.with_node_id(i, |s| s.to_string()))
+                .collect(),
+            (0..g.edge_count())
+                .map(|i| g.with_edge_id(i, |s| s.to_string()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn the_column_api_answers_what_the_node_and_edge_fields_imply() {
+        let flat = awkward();
+        let want = expected(&flat);
+        // The fixture really has the cases (a guard against an edit that makes the test vacuous).
+        assert!(want.0.contains(&Ref::Foreign) && want.0.contains(&Ref::At(3)));
+        assert!(want.1.iter().any(|e| e.0 == Ref::Foreign));
+        assert!(want.1.iter().any(|e| e.1 == Ref::Absent));
+        assert!(want.1.iter().any(|e| e.1 == Ref::Foreign));
+        // A duplicate id resolves to its first node: `e` has the parent "a", which is position 0, not 4.
+        assert_eq!(want.0[5], Ref::At(0));
+        assert_eq!(want.1[1], (Ref::At(0), Ref::At(0)));
+
+        let chunked = SourceGraph::from_graph(flat.clone());
+        let ids = (
+            flat.nodes.iter().map(|n| n.id.clone()).collect::<Vec<_>>(),
+            flat.edges.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
+        );
+        assert_eq!(columns(&flat), want);
+        assert_eq!(columns(&&flat), want);
+        assert_eq!(columns(&chunked), want);
+        assert_eq!(columns(&GraphRef::Flat(&flat)), want);
+        assert_eq!(columns(&GraphRef::Chunked(&chunked)), want);
+        assert_eq!(columns(&Whole::Flat(Arc::new(flat.clone()))), want);
+        assert_eq!(columns(&Whole::Chunked(Arc::new(chunked.clone()))), want);
+        assert_eq!(columns(&Arc::new(flat.clone())), want);
+        assert_eq!(columns(&Box::new(flat.clone())), want);
+        for (name, got) in [
+            ("flat", ids_by_closure(&flat)),
+            ("chunked", ids_by_closure(&chunked)),
+            ("ref", ids_by_closure(&GraphRef::Chunked(&chunked))),
+            (
+                "whole",
+                ids_by_closure(&Whole::Flat(Arc::new(flat.clone()))),
+            ),
+        ] {
+            assert_eq!(got, ids, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_position_is_below_the_foreign_flag_and_a_foreign_reference_names_no_node() {
+        assert!(!is_foreign_ref(0) && !is_foreign_ref(FOREIGN_REF - 1));
+        assert!(is_foreign_ref(FOREIGN_REF) && is_foreign_ref(u32::MAX));
+        // Positions stay below the flag: the id bound of an index is below it.
+        assert!(crate::ids::MAX_IDS <= FOREIGN_REF as usize);
+        let flat = awkward();
+        assert_eq!(flat.ends(4).0, FOREIGN_REF);
+        assert_eq!(flat.parent_of(2), Some(FOREIGN_REF));
+        assert_eq!(flat.parent_of(0), None);
+    }
+
+    #[test]
+    fn the_column_api_on_a_chain_is_the_position_of_the_neighbour() {
+        let g = graph(5);
+        assert_eq!(g.ends(0), (0, Some(1)));
+        assert_eq!(g.ends(3), (3, Some(4)));
+        assert_eq!(g.parent_of(2), None);
+    }
+
+    #[test]
+    #[should_panic]
+    fn an_out_of_range_position_panics_as_node_does() {
+        let g = graph(2);
+        let _ = g.parent_of(2);
+    }
+
+    /// An implementer that overrides all four methods with sentinel answers and counts the calls: the wrappers must reach it.
+    struct Sentinel {
+        calls: std::cell::Cell<usize>,
+        base: Graph,
+    }
+
+    impl GraphRead for Sentinel {
+        fn node_count(&self) -> usize {
+            self.base.node_count()
+        }
+        fn edge_count(&self) -> usize {
+            self.base.edge_count()
+        }
+        fn node(&self, at: usize) -> &Node {
+            self.base.node(at)
+        }
+        fn edge(&self, at: usize) -> &Edge {
+            self.base.edge(at)
+        }
+        fn node_iter(&self) -> impl Iterator<Item = &Node> {
+            self.base.node_iter()
+        }
+        fn edge_iter(&self) -> impl Iterator<Item = &Edge> {
+            self.base.edge_iter()
+        }
+        fn node_iter_from(&self, from: usize) -> impl Iterator<Item = &Node> {
+            self.base.node_iter_from(from)
+        }
+        fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = &Edge> {
+            self.base.edge_iter_from(from)
+        }
+        fn address(&self) -> usize {
+            self as *const Self as usize
+        }
+        fn parent_of(&self, _at: usize) -> Option<u32> {
+            self.calls.set(self.calls.get() + 1);
+            Some(7)
+        }
+        fn ends(&self, _at: usize) -> (u32, Option<u32>) {
+            self.calls.set(self.calls.get() + 1);
+            (8, Some(9))
+        }
+        fn with_node_id<R>(&self, _at: usize, f: impl FnOnce(&str) -> R) -> R {
+            self.calls.set(self.calls.get() + 1);
+            f("sentinel node")
+        }
+        fn with_edge_id<R>(&self, _at: usize, f: impl FnOnce(&str) -> R) -> R {
+            self.calls.set(self.calls.get() + 1);
+            f("sentinel edge")
+        }
+    }
+
+    fn reaches_the_override(g: &impl GraphRead, calls: impl Fn() -> usize, name: &str) {
+        let before = calls();
+        assert_eq!(g.parent_of(0), Some(7), "{name}");
+        assert_eq!(g.ends(0), (8, Some(9)), "{name}");
+        assert_eq!(
+            g.with_node_id(0, |s| s.to_string()),
+            "sentinel node",
+            "{name}"
+        );
+        assert_eq!(
+            g.with_edge_id(0, |s| s.to_string()),
+            "sentinel edge",
+            "{name}"
+        );
+        assert_eq!(calls() - before, 4, "{name}");
+    }
+
+    #[test]
+    fn every_wrapper_forwards_the_column_api_to_an_override() {
+        let make = || Sentinel {
+            calls: std::cell::Cell::new(0),
+            base: awkward(),
+        };
+        let s = make();
+        reaches_the_override(&s, || s.calls.get(), "direct");
+        reaches_the_override(&&s, || s.calls.get(), "&T");
+        let a = Arc::new(make());
+        reaches_the_override(&a, || a.calls.get(), "Arc");
+        let b = Box::new(make());
+        reaches_the_override(&b, || b.calls.get(), "Box");
+        let d: Box<Sentinel> = Box::new(make());
+        reaches_the_override(&&Arc::new(&*d), || d.calls.get(), "Arc of &T");
+    }
+
+    #[test]
+    fn graph_ref_and_whole_dispatch_the_column_api_to_the_graph_they_hold() {
+        // They hold `Graph` or `SourceGraph`, which use the defaults: the answers are the defaults' and must equal the graph's.
+        let flat = awkward();
+        let chunked = SourceGraph::from_graph(flat.clone());
+        let want = columns(&flat);
+        assert_eq!(columns(&GraphRef::Flat(&flat)), want);
+        assert_eq!(columns(&GraphRef::Chunked(&chunked)), want);
+        assert_eq!(columns(&Whole::Flat(Arc::new(flat.clone()))), want);
+        assert_eq!(columns(&Whole::Chunked(Arc::new(chunked))), want);
+    }
+
+    #[test]
+    fn the_column_api_on_an_empty_graph_has_nothing_to_answer() {
+        let g: Graph = serde_json::from_str(r#"{"nodes":[],"edges":[]}"#).unwrap();
+        assert_eq!(columns(&g), (vec![], vec![]));
+        assert_eq!(ids_by_closure(&g), (vec![], vec![]));
+        assert_eq!(
+            columns(&SourceGraph::from_graph(g.clone())),
+            (vec![], vec![])
+        );
+        let r = std::panic::catch_unwind(|| g.parent_of(0));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn a_position_past_the_limit_is_refused_naming_both() {
+        let g = awkward();
+        // Position 5 is `e`: within a limit of 6, past a limit of 5.
+        assert_eq!(position_ref_within(g.nodes.iter(), "e", 6), 5);
+        let err = std::panic::catch_unwind(|| position_ref_within(awkward().nodes.iter(), "e", 5))
+            .unwrap_err();
+        let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(
+            msg.contains("position 5") && msg.contains("limit of 5"),
+            "{msg}"
+        );
+        // An id that is no node is foreign whatever the limit.
+        assert_eq!(position_ref_within(g.nodes.iter(), "nope", 0), FOREIGN_REF);
     }
 }
