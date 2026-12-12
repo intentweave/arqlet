@@ -158,6 +158,8 @@ mod overview_boxes;
 mod overview_budget;
 #[path = "overview_cache.rs"]
 mod overview_cache;
+#[path = "overview_colors.rs"]
+mod overview_colors;
 #[path = "overview_containment.rs"]
 mod overview_containment;
 #[path = "overview_cut.rs"]
