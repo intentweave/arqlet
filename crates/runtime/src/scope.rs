@@ -545,13 +545,18 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
                 loaded.edge_block.insert(e.id.clone(), i);
             }
         }
+        // The block's out and in edges of each id, in one pass over the edges (a self-loop counts as both).
+        let mut carried: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for e in &b.edges {
+            if b.counts.contains_key(e.source.as_str()) {
+                carried.entry(e.source.as_str()).or_default().0 += 1;
+            }
+            if let Some(t) = e.target.as_deref().filter(|t| b.counts.contains_key(*t)) {
+                carried.entry(t).or_default().1 += 1;
+            }
+        }
         for (id, c) in &b.counts {
-            let out = b.edges.iter().filter(|e| e.source == *id).count();
-            let inn = b
-                .edges
-                .iter()
-                .filter(|e| e.target.as_deref() == Some(id.as_str()))
-                .count();
+            let (out, inn) = carried.get(id.as_str()).copied().unwrap_or_default();
             if (out, inn) != (c.out, c.inn) {
                 return Err(mismatch(
                     i,

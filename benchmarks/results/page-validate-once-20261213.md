@@ -61,3 +61,25 @@ about what validating costs.)
   about 10^4 x 1.1 x 10^5. This is a reading of the code and the fit of the three points, **not a measurement of that line**; it would be
   a separate change (one pass over the edges into per-id counters; the answers stay identical) with its own before and after.
 - Not measured: the same cost on another graph, the second page, an idle machine.
+
+## Follow-up: the counts of a block in one pass (#639)
+
+The reading above was confirmed by changing `load_blocks` (`crates/runtime/src/scope.rs`): the out and in edges of each id of
+`counts` are now counted in one pass over the block's edges (a `BTreeMap`, a self-loop counted as out and as in), instead of one scan
+of all the edges per id. The check order, and so every `blockMismatch` message and block index, is unchanged: pinned by the new test
+`a_count_that_disagrees_with_the_block_edges_is_refused_with_its_id` (`crates/runtime/tests/scope.rs`, parallel edges, a self-loop,
+out and in counts, two wrong ids), which passes on the code before and after.
+
+Same machine, method, case and counters as above (the counters were removed again); the "after" runs used the driver with a
+temporary `CASE_ONLY` filter (first-page case only, otherwise the same code path). Load average 11 to 17. Before: the runs above,
+after: this change. Engine Minstr p50 of the page, n = 3 (min to max in brackets).
+
+| k | before: page | after: page | before: final-round `load_blocks` | after: final-round `load_blocks` | before: all rounds' `load_blocks` | after |
+|---|---|---|---|---|---|---|
+| 1,000 | 5,442 (5,438 to 5,450) | 5,030 (5,030 to 5,075) | 1,501 | 1,177 | 2,337 | 1,921 |
+| 10,000 | 34,723 (34,576 to 34,747) | 12,621 (12,477 to 12,793) | 26,153 | 4,763 | 28,122 | 5,990 |
+
+At k = 10,000 the page costs 0.36 of before (2.75 times fewer instructions); at k = 1,000, 0.92. The page at k = 10,000 is now 2.5 times
+the page at k = 1,000 (was 6.4). The answers are the same: the first 200 characters of the page answer hash equal before and after at both k
+(and the test above plus the scope and query test modules). The remaining `load_blocks` cost at k = 1,000 is mostly other per-block
+work (and the repeated validation of earlier rounds, 509 of the final 1,177). Wall times not reported (load).
