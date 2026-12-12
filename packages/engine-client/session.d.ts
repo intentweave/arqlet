@@ -574,6 +574,8 @@ export interface ScopeResult extends SessionResult {
   /** `expandScope`: false when it reached nothing new (nothing changed); such an answer carries no `snapshot`: read `session.snapshot` or `exportSnapshot()`. */
   expanded?: boolean;
   added?: {nodes: number; edges: number};
+  /** `layout: 'defer'` (#598): no scene in the answer; the first request that needs the drawing lays it out. */
+  layoutPending?: boolean;
   /** `expandScope` with `limit` (#584, provisional): the page it brought. */
   page?: ScopePage;
 }
@@ -604,8 +606,15 @@ export interface ScopeDemandAnswer {
   maxDemand?: number;
   maxRounds?: number;
   storeRevision?: number | string;
-  /** `expansionTooLarge`: the new members the step would bring, and the request's `maxNew` (it caps only the first hop). */
-  wanted?: number;
+  /**
+   * Provisional (#598), `viewLimit`: the scope has `wanted` members, at least (`atLeast: true`) or exactly (false), over `limit`
+   * (the view limit). For `budget` the same keys as step 6 (`budget`, `pinned`, `wanted: {nodes, bytes}`, with `bytes: null` in an
+   * early refusal) and `atLeast`. Refused as soon as the blocks in hand show it, before the next level is asked for; nothing is
+   * applied.
+   */
+  wanted?: number | {nodes: number; bytes: number | null};
+  atLeast?: boolean;
+  /** `viewLimit`: the view limit. `expansionTooLarge`: the request's `maxNew` (it caps only the first hop); then `wanted` is the number of new members the step would bring. */
   limit?: number;
   /** `expansionTooLarge`: the edges of `at` that lead to a node that is no member, by node, direction and edge type. */
   boundaryCounts?: Array<{node: string; direction: 'out' | 'in'; type: string; count: number}>;
@@ -622,14 +631,20 @@ export interface ExpandScopeRequest {
   moreHops?: number;
   direction?: 'out' | 'in' | 'both';
   edgeTypes?: string[];
+  /**
+   * `fresh`: lay the larger scope out anew instead of the patch path. `defer` (provisional, #598): the patch path, with the
+   * layout left for the first request that needs the drawing (`scene`, `layout`, ...); with it the answer has no scene and says
+   * `layoutPending: true`. The session mode `layoutMode: 'onDemand'` does the same without the option.
+   */
+  layout?: 'fresh' | 'defer';
+  /** `false` leaves the scene out of the answer. */
+  scene?: false;
   /** Provisional (#584): at most this many new members of the first hop, by edge id; needs `hops: 1`. */
   limit?: number;
   /** The `page.next` of the page before; needs `limit`, and the `storeRevision` of that page sent back (`ScopeInit.storeRevision`). */
   after?: string;
   /** Refuse (`expansionTooLarge`, nothing applied) a step whose first hop would bring more new members than this. */
   maxNew?: number;
-  /** `fresh`: lay the larger scope out anew instead of the patch path. */
-  layout?: 'fresh';
 }
 
 /** Provisional (#278): the answer of a read that may ask for properties (`query`, `details`, `find`). */

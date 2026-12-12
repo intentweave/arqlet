@@ -149,6 +149,7 @@ jobs:
       - run: node examples/e2e-store/run.mjs
         env:
           ARQLET_ENGINE: wasm
+          E2E_REQUIRE_VIEW_LIMIT: '1'
       # End-to-end suite (#384, tests/e2e): the public packages (native, WASM, sessions, source cache, view controller) driven
       # through scenarios and checked against PGlite (PostgreSQL in WASM, no Docker), a twin import and native vs WASM. Seeded;
       # a failure prints its seed. Needs the native module and the query WASM build above (CI makes a missing engine a failure).

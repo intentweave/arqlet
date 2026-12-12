@@ -808,12 +808,50 @@ fn parse_blocks(v: &Value) -> Result<Vec<Block>, Value> {
 
 /// `openScope`: the members, stubs and boundary edges of a neighbourhood scope, or the demand for the blocks it still needs.
 pub fn open_scope_response(v: &Value) -> Value {
-    match open_scope(v) {
+    open_scope_capped(v, &Cap::default())
+}
+
+/// `openScope` with the bounds of a session: the same answer, but a scope whose member count is known to exceed a bound is refused
+/// as soon as the blocks in hand show it (`viewLimit`, `budget`: `wanted` is the count known then, `atLeast: true`), before the
+/// traversal asks for the next round.
+pub(crate) fn open_scope_capped(v: &Value, cap: &Cap) -> Value {
+    match open_scope(v, cap) {
         Ok(v) | Err(v) => v,
     }
 }
 
-fn open_scope(v: &Value) -> Result<Value, Value> {
+/// Provisional (#598): the bounds that refuse a scope by its member count alone: the view limit of the session (`view`) and the
+/// `nodes` of a budget. The count of the members found so far is checked after every level, not only the final scope.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Cap {
+    pub view: Option<usize>,
+    pub budget_nodes: Option<usize>,
+    /// The `bytes` of the same budget, for the refusal's text only (the bytes cannot be known from a count).
+    pub budget_bytes: Option<u64>,
+}
+
+impl Cap {
+    /// The refusal when `known` members (a lower bound of the scope's size) are over a bound, else `Ok`.
+    pub(crate) fn check(&self, known: usize) -> Result<(), Value> {
+        if let Some(limit) = self.view.filter(|l| known > *l) {
+            return Err(json!({"ok": false, "error": "viewLimit",
+                "message": format!("the scope has at least {known} members, over the view limit of {limit}; nothing is loaded further and nothing is applied"),
+                "wanted": known, "atLeast": true, "limit": limit}));
+        }
+        if let Some(nodes) = self.budget_nodes.filter(|n| known > *n) {
+            return Err(json!({"ok": false, "error": "budget",
+                "message": format!("the scope has at least {known} members, over the budget of {nodes} nodes, which a session never holds less than; nothing is loaded further and nothing is applied"),
+                "budget": {"nodes": nodes, "bytes": self.budget_bytes},
+                // The same keys as the refusal of `evict` (`pinned`, `wanted`); the bytes cannot be known from a count: `null`.
+                "pinned": {"members": known, "nodes": known, "bytes": null},
+                "wanted": {"nodes": known, "bytes": null},
+                "atLeast": true}));
+        }
+        Ok(())
+    }
+}
+
+fn open_scope(v: &Value, cap: &Cap) -> Result<Value, Value> {
     let scope = parse_scope(&v["scope"])?;
     let round = v["round"].as_u64().unwrap_or(0);
     let max_demand = v["maxDemand"].as_u64().map_or(DEFAULT_MAX_DEMAND, |m| {
@@ -824,9 +862,11 @@ fn open_scope(v: &Value) -> Result<Value, Value> {
     let loaded = load_blocks(&blocks, &mut revision)?;
 
     let depth: BTreeMap<String, usize> = match &scope {
-        Scope::Neighbourhood(scope) => traverse_neighbourhood(scope, &loaded, round, max_demand)?,
-        Scope::Subtree(t) => traverse_subtree(t, &loaded, round, max_demand)?,
-        Scope::Labels(l) => traverse_labels(l, &loaded, round, max_demand)?,
+        Scope::Neighbourhood(scope) => {
+            traverse_neighbourhood(scope, &loaded, round, max_demand, cap)?
+        }
+        Scope::Subtree(t) => traverse_subtree(t, &loaded, round, max_demand, cap)?,
+        Scope::Labels(l) => traverse_labels(l, &loaded, round, max_demand, cap)?,
     };
     open_scope_from(&scope, &loaded, depth, revision, round)
 }
@@ -838,6 +878,7 @@ fn traverse_neighbourhood(
     loaded: &Loaded,
     round: u64,
     max_demand: usize,
+    cap: &Cap,
 ) -> Result<BTreeMap<String, usize>, Value> {
     let mut depth: BTreeMap<String, usize> = BTreeMap::new();
     let mut frontier: Vec<String> = scope.anchors.clone();
@@ -900,6 +941,7 @@ fn traverse_neighbourhood(
         for n in &next {
             depth.insert(n.clone(), d + 1);
         }
+        cap.check(depth.len())?;
         frontier = next.into_iter().collect();
     }
     Ok(depth)
@@ -912,6 +954,7 @@ fn traverse_subtree(
     loaded: &Loaded,
     round: u64,
     max_demand: usize,
+    cap: &Cap,
 ) -> Result<BTreeMap<String, usize>, Value> {
     let mut depth: BTreeMap<String, usize> = BTreeMap::from([(scope.root.clone(), 0)]);
     let mut frontier: Vec<String> = vec![scope.root.clone()];
@@ -954,6 +997,7 @@ fn traverse_subtree(
         for n in &next {
             depth.insert(n.clone(), d);
         }
+        cap.check(depth.len())?;
         frontier = next.into_iter().collect();
     }
     Ok(depth)
@@ -969,6 +1013,7 @@ fn traverse_labels(
     loaded: &Loaded,
     round: u64,
     max_demand: usize,
+    cap: &Cap,
 ) -> Result<BTreeMap<String, usize>, Value> {
     let in_kinds = |id: &str| {
         loaded
@@ -985,6 +1030,7 @@ fn traverse_labels(
             .iter()
             .flat_map(|k| loaded.kinds[k].ids.iter())
             .collect();
+        cap.check(members.len())?;
         let need: Vec<String> = members
             .iter()
             .filter(|id| !loaded.adjacency.contains_key(**id))
@@ -1034,6 +1080,8 @@ fn traverse_labels(
         for n in &next {
             reach.insert(n.clone(), d + 1);
         }
+        // Every node of `reach` but the anchors is of the kinds; the count is a lower bound of the scope.
+        cap.check(reach.keys().filter(|id| in_kinds(id)).count())?;
         frontier = next.into_iter().collect();
     }
     reach.retain(|id, _| in_kinds(id));

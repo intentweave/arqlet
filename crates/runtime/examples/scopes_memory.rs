@@ -790,6 +790,8 @@ struct Served {
     host_ms: f64,
     minstr: f64,
     block_bytes: usize,
+    /// #598: the first view after an open without a layout (`{"op":"scene"}`: the layout and the scene), in ms; 0 when not asked.
+    view_ms: f64,
 }
 
 /// One request through the demand and resume protocol: the engine is asked, each demand is answered by the host (timed on its
@@ -834,6 +836,38 @@ fn serve(
     panic!("the demand never ended");
 }
 
+/// #598: the first view of a session whose layout was left: the layout and the scene, in ms.
+fn first_view(s: &mut EngineSession) -> f64 {
+    let t = Instant::now();
+    let v = s.run_value(&json!({"op": "scene"}));
+    let ms = t.elapsed().as_secs_f64() * 1e3;
+    assert_eq!(
+        v["ok"],
+        true,
+        "{}",
+        v.to_string().chars().take(200).collect::<String>()
+    );
+    ms
+}
+
+/// #598: `LAZY=1` opens the scopes of the expansion cases without layout and expands with `layout: "defer"`; the time of the
+/// first view after the expansion is in `viewMs`.
+fn lazy() -> bool {
+    std::env::var("LAZY").is_ok_and(|v| v == "1")
+}
+
+fn serve_expand(s: &mut EngineSession, h: &Synth, mut base: Value) -> Served {
+    if lazy() {
+        base["layout"] = json!("defer");
+        base["scene"] = json!(false);
+    }
+    let mut r = serve(s, h, &base, Vec::new(), 0.);
+    if lazy() && r.answer["ok"] == true {
+        r.view_ms = first_view(s);
+    }
+    r
+}
+
 fn stats(v: &[f64]) -> Value {
     let mut s = v.to_vec();
     s.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -851,6 +885,8 @@ fn report(part: &str, case: &str, mode: &str, runs: &[Served], extra: Value) {
     let mut line = json!({"part": part, "case": case, "mode": mode, "reps": runs.len(), "engineMs": stats(&engine),
         "hostMs": stats(&host), "totalMs": stats(&total), "rounds": stats(&rounds), "engineMinstr": stats(&instr),
         "blockMB": mb(runs.iter().map(|r| r.block_bytes).max().unwrap_or(0)), "load": (load() * 100.).round() / 100.,
+        "viewMs": stats(&runs.iter().map(|r| r.view_ms).collect::<Vec<_>>()),
+        "openPlusViewMs": stats(&runs.iter().map(|r| r.engine_ms + r.host_ms + r.view_ms).collect::<Vec<_>>()),
         "allOk": runs.iter().all(|r| r.answer.is_null() || r.answer["ok"] != false),
         "firstError": runs.iter().find(|r| r.answer["ok"] == false).map(|r| r.answer.to_string().chars().take(300).collect::<String>())});
     for (k, v) in extra.as_object().into_iter().flatten() {
@@ -973,9 +1009,13 @@ fn part_open_subtree(c: &Ctx) {
                     } else {
                         (Vec::new(), 0.)
                     };
-                    let r = serve(&mut s, h, &base, pre, ms);
+                    let mut r = serve(&mut s, h, &base, pre, ms);
                     if info.is_null() {
                         info = facts(&r.answer, &mut s);
+                    }
+                    // #598: the first view of a scope opened without layout lays it out now.
+                    if variant == "structure" && r.answer["ok"] == true {
+                        r.view_ms = first_view(&mut s);
                     }
                     runs.push(r);
                 }
@@ -1106,8 +1146,11 @@ fn part_open_neighbourhood(c: &Ctx) {
                         } else {
                             (Vec::new(), 0.)
                         };
-                        let r = serve(&mut s, h, &base, pre, ms);
+                        let mut r = serve(&mut s, h, &base, pre, ms);
                         let f = facts(&r.answer, &mut s);
+                        if variant == "structure" && r.answer["ok"] == true {
+                            r.view_ms = first_view(&mut s);
+                        }
                         member_counts.push(f["members"].as_u64().unwrap_or(0) as usize);
                         if info.is_null() {
                             info = f;
@@ -1131,6 +1174,11 @@ fn part_open_neighbourhood(c: &Ctx) {
 /// A session on a neighbourhood or subtree scope, opened (untimed) through the protocol.
 fn opened(h: &Synth, scope: Value, extra: Value) -> EngineSession {
     let mut s = EngineSession::new();
+    let mut extra = extra;
+    if lazy() {
+        extra["layout"] = json!("defer");
+        extra["scene"] = json!(false);
+    }
     let r = serve(&mut s, h, &open_request(scope, extra), Vec::new(), 0.);
     assert_eq!(
         r.answer["ok"],
@@ -1173,7 +1221,7 @@ fn part_expand(c: &Ctx) {
             let Some(stub) = stub else { continue };
             let base =
                 json!({"op": "expandScope", "at": [stub["id"]], "hops": hops, "revision": 1});
-            let r = serve(&mut s, h, &base, Vec::new(), 0.);
+            let r = serve_expand(&mut s, h, base);
             added.push(r.answer["added"]["nodes"].as_u64().unwrap_or(0) as usize);
             runs.push(r);
         }
@@ -1206,7 +1254,7 @@ fn part_expand(c: &Ctx) {
                 let scope = json!({"kind": "neighbourhood", "anchors": [h.nodes[leaf as usize].id], "hops": 0});
                 let mut s = opened(h, scope, json!({}));
                 let base = json!({"op": "expandScope", "at": [h.nodes[*hub as usize].id], "hops": hops, "revision": 1, "maxDemand": 1_000_000});
-                let run = serve(&mut s, h, &base, Vec::new(), 0.);
+                let run = serve_expand(&mut s, h, base);
                 if run.answer["ok"] != true {
                     println!(
                         "{}",
@@ -1325,7 +1373,7 @@ fn part_expand(c: &Ctx) {
                 if !all {
                     base["at"] = json!([child[(r * 31) % child.len()]]);
                 }
-                let run = serve(&mut s, h, &base, Vec::new(), 0.);
+                let run = serve_expand(&mut s, h, base);
                 added.push(run.answer["added"]["nodes"].as_u64().unwrap_or(0) as usize);
                 runs.push(run);
             }
