@@ -1,0 +1,556 @@
+//! Provisional (#605, ADR 0048, stage 1): the nodes and edges of a graph as columns with interned ids, built from the plain lists and
+//! materialized back on demand. Not wired into any session, answer or snapshot: nothing here changes what the engine says.
+//!
+//! References (`parent`, `source`, `target`) are `u32` positions, ids of nodes are front coded against the parent's id, ids of edges
+//! are a head (prefix up to the first `::`, kept once) and a tail, kinds are `u8` indices. A reference to an id that names no node of the
+//! list (an unresolved edge, a dangling parent) is kept in a foreign table and round-trips unchanged. Everything is `u32` (WASM has a
+//! 32-bit `usize`), nothing depends on a hasher's order, and a list that does not fit refuses to build instead of wrapping.
+use crate::ids::{IdIndex, MAX_IDS};
+use crate::{Edge, Node, NodeShape};
+use std::collections::HashMap;
+
+/// A reference column value for "none" (a node without parent, an edge without target).
+const NONE: u32 = u32::MAX;
+/// The top bit marks an index into the foreign table (a reference that names no node of the list).
+const FOREIGN: u32 = 1 << 31;
+/// How many references front coding follows at most: bounds the work and rules out loops.
+const MAX_REF_DEPTH: u8 = 32;
+/// A shared head shorter than this is not worth a reference.
+const MIN_LCP: usize = 8;
+
+/// Provisional: why a list was not compacted. The caller keeps the plain lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactError {
+    /// More than 256 distinct kinds in nodes or in edges.
+    TooManyKinds,
+    /// More than `MAX_IDS` entries, or an arena past `u32::MAX` bytes.
+    TooLarge,
+}
+
+/// Provisional: the nodes and edges of one graph, interned.
+#[derive(Clone, Default, PartialEq)]
+pub struct CompactGraph {
+    // nodes
+    node_parent: Vec<u32>,
+    node_kind: Vec<u8>,
+    node_shape: Vec<u8>,
+    node_lcp: Vec<u16>,
+    /// How many bytes of the stored part are the id's own head (`<source>::<type>:`), when the path is shared with the parent's path.
+    node_pre: Vec<u16>,
+    node_id_off: Vec<u32>,
+    node_id_bytes: Vec<u8>,
+    label_off: Vec<u32>,
+    label_bytes: Vec<u8>,
+    node_kinds: Vec<Box<str>>,
+    // edges
+    edge_source: Vec<u32>,
+    edge_target: Vec<u32>,
+    edge_kind: Vec<u8>,
+    edge_head: Vec<u16>,
+    edge_id_off: Vec<u32>,
+    edge_id_bytes: Vec<u8>,
+    edge_kinds: Vec<Box<str>>,
+    heads: Vec<Box<str>>,
+    /// `(edge position, weight)` for the edges that have `Some(weight)`, by position.
+    weights: Vec<(u32, u32)>,
+    /// Ids that name no node of the list.
+    foreign: Vec<Box<str>>,
+}
+
+/// Where the path of an id `<source>::<type>:<path>` starts: just after the first `:` that follows the first `::`; 0 when the id has no such shape.
+fn cut(id: &[u8]) -> usize {
+    let Some(p) = id.windows(2).position(|w| w == b"::") else {
+        return 0;
+    };
+    id[p + 2..]
+        .iter()
+        .position(|&b| b == b':')
+        .map_or(0, |q| p + 2 + q + 1)
+}
+
+fn kind_index(
+    table: &mut Vec<Box<str>>,
+    seen: &mut HashMap<String, u8>,
+    kind: &str,
+) -> Result<u8, CompactError> {
+    if let Some(&i) = seen.get(kind) {
+        return Ok(i);
+    }
+    let i = u8::try_from(table.len()).map_err(|_| CompactError::TooManyKinds)?;
+    table.push(kind.into());
+    seen.insert(kind.to_string(), i);
+    Ok(i)
+}
+
+fn offset(len: usize) -> Result<u32, CompactError> {
+    u32::try_from(len).map_err(|_| CompactError::TooLarge)
+}
+
+impl std::fmt::Debug for CompactGraph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompactGraph")
+            .field("nodes", &self.node_count())
+            .field("edges", &self.edge_count())
+            .field("heap_bytes", &self.heap_bytes())
+            .finish()
+    }
+}
+
+impl CompactGraph {
+    /// Compacts the lists. O(total id bytes); the lists are not changed.
+    pub fn build(nodes: &[Node], edges: &[Edge]) -> Result<CompactGraph, CompactError> {
+        if nodes.len() > MAX_IDS || edges.len() > MAX_IDS {
+            return Err(CompactError::TooLarge);
+        }
+        let by_id = IdIndex::first(nodes.iter().map(|n| n.id.as_str()));
+        let mut g = CompactGraph::default();
+        // A reference that names no node goes to the foreign table, once per distinct id. Lookups only: no order depends on the map.
+        let mut foreign_at: HashMap<String, u32> = HashMap::new();
+        let mut resolve = |g: &mut CompactGraph, id: &str| -> Result<u32, CompactError> {
+            if let Some(p) = by_id.get(id) {
+                return Ok(p as u32);
+            }
+            if let Some(&f) = foreign_at.get(id) {
+                return Ok(f);
+            }
+            // `FOREIGN | idx` must never equal `NONE` (idx = 2^31 - 1), so that index is refused too.
+            if g.foreign.len() >= (FOREIGN - 1) as usize {
+                return Err(CompactError::TooLarge);
+            }
+            let f = FOREIGN | offset(g.foreign.len())?;
+            g.foreign.push(id.into());
+            foreign_at.insert(id.to_string(), f);
+            Ok(f)
+        };
+
+        let mut kind_seen = HashMap::new();
+        let mut depth: Vec<u8> = Vec::with_capacity(nodes.len());
+        g.node_id_off.push(0);
+        g.label_off.push(0);
+        for (i, n) in nodes.iter().enumerate() {
+            let parent = match &n.parent_id {
+                None => NONE,
+                Some(p) => resolve(&mut g, p)?,
+            };
+            let (mut pre, mut lcp, mut d) = (0usize, 0usize, 0u8);
+            if parent < FOREIGN && (parent as usize) < i && depth[parent as usize] < MAX_REF_DEPTH {
+                let (id, pid) = (n.id.as_bytes(), nodes[parent as usize].id.as_bytes());
+                let common =
+                    |a: &[u8], b: &[u8]| a.iter().zip(b).take_while(|(x, y)| x == y).count();
+                // Form 1: the id starts with the parent's id. Form 2: the heads differ (`<source>::<type>:`), the paths share a prefix.
+                let whole = common(id, pid).min(u16::MAX as usize);
+                let (c, cp) = (cut(id), cut(pid));
+                let path = if c > 0 && c <= u16::MAX as usize {
+                    common(&id[c..], &pid[cp..]).min(u16::MAX as usize)
+                } else {
+                    0
+                };
+                if path >= MIN_LCP && path > whole {
+                    (pre, lcp) = (c, path);
+                } else if whole >= MIN_LCP {
+                    lcp = whole;
+                }
+                if lcp > 0 {
+                    d = depth[parent as usize] + 1;
+                }
+            }
+            depth.push(d);
+            g.node_parent.push(parent);
+            g.node_kind
+                .push(kind_index(&mut g.node_kinds, &mut kind_seen, &n.kind)?);
+            g.node_shape.push(n.shape.number());
+            g.node_lcp.push(lcp as u16);
+            g.node_pre.push(pre as u16);
+            // Stored: the id's own head (form 2), then what the parent's id does not give.
+            g.node_id_bytes.extend_from_slice(&n.id.as_bytes()[..pre]);
+            g.node_id_bytes
+                .extend_from_slice(&n.id.as_bytes()[pre + lcp..]);
+            g.node_id_off.push(offset(g.node_id_bytes.len())?);
+            g.label_bytes.extend_from_slice(n.label.as_bytes());
+            g.label_off.push(offset(g.label_bytes.len())?);
+        }
+
+        let mut kind_seen = HashMap::new();
+        let mut head_seen: HashMap<String, u16> = HashMap::new();
+        g.edge_id_off.push(0);
+        for (i, e) in edges.iter().enumerate() {
+            let source = resolve(&mut g, &e.source)?;
+            let target = match &e.target {
+                None => NONE,
+                Some(t) => resolve(&mut g, t)?,
+            };
+            g.edge_source.push(source);
+            g.edge_target.push(target);
+            g.edge_kind
+                .push(kind_index(&mut g.edge_kinds, &mut kind_seen, &e.kind)?);
+            let split = e.id.find("::").map_or(0, |at| at + 2);
+            let (head, tail) = e.id.split_at(split);
+            let head_at = if head.is_empty() {
+                Some(0)
+            } else if let Some(&h) = head_seen.get(head) {
+                Some(h)
+            } else if let Ok(h) = u16::try_from(g.heads.len() + 1) {
+                g.heads.push(head.into());
+                head_seen.insert(head.to_string(), h);
+                Some(h)
+            } else {
+                None
+            };
+            match head_at {
+                Some(h) => {
+                    g.edge_head.push(h);
+                    g.edge_id_bytes.extend_from_slice(tail.as_bytes());
+                }
+                // More than 65,535 heads: this id is stored whole (head 0).
+                None => {
+                    g.edge_head.push(0);
+                    g.edge_id_bytes.extend_from_slice(e.id.as_bytes());
+                }
+            }
+            g.edge_id_off.push(offset(g.edge_id_bytes.len())?);
+            if let Some(w) = e.weight {
+                g.weights.push((offset(i)?, w));
+            }
+        }
+        g.shrink();
+        Ok(g)
+    }
+
+    fn shrink(&mut self) {
+        self.node_parent.shrink_to_fit();
+        self.node_kind.shrink_to_fit();
+        self.node_shape.shrink_to_fit();
+        self.node_lcp.shrink_to_fit();
+        self.node_pre.shrink_to_fit();
+        self.node_id_off.shrink_to_fit();
+        self.node_id_bytes.shrink_to_fit();
+        self.label_off.shrink_to_fit();
+        self.label_bytes.shrink_to_fit();
+        self.edge_source.shrink_to_fit();
+        self.edge_target.shrink_to_fit();
+        self.edge_kind.shrink_to_fit();
+        self.edge_head.shrink_to_fit();
+        self.edge_id_off.shrink_to_fit();
+        self.edge_id_bytes.shrink_to_fit();
+        self.weights.shrink_to_fit();
+    }
+
+    /// The longest reference chain a decode follows (0 when every id is stored whole). At most `MAX_REF_DEPTH`.
+    #[cfg(test)]
+    fn max_chain(&self) -> usize {
+        (0..self.node_count())
+            .map(|mut at| {
+                let mut n = 0;
+                while self.node_lcp[at] != 0 {
+                    at = self.node_parent[at] as usize;
+                    n += 1;
+                }
+                n
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.node_parent.len()
+    }
+
+    pub fn edge_count(&self) -> usize {
+        self.edge_source.len()
+    }
+
+    /// The id of the node at `at`, decoded (panics when out of range). At most `MAX_REF_DEPTH` short copies.
+    pub fn node_id(&self, at: usize) -> String {
+        let mut out = Vec::new();
+        self.decode_node_id(at, &mut out);
+        String::from_utf8(out).expect("ids are stored as the bytes of valid UTF-8 strings")
+    }
+
+    fn decode_node_id(&self, at: usize, out: &mut Vec<u8>) {
+        let (lcp, pre) = (self.node_lcp[at] as usize, self.node_pre[at] as usize);
+        let (from, to) = (
+            self.node_id_off[at] as usize,
+            self.node_id_off[at + 1] as usize,
+        );
+        let stored = &self.node_id_bytes[from..to];
+        if lcp == 0 {
+            out.clear();
+            out.extend_from_slice(stored);
+            return;
+        }
+        // The builder refers to a parent only when it comes earlier, so this ends (within `MAX_REF_DEPTH`).
+        self.decode_node_id(self.node_parent[at] as usize, out);
+        let from_parent = if pre == 0 { 0 } else { cut(out) };
+        // In place: keep the shared bytes of the parent's id, put the id's own head before them, the rest after.
+        out.truncate(from_parent + lcp);
+        out.drain(..from_parent);
+        out.splice(0..0, stored[..pre].iter().copied());
+        out.extend_from_slice(&stored[pre..]);
+    }
+
+    fn reference(&self, r: u32) -> Option<String> {
+        if r == NONE {
+            None
+        } else if r & FOREIGN != 0 {
+            Some(self.foreign[(r & !FOREIGN) as usize].to_string())
+        } else {
+            Some(self.node_id(r as usize))
+        }
+    }
+
+    /// The node at `at` as a `Node` (panics when out of range).
+    pub fn node(&self, at: usize) -> Node {
+        let (from, to) = (self.label_off[at] as usize, self.label_off[at + 1] as usize);
+        Node {
+            id: self.node_id(at),
+            kind: self.node_kinds[self.node_kind[at] as usize].to_string(),
+            label: String::from_utf8(self.label_bytes[from..to].to_vec())
+                .expect("labels are stored as valid UTF-8"),
+            parent_id: self.reference(self.node_parent[at]),
+            shape: NodeShape::from_number(self.node_shape[at])
+                .expect("the builder wrote a shape number"),
+        }
+    }
+
+    /// The edge at `at` as an `Edge` (panics when out of range).
+    pub fn edge(&self, at: usize) -> Edge {
+        let (from, to) = (
+            self.edge_id_off[at] as usize,
+            self.edge_id_off[at + 1] as usize,
+        );
+        let mut id = String::new();
+        if self.edge_head[at] != 0 {
+            id.push_str(&self.heads[self.edge_head[at] as usize - 1]);
+        }
+        id.push_str(
+            std::str::from_utf8(&self.edge_id_bytes[from..to]).expect("edge ids are valid UTF-8"),
+        );
+        let weight = self
+            .weights
+            .binary_search_by_key(&(at as u32), |&(p, _)| p)
+            .ok()
+            .map(|i| self.weights[i].1);
+        Edge {
+            id,
+            kind: self.edge_kinds[self.edge_kind[at] as usize].to_string(),
+            source: self.reference(self.edge_source[at]).unwrap_or_default(),
+            target: self.reference(self.edge_target[at]),
+            weight,
+        }
+    }
+
+    pub fn to_nodes(&self) -> Vec<Node> {
+        (0..self.node_count()).map(|i| self.node(i)).collect()
+    }
+
+    pub fn to_edges(&self) -> Vec<Edge> {
+        (0..self.edge_count()).map(|i| self.edge(i)).collect()
+    }
+
+    /// The heap this list holds (capacities of the columns and the strings of the small tables).
+    pub fn heap_bytes(&self) -> usize {
+        fn strs(t: &[Box<str>]) -> usize {
+            std::mem::size_of_val(t) + t.iter().map(|s| s.len()).sum::<usize>()
+        }
+        self.node_parent.capacity() * 4
+            + self.node_kind.capacity()
+            + self.node_shape.capacity()
+            + self.node_lcp.capacity() * 2
+            + self.node_pre.capacity() * 2
+            + self.node_id_off.capacity() * 4
+            + self.node_id_bytes.capacity()
+            + self.label_off.capacity() * 4
+            + self.label_bytes.capacity()
+            + self.edge_source.capacity() * 4
+            + self.edge_target.capacity() * 4
+            + self.edge_kind.capacity()
+            + self.edge_head.capacity() * 2
+            + self.edge_id_off.capacity() * 4
+            + self.edge_id_bytes.capacity()
+            + self.weights.capacity() * 8
+            + strs(&self.node_kinds)
+            + strs(&self.edge_kinds)
+            + strs(&self.heads)
+            + strs(&self.foreign)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, parent: Option<&str>) -> Node {
+        Node {
+            id: id.into(),
+            kind: "k".into(),
+            label: format!("label of {id}"),
+            parent_id: parent.map(String::from),
+            shape: NodeShape::Rect,
+        }
+    }
+
+    fn edge(id: &str, s: &str, t: Option<&str>, weight: Option<u32>) -> Edge {
+        Edge {
+            id: id.into(),
+            kind: "calls".into(),
+            source: s.into(),
+            target: t.map(String::from),
+            weight,
+        }
+    }
+
+    fn round(nodes: Vec<Node>, edges: Vec<Edge>) {
+        let c = CompactGraph::build(&nodes, &edges).unwrap();
+        assert_eq!(c.to_nodes(), nodes);
+        assert_eq!(c.to_edges(), edges);
+        assert_eq!(c.node_count(), nodes.len());
+        assert_eq!(c.edge_count(), edges.len());
+    }
+
+    #[test]
+    fn a_nested_graph_round_trips_with_shared_heads() {
+        let a = "src1::module:crates/model";
+        let b = "src1::file:crates/model/src/lib.rs";
+        let c = "src1::fn:crates/model/src/lib.rs/Graph::validate";
+        let nodes = vec![node(a, None), node(b, Some(a)), node(c, Some(b))];
+        let edges = vec![
+            edge("src1::edge:0", c, Some(b), None),
+            edge("src1::edge:1", c, Some(c), Some(0)),
+            edge("src1::edge:2", c, Some(b), Some(7)),
+            edge("src1::edge:2", c, Some(b), None),
+        ];
+        let g = CompactGraph::build(&nodes, &edges).unwrap();
+        // A child stores what its parent's id does not have, not the parent's path again.
+        assert!(g.node_id_bytes.len() < a.len() + b.len() + c.len());
+        assert_eq!(g.heads.len(), 1);
+        round(nodes, edges);
+    }
+
+    #[test]
+    fn unresolved_ends_dangling_parents_and_unicode_round_trip() {
+        let nodes = vec![
+            node("ä::x:ü/ö", Some("missing parent")),
+            node("ä::x:ü/ö/ß", Some("ä::x:ü/ö")),
+            Node {
+                shape: NodeShape::BusLine,
+                kind: "other".into(),
+                label: String::new(),
+                ..node("", None)
+            },
+        ];
+        let edges = vec![
+            edge("e1", "ghost", None, None),
+            edge("::e2", "ghost", Some("ghost2"), None),
+            edge("a::b::c", "ä::x:ü/ö", Some("ghost"), Some(u32::MAX)),
+        ];
+        round(nodes, edges);
+    }
+
+    #[test]
+    fn duplicate_ids_parent_cycles_and_forward_parents_round_trip() {
+        let long = "p::t:aaaaaaaaaaaaaaaa";
+        let nodes = vec![
+            node(long, Some("p::t:aaaaaaaaaaaaaaaa/child")),
+            node("p::t:aaaaaaaaaaaaaaaa/child", Some(long)),
+            node(long, None),
+            node(
+                "p::t:aaaaaaaaaaaaaaaa/self",
+                Some("p::t:aaaaaaaaaaaaaaaa/self"),
+            ),
+        ];
+        round(nodes, vec![]);
+    }
+
+    #[test]
+    fn a_deep_chain_is_decoded_within_the_depth_bound() {
+        let mut nodes = Vec::new();
+        let mut id = String::from("s::t:root-segment");
+        nodes.push(node(&id, None));
+        for i in 0..200 {
+            let parent = id.clone();
+            id = format!("{parent}/segment-{i}");
+            nodes.push(node(&id, Some(&parent)));
+        }
+        let c = CompactGraph::build(&nodes, &[]).unwrap();
+        // The bound is reached (the chain is longer than 32 ids) and never passed.
+        assert_eq!(c.max_chain(), MAX_REF_DEPTH as usize);
+        assert_eq!(c.to_nodes(), nodes);
+    }
+
+    #[test]
+    fn a_split_inside_a_multi_byte_character_round_trips() {
+        // The ids share the first byte of `ä` (0xC3) with `ö` (0xC3 0xB6) and `ü`: the common prefix of the bytes ends inside a character.
+        let p = "s::t:aaaaaaaaaaaaaaaa\u{e4}";
+        let nodes = vec![
+            node(p, None),
+            node("s::t:aaaaaaaaaaaaaaaa\u{f6}", Some(p)),
+            node("s::t:aaaaaaaaaaaaaaaa\u{fc}x", Some(p)),
+            node("s::u:aaaaaaaaaaaaaaaa\u{f6}y", Some(p)),
+            node("\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}", None),
+            node(
+                "\u{e4}\u{e4}\u{e4}\u{e4}\u{f6}",
+                Some("\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}"),
+            ),
+        ];
+        round(nodes, vec![]);
+    }
+
+    #[test]
+    fn an_id_over_65535_bytes_is_clamped_and_round_trips() {
+        let long = format!("s::t:{}", "a".repeat(70_000));
+        let child = format!("{long}/{}", "b".repeat(70_000));
+        let nodes = vec![node(&long, None), node(&child, Some(&long))];
+        let edges = vec![edge(
+            &format!("s::{}", "c".repeat(70_000)),
+            &long,
+            Some(&child),
+            None,
+        )];
+        let c = CompactGraph::build(&nodes, &edges).unwrap();
+        // The shared length is clamped to u16::MAX, the rest is stored.
+        assert_eq!(c.node_lcp[1] as usize, u16::MAX as usize);
+        round(nodes, edges);
+    }
+
+    #[test]
+    fn more_than_65535_edge_heads_store_the_rest_whole() {
+        let n = vec![node("n", None)];
+        let edges: Vec<Edge> = (0..65_540)
+            .map(|i| edge(&format!("h{i}::e:{i}"), "n", Some("n"), None))
+            .collect();
+        let c = CompactGraph::build(&n, &edges).unwrap();
+        assert_eq!(c.heads.len(), u16::MAX as usize);
+        assert!(c.edge_head.iter().any(|&h| h == 0));
+        round(n, edges);
+    }
+
+    #[test]
+    fn shape_numbers_are_stable_and_unknown_ones_are_refused() {
+        for s in [
+            NodeShape::Rect,
+            NodeShape::Square,
+            NodeShape::Circle,
+            NodeShape::BusLine,
+        ] {
+            assert_eq!(NodeShape::from_number(s.number()), Some(s));
+        }
+        assert_eq!(NodeShape::BusLine.number(), 3);
+        assert_eq!(NodeShape::from_number(4), None);
+    }
+
+    #[test]
+    fn more_than_256_kinds_refuse_and_an_empty_graph_is_fine() {
+        let nodes: Vec<Node> = (0..257)
+            .map(|i| Node {
+                kind: format!("k{i}"),
+                ..node(&format!("n{i}"), None)
+            })
+            .collect();
+        assert_eq!(
+            CompactGraph::build(&nodes, &[]).unwrap_err(),
+            CompactError::TooManyKinds
+        );
+        assert!(CompactGraph::build(&nodes[..256], &[]).is_ok());
+        round(vec![], vec![]);
+    }
+}
