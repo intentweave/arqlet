@@ -224,6 +224,9 @@ export interface BatchInfo {
   startRevision?: number;
   startContentRevision?: number;
   writes?: number;
+  /** Provisional (#509): the limits `begin` was given. */
+  maxWrites?: number;
+  maxBytes?: number;
   touchedNodes?: number;
   touchedEdges?: number;
   touchedPayloads?: number;
@@ -246,8 +249,12 @@ export type BatchAnswer = (SessionResult & {batch?: BatchInfo; sequence?: number
 
 /** Provisional (#497): the batch writer of a resident session. */
 export interface SessionBatch {
-  /** Opens a batch at `expectedRevision` (default: the session's revision now); refused when one is open. */
-  begin(init?: {expectedRevision?: number}): Promise<BatchAnswer>;
+  /**
+   * Opens a batch at `expectedRevision` (default: the session's revision now); refused when one is open. Provisional (#509):
+   * `maxWrites` and `maxBytes` (the overlay's estimated heap, the figure that counts in the session's weight) limit the batch; a `write`
+   * over a limit answers `{ok: false, error: 'batchTooLarge', limit, max, wanted, writes, bytes}` and the batch stays as it was.
+   */
+  begin(init?: {expectedRevision?: number; maxWrites?: number; maxBytes?: number}): Promise<BatchAnswer>;
   /** Records writes against the batch (nothing is applied until `commit`). */
   write(write: BatchWrite): Promise<BatchAnswer>;
   /** Applies the net change as one change: one revision, one change-log group. `batch.net` is the net change. */

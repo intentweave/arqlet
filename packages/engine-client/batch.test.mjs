@@ -116,6 +116,21 @@ test('a begin at an old revision is refused', {skip}, async () => {
   assert.equal((await session.batch.begin()).ok, true, 'the refused begin opened nothing');
 });
 
+test('a batch limit refuses a write and leaves the batch open (#509)', {skip}, async () => {
+  const session = createSession(engine);
+  await session.import(makeGraph(), {limit: 100});
+  assert.equal((await session.batch.begin({maxWrites: 1})).batch.maxWrites, 1);
+  const node = id => ({patch: {nodes: [{id, kind: 'fn', label: id}]}});
+  assert.equal((await session.batch.write(node('lim1'))).ok, true);
+  const refused = await session.batch.write(node('lim2'));
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error, 'batchTooLarge');
+  assert.equal(refused.limit, 'maxWrites');
+  const done = await session.batch.commit({scene: false});
+  assert.equal(done.ok, true);
+  assert.equal(done.batch.writes, 1);
+});
+
 test('the journal holds a commit as one change; an evicted session recovers to the state of one that was not', {skip}, async () => {
   const run = async session => {
     await session.import(makeGraph(), {limit: 100});

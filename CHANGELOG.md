@@ -5,6 +5,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **The open batch counts in the session's weight, and a batch can be limited** (#509; provisional, opt-in). The overlay of a
+  batch (touched entities, payloads, net change) is part of `heap_estimate`, so the session store's and the shared book's byte limit
+  and eviction see a long batch; it is updated per write from the entries that write changed (no recount), and `memory` names it
+  `batch` while one is open. `begin` takes `maxWrites` and `maxBytes`; a `write` over one is refused with `{ok: false, error:
+  "batchTooLarge", limit, max, wanted, writes, bytes}` and the batch stays as it was. Without them nothing changes, and no answer
+  has a new field. `session.batch.begin({maxWrites, maxBytes})` in `@arqlet/engine-client`.
 - **`GraphRead` returns its nodes and edges through associated types** (ADR 0048 stage 2, step 1; provisional). `node(at)` and
   `edge(at)` return `Self::NodeRef<'_>` and `Self::EdgeRef<'_>` (`Deref` to `Node` and `Edge`), so a compact graph can later answer
   by value. The flat types and the wrappers return `&Node` and `&Edge` as before. `LendingRead` (new, provisional) lends a borrowed
