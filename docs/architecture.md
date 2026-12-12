@@ -467,6 +467,37 @@ when something is removed. `Err` means "cannot say it equals a fresh index": the
 session keeps the `Arc` of the source graph the index describes (so its address cannot be reused) and the snapshot revision, and
 uses the index only when both still match; the content revision is checked as before.
 
+## Memory of a structure-only session (#583, provisional)
+
+Measured on the 176,000-node, 385,605-edge graph of `benchmarks/results/scopes-memory-20261211.md` (units there: MB, 10^6 bytes; the figures below are MiB, 2^20 bytes, as in `session-memory-levers-20261212.md`). What
+is built: the whole graph is held once (`SourceGraph::from_arc` lends the shared `Arc<Graph>`; `flat()` takes it while it lives, else
+makes it from the chunks and keeps it; `restrict` reads the chunks). A reader that really needs the flat form (the writer of a `Source`
+that shares one object with its views, the copying write path) still makes and keeps it for the revision (decision F of #521).
+A bounded write that falls back to the whole graph (`staged.whole` is `None`: port bindings, buses, deep removals) hands its staged
+`Arc<Graph>` to `from_arc`, which only lends it: when the write ends the graph is dropped, so the next such write makes the flat form
+again from the chunks (O(N)). Keeping it alive would hold the second copy again; the cost is accepted and not measured. The
+`cfg(test)` check of a refreshed view compares it with `restrict(full, ..)` on the chunks. `memory` names the query index by its
+unshared figure (`heap_bytes_unshared`, as `heap_estimate`), since `structureIndex` counts what a view shares.
+
+What is left, in the order of the estimated gain, each to be measured before it is built:
+
+1. **Id interning and prefix sharing (about -92 % of one copy).** A node or edge is 104 bytes of struct and about 300 bytes of
+   strings, because `parentId`, `source` and `target` are copies of the ids they name (75.8 + 14.9 MiB of 173.9 MiB). The design:
+   an interned table of node ids in one arena (the path of a node is its parent's path plus a segment: `<source>::<type>:<path>`
+   shares the head and the parent's path), `u32` positions for `parent`, `source` and `target`, `u8` kinds from a table of at most
+   256 kinds (more fall back to a wider index), an edge id as a base-36 counter when the host's ids are such. All indices are
+   `u32` (never `usize` arithmetic: WASM is 32-bit), hashes in `u64`. The public `Node` and `Edge` types, the serde forms and the
+   answers stay as they are; the compact form is a second representation of `SourceGraph`'s chunks behind the same read trait
+   (`GraphRead`), so `restrict`, the query index and the id tables read it without a copy. It touches every reader of
+   `Node::parent_id` and `Edge::source`, so it needs its own change with the fingerprints checked.
+2. **No layout and view state until a view is opened (-48 % at a 10,000-node view, -69 % on a scope session).** The layout
+   state (`layeredPlans`, `snapshotRest`, the view's graph) is not needed to answer a structure read. A deferred import still keeps the
+   prepared import (and with it the shared graph) until its layout is made. When a view is opened is the business of #598; a
+   session that holds state without layout is a change of how the state is held, to be done with it.
+3. **A typed scope record** (stubs and boundary entries as records of indices instead of JSON values: 81.3 of the 92.4 MiB of the
+   9,500-member scope session).
+4. **Compact adjacency**: the query index (29.9 MiB counted at limit 1,000) and the id table (`contentIds`, 12.0 MiB) in one CSR.
+
 ## Dependency of the query layer (ADR 0021)
 
 A dependency of `arqlet-query-cypher` since stage M1 began (ADR 0021 accepted 2026-11-21). It was recorded here first, as

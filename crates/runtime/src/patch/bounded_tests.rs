@@ -833,3 +833,64 @@ fn removed_nodes_with_content_are_counted_as_unknown() {
     assert_eq!(a, b);
     assert_eq!(a["unknownNodes"], 2, "{a}");
 }
+
+/// (#583) A bounded session holds the whole structure once: after the import and a read that lays out the deferred view, the chunked
+/// whole graph holds no flat copy of itself, and `memory` (which counts the node total without making one) and the query index
+/// (named in `memory` once built) leave it so.
+#[test]
+fn a_bounded_session_holds_the_whole_graph_once() {
+    let n = 1400;
+    let mut s = EngineSession::new();
+    let a = s.run_value(
+        &json!({"op": "import", "graph": graph(n, 4, n * 2, 3), "limit": 20, "scene": false, "layout": "defer"}),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    let held = |s: &EngineSession| s.snapshot_ref().unwrap().full_graph.clone().unwrap();
+    assert!(
+        held(&s).pinned_flat().is_none(),
+        "the import kept a second copy"
+    );
+    let m = s.run_value(&json!({"op": "memory"}));
+    assert_eq!(m["nodes"], n + 4, "{m}");
+    assert!(m["parts"].get("queryCache").is_none(), "{m}");
+    assert!(
+        held(&s).pinned_flat().is_none(),
+        "memory made the flat form"
+    );
+    // A read lays the deferred view out and builds the query index; neither makes the flat form.
+    let read = json!({"op": "neighbourhood", "nodeId": "n7", "hops": 2});
+    assert_eq!(s.run_value(&read)["ok"], true);
+    assert!(
+        held(&s).pinned_flat().is_none(),
+        "a read made the flat form"
+    );
+    // The import that lays out at once lends nothing either: the graph it was made from is gone.
+    let mut now = EngineSession::new();
+    let a = now.run_value(
+        &json!({"op": "import", "graph": graph(n, 4, n * 2, 3), "limit": 20, "scene": false}),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    assert!(!held(&now).has_flat(), "the laid-out import holds two");
+    let m = s.run_value(&json!({"op": "memory"}));
+    assert!(m["parts"]["queryCache"].as_u64().unwrap() > 0, "{m}");
+    let whole = m["parts"]["fullGraph"].as_u64().unwrap();
+    let one = crate::memory::source_graph(&held(&s)) as u64;
+    assert_eq!(whole, one, "one copy: the chunks");
+}
+
+/// (#583) `memory` names the query index by the unshared figure `heap_estimate` uses (what a view shares with its source is
+/// counted once, by `structureIndex`): the two agree, and it is never more than the whole store's weight.
+#[test]
+fn memory_counts_the_query_index_unshared() {
+    let mut s = EngineSession::new();
+    let a = s.run_value(
+        &json!({"op": "import", "graph": graph(300, 3, 600, 3), "limit": 20, "scene": false}),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    let read = json!({"op": "neighbourhood", "nodeId": "n7", "hops": 2});
+    assert_eq!(s.run_value(&read)["ok"], true);
+    let m = s.run_value(&json!({"op": "memory"}));
+    let named = m["parts"]["queryCache"].as_u64().unwrap() as usize;
+    assert_eq!(named, s.cache_bytes(), "{m}");
+    assert!(named <= s.cache_total_bytes(), "{m}");
+}

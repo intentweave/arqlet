@@ -704,6 +704,14 @@ impl Snapshot {
         self.whole_arc().map_or(&self.graph, |a| a.as_ref())
     }
 
+    /// The node count of `whole_graph`, without making the flat form of a chunked whole graph (#583).
+    pub fn whole_node_count(&self) -> usize {
+        match self.full_graph.as_ref() {
+            Some(full) => full.nodes().len(),
+            None => self.whole_graph().nodes.len(),
+        }
+    }
+
     /// `whole_graph` as the shared graph, when the snapshot has one (not only the view's). Of a bounded view it is the flat form
     /// of the chunked whole graph (`SourceGraph::flat`: made on the first read of a revision and kept with it).
     pub fn whole_arc(&self) -> Option<&std::sync::Arc<Graph>> {
