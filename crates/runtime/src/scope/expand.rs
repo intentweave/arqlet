@@ -620,7 +620,6 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
     // `(edge, from, direction, type, far end)`.
     let first_hop = |frontier: &Vec<String>, depth: &BTreeMap<String, usize>| {
         let mut cands: Vec<(String, String, &str, String, String)> = Vec::new();
-        let mut cands: Vec<(String, String, &str, String, String)> = Vec::new();
         for id in frontier {
             for a in adj_of(id) {
                 if req
