@@ -841,7 +841,6 @@ mod tests {
         let (first, repeated) = crate::ids::Table::first(nc, |i| crate::read::node_id(g, i));
         let (last, _) = crate::ids::Table::last(nc, |i| crate::read::node_id(g, i));
         let (efirst, _) = crate::ids::Table::first(ec, |i| crate::read::edge_id(g, i));
-        let ids = |v: Vec<String>| -> Vec<String> { v };
         Seen {
             nodes: (0..nc).map(|i| (*g.node(i)).clone()).collect(),
             edges: (0..ec).map(|i| (*g.edge(i)).clone()).collect(),
@@ -849,11 +848,11 @@ mod tests {
             edge_iter: g.edge_iter().map(|e| (*e).clone()).collect(),
             node_iter_from: [0, 1.min(nc), nc.saturating_sub(1), nc]
                 .into_iter()
-                .map(|f| ids(g.node_iter_from(f).map(|n| n.id.clone()).collect()))
+                .map(|f| g.node_iter_from(f).map(|n| n.id.clone()).collect())
                 .collect(),
             edge_iter_from: [0, 1.min(ec), ec.saturating_sub(1), ec]
                 .into_iter()
-                .map(|f| ids(g.edge_iter_from(f).map(|e| e.id.clone()).collect()))
+                .map(|f| g.edge_iter_from(f).map(|e| e.id.clone()).collect())
                 .collect(),
             parents: (0..nc).map(|i| g.parent_of(i).map(norm)).collect(),
             ends: (0..ec)

@@ -27,7 +27,8 @@ pub trait GraphRead {
     /// The nodes in order, as the graph's `NodeRef` (`&Node` for a flat one, an owned wrapper for a compact one).
     fn node_iter(&self) -> impl Iterator<Item = Self::NodeRef<'_>>;
     fn edge_iter(&self) -> impl Iterator<Item = Self::EdgeRef<'_>>;
-    /// The nodes from position `from` on (O(1) to start).
+    /// The nodes from position `from` on (O(1) to start). `from` past the count is not specified: the flat lists panic,
+    /// `CompactGraph` yields nothing; callers pass a count-bounded `from`.
     fn node_iter_from(&self, from: usize) -> impl Iterator<Item = Self::NodeRef<'_>>;
     fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = Self::EdgeRef<'_>>;
     /// Where the graph lives, to tell whether an index was made for this very object.
