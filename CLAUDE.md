@@ -127,12 +127,18 @@ Our own wording, inspired by [Andrej Karpathy's notes on coding with LLM agents]
   - No error handling for states that cannot happen.
   - Code that could be a quarter of its length is rewritten.
   - This complements "Keep scaffold APIs explicitly marked provisional" and "Avoid new dependencies" above.
-- **Surgical edits.**
-  - Every changed line traces back to the task.
-  - Leave neighbouring code, comments and formatting alone, and match the existing style.
-  - Remove only what your own change made unused. Mention other dead code or problems in the report instead of fixing them on the side.
-- **Goals that can be checked.**
-  - Turn a task into a check before writing code. A bug gets a failing test first; a refactor keeps the tests green before and after; a speedup gets a before-and-after measurement (see "Benchmarks").
+- **Surgical edits; side changes are declared.**
+  - The task's change touches only what it needs, matches the existing style, and removes only what it made unused.
+  - A side change is allowed when it is small and clearly worth it, for example a bug found nearby, a wrong comment or dead code. Typical cases are a cleanup or a nearby fix.
+  - It goes into its own commit, whose message starts with `Side change:`.
+  - It is listed in the PR body under "Side changes", with one line of reason each, so the reviewer can keep or drop it.
+  - Anything larger becomes an issue, not a side change.
+  - Parallel agents keep side changes out of files that another open PR touches.
+- **Acceptance first, then units.**
+  - A new capability starts from its acceptance criteria, written before the code as requests and expected answers through `dispatch` (the outer interface). Each issue for a capability names its criteria. The criteria come from the user's or host's view: what a host sends, and what it must get back, including refusals.
+  - The acceptance tests are written first. They are runnable in all three deployment modes where the operation exists (`tools/platform-parity.mjs`, `server_test.py`, the engine-client tests). Host-level scenarios belong in the end-to-end example (#607) once it exists.
+  - Where possible, the expected answer comes from outside the implementation: an independent oracle (as `examples/cypher/oracle.py`), a reference computation, or the same request on the full graph.
+  - Then unit tests and code. A bug gets a failing test first, a refactor keeps the tests green before and after, and a speedup gets a before-and-after measurement (see "Benchmarks").
   - For several steps, write a short plan with the check of each step, and loop until the checks pass.
 
 ## Before you finish a change
