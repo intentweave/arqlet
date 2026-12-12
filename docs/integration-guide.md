@@ -390,6 +390,20 @@ linked children of their container), `'parent'` (the most common source containe
 run({op: 'overview', graph, options: {communities: 40, naming: 'hubs-excluded'}});
 ```
 
+### Colouring by a second partition, and purity (provisional)
+
+`options.colorBy` labels every node with a group of another partition while the places keep coming from the clustering: `'kind'`,
+`'depth:<k>'` (the ancestor at depth `k` of the containment) or `'dimension:<id>'` (a membership dimension of the graph). The answer
+has `colors: {source, values, color}` (`values` in byte order, `color[i]` an index or -1; a cluster has the most common value of its
+members) and `purity: {source, share}` (per cluster the share of that value among its members, -1 for other nodes). With
+`naming: 'parent'` or `'property:<key>'` and no `colorBy`, only `purity` is answered. The engine puts no colours in the answer: the
+viewer chooses a palette and draws the legend from `values`. Under `nodeBudget` a shown node has the entries it has without the
+budget, and `positionsOnly` is ignored for a request with `colorBy`.
+
+```js
+run({op: 'overview', graph, options: {communities: 40, colorBy: 'kind'}});
+```
+
 ### Choosing the community algorithm (provisional)
 
 The engine finds communities with Louvain by default. `communityAlgorithm: 'leiden'` finds them with Leiden (Traag,
