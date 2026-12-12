@@ -105,7 +105,7 @@ async function timed(name, e, request, extra = {}) {
 const e = await engine();
 try {
   if (step === 'baseline') {
-    const request = props ? loadRequest() : loadRequest();
+    const request = loadRequest();
     emit({what: 'baseline', requestMiB: mib(request.length), importMiB: mib(importRequest().length)});
   } else if (step === 'import') {
     const request = importRequest();

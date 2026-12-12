@@ -466,8 +466,8 @@ results; none is claimed.
 time (p50, p95, with the instruction counts, since the machine is loaded), the peak memory including the parse buffers, and the size;
 plus the warm start at about 450,000 nodes (#591). Also the throwaway Arrow build of section 1. Also the cost of CRC-32C (portable, slicing-by-8) over the same
 bytes, native and WASM. **Gate, with numbers.** Per scenario (the three below), stage 1 proceeds when **both** hold: the JSON parse
-is at least **25 %** of `load` at p50, and the `load` time exceeds the budget of its scenario (**set by the owner on 2026-12-12, before the
-measurement was read**: structure-only `load` 1 s; `load` of a laid-out scope session of at most 10,000 members 1 s; warm start at about
+is at least **25 %** of `load` at p50, and the `load` time exceeds the budget of its scenario (**set by the owner on 2026-12-12 and committed (d1f82297) before the
+result files were written**: structure-only `load` 1 s; `load` of a laid-out scope session of at most 10,000 members 1 s; warm start at about
 450,000 nodes 5 s, which the owner finds long, so **5 s is the budget and a lower target is wanted**; budgets are on the `load` wall time at p50, release build, on the measurement machine of the results file). If the JSON parse is below 25 % of `load`, or the `load` already meets its budget
 with the byte cap of #590 and the build buffer of ADR 0045 in place, stage 1 is deferred (ADR 0045's own gate) and the faster-JSON
 fallback (Alternatives) is taken first. The scenarios: **structure-only** (a snapshot without layout state), **laid out** (the
@@ -476,7 +476,7 @@ members the parse is 533 to 850 ms of 1,898 to 2,668 ms, which is about 28 to 32
 threshold but not by much, so a binary snapshot that keeps the layout state as a JSON blob (`LAYR`) saves **at most that share** of the laid-out
 `load` and no more. That is why stage 1 is the structure-only snapshot (below).
 
-*Stage 0 result (2026-12-12, [warm-start-20261212.md](../../benchmarks/results/warm-start-20261212.md), a loaded Apple M3, p50 of 5 interleaved rounds, synthetic 450,000 nodes and 1,000,000 edges):* structure-only `load` 0.36 s native, 0.61 s Node, 2.64 s WASM (budget 1 s), parse about 98 % of `load` natively: **triggered on WASM only**; laid-out scope session of 9,500 members 1.65 s, parse 26 %: **triggered, narrowly**; warm start at 450,000 nodes 0.36 s structure-only (all three platforms, budget 5 s: not triggered), with 800 B of properties per node 2.4 s native (parse 54 %), 111 s on WASM (**triggered**), and **impossible on the Node module** (snapshot plus content is 715 MiB, over V8's 512 MiB string limit). Stage 1 proceeds for the WASM and laid-out scenarios; the faster-JSON fallback stays first for native structure-only.
+*Stage 0 result (2026-12-12, [warm-start-20261212.md](../../benchmarks/results/warm-start-20261212.md), a loaded Apple M3, p50 of 5 interleaved rounds, synthetic 450,000 nodes and 1,000,000 edges):* structure-only `load` 0.36 s native, 0.61 s Node, 2.64 s WASM (budget 1 s), parse about 98 % of `load` natively (instructions): **provisionally triggered on WASM** (budget missed, minimum 2.44 s; the parse share is inferred from native, not measured on WASM); laid-out scope session of 9,500 members 1.65 s, parse 26 % as a `Value` tree (about 19 % typed, inferred from 0.73 times in instructions), no instruction count: **inconclusive**, to re-measure with the typed parse; warm start at 450,000 nodes 0.36 s structure-only (all three platforms, budget 5 s: not triggered), with 800 B of properties per node 2.4 s native (parse 54 %), 111 s on WASM (**provisionally triggered**: the 25-fold instruction anomaly may lie outside the parse, for example in `Content::from_answer`; candidate causes in issue #615), and **not sendable through the Node addon's string API** (snapshot plus content is 715 MiB, over V8's 512 MiB string limit; every napi entry point takes `String`; the addon was not called). Wall times come from a loaded machine (unknown inflation): the native and Node passes have margin and the WASM structure-only miss is robust, the scope case is not. Stage 1 proceeds for the WASM scenarios, provisionally; the laid-out case waits for a re-measurement; the faster-JSON fallback stays first for native structure-only.
 
 **Stage 1: the structure-only snapshot, `export` and `load`, scope sessions included; layout columns later.** The container, the
 string table, the column readers, the CRC and the validation of section 5; sections `META`, `NODE`, `EDGE`, `MEMB`, `PORT`, `OPTS`,
@@ -574,7 +574,7 @@ Order and dependencies: 0 before 1; 2 may follow 1 without waiting for 3; 3 foll
    undefined at the OS level, which is why the core never maps).
 9. **Frame or two arguments in every adapter:** the frame is the one portable shape for a pipe or a WASM call; whether napi should
    offer only the two-argument form is an adapter decision.
-10. **Budgets of the stage 0 gate:** set by the owner on 2026-12-12, before the measurement was read: `load` of a structure-only snapshot 1 s;
+10. **Budgets of the stage 0 gate:** set by the owner on 2026-12-12 and committed before the result files were written: `load` of a structure-only snapshot 1 s;
     `load` of a laid-out scope session of at most 10,000 members 1 s; warm start at about 450,000 nodes 5 s (a lower target is wanted).
     The gate decides per scenario (section 6).
 11. **File sets:** the default maximum depth per part (rule P1 of the addendum) and the part size aimed at, once stages 0 and 1 give

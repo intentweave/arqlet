@@ -13,6 +13,9 @@
 # that run (`maxRssMiB`, `footprintMiB`, `gInstr` = instructions retired in billions, `realS`), tagged with the round.
 dir=${1:?usage: warm-start.sh DIR ROUNDS}
 rounds=${2:-5}
+[ "$(uname -s)" = Darwin ] || { echo "warm-start.sh needs macOS (/usr/bin/time -l: instructions retired, peak footprint)" >&2; exit 1; }
+tmp=$(mktemp) || exit 1
+trap 'rm -f "$tmp"' EXIT
 here=$(cd "$(dirname "$0")/.." && pwd)
 native="$here/target/release/examples/warm_start"
 stats() { # $1 round, $2 platform, $3 step, $4 variant; reads the `time -l` text on stdin
@@ -26,9 +29,9 @@ stats() { # $1 round, $2 platform, $3 step, $4 variant; reads the `time -l` text
 run() { # round platform step variant
   r=$1; p=$2; s=$3; v=$4
   if [ "$p" = native ]; then cmd="$native $s $dir $v"; else cmd="node $here/benchmarks/warm-start.mjs $p $s $dir $v"; fi
-  /usr/bin/time -l $cmd 2>/tmp/warm-start-time.$$ | sed "s/^{/{\"round\":$r,\"variant\":\"${v:-structure}\",/"
-  grep -v '^{' /tmp/warm-start-time.$$ | head -5 >&2
-  stats "$r" "$p" "$s" "${v:-structure}" </tmp/warm-start-time.$$
+  /usr/bin/time -l $cmd 2>"$tmp" | sed "s/^{/{\"round\":$r,\"variant\":\"${v:-structure}\",/"
+  grep -v '^{' "$tmp" | head -5 >&2
+  stats "$r" "$p" "$s" "${v:-structure}" <"$tmp"
 }
 r=1
 while [ "$r" -le "$rounds" ]; do
@@ -42,4 +45,3 @@ while [ "$r" -le "$rounds" ]; do
   done
   r=$((r + 1))
 done
-rm -f /tmp/warm-start-time.$$
