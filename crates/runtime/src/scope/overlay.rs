@@ -129,7 +129,11 @@ pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Over
                 ));
             }
             if let Some(n) = loaded.nodes.get(id) {
-                if n.kind != member.kind || n.label != member.label {
+                let parent = reparented.get(id).or(member.parent_id.as_ref());
+                if n.kind != member.kind
+                    || n.label != member.label
+                    || n.parent_id.as_ref() != parent
+                {
                     return Err(mismatch(
                         block,
                         format!("the block's node {id} differs from the session's member"),

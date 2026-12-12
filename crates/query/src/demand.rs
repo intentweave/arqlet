@@ -310,6 +310,10 @@ pub struct Anchors {
     /// Some scan has no such id (a label scan, a scan of every node, an id computed per row, a scan inside an `EXISTS`): on a
     /// partial graph it ranges over the nodes the store holds, which is a subset of the graph's.
     pub unanchored: bool,
+    /// The plan has an aggregation, an `OPTIONAL MATCH`, a `LIMIT`, a `SKIP`, a `shortestPath` or an existence test (`EXISTS`,
+    /// `NOT EXISTS`): fewer nodes can then change or remove rows instead of only removing them, so the rows of a scan over part
+    /// of the graph are not even a subset of the full graph's.
+    pub non_monotone: bool,
 }
 
 /// Reads the scans of a plan (provisional, ADR 0044 8a): a query that starts from nodes named by id is answered in full once
@@ -347,13 +351,19 @@ fn ops_scans(ops: &[Op], params: &BTreeMap<String, Value>, out: &mut Anchors) {
                     None => out.unanchored = true,
                 }
             }
-            Op::Optional(inner) => ops_scans(inner, params, out),
+            Op::Optional(inner) => {
+                out.non_monotone = true;
+                ops_scans(inner, params, out)
+            }
             Op::Union { branches, .. } => branches.iter().for_each(|b| scans_of(b, params, out)),
-            Op::Filter(e) | Op::Skip(e) | Op::Limit(e) | Op::Unwind { expr: e, .. } => {
+            Op::Skip(e) | Op::Limit(e) => {
+                out.non_monotone = true;
                 expr_scans(e, params, out)
             }
+            Op::Filter(e) | Op::Unwind { expr: e, .. } => expr_scans(e, params, out),
             Op::Project { items, .. } => items.iter().for_each(|(e, _)| expr_scans(e, params, out)),
             Op::Aggregate { keys, aggregates } => {
+                out.non_monotone = true;
                 keys.iter().for_each(|(e, _)| expr_scans(e, params, out));
                 aggregates
                     .iter()
@@ -361,13 +371,28 @@ fn ops_scans(ops: &[Op], params: &BTreeMap<String, Value>, out: &mut Anchors) {
                     .for_each(|e| expr_scans(e, params, out));
             }
             Op::Sort(keys) => keys.iter().for_each(|k| expr_scans(&k.expr, params, out)),
-            Op::Expand(_) | Op::CheckNode { .. } | Op::Shortest(_) | Op::Distinct(_) => {}
+            Op::Expand(x) => expand_scans(x, params, out),
+            Op::CheckNode { props, .. } => {
+                props.iter().for_each(|(_, e)| expr_scans(e, params, out))
+            }
+            Op::Shortest(s) => {
+                out.non_monotone = true;
+                expand_scans(&s.expand, params, out)
+            }
+            Op::Distinct(_) => {}
         }
+    }
+}
+
+fn expand_scans(x: &crate::plan::Expand, params: &BTreeMap<String, Value>, out: &mut Anchors) {
+    for (_, e) in x.props.iter().chain(x.to_props.iter()) {
+        expr_scans(e, params, out);
     }
 }
 
 fn expr_scans(e: &Expr, params: &BTreeMap<String, Value>, out: &mut Anchors) {
     if let Expr::Exists(x) = e {
+        out.non_monotone = true;
         let mut inner = Anchors::default();
         scans_of(&x.plan, params, &mut inner);
         // A scan inside an existence test is a pattern part that no import binds: not anchored.

@@ -83,7 +83,11 @@ pub struct PartialEnds {
 /// certified absent. More than `demand.maxDemand` ids (default 10 000) load nothing: `{ok: false, error: "demandTooLarge", ...}`.
 /// The host loads the blocks and repeats the request with all of them and the demand's `round`. A run that reads no open end gives
 /// the answer of `run`, with `completeness: {complete, rows?, reason?}`: `complete` is false (`rows: "subset"`, `reason: "scan"`)
-/// when the plan scans nodes that no id names, because a scan ranges over the nodes the graph holds.
+/// when the plan scans nodes that no id names, because a scan ranges over the nodes the graph holds; `rows` is then `"subset"` for
+/// a monotone plan and `"unknown"` for one with an aggregation, `OPTIONAL MATCH`, `LIMIT`, `SKIP`, `shortestPath` or `EXISTS`.
+/// With `complete: true` the rows are those of the full graph up to row order and tie-breaks (the overlay orders by id, the full
+/// graph by store order): a total `ORDER BY` gives the identical sequence. Only the first of the reasons (`scan`, `properties`)
+/// is named.
 pub fn run_partial(
     graph: &impl GraphRead,
     payload: &dyn PayloadSource,
@@ -392,13 +396,17 @@ fn run_with(
         }
     } else if let Some((request, anchors, ends)) = &structure {
         let (result, counted, frontier) = execute_frontier(&plan, &store, &params, limits, partial);
-        if let Some(demanded) = structure_demand(&store, &frontier, anchors, ends, request, counted)
-        {
-            return Ok(Outcome {
-                answer: demanded,
-                nodes: Vec::new(),
-                edges: Vec::new(),
-            });
+        // A run the host cancelled answers the cancel, not a demand the host no longer wants.
+        if !stopped(&result) {
+            if let Some(demanded) =
+                structure_demand(&store, &frontier, anchors, ends, request, counted)
+            {
+                return Ok(Outcome {
+                    answer: demanded,
+                    nodes: Vec::new(),
+                    edges: Vec::new(),
+                });
+            }
         }
         steps = Some(counted);
         result.map_err(failed)?
@@ -498,9 +506,17 @@ fn run_with(
     }
     if let Some((_, anchors, _)) = &structure {
         // No open end was read: the rows are what the graph the run saw holds. They are the full graph's unless a scan ranged over
-        // the nodes of a part (the runtime adds the revision, the rounds and what it loaded).
+        // the nodes of a part (the runtime adds the revision, the rounds and what it loaded). Over a scan the rows are a subset of
+        // the full graph's only for a monotone plan; with an aggregation, `OPTIONAL MATCH`, `LIMIT`, `SKIP`, `shortestPath` or an
+        // existence test, a missing node can change a row or add one, so nothing is claimed ("unknown", a known 8a gap: stage 8c
+        // refuses or demands it).
         answer["completeness"] = if anchors.unanchored {
-            json!({"complete": false, "rows": "subset", "reason": "scan"})
+            let rows = if anchors.non_monotone {
+                "unknown"
+            } else {
+                "subset"
+            };
+            json!({"complete": false, "rows": rows, "reason": "scan"})
         } else {
             json!({"complete": true})
         };
@@ -510,6 +526,11 @@ fn run_with(
         nodes: seen.nodes,
         edges: seen.edges,
     })
+}
+
+/// Whether the run ended because the host's `stop` said so.
+fn stopped<T>(result: &Result<T, arqlet_query::QueryError>) -> bool {
+    matches!(result, Err(e) if e.message == arqlet_query::CANCELLED)
 }
 
 /// What a request for the structure demand of a partial graph asks (stage 8a).
@@ -735,9 +756,12 @@ fn run_on_demand(
     let (result, counted, frontier) = execute_frontier(plan, &watching, params, limits, partial);
     // Structure first (stage 8a): what is not loaded of the graph is asked for before the properties of what is not resident yet.
     if let Some((request, anchors, ends)) = structure {
-        if let Some(demanded) = structure_demand(store, &frontier, anchors, ends, request, counted)
-        {
-            return Ok(Err(demanded));
+        if !stopped(&result) {
+            if let Some(demanded) =
+                structure_demand(store, &frontier, anchors, ends, request, counted)
+            {
+                return Ok(Err(demanded));
+            }
         }
     }
     let missed = watching.missed();

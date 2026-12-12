@@ -2189,6 +2189,13 @@ fn scoped_answer(
     if answer["ok"] == json!(false) {
         return Ok(answer);
     }
+    if answer["explain"] == json!(true) {
+        // Nothing ran, so nothing was read, demanded or loaded: there is no completeness to tell.
+        return Err(
+            "query: `explain` (or EXPLAIN) cannot be combined with `demand` on a scope session"
+                .into(),
+        );
+    }
     if skipped.get() > 0 {
         answer["skippedValues"] = json!(skipped.get());
     }

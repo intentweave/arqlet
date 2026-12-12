@@ -360,11 +360,18 @@ export interface QueryInit {
    * Provisional (ADR 0044, stage 8a): on a scope session, a query that reads the edges of a stub answers a
    * {@link StructureDemandAnswer} instead of reading the members only; `maxDemand` is the most ids one demand may name
    * (default 10 000; stage 8b adds `maxRounds` and `maxOverlay`). Without a scope session it changes nothing.
+   * A `complete: true` answer has the rows of the full graph **up to row order and tie-breaks**: the overlay orders nodes and
+   * edges by id, the full graph by store order, so row order, `LIMIT` without `ORDER BY`, `collect()`, `head()` and the path
+   * `shortestPath` picks may differ. A query needs a total `ORDER BY` for an identical sequence. `explain` with `demand` is
+   * refused.
    */
   demand?: {structure: true; maxDemand?: number};
   /** With `demand`: the adjacency blocks the host loaded so far (all of them, every round); they serve this request only. */
   blocks?: ScopeBlock[];
-  /** With `demand`: the store revision the session reads (a request or a block of another is refused as `stale`). */
+  /**
+   * With `demand`: the store revision the session reads (a request or a block of another is refused as `stale`). A request
+   * without it and without blocks is read against the session's revision; send it with every round.
+   */
   storeRevision?: number | string;
 }
 
@@ -480,8 +487,12 @@ export interface ScopeCompleteness {
    * scope, which is not the session's content).
    */
   reason?: 'boundary' | 'scope' | 'scan' | 'properties';
-  /** Provisional (ADR 0044, 8a): with `reason: 'scan'`: the rows are a subset of the full graph's. */
-  rows?: 'subset';
+  /**
+   * Provisional (ADR 0044, 8a): with `reason: 'scan'`: `subset` (a plan with no aggregation, `OPTIONAL MATCH`, `LIMIT`, `SKIP`,
+   * `shortestPath` or `EXISTS`: every row is one of the full graph's) or `unknown` (any other plan: nothing is claimed about
+   * the rows; stage 8c refuses or demands it).
+   */
+  rows?: 'subset' | 'unknown';
   /** Provisional (ADR 0044, 8a): the round of the request (the rounds of demand before it). */
   rounds?: number;
   /** Provisional (ADR 0044, 8a): what the request's blocks carry. */
@@ -751,7 +762,11 @@ export interface Session {
    * Provisional (ADR 0021, M5b; read only): an openCypher query over the session's source graph and its content. Needs an
    * engine built with the cargo feature `query`; otherwise `{ok: false, error}` says so. See {@link QueryAnswer}.
    */
-  query(text: string, init?: QueryInit): Promise<DemandReadAnswer<QueryAnswer> | StructureDemandAnswer>;
+  query(
+    text: string,
+    init: QueryInit & {demand: {structure: true; maxDemand?: number}},
+  ): Promise<DemandReadAnswer<QueryAnswer> | StructureDemandAnswer>;
+  query(text: string, init?: QueryInit): Promise<DemandReadAnswer<QueryAnswer>>;
   /**
    * Provisional (ADR 0039, step 1): a write query (`CREATE`, `SET`, `DELETE`/`DETACH DELETE`) as one change. Needs an engine
    * built with the cargo feature `query`. Without `init.apply` nothing changes: apply the answer's `change` later with

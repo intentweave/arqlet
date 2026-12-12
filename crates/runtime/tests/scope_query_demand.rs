@@ -523,3 +523,133 @@ fn a_subtree_scope_demands_and_resumes_the_same_way() {
         assert!(!rounds.is_empty() || query.contains("-[r]-"), "{query}");
     }
 }
+
+/// Equality with the full graph is up to row order and tie-breaks (the overlay orders nodes and edges by id, the full graph by
+/// store order): lists inside a row and the rows are compared sorted, and only a total `ORDER BY` pins the sequence.
+fn sorted_rows(rows: &Value) -> Vec<String> {
+    let mut out: Vec<String> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let cells: Vec<Value> = row
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cell| match cell.as_array() {
+                    Some(list) => {
+                        let mut items: Vec<String> = list.iter().map(|i| i.to_string()).collect();
+                        items.sort();
+                        json!(items)
+                    }
+                    None => cell.clone(),
+                })
+                .collect();
+            json!(cells).to_string()
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn anchored_optional_not_exists_aggregates_union_distinct_and_limit_give_the_full_rows() {
+    let mut full = full_session();
+    // (query, whether a total ORDER BY pins the sequence)
+    let cases: [(&str, bool); 11] = [
+        ("MATCH (n {id: 'c'}) OPTIONAL MATCH (n)-[r:owns]->(m) RETURN n.id, m.id", false),
+        ("MATCH (n {id: 'c'}) OPTIONAL MATCH (n)-[r:owns]->(m) RETURN n.id, m.id ORDER BY m.id", true),
+        ("MATCH (n {id: 'g'}) OPTIONAL MATCH (n)-[r:owns]->(m) RETURN n.id, m.id", false),
+        ("MATCH (n {id: 'd'})-[]-(m) WHERE NOT EXISTS { (m)-[:owns]->() } RETURN m.id", false),
+        ("MATCH (n {id: 'c'})-[r]-(m) RETURN count(r) AS c, count(DISTINCT m) AS d", false),
+        ("MATCH (n {id: 'c'})-[:calls]-(m) RETURN collect(m.id) AS ids", false),
+        ("MATCH (n {id: 'b'})-[:calls]->(m) RETURN m.id AS x UNION MATCH (n {id: 'd'})-[:calls]->(m) RETURN m.id AS x", false),
+        ("MATCH (n {id: 'b'})-[:calls]->(m) RETURN m.id AS x UNION ALL MATCH (n {id: 'd'})-[:calls]->(m) RETURN m.id AS x", false),
+        ("MATCH (n {id: 'c'})-[]-(m) RETURN DISTINCT m.id", false),
+        ("MATCH (n {id: 'c'})-[r]-(m) RETURN r.id ORDER BY r.id LIMIT 3", true),
+        ("MATCH (n {id: 'c'})-[r]-(m) RETURN r.id ORDER BY r.id SKIP 1 LIMIT 2", true),
+    ];
+    for (query, pinned) in cases {
+        let want = full.run_value(&json!({"op": "query", "query": query}));
+        assert_eq!(want["ok"], true, "{query}: {want}");
+        assert!(want["rowCount"] != 0, "{query}: {want}");
+        for (anchors, hops) in [(vec!["a"], 1), (vec!["b"], 0)] {
+            let mut s = open_scope(&anchors, hops);
+            let (got, _) = demanding(&mut s, query, json!({}), Host::default());
+            assert_eq!(got["completeness"]["complete"], true, "{query}: {got}");
+            assert_eq!(
+                sorted_rows(&got["rows"]),
+                sorted_rows(&want["rows"]),
+                "{query} from {anchors:?}"
+            );
+            if pinned {
+                assert_eq!(got["rows"], want["rows"], "{query} from {anchors:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn rows_are_a_subset_over_a_scan_only_for_a_monotone_plan() {
+    let monotone = ["MATCH (n:k)-[r:owns]->(m) RETURN r.id ORDER BY r.id"];
+    let not_monotone = [
+        "MATCH (n:k) RETURN count(*) AS c",
+        "MATCH (n:k) RETURN min(n.id) AS x",
+        "MATCH (n:k) RETURN max(n.id) AS x",
+        "MATCH (n:k) RETURN avg(size(n.id)) AS x",
+        "MATCH (n:k) WHERE NOT EXISTS { (n)-[:owns]->() } RETURN n.id",
+        "MATCH (n:k) OPTIONAL MATCH (n)-[:owns]->(m) RETURN n.id, m.id",
+        "MATCH (n:k) RETURN n.id ORDER BY n.id LIMIT 2",
+        "MATCH (n:k) RETURN n.id ORDER BY n.id SKIP 1",
+    ];
+    for (query, label) in monotone
+        .iter()
+        .map(|q| (q, "subset"))
+        .chain(not_monotone.iter().map(|q| (q, "unknown")))
+    {
+        let mut s = open_scope(&["a"], 0);
+        let (got, _) = demanding(&mut s, query, json!({}), Host::default());
+        assert_eq!(got["ok"], true, "{query}: {got}");
+        assert_eq!(got["completeness"]["complete"], false, "{query}: {got}");
+        assert_eq!(got["completeness"]["rows"], label, "{query}: {got}");
+        assert_eq!(got["completeness"]["reason"], "scan", "{query}: {got}");
+    }
+}
+
+#[test]
+fn explain_with_demand_is_refused() {
+    let mut s = open_scope(&["a"], 1);
+    for extra in [
+        json!({"explain": true}),
+        json!({"query": "EXPLAIN MATCH (n {id: 'a'}) RETURN n.id"}),
+    ] {
+        let mut ask = json!({"op": "query", "query": "MATCH (n {id: 'a'}) RETURN n.id",
+            "demand": {"structure": true}});
+        for (k, v) in extra.as_object().unwrap() {
+            ask[k] = v.clone();
+        }
+        let a = s.run_value(&ask);
+        assert_eq!(a["ok"], false, "{a}");
+        assert!(a["error"].as_str().unwrap().contains("explain"), "{a}");
+    }
+}
+
+#[test]
+fn a_cancelled_run_answers_the_cancel_not_the_demand() {
+    use arqlet_runtime::guard::{self, CancelFlag};
+    use std::sync::atomic::Ordering;
+    let mut s = open_scope(&["a"], 1);
+    // The run reads the open end `c` in its first row and then walks enough paths (cycles, parallel edges) to meet the cancel flag.
+    let ask = json!({"op": "query", "demand": {"structure": true}, "storeRevision": 7,
+        "query": "MATCH (n {id: 'c'})-[*1..12]-(m) RETURN count(*) AS c"});
+    let plain = s.run_value(&ask);
+    assert_eq!(plain["error"], "demand", "{plain}");
+    let flag: CancelFlag = Default::default();
+    flag.store(true, Ordering::Relaxed);
+    let got = guard::scope(Some(flag), || s.run_value(&ask));
+    assert_eq!(got["ok"], false, "{got}");
+    assert!(
+        got["error"].as_str().unwrap().ends_with("cancelled"),
+        "{got}"
+    );
+}

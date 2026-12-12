@@ -626,6 +626,26 @@ per row, a scan inside an `EXISTS`): `rows: "subset"`, `reason: "scan"`, because
 the refusal of the non-monotone rows and `allowPartial` are 8b and 8c; in 8a a delivered answer is **always exact** (anchored,
 `complete: true`) or flagged as above, and everything else was a demand.
 
+**Exact means the same rows, not the same order or pick.** The overlay orders nodes and edges by id (`BTreeMap::into_values`), the
+full graph by store order. A `complete: true` answer therefore has the full graph's rows up to **row order and tie-breaks**: row
+order, `LIMIT k` without `ORDER BY`, `collect()`, `head()` and the first path `shortestPath` picks may differ, unflagged. A query
+needs a total `ORDER BY` for an identical sequence. Tested with the full graph as the oracle: anchored `OPTIONAL MATCH`, `NOT EXISTS`,
+`count`, `collect` (lists compared sorted), `UNION` (and `ALL`), `DISTINCT`, and `LIMIT`/`SKIP` with a total `ORDER BY` (identical
+sequence).
+
+**Known gap of 8a: non-monotone plans over a scan.** `rows: "subset"` holds only for a monotone plan. A plan with an aggregation
+(`count`, `min`, `max`, `avg`, `collect`), a negation or existence test (`NOT EXISTS`, `EXISTS`), `OPTIONAL MATCH`, `LIMIT`, `SKIP` (so
+also `ORDER BY ... LIMIT`) or `shortestPath` over a scan that no id anchors can change or add a row when nodes are missing, so its rows are
+not even a subset. Such an answer is `complete: false, rows: "unknown", reason: "scan"`. 8a still delivers it, flagged; stage 8c refuses it
+or demands the scan, as the table of section 6 says. Tested for both labels (`rows_are_a_subset_over_a_scan_only_for_a_monotone_plan`).
+
+**Smaller points.** `explain: true` or `EXPLAIN` together with `demand` is refused (nothing runs, so there is no completeness to tell).
+A run that the host cancelled (`stop`) after it read an open end answers the cancel, not the demand. `scan_anchors` also reads the
+expressions of expansion properties and node checks. When a request has both a scan and a read of an outside property, `reason` names
+only the first (`scan`). A request without `storeRevision` and without blocks is read against the session's revision (nothing to compare
+it with); a host that sends `storeRevision` with every round gets the `stale` refusal of a changed store, so it should. A resolved
+member's block must agree with the session on the parent too, not only kind and label.
+
 **Choices.** `maxRounds` is the host's loop in 8a (a block that resolves every demanded id guarantees progress). The 8a test loop cap
 is 40 rounds. `Frontier` depth is deferred (above). The shared-read path (`run_shared`) declines these requests, so they take the
 exclusive way that builds the overlay.
