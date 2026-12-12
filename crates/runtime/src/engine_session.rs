@@ -1513,7 +1513,18 @@ impl EngineSession {
         let mut prepared = initial.prepared;
         let shell = placeholder.graph.shell();
         prepared.put_laid_out(std::mem::replace(&mut placeholder.graph, shell));
-        match crate::layout_prepared_keeping(prepared) {
+        // (#583) The whole graph comes back from the placeholder (it let it go). With patches pending it is the patched graph,
+        // not the import's: that is harmless, as `lay_out_pending` puts the snapshot's own `full_graph` back after this layout.
+        prepared.restore_whole(placeholder.full_graph.as_deref());
+        #[cfg(test)]
+        let laid = if std::mem::take(&mut self.refuse_layout) {
+            Err(("refused first layout (a test)".to_string(), prepared))
+        } else {
+            crate::layout_prepared_keeping(prepared)
+        };
+        #[cfg(not(test))]
+        let laid = crate::layout_prepared_keeping(prepared);
+        match laid {
             Ok((mut snapshot, _)) => {
                 snapshot.revision = placeholder.revision;
                 snapshot.base_revision = placeholder.base_revision;
@@ -1531,6 +1542,7 @@ impl EngineSession {
             }
             Err((error, mut prepared)) => {
                 placeholder.graph = prepared.take_laid_out();
+                prepared.release_whole();
                 pending.initial = Some(Box::new(crate::deferred::Initial { prepared }));
                 self.snapshot.set(placeholder);
                 self.pending = Some(pending);
@@ -2770,6 +2782,15 @@ impl EngineSession {
         // The record of a scope session (#583): the stubs and boundary entries, JSON values; not counted before.
         if let Some(partial) = &self.partial {
             parts.insert("partialScope".into(), json!(memory::partial(partial)));
+        }
+        // The whole graph a pending first layout holds beside the placeholder's (#583: none since the import lets it go).
+        if let Some(whole) = self
+            .pending
+            .as_ref()
+            .and_then(|p| p.initial.as_ref())
+            .and_then(|i| i.prepared.held_whole())
+        {
+            parts.insert("pendingImport".into(), json!(memory::graph(whole)));
         }
         parts.insert("content".into(), json!(self.content.heap_bytes()));
         parts.insert("changeLog".into(), json!(self.log.heap_estimate()));
@@ -4330,6 +4351,47 @@ mod tests {
             assert!(err.contains("differs from a fresh build"), "{err}");
             assert_eq!(err.contains("edge index"), edges, "{err}");
         }
+    }
+
+    /// #583 lever 2: a first layout that fails keeps the placeholder and the pending layout, and still holds the whole graph once;
+    /// the retry lays out as an immediate import does.
+    #[test]
+    fn a_failed_first_layout_is_retried_from_the_placeholder() {
+        let nodes: Vec<Value> = (0..40)
+            .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("n{i}")}))
+            .collect();
+        let edges: Vec<Value> = (1..40)
+            .map(|i| json!({"id": format!("e{i}"), "kind": "c", "source": format!("n{}", i - 1), "target": format!("n{i}")}))
+            .collect();
+        let request =
+            json!({"op":"import","graph":{"nodes":nodes,"edges":edges},"limit":10,"scene":false});
+        let mut immediate = EngineSession::new();
+        immediate.run_value(&request);
+        let mut deferred = EngineSession::new();
+        let mut deferring = request.clone();
+        deferring["layout"] = json!("defer");
+        let answer = deferred.run_value(&deferring);
+        assert_eq!(answer["layoutPending"], true, "{answer}");
+        let held = |s: &EngineSession| s.memory()["parts"]["pendingImport"].as_u64();
+        let before = held(&deferred).unwrap();
+        deferred.refuse_layout = true;
+        let refused = deferred.run_value(&json!({"op":"scene"}));
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert!(deferred.layout_pending());
+        assert_eq!(
+            held(&deferred),
+            Some(before),
+            "released again after a refusal"
+        );
+        let a = deferred.run_value(&json!({"op":"scene"}));
+        let b = immediate.run_value(&json!({"op":"scene"}));
+        assert_eq!(a["ok"], true, "{a}");
+        assert_eq!(a["scene"], b["scene"]);
+        assert_eq!(
+            deferred.run_value(&json!({"op":"export"}))["snapshot"],
+            immediate.run_value(&json!({"op":"export"}))["snapshot"]
+        );
+        assert!(held(&deferred).is_none());
     }
 
     /// #590: a refused patch leaves no staging behind (views behind the source's writer would share it for another write).
