@@ -47,8 +47,10 @@ pub trait GraphStore {
     /// A property of an edge: a virtual one (`id`, `kind`, `weight`) or one of the payload. `Value::Null` when it has none.
     fn edge_property(&self, edge: EdgeId, key: &str) -> Value;
 
-    /// The edges of a node in a direction, in the order of their ids, each once. The ends of an edge are the source (where it
-    /// starts) and the target (where it ends); a parallel edge is an edge of its own.
+    /// The edges of a node in a direction, in ascending edge-id order (`EdgeId`'s number, also for `Direction::Both`, where the
+    /// outgoing and incoming edges are merged), each once. The order is part of the contract: the rows of a scan follow it, and
+    /// the edge seek (#539) reproduces the scan's row order from the edge ids alone. The ends of an edge are the source (where
+    /// it starts) and the target (where it ends); a parallel edge is an edge of its own.
     fn edges_of(&self, node: NodeId, direction: Direction) -> Vec<EdgeRef>;
 
     /// Appends the edges `edges_of` returns to `out`, in the same order. A store overrides it to fill the executor's
