@@ -8,6 +8,7 @@ import type { OverviewLayoutOptions } from "./OverviewLayoutOptions";
 import type { OverviewLeafShape } from "./OverviewLeafShape";
 import type { OverviewStart } from "./OverviewStart";
 import type { OverviewVersion } from "./OverviewVersion";
+import type { Row } from "./Row";
 
 /**
  * Provisional (ADR 0018): a request of the `overview` operation. In a session `graph` may be left out after the
@@ -93,6 +94,11 @@ refines?: OverviewVersion,
  * the option `nodeRadius`.
  */
 leafShape?: OverviewLeafShape,
+/**
+ * Provisional (#532, second step): the rows of leaves by node id (as `LayoutOptions::node_rows`), for `leafShape: "ports"`
+ * (refused without it): a leaf with rows is as large as its rows need, one without is a default box.
+ */
+nodeRows?: { [key in string]: Array<Row> },
 /**
  * Worker threads (native only); the answer is the same for any number.
  */

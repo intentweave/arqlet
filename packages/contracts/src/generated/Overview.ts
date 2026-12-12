@@ -7,6 +7,7 @@ import type { OverviewFill } from "./OverviewFill";
 import type { OverviewHint } from "./OverviewHint";
 import type { OverviewIgnoredCounts } from "./OverviewIgnoredCounts";
 import type { OverviewMovement } from "./OverviewMovement";
+import type { OverviewPorts } from "./OverviewPorts";
 import type { OverviewReferences } from "./OverviewReferences";
 import type { OverviewRepresentation } from "./OverviewRepresentation";
 import type { OverviewStats } from "./OverviewStats";
@@ -69,6 +70,11 @@ boxWidth?: Array<number>,
  * Provisional (#532): the height of each node's box, as `boxWidth`.
  */
 boxHeight?: Array<number>,
+/**
+ * Provisional (#532, ADR 0034 section 14, second step), for a request with `leafShape: "ports"` when a shown leaf has a
+ * declared port: the ports on the boxes and the port each edge attaches to.
+ */
+ports?: OverviewPorts,
 /**
  * Provisional, for a request with `edgeData`: the edge kinds in order of first use.
  */
