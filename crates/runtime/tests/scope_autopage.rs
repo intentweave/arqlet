@@ -128,6 +128,16 @@ fn expansions(s: &mut EngineSession) -> Value {
     s.run_value(&json!({"op": "export"}))["snapshot"]["partial"]["expansions"].clone()
 }
 
+/// The whole export of a session, without the option's own record (the one thing that differs from a session without it).
+fn export_without_option(s: &mut EngineSession) -> Value {
+    let mut e = s.run_value(&json!({"op": "export"}));
+    e["snapshot"]["partial"]
+        .as_object_mut()
+        .unwrap()
+        .remove("autoPage");
+    e
+}
+
 fn state(v: &Value) -> Value {
     json!({"stubs": v["stubs"], "boundary": v["boundary"], "boundaryCounts": v["boundaryCounts"],
         "reparented": v["reparented"], "completeness": v["completeness"]})
@@ -180,7 +190,116 @@ fn above_the_threshold_the_answer_is_the_explicit_page() {
         assert_eq!(members(&mut explicit), members(&mut paged));
         assert_eq!(edges_of(&mut explicit), edges_of(&mut paged));
         assert_eq!(expansions(&mut explicit), expansions(&mut paged));
+        // Everything else the session holds is the same too: revisions, layout version and the export, but for the option.
+        assert_eq!(a["revision"], b["revision"]);
+        assert_eq!(a["storeRevision"], b["storeRevision"]);
+        assert_eq!(a["layoutVersion"], b["layoutVersion"]);
+        assert_eq!(
+            export_without_option(&mut explicit),
+            export_without_option(&mut paged)
+        );
     }
+}
+
+#[test]
+fn a_session_without_the_option_exports_and_loads_without_the_key() {
+    let g = graph();
+    let mut s = open(&g, 1, json!({}));
+    let _ = expand(&mut s, &g, json!({"at": ["s"], "hops": 1}));
+    let exported = s.run_value(&json!({"op": "export"}));
+    assert!(
+        !exported.to_string().contains("autoPage"),
+        "the key must be absent"
+    );
+    let mut t = EngineSession::default();
+    let loaded = t.run_value(&json!({"op": "load", "snapshot": exported["snapshot"]}));
+    assert_eq!(loaded["ok"], true, "{loaded}");
+    assert!(!t
+        .run_value(&json!({"op": "export"}))
+        .to_string()
+        .contains("autoPage"));
+}
+
+#[test]
+fn a_loaded_option_is_never_inert() {
+    let g = graph();
+    // `true`, `{}` and `{above: 100}` as a snapshot may carry them (a host's own hand): each is the option it says.
+    for (given, hub_pages) in [
+        (json!(true), false), // above 500: the hub of 120 is under it
+        (json!({}), false),
+        (json!({"above": 100}), true), // above 100, page 100: the hub of 120 is over it
+        (json!({"above": 50, "page": 20}), true),
+    ] {
+        let mut s = open(&g, 1, auto());
+        let mut snapshot = s.run_value(&json!({"op": "export"}))["snapshot"].clone();
+        snapshot["partial"]["autoPage"] = given.clone();
+        let mut t = EngineSession::default();
+        let loaded = t.run_value(&json!({"op": "load", "snapshot": snapshot}));
+        assert_eq!(loaded["ok"], true, "{given}: {loaded}");
+        let answer = expand(&mut t, &g, json!({"at": ["h"], "hops": 1}));
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(answer["page"].is_object(), hub_pages, "{given}: {answer}");
+    }
+    // `true` over a hub of more than 500: the default page.
+    let mut nodes = vec![node("r"), node("h")];
+    let mut edges = vec![edge("a-root", "calls", "r", "h")];
+    for i in 0..520 {
+        let n = format!("n{i:03}");
+        nodes.push(node(&n));
+        edges.push(edge(&format!("e{i:03}"), "calls", "h", &n));
+    }
+    let big = json!({"nodes": nodes, "edges": edges});
+    let mut s = open(&big, 1, auto());
+    let mut snapshot = s.run_value(&json!({"op": "export"}))["snapshot"].clone();
+    snapshot["partial"]["autoPage"] = json!(true);
+    let mut t = EngineSession::default();
+    assert_eq!(
+        t.run_value(&json!({"op": "load", "snapshot": snapshot}))["ok"],
+        true
+    );
+    let answer = expand(&mut t, &big, json!({"at": ["h"], "hops": 1}));
+    assert_eq!(answer["page"]["limit"], 250, "{answer}");
+    // A malformed one is refused by `load`.
+    let mut snapshot = s.run_value(&json!({"op": "export"}))["snapshot"].clone();
+    snapshot["partial"]["autoPage"] = json!({"above": 5, "page": 9});
+    let refused = EngineSession::default().run_value(&json!({"op": "load", "snapshot": snapshot}));
+    assert_ne!(refused["ok"], true, "{refused}");
+}
+
+#[test]
+fn the_threshold_counts_the_new_members_the_request_would_bring() {
+    let g = graph();
+    // `h` has 80 neighbours by `calls` (out) and 40 by `owns` (in): 120 in all, over 100, but each way alone is under it.
+    let option = json!({"autoPage": {"above": 100, "page": 20}});
+    let paged = |request: Value| {
+        let mut s = open(&g, 1, option.clone());
+        let answer = expand(&mut s, &g, request);
+        assert_eq!(answer["ok"], true, "{answer}");
+        answer["page"].is_object()
+    };
+    assert!(paged(json!({"at": ["h"], "hops": 1})));
+    assert!(!paged(
+        json!({"at": ["h"], "hops": 1, "edgeTypes": ["calls"]})
+    ));
+    assert!(!paged(json!({"at": ["h"], "hops": 1, "direction": "in"})));
+    assert!(!paged(json!({"at": ["h"], "hops": 1, "direction": "out"})));
+    // The count is of all of `at`: `h` (120) and `s` (30) are under 140 and over it, respectively, alone and together.
+    let option = json!({"autoPage": {"above": 140, "page": 20}});
+    let mut alone = open(&g, 1, option.clone());
+    assert!(expand(&mut alone, &g, json!({"at": ["h"], "hops": 1}))["page"].is_null());
+    let mut both = open(&g, 1, option);
+    let answer = expand(&mut both, &g, json!({"at": ["h", "s"], "hops": 1}));
+    assert_eq!(answer["page"]["limit"], 20, "{answer}");
+    // `remaining` is what the page leaves of that total (150 - 20); `above` compares the total, not `remaining`.
+    assert_eq!(answer["page"]["remaining"], BIG + SMALL - 20);
+    // Equal to the explicit request for the same two nodes.
+    let mut explicit = open(&g, 1, json!({}));
+    let b = expand(
+        &mut explicit,
+        &g,
+        json!({"at": ["h", "s"], "hops": 1, "limit": 20}),
+    );
+    assert_eq!(answer, b);
 }
 
 #[test]
@@ -300,11 +419,7 @@ fn the_option_is_read_strictly_and_kept_with_the_session() {
     let (on, _) = echoed(json!({"autoPage": true}));
     assert_eq!(on["autoPage"], json!({"above": 500, "page": 250}), "{on}");
     let (half, _) = echoed(json!({"autoPage": {"above": 80}}));
-    assert_eq!(
-        half["autoPage"],
-        json!({"above": 80, "page": 250}),
-        "{half}"
-    );
+    assert_eq!(half["autoPage"], json!({"above": 80, "page": 80}), "{half}");
     for off in [json!(false), json!(null)] {
         let (answer, _) = echoed(json!({"autoPage": off}));
         assert_eq!(answer["ok"], true);
@@ -316,6 +431,8 @@ fn the_option_is_read_strictly_and_kept_with_the_session() {
         json!({"above": "x"}),
         json!("yes"),
         json!({"above": 5, "other": 1}),
+        json!({"above": 5, "page": 6}),
+        json!({"page": 501}),
         json!(3),
     ] {
         let (answer, _) = echoed(json!({"autoPage": bad.clone()}));

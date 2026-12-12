@@ -8,7 +8,7 @@ nothing else in it changed.
 ## Machine, build, revision, load, n
 
 - Apple M3 (8 cores), macOS 27.2.1, rustc 1.99.0, `--release` (thin LTO), cargo feature `query`; synthetic graph of #586 (seed 586, 176,000 nodes,
-  385,605 edges, hub degrees 2,600 / 1,701 / 1,100 / 700 / 450). Revision `c6a8a833` (branch `hub-auto-page` on main `b4ecb7f2`).
+  385,605 edges, hub degrees 2,600 / 1,701 / 1,100 / 700 / 450). Measured at head `c6a8a833` (branch `hub-auto-page` on main `b4ecb7f2`); the review fixes that followed (a refactor of the candidate scan in `expand.rs`, validation of `autoPage`) were not re-measured.
 - **Load: shared machine, 1-minute load average 15 to 33 during the runs, given per row.** Not an idle machine; the figures are an upper
   bound for an idle one (instruction counts do not move with load and are given).
 - n = 5 repetitions per row (p95 is the maximum for n <= 19). Two passes (1 and 2), each running the four modes one after the other with
@@ -26,21 +26,21 @@ LAZY=1 $E ops 7 expand                  # before, layout: "defer"
 LAZY=1 AUTOPAGE=1 $E ops 7 expand       # after, layout: "defer"
 ```
 
-## The hub (degree 2,600), one hop, no page requested
+## The hub (degree 2,600), one hop, no page requested: first page (250 of 2,581 members)
 
 | mode | pass | p50 / p95 ms | Mi | first view after | load | against 300 ms |
 |---|---|---|---|---|---|---|
 | before (unpaged, 2,581 new members) | 1 | 1,269 / 2,156 | 10,822 | | 32 | missed |
 | before | 2 | 871 / 878 | 10,749 | | 21 | missed |
-| **after (`autoPage: true`, first page of 250)** | 1 | 130 / 150 | 1,171 | | 29 | **met** |
-| **after** | 2 | 109 / 116 | 1,170 | | 20 | **met** |
+| **after (`autoPage: true`; first page: 250 of 2,581 members)** | 1 | 130 / 150 | 1,171 | | 29 | met in these runs |
+| **after** | 2 | 109 / 116 | 1,170 | | 20 | met in these runs |
 | before, `layout: "defer"` | 1 | 452 / 473 | 3,623 | 586 ms | 25 | missed (and the view is another 0.59 s) |
 | before, `layout: "defer"` | 2 | 409 / 472 | 3,612 | 533 ms | 17 | missed |
-| **after, `layout: "defer"`** | 1 | 105 / 148 | 948 | 22 ms | 24 | **met** |
-| **after, `layout: "defer"`** | 2 | 101 / 116 | 947 | 21 ms | 16 | **met** |
+| **after, `layout: "defer"` (first page, 250 members)** | 1 | 105 / 148 | 948 | 22 ms | 24 | met in these runs |
+| **after, `layout: "defer"`** | 2 | 101 / 116 | 947 | 21 ms | 16 | met in these runs |
 
 For comparison, in the same runs the explicit `limit: 250` request took 119 / 128 ms (pass 1, load 31) and 104 / 106 ms (pass 2, load 21), 1,165 Mi:
-the automatic page costs the same as the explicit one, plus about 6 Mi (0.5 %) for counting the candidates (1,170 against 1,165 Mi). Instructions fell
+the automatic page costs the same as the explicit one, plus about 6 Mi for counting the candidates (1,170 against 1,165 Mi): unchanged within 0.5 % for opted-in sessions, and unchanged code for sessions without the option. Instructions fell
 from 10.8 G to 1.17 G (-89 %). The answer of the automatic page is the explicit page's, byte for byte (tests `scope_autopage::`; parity line
 "auto page at a hub").
 
