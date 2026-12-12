@@ -208,7 +208,7 @@ const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', '
 const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'import', 'load', 'queryWrite']);
 // Provisional (#448): the fields of a scope answer that the session result carries besides `snapshot`.
 const SCOPE_FIELDS = ['scope', 'scopeKey', 'storeRevision', 'completeness', 'stubs', 'boundary', 'boundaryCounts', 'reparented',
-  'rounds', 'expanded', 'added'];
+  'rounds', 'expanded', 'added', 'page'];
 const scopeFieldsOf = answer => Object.fromEntries(SCOPE_FIELDS.filter(key => answer[key] !== undefined).map(key => [key, answer[key]]));
 // The most rounds `openScopeWith` and `expandScopeWith` take by default: a scope of `h` hops needs `h + 1` (at most 17).
 const DEFAULT_MAX_ROUNDS = 20;

@@ -1727,7 +1727,7 @@ impl EngineSession {
     fn merge_scope_change(
         &mut self,
         v: &Value,
-        expanded: crate::scope::expand::Expanded,
+        mut expanded: crate::scope::expand::Expanded,
     ) -> Result<Value, String> {
         let fresh = match v.get("layout").and_then(Value::as_str) {
             None | Some("patch") => false,
@@ -1776,8 +1776,9 @@ impl EngineSession {
         } else {
             None
         };
-        let new_partial = std::sync::Arc::new(expanded.partial.clone());
-        let before = self.partial.replace(new_partial);
+        // The new record is moved out of the change (one copy of its lists, not three) and shared with the session.
+        let new_partial = std::sync::Arc::new(std::mem::take(&mut expanded.partial));
+        let before = self.partial.replace(std::sync::Arc::clone(&new_partial));
         let result = if let Some((nodes, edges)) = union {
             let members = nodes.len().max(1);
             let mut import = json!({"op": "import", "graph": {"nodes": nodes, "edges": edges}, "limit": members});
@@ -1788,7 +1789,7 @@ impl EngineSession {
             }
             self.answer(&import).map(|answer| {
                 // `import` makes the session ordinary again: the new scope goes back in.
-                self.partial = Some(std::sync::Arc::new(expanded.partial.clone()));
+                self.partial = Some(std::sync::Arc::clone(&new_partial));
                 answer
             })
         } else {
@@ -1832,7 +1833,7 @@ impl EngineSession {
                 return Err(error);
             }
         };
-        let p = &expanded.partial;
+        let p = &*new_partial;
         answer["scope"] = p.scope.clone();
         answer["scopeKey"] = json!(p.scope_key);
         answer["storeRevision"] = p.store_revision.clone();
@@ -1847,6 +1848,9 @@ impl EngineSession {
         }
         if let Some(size) = &expanded.size {
             answer["scopeSize"] = size.json();
+        }
+        if let Some(page) = &expanded.page {
+            answer["page"] = page.clone();
         }
         if let Some(budget) = &p.budget {
             answer["budget"] = budget.clone();

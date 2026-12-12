@@ -19,6 +19,8 @@
 use super::expand::Expanded;
 use super::*;
 use arqlet_model::Node as GNode;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 /// What a node and an edge cost beside their strings (the portable model of the budget's `bytes`).
 pub(crate) const NODE_FIXED: u64 = 112;
@@ -144,51 +146,109 @@ struct Derived {
     edges: Vec<Edge>,
 }
 
+/// The scope record without its three lists (stubs, boundary, `reparented`): the other fields are cloned, the lists, which are
+/// the large part, are not (the new lists replace them).
+fn light(p: &PartialScope) -> PartialScope {
+    PartialScope {
+        scope: p.scope.clone(),
+        scope_key: p.scope_key.clone(),
+        store_revision: p.store_revision.clone(),
+        stubs: Vec::new(),
+        boundary: Vec::new(),
+        reparented: Vec::new(),
+        expansions: p.expansions.clone(),
+        budget: p.budget.clone(),
+        evictions: p.evictions.clone(),
+    }
+}
+
+/// What a derivation reads of the session and does not change with the members that go: the lookups by id, built once for a
+/// state and shared by every derivation of it (the bisection of a budget derives the same state for several prefixes).
+struct Index<'a> {
+    subtree: bool,
+    by_id: HashMap<&'a str, &'a GNode>,
+    old_stubs: HashMap<&'a str, &'a Value>,
+    waiting: HashMap<&'a str, &'a str>,
+    /// Subtree scopes: the children of each node (members and old stubs), by their true parent.
+    children: HashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> Index<'a> {
+    fn new(p: &'a PartialScope, nodes: &'a [GNode]) -> Result<Self, Value> {
+        let subtree = matches!(parse_scope(&p.scope)?, Scope::Subtree(_));
+        let by_id: HashMap<&str, &GNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let old_stubs: HashMap<&str, &Value> = p
+            .stubs
+            .iter()
+            .filter_map(|s| s["id"].as_str().map(|id| (id, s)))
+            .collect();
+        let waiting: HashMap<&str, &str> = p
+            .reparented
+            .iter()
+            .filter_map(|r| Some((r["id"].as_str()?, r["parentId"].as_str()?)))
+            .collect();
+        let mut index = Index {
+            subtree,
+            by_id,
+            old_stubs,
+            waiting,
+            children: HashMap::new(),
+        };
+        if subtree {
+            // The cut of the containment: a child of a member that is no member is a stub (reason `child`).
+            let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+            for n in nodes {
+                if let Some(Some(parent)) = index.true_parent(&n.id) {
+                    children.entry(parent).or_default().push(n.id.as_str());
+                }
+            }
+            for (id, s) in &index.old_stubs {
+                if let Some(parent) = s["parentId"].as_str() {
+                    children.entry(parent).or_default().push(id);
+                }
+            }
+            index.children = children;
+        }
+        Ok(index)
+    }
+
+    /// The true parent of a member, or of a stub (`None`: the session does not know the node).
+    fn true_parent(&self, id: &str) -> Option<Option<&'a str>> {
+        if let Some(n) = self.by_id.get(id) {
+            return Some(
+                n.parent_id
+                    .as_deref()
+                    .or_else(|| self.waiting.get(id).copied()),
+            );
+        }
+        self.old_stubs.get(id).map(|s| s["parentId"].as_str())
+    }
+}
+
 /// The state of the session with the members `evict` taken out. `nodes` are the members as the session holds them (a parent
 /// that is no member is cleared, `p.reparented` names it) and `edges` the edges among them. Every member that stays keeps its
 /// edges: an edge to an evicted member is a boundary entry now (the evicted node a stub), an edge between two evicted members
 /// is gone. The stubs are what the boundary, the cut containment (subtree scopes) and the ancestors outside the members make.
+/// `index` is `Index::new(p, nodes)`.
 fn derive(
+    index: &Index,
     p: &PartialScope,
     nodes: &[GNode],
     edges: &[Edge],
-    evict: &BTreeSet<&str>,
+    evict: &HashSet<&str>,
 ) -> Result<Derived, Value> {
-    let subtree = matches!(parse_scope(&p.scope)?, Scope::Subtree(_));
     let kept = |id: &str| !evict.contains(id);
-    let by_id: BTreeMap<&str, &GNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let old_stubs: BTreeMap<&str, &Value> = p
-        .stubs
-        .iter()
-        .filter_map(|s| s["id"].as_str().map(|id| (id, s)))
-        .collect();
-    let waiting: BTreeMap<&str, &str> = p
-        .reparented
-        .iter()
-        .filter_map(|r| Some((r["id"].as_str()?, r["parentId"].as_str()?)))
-        .collect();
-    // The true parent of a member, or of a stub.
-    let true_parent = |id: &str| -> Option<Option<String>> {
-        if let Some(n) = by_id.get(id) {
-            return Some(
-                n.parent_id
-                    .clone()
-                    .or_else(|| waiting.get(id).map(|p| p.to_string())),
-            );
-        }
-        old_stubs.get(id).map(|s| text(s, "parentId"))
-    };
-    let is_member = |id: &str| by_id.contains_key(id) && kept(id);
+    let is_member = |id: &str| index.by_id.contains_key(id) && kept(id);
 
-    let mut out_nodes: Vec<GNode> = Vec::new();
-    let mut reparented: BTreeMap<String, String> = BTreeMap::new();
+    let mut out_nodes: Vec<GNode> = Vec::with_capacity(nodes.len().saturating_sub(evict.len()));
+    let mut reparented: BTreeMap<&str, &str> = BTreeMap::new();
     for n in nodes.iter().filter(|n| kept(&n.id)) {
         let mut n = n.clone();
-        if let Some(Some(parent)) = true_parent(&n.id) {
-            if is_member(&parent) {
-                n.parent_id = Some(parent);
+        if let Some(Some(parent)) = index.true_parent(&n.id) {
+            if is_member(parent) {
+                n.parent_id = Some(parent.to_string());
             } else {
-                reparented.insert(n.id.clone(), parent);
+                reparented.insert(index.by_id[n.id.as_str()].id.as_str(), parent);
                 n.parent_id = None;
             }
         }
@@ -196,7 +256,8 @@ fn derive(
     }
 
     let mut inner: Vec<Edge> = Vec::new();
-    let mut boundary: BTreeMap<String, Value> = BTreeMap::new();
+    // The boundary by edge id: what the edges make (new) and what the scope held for members that stay (kept as it is).
+    let mut boundary: BTreeMap<&str, Cow<Value>> = BTreeMap::new();
     for e in edges {
         let source_in = is_member(&e.source);
         let target_in = e.target.as_deref().is_some_and(is_member);
@@ -218,72 +279,60 @@ fn derive(
             if let Some(w) = e.weight {
                 b["weight"] = json!(w);
             }
-            boundary.insert(e.id.clone(), b);
+            boundary.insert(e.id.as_str(), Cow::Owned(b));
         }
     }
     for b in &p.boundary {
         if b["member"].as_str().is_some_and(is_member) {
             if let Some(id) = b["edge"].as_str() {
-                boundary.insert(id.to_string(), b.clone());
+                boundary.insert(id, Cow::Borrowed(b));
             }
         }
     }
     inner.sort_by(|a, b| a.id.cmp(&b.id));
 
     // The stubs: far ends of the boundary, the children a subtree cuts off, and the ancestors outside the members.
-    let mut stubs: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    let mut stubs: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for b in boundary.values() {
         if b["end"] == "stub" {
-            if let Some(o) = text(b, "other") {
+            if let Some(o) = b["other"].as_str() {
                 stubs.entry(o).or_default().insert("boundary");
             }
         }
     }
-    if subtree {
-        // The cut of the containment: a child of a member that is no member is a stub (reason `child`).
-        let mut children: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-        for n in nodes {
-            if let Some(Some(parent)) = true_parent(&n.id) {
-                children.entry(parent).or_default().push(n.id.as_str());
-            }
-        }
-        for (id, s) in &old_stubs {
-            if let Some(parent) = text(s, "parentId") {
-                children.entry(parent).or_default().push(id);
-            }
-        }
+    if index.subtree {
         for n in &out_nodes {
-            for c in children.get(&n.id).into_iter().flatten() {
+            for c in index.children.get(n.id.as_str()).into_iter().flatten() {
                 if !is_member(c) {
-                    stubs.entry(c.to_string()).or_default().insert("child");
+                    stubs.entry(c).or_default().insert("child");
                 }
             }
         }
     }
-    let mut walked_up: BTreeSet<String> = BTreeSet::new();
-    let starts: Vec<String> = out_nodes
+    let mut walked_up: HashSet<&str> = HashSet::new();
+    let starts: Vec<&str> = out_nodes
         .iter()
-        .map(|n| n.id.clone())
-        .chain(stubs.keys().cloned())
+        .map(|n| index.by_id[n.id.as_str()].id.as_str())
+        .chain(stubs.keys().copied())
         .collect();
     for id in starts {
-        let mut at = true_parent(&id).flatten();
-        let mut walked = BTreeSet::from([id.clone()]);
+        let mut at = index.true_parent(id).flatten();
+        let mut walked = BTreeSet::from([id]);
         while let Some(parent) = at {
-            if !walked.insert(parent.clone()) {
+            if !walked.insert(parent) {
                 return Err(refusal(
                     "blockMismatch",
                     format!("node {id} is in a cycle of parents"),
                 ));
             }
-            if is_member(&parent) {
+            if is_member(parent) {
                 break;
             }
-            stubs.entry(parent.clone()).or_default().insert("ancestor");
-            if !walked_up.insert(parent.clone()) {
+            stubs.entry(parent).or_default().insert("ancestor");
+            if !walked_up.insert(parent) {
                 break; // its chain is in already
             }
-            at = match true_parent(&parent) {
+            at = match index.true_parent(parent) {
                 Some(next) => next,
                 None => {
                     return Err(refusal(
@@ -296,16 +345,16 @@ fn derive(
             };
         }
     }
-    let mut stub_list: Vec<Value> = Vec::new();
+    let mut stub_list: Vec<Value> = Vec::with_capacity(stubs.len());
     for (id, reasons) in &stubs {
-        let described = if let Some(n) = by_id.get(id.as_str()) {
+        let described = if let Some(n) = index.by_id.get(id) {
             Some((
                 n.kind.clone(),
                 Some(n.label.clone()),
-                true_parent(id).flatten(),
+                index.true_parent(id).flatten().map(str::to_string),
             ))
         } else {
-            old_stubs.get(id.as_str()).map(|s| {
+            index.old_stubs.get(id).map(|s| {
                 (
                     text(s, "kind").unwrap_or_default(),
                     text(s, "label"),
@@ -324,9 +373,9 @@ fn derive(
             "reasons": reasons, "adjacency": {"out": "notLoaded", "in": "notLoaded"}}),
         );
     }
-    let mut partial = p.clone();
+    let mut partial = light(p);
     partial.stubs = stub_list;
-    partial.boundary = boundary.into_values().collect();
+    partial.boundary = boundary.into_values().map(Cow::into_owned).collect();
     partial.reparented = reparented
         .into_iter()
         .map(|(id, parent)| json!({"id": id, "parentId": parent}))
@@ -569,18 +618,33 @@ pub(crate) fn check_open(
     Err(refuse_budget(budget, size, nodes.len(), size))
 }
 
-/// The members and edges of the session after `expanded` joins (a copy; the new members have their parents set).
-fn after(nodes: &[GNode], edges: &[Edge], expanded: &Expanded) -> (Vec<GNode>, Vec<Edge>) {
+/// The members and edges of the session after `expanded` joins (the new members have their parents set). Borrowed as they are
+/// when the change brings nothing (an eviction alone); a copy otherwise.
+fn after<'a>(
+    nodes: &'a [GNode],
+    edges: &'a [Edge],
+    expanded: &Expanded,
+) -> (Cow<'a, [GNode]>, Cow<'a, [Edge]>) {
+    if expanded.reparent.is_empty() && expanded.nodes.is_empty() && expanded.edges.is_empty() {
+        return (Cow::Borrowed(nodes), Cow::Borrowed(edges));
+    }
     let mut all: Vec<GNode> = nodes.to_vec();
-    for n in &mut all {
-        if let Some((_, parent)) = expanded.reparent.iter().find(|(id, _)| *id == n.id) {
-            n.parent_id = Some(parent.clone());
+    if !expanded.reparent.is_empty() {
+        // The first entry of an id counts.
+        let mut parent_of: HashMap<&str, &String> = HashMap::new();
+        for (id, parent) in &expanded.reparent {
+            parent_of.entry(id.as_str()).or_insert(parent);
+        }
+        for n in &mut all {
+            if let Some(parent) = parent_of.get(n.id.as_str()) {
+                n.parent_id = Some((*parent).clone());
+            }
         }
     }
     all.extend(expanded.nodes.iter().cloned());
     let mut all_edges: Vec<Edge> = edges.to_vec();
     all_edges.extend(expanded.edges.iter().cloned());
-    (all, all_edges)
+    (Cow::Owned(all), Cow::Owned(all_edges))
 }
 
 fn touches(e: &Edge, set: &BTreeSet<String>) -> bool {
@@ -597,8 +661,10 @@ fn merge(
     evict: &BTreeSet<String>,
     reason: &str,
 ) -> Result<Expanded, Value> {
+    let alone = expanded.is_none();
     let mut expanded = expanded.unwrap_or_else(|| Expanded {
-        partial: p.clone(),
+        // The record is read from `p` itself (nothing of it is copied for an eviction alone).
+        partial: PartialScope::default(),
         at: Vec::new(),
         nodes: Vec::new(),
         edges: Vec::new(),
@@ -606,10 +672,15 @@ fn merge(
         remove: Vec::new(),
         orphan: Vec::new(),
         size: None,
+        page: None,
     });
-    let (all_nodes, all_edges) = after(nodes, edges, &expanded);
-    let set: BTreeSet<&str> = evict.iter().map(String::as_str).collect();
-    let derived = derive(&expanded.partial, &all_nodes, &all_edges, &set)?;
+    let derived = {
+        let (all_nodes, all_edges) = after(nodes, edges, &expanded);
+        let set: HashSet<&str> = evict.iter().map(String::as_str).collect();
+        let source = if alone { p } else { &expanded.partial };
+        let index = Index::new(source, &all_nodes)?;
+        derive(&index, source, &all_nodes, &all_edges, &set)?
+    };
     let mut partial = derived.partial;
     partial
         .evictions
@@ -641,6 +712,10 @@ fn merge(
 /// eviction that makes room merged into it (one patch, one revision). The members the expansion brings and its `at`, the
 /// declared scope, `keep` and their member ancestors are pinned; the rest goes farthest first from the anchors (or root),
 /// `at` and `keep`, ties by id, as few as it takes. A budget that does not fit around the pinned part is a `budget` refusal.
+///
+/// A budget in nodes alone needs no derivation to find the prefix: the members that stay are the members less the prefix, so
+/// the shortest prefix that fits is the excess. A budget in bytes derives the state of a prefix, from one index of the session
+/// shared by all the prefixes tried.
 pub(crate) fn make_room(
     p: &PartialScope,
     nodes: &[GNode],
@@ -651,70 +726,91 @@ pub(crate) fn make_room(
     let Some(budget) = budget_of(p) else {
         return Ok(expanded);
     };
-    let (all_nodes, all_edges) = after(nodes, edges, &expanded);
-    let now = sizes(&all_nodes, &all_edges, &expanded.partial);
-    if now.within(&budget) {
-        let mut expanded = expanded;
-        expanded.size = Some(now);
-        return Ok(expanded);
-    }
-    let old: BTreeSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
-    let member: BTreeSet<&str> = all_nodes.iter().map(|n| n.id.as_str()).collect();
-    let named = |ids: &[String]| -> Vec<String> {
-        ids.iter()
-            .filter(|i| member.contains(i.as_str()))
-            .cloned()
-            .collect()
-    };
-    let mut pinned: BTreeSet<String> = declared(&expanded.partial, &all_nodes, &all_edges)?;
-    pinned.extend(named(keep));
-    pinned.extend(named(&expanded.at));
-    pinned.extend(expanded.nodes.iter().map(|n| n.id.clone()));
-    let pinned = with_ancestors(&all_nodes, pinned);
-    let mut focus: BTreeSet<String> = origins(&expanded.partial, &all_nodes, &all_edges)?
-        .into_iter()
-        .collect();
-    focus.extend(named(keep));
-    focus.extend(named(&expanded.at));
-    let distance = distances(&all_nodes, &all_edges, &focus);
-    let mut candidates: Vec<&str> = old
-        .iter()
-        .copied()
-        .filter(|id| !pinned.contains(*id))
-        .collect();
-    // The farthest first (a member no path reaches is the farthest), ties by id.
-    candidates.sort_by(|a, b| {
-        let (da, db) = (
-            distance.get(*a).copied().unwrap_or(u64::MAX),
-            distance.get(*b).copied().unwrap_or(u64::MAX),
-        );
-        db.cmp(&da).then(a.cmp(b))
-    });
-    // The shortest prefix of the candidates whose eviction fits, found by bisection: the whole list is tried first (for the
-    // refusal), then the bounds close in on a prefix that fits. The members only fall with k, but the bytes need not (an evicted
-    // member's edges become boundary entries, which cost more than the edge did), so the prefix found fits and is the shortest
-    // when the sizes fall with k, as they do for a budget in nodes; otherwise it may be longer than the shortest. Either way
-    // it is a function of the state and the request.
-    let fits = |k: usize| -> Result<(bool, Sizes), Value> {
-        let set: BTreeSet<&str> = candidates[..k].iter().copied().collect();
-        let derived = derive(&expanded.partial, &all_nodes, &all_edges, &set)?;
-        let size = sizes(&derived.nodes, &derived.edges, &derived.partial);
-        Ok((size.within(&budget), size))
-    };
-    let (all_fit, floor) = fits(candidates.len())?;
-    if !all_fit {
-        return Err(refuse_budget(&budget, floor, pinned.len(), now));
-    }
-    let (mut low, mut high) = (0usize, candidates.len());
-    while low < high {
-        let mid = low + (high - low) / 2;
-        if fits(mid)?.0 {
-            high = mid;
-        } else {
-            low = mid + 1;
+    let evict: BTreeSet<String> = {
+        let (all_nodes, all_edges) = after(nodes, edges, &expanded);
+        let now = sizes(&all_nodes, &all_edges, &expanded.partial);
+        if now.within(&budget) {
+            let mut expanded = expanded;
+            expanded.size = Some(now);
+            return Ok(expanded);
         }
-    }
-    let evict: BTreeSet<String> = candidates[..high].iter().map(|s| s.to_string()).collect();
+        let old: BTreeSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+        let member: HashSet<&str> = all_nodes.iter().map(|n| n.id.as_str()).collect();
+        let named = |ids: &[String]| -> Vec<String> {
+            ids.iter()
+                .filter(|i| member.contains(i.as_str()))
+                .cloned()
+                .collect()
+        };
+        let mut pinned: BTreeSet<String> = declared(&expanded.partial, &all_nodes, &all_edges)?;
+        pinned.extend(named(keep));
+        pinned.extend(named(&expanded.at));
+        pinned.extend(expanded.nodes.iter().map(|n| n.id.clone()));
+        let pinned = with_ancestors(&all_nodes, pinned);
+        let mut focus: BTreeSet<String> = origins(&expanded.partial, &all_nodes, &all_edges)?
+            .into_iter()
+            .collect();
+        focus.extend(named(keep));
+        focus.extend(named(&expanded.at));
+        let distance = distances(&all_nodes, &all_edges, &focus);
+        let mut candidates: Vec<&str> = old
+            .iter()
+            .copied()
+            .filter(|id| !pinned.contains(*id))
+            .collect();
+        // The farthest first (a member no path reaches is the farthest), ties by id.
+        candidates.sort_by(|a, b| {
+            let (da, db) = (
+                distance.get(*a).copied().unwrap_or(u64::MAX),
+                distance.get(*b).copied().unwrap_or(u64::MAX),
+            );
+            db.cmp(&da).then(a.cmp(b))
+        });
+        // The shortest prefix of the candidates whose eviction fits, found by bisection: the whole list is tried first (for the
+        // refusal), then the bounds close in on a prefix that fits. The members only fall with k, but the bytes need not (an
+        // evicted member's edges become boundary entries, which cost more than the edge did), so the prefix found fits and is
+        // the shortest when the sizes fall with k, as they do for a budget in nodes; otherwise it may be longer than the
+        // shortest. Either way it is a function of the state and the request.
+        let index = Index::new(&expanded.partial, &all_nodes)?;
+        let fits = |k: usize| -> Result<(bool, Sizes), Value> {
+            let set: HashSet<&str> = candidates[..k].iter().copied().collect();
+            let derived = derive(&index, &expanded.partial, &all_nodes, &all_edges, &set)?;
+            let size = sizes(&derived.nodes, &derived.edges, &derived.partial);
+            Ok((size.within(&budget), size))
+        };
+        let refuse = || -> Result<Value, Value> {
+            let (_, floor) = fits(candidates.len())?;
+            Ok(refuse_budget(&budget, floor, pinned.len(), now))
+        };
+        let take = match budget {
+            Budget {
+                nodes: Some(limit),
+                bytes: None,
+            } => {
+                let total = all_nodes.len() as u64;
+                if total - candidates.len() as u64 > limit {
+                    return Err(refuse()?);
+                }
+                (total.saturating_sub(limit)) as usize
+            }
+            _ => {
+                if !fits(candidates.len())?.0 {
+                    return Err(refuse()?);
+                }
+                let (mut low, mut high) = (0usize, candidates.len());
+                while low < high {
+                    let mid = low + (high - low) / 2;
+                    if fits(mid)?.0 {
+                        high = mid;
+                    } else {
+                        low = mid + 1;
+                    }
+                }
+                high
+            }
+        };
+        candidates[..take].iter().map(|s| s.to_string()).collect()
+    };
     merge(p, nodes, edges, Some(expanded), &evict, "budget")
 }
 

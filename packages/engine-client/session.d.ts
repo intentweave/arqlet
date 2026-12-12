@@ -622,6 +622,22 @@ export interface ScopeResult extends SessionResult {
   /** `expandScope`: false when it reached nothing new (nothing changed); such an answer carries no `snapshot`: read `session.snapshot` or `exportSnapshot()`. */
   expanded?: boolean;
   added?: {nodes: number; edges: number};
+  /** `expandScope` with `limit` (#584, provisional): the page it brought. */
+  page?: ScopePage;
+}
+
+/** Provisional (#584): the page of a paged `expandScope`. */
+export interface ScopePage {
+  limit: number;
+  after?: string;
+  /** The cursor of the next page (the id of the last edge consumed), or null when there is none. Send it as `after`. */
+  next: string | null;
+  /** The store revision the page was built against: send it back as `storeRevision` with `after`. */
+  storeRevision: number | string;
+  /** New members beyond this page. */
+  remaining: number;
+  /** The edges of `at` that still lead to a node that is no member, by node, direction and edge type. */
+  unloaded: Array<{node: string; direction: 'out' | 'in'; type: string; count: number}>;
 }
 
 /** Provisional (#448): a scope operation answers with its result, or asks for blocks (`demand`), or is refused. */
@@ -629,13 +645,19 @@ export type ScopeAnswer = ScopeResult | ScopeDemandAnswer;
 
 export interface ScopeDemandAnswer {
   ok: false;
-  /** `demand`: load `demand` and repeat; `demandTooLarge`, `stale`, `blockMismatch`, `unknownAnchor`, `scope`, `demandRounds` (the loop's cap), others as the engine words them. */
+  /** `demand`: load `demand` and repeat; `expansionTooLarge` (#584: `maxNew` refused the step; see `wanted`, `limit`, `boundaryCounts`), `demandTooLarge`, `stale`, `blockMismatch`, `unknownAnchor`, `scope`, `demandRounds` (the loop's cap), others as the engine words them. */
   error: string;
   demand?: ScopeDemand;
   demandSize?: number;
   maxDemand?: number;
   maxRounds?: number;
   storeRevision?: number | string;
+  /** `expansionTooLarge`: the new members the step would bring, and the request's `maxNew` (it caps only the first hop). */
+  wanted?: number;
+  limit?: number;
+  /** `expansionTooLarge`: the edges of `at` that lead to a node that is no member, by node, direction and edge type. */
+  boundaryCounts?: Array<{node: string; direction: 'out' | 'in'; type: string; count: number}>;
+  message?: string;
 }
 
 /** Provisional (#448): the request of `expandScope`. */
@@ -648,6 +670,12 @@ export interface ExpandScopeRequest {
   moreHops?: number;
   direction?: 'out' | 'in' | 'both';
   edgeTypes?: string[];
+  /** Provisional (#584): at most this many new members of the first hop, by edge id; needs `hops: 1`. */
+  limit?: number;
+  /** The `page.next` of the page before; needs `limit`, and the `storeRevision` of that page sent back (`ScopeInit.storeRevision`). */
+  after?: string;
+  /** Refuse (`expansionTooLarge`, nothing applied) a step whose first hop would bring more new members than this. */
+  maxNew?: number;
   /** `fresh`: lay the larger scope out anew instead of the patch path. */
   layout?: 'fresh';
 }
