@@ -1654,8 +1654,9 @@ fn part_reads(c: &Ctx) {
     }
 }
 
-/// The traversal of #586 while #612 (queries with demand) is not merged: the `neighbourhood` read at 1 to 3 hops on a scope session
-/// (a subtree of about 3,000 members, and a neighbourhood scope of 2 hops around an ordinary node). It reads only what the session holds.
+/// The `neighbourhood` read at 1 to 3 hops on a scope session (a subtree of about 3,000 members, and a neighbourhood scope of 2 hops
+/// around an ordinary node of degree 3 to 6): a traversal without demand, which reads only what the session holds. The traversal with
+/// demand (#612) is `part_traverse_query`.
 fn part_traverse(c: &Ctx) {
     let h = &c.h;
     let Some(root) = h
@@ -1669,8 +1670,11 @@ fn part_traverse(c: &Ctx) {
     let members = h.descendants(root, None);
     let mut rng = Rng(9);
     let mut anchor = 0usize;
+    let mut tries = 0;
     while !(3..=6).contains(&h.degree(anchor)) || h.hubs.contains(&(anchor as u32)) {
         anchor = rng.below(h.nodes.len());
+        tries += 1;
+        assert!(tries < 1_000_000, "no node of degree 3 to 6");
     }
     let cases = [
         (
@@ -1695,7 +1699,7 @@ fn part_traverse(c: &Ctx) {
                 let a = s.run_value(&json!({"op": "neighbourhood", "nodeId": h.nodes[picks[k % 64] as usize].id, "hops": hops}));
                 let ms = t.elapsed().as_secs_f64() * 1e3;
                 let mi = match (i0, instructions()) {
-                    (Some(a0), Some(a1)) => (a1 - a0) as f64 / 1e6,
+                    (Some(a0), Some(a1)) => a1.saturating_sub(a0) as f64 / 1e6,
                     _ => 0.,
                 };
                 runs.push(Served {
@@ -1740,36 +1744,34 @@ fn part_traverse_query(c: &Ctx) {
     );
     let picks: Vec<u32> = (0..64).map(|_| mem[rng.below(mem.len())]).collect();
     let hub = h.nodes[h.hubs[0] as usize].id.clone();
-    type Make = Box<dyn Fn(&str) -> String>;
-    let cases: Vec<(&str, bool, Make)> = vec![
+    // (name, the query of an anchor id and another member's id)
+    type Make = Box<dyn Fn(&str, &str) -> String>;
+    let cases: Vec<(&str, Make)> = vec![
         (
             "one hop",
-            false,
-            Box::new(|id| format!("MATCH (n {{id: '{id}'}})-[r]-(m) RETURN count(r) AS c")),
+            Box::new(|id, _| format!("MATCH (n {{id: '{id}'}})-[r]-(m) RETURN count(r) AS c")),
         ),
         (
             "var-length 1..2",
-            false,
-            Box::new(|id| {
+            Box::new(|id, _| {
                 format!("MATCH (n {{id: '{id}'}})-[*1..2]-(m) RETURN count(DISTINCT m) AS c")
             }),
         ),
         (
             "var-length 1..3",
-            false,
-            Box::new(|id| {
+            Box::new(|id, _| {
                 format!("MATCH (n {{id: '{id}'}})-[*1..3]-(m) RETURN count(DISTINCT m) AS c")
             }),
         ),
         (
             "shortestPath to a member",
-            true,
-            Box::new(|id| {
-                format!("MATCH p = shortestPath((a {{id: '{id}'}})-[*..6]-(b {{id: '{}'}})) RETURN length(p) AS l", id)
+            Box::new(|id, other| {
+                format!("MATCH p = shortestPath((a {{id: '{id}'}})-[*..6]-(b {{id: '{other}'}})) RETURN length(p) AS l")
             }),
         ),
     ];
-    for (name, _, make) in &cases {
+    let hub_in_session = mem.contains(&h.hubs[0]);
+    for (name, make) in &cases {
         for (label, ids) in [
             (
                 "ordinary member",
@@ -1785,11 +1787,11 @@ fn part_traverse_query(c: &Ctx) {
             for k in 0..reps {
                 let id = ids[k % ids.len()].replace('\'', "");
                 let other = h.nodes[picks[(k + 7) % 64] as usize].id.replace('\'', "");
-                let q = if *name == "shortestPath to a member" {
-                    format!("MATCH p = shortestPath((a {{id: '{id}'}})-[*..6]-(b {{id: '{other}'}})) RETURN length(p) AS l")
-                } else {
-                    make(&id)
-                };
+                let mut other = other;
+                if other == id {
+                    other = h.nodes[picks[(k + 8) % 64] as usize].id.replace('\'', "");
+                }
+                let q = make(&id, &other);
                 let mut blocks: Vec<Value> = Vec::new();
                 let mut out = Served::default();
                 for round in 0..60u64 {
@@ -1799,7 +1801,7 @@ fn part_traverse_query(c: &Ctx) {
                     let a = s.run_value(&req);
                     out.engine_ms += t.elapsed().as_secs_f64() * 1e3;
                     if let (Some(a0), Some(a1)) = (i0, instructions()) {
-                        out.minstr += (a1 - a0) as f64 / 1e6;
+                        out.minstr += a1.saturating_sub(a0) as f64 / 1e6;
                     }
                     out.rounds += 1;
                     if a["error"] == "demand" {
@@ -1812,6 +1814,11 @@ fn part_traverse_query(c: &Ctx) {
                     out.answer = json!({"ok": a["ok"], "error": a["error"], "rows": a["rows"]});
                     break;
                 }
+                assert!(
+                    !out.answer.is_null(),
+                    "the demand never ended for {q} after {} rounds",
+                    out.rounds
+                );
                 runs.push(out);
             }
             let first = runs[0]
@@ -1825,7 +1832,8 @@ fn part_traverse_query(c: &Ctx) {
                 &format!("{name}, {label}"),
                 "demand",
                 &runs,
-                json!({"firstAnswer": first}),
+                json!({"firstAnswer": first, "errors": runs.iter().filter_map(|r| r.answer["error"].as_str().map(String::from)).collect::<Vec<_>>(),
+                    "answered": runs.iter().filter(|r| r.answer["ok"] == true).count(), "hubInSession": hub_in_session, "sessionMembers": mem.len()}),
             );
         }
     }
