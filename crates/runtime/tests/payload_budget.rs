@@ -1,0 +1,252 @@
+//! ADR 0049 section 3 (provisional): a byte budget for the payload of a scope session (`payloadBudget` of `openScope`, in portable
+//! bytes), and the eviction of the least recently read elements, nodes and edges alike. A property filter answers the same rows as
+//! without a budget (the oracle), the evicted properties are demanded again, the structure is not touched, and `memory` reports
+//! the payload apart. Only with the cargo feature `query`.
+#![cfg(feature = "query")]
+use arqlet_runtime::engine_session::EngineSession;
+use serde_json::{json, Value};
+
+fn call(request: Value) -> Value {
+    serde_json::from_str(&arqlet_runtime::dispatch(&request.to_string())).unwrap()
+}
+
+fn ok(answer: Value) -> Value {
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer
+}
+
+fn graph() -> Value {
+    let node = |id: &str| json!({"id": id, "kind": "k", "label": id});
+    let edge =
+        |id: &str, s: &str, t: &str| json!({"id": id, "kind": "calls", "source": s, "target": t});
+    json!({
+        "nodes": [node("a"), node("b"), node("c"), node("d"), node("e")],
+        "edges": [edge("ab", "a", "b"), edge("ba", "b", "a"), edge("bc", "b", "c"), edge("bc2", "b", "c"),
+                  edge("cc", "c", "c"), edge("cd", "c", "d"), edge("de", "d", "e")],
+    })
+}
+
+/// What the store holds: the payload a host serves on demand.
+fn store() -> Value {
+    json!({
+        "nodes": {"a": {"loc": 10, "owner": "alpha"}, "b": {"loc": 20, "owner": "beta"}, "c": {"loc": 30, "owner": "gamma"},
+                  "d": {"loc": 40, "owner": "delta"}, "e": {"loc": 50, "owner": "epsilon"}},
+        "edges": {"ab": {"since": 2019}, "ba": {"since": 2020}, "bc": {"since": 2021}, "bc2": {"since": 2022},
+                  "cc": {"since": 2023}, "cd": {"since": 2024}, "de": {"since": 2025}},
+    })
+}
+
+/// A scope session over the whole graph (an anchor and enough hops), with or without a payload budget; its payload loads on demand.
+fn open(budget: Option<u64>) -> EngineSession {
+    let mut s = EngineSession::default();
+    let mut blocks: Vec<Value> = Vec::new();
+    for round in 0..20 {
+        let mut request = json!({"op": "openScope", "open": true, "revision": 7, "blocks": blocks, "round": round,
+            "scope": {"kind": "neighbourhood", "anchors": ["a"], "hops": 5}});
+        if let Some(b) = budget {
+            request["payloadBudget"] = json!(b);
+        }
+        let answer = s.run_value(&request);
+        if answer["error"] == "demand" {
+            let loaded = call(
+                json!({"op": "referenceBlocks", "graph": graph(), "revision": 7,
+                "demands": answer["demand"]["blocks"]}),
+            );
+            blocks.extend(ok(loaded)["blocks"].as_array().unwrap().iter().cloned());
+            continue;
+        }
+        let answer = ok(answer);
+        if let Some(b) = budget {
+            assert_eq!(answer["payloadBudget"], b, "{answer}");
+        } else {
+            // Tracking without a budget: the oracle.
+            ok(s.run_value(&json!({"op": "payload", "loaded": {}})));
+        }
+        return s;
+    }
+    panic!("the scope never opened");
+}
+
+/// What a host does for a demand: loads the asked columns and rows from the store and says what it loaded.
+fn serve(s: &mut EngineSession, demand: &Value) {
+    let everything = store();
+    let mut set = json!({"nodes": {}, "edges": {}});
+    let mut loaded = json!({"columns": [], "rows": {"nodes": [], "edges": []}});
+    let g = graph();
+    for column in demand["columns"].as_array().unwrap() {
+        let on = column["on"].as_str().unwrap();
+        let key = column["key"].as_str().unwrap();
+        for e in g[on].as_array().unwrap() {
+            let wanted = match (column.get("ids"), column.get("kinds")) {
+                (Some(ids), _) => ids.as_array().unwrap().contains(&e["id"]),
+                (None, Some(kinds)) => kinds.as_array().unwrap().contains(&e["kind"]),
+                (None, None) => true,
+            };
+            let id = e["id"].as_str().unwrap();
+            if let (true, Some(v)) = (wanted, everything[on][id].get(key)) {
+                set[on][id][key] = v.clone();
+            }
+        }
+        loaded["columns"]
+            .as_array_mut()
+            .unwrap()
+            .push(column.clone());
+    }
+    for on in ["nodes", "edges"] {
+        for id in demand["rows"][on].as_array().unwrap() {
+            let id = id.as_str().unwrap();
+            if let Some(p) = everything[on].get(id) {
+                set[on][id] = p.clone();
+            }
+            loaded["rows"][on].as_array_mut().unwrap().push(json!(id));
+        }
+    }
+    ok(s.run_value(&json!({"op": "payload", "set": set, "loaded": loaded})));
+}
+
+/// The rows of a query after the demand loop, and the number of demands the host served.
+fn ask(s: &mut EngineSession, query: &str) -> (Value, usize) {
+    let mut request = json!({"op": "query", "query": query});
+    let mut demands = 0;
+    for _ in 0..10 {
+        let a = s.run_value(&request);
+        match a.get("demand") {
+            Some(d) => {
+                request["round"] = d["round"].clone();
+                demands += 1;
+                serve(s, d);
+            }
+            None => return (ok(a)["rows"].clone(), demands),
+        }
+    }
+    panic!("no answer after 10 rounds");
+}
+
+fn payload(s: &mut EngineSession) -> Value {
+    ok(s.run_value(&json!({"op": "memory"})))["payload"].clone()
+}
+
+/// The ids that have properties in the session's content.
+fn held(s: &mut EngineSession, part: &str) -> Vec<String> {
+    let content = ok(s.run_value(&json!({"op": "content"})));
+    content[part].as_object().unwrap().keys().cloned().collect()
+}
+
+/// The structure of a session, as its host sees it.
+fn structure(s: &mut EngineSession) -> Value {
+    let digest = ok(s.run_value(&json!({"op": "digest"})))["digest"].clone();
+    let scene = ok(s.run_value(&json!({"op": "scene"})));
+    let members =
+        ok(s.run_value(&json!({"op": "query", "query": "MATCH (n) RETURN n.id ORDER BY n.id"})))
+            ["rows"]
+            .clone();
+    json!({"digest": digest, "revision": scene["revision"], "layoutVersion": scene["layoutVersion"], "members": members})
+}
+
+const NODES: &str = "MATCH (n) WHERE n.loc > 15 RETURN n.id, n.owner ORDER BY n.id";
+const EDGES: &str = "MATCH ()-[r]->() WHERE r.since >= 2021 RETURN r.id ORDER BY r.id";
+const BOTH: &str =
+    "MATCH (a)-[r]->(b) WHERE a.loc >= 20 AND r.since > 2021 RETURN a.id, r.id, b.id ORDER BY r.id";
+
+#[test]
+fn a_small_payload_budget_answers_the_rows_of_an_unbounded_one_and_demands_again() {
+    let queries = [NODES, EDGES, BOTH, NODES, EDGES];
+    let mut oracle = open(None);
+    let mut want = Vec::new();
+    for q in queries {
+        want.push(ask(&mut oracle, q));
+    }
+    let all = payload(&mut oracle)["bytes"].as_u64().unwrap();
+    assert!(all > 0);
+    assert!(payload(&mut oracle).get("budget").is_none());
+    // The unbounded session asks for nothing twice.
+    assert_eq!(want[3].1, 0, "{want:?}");
+    assert_eq!(want[4].1, 0, "{want:?}");
+
+    let budget = all / 3;
+    let mut s = open(Some(budget));
+    let before = structure(&mut s);
+    let mut demands = Vec::new();
+    for (q, (rows, _)) in queries.iter().zip(&want) {
+        let (got, n) = ask(&mut s, q);
+        assert_eq!(&got, rows, "{q}");
+        demands.push(n);
+        let p = payload(&mut s);
+        assert!(p["bytes"].as_u64().unwrap() <= budget, "{p} over {budget}");
+        assert_eq!(p["budget"], budget);
+    }
+    // Evicted, and demanded again where the unbounded session had it.
+    let p = payload(&mut s);
+    assert!(p["evicted"]["nodes"].as_u64().unwrap() > 0, "{p}");
+    assert!(p["evicted"]["edges"].as_u64().unwrap() > 0, "{p}");
+    assert!(demands[3] > 0 && demands[4] > 0, "{demands:?}");
+    // The structure was not touched.
+    assert_eq!(structure(&mut s), before);
+}
+
+#[test]
+fn the_least_recently_read_elements_go_first() {
+    let first = "MATCH (n) WHERE n.id IN ['a', 'b'] RETURN n.loc ORDER BY n.id";
+    let second = "MATCH (n) WHERE n.id IN ['c', 'd'] RETURN n.loc ORDER BY n.id";
+    let mut oracle = open(None);
+    ask(&mut oracle, first);
+    ask(&mut oracle, second);
+    let four = payload(&mut oracle)["bytes"].as_u64().unwrap();
+    // Room for about three of the four rows: the oldest read go.
+    let mut s = open(Some(four * 3 / 4));
+    ask(&mut s, first);
+    ask(&mut s, second);
+    let ids = held(&mut s, "nodes");
+    assert!(
+        ids.contains(&"c".into()) && ids.contains(&"d".into()),
+        "{ids:?}"
+    );
+    assert!(!ids.contains(&"a".into()), "{ids:?}");
+    // Reading `c` again keeps it newer than `d`: the next eviction takes `d`, not `c`.
+    ask(&mut s, "MATCH (n {id: 'c'}) RETURN n.loc");
+    ask(&mut s, "MATCH (n {id: 'e'}) RETURN n.loc");
+    let ids = held(&mut s, "nodes");
+    assert!(
+        ids.contains(&"e".into()) && ids.contains(&"c".into()),
+        "{ids:?}"
+    );
+    assert!(!ids.contains(&"d".into()), "{ids:?}");
+}
+
+#[test]
+fn edges_obey_the_same_budget() {
+    let mut oracle = open(None);
+    ask(&mut oracle, EDGES);
+    let all = payload(&mut oracle)["bytes"].as_u64().unwrap();
+    let mut s = open(Some(all / 2));
+    let (rows, _) = ask(&mut s, EDGES);
+    assert_eq!(rows, ask(&mut oracle, EDGES).0);
+    let p = payload(&mut s);
+    assert!(p["bytes"].as_u64().unwrap() <= all / 2, "{p}");
+    assert!(p["evicted"]["edges"].as_u64().unwrap() > 0, "{p}");
+    assert!(held(&mut s, "edges").len() < 5);
+}
+
+#[test]
+fn a_budget_must_be_a_whole_number_of_at_least_one() {
+    for bad in [json!(0), json!(-1), json!("big"), json!(1.5)] {
+        let r = EngineSession::default().run_value(&json!({"op": "openScope", "open": true, "revision": 7,
+            "scope": {"kind": "neighbourhood", "anchors": ["a"], "hops": 1}, "payloadBudget": bad}));
+        assert_eq!(r["ok"], false, "{bad}: {r}");
+        assert!(
+            r["error"].as_str().unwrap().contains("payloadBudget"),
+            "{r}"
+        );
+    }
+}
+
+#[test]
+fn a_plain_write_stays_refused_on_a_scope_session() {
+    let mut s = open(Some(1000));
+    let r = s.run_value(&json!({"op": "payload", "set": {"nodes": {"a": {"k": 1}}}}));
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(
+        r["error"].as_str().unwrap().contains("scope session"),
+        "{r}"
+    );
+}

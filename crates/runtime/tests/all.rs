@@ -192,6 +192,8 @@ mod paging;
 mod parallel_straight;
 #[path = "patch_change.rs"]
 mod patch_change;
+#[path = "payload_budget.rs"]
+mod payload_budget;
 #[path = "peek.rs"]
 mod peek;
 #[path = "petri_shapes.rs"]

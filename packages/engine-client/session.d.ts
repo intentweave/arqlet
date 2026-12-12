@@ -151,6 +151,12 @@ export interface SessionMemory {
   total: number;
   nodes: number;
   perNode: number;
+  /**
+   * Provisional (ADR 0049 section 3): the payload (properties of nodes and edges) of a session that loads it on demand, apart, in the
+   * portable model (not the heap; `parts.content` is that and is already in `total`). `budget` and `evicted` (elements evicted since
+   * the budget was set) only with a payload budget.
+   */
+  payload?: {bytes: number; budget?: number; evicted?: {nodes: number; edges: number}};
   /** Provisional (#513): what the overview's result cache holds and has served; present once an overview used it. */
   overviewCache?: { entries: number; hits: number; misses: number };
   /** From the WASM engine: the module's live heap, counted. */
@@ -658,6 +664,13 @@ export interface OpenScopeInit extends ScopeInit {
    * members that are not pinned in the same change; a declared scope that does not fit is refused (`budget`). Kept in the answers.
    */
   budget?: ScopeBudget;
+  /**
+   * Provisional (ADR 0049 section 3): a byte budget for the payload (properties of nodes and edges) in the portable model, a whole
+   * number of at least 1; absent: unbounded. The session loads its payload on demand (`payload` with `loaded`), and after each
+   * answer of a `query` that has rows it evicts the least recently read elements (ties: nodes first, then by id) until the payload
+   * is within the budget; a later read demands them again. The structure is not touched. Kept in the answer.
+   */
+  payloadBudget?: number;
 }
 
 /** Provisional (#618): the budget of a scope session, in nodes and/or model bytes (not a heap measurement). */
@@ -687,6 +700,8 @@ export interface ScopeResult extends SessionResult {
   added?: {nodes: number; edges: number};
   /** The budget the scope was opened with, and its size now (`openScope`, `expandScope`, `evictScope`, `refreshScope` of a session with a budget). */
   budget?: ScopeBudget;
+  /** The payload budget the scope was opened with (`openScope`). */
+  payloadBudget?: number;
   scopeSize?: {nodes: number; bytes: number};
   /** The ids that went back to stubs (sorted); `evictScope` always has it, the others only when members went. */
   evicted?: string[];

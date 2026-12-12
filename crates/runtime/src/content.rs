@@ -252,6 +252,11 @@ struct Marks {
     columns: BTreeMap<String, Column>,
     /// Elements all of whose properties are loaded.
     rows: BTreeSet<String>,
+    /// Provisional (ADR 0049 section 3): the clock reading at which the element's properties were last read by a query. Not
+    /// serialized: a content taken over starts without it (every element equally old, ties by id). Only with a payload budget.
+    read: BTreeMap<String, u64>,
+    /// How many elements the payload budget evicted. Not serialized.
+    evicted: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -270,6 +275,11 @@ struct Column {
 pub struct Loaded {
     nodes: Marks,
     edges: Marks,
+    /// Provisional (ADR 0049 section 3): the byte budget of the payload (properties of nodes and edges, in the portable model of
+    /// `Side::model_bytes`); `None`: unbounded.
+    budget: Option<u64>,
+    /// Counts the answers that read payload; the stamps of `Marks::read` are readings of it.
+    clock: u64,
 }
 
 impl Loaded {
@@ -278,6 +288,10 @@ impl Loaded {
         const ENTRY: usize = 48;
         let marks = |m: &Marks| {
             m.rows.iter().map(|r| r.capacity() + ENTRY).sum::<usize>()
+                + m.read
+                    .keys()
+                    .map(|r| r.capacity() + ENTRY + 8)
+                    .sum::<usize>()
                 + m.columns
                     .iter()
                     .map(|(k, c)| {
@@ -361,6 +375,9 @@ impl Loaded {
         v: &Value,
         graph: Option<arqlet_model::GraphRef<'_>>,
     ) -> Result<(), String> {
+        if let Some(budget) = v.get("payloadBudget").filter(|b| !b.is_null()) {
+            self.budget = Some(budget_bytes(budget)?);
+        }
         let strings = |x: &Value, what: &str| -> Result<Vec<String>, String> {
             x.as_array()
                 .ok_or_else(|| format!("loaded {what} must be a list of strings"))?
@@ -435,6 +452,36 @@ impl Loaded {
             }
         }
         Ok(())
+    }
+
+    /// Provisional (ADR 0049 section 3): the elements `ids` were read by an answer: newer than every element read before.
+    fn touch(&mut self, nodes: bool, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        self.clock += 1;
+        let clock = self.clock;
+        let read = &mut self.side_mut(nodes).read;
+        for id in ids {
+            read.insert(id.clone(), clock);
+        }
+    }
+
+    /// Provisional (ADR 0049 section 3): the properties of the elements `ids` are gone (evicted): none of their keys is loaded
+    /// any more, so a read of one demands it again. The whole-column and kind marks no longer vouch for them.
+    fn unload(&mut self, nodes: bool, ids: &[&str]) {
+        let side = self.side_mut(nodes);
+        for id in ids {
+            side.rows.remove(*id);
+            side.read.remove(*id);
+            for column in side.columns.values_mut() {
+                column.ids.remove(*id);
+                if column.all || !column.kinds.is_empty() {
+                    column.except.insert((*id).to_string());
+                }
+            }
+            side.evicted += 1;
+        }
     }
 
     /// Forgets what was loaded for `keys` (rows go too: they no longer vouch for the other keys, which stay as values).
@@ -526,6 +573,9 @@ impl Loaded {
             }
         }
         let mut out = json!({});
+        if let Some(budget) = self.budget {
+            out["payloadBudget"] = json!(budget);
+        }
         if !columns.is_empty() {
             out["columns"] = Value::Array(columns);
         }
@@ -533,6 +583,14 @@ impl Loaded {
             out["rows"] = json!({"nodes": self.nodes.rows, "edges": self.edges.rows});
         }
         out
+    }
+}
+
+/// The `payloadBudget` of a `loaded` description: a whole number of bytes, at least 1.
+pub(crate) fn budget_bytes(v: &Value) -> Result<u64, String> {
+    match v.as_u64() {
+        Some(n) if n >= 1 => Ok(n),
+        _ => Err("payloadBudget must be a whole number of bytes, at least 1".into()),
     }
 }
 
@@ -743,6 +801,80 @@ impl Content {
             + self.loaded.as_ref().map_or(0, |l| l.model_bytes())
     }
 
+    /// Provisional (ADR 0049 section 3): the byte budget of the payload, if the session has one.
+    pub fn payload_budget(&self) -> Option<u64> {
+        self.loaded.as_ref().and_then(|l| l.budget)
+    }
+
+    /// Provisional (ADR 0049 section 3): the properties of nodes and edges in the portable model (`Side::model_bytes`), not the
+    /// marks.
+    pub fn payload_bytes(&self) -> u64 {
+        self.nodes.model_bytes() + self.edges.model_bytes()
+    }
+
+    /// Provisional (ADR 0049 section 3): a query answer read the properties of these nodes and edges (those that have any):
+    /// they are the most recently read from now on.
+    pub fn touch_payload(&mut self, nodes: &[String], edges: &[String]) {
+        let Some(loaded) = self.loaded.as_mut() else {
+            return;
+        };
+        let held = |side: &Side, ids: &[String]| -> Vec<String> {
+            ids.iter().filter(|id| side.has(id)).cloned().collect()
+        };
+        let (n, e) = (held(&self.nodes, nodes), held(&self.edges, edges));
+        let loaded = Arc::make_mut(loaded);
+        loaded.touch(true, &n);
+        loaded.touch(false, &e);
+    }
+
+    /// Provisional (ADR 0049 section 3): the change that brings the payload within its budget, or `None` when it is within it (or
+    /// there is no budget): `{evict: {nodes: [id], edges: [id]}}`, the least recently read elements first (an element never read
+    /// since the content was taken over is the oldest), ties by side (nodes first) and id. A function of the content and the marks
+    /// alone: the same on every platform, whatever the threads. It may name too little (the headers of columns are in the total
+    /// but in no row): the caller asks again until it gets `None`.
+    pub fn payload_evictions(&self) -> Option<Value> {
+        let loaded = self.loaded.as_ref()?;
+        let budget = loaded.budget?;
+        let total = self.payload_bytes();
+        if total <= budget {
+            return None;
+        }
+        let mut order: Vec<(u64, bool, &str)> = Vec::new();
+        for (nodes, side) in [(true, &self.nodes), (false, &self.edges)] {
+            for id in side.ids() {
+                order.push((
+                    loaded.side(nodes).read.get(id).copied().unwrap_or(0),
+                    !nodes,
+                    id,
+                ));
+            }
+        }
+        order.sort_unstable();
+        let mut excess = total - budget;
+        let (mut nodes, mut edges) = (Vec::new(), Vec::new());
+        for (_, edge, id) in order {
+            if excess == 0 {
+                break;
+            }
+            let side = if edge { &self.edges } else { &self.nodes };
+            excess = excess.saturating_sub(side.row_model_bytes(id).max(1));
+            if edge { &mut edges } else { &mut nodes }.push(json!(id));
+        }
+        Some(json!({"evict": {"nodes": nodes, "edges": edges}}))
+    }
+
+    /// Provisional (ADR 0049 section 3): what `memory` says of the payload, when the session loads on demand:
+    /// `{bytes, budget?, evicted: {nodes, edges}}` (`budget` and `evicted` only with a budget).
+    pub fn payload_stats(&self) -> Option<Value> {
+        let loaded = self.loaded.as_ref()?;
+        let mut out = json!({"bytes": self.payload_bytes()});
+        if let Some(budget) = loaded.budget {
+            out["budget"] = json!(budget);
+            out["evicted"] = json!({"nodes": loaded.nodes.evicted, "edges": loaded.edges.evicted});
+        }
+        Some(out)
+    }
+
     /// Looks at a request before anything is changed. Refuses what `run` would refuse, in its order, as far as the state does
     /// not matter.
     fn check(&self, v: &Value) -> Result<Check, String> {
@@ -755,6 +887,14 @@ impl Content {
             }
         }
         for part in ["nodes", "edges"] {
+            if let Some(ids) = v.get("evict").and_then(|e| e.get(part)) {
+                if !ids
+                    .as_array()
+                    .is_some_and(|l| l.iter().all(Value::is_string))
+                {
+                    return Err(format!("payload evict.{part} must be a list of ids"));
+                }
+            }
             if let Some(set) = v.get("set").and_then(|s| s.get(part)) {
                 SetPart::read(set, part)?.check(part)?;
             }
@@ -774,7 +914,8 @@ impl Content {
         }
         // A request that changes nothing leaves an empty row (one a `content` answer carried) where it was, while `unset` and
         // `dropKeys` remove it when something else changes: only a copy tells (the old behaviour, exactly).
-        let removes = v.get("dropKeys").is_some() || v.get("unset").is_some();
+        let removes =
+            v.get("dropKeys").is_some() || v.get("unset").is_some() || v.get("evict").is_some();
         if removes && (self.nodes.has_empty_row() || self.edges.has_empty_row()) {
             return Ok(Check::Copy);
         }
@@ -823,6 +964,19 @@ impl Content {
         {
             let keys: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
             Arc::make_mut(l).drop_keys(&keys);
+        }
+        // Provisional (ADR 0049 section 3): evicted elements are no longer loaded.
+        if let Some(l) = loaded.as_mut() {
+            for (nodes, part) in [(true, "nodes"), (false, "edges")] {
+                if let Some(ids) = v
+                    .get("evict")
+                    .and_then(|e| e.get(part))
+                    .and_then(Value::as_array)
+                {
+                    let ids: Vec<&str> = ids.iter().filter_map(Value::as_str).collect();
+                    Arc::make_mut(l).unload(nodes, &ids);
+                }
+            }
         }
         // Provisional (#278): what the host loaded with this change. `complete: true` says the content is complete from here
         // on (tracking ends); any other description starts tracking, if it has not, and marks.
@@ -925,6 +1079,20 @@ impl Content {
                             .iter()
                             .map(|k| k.as_str().ok_or("payload keys are strings"))
                             .collect::<Result<Vec<&str>, _>>()?;
+                        changed |= Arc::make_mut(side)
+                            .unset(id, &keys, &mut |id, alive| note(nodes, id, alive));
+                    }
+                }
+            }
+            // Provisional (ADR 0049 section 3): every property of these elements goes (a cache eviction).
+            if let Some(ids) = v
+                .get("evict")
+                .and_then(|e| e.get(part))
+                .and_then(Value::as_array)
+            {
+                for id in ids.iter().filter_map(Value::as_str) {
+                    if let Some(row) = side.get(id) {
+                        let keys: Vec<&str> = row.keys().map(String::as_str).collect();
                         changed |= Arc::make_mut(side)
                             .unset(id, &keys, &mut |id, alive| note(nodes, id, alive));
                     }

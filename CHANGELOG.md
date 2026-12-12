@@ -5,6 +5,14 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **A byte budget for the payload of a scope session** (ADR 0049 section 3, first slice; provisional). `openScope` with `open: true`
+  takes `payloadBudget` (portable bytes of the properties of nodes and edges, as `Side::model_bytes`; absent: unbounded, nothing
+  changes). The session then loads its payload on demand, and a `payload` request that says what it loaded (`loaded`) is accepted on a
+  scope session (the answer to a property demand; a plain write is still refused). After each `query` answer with rows, the least
+  recently read elements go (a payload change `{evict: {nodes, edges}}`, in the change log; ties by side and id, the same on every
+  platform) until the payload is within the budget; a later read demands the properties again. The structure is not touched. `memory`
+  reports `payload: {bytes, budget, evicted}` apart. Not yet: a payload revision independent of the content revision (an overlay).
+
 - **`GraphRead` returns its nodes and edges through associated types** (ADR 0048 stage 2, step 1; provisional). `node(at)` and
   `edge(at)` return `Self::NodeRef<'_>` and `Self::EdgeRef<'_>` (`Deref` to `Node` and `Edge`), so a compact graph can later answer
   by value. The flat types and the wrappers return `&Node` and `&Edge` as before. `LendingRead` (new, provisional) lends a borrowed

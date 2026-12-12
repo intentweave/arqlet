@@ -127,6 +127,9 @@ pub struct QueryCache {
     /// (a patch drops the rows and may ask for a recount), for the shared reads of a `query`; settled like the tree.
     lazy_ignored: std::sync::OnceLock<(usize, u64)>,
     lazy_rows: std::sync::OnceLock<std::sync::Arc<RowMaps>>,
+    /// Provisional (ADR 0049 section 3): the nodes and edges whose properties the last query of a session with a payload budget read
+    /// (only the exclusive way records them), for the session to take (`take_payload_reads`).
+    payload_reads: (Vec<String>, Vec<String>),
     /// One builder of `lazy` at a time (the others wait for it, and only they).
     building: std::sync::Mutex<()>,
     /// Builds made into `lazy`, added to `stats.builds`.
@@ -433,6 +436,12 @@ impl QueryCache {
     /// What the cache holds: `kept`, else what a shared reader built into `lazy` (#491).
     fn kept_ref(&self) -> Option<&Kept> {
         self.kept.as_ref().or_else(|| self.lazy.get())
+    }
+
+    /// Provisional (ADR 0049 section 3): the nodes and edges whose properties the last query read, taken (sorted; only for a session
+    /// with a payload budget, otherwise empty).
+    pub fn take_payload_reads(&mut self) -> (Vec<String>, Vec<String>) {
+        std::mem::take(&mut self.payload_reads)
     }
 
     /// Takes what a shared reader built into `kept`; every `&mut` use of `kept` starts with it.
@@ -1587,7 +1596,7 @@ fn answer_on(
     use arqlet_query_model::{value_of, NodeOrder, PayloadSource};
     use std::cell::{Cell as Counter, RefCell};
     use std::cmp::Ordering;
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::{BTreeMap, HashMap, HashSet};
 
     /// The session's content as a payload, read by the position of the node or edge in the graph (the content row is found
     /// through `rows`, or by id when there is none). A value the query layer has no type for (an integer beyond `i64`) reads as
@@ -1598,6 +1607,9 @@ fn answer_on(
         rows: Option<&'a RowMaps>,
         /// The property indexes of the session's cache, taken for the run and given back after it.
         orders: RefCell<HashMap<String, OrderEntry>>,
+        /// Provisional (ADR 0049 section 3): the nodes and edges the run read a property of, when the session has a payload budget
+        /// (`None`: not recorded).
+        reads: Option<RefCell<(HashSet<String>, HashSet<String>)>>,
     }
     impl ContentSource<'_> {
         /// The row of the node or edge at `position` (named `id`), if it has one.
@@ -1852,9 +1864,21 @@ fn answer_on(
                 .is_some_and(|l| l.column_covers(nodes, key, kinds))
         }
         fn node_known(&self, id: &str, kind: &str, key: &str) -> bool {
+            if let Some(reads) = &self.reads {
+                let mut reads = reads.borrow_mut();
+                if !reads.0.contains(id) {
+                    reads.0.insert(id.to_string());
+                }
+            }
             self.content.is_none_or(|c| c.known(true, id, kind, key))
         }
         fn edge_known(&self, id: &str, kind: &str, key: &str) -> bool {
+            if let Some(reads) = &self.reads {
+                let mut reads = reads.borrow_mut();
+                if !reads.1.contains(id) {
+                    reads.1.insert(id.to_string());
+                }
+            }
             self.content.is_none_or(|c| c.known(false, id, kind, key))
         }
         fn node_property(&self, id: &str, key: &str) -> Cell {
@@ -1950,6 +1974,7 @@ fn answer_on(
         skipped: &skipped,
         rows: None,
         orders: RefCell::new(HashMap::new()),
+        reads: None,
     };
     if let Some(partial) = scope {
         return scoped_answer(snapshot, partial, &plain, &skipped, v);
@@ -1971,7 +1996,10 @@ fn answer_on(
             Some(cache) => {
                 let revision = content.map_or(0, |c| c.revision);
                 let exclusive = || Err::<(), String>(NEEDS_EXCLUSIVE.into());
-                if cache.is_stale(graph, snapshot) {
+                // The reads of a session with a payload budget are recorded, in the order of the requests (ADR 0049 section 3).
+                if cache.is_stale(graph, snapshot)
+                    || content.is_some_and(|c| c.payload_budget().is_some())
+                {
                     exclusive()?;
                 }
                 let kept = cache.kept_ref().ok_or(NEEDS_EXCLUSIVE)?;
@@ -2006,6 +2034,7 @@ fn answer_on(
                     skipped: &skipped,
                     rows,
                     orders: RefCell::new(orders),
+                    reads: None,
                 };
                 let result = if write {
                     written(arqlet_query_json::write_indexed_stoppable(
@@ -2080,6 +2109,9 @@ fn answer_on(
                 skipped: &skipped,
                 rows: kept.rows.as_deref(),
                 orders: RefCell::new(std::mem::take(&mut kept.orders)),
+                reads: content
+                    .is_some_and(|c| c.payload_budget().is_some())
+                    .then(Default::default),
             };
             let result = if write {
                 written(arqlet_query_json::write_indexed_stoppable(
@@ -2102,6 +2134,15 @@ fn answer_on(
             };
             let orders = source.orders.into_inner();
             kept.orders = orders;
+            if let Some(reads) = source.reads {
+                let (nodes, edges) = reads.into_inner();
+                let sorted = |set: HashSet<String>| {
+                    let mut list: Vec<String> = set.into_iter().collect();
+                    list.sort_unstable();
+                    list
+                };
+                cache.payload_reads = (sorted(nodes), sorted(edges));
+            }
             result?
         }
     };
