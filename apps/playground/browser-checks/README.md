@@ -21,6 +21,7 @@ gestures.
 - `overview-zoom.mjs`: the continuous zoom on the overview page with real wheel input: a cluster structured, zoomed into until the scene view takes over (the two pictures compared at that moment), and zoomed out until the overview takes back.
 - `scene-frames.mjs`: frame times while panning and zooming a large generated scene, SVG against both GPU backends; writes `benchmarks/results/scene-frames-<UTC>.jsonl`. Run on an idle machine.
 - `overview-columns.mjs`: the cluster overview page with the box "typed arrays" (ADR 0019, step 4) off and on: both must draw the same picture (screenshots of the stage, byte for byte), and the page's own times are printed. Starts its own server and Chrome.
+- `overview-grouping.mjs`: the Grouping selector of the cluster overview (#530) in the WASM worker and the backend mode: the containment lens is the default, then "communities" and "by kind"; the top clusters and the groups are compared with the example graph's own containers and kinds. Starts its own server and Chrome.
 - `launch.mjs`: starts the server and a headless Chrome for the scripts above (`node launch.mjs` keeps them running).
 
 A check whose precondition is missing in the draft is reported as `SKIPPED`, never as a pass.
