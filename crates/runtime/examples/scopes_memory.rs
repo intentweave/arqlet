@@ -1278,6 +1278,64 @@ fn part_expand(c: &Ctx) {
             );
         }
     }
+    // (b2) #584: the first page of the hub's neighbours (`limit`), and the refusal of the step over a cap (`maxNew`, with its size).
+    if let Some(hub) = h.hubs.first() {
+        let hub_degree = h.degree(*hub as usize);
+        for (limit, name) in [(250usize, "page of 250"), (500, "page of 500")] {
+            let mut runs = Vec::new();
+            let mut added = Vec::new();
+            for r in 0..c.reps.min(5) {
+                let e = h.in_e[*hub as usize][(r * 97) % h.in_e[*hub as usize].len()];
+                let leaf = h.index[&h.edges[e as usize].source];
+                let scope = json!({"kind": "neighbourhood", "anchors": [h.nodes[leaf as usize].id], "hops": 0});
+                let mut s = opened(h, scope, json!({}));
+                let base = json!({"op": "expandScope", "at": [h.nodes[*hub as usize].id], "hops": 1, "limit": limit, "revision": 1, "maxDemand": 1_000_000});
+                let run = serve(&mut s, h, &base, Vec::new(), 0.);
+                if run.answer["ok"] != true {
+                    println!(
+                        "{}",
+                        json!({"part": "expand", "case": "hub page", "refused": run.answer})
+                    );
+                    continue;
+                }
+                added.push(run.answer["added"]["nodes"].as_u64().unwrap_or(0) as usize);
+                runs.push(run);
+            }
+            if runs.is_empty() {
+                continue;
+            }
+            added.sort_unstable();
+            report(
+                "expand",
+                &format!("hub #1 (degree {hub_degree}), 1 hop, first {name}"),
+                "perRound",
+                &runs,
+                json!({"addedNodes": {"p50": pct_usize(&added, 0.5), "max": added[added.len() - 1]}}),
+            );
+        }
+        let mut runs = Vec::new();
+        for r in 0..c.reps.min(5) {
+            let e = h.in_e[*hub as usize][(r * 97) % h.in_e[*hub as usize].len()];
+            let leaf = h.index[&h.edges[e as usize].source];
+            let scope =
+                json!({"kind": "neighbourhood", "anchors": [h.nodes[leaf as usize].id], "hops": 0});
+            let mut s = opened(h, scope, json!({}));
+            let base = json!({"op": "expandScope", "at": [h.nodes[*hub as usize].id], "hops": 1, "maxNew": 500, "revision": 1, "maxDemand": 1_000_000});
+            let mut run = serve(&mut s, h, &base, Vec::new(), 0.);
+            // The refusal is the answer measured (it is what the host gets instead of 2,581 members).
+            run.answer =
+                json!({"ok": true, "refusedAs": run.answer["error"], "size": run.answer["size"]});
+            runs.push(run);
+        }
+        let first = runs[0].answer.clone();
+        report(
+            "expand",
+            &format!("hub #1 (degree {hub_degree}), 1 hop, maxNew 500 (refused with its size)"),
+            "perRound",
+            &runs,
+            json!({"answer": first}),
+        );
+    }
     // (c) a subtree cut by its depth: expand at one child stub by one level, and at all of them by one level.
     let r3000 = h
         .tree_roots

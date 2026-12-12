@@ -509,7 +509,7 @@ impl EngineSession {
             snapshot.source_bounded = Some(graph.nodes.len());
             // The source's chunked graph when it is the one `graph` is the flat form of (shared, not copied).
             snapshot.full_graph = Some(match full {
-                Some(full) if std::sync::Arc::ptr_eq(full.flat(), &graph) => full.clone(),
+                Some(full) if full.flat_ptr_eq(&graph) => full.clone(),
                 _ => std::sync::Arc::new(arqlet_model::SourceGraph::from_arc(graph)),
             });
         } else {
@@ -1735,7 +1735,7 @@ impl EngineSession {
     fn merge_scope_change(
         &mut self,
         v: &Value,
-        expanded: crate::scope::expand::Expanded,
+        mut expanded: crate::scope::expand::Expanded,
     ) -> Result<Value, String> {
         // Provisional (#598): `"defer"` is the patch path with the layout left for the first request that needs the drawing (the
         // session mode `onDemand` does the same without it); `"fresh"` defers through the session mode only.
@@ -1787,8 +1787,9 @@ impl EngineSession {
         } else {
             None
         };
-        let new_partial = std::sync::Arc::new(expanded.partial.clone());
-        let before = self.partial.replace(new_partial);
+        // The new record is moved out of the change (one copy of its lists, not three) and shared with the session.
+        let new_partial = std::sync::Arc::new(std::mem::take(&mut expanded.partial));
+        let before = self.partial.replace(std::sync::Arc::clone(&new_partial));
         let result = if let Some((nodes, edges)) = union {
             let members = nodes.len().max(1);
             let mut import = json!({"op": "import", "graph": {"nodes": nodes, "edges": edges}, "limit": members});
@@ -1799,7 +1800,7 @@ impl EngineSession {
             }
             self.answer(&import).map(|answer| {
                 // `import` makes the session ordinary again: the new scope goes back in.
-                self.partial = Some(std::sync::Arc::new(expanded.partial.clone()));
+                self.partial = Some(std::sync::Arc::clone(&new_partial));
                 answer
             })
         } else {
@@ -1846,7 +1847,7 @@ impl EngineSession {
                 return Err(error);
             }
         };
-        let p = &expanded.partial;
+        let p = &*new_partial;
         answer["scope"] = p.scope.clone();
         answer["scopeKey"] = json!(p.scope_key);
         answer["storeRevision"] = p.store_revision.clone();
@@ -1861,6 +1862,9 @@ impl EngineSession {
         }
         if let Some(size) = &expanded.size {
             answer["scopeSize"] = size.json();
+        }
+        if let Some(page) = &expanded.page {
+            answer["page"] = page.clone();
         }
         if let Some(budget) = &p.budget {
             answer["budget"] = budget.clone();
@@ -2638,7 +2642,8 @@ impl EngineSession {
             + self.overview.heap_estimate_beside(shared)
             + self.kept_estimate()
             + self.graph_ids.as_ref().map_or(0, |i| i.heap_bytes())
-            + self.pending.as_ref().map_or(0, Pending::heap_estimate);
+            + self.pending.as_ref().map_or(0, Pending::heap_estimate)
+            + self.partial.as_ref().map_or(0, |p| memory::partial(p));
         if let Some(s) = self.snapshot.as_ref() {
             let source = s.source_graph.as_deref().unwrap_or(&s.graph);
             if !s.source_graph.as_ref().is_some_and(is_shared) {
@@ -2693,7 +2698,7 @@ impl EngineSession {
         let mut nodes = 0usize;
         if let Some(s) = self.snapshot.as_ref() {
             let source = s.source_graph.as_deref().unwrap_or(&s.graph);
-            nodes = s.whole_graph().nodes.len();
+            nodes = s.whole_node_count();
             parts.insert("sourceGraph".into(), json!(memory::graph(source)));
             // Provisional (#349): the whole graph of a bounded import, beside the selection the view is derived from.
             if let Some(full) = &s.full_graph {
@@ -2747,6 +2752,10 @@ impl EngineSession {
             parts.insert("layeredPlans".into(), json!(memory::layered_plans(s)));
             parts.insert("snapshotRest".into(), json!(memory::snapshot_rest(s)));
         }
+        // The record of a scope session (#583): the stubs and boundary entries, JSON values; not counted before.
+        if let Some(partial) = &self.partial {
+            parts.insert("partialScope".into(), json!(memory::partial(partial)));
+        }
         parts.insert("content".into(), json!(self.content.heap_bytes()));
         parts.insert("changeLog".into(), json!(self.log.heap_estimate()));
         if let Some(ids) = &self.graph_ids {
@@ -2757,6 +2766,13 @@ impl EngineSession {
             json!(self.columns.as_ref().map_or(0, memory::columns)),
         );
         parts.insert("overview".into(), json!(self.overview.heap_estimate()));
+        // The kept query index (built by the first `find` or `neighbourhood`; #583): counted by `heap_estimate`, now named here too.
+        // Without what a view shares with its source (`heap_bytes_unshared`, as `heap_estimate` counts it): `structureIndex`
+        // above counts the structure's index already, so the whole figure would count it twice.
+        let query = self.query_cache.heap_bytes_unshared();
+        if query > 0 {
+            parts.insert("queryCache".into(), json!(query));
+        }
         parts.insert("kept".into(), json!(self.kept_estimate()));
         if let Some(pending) = &self.pending {
             parts.insert("pendingLayout".into(), json!(pending.heap_estimate()));
@@ -2936,7 +2952,7 @@ impl EngineSession {
                 )?;
                 #[cfg(test)]
                 {
-                    let whole = crate::patch::restrict(&full.to_graph(), &selection);
+                    let whole = crate::patch::restrict(full, &selection);
                     assert_eq!(
                         serde_json::to_string(&view).unwrap(),
                         serde_json::to_string(&whole).unwrap(),

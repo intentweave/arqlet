@@ -49,7 +49,7 @@ jobs:
       - run: cargo +stable fmt --all -- --check
       # The fixtures of the Cypher query layer (ADR 0021): the cases and the graph hashes must match the oracle.
       - run: python3 examples/cypher/oracle.py --check
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       # The release check (#120): every version of a release agrees (it reads CHANGELOG.md).
@@ -105,7 +105,7 @@ jobs:
           shared-key: wasm-query
           cache-on-failure: true
       - run: cargo +stable build -p arqlet-query-wasm --target wasm32-unknown-unknown --release --locked
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       # ADR 0021, item 12: the query crates stay free of the layout engine (and the guard catches a violation).
@@ -130,7 +130,7 @@ jobs:
         with:
           shared-key: wasm-js
           cache-on-failure: true
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       # The datasets that the playground's checks read (generated, git-ignored; deterministic, standard library only).

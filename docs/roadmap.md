@@ -135,9 +135,11 @@ sessions) are Proposed and open for feedback. Milestones are on GitHub (`gh api 
 - **0.16:** revisions with structural sharing (#521), the tabular write path (`patch`, `change`, the storage adapter's commit protocol; #528), the storage adapter
   ADR early for customer feedback (#446, #326), lenses (#530, #531, #532, #464), and the follow-ups of the query layer (#518).
   The session as the build buffer of a single ingest writer (#588, ADR 0045, proposed): byte cap and `tooLarge` (#590), bulk build and seal, the row diff (#592), the binary snapshot only after the #591 measurement.
+  A binary graph and snapshot format, read and written without JSON, mmap only in hosts (#600, ADR 0046, proposed): stage 0 is the #591 baseline, stage 1 snapshot `export` and `load`, stage 2 graph import, stage 3 the paged and delta frame of the ingest path.
 - **Parked (2026-12-11, milestone "Cypher writes (parked)"):** further Cypher write steps (#288, #357): `RETURN` or `WITH` after writes, the general `ChangedStore`, more `MERGE` shapes, the open Neo4j departures. `queryWrite` stays as built, a convenience layer over the tabular change; until a concrete user need arises nothing is planned for it (ADR 0039).
 - **0.17:** partial graphs (open ends in layout and scene #447, loading and expanding a reachable context #448, queries and
   traversals that demand their missing frontier #582 (ADR 0044, proposed), prebuilt traversal structures #314) and semantic search (ADR #455).
+  A public demo page, separate from the playground: a guided tour on curated public or synthetic datasets, browser-only through WASM first (#608, ADR 0047, proposed).
 - **Layout backlog (no date):** the topics paused after 0.15, planned back in by feedback (#529, #523, #480, #461, #398, #315,
   #310 and the bus topics).
 
