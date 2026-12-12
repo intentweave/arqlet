@@ -176,6 +176,8 @@ mod overview_lenses;
 mod overview_naming;
 #[path = "overview_parallel.rs"]
 mod overview_parallel;
+#[path = "overview_ports.rs"]
+mod overview_ports;
 #[path = "overview_references.rs"]
 mod overview_references;
 #[path = "overview_stats.rs"]
