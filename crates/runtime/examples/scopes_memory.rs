@@ -1717,6 +1717,120 @@ fn part_traverse(c: &Ctx) {
     }
 }
 
+/// The traversal of #586 with the demand of #612 (ADR 0044, stage 8a): a Cypher query on a scope session that demands the adjacency
+/// of the stubs it reads; the host (the indexed twin) answers, the query repeats with all blocks. Engine time (all rounds), host
+/// time and rounds are separate. Queries that the executor refuses are reported with their error.
+#[cfg(feature = "query")]
+fn part_traverse_query(c: &Ctx) {
+    let h = &c.h;
+    let Some(root) = h
+        .tree_roots
+        .iter()
+        .copied()
+        .find(|r| (2_500..=3_500).contains(&h.sub_size[*r as usize]))
+    else {
+        return;
+    };
+    let mem = h.descendants(root, None);
+    let mut rng = Rng(11);
+    let mut s = opened(
+        h,
+        json!({"kind": "subtree", "root": h.nodes[root as usize].id}),
+        json!({"layout": "defer", "scene": false}),
+    );
+    let picks: Vec<u32> = (0..64).map(|_| mem[rng.below(mem.len())]).collect();
+    let hub = h.nodes[h.hubs[0] as usize].id.clone();
+    type Make = Box<dyn Fn(&str) -> String>;
+    let cases: Vec<(&str, bool, Make)> = vec![
+        (
+            "one hop",
+            false,
+            Box::new(|id| format!("MATCH (n {{id: '{id}'}})-[r]-(m) RETURN count(r) AS c")),
+        ),
+        (
+            "var-length 1..2",
+            false,
+            Box::new(|id| {
+                format!("MATCH (n {{id: '{id}'}})-[*1..2]-(m) RETURN count(DISTINCT m) AS c")
+            }),
+        ),
+        (
+            "var-length 1..3",
+            false,
+            Box::new(|id| {
+                format!("MATCH (n {{id: '{id}'}})-[*1..3]-(m) RETURN count(DISTINCT m) AS c")
+            }),
+        ),
+        (
+            "shortestPath to a member",
+            true,
+            Box::new(|id| {
+                format!("MATCH p = shortestPath((a {{id: '{id}'}})-[*..6]-(b {{id: '{}'}})) RETURN length(p) AS l", id)
+            }),
+        ),
+    ];
+    for (name, _, make) in &cases {
+        for (label, ids) in [
+            (
+                "ordinary member",
+                picks
+                    .iter()
+                    .map(|i| h.nodes[*i as usize].id.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            ("hub", vec![hub.clone()]),
+        ] {
+            let mut runs = Vec::new();
+            let reps = if label == "hub" { 3 } else { c.reps.max(10) };
+            for k in 0..reps {
+                let id = ids[k % ids.len()].replace('\'', "");
+                let other = h.nodes[picks[(k + 7) % 64] as usize].id.replace('\'', "");
+                let q = if *name == "shortestPath to a member" {
+                    format!("MATCH p = shortestPath((a {{id: '{id}'}})-[*..6]-(b {{id: '{other}'}})) RETURN length(p) AS l")
+                } else {
+                    make(&id)
+                };
+                let mut blocks: Vec<Value> = Vec::new();
+                let mut out = Served::default();
+                for round in 0..60u64 {
+                    let req = json!({"op": "query", "query": q, "demand": {"structure": true}, "blocks": blocks, "round": round, "storeRevision": 1});
+                    let i0 = instructions();
+                    let t = Instant::now();
+                    let a = s.run_value(&req);
+                    out.engine_ms += t.elapsed().as_secs_f64() * 1e3;
+                    if let (Some(a0), Some(a1)) = (i0, instructions()) {
+                        out.minstr += (a1 - a0) as f64 / 1e6;
+                    }
+                    out.rounds += 1;
+                    if a["error"] == "demand" {
+                        let t = Instant::now();
+                        let new = h.answer(&a["demand"]["blocks"], &json!(1));
+                        out.host_ms += t.elapsed().as_secs_f64() * 1e3;
+                        blocks.extend(new);
+                        continue;
+                    }
+                    out.answer = json!({"ok": a["ok"], "error": a["error"], "rows": a["rows"]});
+                    break;
+                }
+                runs.push(out);
+            }
+            let first = runs[0]
+                .answer
+                .to_string()
+                .chars()
+                .take(200)
+                .collect::<String>();
+            report(
+                "traverse-query",
+                &format!("{name}, {label}"),
+                "demand",
+                &runs,
+                json!({"firstAnswer": first}),
+            );
+        }
+    }
+}
+
 /// The block-building cost of `referenceBlocks` itself (the graph travels in the request), against the indexed host.
 fn part_reference(c: &Ctx) {
     let h = &c.h;
@@ -1819,6 +1933,8 @@ fn ops(reps: usize, parts: &str) {
     }
     if want("traverse") {
         part_traverse(&c);
+        #[cfg(feature = "query")]
+        part_traverse_query(&c);
     }
 }
 
