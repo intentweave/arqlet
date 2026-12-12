@@ -111,11 +111,23 @@ fn round(store: &SharedViewStore, source: u64) -> (usize, usize) {
     (open, live())
 }
 
+/// The only `#[test]` of this binary: the counter is process-wide, so a second test running beside it would add to it and break
+/// every bound below.
 #[test]
 fn live_heap_returns_to_the_source_after_lens_views_close() {
     let text = request();
-    // The request's text is held until the source is open; what the process held without it is the baseline.
-    let before_open = live() - text.len();
+    // Warm-up: a first source opens, draws and closes, so what the process keeps for good (lazily built tables, the allocator's
+    // own bookkeeping) is in the baseline and is not counted against the second.
+    {
+        let warm = SharedViewStore::with_limit(None);
+        let id = parse(&warm.open_source(&text))["source"].as_u64().unwrap();
+        round(&warm, id);
+        assert!(warm.close_source(id));
+    }
+    // The request's text is held until the source is open. `capacity` is what the allocator counted for it (a `String` may hold
+    // more than its length), so subtracting it leaves what the process held without the text; `text` is one allocation, so the
+    // subtraction cannot underflow.
+    let before_open = live() - text.capacity();
     let store = SharedViewStore::with_limit(None);
     let source = parse(&store.open_source(&text))["source"].as_u64().unwrap();
     drop(text);
@@ -124,6 +136,10 @@ fn live_heap_returns_to_the_source_after_lens_views_close() {
 
     let (open, closed) = round(&store, source);
     eprintln!("before {before_open} source {source_alone} open {open} closed {closed}");
+    assert!(
+        open > source_alone,
+        "the views hold nothing: {open} B <= {source_alone} B"
+    );
     let own = open - source_alone;
     assert!(
         own > source_alone / 20,
@@ -136,18 +152,21 @@ fn live_heap_returns_to_the_source_after_lens_views_close() {
         closed.abs_diff(source_alone) <= bound,
         "closed {closed} B, source alone {source_alone} B, bound {bound} B (open {open} B)"
     );
-    // Repeating does not accumulate: the next rounds end where the first did.
+    // Repeating does not accumulate: each round ends where the one before ended (measured drift: 1.4 KB).
+    let mut previous = closed;
     for _ in 0..2 {
         let (_, again) = round(&store, source);
         assert!(
-            again.abs_diff(closed) <= bound,
-            "round ends at {again} B, the first at {closed} B"
+            again.abs_diff(previous) <= 4 * 1024,
+            "round ends at {again} B, the one before at {previous} B"
         );
+        previous = again;
     }
     assert!(store.close_source(source));
     let after = live();
+    eprintln!("after closeSource {after}");
     assert!(
-        after <= before_open + 64 * 1024,
+        after <= before_open + 8 * 1024,
         "closing the source leaves {after} B against {before_open} B before opening"
     );
 }

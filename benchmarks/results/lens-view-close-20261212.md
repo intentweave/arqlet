@@ -3,7 +3,7 @@
 Provisional; single runs, synthetic data only. Live heap is load independent; RSS and footprint are not.
 
 - Machine: Apple M3, 16 GB, macOS 27.2.1, rustc 1.99.0, load average 11 to 23 during the runs (other agents compiling and testing), so RSS and footprint are indicative.
-- Revision: 85f10f41 (`lens-view-rss`, on origin/main 676987c5, which already holds the #554 fix of PR #561: `close_view` drops what the source derived when the last lens view closes). This change adds only the test below.
+- Revision: 85f10f41 (`lens-view-rss`, on origin/main 676987c5, which already holds the #554 fix of PR #561: `close_view` drops what the source derived when the last lens view closes). This change adds only the test below (test at 85f10f41, tightened afterwards in the commit that follows it).
 - n = 3 runs of `target/fast/examples/lens_memory 40000 tree,kind,both` (fast profile, its own counting allocator, 40,000 nodes, 60,000 edges, seed fixed, three lens views). Figures are differences to the state before opening, in MB.
 
 ## Breakdown of what stays after the last lens view closes
@@ -14,7 +14,7 @@ Provisional; single runs, synthetic data only. Live heap is load independent; RS
 
 ## Acceptance test
 
-`crates/runtime/tests/lens_close_heap.rs` (a test binary of its own with a counting global allocator; requests through `SharedViewStore`, the layer behind the Node adapter's `openSource`, `openView`, `view.overview`, `closeView`): 4,000 leaf nodes, 6,000 edges, three lens views laid out and closed, three rounds. Bound: live heap after close within 2 % of the source alone, each further round within 2 % of the first, and after `closeSource` not above the starting heap plus 64 KB.
+`crates/runtime/tests/lens_close_heap.rs` (a test binary of its own with a counting global allocator; requests through `SharedViewStore`, the layer behind the Node adapter's `openSource`, `openView`, `view.overview`, `closeView`): 4,000 leaf nodes, 6,000 edges, three lens views laid out and closed, three rounds. Bound: live heap after close within 2 % of the source alone, each further round within 4 KB of the one before, and after `closeSource` not above the baseline plus 8 KB. The baseline is taken after a warm-up source (open, draw, close), with the request text subtracted. Run in the fast, `ci-test` (as CI) and debug profiles: all pass, the same figures (to 3 B).
 
 | step | live heap (bytes) |
 |---|---|
@@ -22,7 +22,7 @@ Provisional; single runs, synthetic data only. Live heap is load independent; RS
 | three lens views laid out | 7,411,397 |
 | after close, with the fix | 3,307,493 (+1,424) |
 | after close, `release_derived` disabled | 6,344,887 (test fails) |
-| after `closeSource` | 22,750 (baseline 124,538, the harness) |
+| after `closeSource` | 22,750 (settled baseline after the warm-up: 20,742, +2,008) |
 
 The test passes in the fast and the debug profile.
 
@@ -36,4 +36,4 @@ The test passes in the fast and the debug profile.
 | source closed | 0 | 163.6 / 162.3 / 171.4 | 159 / 157 / 167 |
 | after `malloc_zone_pressure_relief` (the macOS trim of `trimMemory`) | 0 | 163.6 / 162.3 / 171.4 | 159 / 157 / 167 |
 
-macOS does not give the memory back: with the heap at 0, RSS and footprint are unchanged by the trim. Read `heapBytes`, not RSS. On Linux glibc `trimMemory()` (`malloc_trim`) returns it: about 190 to 200 MB to 15 to 27 MB (`rss-554-linux-20261211.md`, measured there, not here). The engine does not trim by itself; the host calls `trimMemory()`.
+On this machine, in this measurement, macOS does not give the memory back: with the heap at 0, RSS and footprint are unchanged by the trim. Read `heapBytes`, not RSS. On Linux glibc `trimMemory()` (`malloc_trim`) returns it: about 190 to 200 MB to 15 to 27 MB (`rss-554-linux-20261211.md`, measured there, not here). The engine does not trim by itself; the host calls `trimMemory()`.
