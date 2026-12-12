@@ -978,6 +978,9 @@ pub(crate) fn check_lens_owned(name: &str, definition: Value) -> Result<(), Stri
     resolve_lens(&json!({"lens": name}), None, Some((name, definition))).map(|_| ())
 }
 
+/// What the host holds of the last answer's data: the flags of `edgeData`, `containerStats`, `edgeIds` and `shownBy`, and the leaf box.
+type EdgeData = (bool, bool, bool, bool, Option<(f64, f64)>);
+
 /// Provisional (#376): the places (`x`, `y`, `r`, as answered) of an overview's last layout, as numbers (a JSON value of them costs
 /// about 32 bytes a number).
 #[derive(Clone, Default, PartialEq)]
@@ -1881,6 +1884,18 @@ fn merge_parallel_edges(o: &mut Overview) {
             }
         }
     }
+    if let (Some(table), true) = (&o.edge_kinds, o.edge_kind.is_some()) {
+        // Keep only the kinds a remaining edge uses, in order of first use.
+        let mut used: Vec<String> = Vec::new();
+        let mut at: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        for k in &mut kinds {
+            *k = *at.entry(*k).or_insert_with(|| {
+                used.push(table[*k as usize].clone());
+                used.len() as u32 - 1
+            });
+        }
+        o.edge_kinds = Some(used);
+    }
     if o.edge_kind.is_some() {
         o.edge_kind = Some(kinds);
         o.edge_weight = weights.iter().any(|&w| w > 1).then_some(weights);
@@ -2075,7 +2090,7 @@ pub struct OverviewSession {
     clustering: (u64, bool),
     /// The cluster options and the positions (`x`, `y`, `r`, as answered) of the last layout, and whether it was
     /// answered with the edges' data and with the containers' stats (`edgeData`, `containerStats`).
-    last: Option<(Value, Places, (bool, bool, bool, bool))>,
+    last: Option<(Value, Places, EdgeData)>,
     /// The numbers of the last answer to a request with `columns: true`; dropped by the next request.
     columns: Option<crate::columns::OverviewColumns>,
     /// Provisional (ADR 0034): the lenses (name → `groups`) the last request that gave `lenses` registered.
@@ -2326,8 +2341,12 @@ impl OverviewSession {
                 (None, Some((ids, parents))) => (ids, parents),
                 (None, None) => return None,
             };
-        Some(json!({"key": key, "last": last.json(),
-            "flags": [flags.0, flags.1, flags.2, flags.3], "ids": ids.to_vec(), "parents": parents}))
+        let mut state = json!({"key": key, "last": last.json(),
+            "flags": [flags.0, flags.1, flags.2, flags.3], "ids": ids.to_vec(), "parents": parents});
+        if let Some((w, h)) = flags.4 {
+            state["leafBox"] = json!([w, h]);
+        }
+        Some(state)
     }
 
     /// Provisional (#430): the session of `export_state` again on `graph` (the graph the state was made on; the caller checks it).
@@ -2342,7 +2361,14 @@ impl OverviewSession {
         let graph = checked_arc(graph)?;
         let flags = state["flags"].as_array().ok_or_else(bad)?;
         let flag = |i: usize| flags.get(i).and_then(Value::as_bool).ok_or_else(bad);
-        let flags = (flag(0)?, flag(1)?, flag(2)?, flag(3)?);
+        let leaf_box = match state.get("leafBox") {
+            None | Some(Value::Null) => None,
+            Some(b) => Some((
+                b[0].as_f64().ok_or_else(bad)?,
+                b[1].as_f64().ok_or_else(bad)?,
+            )),
+        };
+        let flags = (flag(0)?, flag(1)?, flag(2)?, flag(3)?, leaf_box);
         let ids: Vec<String> = serde_json::from_value(state["ids"].clone()).map_err(|_| bad())?;
         let parents: Vec<Option<usize>> =
             serde_json::from_value(state["parents"].clone()).map_err(|_| bad())?;
@@ -2665,6 +2691,7 @@ impl OverviewSession {
             flag_of(v, "containerStats")?,
             flag_of(v, "edgeIds")?,
             flag_of(v, "shownBy")?,
+            leaf_box_of(v)?,
         );
         let same_clusters = new_graph.is_none()
             && !cut_now

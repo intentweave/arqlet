@@ -1,7 +1,7 @@
 # ADR 0034: Overview lenses: several viewpoints on the same model
 
 Date: 2026-12-02.
-Status: proposed. Provisional (section 13, the containment mode, is proposed until the default is decided); step 1 (named lenses and switching), step 2 (focus), step 3 (cut depth), multiple membership (#376) and lenses as views over a source with a snapshot each (section 7, #430) are built, the rest is not. Builds on the overview
+Status: proposed. Provisional (section 13, the containment mode, is proposed until the default is decided); step 1 (named lenses and switching), step 2 (focus), step 3 (cut depth), multiple membership (#376), lenses as views over a source with a snapshot each (section 7, #430) and the boxes level of section 14 (`leafShape: "box"`, #532, opt-in) are built, the rest is not. Builds on the overview
 (`groups`, `start.carry`, #239), group ids (`GroupStep`, `compressGroups`, `shownBy`, #355) and
 [ADR 0033](0033-shared-source-many-views.md) (shared source, many views).
 
@@ -415,6 +415,8 @@ A container's level cannot be deeper than its ancestors' (a level 3 container in
 - The arrangement code is unchanged: a box enters the existing separation as the disc that encloses it (its half diagonal). The boxes cannot overlap, and the packing is looser than a rectangle packing would give. Rectangle-aware separation is a later, separate step (question 4); changing it would change the arrangement of defaults and is not part of this one.
 - Parallel edges between two boxes are merged with a count in `edgeWeight` (the same field the cut uses). As in section 10, `edgeWeight` is set only when `edgeData` is on, so the count of a merged box edge is in the answer only then. Decided by the owner (2026-12-10): `leafShape: "box"` turns `edgeData` on when the request does not set it, so a merged edge arrives with its count by default; an explicit `edgeData: false` is honoured and gives box edges without a count (explicit configuration is always allowed). Defaults of every other request are unchanged, since the implied value applies only with `leafShape: "box"`.
 - Tests: default requests byte-identical (stored fingerprints and `overview_lenses::`); box answers identical for threads 1 and 4; `focus`, `carry`, `carryFrom` and `expand` with boxes; and the same request answered the same by the runtime, the WASM engine client and a backend session (all three modes through `dispatch`). No performance claim; a measurement would come with the step.
+- `levels` (a level per container), level 3 and level 4 as a layered view over a scope, and `rules` follow in that order. Rules can come first if a customer needs them first: they need no drawing change.
+
 **Acceptance criteria of the first step (requests and answers).** Each is a request to `dispatch` (operation `overview`, alone or in a session, or through a lens view) and a property of the answer. The expected values come from the test's own graph (its node and edge lists, written by hand), never from a second run of the engine. A graph for all of them: a container `c` of four members `a`, `b`, `d`, `e`, a root node `o` outside, the edges `a->b` twice (two ids), `b->a`, `b->d`, `d->a` (a cycle `a, b, d`), `e->e` (self-loop) and `a->o`.
 
 1. *No ports, rows or bends.* `{op: "overview", graph, leafShape: "box"}` answers with `boxWidth[i] = 40` and `boxHeight[i] = 24` for the four members and `o`, 0 for `c`; `r[i]` is `round(hypot(40, 24) / 2, 2)` (23.32) for them; and the answer has no key of a routed drawing (`routes`, `ports`, `rows`, `points`): its edges are the pairs of `edges`, drawn straight by the host. With `options: {boxWidth: 60, boxHeight: 10}` the columns say 60 and 10 and `r` is `round(hypot(60, 10) / 2, 2)`.
@@ -424,8 +426,6 @@ A container's level cannot be deeper than its ancestors' (a level 3 container in
 5. *Unset is unchanged.* A request without `leafShape`, with `"disc"` and with `null` answers byte for byte as before (the stored overview digests and the fingerprints; no `boxWidth`, `boxHeight` or `edgeWeight` appears that was not there). With `leafShape: "box"` an unset `edgeData` is on (`edgeWeight` present), and an explicit `edgeData: false` is honoured (the merged edges, no `edgeWeight`).
 6. *Native equals WASM.* The same requests give the same answers on the native build and in the WASM engine (`tools/platform-parity.mjs`), and for `threads` 1 and 4. The same request is answered the same by `dispatch`, by an `EngineSession` (the backend's session and the WASM engine's) and through a lens view.
 7. *Refusals say why.* `leafShape: "square"`, `options.boxWidth` of 0 or a string, `boxWidth` without `leafShape: "box"`, `nodeRadius` or `edgeIds` with `leafShape: "box"`: each is `ok: false` with an error naming the key.
-
-- `levels` (a level per container), level 3 and level 4 as a layered view over a scope, and `rules` follow in that order. Rules can come first if a customer needs them first: they need no drawing change.
 
 **Open questions, each with a recommendation.**
 

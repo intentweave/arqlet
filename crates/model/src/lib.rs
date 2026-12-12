@@ -4645,7 +4645,7 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub box_width: Option<Vec<f64>>,
-    /// Provisional (#532): the height of each node's box, as `box_width`.
+    /// Provisional (#532): the height of each node's box, as `boxWidth`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub box_height: Option<Vec<f64>>,
@@ -5837,7 +5837,7 @@ pub struct OverviewLayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub box_width: Option<f64>,
-    /// Provisional (#532): the height of a leaf's box (24), as `box_width`.
+    /// Provisional (#532): the height of a leaf's box (24), as `boxWidth`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub box_height: Option<f64>,

@@ -66,7 +66,7 @@ busLines?: Array<OverviewBusLine>, stats: OverviewStats,
  */
 boxWidth?: Array<number>,
 /**
- * Provisional (#532): the height of each node's box, as `box_width`.
+ * Provisional (#532): the height of each node's box, as `boxWidth`.
  */
 boxHeight?: Array<number>,
 /**

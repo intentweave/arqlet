@@ -81,7 +81,7 @@ containment?: OverviewContainment,
  */
 boxWidth?: number,
 /**
- * Provisional (#532): the height of a leaf's box (24), as `box_width`.
+ * Provisional (#532): the height of a leaf's box (24), as `boxWidth`.
  */
 boxHeight?: number,
 /**

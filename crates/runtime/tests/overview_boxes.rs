@@ -176,7 +176,7 @@ fn unset_disc_and_null_answer_as_before() {
 }
 
 #[test]
-fn a_session_opens_a_container_as_boxes_and_nothing_else_moves() {
+fn a_session_opens_a_container_as_boxes_and_directions_outside_carry() {
     let mut session = EngineSession::new();
     let first = session.run_value(&request(json!({"nodeBudget": 2})));
     assert_eq!(first["ok"], true, "{first}");
@@ -196,7 +196,11 @@ fn a_session_opens_a_container_as_boxes_and_nothing_else_moves() {
         (o["y"][n].as_f64().unwrap() - o["y"][c].as_f64().unwrap())
             .atan2(o["x"][n].as_f64().unwrap() - o["x"][c].as_f64().unwrap())
     };
-    let turned = (angle(&before, b_c, b_o) - angle(after, a_c, a_o)).abs();
+    let diff = angle(&before, b_c, b_o) - angle(after, a_c, a_o);
+    // Wrapped into [-pi, pi): near the cut of atan2 the raw difference is about 2 pi for a tiny turn.
+    let turned = ((diff + std::f64::consts::PI).rem_euclid(2. * std::f64::consts::PI)
+        - std::f64::consts::PI)
+        .abs();
     assert!(turned < 0.05, "o turned by {turned} rad around c");
     // Members lie inside the disc of `c`; no two overlap.
     assert_eq!(after["stats"]["overlaps"], 0);
@@ -287,4 +291,89 @@ fn bad_requests_are_refused_with_the_key_named() {
         "nodeRadius",
     );
     refused(json!({"leafShape": "box", "edgeIds": true}), "edgeIds");
+}
+
+#[test]
+fn a_node_budget_keeps_direction_and_counts_on_a_wider_case() {
+    // A container `c` of `m0..m5` in a ring with a parallel pair and a self-loop, and `o` outside.
+    let node = |id: &str, parent: Option<&str>| json!({"id": id, "kind": "fn", "label": id, "parentId": parent});
+    let edge =
+        |id: &str, s: &str, t: &str| json!({"id": id, "kind": "call", "source": s, "target": t});
+    let mut nodes = vec![node("c", None), node("o", None)];
+    for i in 0..6 {
+        nodes.push(node(&format!("m{i}"), Some("c")));
+    }
+    let list = vec![
+        edge("x0", "m0", "m1"),
+        edge("x1", "m0", "m1"),
+        edge("x2", "m1", "m2"),
+        edge("x3", "m2", "m3"),
+        edge("x4", "m3", "m4"),
+        edge("x5", "m4", "m5"),
+        edge("x6", "m5", "m0"),
+        edge("x7", "m2", "o"),
+        edge("x8", "m3", "o"),
+        edge("x9", "o", "m5"),
+        edge("x10", "m4", "m4"),
+    ];
+    let g = json!({"nodes": nodes, "edges": list});
+    let ask = |budget: Option<u64>| {
+        let mut r = json!({"op": "overview", "graph": g, "options": {"communities": 0}, "leafShape": "box"});
+        if let Some(b) = budget {
+            r["nodeBudget"] = json!(b);
+        }
+        answer(&r)
+    };
+    let key = |a: &str, b: &str| (a.to_string(), b.to_string());
+    // Whole: the weights add up to the 11 edges, the parallel pair is one with 2 and the self-loop stays one.
+    let whole = ask(None);
+    let w = edges(&whole);
+    assert_eq!(w.values().sum::<u64>(), 11);
+    assert_eq!(w[&key("m0", "m1")], 2);
+    assert_eq!(w[&key("m4", "m4")], 1);
+    assert_eq!(whole["stats"]["edges"].as_u64().unwrap() as usize, w.len());
+    // Shut: the two edges from members to `o` are one edge c->o with 2, `o->m5` is o->c, the inner ones are inside `c`.
+    let shut = ask(Some(2));
+    assert_eq!(ids(&shut).len(), 2);
+    let s = edges(&shut);
+    assert_eq!(s.get(&key("c", "o")), Some(&2), "{s:?}");
+    assert_eq!(s.get(&key("o", "c")), Some(&1), "{s:?}");
+    assert_eq!(shut["stats"]["edges"].as_u64().unwrap() as usize, s.len());
+}
+
+#[test]
+fn threads_one_and_four_answer_byte_identically() {
+    for extra in [
+        json!({"leafShape": "box"}),
+        json!({"leafShape": "box", "nodeBudget": 2}),
+        json!({"leafShape": "box", "edgeData": false}),
+    ] {
+        let mut one = extra.clone();
+        one["threads"] = json!(1);
+        let mut four = extra.clone();
+        four["threads"] = json!(4);
+        assert_eq!(
+            dispatch(&request(one).to_string()),
+            dispatch(&request(four).to_string()),
+            "{extra}"
+        );
+    }
+}
+
+#[test]
+fn positions_only_after_another_leaf_shape_answers_full_data() {
+    let mut session = EngineSession::new();
+    let first = session.run_value(&request(json!({"edgeData": true})));
+    assert_eq!(first["ok"], true, "{first}");
+    let ask = json!({"op": "overview", "options": {"communities": 0},
+        "leafShape": "box", "edgeData": true, "positionsOnly": true, "start": {"carry": true}});
+    let second = session.run_value(&ask);
+    assert_eq!(second["ok"], true, "{second}");
+    let o = &second["overview"];
+    assert!(o.get("positionsOnly").is_none(), "{o}");
+    assert_eq!(edges(o), expected());
+    assert_eq!(o["boxWidth"][at(o, "a")], 40.0);
+    // The same leaf shape again may answer positions only.
+    let third = session.run_value(&ask);
+    assert_eq!(third["overview"]["positionsOnly"], true, "{third}");
 }
