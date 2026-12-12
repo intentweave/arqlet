@@ -337,6 +337,46 @@ fn focus_carry_and_expand_work_on_a_containment_lens() {
 }
 
 #[test]
+fn cycles_self_loops_and_parallel_edges_across_containers() {
+    let extra = |graph: &mut Value, pairs: &[(&str, &str, &str)]| {
+        for (id, s, t) in pairs {
+            graph["edges"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": id, "kind": "call", "source": s, "target": t}));
+        }
+    };
+    let cross = [
+        ("self", "t0m0n0", "t0m0n0"),
+        ("par1", "t0m0n0", "t1m0n0"),
+        ("par2", "t0m0n0", "t1m0n0"),
+        ("back", "t1m0n0", "t0m0n0"),
+        ("far", "t1m0n0", "t2m1n3"),
+        ("close", "t2m1n3", "t0m0n0"),
+    ];
+    let mut graph = tree();
+    extra(&mut graph, &cross);
+    let plain = run(json!({"op": "overview", "graph": graph, "options": {"communities": 0}}));
+    let got = run(json!({"op": "overview", "graph": graph, "options": {"containment": true}}));
+    assert_eq!(got, plain);
+    // In an oversized container the same edges are answered (aggregated inside communities, so fewer, never none).
+    let mut mixed = mixed();
+    extra(
+        &mut mixed,
+        &[
+            ("l", "b0-1", "b0-1"),
+            ("p1", "s1", "b0-1"),
+            ("p2", "s1", "b0-1"),
+            ("q", "b0-1", "s1"),
+        ],
+    );
+    let split = run(json!({"op": "overview", "graph": mixed, "nodeBudget": 40,
+        "expand": ["big", "small"], "options": {"containment": {"split": 40}}}));
+    assert!(!communities(&split).is_empty());
+    assert!(split["overview"]["stats"]["edges"].as_u64().unwrap() > 0);
+}
+
+#[test]
 fn a_lens_set_with_derived_data_round_trips() {
     let store = SharedViewStore::default();
     let opened: Value = serde_json::from_str(
