@@ -1,34 +1,27 @@
-// The grouping selector of the cluster overview (issue #530, ADR 0034): the default lens is the containment, and two example lenses
-// (communities, by kind) switch on the same graph through the overview session, with the places carried over. The expected values
-// come from the graph below (its containers and its kinds), not from the engine. Run in two of the deployment modes: the WASM
-// engine with a resident session (browser mode) and the native `layout-command`, one process per request, no session (backend
-// mode; the playground's backend runs the same command). The page itself needs a browser: `browser-checks/overview-grouping.mjs`.
+// The grouping selector of the cluster overview (issue #530, ADR 0034 sections 1 and 13): the default lens is the containment, and
+// four lenses change the picture on the playground's own default example (the synthetic code index `code-10000`: `benchmarks/overview/
+// generate.py --nodes 10000 --seed 1`): the containment split at 20, the call graph's communities across the containers, one group per
+// top-level container, one per kind. The expected values come from the graph (its containers, their children, its kinds), not from
+// the engine. Run in two of the deployment modes: the WASM engine with a resident session (browser mode) and the native
+// `layout-command`, one process per request (backend mode). The page itself needs a browser: `browser-checks/overview-grouping.mjs`.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync, readFileSync, mkdtempSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {createEngine} from '@arqlet/engine-client/wasm-client.js';
 import {createOverviewSession} from '@arqlet/engine-client/session.js';
-import {groupingRequest, carryPlaces, leafKinds, leafGroups, containmentRoots, GROUPINGS} from './grouping.js';
+import {groupingRequest, lensGraph, carryPlaces, containmentRoots, flatGroups, flatGraph, topOf, GROUPINGS, FLAT, FINE_SPLIT, DEFAULT_SPLIT} from './grouping.js';
 
-// Three top containers; `big` has 150 leaves (above the default split of 120) in two dense halves, the others hold one of each kind.
-function graph() {
-  const nodes = [], edges = [];
-  for (const id of ['front', 'back', 'big']) nodes.push({id, kind: 'deployment', label: id, parentId: null});
-  for (const top of ['front', 'back']) {
-    for (const kind of ['service', 'queue', 'database']) nodes.push({id: `${top}/${kind}`, kind, label: `${top} ${kind}`, parentId: top});
-    edges.push({id: `${top}-sq`, kind: 'call', source: `${top}/service`, target: `${top}/queue`});
-  }
-  edges.push({id: 'cross', kind: 'call', source: 'front/service', target: 'back/service'});
-  for (let i = 0; i < 150; i++) {
-    nodes.push({id: `big/${i}`, kind: i % 2 ? 'service' : 'job', label: `big ${i}`, parentId: 'big'});
-    // Two halves of 75 that call within themselves, one edge between them.
-    const half = i < 75 ? 0 : 75;
-    for (const step of [1, 7, 13]) edges.push({id: `big-${i}-${step}`, kind: 'call', source: `big/${i}`, target: `big/${half + ((i - half + step) % 75)}`});
-  }
-  edges.push({id: 'big-bridge', kind: 'call', source: 'big/0', target: 'big/75'});
-  return {nodes, edges};
+/** The playground's default overview example, generated as `build.sh` does (never a private graph). */
+function codeIndex() {
+  const dir = mkdtempSync(join(tmpdir(), 'arqlet-grouping-'));
+  const out = join(dir, 'code-10000.json');
+  const made = spawnSync('python3', [fileURLToPath(new URL('../../benchmarks/overview/generate.py', import.meta.url)), '--nodes', '10000', '--seed', '1', '--out', out], {encoding: 'utf8'});
+  assert.equal(made.status, 0, made.stderr);
+  return JSON.parse(readFileSync(out, 'utf8'));
 }
 
 const engine = existsSync(new URL('./generated/arqlet.wasm', import.meta.url))
@@ -51,83 +44,113 @@ const modes = [
 test('some deployment mode is available', () => assert.ok(modes.length > 0, 'neither generated/arqlet.wasm nor target/fast/layout-command exists: run apps/playground/build.sh'));
 
 const ids = overview => Array.from(overview.ids);
-const clusters = overview => ids(overview).filter((_, i) => Array.from(overview.parent).includes(i));
+const clustersOf = overview => { const parents = new Set(Array.from(overview.parent)); return ids(overview).filter((_, i) => parents.has(i)); };
 const rootsOf = overview => ids(overview).filter((_, i) => overview.parent[i] < 0).sort();
+const options = {nodeRadius: 4, gap: 2, padding: 6, charge: 0.05, gravity: 0.1, communities: 120};
 
-for (const {name, run} of modes) for (const options of [{communities: 120}, {}]) {
-  const given = Object.keys(options).length ? 'with communities' : 'without communities (the default path)';
-  test(`${name}, ${given}: containment is the default grouping, communities and kinds switch on the same graph`, async () => {
-    const g = graph();
+/** Lays `name` out as the page does: on the lens's graph, the lens given, the places carried over from `previous` by id. */
+async function lay(session, g, name, previous) {
+  const start = previous ? {start: {nodes: carryPlaces(previous)}} : {};
+  const answer = await session.open(lensGraph(name, g), {options, ...groupingRequest(name, g), ...start});
+  assert.equal(answer.ok, true, answer.error);
+  return answer.overview;
+}
+
+const g = codeIndex();
+const parents = new Set(g.nodes.map(n => n.parentId).filter(Boolean));
+const leaves = g.nodes.filter(n => !parents.has(n.id));
+const childCount = new Map();
+for (const n of g.nodes) if (n.parentId) childCount.set(n.parentId, (childCount.get(n.parentId) ?? 0) + 1);
+
+test('the example has what the lenses need: containers above and below both splits, and leaves of one kind', () => {
+  const counts = [...childCount.values()];
+  assert.ok(counts.some(c => c > DEFAULT_SPLIT), 'a container above the default split');
+  assert.ok(counts.some(c => c > FINE_SPLIT && c <= DEFAULT_SPLIT), 'a container the finer split divides and the default does not');
+  assert.ok(leaves.filter(n => n.kind === 'symbol').length > 0.9 * leaves.length, 'almost all leaves are symbols (why the old kind lens looked like containment)');
+});
+
+for (const {name: mode, run} of modes) {
+  test(`${mode}: every lens gives another hierarchy than the default on the example, and the places carry by id`, async () => {
     const session = createOverviewSession(run);
-    const opened = await session.open(g, {options});
-    assert.equal(opened.ok, true, opened.error);
+    const base = await lay(session, g, '');
+    // The default: the containment, divided above 120 only.
+    assert.deepEqual(rootsOf(base), containmentRoots(g));
+    const baseClusters = new Set(clustersOf(base));
+    const dividedIn = o => { const of = new Set(ids(o).filter(i => i.startsWith('community:')).map(i => i.split(':')[1])); return [...childCount].filter(([id]) => of.has(id)); };
+    const baseDivided = new Set(dividedIn(base).map(([id]) => id));
+    for (const [id, c] of childCount) assert.equal(baseDivided.has(id) || c <= DEFAULT_SPLIT, true, `${id} (${c} children) is divided`);
+    for (const [id, c] of childCount) if (c <= DEFAULT_SPLIT) assert.ok(!baseDivided.has(id), `${id} (${c} children) is not`);
 
-    // 1. Containment (no lens): the top clusters are the graph's top containers; only `big` (150 > 120) is divided.
-    const a = opened.overview;
-    assert.ok(clusters(a).length > 0);
-    assert.deepEqual(rootsOf(a), containmentRoots(g));
-    assert.ok(ids(a).some(id => id.startsWith('community:big:')), 'the container above the split is divided');
-    assert.ok(!ids(a).some(id => id.startsWith('community:front')), 'a container under the split is not');
-    for (const known of ['front', 'back', 'big', 'front/service']) assert.ok(ids(a).includes(known), `${known} keeps its identity`);
+    // Containment, split at 20: the same roots, every container above 20 children divided, so more communities than the default.
+    const fine = await lay(session, g, 'fine', base);
+    assert.deepEqual(rootsOf(fine), containmentRoots(g));
+    // (Above 20 a container is divided where its calls fall into several communities; a container of 20 or fewer never is.)
+    for (const [id, c] of childCount) if (c <= FINE_SPLIT) assert.ok(!dividedIn(fine).some(([d]) => d === id), `${id}: ${c} children`);
+    for (const [id, c] of childCount) if (c > DEFAULT_SPLIT) assert.ok(dividedIn(fine).some(([d]) => d === id), `${id}: ${c} children`);
+    assert.ok(dividedIn(fine).length > dividedIn(base).length, `${dividedIn(fine).length} containers divided against ${dividedIn(base).length}`);
+    const count = o => ids(o).filter(i => i.startsWith('community:')).length;
+    assert.ok(count(fine) > count(base), `${count(fine)} communities against ${count(base)}`);
+    assert.notDeepEqual(new Set(clustersOf(fine)), baseClusters);
 
-    // 2. Communities (the old default, `containment: false`): the same graph, communities nest in `big` as before.
-    const b = (await session.layOut({options, ...groupingRequest('communities', g), start: {carry: true}}));
-    assert.equal(b.ok, true, b.error);
-    assert.ok(clusters(b.overview).length > 0);
-    assert.deepEqual(rootsOf(b.overview), containmentRoots(g));
-    assert.ok(ids(b.overview).some(id => id.startsWith('community:big:')));
-    assert.ok(b.overview.labels.every(l => typeof l === 'string' && l.length > 0), 'every cluster is named');
+    // Communities across the containers: no container of the graph is in the answer, every leaf is, and the roots are communities.
+    const communities = await lay(session, g, 'communities', fine);
+    const asked = new Set(g.nodes.filter(n => parents.has(n.id)).map(n => n.id));
+    assert.ok(ids(communities).every(i => !asked.has(i)), 'the containers (directories, files) are gone');
+    const here = new Set(ids(communities));
+    assert.ok(leaves.every(n => here.has(n.id)), 'every leaf is drawn');
+    assert.ok(rootsOf(communities).some(i => i.startsWith('community:')), 'communities are at the top');
+    assert.notDeepEqual(rootsOf(communities), containmentRoots(g));
+    // One community of the call graph holds leaves of several containers (that is the point of ignoring the containment).
+    const parentOf = new Map(g.nodes.map(n => [n.id, n.parentId]));
+    const byCommunity = new Map();
+    communities.ids.forEach((id, i) => { if (communities.parent[i] >= 0 && !asked.has(id) && !id.startsWith('community:')) { const c = communities.ids[communities.parent[i]]; { if (!byCommunity.has(c)) byCommunity.set(c, new Set()); byCommunity.get(c).add(parentOf.get(id)); } } });
+    assert.ok([...byCommunity.values()].some(files => files.size > 1), 'a community holds leaves of several files');
 
-    // 3. A domain grouping: the groups are the kinds of the leaves (the expected set comes from the graph).
-    const c = await session.layOut({options, ...groupingRequest('kind', g), start: {carry: true}});
-    assert.equal(c.ok, true, c.error);
-    assert.ok(clusters(c.overview).length > 0);
-    // The groups lie inside each container (`group:<container>:<kind>`): one per kind that occurs in it.
-    const groups = ids(c.overview).filter(id => id.startsWith('group:')).sort();
-    assert.deepEqual(groups, leafGroups(g));
-    assert.deepEqual([...new Set(groups.map(id => id.slice(id.lastIndexOf(':') + 1)))].sort(), leafKinds(g));
-    assert.deepEqual(leafKinds(g), ['database', 'job', 'queue', 'service']);
+    // One group per top-level container, over the leaves.
+    const top = await lay(session, g, 'top', communities);
+    assert.deepEqual(rootsOf(top), flatGroups('top', g));
+    assert.deepEqual(rootsOf(top), [...new Set(leaves.map(n => `group:#:${topOf(g)(n.id)}`))].sort());
+    assert.notDeepEqual(rootsOf(top), containmentRoots(g));
 
-    // 4. Back to the default: the answer of a fresh default request (the places differ with the carry, the hierarchy does not).
-    const d = await session.layOut({options, start: {carry: true}});
-    assert.equal(d.ok, true, d.error);
-    assert.deepEqual(ids(d.overview).sort(), ids(a).sort());
+    // One group per kind of leaf.
+    const kind = await lay(session, g, 'kind', top);
+    assert.deepEqual(rootsOf(kind), flatGroups('kind', g));
+    assert.deepEqual(rootsOf(kind), [...new Set(leaves.map(n => `group:#:${n.kind}`))].sort());
 
-    // 5. A switch of mode is a new session (the page opens the graph there): it continues from the places of the model by id, with
-    // the lens given in full, and then switches grouping again on that session, the lens named only.
-    const other = createOverviewSession(run);
-    const moved = await other.open(g, {options, ...groupingRequest('kind', g), start: {nodes: carryPlaces(c.overview)}});
-    assert.equal(moved.ok, true, moved.error);
-    assert.deepEqual(ids(moved.overview).filter(id => id.startsWith('group:')).sort(), leafGroups(g));
-    const back = await other.layOut({options, ...groupingRequest('communities', g), start: {carry: true}});
-    assert.equal(back.ok, true, back.error);
-    assert.deepEqual(rootsOf(back.overview), containmentRoots(g));
-    // The session has the lens already (it keeps the last set given): a request that names it only is answered as one that carries it.
-    const named = await other.layOut({options, lens: 'communities', start: {carry: true}});
-    assert.equal(named.ok, true, named.error);
-    assert.deepEqual(rootsOf(named.overview), containmentRoots(g));
-    await other.close();
+    // Every lens differs from the default by its set of clusters.
+    for (const other of [fine, communities, top, kind]) assert.notDeepEqual(new Set(clustersOf(other)), baseClusters);
+
+    // Places carry by id: every lens was laid out from the places of the one before (`start.nodes`), and the leaves are the same
+    // ids in all of them (the lenses regroup, they never rename), so a leaf continues from where it was.
+    for (const other of [base, fine, communities, top, kind]) { const have = new Set(ids(other)); assert.ok(leaves.every(n => have.has(n.id)), 'every leaf keeps its id'); }
     await session.close();
   });
 }
 
 test('the lens definitions give no key the panel sends (a key both give is refused)', () => {
-  const g = graph();
   for (const name of Object.keys(GROUPINGS)) {
-    const lens = GROUPINGS[name](g);
+    const lens = GROUPINGS[name](lensGraph(name, g), g);
     for (const key of Object.keys(lens.options ?? {})) assert.ok(!['communities', 'satellites', 'hubs', 'chains', 'busRows', 'nodeRadius', 'gap', 'padding', 'charge', 'gravity'].includes(key), `${name}: ${key}`);
   }
 });
 
-test('the default answer is the old default (containment: false) answer, whole; the communities lens keeps its hierarchy', {skip: !engine}, () => {
-  const g = graph();
-  const old = engine({op: 'overview', graph: g, options: {containment: false}});
-  const lens = engine({op: 'overview', graph: g, options: GROUPINGS.communities(g).options, });
+test('the flat lenses run on the leaves without containment, and keep the containers as the dimension `top`', () => {
+  const flat = flatGraph(g);
+  assert.equal(flat.nodes.length, leaves.length);
+  assert.ok(flat.nodes.every(n => n.parentId === null));
+  assert.ok(flat.edges.length > 0 && flat.edges.length <= g.edges.length);
+  assert.equal(flatGraph(g), flat, 'built once');
+  assert.equal(lensGraph('', g), g);
+  assert.equal(lensGraph('fine', g), g);
+  for (const name of FLAT) assert.equal(lensGraph(name, g), flat);
+  const members = flat.memberships.dimensions[0];
+  assert.equal(members.id, 'top');
+  assert.equal(members.groups.reduce((n, x) => n + x.members.length, 0), leaves.length);
+});
+
+test('the default answer is the old default (containment: false) answer for the example: same roots and containers', {skip: !engine}, () => {
+  const old = engine({op: 'overview', graph: g, options: {...options, containment: false}});
+  const plain = engine({op: 'overview', graph: g, options});
   assert.equal(old.ok, true, old.error);
-  assert.equal(lens.ok, true, lens.error);
-  // The lens also says Leiden and hubs-excluded names: the names may differ, the containers are the graph's under both.
-  assert.ok(ids(old.overview).some(id => id.startsWith('community:big:')));
-  assert.deepEqual(rootsOf(old.overview), rootsOf(lens.overview));
-  const plain = engine({op: 'overview', graph: g, options: {}});
   assert.deepEqual({...plain.overview, version: 0}, {...old.overview, version: 0}, 'the default is the old default for this graph');
 });

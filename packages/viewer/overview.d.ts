@@ -58,6 +58,10 @@ export function displayName(id: string): string;
 export function chainOf(model: OverviewModel, i: number): number[];
 /** RGB in 0..1 for the n-th top-level cluster. */
 export function clusterColour(rootOrdinal: number): [number, number, number];
+/** Provisional (ADR 0034 section 17): RGB in 0..1 for value number `k` of an answer's `colors.values` (one hue per value). */
+export function valueColour(k: number): [number, number, number];
+/** The colour of a node that has no value of the `colorBy` partition. */
+export const NO_VALUE_COLOUR: [number, number, number];
 /** Floats per shape vertex and per line or triangle vertex of `overviewBuffers`. */
 export const SHAPE_STRIDE: 11;
 export const LINE_STRIDE: 6;

@@ -9,7 +9,8 @@ import {openZoomViewer} from '@arqlet/viewer/zoom-viewer.js';
 import {coarseGraph, bloomStart} from './progressive.js';
 import {createEngineWorker} from '@arqlet/engine-client/engine.js';
 import {createOverviewSession, workerRun, httpRun} from '@arqlet/engine-client/session.js';
-import {groupingRequest as groupingRequestOf, carryPlaces, GROUPING_HINTS} from './grouping.js';
+import {groupingRequest as groupingRequestOf, carryPlaces, lensGraph, FLAT, GROUPING_HINTS} from './grouping.js';
+import {layoutOptionsFor, leafShapeRequest, colorByOption, legendOf, cssColour, partitionText} from './appearance.js';
 
 const $ = id => document.getElementById(id);
 /** Milliseconds of a move to a new layout, and of a blend between representations. */
@@ -76,6 +77,9 @@ function saveSettings() {
 const number = id => Number($(id).value);
 const limit = () => number('limit');
 
+/** The graph the grouping runs on: the loaded graph, or its leaves without containers (`lensGraph`). Same object for the same grouping. */
+const viewGraph = () => lensGraph($('grouping').value, graph);
+
 /** The engine where the mode says: the WASM worker or the backend. */
 function engine() {
   if ($('mode').value === 'backend') return backendEngine ??= httpRun('/api');
@@ -106,19 +110,19 @@ function overviewSession() {
 /** An overview of `graph`: on the graph the session has, else opening it (a continuation then sends the positions). */
 async function overviewOf(extra = {}) {
   const session = overviewSession();
-  if (overviewsGraph === graph) {
+  if (overviewsGraph === viewGraph()) {
     const result = await session.layOut(request(extra));
     lensesGiven = $('grouping').value && result.ok ? {session, graph, name: $('grouping').value} : null;
     return result;
   }
-  overviewsGraph = graph;
+  overviewsGraph = viewGraph();
   const o = model?.overview;
   // A new session has no earlier overview: a carry continues from the places of the model by id (`start.nodes`), other
   // continuations (settle, moved) from its positions; never both.
   const start = !extra.start || !o ? undefined : extra.start.carry ? {nodes: carryPlaces(o)} : {...extra.start, x: o.x, y: o.y, r: o.r};
-  const result = await session.open(graph, request({...extra, ...(start ? {start} : {})}));
+  const result = await session.open(viewGraph(), request({...extra, ...(start ? {start} : {})}));
   lensesGiven = $('grouping').value && result.ok ? {session, graph, name: $('grouping').value} : null;
-  if (!result.ok && overviewsGraph === graph) overviewsGraph = null;
+  if (!result.ok && overviewsGraph === viewGraph()) overviewsGraph = null;
   return result;
 }
 
@@ -162,7 +166,9 @@ function request(extra = {}) {
     ...(number('hub-links') > 0 ? {hubs: {minLinks: Math.round(number('hub-links'))}} : {}),
     ...($('chains').checked ? {chains: true} : {}),
     ...($('bus-rows').checked ? {busRows: true} : {})};
-  const values = {threads: 4, options, intent: {decisions: Object.fromEntries(decisions)}, ...groupingRequest(), ...extra};
+  // Leaf shape and colouring (ADR 0034 sections 14 and 17): a box gives the leaf's radius, so a disc's `nodeRadius` is not sent with it.
+  const shape = $('leaf-shape').value, colorBy = colorByOption($('color-by').value, FLAT.has($('grouping').value));
+  const values = {threads: 4, options: {...layoutOptionsFor(options, shape), ...(colorBy ? {colorBy} : {})}, ...leafShapeRequest(shape), intent: {decisions: Object.fromEntries(decisions)}, ...groupingRequest(), ...extra};
   // The level of detail travels in the config set, so that the engine checks it (a config set needs its base: without
   // one it acts in the viewer only).
   const levelOfDetail = levelOfDetailOf();
@@ -185,6 +191,26 @@ function publish(overview) {
   document.body.dataset.roots = JSON.stringify(ids.filter((_, i) => overview.parent[i] < 0));
   document.body.dataset.groups = JSON.stringify(ids.filter(id => id.startsWith('group:')));
   $('grouping-info').textContent = GROUPING_HINTS[$('grouping').value];
+  renderAppearance(overview);
+}
+
+/** The legend of the colouring and the `data-*` attributes of the appearance (read by the browser checks). */
+function renderAppearance(overview) {
+  const legend = legendOf(overview), d = document.body.dataset;
+  d.leafShape = $('leaf-shape').value;
+  d.boxes = String(overview.boxWidth ? Array.from(overview.boxWidth).filter(w => w > 0).length : 0);
+  d.edgeWeights = String(overview.edgeWeight ? Array.from(overview.edgeWeight).filter(w => w > 1).length : 0);
+  d.ports = String(overview.ports?.ids?.length ?? 0);
+  d.colorBy = overview.colors?.source ?? '';
+  d.legend = JSON.stringify(legend ? legend.map(e => e.value) : []);
+  d.purity = JSON.stringify(overview.purity ? Array.from(overview.purity.share).filter(x => x >= 0).length : 0);
+  $('legend').replaceChildren(...(legend ?? []).slice(0, 40).map(({value, colour, nodes}) => {
+    const item = document.createElement('span'), swatch = document.createElement('i');
+    item.className = 'k';
+    swatch.style.background = cssColour(colour);
+    item.append(swatch, `${value} (${nodes.toLocaleString()})`);
+    return item;
+  }), ...(legend && legend.length > 40 ? [`… and ${legend.length - 40} more values`] : []));
 }
 
 /** A new layout of the graph. The user's decisions are kept unless `fresh` (a new graph). `extra` joins the request. */
@@ -200,7 +226,7 @@ async function layOut(fresh = true, extra = {}) {
     if (fresh) overviewsGraph = null;
     // Built in steps: a rough overview of the top levels first, shown at once, while the whole one is laid out.
     let rough = null;
-    const cut = fresh && $('progressive').checked && !$('grouping').value ? coarseGraph(graph, {limit: 600, radius: number('node-radius')}) : null;
+    const cut = fresh && $('progressive').checked && !$('grouping').value && $('leaf-shape').value === 'disc' && !$('color-by').value ? coarseGraph(graph, {limit: 600, radius: number('node-radius')}) : null;
     if (cut) {
       const quick = await execute({op: 'overview', graph: cut.graph, options: request().options, radii: cut.radii, threads: 4});
       if (ticket !== epoch) return;
@@ -236,7 +262,7 @@ async function layOut(fresh = true, extra = {}) {
  * set it.
  */
 function show(overview, keep = false, anchor = -1, showWhole = -1) {
-  const next = overviewModel(overview, resolvedEdgeIds(graph));
+  const next = overviewModel(overview, resolvedEdgeIds(viewGraph()));
   // What the numbers of the model are (`Float64Array` with typed arrays, `Array` with JSON), for the browser checks.
   document.body.dataset.numbers = overview.x.constructor.name;
   if (keep && renderer) {
@@ -293,7 +319,7 @@ function bloom(overview, rough) {
   const from = renderer.view;
   show(overview);
   const to = renderer.view;
-  renderer.morph(overviewModel(bloomStart(overview, rough), resolvedEdgeIds(graph)), {duration: 0, view: from});
+  renderer.morph(overviewModel(bloomStart(overview, rough), resolvedEdgeIds(viewGraph())), {duration: 0, view: from});
   renderer.morph(model, {duration: 1400, view: to});
 }
 
@@ -385,7 +411,7 @@ async function evaluate() {
 /** The layered layout of a cluster's excerpt (with border ports, in its flow), or null with the error in the status line. */
 async function layered(id, key) {
   const direction = key.split('|').at(-1) || null;
-  const {graph: excerpt, options} = structuredExcerpt(graph, model, id, {direction});
+  const {graph: excerpt, options} = structuredExcerpt(viewGraph(), model, id, {direction});
   const imported = await execute({op: 'import', graph: excerpt, limit: excerpt.nodes.length, options});
   const scene = imported.ok ? await execute({op: 'scene', snapshot: imported.snapshot}) : imported;
   if (!scene.ok) { status(`${nameOf(model, model.index.get(id))}: ${scene.error}`); return null; }
@@ -406,7 +432,7 @@ function redraw(fade = 0) {
 let pathAnswer = null;
 async function runPath(request) {
   const session = overviewSession();
-  if (overviewsGraph !== graph) { $('path-info').textContent = 'Lay the graph out first.'; return; }
+  if (overviewsGraph !== viewGraph()) { $('path-info').textContent = 'Lay the graph out first.'; return; }
   const answer = request.op === 'trace'
     ? await session.trace(request.from, request.to, {mode: request.mode})
     : await session.neighbourhood(request.nodeId, {hops: request.hops, direction: request.direction});
@@ -497,7 +523,8 @@ function hover(i, e) {
     const kids = model.children[i].length;
     const name = nameOf(model, i);
     const {now, why} = kids ? representationOf(i) : {};
-    text = kids ? `${name} · ${model.size[i].toLocaleString()} nodes · ${now}, ${why}` : nameOf(model, i);
+    const part = kids ? partitionText(model.overview, i) : '';
+    text = kids ? `${name} · ${model.size[i].toLocaleString()} nodes · ${now}, ${why}${part ? ` · ${part}` : ''}` : nameOf(model, i);
   }
   if (!text) { tip.style.display = 'none'; return; }
   tip.textContent = text;
@@ -565,7 +592,7 @@ function preview() {
     const {i, x, y} = dragAt, o = model.overview, xs = Array.from(o.x), ys = Array.from(o.y);
     const dx = x - o.x[i], dy = y - o.y[i];
     for (const k of [i, ...descendantsOf(i)]) { xs[k] += dx; ys[k] += dy; }
-    renderer.morph(overviewModel({...o, x: xs, y: ys}, resolvedEdgeIds(graph)), {duration: 0});
+    renderer.morph(overviewModel({...o, x: xs, y: ys}, resolvedEdgeIds(viewGraph())), {duration: 0});
   });
 }
 
@@ -582,7 +609,7 @@ async function follow(gesture) {
       const result = await overviewOf({start: {moved: {[id]: {x, y}}}});
       if (!dragging || gesture !== dragGesture) break;
       if (!result.ok) { status(result.error); break; }
-      model = overviewModel(result.overview, resolvedEdgeIds(graph));
+      model = overviewModel(result.overview, resolvedEdgeIds(viewGraph()));
       preview();
       // The pointer did not move since: nothing more to send until it does.
       if (dragAt && dragAt.x === x && dragAt.y === y) break;
@@ -713,6 +740,8 @@ function step(from, to) {
 $('run').onclick = () => layOut(true);
 // A switch of the grouping lays the same graph out again under another lens; the places carry over by id.
 $('grouping').onchange = () => { if (graph) layOut(false, {start: {carry: true}}); };
+// The same for the leaf shape and the colouring: a new layout of the same hierarchy, the places carried over by id.
+$('leaf-shape').onchange = $('color-by').onchange = () => { if (graph) layOut(false, {start: {carry: true}}); };
 $('relayout').onclick = () => { saveSettings(); layOut(false); };
 $('defaults').onclick = () => {
   for (const [id, value] of Object.entries(DEFAULTS)) $(id).value = value;
