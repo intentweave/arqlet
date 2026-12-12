@@ -255,7 +255,8 @@ test('openScope carries a budget; expansion past it evicts the farthest member, 
   assert.equal(e.ok, true, JSON.stringify(e));
   assert.equal(e.scopeSize.nodes, 4);
   assert.deepEqual(e.budget, {nodes: 4});
-  // f joins: 5 would be over, so the farthest member that is not pinned (e, three hops from c... after the declared b, c, d) goes.
+  // f joins: 5 would be over the budget of 4. Pinned are the declared b, c, d and f (the `at` of this expansion), so the only member
+  // that can go is e.
   const f = await session.expandScopeWith({at: ['f']}, loadBlocks, {storeRevision: revision});
   assert.equal(f.ok, true, JSON.stringify(f));
   assert.deepEqual(f.evicted, ['e']);
@@ -284,6 +285,10 @@ test('evictScope: drop and keep, absent ids, a pinned member and a nothing-to-do
   // Nothing to evict: the answer says so and keeps the evicted list.
   const nothing = await session.evictScope({drop: ['e']}, {storeRevision: revision});
   assert.deepEqual([nothing.ok, nothing.changed, nothing.evicted, nothing.absent], [true, false, [], ['e']]);
+  // The answer has the session's state (the engine answers the revision) and the scope fields, so it is the typed shape and not the raw answer.
+  assert.equal(nothing.snapshot.revision, session.snapshot.revision);
+  assert.equal(nothing.storeRevision, revision);
+  assert.equal(nothing.completeness.complete, false);
   // keep: everything outside the declared scope that is not kept (or an ancestor of a kept one) goes.
   const kept = await session.evictScope({keep: []}, {storeRevision: revision});
   assert.equal(kept.ok, true, JSON.stringify(kept));

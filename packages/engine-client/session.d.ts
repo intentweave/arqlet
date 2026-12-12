@@ -2,6 +2,9 @@ import type {DetailsAnswer, FindAnswer, Graph, GraphNeighbourhood, GraphPatch, G
 import type {SceneColumns} from './columns.js';
 import type {EngineRequest, EngineResponse, Run} from './wasm-client.js';
 
+/** The snapshot a session holds or answers: the contract's, and while a deferred layout is pending (#294, #598) its marks. */
+export type SessionSnapshot = Snapshot & {layoutPending?: boolean; layoutRevision?: number; pendingPatches?: number};
+
 /** An engine answer as the session reports it. `stale`: an import or reset overtook the change, nothing was applied. */
 /** Provisional (drag API): a move gesture of `Session.drag`. */
 export interface DragHandle {
@@ -30,7 +33,7 @@ export interface DragHandle {
 
 export interface SessionResult {
   ok: boolean;
-  snapshot?: Snapshot;
+  snapshot?: SessionSnapshot;
   error?: string;
   stale?: boolean;
   /** `expand`/`collapse`: the container was in that state already; no engine call was made. */
@@ -650,8 +653,6 @@ export interface ScopeResult extends SessionResult {
   diff?: {nodes: {added: number; removed: number; changed: number}; edges: {added: number; removed: number; changed: number}};
   /** `refreshScope` of a session that was expanded or evicted: the ids that were members and are no longer (expansions are forgotten). */
   released?: string[];
-  /** `layout: 'defer'` (#598): no scene in the answer; the first request that needs the drawing lays it out. */
-  layoutPending?: boolean;
   /** `expandScope` with `limit` (#584, provisional): the page it brought. */
   page?: ScopePage;
 }
@@ -695,6 +696,13 @@ export interface ScopeDemandAnswer {
   /** `expansionTooLarge`: the edges of `at` that lead to a node that is no member, by node, direction and edge type. */
   boundaryCounts?: Array<{node: string; direction: 'out' | 'in'; type: string; count: number}>;
   message?: string;
+  /**
+   * `evictScope` (#618): `pinned` is the list of the declared-scope members the request named (error `pinned`), or, for the
+   * refusal `budget`, the size of the pinned part `{members, nodes, bytes}`.
+   */
+  pinned?: string[] | {members: number; nodes: number; bytes: number};
+  /** `budget`: the budget the session holds (`openScope`, `expandScope`, `evictScope`, `refreshScope`). */
+  budget?: ScopeBudget;
 }
 
 /** Provisional (#448): the request of `expandScope`. */
@@ -710,7 +718,7 @@ export interface ExpandScopeRequest {
   /**
    * `fresh`: lay the larger scope out anew instead of the patch path. `defer` (provisional, #598): the patch path, with the
    * layout left for the first request that needs the drawing (`scene`, `layout`, ...); with it the answer has no scene and says
-   * `layoutPending: true`. The session mode `layoutMode: 'onDemand'` does the same without the option.
+   * `snapshot.layoutPending: true` (not a field of the answer itself). The session mode `layoutMode: 'onDemand'` does the same without the option.
    */
   layout?: 'fresh' | 'defer';
   /** `false` leaves the scene out of the answer. */
@@ -724,16 +732,16 @@ export interface ExpandScopeRequest {
 }
 
 /** Provisional (#618): the request of `evictScope`: `keep` or `drop` (one of them), as ADR 0043 step 6 states. */
-export interface EvictScopeRequest {
-  /** Everything that is not in the declared scope, in `keep` or an ancestor of those goes. */
-  keep?: string[];
-  /** Exactly these members go; one of the declared scope is refused as `pinned`. */
-  drop?: string[];
+export type EvictScopeRequest = ({keep: string[]; drop?: never} | {drop: string[]; keep?: never}) & EvictScopeOptions;
+
+export interface EvictScopeOptions {
   layout?: 'patch' | 'fresh' | 'defer';
   scene?: false;
   expectedRevision?: number;
   expectedLayoutVersion?: number;
 }
+/* `keep`: everything that is not in the declared scope, in `keep` or an ancestor of those goes. `drop`: exactly these members go;
+   one of the declared scope is refused as `pinned`. */
 
 /** Provisional (#585): the request of `refreshScope` (besides the `storeRevision` it is given). */
 export interface RefreshScopeRequest {
@@ -760,7 +768,7 @@ export interface Session {
    * `layoutVersion`, `collapsedIds`, and while a deferred layout is pending (#294) `layoutPending: true`, `layoutRevision` and
    * `pendingPatches`); `exportSnapshot()` gives the whole snapshot.
    */
-  readonly snapshot: Snapshot | null;
+  readonly snapshot: SessionSnapshot | null;
   /**
    * Lays out `graph` (nodes with `parentId` are containers) and starts the session on it; changes still under way are
    * dropped. `limit`: the most nodes the first view selects (default: all, at most `MAX_VIEW_LIMIT`). `options`: layout

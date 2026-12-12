@@ -69,8 +69,8 @@ opened on the whole graph (with `layout: 'fresh'`, the scene byte for byte).
 
 - Refresh by diff (`refreshScope`, ADR 0043): store writes (a row added, one removed, a label changed, an edge moved) and a refresh give the
   oracle's members, edges and cut, with the counts of `diff` and `released` from the oracle's two states; a scope is `stale` for a host that knows
-  the store moved, until it is refreshed; a torn block is `blockMismatch` and nothing is applied; `layout: 'defer'` leaves the drawing for the
-  first read; a change outside the scope moves only the revision the session reads at (`changed: false`).
+  the store moved, until it is refreshed; a torn block is `blockMismatch` and nothing is applied; `layout: 'defer'` on a session nothing has read leaves
+  the drawing pending (`snapshot.layoutPending`, same `layoutVersion`) until the first read, which gives the oracle's members; a change outside the scope moves only the revision the session reads at (`changed: false`).
 
 `adapter.test.mjs` checks the parts: the generator (determinism, coverage), the revision, that every statement is answered from an
 index (`EXPLAIN QUERY PLAN`), and the adapter's blocks against `referenceBlocks` demand by demand.
@@ -85,7 +85,6 @@ index (`EXPLAIN QUERY PLAN`), and the adapter's blocks against `referenceBlocks`
 
 - Fixed by #618: the typed `openScope` carries `budget`, there is a typed `evictScope`, and the typed answers keep `budget`, `scopeSize`,
   `evicted` and `absent`; the harness uses them (`Pair.open(scope, {budget})`, `Pair.evict`).
-- The pending layout of a deferred scope answer is `answer.snapshot.layoutPending` in the typed result, not `answer.layoutPending` as
-  `session.d.ts` declares for `ScopeResult` (the scenario reads the snapshot).
+- The pending layout of a deferred scope answer is `snapshot.layoutPending` (typed in `session.d.ts`), not a field of the answer.
 - `layout: 'fresh'` on an expansion does not keep the import's `options` (`appearance.openEnds`): the scene then differs from the
   larger scope opened at once with the option, so the comparisons of that kind open without it. ADR 0043 lists this as not built.

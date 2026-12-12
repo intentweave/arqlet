@@ -473,13 +473,14 @@ const labelsOf = async pair => new Map((await pair.exportStore()).sourceGraph.no
 
 scenario('refresh by diff: rows added, removed and changed and an edge moved give the oracle\'s scope', async (world, pair) => {
   const {anchor, scope, before} = await refreshStart(world, pair);
+  const rowsBefore = new Map(world.graph.edges.map(e => [e.id, JSON.stringify(e)]));
   const parents = new Set(world.graph.nodes.map(n => n.parentId));
   const others = before.members.filter(id => id !== anchor && !parents.has(id));
   assert.ok(others.length >= 2, 'the scope has two members to remove and rename');
   const [gone, renamed] = others;
   const moved = before.edges.map(id => world.graph.edges.find(e => e.id === id))
-    .find(e => e.source !== e.target && ![e.source, e.target].includes(gone) && ![e.source, e.target].includes(renamed));
-  assert.ok(moved, 'the scope has an internal edge to move');
+    .find(e => e.source === anchor && e.source !== e.target && ![e.source, e.target].includes(gone) && ![e.source, e.target].includes(renamed));
+  assert.ok(moved, 'the scope has an internal edge of the anchor to move (its new end joins the scope)');
   const stranger = world.graph.nodes.map(n => n.id).find(id => !before.members.includes(id) && !parents.has(id));
 
   // The store changes: a row is added (with an edge from the anchor), one removed (its edges stay and no longer resolve), one
@@ -501,7 +502,6 @@ scenario('refresh by diff: rows added, removed and changed and an edge moved giv
   // (from the anchor, to a node the anchor now reaches) brought its new end in.
   assert.ok(after.members.includes('n-added') && !after.members.includes(gone));
   assert.ok(after.edges.includes('e-added'));
-  assert.equal(moved.source, anchor, 'the scenario moves an edge of the anchor');
   assert.ok(after.members.includes(stranger) && after.edges.includes(moved.id), 'the moved edge leads to its new end, which joined');
   const labels = await labelsOf(pair);
   assert.equal(labels.get('n-added'), 'added row');
@@ -513,6 +513,9 @@ scenario('refresh by diff: rows added, removed and changed and an edge moved giv
   const joined = after.members.filter(id => !before.members.includes(id));
   assert.ok(left.includes(gone) && joined.includes('n-added') && joined.includes(stranger));
   assert.deepEqual(refreshed.diff.nodes, {added: joined.length, removed: left.length, changed: 1});
+  const keptEdges = after.edges.filter(id => before.edges.includes(id));
+  const rowsAfter = new Map(world.graph.edges.map(e => [e.id, JSON.stringify(e)]));
+  assert.equal(refreshed.diff.edges.changed, keptEdges.filter(id => rowsBefore.get(id) !== rowsAfter.get(id)).length);
   assert.equal(refreshed.diff.edges.added, after.edges.filter(id => !before.edges.includes(id)).length);
   assert.equal(refreshed.diff.edges.removed, before.edges.filter(id => !after.edges.includes(id)).length);
   assert.deepEqual(refreshed.released, left);
@@ -567,29 +570,38 @@ scenario('refresh by diff: a torn block is refused as blockMismatch and the sess
   assert.equal(refreshed.storeRevision, world.revision());
 });
 
-scenario('refresh by diff: layout defer applies the diff and leaves the drawing for the first read', async (world, pair) => {
+// `Pair.both` reads the exported snapshot and the scene after every step, which lays the drawing out: the deferral is tested on a
+// session of its own that nothing has read since the refresh.
+scenario('refresh by diff: layout defer leaves the drawing pending until the first read, which gives the oracle\'s members', async (world, pair) => {
   const {anchor, scope, before} = await refreshStart(world, pair);
   const stranger = world.graph.nodes.map(n => n.id).find(id => !before.members.includes(id));
+  const session = pair.store;
+  const versionBefore = session.snapshot.layoutVersion;
+  assert.notEqual(session.snapshot.layoutPending, true);
   world.insertNode({id: 'n-deferred', kind: 'fn', label: 'deferred'});
   world.insertEdge({id: 'e-deferred', kind: 'calls', source: anchor, target: 'n-deferred'});
   world.insertEdge({id: 'e-deferred-2', kind: 'calls', source: stranger, target: anchor});
-  const {store: refreshed} = await pair.refresh({layout: 'defer'});
+  const refreshed = await session.refreshScopeWith(world.revision(), {layout: 'defer'}, world.storeLoader());
   assert.equal(refreshed.ok, true, JSON.stringify(refreshed).slice(0, 300));
-  assert.equal(refreshed.snapshot.layoutPending, true, 'the typed answer states the pending layout in its snapshot');
-  assert.equal(refreshed.scene, undefined, 'no scene in a deferred answer');
-  await assertOracle(world, pair, scope, refreshed, 'deferred');
-  // The first read that needs the drawing lays it out: the scene has the oracle's members and no others.
-  const scene = await pair.store.scene();
+  assert.equal(session.snapshot.layoutPending, true, 'the drawing is pending after the refresh');
+  assert.equal(refreshed.snapshot.layoutPending, true);
+  assert.equal(session.snapshot.layoutVersion, versionBefore, 'no layout ran');
+  // The first read that needs the drawing lays it out: the layout version moves and the scene has the oracle's members.
   const expected = expectedScope(world.graph, scope);
-  assert.deepEqual(scene.nodes.map(n => n.id).sort(), expected.members);
   assert.ok(expected.members.includes('n-deferred'));
+  const scene = await session.scene();
+  assert.ok(session.snapshot.layoutPending !== true, 'the read laid the drawing out');
+  assert.ok(session.snapshot.layoutVersion > versionBefore);
+  assert.deepEqual(scene.nodes.map(n => n.id).sort(), expected.members);
+  await assertOracle(world, pair, scope, refreshed, 'deferred, then read');
 });
 
 scenario('refresh by diff: a change outside the scope moves only the store revision the session reads at', async (world, pair) => {
   const {anchor, scope, opened, before} = await refreshStart(world, pair);
   // Two nodes that are neither members nor ends of the cut: an edge between them is out of the scope's sight.
   const near = new Set([...before.members, ...before.stubs]);
-  // The blocks carry the ancestors of the nodes they name, so an ancestor's label is part of the scope's sight too.
+  // A block's `nodes` carries the ancestors of every id it names (ADR 0043, "Step 1 as built", the Block contract), so an ancestor's
+  // label is part of what the scope reads; the far nodes are chosen outside that closure.
   const byId = new Map(world.graph.nodes.map(n => [n.id, n]));
   const seen = new Set(near);
   for (const id of near) for (let p = byId.get(id)?.parentId; p && !seen.has(p); p = byId.get(p)?.parentId) seen.add(p);
