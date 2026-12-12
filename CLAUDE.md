@@ -113,6 +113,34 @@ Status: all three modes are implemented in the demo and tested (`ui-regression.m
 - Public WASM functions document safety contracts in `/// # Safety` sections; follow that pattern for any new `unsafe` FFI.
 - Documentation is split by role: product requirements and status go in `docs/specification.md` (English; update its status table and next steps when a decision or capability changes), design in `docs/architecture.md`, milestones in `docs/roadmap.md`, decisions in `docs/adr/`. README stays in English.
 
+## Working rules
+
+Our own wording, inspired by [Andrej Karpathy's notes on coding with LLM agents](https://x.com/karpathy/status/2015883857489522876).
+
+- **Assumptions are stated, not hidden.**
+  - Name each assumption and each reading of an ambiguous request.
+  - When a simpler approach exists, say so, and push back when a request looks wrong.
+  - In an interactive session, ask when the answer changes what you build.
+  - A background agent that cannot ask picks the most conservative reading, goes on, and lists the assumption in its report.
+- **The smallest change that solves the task.**
+  - No features, options or abstractions that nobody asked for.
+  - No error handling for states that cannot happen.
+  - Code that could be a quarter of its length is rewritten.
+  - This complements "Keep scaffold APIs explicitly marked provisional" and "Avoid new dependencies" above.
+- **Surgical edits; side changes are declared.**
+  - The task's change touches only what it needs, matches the existing style, and removes only what it made unused.
+  - A side change is allowed when it is small and clearly worth it, for example a bug found nearby, a wrong comment or dead code. Typical cases are a cleanup or a nearby fix.
+  - It goes into its own commit, whose message starts with `Side change:`.
+  - It is listed in the PR body under "Side changes", with one line of reason each, so the reviewer can keep or drop it.
+  - Anything larger becomes an issue, not a side change.
+  - Parallel agents keep side changes out of files that another open PR touches.
+- **Acceptance first, then units.**
+  - A new capability starts from its acceptance criteria, written before the code as requests and expected answers through `dispatch` (the outer interface). Each issue for a capability names its criteria. The criteria come from the user's or host's view: what a host sends, and what it must get back, including refusals.
+  - The acceptance tests are written first. They are runnable in all three deployment modes where the operation exists (`tools/platform-parity.mjs`, `server_test.py`, the engine-client tests). Host-level scenarios belong in the end-to-end example (#607) once it exists.
+  - Where possible, the expected answer comes from outside the implementation: an independent oracle (as `examples/cypher/oracle.py`), a reference computation, or the same request on the full graph.
+  - Then unit tests and code. A bug gets a failing test first, a refactor keeps the tests green before and after, and a speedup gets a before-and-after measurement (see "Benchmarks").
+  - For several steps, write a short plan with the check of each step, and loop until the checks pass.
+
 ## Before you finish a change
 
 1. Run `cargo fmt --all -- --check` and the Rust checks above. For changes touching the browser, WASM, runtime protocol or demo, also run `sh apps/playground/build.sh`.
