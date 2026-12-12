@@ -12,7 +12,7 @@ use std::collections::HashMap;
 /// A reference column value for "none" (a node without parent, an edge without target).
 const NONE: u32 = u32::MAX;
 /// The top bit marks an index into the foreign table (a reference that names no node of the list).
-const FOREIGN: u32 = 1 << 31;
+const FOREIGN: u32 = crate::read::FOREIGN_REF;
 /// How many references front coding follows at most: bounds the work and rules out loops.
 const MAX_REF_DEPTH: u8 = 32;
 /// A shared head shorter than this is not worth a reference.
@@ -298,6 +298,49 @@ impl CompactGraph {
         }
     }
 
+    // The column API of `GraphRead`, by the same names (this list has no `&Node` to return, so it is not a `GraphRead`).
+    // `u32` references: a position below `FOREIGN_REF`, or a foreign value (`FOREIGN_REF | index` into the foreign table: the
+    // same id gives the same value). A position is below `MAX_IDS` (checked by `build`).
+
+    /// The parent of the node at `at`: `None` without one; a position; or a foreign value. Panics when out of range.
+    pub fn parent_of(&self, at: usize) -> Option<u32> {
+        let r = self.node_parent[at];
+        (r != NONE).then_some(r)
+    }
+
+    /// The source and the target of the edge at `at` (see `parent_of`). Panics when out of range.
+    pub fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        let t = self.edge_target[at];
+        (self.edge_source[at], (t != NONE).then_some(t))
+    }
+
+    /// Calls `f` with the id of the node at `at`, decoded into a scratch buffer and lent for the call (one buffer, no `String`).
+    /// Panics when out of range.
+    pub fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        let mut out = Vec::new();
+        self.decode_node_id(at, &mut out);
+        f(std::str::from_utf8(&out).expect("ids are stored as the bytes of valid UTF-8 strings"))
+    }
+
+    /// Calls `f` with the id of the edge at `at` (the head and the tail are joined in a scratch buffer when there is a head).
+    /// Panics when out of range.
+    pub fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        let (from, to) = (
+            self.edge_id_off[at] as usize,
+            self.edge_id_off[at + 1] as usize,
+        );
+        let tail =
+            std::str::from_utf8(&self.edge_id_bytes[from..to]).expect("edge ids are valid UTF-8");
+        if self.edge_head[at] == 0 {
+            return f(tail);
+        }
+        let head = &self.heads[self.edge_head[at] as usize - 1];
+        let mut id = String::with_capacity(head.len() + tail.len());
+        id.push_str(head);
+        id.push_str(tail);
+        f(&id)
+    }
+
     /// The node at `at` as a `Node` (panics when out of range).
     pub fn node(&self, at: usize) -> Node {
         let (from, to) = (self.label_off[at] as usize, self.label_off[at + 1] as usize);
@@ -552,5 +595,140 @@ mod tests {
         );
         assert!(CompactGraph::build(&nodes[..256], &[]).is_ok());
         round(vec![], vec![]);
+    }
+
+    /// Every reference of the column API, as a plain value: a position, none, or "names no node" (its index is not compared).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Ref {
+        Absent,
+        Foreign,
+        At(u32),
+    }
+
+    fn norm(r: u32) -> Ref {
+        if crate::read::is_foreign_ref(r) {
+            Ref::Foreign
+        } else {
+            Ref::At(r)
+        }
+    }
+
+    #[test]
+    fn the_column_api_equals_the_one_derived_from_the_lists() {
+        let a = "s::m:aaaaaaaaaaaaaaaa";
+        let nodes = vec![
+            node(a, None),
+            node("s::f:aaaaaaaaaaaaaaaa/b", Some(a)),
+            node("s::f:aaaaaaaaaaaaaaaa/c", Some("ghost")),
+            node("d", Some("d")),
+            node(a, Some("s::f:aaaaaaaaaaaaaaaa/b")),
+            node("", None),
+        ];
+        let edges = vec![
+            edge("s::e:0", a, Some("s::f:aaaaaaaaaaaaaaaa/b"), None),
+            edge("s::e:1", a, Some(a), Some(0)),
+            edge("s::e:1", a, Some(a), None),
+            edge("x", "ghost", Some(a), None),
+            edge("y", a, None, None),
+            edge("z", a, Some("ghost2"), None),
+            edge("w", "ghost", Some("ghost"), None),
+            edge("v", "", Some(""), None),
+        ];
+        let c = CompactGraph::build(&nodes, &edges).unwrap();
+        let first = |id: &str| match nodes.iter().position(|n| n.id == id) {
+            Some(p) => Ref::At(p as u32),
+            None => Ref::Foreign,
+        };
+        for (i, n) in nodes.iter().enumerate() {
+            let want = n.parent_id.as_deref().map_or(Ref::Absent, first);
+            assert_eq!(c.parent_of(i).map_or(Ref::Absent, norm), want, "parent {i}");
+            assert_eq!(c.with_node_id(i, |s| s.to_string()), n.id, "node id {i}");
+        }
+        for (i, e) in edges.iter().enumerate() {
+            let want = (
+                first(&e.source),
+                e.target.as_deref().map_or(Ref::Absent, first),
+            );
+            let (s, t) = c.ends(i);
+            assert_eq!((norm(s), t.map_or(Ref::Absent, norm)), want, "ends {i}");
+            assert_eq!(c.with_edge_id(i, |s| s.to_string()), e.id, "edge id {i}");
+        }
+    }
+
+    /// The flat default and the compact columns, built from the same lists, give the same columns (foreign values normalized).
+    #[test]
+    fn flat_and_compact_give_the_same_normalized_columns() {
+        use crate::read::{GraphRead, GraphRef};
+        let flat = crate::read::tests::awkward();
+        let c = CompactGraph::build(&flat.nodes, &flat.edges).unwrap();
+        let g = GraphRef::Flat(&flat);
+        for i in 0..flat.nodes.len() {
+            assert_eq!(
+                g.parent_of(i).map(norm),
+                c.parent_of(i).map(norm),
+                "parent {i}"
+            );
+            assert_eq!(
+                g.with_node_id(i, |s| s.to_string()),
+                c.with_node_id(i, |s| s.to_string())
+            );
+        }
+        for i in 0..flat.edges.len() {
+            let (a, b) = (g.ends(i), c.ends(i));
+            assert_eq!(
+                (norm(a.0), a.1.map(norm)),
+                (norm(b.0), b.1.map(norm)),
+                "ends {i}"
+            );
+            assert_eq!(
+                g.with_edge_id(i, |s| s.to_string()),
+                c.with_edge_id(i, |s| s.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn the_column_api_of_an_empty_list_and_out_of_range_positions() {
+        let empty = CompactGraph::build(&[], &[]).unwrap();
+        assert_eq!((empty.node_count(), empty.edge_count()), (0, 0));
+        let c = CompactGraph::build(&[node("n", None)], &[edge("e", "n", None, None)]).unwrap();
+        for f in [
+            Box::new(|| drop(c.parent_of(1))) as Box<dyn Fn() + std::panic::RefUnwindSafe>,
+            Box::new(|| drop(c.ends(1))),
+            Box::new(|| drop(c.with_node_id(1, |_| ()))),
+            Box::new(|| drop(c.with_edge_id(1, |_| ()))),
+            Box::new(|| drop(empty.parent_of(0))),
+        ] {
+            assert!(std::panic::catch_unwind(|| f()).is_err());
+        }
+    }
+
+    #[test]
+    fn an_edge_id_without_a_head_is_lent_whole_past_65535_heads() {
+        let n = vec![node("n", None)];
+        let edges: Vec<Edge> = (0..65_540)
+            .map(|i| edge(&format!("h{i}::e:{i}"), "n", Some("n"), None))
+            .collect();
+        let c = CompactGraph::build(&n, &edges).unwrap();
+        for i in [0, 65_534, 65_535, 65_539] {
+            assert_eq!(c.with_edge_id(i, |s| s.to_string()), edges[i].id, "{i}");
+        }
+        assert!(c.edge_head[65_539] == 0 && c.edge_head[0] != 0);
+    }
+
+    #[test]
+    fn the_column_api_decodes_deep_chains_within_the_depth_bound() {
+        let mut nodes = vec![node("s::t:root-segment", None)];
+        let mut id = String::from("s::t:root-segment");
+        for i in 0..200 {
+            let parent = id.clone();
+            id = format!("{parent}/segment-{i}");
+            nodes.push(node(&id, Some(&parent)));
+        }
+        let c = CompactGraph::build(&nodes, &[]).unwrap();
+        for (i, n) in nodes.iter().enumerate() {
+            assert_eq!(c.with_node_id(i, |s| s.to_string()), n.id);
+            assert_eq!(c.parent_of(i), (i > 0).then(|| i as u32 - 1));
+        }
     }
 }
