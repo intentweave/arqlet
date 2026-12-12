@@ -294,6 +294,10 @@ unsafe fn reserve_if_grown(pages_before: usize) {
     if pages == pages_before {
         return;
     }
+    // 65,536 pages is 4 GiB, which does not fit a 32-bit usize: nothing to reserve there.
+    if pages >= 65_536 {
+        return;
+    }
     let reserve = reserve_after_grow(pages * 65_536);
     if reserve > 0 {
         let layout = std::alloc::Layout::from_size_align_unchecked(reserve, 16);
