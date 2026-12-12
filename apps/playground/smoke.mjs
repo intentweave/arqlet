@@ -10,7 +10,7 @@ const run=await createEngine(readFileSync(new URL('./generated/arqlet.wasm',impo
 const sourceId=snapshot.graph.edges[0]?.source ?? snapshot.graph.nodes.at(-1).id;
 const request={op:'add',snapshot,expectedRevision:snapshot.revision,sourceId,label:'WASM parity test'};
 const wasm=run(request);assert.equal(wasm.ok,true);
-const native=spawnSync(NATIVE,[],{input:JSON.stringify(request),encoding:'utf8'});
+const native=spawnSync(NATIVE,[],{input:JSON.stringify(request),encoding:'utf8',maxBuffer:1<<28});
 assert.equal(native.status,0,native.stderr);assert.deepEqual(wasm,JSON.parse(native.stdout));
 assert.equal(wasm.snapshot.revision,snapshot.revision+1);
 assert.equal(run({...request,snapshot:wasm.snapshot}).ok,false);
@@ -92,7 +92,7 @@ const container=snapshot.graph.nodes.find(n=>snapshot.graph.nodes.some(c=>c.pare
 if(container){
  const request={op:'toggle',snapshot,expectedRevision:snapshot.revision,expectedLayoutVersion:snapshot.layoutVersion??0,nodeId:container.id};
  const closed=run(request);assert.equal(closed.ok,true);
- const native=spawnSync(NATIVE,[],{input:JSON.stringify(request),encoding:'utf8'});
+ const native=spawnSync(NATIVE,[],{input:JSON.stringify(request),encoding:'utf8',maxBuffer:1<<28});
  assert.equal(native.status,0,native.stderr);assert.deepEqual(closed,JSON.parse(native.stdout));
  const reopened=run({...request,snapshot:closed.snapshot,expectedLayoutVersion:closed.snapshot.layoutVersion});
  assert.equal(reopened.ok,true);assert.deepEqual(reopened.snapshot.graph,snapshot.graph);
