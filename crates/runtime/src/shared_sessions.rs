@@ -54,7 +54,7 @@ impl Writes {
 }
 
 /// What `EngineSession::publish_key` gives.
-type Key = (u64, u64, u64, u64, bool, usize);
+type Key = (u64, u64, u64, u64, bool, usize, u64);
 
 /// One revision of a session as readers see it (ADR 0041, step a): immutable once published. A reader clones the `Arc` under
 /// the session's short lock and then answers from it with no lock held; the writer never changes it and builds the next one

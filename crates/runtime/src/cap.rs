@@ -204,7 +204,7 @@ pub(crate) fn grows(op: Option<&str>, action: Option<&str>) -> bool {
     match op {
         Some(
             "import" | "load" | "patch" | "change" | "diff" | "payload" | "queryWrite"
-            | "expandScope",
+            | "expandScope" | "refreshScope",
         ) => true,
         Some("batch") => matches!(action, Some("write" | "commit" | "properties")),
         _ => false,

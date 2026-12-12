@@ -622,6 +622,16 @@ export interface ScopeResult extends SessionResult {
   /** `expandScope`: false when it reached nothing new (nothing changed); such an answer carries no `snapshot`: read `session.snapshot` or `exportSnapshot()`. */
   expanded?: boolean;
   added?: {nodes: number; edges: number};
+  /** `refreshScope`: true when the session now reads at the new store revision, false when it already did (nothing was applied). */
+  refreshed?: boolean;
+  /** `refreshScope`: false when nothing the session holds changed except the store revision it reads at. */
+  changed?: boolean;
+  /** `refreshScope`: the store revision the session read at before. */
+  previousStoreRevision?: number | string;
+  /** `refreshScope`: what the refresh changed among the members and the edges among them (as the `diff` operation counts it). */
+  diff?: {nodes: {added: number; removed: number; changed: number}; edges: {added: number; removed: number; changed: number}};
+  /** `refreshScope` of a session that was expanded or evicted: the ids that were members and are no longer (expansions are forgotten). */
+  released?: string[];
   /** `layout: 'defer'` (#598): no scene in the answer; the first request that needs the drawing lays it out. */
   layoutPending?: boolean;
   /** `expandScope` with `limit` (#584, provisional): the page it brought. */
@@ -693,6 +703,21 @@ export interface ExpandScopeRequest {
   after?: string;
   /** Refuse (`expansionTooLarge`, nothing applied) a step whose first hop would bring more new members than this. */
   maxNew?: number;
+}
+
+/** Provisional (#585): the request of `refreshScope` (besides the `storeRevision` it is given). */
+export interface RefreshScopeRequest {
+  /**
+   * `fresh`: lay the members out anew (the scene equals a scope opened fresh) instead of applying the diff through the patch path.
+   * `defer`: the patch path with the layout left pending (the answer has no scene and says `layoutPending`; the first request that
+   * needs the drawing lays it out).
+   */
+  layout?: 'patch' | 'fresh' | 'defer';
+  /** The layout options of a fresh layout (an import takes them again). */
+  options?: Record<string, unknown>;
+  scene?: false;
+  expectedRevision?: number;
+  expectedLayoutVersion?: number;
 }
 
 /** Provisional (#278): the answer of a read that may ask for properties (`query`, `details`, `find`). */
@@ -796,6 +821,16 @@ export interface Session {
   expandScope(options?: ExpandScopeRequest, init?: ScopeInit): Promise<ScopeAnswer>;
   /** Provisional (#448): `expandScope` with the demand loop run against `loadBlocks`. */
   expandScopeWith(options: ExpandScopeRequest | undefined, loadBlocks: LoadBlocks, init?: ScopeLoopInit): Promise<ScopeAnswer>;
+  /**
+   * Provisional (#585): brings the session to the newer store revision `storeRevision` by diff (`refreshScope`). The declared scope is
+   * demanded again at that revision (blocks read at it); the difference to what the session holds is applied as one change, the
+   * stubs, boundary and completeness are those of the new scope, the expansions and evictions are forgotten and the change log is
+   * cleared (a replica resyncs). The same revision is nothing to do (`refreshed: false`). Every refusal (`stale`, `blockMismatch`,
+   * `unknownAnchor`, `budget`, `demandTooLarge`) leaves the session as it was.
+   */
+  refreshScope(storeRevision: number | string, options?: RefreshScopeRequest, init?: ScopeInit): Promise<ScopeAnswer>;
+  /** Provisional (#585): `refreshScope` with the demand loop run against `loadBlocks`. */
+  refreshScopeWith(storeRevision: number | string, options: RefreshScopeRequest | undefined, loadBlocks: LoadBlocks, init?: ScopeLoopInit): Promise<ScopeAnswer>;
   /**
    * Provisional (read only): the nodes whose label or id contains `query` (ignoring case), best first, with the box that
    * shows each; at most `limit` (default 20), only `nodeKinds` if given.

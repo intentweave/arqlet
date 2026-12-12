@@ -238,6 +238,8 @@ mod scope_lazy;
 mod scope_page;
 #[path = "scope_query_demand.rs"]
 mod scope_query_demand;
+#[path = "scope_refresh.rs"]
+mod scope_refresh;
 #[path = "scope_session.rs"]
 mod scope_session;
 #[path = "scope_subtree.rs"]
