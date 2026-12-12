@@ -40,7 +40,7 @@ it needs the next stage.
 - **Only synthetic ids were measured** (the generator's `<source>::<type>:<path>` ids with long shared paths), a shape that suits front coding.
   The figure for real exports is unproven. No export was available to this run (`exports/intentweave-initial/graph.json` does not exist in
   the primary checkout); `scopes_memory memory compact` on one is to be run before stage 2, with the result recorded here and the export
-  kept out of the repository.
+  kept out of the repository. **Done: see `interning-real-ids-20261212.md` (47.6 B per element on 8,170 real elements).**
 - **The 30.9 B excludes** the `ids::Table` (id to position), the query index, the peak (the typed lists exist while the columns are built) and RSS.
 - The decode cost of an iterative `node_id` was not measured (not built).
 

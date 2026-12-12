@@ -1776,6 +1776,7 @@ fn settle() {
 }
 
 /// `memory VARIANT`: one variant per process, so that no other part of the run is in the heap or the resident set.
+/// `compact` reads the graph file named by `GRAPH_FILE` when it is set (the generated graph is then only the baseline of the counters).
 /// Variants: `typed` (the model's graph and its index), `session-deferred`, `session-l1000`, `session-l10000`,
 /// `session-nodes-l1000` (the same nodes without edges), `scope-structure` and `scope-layout` (a scope session on the largest subtree).
 fn memory_run(variant: &str) {
@@ -1851,6 +1852,9 @@ fn memory_run(variant: &str) {
         .unwrap()
     } else if scope_variant {
         String::new()
+    } else if let (Some(file), "compact") = (std::env::var_os("GRAPH_FILE"), variant) {
+        // #605: the compact form of a graph read from a file (an export), in place of the generated one.
+        std::fs::read_to_string(file).unwrap()
     } else {
         h.text()
     };
