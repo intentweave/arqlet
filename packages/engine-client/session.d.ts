@@ -1122,7 +1122,7 @@ export interface OverviewSession {
    * the answer's `focusHeld` says whether it held (else `focusDisplacement`). The client resends the registered lenses with every request
    * that names a lens. Provisional (ADR 0034, #376): `options.groups[node]` may be a list of paths (multiple membership): the first
    * is the primary place, each other path gets a reference leaf (kind `reference`, id `ref:<group>:<node>`) listed in the answer's
-   * `references: {reference, of}` (indices into `ids`). Provisional (ADR 0034 section 13, #530): `options.containment: true` or `{split: N}` makes the hierarchy the canonical
+   * `references: {reference, of}` (indices into `ids`). Provisional (ADR 0034 section 13, #530): the default is `containment: {split: 120}` (absent; `false` is the communities mode of the old default); `options.containment: true` or `{split: N}` makes the hierarchy the canonical
    * containment (`parentId`); communities divide only a container with more than N children (`true` and `{}`: none, whatever the request's `nodeBudget`),
    * and a graph without any containment as `communities` says. Provisional (ADR 0034 section 15, #464): `options.referenceEdges: 'attributed'` (needs a list of
    * paths in `groups`) draws an edge at the reference of a node whose group is deepest in common with the other end, once and in its logical direction (default `'none'`: every

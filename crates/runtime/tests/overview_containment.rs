@@ -273,7 +273,8 @@ fn the_index_keeps_a_containment_lens_apart_from_a_plain_one() {
         assert_eq!(a["ok"], json!(true), "{a}");
         a
     }
-    let plain = ask(&mut session, json!({}));
+    // A plain lens is the communities mode: `containment: false` (an absent option is the default containment lens since 2026-12-12).
+    let plain = ask(&mut session, json!({"containment": false}));
     let plain_ids = ids(&plain);
     let contained = ask(
         &mut session,
@@ -284,7 +285,10 @@ fn the_index_keeps_a_containment_lens_apart_from_a_plain_one() {
     assert_ne!(ids(&contained), plain_ids);
     // Asked again, each is served from its own entry and answers as before.
     let hits = session.derived().index_stats().2;
-    assert_eq!(ids(&ask(&mut session, json!({}))), plain_ids);
+    assert_eq!(
+        ids(&ask(&mut session, json!({"containment": false}))),
+        plain_ids
+    );
     assert_eq!(
         ids(&ask(
             &mut session,
@@ -382,7 +386,7 @@ fn a_lens_set_with_derived_data_round_trips() {
     let opened: Value = serde_json::from_str(
         &store.open_source(
             &json!({"graph": mixed(), "lenses": {"contained": {"options": {"containment": {"split": 40}}},
-            "plain": {"options": {"communities": 120}}}})
+            "plain": {"options": {"communities": 120, "containment": false}}}})
             .to_string(),
         ),
     )
@@ -495,4 +499,55 @@ fn a_lens_set_with_derived_data_round_trips() {
             "{what}: {opened}"
         );
     }
+}
+
+#[test]
+fn a_request_without_the_option_opens_on_the_containment_lens_with_split_120() {
+    // The default decided on 2026-12-12 (#530): absent is `{split: 120}`, and `false` is the communities mode.
+    let (mut nodes, mut edges) = (Vec::new(), Vec::new());
+    nodes.push(node("wide", None));
+    // 130 children of one container, in two cliques of 65: above the split of 120.
+    cliques("w", Some("wide"), 65, &mut nodes, &mut edges);
+    let wide = json!({"nodes": nodes, "edges": edges});
+    let default = run(json!({"op": "overview", "graph": wide}));
+    assert!(
+        !communities(&default).is_empty(),
+        "130 children are above 120"
+    );
+    let split =
+        run(json!({"op": "overview", "graph": wide, "options": {"containment": {"split": 120}}}));
+    assert_eq!(default, split);
+    let old = run(json!({"op": "overview", "graph": wide, "options": {"containment": false}}));
+    assert_eq!(default, old);
+    // A split of the container's size divides nothing, and so does `true`.
+    let none =
+        run(json!({"op": "overview", "graph": wide, "options": {"containment": {"split": 130}}}));
+    assert!(communities(&none).is_empty());
+    assert_eq!(
+        none,
+        run(json!({"op": "overview", "graph": wide, "options": {"containment": true}}))
+    );
+}
+
+#[test]
+fn the_default_divides_at_the_requests_communities_and_false_is_the_old_mode() {
+    let g = mixed();
+    // `big` has 48 children: under 120 nothing is divided, with `communities: 40` it is, as the old default did.
+    let default = run(json!({"op": "overview", "graph": g}));
+    assert!(communities(&default).is_empty());
+    let at_40 = run(json!({"op": "overview", "graph": g, "options": {"communities": 40}}));
+    assert!(!communities(&at_40).is_empty());
+    assert_eq!(
+        at_40,
+        run(
+            json!({"op": "overview", "graph": g, "options": {"communities": 40, "containment": false}})
+        )
+    );
+    assert_eq!(
+        at_40,
+        run(json!({"op": "overview", "graph": g, "options": {"containment": {"split": 40}}}))
+    );
+    // `communities: 0` divides nothing, as before.
+    let never = run(json!({"op": "overview", "graph": g, "options": {"communities": 0}}));
+    assert!(communities(&never).is_empty());
 }

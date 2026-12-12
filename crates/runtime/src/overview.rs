@@ -1142,12 +1142,15 @@ fn reference_edges_of(v: &Value) -> bool {
         .unwrap_or(false)
 }
 
-/// Provisional (#530, ADR 0034 section 13): whether the request asks for the containment mode (`options.containment`: `true` or `{split}`).
+/// The `split` of the default containment lens (ADR 0034 section 13): the number of children the old default, `communities`, divided at.
+pub const DEFAULT_CONTAINMENT_SPLIT: u64 = 120;
+
+/// Provisional (#530, ADR 0034 section 13): whether the request follows the containment. It does unless it says `containment: false`:
+/// a request without the option opens on the containment lens, `{split: 120}` (the default decided on 2026-12-12).
 fn containment_of(v: &Value) -> bool {
     match v["options"].get("containment") {
         Some(Value::Bool(b)) => *b,
-        Some(Value::Object(_)) => true,
-        _ => false,
+        _ => true,
     }
 }
 
@@ -1173,12 +1176,17 @@ fn containment_option(value: &Value) -> Result<Option<u64>, String> {
     }
 }
 
-/// The `split` of a containment request (`None`: never divide; read from a request that `options_of` accepted).
+/// The `split` of a containment request (`None`: never divide; read from a request that `options_of` accepted). Without the option
+/// the default lens divides at the request's `communities` when it gives one (0: never), else at `DEFAULT_CONTAINMENT_SPLIT`.
 fn containment_split_of(v: &Value) -> Option<u64> {
-    v["options"]
-        .get("containment")
-        .and_then(|c| containment_option(c).ok())
-        .flatten()
+    match v["options"].get("containment") {
+        None | Some(Value::Null) => match v["options"].get("communities").and_then(Value::as_u64) {
+            Some(0) => None,
+            Some(n) => Some(n),
+            None => Some(DEFAULT_CONTAINMENT_SPLIT),
+        },
+        Some(c) => containment_option(c).ok().flatten(),
+    }
 }
 
 /// Provisional (#530): the number of children above which a container is divided into communities. Without the containment mode
