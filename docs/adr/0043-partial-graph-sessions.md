@@ -1013,3 +1013,46 @@ Measured in `benchmarks/results/scopes-lazy-open-20261212.md` (before and after,
   session mode), a deferred expansion likewise, one or two deferred expansions after a default open, a deferred open with deferred expansions against the larger scope opened fresh (members and node geometry), `evictScope` with `layout: "defer"`, an expansion on a budget that makes room by eviction, the count of an expansion that reaches members (no double count) at the limit, the refusal at the level that shows the excess (subtree and neighbourhood, one round, no state), the nodes budget refused as early, a
   refused open and expansion on a session with a scope change nothing (export equal), and a scope of exactly 10,000 members opens.
 - **API status:** provisional.
+
+### Step 6d (#584 follow-up, provisional): automatic first page at hubs, on by default
+
+**Problem.** An unpaged `expandScope` of a hub with one hop took 741 to 917 ms (322 to 334 ms with `layout: "defer"`) in `benchmarks/results/serve-targets-20261212.md`; the target is 300 ms at p95. The before and after of this
+addendum, measured in one run on one binary, are in `benchmarks/results/hub-auto-page-20261212.md`. A first page of 250 or 500 members takes 94 or 133 ms. A host that does not know about paging misses the
+target at hubs.
+
+**Decision: a session option, `autoPage`, on by default (decided by the owner, 2026-12-12).** `openScope` with `open: true` takes `autoPage: {above: N, page: M}`;
+a session opened without the key has `{above: 500, page: 250}`; `true` is the same; a missing key of an object takes its default (a `page` left out is at most
+`above`); `false` or `null` turns it off. The scope record stores `partial.autoPage` **only when it differs from the default**: absent means the default,
+`false` is written explicitly (a session that opted out stays out after export and `load`), else the canonical `{above, page}`. The open's answer echoes the
+stored value (so it carries `autoPage` for `false` or a custom value and not for the default). **Upgrade:** a snapshot of an earlier version has no key and now
+has the default; a host that expanded a hub over 500 new members in one step now gets the first page and a continuation (`page.next`, send it back as
+`after` with `limit: page.limit` and the `storeRevision`), and follows it or opens with `autoPage: false` for the old unpaged answers.
+
+- **Rule.** An `expandScope` with `at` and `hops: 1` and **none** of `limit`, `after` and `maxNew` counts the new members the first hop would bring (the distinct
+  far ends of all of `at` that are no member, after `direction` and `edgeTypes`: the total the page's `remaining` would count with no page taken, so the "degree" is of new
+  neighbours, not of all edges; `above` compares that total, not `remaining`).
+  Up to `above` it is expanded exactly as before (same code path, same bytes). Over `above`, the request is answered as if it had carried `limit: page`: the same
+  members (by edge id, the order of explicit paging), the same `page` field (`{limit, next, storeRevision, remaining, unloaded}`), the same open ends, `completeness`
+  (`complete: false`, reason `frontier`) and the same expansion record. The answer is **byte-identical to the explicit request** (a test); the marker is the `page`
+  field, which an unpaged answer never has. The continuation is the explicit one: `limit` (the page size, `page.limit`), `after: page.next` and the `storeRevision`
+  sent back. The decision needs the adjacency of `at`, which the first demand round brings anyway; it costs no further round.
+- **Not applied** to `hops` other than 1, `moreHops`, a subtree scope, a `moreKinds`-only request, and `hops: 0`: paging has no meaning there (an explicit `limit` is
+  refused for them too). A host that wants everything at a hub sends an explicit `limit` at least as large as the hub (an explicit page wins over the option, also
+  when it is larger than `above`). `maxNew` set means the host chose a cap, not a page: the request is read as before and `autoPage` does not apply.
+- **Interaction.** `budget`: the page is what is merged, so the budget sees `page` new members, not the hub's neighbourhood: a hub that would have been refused or
+  would have evicted half the session now brings its first page, within the budget as before (a page that does not fit is evicted for or refused as any
+  expansion). `layout: "defer"`: independent; the page is the expansion and the layout is deferred as before (both together are the fastest path). `viewLimit`:
+  counted on the page's members, so a hub over the view limit gives a page instead of a refusal; the refusal stays for a page that itself passes the limit.
+  `refreshScope` (#616) keeps the option, as it keeps the budget: the refreshed scope record carries the `partial.autoPage` of the session it replaces (the default, an opt-out or its own values; test `a_refresh_keeps_the_option_the_default_and_the_opt_out`). A session `load`ed from a snapshot
+  keeps the option (it is in the scope record); the option is read through its parser, so a snapshot that carries `true` or `{above: 100}` has the option it says
+  (a missing key takes its value), not an inert one, and a malformed one is refused by `load`. `page` over `above` is refused (a hub just over the threshold would
+  get a page larger than itself); a `page` left out is at most `above`. Numbers over `u32::MAX` count as `u32::MAX`, as for `limit`. `evictScope` is unchanged.
+- **Determinism.** The first page is chosen by edge id, as explicit paging (not by the order of the blocks); the count does not depend on `threads`. The same
+  answer on native and WASM (`tools/platform-parity.mjs`).
+- **Default.** **`above: 500`, `page: 250`**, accepted by the owner. Basis: the unpaged cost is about
+  0.28 ms per new member at load 13 (741 ms for 2,600), so 500 new members cost about 140 ms unpaged and 1,000 about 280 ms, the edge of the target; a page of 250
+  took 94 ms (437 ms at load 21) and a page of 500 133 ms (642 ms at load 21), so 250 keeps a margin under load. The figures before and after are in
+  `benchmarks/results/hub-auto-page-20261212.md` (the first page of 250 of 2,581 members of the hub of degree 2,600). Being the default, it changes the answer of every old request at a hub over 500 new neighbours (it is paged and not
+  complete): the tests that expanded such hubs unpaged opt out (`scope_page::`, `scope_lazy::` open with `autoPage: false`).
+- **Tests.** `scope_autopage::` in `crates/runtime/tests/scope_autopage.rs`, over a hand-built hub.
+- **API status:** provisional.

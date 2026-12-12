@@ -668,6 +668,51 @@ let scopeDiffer = 0;
   const stub = resolved.boundary.find(b => b.end === 'stub').other;
   const stubBlocks = nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: [{on: 'adjacency', ids: [stub]}]}).blocks;
   const frontierQuery = {op: 'query', query: `MATCH (n {id: '${stub}'})-[r]->(m) RETURN r.id, m.id ORDER BY r.id`, demand: {structure: true}, storeRevision: 1};
+  // ADR 0044 addendum, the first page: a walk from the boundary stub with the most outgoing neighbours (more than `maxDemand: 1`, so
+  // the page must cut), driven here by a probe session: the demand with its left-out set, the marked page, the next page by its cursor,
+  // a cursor of another store revision (stale) and a token without its revision (an error). The script replays these requests.
+  const outDegree = id => new Set(base.edges.filter(e => e.source === id && e.target && e.target !== id).map(e => e.target)).size;
+  const pageStub = resolved.boundary.filter(b => b.end === 'stub').map(b => b.other).sort((x, y) => outDegree(y) - outDegree(x) || (x < y ? -1 : 1))[0];
+  const pageQuery = {op: 'query', query: `MATCH (n {id: '${pageStub}'})-[*1..2]->(m) RETURN DISTINCT m.id ORDER BY m.id`, storeRevision: 1};
+  const paged = {structure: true, maxDemand: 1, onTooLarge: 'page'};
+  const pageRequests = [];
+  const pageAnswers = [];
+  {
+    const probe = wasmText.open();
+    wasmText.session(probe, JSON.stringify({op: 'openScope', open: true, scope, revision: 1, blocks, round: 3}));
+    const drive = request => {
+      pageRequests.push(request);
+      const answer = JSON.parse(wasmText.session(probe, JSON.stringify(request)));
+      pageAnswers.push(answer);
+      return answer;
+    };
+    let pblocks = [];
+    let demand = paged;
+    let last;
+    for (let round = 0; round < 40; round++) {
+      last = drive({...pageQuery, demand, blocks: pblocks, round});
+      if (last.error !== 'demand') break;
+      if (last.demand.leftOut) demand = {...demand, leftOut: last.demand.leftOut};
+      pblocks = [...pblocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: last.demand.blocks}).blocks];
+    }
+    const next = last.completeness?.page?.next;
+    if (next) {
+      drive({...pageQuery, demand: {...paged, after: {...next, storeRevision: 2}}, blocks: pblocks, round: 0});
+      const {storeRevision, ...bare} = next;
+      drive({...pageQuery, demand: {...paged, after: bare}, blocks: pblocks, round: 0});
+      drive({...pageQuery, demand: {...paged, after: next}, blocks: pblocks, round: 0});
+    }
+    wasmText.close(probe);
+  }
+  {
+    const cut = pageAnswers.some(a => a.demand?.leftOut?.ids?.length > 0);
+    const marked = pageAnswers.find(a => a.ok === true && a.completeness?.complete === false);
+    const n = pageAnswers.length;
+    if (!cut || !marked || !(marked.completeness.page?.left > 0) || pageAnswers[n - 3]?.error !== 'stale' || pageAnswers[n - 2]?.ok !== false || pageAnswers[n - 2]?.error === 'stale') {
+      scopeDiffer++;
+      console.error(`scope session: the first page did not cut, mark and refuse as expected (${pageStub}): ${JSON.stringify(pageAnswers.map(a => a.error ?? a.completeness?.complete)).slice(0, 300)}`);
+    }
+  }
   const script = [
     {op: 'openScope', open: true, scope, revision: 1, scene: false},
     {op: 'openScope', open: true, scope, revision: 1, blocks, round: 3},
@@ -680,6 +725,7 @@ let scopeDiffer = 0;
     frontierQuery,
     {...frontierQuery, blocks: stubBlocks, round: 1},
     {...frontierQuery, blocks: stubBlocks.map(b => ({...b, revision: 2})), round: 1},
+    ...pageRequests,
     {op: 'find', query: anchor, storeRevision: 2},
     {op: 'patch', patch: {removeNodes: [anchor]}, expectedRevision: 0},
     {op: 'batch', action: 'begin'},
@@ -982,6 +1028,72 @@ let pageDiffer = 0;
   });
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${pageDiffer ? 'DIFFERENT' : 'same     '} paged expansion (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
+// Automatic first page at hubs (ADR 0043 step 6d, provisional): a session opened with `autoPage` pages an unpaged expansion at the hub,
+// the continuation with the page's cursor, an explicit larger `limit` that wins. Same bytes in WASM, the native command and Node, and the
+// unpaged request answers as the explicit `limit` request does in a session without the option.
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const degree = new Map();
+  for (const e of base.edges) if (e.target && e.source !== e.target) for (const n of [e.source, e.target]) degree.set(n, (degree.get(n) ?? 0) + 1);
+  const hub = [...degree.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0][0];
+  const scope = {kind: 'neighbourhood', anchors: [hub], hops: 0};
+  const resolve = (request, send) => {
+    let blocks = [];
+    for (let round = 0; round < 8; round++) {
+      const answer = send({...request, blocks, round});
+      if (answer.error !== 'demand') return {blocks, round, answer};
+      blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
+    }
+    throw new Error('the demand never ended');
+  };
+  const opening = resolve({op: 'openScope', scope, revision: 1}, nativeCall);
+  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, scene: false, autoPage: {above: 1, page: 1}};
+  const request = {op: 'expandScope', at: [hub], hops: 1, scene: false};
+  // The demands of each step are answered once, in a probe session, so the script carries the blocks it needs.
+  const probe = wasmText.open();
+  const send = r => JSON.parse(wasmText.session(probe, JSON.stringify(r)));
+  send(open);
+  const page1 = resolve(request, send);
+  const cursor = page1.answer.page?.next;
+  const next = {...request, limit: 1, after: cursor, storeRevision: 1};
+  const page2 = resolve(next, send);
+  const all = resolve({...request, limit: 100000}, send);
+  wasmText.close(probe);
+  const script = [
+    open,
+    {...request, blocks: page1.blocks, round: page1.round},
+    {...next, blocks: page2.blocks, round: page2.round},
+    {...request, limit: 100000, blocks: all.blocks, round: all.round},
+    {op: 'export'},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(r => wasmText.session(handle, JSON.stringify(r)));
+  wasmText.close(handle);
+  const plain = wasmText.open();
+  wasmText.session(plain, JSON.stringify({...open, autoPage: undefined}));
+  const explicit = wasmText.session(plain, JSON.stringify({...script[1], limit: 1}));
+  wasmText.close(plain);
+  const lines = [{session: 'open'}, ...script.map(r => ({session: 1, request: r}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const r of script) viaNode.push(await session.text(JSON.stringify(r)));
+    await session.close();
+  }
+  const parsed = wasmAnswers.map(a => JSON.parse(a));
+  if (parsed[1].page?.limit !== 1 || !cursor || parsed[1].added?.nodes !== 1 || parsed[2].page?.limit !== 1 || explicit !== wasmAnswers[1]) {
+    pageDiffer++; console.error(`auto page: not answered as expected: ${wasmAnswers.slice(1, 4).map(a => a.slice(0, 120)).join(' | ')}`);
+  }
+  script.forEach((r, i) => {
+    if (binary[i] !== wasmAnswers[i]) { pageDiffer++; console.error(`auto page: native command and WASM differ: ${r.op} #${i}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { pageDiffer++; console.error(`auto page: native Node module and WASM differ: ${r.op} #${i}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${pageDiffer ? 'DIFFERENT' : 'same     '} auto page at a hub (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
 // A subtree scope (#448 step 5a, provisional): the demand with `children: true`, the open, the expansion at the child stubs (patch
 // path and fresh layout), a block of another store revision, a restore of the expanded scope. Every answer text must be the same

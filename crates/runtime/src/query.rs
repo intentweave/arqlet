@@ -805,6 +805,32 @@ impl QueryCache {
         self.cap = Some(cap);
     }
 
+    /// Tests (#546): damages the kept property index of an edge key (`edges`) or a node key, so that it no longer equals a fresh
+    /// build; whether there was such an index.
+    #[cfg(all(test, feature = "query"))]
+    pub(crate) fn corrupt_order_for_tests(&mut self, edges: bool, key: &str) -> bool {
+        self.settle();
+        let name = if edges {
+            format!("{EDGE_PREFIX}{key}")
+        } else {
+            key.to_string()
+        };
+        let Some(entry) = self
+            .kept
+            .as_mut()
+            .and_then(|kept| kept.orders.get_mut(&name))
+        else {
+            return false;
+        };
+        let mut order = (*entry.order).clone();
+        if order.order.len() < 2 {
+            return false;
+        }
+        order.order.swap(0, 1);
+        entry.order = std::sync::Arc::new(order);
+        true
+    }
+
     /// A build that could not run now (a deferred layout is pending) is left to the next query.
     #[cfg_attr(not(feature = "query"), allow(dead_code))]
     pub(crate) fn mark_pending(&mut self) {
@@ -1177,8 +1203,13 @@ impl QueryCache {
             if rows.nodes != fresh.nodes || rows.edges != fresh.edges {
                 return Err("the row maps differ from a fresh build".into());
             }
-            let side = content.side(true);
-            for (key, entry) in &kept.orders {
+            for (name, entry) in &kept.orders {
+                // The index of an edge key lives under `EDGE_PREFIX` (#539) and is built over the edges' rows.
+                let (edges, key) = match name.strip_prefix(EDGE_PREFIX) {
+                    Some(key) => (true, key),
+                    None => (false, name.as_str()),
+                };
+                let side = content.side(!edges);
                 let Some(column) = side.column(key) else {
                     continue;
                 };
@@ -1188,8 +1219,10 @@ impl QueryCache {
                 let Some(kind) = column.kind() else {
                     return Err(format!("the index of {key} is kept for an untyped column"));
                 };
-                if *entry.order != build_order(column, kind, &fresh.nodes) {
-                    return Err(format!("the index of {key} differs from a fresh build"));
+                let rows = if edges { &fresh.edges } else { &fresh.nodes };
+                if *entry.order != build_order(column, kind, rows) {
+                    let what = if edges { "the edge index" } else { "the index" };
+                    return Err(format!("{what} of {key} differs from a fresh build"));
                 }
             }
             Ok(())
@@ -2187,6 +2220,10 @@ fn scoped_answer(
     )?;
     let mut answer = outcome.answer;
     if answer["ok"] == json!(false) {
+        // The left-out set of a page is of this store revision (the host sends it back, and a changed store makes it `stale`).
+        if answer["demand"]["leftOut"].is_object() {
+            answer["demand"]["leftOut"]["storeRevision"] = partial.store_revision.clone();
+        }
         return Ok(answer);
     }
     if answer["explain"] == json!(true) {
@@ -2203,8 +2240,16 @@ fn scoped_answer(
     if watched.outside.get() && c["complete"] == json!(true) {
         c["complete"] = json!(false);
         c["reason"] = json!("properties");
+    } else if watched.outside.get() && c["page"]["left"].as_u64().unwrap_or(0) > 0 {
+        // A page that read a property of a node outside the session: an absent value is not a null (`IS NULL`, `<>`, `NOT =` on it
+        // can add rows), so nothing is claimed of the rows, and both reasons are named.
+        c["rows"] = json!("unknown");
+        c["reasons"] = json!(["demandSize", "properties"]);
     }
     c["storeRevision"] = partial.store_revision.clone();
+    if c["page"]["next"].is_object() {
+        c["page"]["next"]["storeRevision"] = partial.store_revision.clone();
+    }
     c["rounds"] = json!(v["round"].as_u64().unwrap_or(0));
     c["loaded"] = json!({"nodes": overlay.loaded_nodes, "edges": overlay.loaded_edges});
     Ok(answer)

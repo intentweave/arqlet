@@ -159,6 +159,7 @@ fn light(p: &PartialScope) -> PartialScope {
         expansions: p.expansions.clone(),
         budget: p.budget.clone(),
         evictions: p.evictions.clone(),
+        auto_page: p.auto_page.clone(),
     }
 }
 

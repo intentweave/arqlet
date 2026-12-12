@@ -1895,11 +1895,11 @@ fn lay_out(
     }
     // The nodes the budget left out leave the answer; a session keeps the places of all of them (radius -1 for those).
     let full = plan.map(|plan| plan.apply(&mut overview, h, levels.len(), edge_data));
-    if leaf_box.is_some() {
-        merge_parallel_edges(&mut overview);
-    }
     if let Some(colored) = colored {
         colored.place(&mut overview, uncut, full.is_some());
+    }
+    if leaf_box.is_some() {
+        merge_parallel_edges(&mut overview);
     }
     if ports_level(v)? {
         ports::attach(&mut overview, source, &node_rows);

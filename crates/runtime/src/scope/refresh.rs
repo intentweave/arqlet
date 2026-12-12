@@ -12,7 +12,7 @@ use super::*;
 
 /// What a resolved refresh gives the session to apply.
 pub(crate) struct Refreshed {
-    /// The new scope record: the declared scope and the budget of the session, the stubs, boundary and `reparented` at the new
+    /// The new scope record: the declared scope and the budget and `autoPage` of the session, the stubs, boundary and `reparented` at the new
     /// revision. The expansions and the evictions are not carried: the refreshed session is the declared scope.
     pub partial: PartialScope,
     /// The members and the edges among them at the new revision, as `openScope` answers them (`{nodes, edges}`, sorted by id).
@@ -60,6 +60,8 @@ pub(crate) fn refresh(old: &PartialScope, v: &Value) -> Result<Refreshed, Value>
     }
     let mut partial =
         partial_of(&scoped).ok_or_else(|| refusal("scope", "the scope did not resolve".into()))?;
+    // ADR 0043 step 6d: the session keeps its `autoPage` (the default, an opt-out or its own values), as it keeps its budget.
+    partial.auto_page = old.auto_page.clone();
     let mut size = None;
     if let Some(budget) = budget {
         let nodes: Vec<Node> = serde_json::from_value(scoped["graph"]["nodes"].clone())

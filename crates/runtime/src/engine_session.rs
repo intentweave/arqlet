@@ -2061,6 +2061,12 @@ impl EngineSession {
             ),
             None => None,
         };
+        // ADR 0043 step 6d: the automatic first page at hubs.
+        let auto_page = match v.get("autoPage") {
+            Some(a) => crate::scope::expand::stored_auto_page(a)
+                .map_err(|m| format!("openScope: autoPage: {m}"))?,
+            None => None,
+        };
         let cap = crate::scope::Cap {
             view: Some(crate::MAX_VIEW_LIMIT),
             budget_nodes: budget
@@ -2076,6 +2082,7 @@ impl EngineSession {
         let mut partial =
             crate::scope::partial_of(&scoped).ok_or("openScope answered without a scope")?;
         // Step 6: a budget. The declared scope is what a session never holds less than, so a scope that does not fit is refused.
+        partial.auto_page = auto_page;
         let mut size = None;
         if let Some(budget) = budget {
             let nodes: Vec<arqlet_model::Node> =
@@ -2133,6 +2140,9 @@ impl EngineSession {
         }
         if let Some(budget) = self.partial.as_ref().and_then(|p| p.budget.clone()) {
             answer["budget"] = budget;
+        }
+        if let Some(auto_page) = self.partial.as_ref().and_then(|p| p.auto_page.clone()) {
+            answer["autoPage"] = auto_page;
         }
         Ok(answer)
     }
@@ -4448,6 +4458,63 @@ mod tests {
         // Shared with a published revision, the marks are still counted once.
         let _held = session.read_revision();
         assert_eq!(content(&session), counted);
+    }
+
+    /// #546: `verify_query_index` compares the kept property indexes of edge keys with a fresh build, as it does for node keys.
+    #[cfg(feature = "query")]
+    #[test]
+    fn verify_checks_the_edge_index_entries() {
+        for edges in [false, true] {
+            let mut session = EngineSession::new();
+            let nodes: Vec<Value> = (0..6)
+                .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("n{i}")}))
+                .collect();
+            let links: Vec<Value> = (0..6)
+                .map(|i| {
+                    json!({"id": format!("e{i}"), "kind": "calls",
+                    "source": format!("n{i}"), "target": format!("n{}", (i + 1) % 6)})
+                })
+                .collect();
+            let a = session.run_value(&json!({"op":"import",
+                "graph":{"nodes":nodes,"edges":links},"limit":10,"scene":false}));
+            assert_eq!(a["ok"], true, "{a}");
+            let content = |prefix: &str| -> serde_json::Map<String, Value> {
+                (0..6)
+                    .map(|i| (format!("{prefix}{i}"), json!({"k": i % 3})))
+                    .collect()
+            };
+            let a = session.run_value(&json!({"op":"payload",
+                "set":{"nodes":content("n"),"edges":content("e")}}));
+            assert_eq!(a["ok"], true, "{a}");
+            let q = if edges {
+                "MATCH (a)-[r]->(b) WHERE r.k > 0 RETURN r.id"
+            } else {
+                "MATCH (a) WHERE a.k > 0 RETURN a.id"
+            };
+            let a = session.run_value(&json!({"op":"query","query":q}));
+            assert_eq!(a["ok"], true, "{a}");
+            assert_eq!(session.verify_query_index(), Ok(()), "edges {edges}");
+            // After a patch (an edge and its content added) the kept index is carried or built anew: valid either way.
+            let a = session.run_value(&json!({"op":"patch","scene":false,"patch":{"edges":[
+                {"id":"e6","kind":"calls","source":"n0","target":"n3"}]}}));
+            assert_eq!(a["ok"], true, "{a}");
+            let a = session.run_value(&json!({"op":"payload","set":{"edges":{"e6":{"k":2}}}}));
+            assert_eq!(a["ok"], true, "{a}");
+            let a = session.run_value(&json!({"op":"query","query":q}));
+            assert_eq!(a["ok"], true, "{a}");
+            assert_eq!(
+                session.verify_query_index(),
+                Ok(()),
+                "after a patch, edges {edges}"
+            );
+            assert!(
+                session.query_cache.corrupt_order_for_tests(edges, "k"),
+                "no kept index for edges {edges}"
+            );
+            let err = session.verify_query_index().expect_err("corrupt entry");
+            assert!(err.contains("differs from a fresh build"), "{err}");
+            assert_eq!(err.contains("edge index"), edges, "{err}");
+        }
     }
 
     /// #583 lever 2: a first layout that fails keeps the placeholder and the pending layout, and still holds the whole graph once;
