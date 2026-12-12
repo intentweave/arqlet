@@ -27,7 +27,7 @@ by a query (its result becomes the next seed), and switch the grouping.
 | Named overview lenses (groups, options, config set, intent), switching, focus, cut depth, multiple membership, lens views over a source | built (ADR 0034), provisional; a lens is applied to a graph the session already holds | `crates/runtime/src/overview.rs` (`resolve_lens`, `run_arc_lens`) |
 | Scope sessions: a declared part (scope), stubs at the frontier, blocks, eviction, `refreshScope`, hub paging | built (ADR 0043, steps 1 to 6c and later) | `crates/runtime/src/scope/` (`expand.rs`, `evict.rs`, `refresh.rs`, `overlay.rs`) |
 | Demand queries: a query on a scope session names its missing frontier, the host loads blocks, the query repeats | stage 8a built, 8b to 8f not | ADR 0044, addendum "Stage 8a as built" |
-| Continuation token | in paged mode `demand.leftOut = {n, ids, storeRevision}` and `page.next = {n, storeRevision}`; bound to the **store revision**, not to the query (ADR 0044, "Consistency": a cursor of another query gets the page of the query sent, correctly marked) | ADR 0044, page mode |
+| Continuation token | in paged mode `demand.leftOut = {n, ids, storeRevision}` and `page.next = {n, storeRevision}`; bound to the **store revision** and to the **query**: the token carries `q`, a hash of the query, and a token of another query is refused (`crates/query-json/src/lib.rs`, the token check) | ADR 0044, page mode |
 | The continuation runs by reloading | yes: each round is a fresh pure run over the resident part plus the blocks the host loaded; the engine never calls a store | ADR 0044 decision 1 ("repeat from round 0"); ADR 0042 (the core never calls the adapter) |
 | Compact graph (interned ids, columns) | stage 1 built (representation and builder), **not wired into any session** | `crates/model/src/compact.rs:1-2` |
 | Immutable compact base plus delta with stable keys | proposed (ADR 0048 sections 2 and 6), not built | ADR 0048 |
@@ -127,8 +127,8 @@ from round 0. The proposed order of preference:
 3. **Reload blocks into the engine and repeat** (today, ADR 0044). The fallback and the worst option: its cost is the size of the
    walked part, and each round repeats the work of the earlier ones.
 
-For 1 the token must name what the store needs to continue (revision, frontier, step plan), so it is bound to the **query** as well
-as the revision. The adapter capability (an optional method next to `loadBlocks`, ADR 0042) and the token's content are open. The
+For 1 the token must name what the store needs to continue (revision, frontier, step plan), so it stays bound to the **query** as well
+as the revision, as the query token already is (its `q`). The adapter capability (an optional method next to `loadBlocks`, ADR 0042) and the token's content are open. The
 core stays pure and the engine still never calls the adapter: the host does, as in ADR 0042, and a host whose adapter lacks the
 capability falls back to 2 and 3. Answers keep saying what they did not cover (ADR 0043 section 5, ADR 0044 section 6).
 
@@ -187,7 +187,7 @@ on the full graph.
    capability. Answer: the rows and a new token or `complete`; the store reports the traversal steps it ran; the engine holds no
    more nodes than the rows need. Without the capability: the same rows by block loading, flagged by cost.
 5. **A stale or foreign token.** Request: a token of an older store revision. Answer: `stale` with the current revision, as in
-   ADR 0044; never rows from the old token. A token of another query is refused (new: the token names the query).
+   ADR 0044; never rows from the old token. A token of another query is refused (as today for the query operation; new for a lens, whose token names its expression).
 6. **Payload as a cache.** Request: a property filter over a lens while the payload budget is small. Answer: the same rows as with
    an unbounded budget; payload was evicted and demanded again; the structure was not touched.
 7. **Revisions.** Request: a write creating revision n+1 while a lens of revision n is open. Answer: the open lens still reads n;

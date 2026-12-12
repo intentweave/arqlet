@@ -148,6 +148,7 @@ sessions) are Proposed and open for feedback. Milestones are on GitHub (`gh api 
   traversals that demand their missing frontier #582 (ADR 0044, proposed; stage 8a built), prebuilt traversal structures #314) and semantic search (ADR #455).
   A public demo page, separate from the playground: a guided tour on curated public or synthetic datasets, browser-only through WASM first (#608, ADR 0047, proposed).
   Proposed focus for 0.17 (2026-12-12): lens latency (time to first lens, to switch a lens, to expand) over whole-graph layout, on the compact graph, payload as a cache and continuation of queries in the store ([ADR 0049](adr/0049-lenses-over-partial-graphs.md), proposed; includes the proposed order of the open issues).
+  Lens expression (a subgraph as seed set plus expansion rule, #648): [ADR 0050](adr/0050-lens-expression.md), proposed.
 - **Layout backlog (no date):** the topics paused after 0.15, planned back in by feedback (#529, #523, #480, #461, #398, #315,
   #310 and the bus topics).
 
