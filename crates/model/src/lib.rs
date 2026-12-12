@@ -4670,6 +4670,15 @@ pub struct Overview {
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<OverviewBusLine>>"))]
     pub bus_lines: Vec<OverviewBusLine>,
     pub stats: OverviewStats,
+    /// Provisional (#532, ADR 0034 section 14), for a request with `leafShape: "box"`: the width of each node's box, indexed as
+    /// `ids`; 0 for a container (a disc). A leaf's `r` is the half diagonal of its box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub box_width: Option<Vec<f64>>,
+    /// Provisional (#532): the height of each node's box, as `boxWidth`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub box_height: Option<Vec<f64>>,
     /// Provisional, for a request with `edgeData`: the edge kinds in order of first use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -4740,6 +4749,16 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub ignored_counts: Option<OverviewIgnoredCounts>,
+    /// Provisional (#296, ADR 0034 section 17), for a request with `options.colorBy`: each node's group in a second partition
+    /// (labels only; the places come from the clustering, and the viewer chooses colours).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub colors: Option<OverviewColors>,
+    /// Provisional (#296, ADR 0034 section 17), for a request with `options.colorBy`, or with `options.purity: true` and a `naming`
+    /// rule that is a partition (`parent`, `property:<key>`): how pure each cluster is in that partition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub purity: Option<OverviewPurity>,
     /// Provisional (#490), for a request with `nodeBudget`: what the budget left out. The arrays above hold only what is shown;
     /// a collapsed container is one disc, and `expand` (by its id) opens it in a later request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4821,6 +4840,34 @@ pub struct OverviewCut {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub expand_ignored: Vec<String>,
+}
+
+/// Provisional (#296, ADR 0034 section 17): the values of a second partition (`Overview::colors`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewColors {
+    /// The request's `colorBy` (`kind`, `depth:<k>` or `dimension:<id>`). An empty kind is no value; a node that several groups of
+    /// a dimension list takes the first declared group.
+    pub source: String,
+    /// The values in byte order of their text: the table `color` indexes. In a `nodeBudget` answer only the values the shown nodes
+    /// use (compare with the uncut answer by text, not by index).
+    pub values: Vec<String>,
+    /// Per node (indexed as `ids`), the index into `values`, or -1 for none. A cluster has the most common value of its members.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub color: Vec<i64>,
+}
+
+/// Provisional (#296, ADR 0034 section 17): the share of the most common value among each cluster's members (`Overview::purity`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewPurity {
+    /// `colorBy`'s text, else `naming:` and the naming rule (`naming:parent`, `naming:property:<key>`).
+    pub source: String,
+    /// Per node (indexed as `ids`): for a cluster the share in [0, 1] (rounded to hundredths, members without a value count in the
+    /// total only), -1 for every other node.
+    pub share: Vec<f64>,
 }
 
 /// Provisional (ADR 0034, #376): the references of a multiple membership (`Overview::references`), as columns.
@@ -5649,10 +5696,28 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub refines: Option<OverviewVersion>,
+    /// Provisional (#532, ADR 0034 section 14): `"box"` draws the leaves as boxes without ports or rows (`Overview::box_width`
+    /// and `box_height`; the leaf's `r` is the half diagonal), merges parallel edges of one direction into one with a count, and turns
+    /// `edgeData` on unless the request says otherwise. `"disc"` (the default, omitted) is as before. Not combined with `edgeIds` and
+    /// the option `nodeRadius`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub leaf_shape: Option<OverviewLeafShape>,
     /// Worker threads (native only); the answer is the same for any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub threads: Option<u32>,
+}
+
+/// Provisional (#532, ADR 0034 section 14): how the leaves of an overview are drawn.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum OverviewLeafShape {
+    /// A disc of the leaf radius (the default; omitted).
+    Disc,
+    /// A box of `boxWidth` by `boxHeight` (40 by 24), without ports or rows.
+    Box,
 }
 
 /// Provisional (ADR 0034, #356): a lens, a named and reusable definition of how to show the same model: a grouping
@@ -5836,6 +5901,14 @@ pub struct OverviewLayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub containment: Option<OverviewContainment>,
+    /// Provisional (#532, ADR 0034 section 14): the width of a leaf's box (40) with the request's `leafShape: "box"`; > 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub box_width: Option<f64>,
+    /// Provisional (#532): the height of a leaf's box (24), as `boxWidth`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub box_height: Option<f64>,
     /// Provisional (#464, ADR 0034 section 15): `"attributed"` draws an edge at the references with the deepest common group,
     /// once; needs a list of paths in `groups`. `"none"` (the default, omitted) draws every edge at the primary place.
     #[serde(default, skip_serializing_if = "Option::is_none")]

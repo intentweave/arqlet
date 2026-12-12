@@ -152,10 +152,14 @@ mod overlaps;
 mod overview;
 #[path = "overview_355.rs"]
 mod overview_355;
+#[path = "overview_boxes.rs"]
+mod overview_boxes;
 #[path = "overview_budget.rs"]
 mod overview_budget;
 #[path = "overview_cache.rs"]
 mod overview_cache;
+#[path = "overview_colors.rs"]
+mod overview_colors;
 #[path = "overview_containment.rs"]
 mod overview_containment;
 #[path = "overview_cut.rs"]

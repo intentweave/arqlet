@@ -293,6 +293,10 @@ const changed = {
   ],
 };
 requests.push(['overview with edge data', {op: 'overview', graph: changed, edgeData: true}]);
+// Leaves as boxes (#532, ADR 0034 section 14): the half diagonal as radius, merged parallel edges with counts, the same natively and in WASM.
+requests.push(['overview with boxes', {op: 'overview', graph: changed, leafShape: 'box'}]);
+requests.push(['overview with boxes of another size, 4 threads', {op: 'overview', graph: changed, leafShape: 'box', options: {boxWidth: 60, boxHeight: 10}, threads: 4}]);
+requests.push(['overview with boxes, cut by a node budget', {op: 'overview', graph: changed, leafShape: 'box', nodeBudget: 300}]);
 // The edges' ids (#241), alone and with the edge data: strings in the answer, in the same order natively and in WASM.
 requests.push(['overview with edge ids', {op: 'overview', graph: changed, edgeIds: true}]);
 requests.push(['overview with edge ids and edge data, continued by id', {op: 'overview', graph: changed, edgeIds: true, edgeData: true, start: {nodes: places}, threads: 4}]);
@@ -337,6 +341,12 @@ requests.push(
   ['overview within a node budget, edge data, 4 threads', {op: 'overview', graph: large, nodeBudget: 400, edgeData: true, threads: 4}],
   ['overview within a node budget, one container opened', {op: 'overview', graph: large, nodeBudget: 400, expand: [budgeted.ids[budgeted.cut.collapsed[0]], 'nope']}],
   ['overview within a node budget below the roots', {op: 'overview', graph: large, nodeBudget: 3, edgeData: true}],
+  // A second partition (#296, ADR 0034 section 17): colours by kind and by an ancestor, the purity of each cluster, the same
+  // within a node budget, and the purity by the naming rule (counts and divisions, byte order of the values).
+  ['overview coloured by kind', {op: 'overview', graph: large, options: {colorBy: 'kind'}}],
+  ['overview coloured by depth, 4 threads', {op: 'overview', graph: large, options: {colorBy: 'depth:1'}, threads: 4}],
+  ['overview coloured by kind within a node budget', {op: 'overview', graph: large, options: {colorBy: 'kind'}, nodeBudget: 400}],
+  ['overview purity by the naming rule', {op: 'overview', graph: large, options: {naming: 'property:kind'}}],
   ['overview refined from a node budget, continued by id', {op: 'overview', graph: large, nodeBudget: 2000, start: {nodes: budgetedPlaces, carry: true}}],
 );
 // Switching between two partitions from the old places (#239): the leaves of every container in groups of the host,

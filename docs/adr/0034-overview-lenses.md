@@ -1,7 +1,7 @@
 # ADR 0034: Overview lenses: several viewpoints on the same model
 
 Date: 2026-12-02.
-Status: proposed. Provisional (section 13, the containment mode, is proposed until the default is decided); step 1 (named lenses and switching), step 2 (focus), step 3 (cut depth), multiple membership (#376) and lenses as views over a source with a snapshot each (section 7, #430) are built, the rest is not. Builds on the overview
+Status: proposed. Provisional (section 13, the containment mode, is proposed until the default is decided); step 1 (named lenses and switching), step 2 (focus), step 3 (cut depth), multiple membership (#376), lenses as views over a source with a snapshot each (section 7, #430) and the boxes level of section 14 (`leafShape: "box"`, #532, opt-in) are built, the rest is not. Builds on the overview
 (`groups`, `start.carry`, #239), group ids (`GroupStep`, `compressGroups`, `shownBy`, #355) and
 [ADR 0033](0033-shared-source-many-views.md) (shared source, many views).
 
@@ -357,7 +357,7 @@ cannot be followed.
 
 ### 14. Addendum: drill-down by abstraction levels, and domain rules (Proposed; #532; 0.16; provisional)
 
-Status: *Proposed*. Nothing here is built. It adds no behaviour to a request that does not use it: the new keys are omitted when unset, so defaults stay byte-identical. It is written to follow section 13 (the containment lens, #530, `containment: {split: N}`), which lands first; where the two meet, the text says how.
+Status: *Proposed*. Built (2026-12-12, #532): only the first implementable step below (`leafShape: "box"`, opt-in, provisional) with its acceptance criteria; levels per container, levels 3 and 4 and the rules are not built. It adds no behaviour to a request that does not use it: the new keys are omitted when unset, so defaults stay byte-identical. It is written to follow section 13 (the containment lens, #530, `containment: {split: N}`), which lands first; where the two meet, the text says how.
 
 **Why.** Today a drill-down jumps from a cluster (the overview, section 10's `expand`) straight to a full layered view of the members. In between there is nothing: the user sees either a disc or every port, row and routed bend. Communities are also
 detected without knowing the domain, so a drill-down can split what the domain says belongs together. This addendum defines the steps in between and a way to state what the domain knows.
@@ -376,7 +376,7 @@ never dropped.
 
 **Positions carry between levels** (continuity, as `focus` and `carry` do):
 
-- 1 to 2: the container's disc keeps its place and the members are arranged inside it by the arrangement the overview already runs for an open container (`expand`). Nothing outside moves. Level 2 is then the same arrangement as today's open container; only the footprint of a leaf and the
+- 1 to 2: the container's disc keeps its place and the members are arranged inside it by the arrangement the overview already runs for an open container (`expand`). The level packs again as `expand` does for discs, so places outside are not held exactly (the container may grow and push its neighbours); the direction from the container to a node outside is what continues (checked in the first step, criterion 4). Level 2 is then the same arrangement as today's open container; only the footprint of a leaf and the
   drawing of its edges differ (see the first step).
 - 2 to 3: every box keeps its centre. A box that grows is held while the others give way, as the anchor of `focus` holds a node (`simulate_held`); a box that does not grow does not move unless a neighbour's growth overlaps it.
 - 3 to 4: the layered layout orders by layers and crossings, not by earlier places, so there is no promise that members keep their places. What is carried is the anchor: the container's origin and the focus node stay where they stood (as `focus` today), and the host animates the rest. Whether the layered
@@ -422,11 +422,21 @@ A container's level cannot be deeper than its ancestors' (a level 3 container in
 
 **The first implementable step: level 2, boxes without ports.** The smallest step that gives the user something between a disc and the full layout, and touches no routing:
 
-- An opt-in request field (provisional: `leafShape: "box"`, default `"disc"`, omitted when default) on the overview: leaves of an opened container are drawn as boxes. The answer gains the boxes' width and height as columns (absent for discs). Edges stay the resolved edges of the overview, straight between places; clipping them at a box's border is the host's, as it is for discs.
+- An opt-in request field (provisional: `leafShape: "box"`, default `"disc"`, omitted when default) on the overview: leaves of an opened container are drawn as boxes. The answer gains the boxes' width and height as columns (absent for discs): `boxWidth` and `boxHeight`, indexed as `ids`, the size of a leaf and 0 for a container (a disc). The graph carries no node size the overview could read, so the size is one default for all leaves, set by the options `boxWidth` and `boxHeight` (numbers above 0; 40 and 24 when left out; refused without `leafShape: "box"`), the "default size in the lens's options" of question 4. A leaf's `r` is the half diagonal of its box (the disc that encloses it), so a host that draws discs still gets a valid picture. `leafShape: "box"` does not combine with `nodeRadius` (the box gives the radius) nor with `edgeIds` (a merged edge has no single id): both are refused. Edges stay the resolved edges of the overview, straight between places; clipping them at a box's border is the host's, as it is for discs.
 - The arrangement code is unchanged: a box enters the existing separation as the disc that encloses it (its half diagonal). The boxes cannot overlap, and the packing is looser than a rectangle packing would give. Rectangle-aware separation is a later, separate step (question 4); changing it would change the arrangement of defaults and is not part of this one.
 - Parallel edges between two boxes are merged with a count in `edgeWeight` (the same field the cut uses). As in section 10, `edgeWeight` is set only when `edgeData` is on, so the count of a merged box edge is in the answer only then. Decided by the owner (2026-12-10): `leafShape: "box"` turns `edgeData` on when the request does not set it, so a merged edge arrives with its count by default; an explicit `edgeData: false` is honoured and gives box edges without a count (explicit configuration is always allowed). Defaults of every other request are unchanged, since the implied value applies only with `leafShape: "box"`.
 - Tests: default requests byte-identical (stored fingerprints and `overview_lenses::`); box answers identical for threads 1 and 4; `focus`, `carry`, `carryFrom` and `expand` with boxes; and the same request answered the same by the runtime, the WASM engine client and a backend session (all three modes through `dispatch`). No performance claim; a measurement would come with the step.
 - `levels` (a level per container), level 3 and level 4 as a layered view over a scope, and `rules` follow in that order. Rules can come first if a customer needs them first: they need no drawing change.
+
+**Acceptance criteria of the first step (requests and answers).** Each is a request to `dispatch` (operation `overview`, alone or in a session, or through a lens view) and a property of the answer. The expected values come from the test's own graph (its node and edge lists, written by hand), never from a second run of the engine. A graph for all of them: a container `c` of four members `a`, `b`, `d`, `e`, a root node `o` outside, the edges `a->b` twice (two ids), `b->a`, `b->d`, `d->a` (a cycle `a, b, d`), `e->e` (self-loop) and `a->o`.
+
+1. *No ports, rows or bends.* `{op: "overview", graph, leafShape: "box"}` answers with `boxWidth[i] = 40` and `boxHeight[i] = 24` for the four members and `o`, 0 for `c`; `r[i]` is `round(hypot(40, 24) / 2, 2)` (23.32) for them; and the answer has no key of a routed drawing (`routes`, `ports`, `rows`, `points`): its edges are the pairs of `edges`, drawn straight by the host. With `options: {boxWidth: 60, boxHeight: 10}` the columns say 60 and 10 and `r` is `round(hypot(60, 10) / 2, 2)`.
+2. *Direction and counts.* The edges of the answer are, as pairs of ids and their `edgeWeight`: `(a, b)` 2, `(b, a)` 1, `(b, d)` 1, `(d, a)` 1, `(e, e)` 1, `(a, o)` 1; no pair appears twice, `(b, a)` stays a separate edge from `(a, b)`, and the weights add up to the 7 edges of the graph. `stats.edges` is 6. This holds with and without `nodeBudget`, and an edge to `o` while `c` is shut (`nodeBudget: 2`, `c` shown as a disc) goes from the disc `c`, as in section 10, still with its direction.
+3. *Cycles, self-loops, parallel edges.* The same answer holds the three: the cycle `a, b, d` as three pairs, the self-loop as `(e, e)` once with its count, the parallel pair as one pair with weight 2. Nothing is dropped or reversed.
+4. *Positions carry.* `nodeBudget: 2` (the discs), then in the same session `expand: ["c"]` with `leafShape: "box"` and `start: {carry: true}`: the answer has the same ids plus the four members, every member lies inside the disc of `c`, no two discs of one container overlap (`stats.overlaps` 0), and the direction from `c` to `o` is the one it was (within 0.05 rad). The level packs again as `expand` does for discs (measured: the container grows from 14.4 to 18.6 with discs and `c` and `o` move), so exact places outside are **not** promised, and an earlier text of this section that said nothing outside moves was too strong. A second request with `leafShape: "box"` and `start: {carry: true}` over the answer of a disc overview of the whole graph gives the same edges and `stats.overlaps` 0, and two sessions that did the same agree. Going on to the full layered view of `c`'s subtree is the layered view of a scope with `carryFrom` (levels 3 and 4, not built here): what the first step carries is the direction and the ids.
+5. *Unset is unchanged.* A request without `leafShape`, with `"disc"` and with `null` answers byte for byte as before (the stored overview digests and the fingerprints; no `boxWidth`, `boxHeight` or `edgeWeight` appears that was not there). With `leafShape: "box"` an unset `edgeData` is on (`edgeWeight` present), and an explicit `edgeData: false` is honoured (the merged edges, no `edgeWeight`).
+6. *Native equals WASM.* The same requests give the same answers on the native build and in the WASM engine (`tools/platform-parity.mjs`), and for `threads` 1 and 4. The same request is answered the same by `dispatch`, by an `EngineSession` (the backend's session and the WASM engine's) and through a lens view.
+7. *Refusals say why.* `leafShape: "square"`, `options.boxWidth` of 0 or a string, `boxWidth` without `leafShape: "box"`, `nodeRadius` or `edgeIds` with `leafShape: "box"`: each is `ok: false` with an error naming the key.
 
 **Open questions, each with a recommendation.**
 
@@ -561,3 +571,57 @@ rule; unset, the answers are byte-identical to those without the option (test `o
   their source container and the share is 100 %; the rule tells something where the hierarchy is not the source's containment (the lens of #530).
   Not built here, left in #296: colouring or grouping by a second partition (`colorBy`), purity per cluster, host-supplied properties
   (payload) and a label function.
+
+### 17. Colouring by a second partition, and purity per cluster (addendum, #296; provisional, opt-in; 2026-12-12)
+
+Status: *Proposed*, with the rest of this ADR. Section 16 named communities; this section labels the members of an overview with a group of a
+second partition while the places keep coming from the clustering, and says how pure each cluster is in that partition. The engine only
+labels: no colour, no palette and no legend are in the answer. A viewer maps a value to a colour and draws the legend from the value table.
+Unset, the answers are byte-identical to those without the option (acceptance test `overview_colors::an_answer_without_the_option_is_the_answer_with_it_null`).
+
+**Request.** `options.colorBy`, a string (null is unset), in a request or in a lens's `options` (as `naming` and `referenceEdges`):
+
+- `"kind"`: the node's kind; an empty kind is no value (-1), not the value `""`.
+- `"depth:<k>"`: the node's ancestor at depth `k` in the source graph's containment (`parentId`; a top-level node is at depth 0, `k` a whole number), the node itself when it is at depth `k`; the value is that ancestor's id. A node above depth `k` has no value. (`k` is plain digits: `+1`, `1.0`, ` 1` and a number too large for a count are refused. A cycle of `parentId` ends the walk up, so every node of it has a value or none, the same on every run.)
+- `"dimension:<id>"`: the group of the membership dimension `<id>` (ADR 0022, `Graph::memberships`) that lists the node; the value is the group's id. A node listed by several groups of the dimension takes the first declared; a node no group lists has no value. A dimension the graph does not declare is refused (`Overview option colorBy dimension:<id> is not declared in the graph's memberships`), as is any other text (`... must be "kind", "depth:<k>" or "dimension:<id>"`).
+
+**Answer.** Two optional objects, indexed as `ids` (so after a cut, as the shown nodes), arrays that stay in the JSON beside `ids` in a columnar answer (as `edgeIds`):
+
+- `colors: {source, values, color}`: `source` is the request's text; `values` is the table of values in byte order of the text (deterministic, independent of node order); `color[i]` is the index into `values`, or -1 for none.
+  - A source node has its own value (a collapsed container too: it keeps the value it has uncut).
+  - A cluster the overview added (a community, a hub with its satellites) has the most common value among its members, the members being those `naming` counts (the real nodes below it, through nested clusters); a tie goes to the smaller text. A cluster with no member that has a value, a group the lens added and a reference have -1.
+- `purity: {source, share}`: `share[i]` of a cluster is the number of its members with the most common value divided by all its members (members without a value count in the total only; a cluster none of whose members has a value has share 0 and colour -1), as a fraction rounded to hundredths; -1 for every node that is not a cluster. `source` is the value source: `colorBy` when given. A request that sets only `naming` is answered as before, **without** `purity` (byte identity): `options.purity: true` asks for the purity under the partition of a `naming` rule that is `parent` or `property:<key>` when there is no `colorBy` (`source` is then `naming:parent` or `naming:property:<key>`, and no `colors` is answered). `purity: true` with neither a `colorBy` nor such a rule is refused; with `colorBy` it changes nothing. The share of `naming` in a name (`≈ fn (75 %)`) is the same number, in whole percent.
+
+**Interactions.**
+
+- *`nodeBudget` and `expand` (cut).* Both columns are computed on the whole hierarchy, before the cut, and the cut answer picks the entries of the nodes it shows. So a shown node has the colour and the purity it has without the budget, by value text: a collapsed container or cluster keeps its uncut colour and purity and is not aggregated from what is shown. `values` of a cut answer holds only the values the shown nodes use, in byte order, with the indices renumbered (the table of `depth:k` or `dimension:` can be as large as the containers or groups, which a first picture must not carry); a host keys its palette by value text, not by index. Only the container that gathers the roots a budget left out (`cut:rest`) has -1, and the groups a lens added have none (-1) as in the uncut answer.
+- *`positionsOnly`.* The answer to a request with `colorBy`, or with `purity: true`, is the whole overview, not positions only (as for `shownBy`): the mapping depends on the request, and the host's last whole answer may have been made with another source.
+- *Keys.* `colorBy` and `purity` are not part of the hierarchy key: the clusters, the places and every other field are the same under every source. It is part of the result cache's key through the request's options, so a cached result of one source is never served for another (test). The memberships and the kinds are those of the graph the overview is made from, which the cache's revision already covers.
+- *Lens views.* A lens's `options.colorBy` is read as a request's. All views of one source read the same graph's memberships; two lens views of one source may colour by different sources.
+- *`leafShape: "box"` and `"ports"` (section 14).* No interaction: `colorBy` labels the nodes of `ids`, whatever shape they are drawn in. Anything section 14 adds to the answer that is not a node of `ids` (ports, rows) has no colour until a rule for it is decided.
+- *Determinism.* Counts and a division of two whole numbers, rounded to hundredths; values in byte order. The answer is the same for any thread count and on every platform (`tools/platform-parity.mjs`).
+
+**Criteria** (`crates/runtime/tests/overview_colors.rs`, on the graph of `overview_naming.rs`: crate `Alpha` with three rings of 20 functions, which the clustering finds as three communities `r0`, `r1`, `r2`; kinds: ring 0 has 15 `fn` and 5 `method`, ring 1 only `method`, ring 2 ten of each; the test adds the dimension `team` with two groups, in this order: `blue` = `r0n00` to `r0n09` and `r2n00` to `r2n04`; `green` = `r0n00` (also in `blue`, which is declared first), `r0n10` to `r0n19` and `r1n00` to `r1n19`). Expected values worked out by hand from this:
+
+| Request (`options` added to `communities: 30`) | Answer |
+|---|---|
+| none, and `colorBy: null` | no `colors`, no `purity`; the two answers are equal |
+| `colorBy: "kind"` | `values = ["crate", "fn", "method"]`; `Alpha` is 0; every leaf its kind's index; ring 0's cluster 1 (`fn`), ring 1's 2, ring 2's 1 (tie, smaller text); `purity.share` 0.75, 1, 0.5; -1 for the 61 nodes that are no cluster |
+| `colorBy: "depth:0"` | `values = ["Alpha"]`; every node 0, clusters too; purity 1, 1, 1 |
+| `colorBy: "depth:1"` | `values` the 60 ids of the functions; `Alpha` is -1; purity 0.05 for each cluster (one of twenty; the tie goes to the smallest id) |
+| `colorBy: "dimension:team"` | `values = ["blue", "green"]`; unlisted nodes and `Alpha` -1; ring 0's cluster `blue` (ten each, tie), ring 1's `green`, ring 2's `blue`; purity 0.5, 1, 0.25 |
+| `naming: "parent"` only | no `purity`, no `colors`: the answer is that of `purity: false` |
+| `naming: "parent"`, `purity: true` | no `colors`; `purity.source = "naming:parent"`, shares 1, 1, 1 |
+| `purity: true` alone, or with `naming: "hubs-excluded"`, or `purity: 1` | refused, the message names `purity` |
+| `colorBy` and `naming: "property:kind"`, `purity: true` | `purity.source` is `colorBy`'s |
+| every kind empty, `colorBy: "kind"` | `values = []`, every colour -1, purity 0, 0, 0 |
+| `colorBy: "depth:5"` | no value anywhere; an empty graph has empty `values` and `color` |
+| `depth:+1`, `1.0`, ` 1`, `99999999999999999999` | refused |
+| `colorBy: "kind"`, `nodeBudget: 10` | every shown node has the colour (by text) and purity it has in the uncut answer (by id); the table is the values the shown nodes use; a collapsed cluster among them; five roots with a budget of three: `cut:rest` has -1 |
+| `colorBy: "kind"`, or `purity: true`, with `positionsOnly: true` on a session's second request | the whole overview |
+| `colorBy` of one source, then another, then the first, on one session | each answer its own colours; the third is served from the cache |
+| `colorBy: "dimension:zone"` (not declared), `"size"`, `"depth:x"`, `3` | refused, the message names `colorBy` |
+| the same through a lens view with `options.colorBy` | the answer of the session with the same option |
+| every request above at 1, 2, 4 and 8 threads | identical answers |
+
+**Left out, for follow-ups in #296:** hulls and outlines of the groups; a host label function; the playground switch; host-supplied properties (the payload does not reach the overview, as for `naming`); several memberships of one node at once (the first declared wins); colour and purity in typed columns of a columnar answer; a colour for ports and rows.

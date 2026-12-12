@@ -540,6 +540,8 @@ fn every_answer_is_the_typed_overview_contract() {
                 arqlet_model::OverviewContainmentSplit { split: Some(40) },
             )),
             reference_edges: Some(arqlet_model::OverviewReferenceEdges::None),
+            box_width: None,
+            box_height: None,
         }),
         radii: Some([("g1".to_string(), 80.)].into()),
         threads: Some(2),
