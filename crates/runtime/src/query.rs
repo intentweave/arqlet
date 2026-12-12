@@ -34,7 +34,7 @@ pub fn query_response(v: &Value) -> Value {
             // Provisional (ADR 0044, 8a): a snapshot of a scope session with `demand: {structure: true}`.
             match snapshot.partial.as_ref() {
                 Some(partial) if wants_structure(v) => {
-                    query_scoped(&snapshot, content.as_ref(), partial, v)
+                    query_scoped(&snapshot, content.as_ref(), None, partial, v)
                 }
                 _ => query_on(&snapshot, content.as_ref(), v),
             }
@@ -1518,6 +1518,7 @@ pub fn wants_structure(v: &Value) -> bool {
 pub fn query_scoped(
     _: &Snapshot,
     _: Option<&Content>,
+    _: Option<&mut QueryCache>,
     _: &arqlet_model::PartialScope,
     _: &Value,
 ) -> Result<Value, String> {
@@ -1532,10 +1533,20 @@ pub fn query_scoped(
 pub fn query_scoped(
     snapshot: &Snapshot,
     content: Option<&Content>,
+    cache: Option<&mut QueryCache>,
     partial: &arqlet_model::PartialScope,
     v: &Value,
 ) -> Result<Value, String> {
-    answer_on(snapshot, content, None, None, v, false, None, Some(partial))
+    answer_on(
+        snapshot,
+        content,
+        cache,
+        None,
+        v,
+        false,
+        None,
+        Some(partial),
+    )
 }
 
 /// `query_on` for a session: the store's index is kept in `cache` and reused while the session does not clear it (#318).
@@ -1974,10 +1985,23 @@ fn answer_on(
         skipped: &skipped,
         rows: None,
         orders: RefCell::new(HashMap::new()),
-        reads: None,
+        reads: (scope.is_some() && content.is_some_and(|c| c.payload_budget().is_some()))
+            .then(Default::default),
     };
     if let Some(partial) = scope {
-        return scoped_answer(snapshot, partial, &plain, &skipped, v);
+        let answer = scoped_answer(snapshot, partial, &plain, &skipped, v);
+        // A session with a payload budget stamps what the answer read (the scoped way has no cache to leave them in: the caller
+        // takes them from the answer's `payloadReads`).
+        if let (Some(reads), Some(cache)) = (plain.reads, cache) {
+            let (nodes, edges) = reads.into_inner();
+            let sorted = |set: HashSet<String>| {
+                let mut list: Vec<String> = set.into_iter().collect();
+                list.sort_unstable();
+                list
+            };
+            cache.payload_reads = (sorted(nodes), sorted(edges));
+        }
+        return answer;
     }
     let outcome = match cache {
         None => match shared {
@@ -2237,6 +2261,18 @@ fn scoped_answer(
         }
         fn key_reads_cleanly(&self, key: &str) -> bool {
             self.inner.key_reads_cleanly(key)
+        }
+        fn on_demand(&self) -> bool {
+            self.inner.on_demand()
+        }
+        fn column_loaded(&self, nodes: bool, key: &str, kinds: Option<&BTreeSet<String>>) -> bool {
+            self.inner.column_loaded(nodes, key, kinds)
+        }
+        fn node_known(&self, id: &str, kind: &str, key: &str) -> bool {
+            self.inner.node_known(id, kind, key)
+        }
+        fn edge_known(&self, id: &str, kind: &str, key: &str) -> bool {
+            self.inner.edge_known(id, kind, key)
         }
         fn unknown(
             &self,

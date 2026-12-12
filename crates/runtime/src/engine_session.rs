@@ -2802,7 +2802,13 @@ impl EngineSession {
                 let answer = match self.partial.as_deref() {
                     // Provisional (ADR 0044, stage 8a): a scope session that demands the structure it is missing.
                     Some(partial) if crate::query::wants_structure(v) => {
-                        crate::query::query_scoped(snapshot, Some(&self.content), partial, v)
+                        crate::query::query_scoped(
+                            snapshot,
+                            Some(&self.content),
+                            Some(&mut self.query_cache),
+                            partial,
+                            v,
+                        )
                     }
                     _ => crate::query::query_cached(
                         snapshot,

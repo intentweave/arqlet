@@ -106,7 +106,10 @@ fn serve(s: &mut EngineSession, demand: &Value) {
 
 /// The rows of a query after the demand loop, and the number of demands the host served.
 fn ask(s: &mut EngineSession, query: &str) -> (Value, usize) {
-    let mut request = json!({"op": "query", "query": query});
+    ask_with(s, json!({"op": "query", "query": query}))
+}
+
+fn ask_with(s: &mut EngineSession, mut request: Value) -> (Value, usize) {
     let mut demands = 0;
     for _ in 0..10 {
         let a = s.run_value(&request);
@@ -249,4 +252,30 @@ fn a_plain_write_stays_refused_on_a_scope_session() {
         r["error"].as_str().unwrap().contains("scope session"),
         "{r}"
     );
+}
+
+#[test]
+fn a_query_that_demands_structure_obeys_the_budget_too() {
+    let with = |q: &str| json!({"op": "query", "query": q, "demand": {"structure": true}, "storeRevision": 7});
+    let queries = [NODES, EDGES, BOTH, NODES];
+    let mut oracle = open(None);
+    let want: Vec<_> = queries
+        .iter()
+        .map(|q| ask_with(&mut oracle, with(q)))
+        .collect();
+    let all = payload(&mut oracle)["bytes"].as_u64().unwrap();
+    assert!(all > 0, "the oracle loaded nothing");
+    let budget = all / 3;
+    let mut s = open(Some(budget));
+    let mut demands = Vec::new();
+    for (q, (rows, _)) in queries.iter().zip(&want) {
+        let (got, n) = ask_with(&mut s, with(q));
+        assert_eq!(&got, rows, "{q}");
+        demands.push(n);
+        let p = payload(&mut s);
+        assert!(p["bytes"].as_u64().unwrap() <= budget, "{p} over {budget}");
+    }
+    let p = payload(&mut s);
+    assert!(p["evicted"]["nodes"].as_u64().unwrap() > 0, "{p}");
+    assert!(demands[3] > 0, "{demands:?}");
 }
