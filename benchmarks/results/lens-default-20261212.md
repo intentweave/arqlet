@@ -3,7 +3,7 @@
 Machine: Apple M3 (arm64), native `fast` build of engine 0.15.0 at the revision before the default switch (`b4ecb7f2`), one process per request
 (`layout-command`, operation `overview`, no `nodeBudget`, default options except `containment`). **The machine was loaded (load average 60 to 100
 on 8 cores): the times are best of three single-process wall times including parsing the graph, and are not comparable between rows; no timing
-claim is made.** Counts are exact. The sweep script is not kept in the repository (it only calls the operation and counts the answer's ids and parents).
+claim is made.** Counts are exact. The sweep is `node benchmarks/lens-default.mjs GRAPH.json ...` (it prints the counts and a digest of the whole answer per mode; the tables below were made by an equivalent earlier script, the digests of the unchanged modes are the check).
 
 Graphs: `layerweave-code` (the local `benchmarks/datasets` copy, 3,101 nodes, 7,239 edges), an Intentweave export of this repository (index of
 the tree at `b4ecb7f2`, 2,851 nodes, 2,355 edges, written outside the repository), `code-10000` and `code-50000` (`benchmarks/overview/generate.py`),
@@ -46,9 +46,11 @@ Findings:
   as 400 discs), a smaller one divides more (code-10000: 338 communities at 60 against 227 at 120). 120 is the number the code's `communities` and
   the playground's panel already use, and the one a reader sees today.
 - `full-3000` has 300 containers that are all roots under `true` (a flat list of 300 top containers: 300 roots, none divided) while 120 divides the
-  top level into 17 groups: the case the owner's "flat" rule (a graph without any containment is divided) does not cover, because it has containment.
+  top level into 17 groups: a case the rule "a graph without any containment is divided as `communities` says" does not cover, because this graph has containment.
   The default divides it as before; a lens wanting it undivided gives `true`.
 
 Decision: the default is `containment: {split: 120}`. A request without `options.containment` is read so; `containment: false` is the old communities
 mode, `true` the undivided containment. A request that gives `communities: N` and no `containment` divides at N (0: never), so such a request keeps its
 answer.
+
+Playground build on larger inputs: `apps/playground/smoke.mjs` (native `spawnSync` with the default 1 MiB `maxBuffer`: the child was killed, status null, on the 10,000-node input) and `server_test.py::test_query_runs_at_the_backend` (counted the 40-node snapshot's graph, not the whole input) failed on inputs larger than the default fixture. Neither file touches the overview; both are fixed by one line (`maxBuffer`, and the count read from `generated/graph.json`), and `build.sh` passes with them on the 2,851-node export.

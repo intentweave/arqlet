@@ -95,7 +95,35 @@ class BackendTest(unittest.TestCase):
         if not result.get("ok") and "not built into" in result.get("error",""):
             self.skipTest("the layout command was built without the feature `query`")
         self.assertTrue(result["ok"],result)
-        self.assertEqual(result["rows"][0][0],len(snapshot.get("sourceGraph",snapshot["graph"])["nodes"]))
+        # The query reads the whole graph, whatever the snapshot's view limit (the input may be larger than the limit).
+        self.assertEqual(result["rows"][0][0],len(json.loads((ROOT/"generated/graph.json").read_text())["nodes"]))
+    def test_an_overview_with_a_lens_runs_at_the_backend(self):
+        # ADR 0034, #530: the playground's Grouping selector in backend mode: the default is the containment lens, `lens` and `lenses`
+        # switch the grouping. Expected values come from the graph below, not from the engine.
+        nodes=[];edges=[]
+        for t in ("front","back"):
+            nodes.append({"id":t,"kind":"deployment","label":t})
+            for kind in ("service","queue"):
+                nodes.append({"id":f"{t}/{kind}","kind":kind,"label":kind,"parentId":t})
+            edges.append({"id":f"{t}-e","kind":"call","source":f"{t}/service","target":f"{t}/queue"})
+        graph={"nodes":nodes,"edges":edges}
+        def ask(extra):
+            with self.request({"op":"overview","graph":graph,**extra}) as response:
+                result=json.load(response)
+            self.assertTrue(result["ok"],result)
+            return result["overview"]
+        def roots(o): return sorted(i for i,p in zip(o["ids"],o["parent"]) if p<0)
+        default=ask({})
+        self.assertEqual(roots(default),["back","front"])
+        self.assertFalse([i for i in default["ids"] if i.startswith("group:")])
+        leaves=[n for n in nodes if not any(m.get("parentId")==n["id"] for m in nodes)]
+        lens={"groups":{n["id"]:[n["kind"]] for n in leaves}}
+        grouped=ask({"lenses":{"kind":lens},"lens":"kind"})
+        want=sorted({f"group:{n['parentId']}:{n['kind']}" for n in leaves})
+        self.assertEqual(sorted(i for i in grouped["ids"] if i.startswith("group:")),want)
+        old=ask({"lenses":{"communities":{"options":{"containment":False}}},"lens":"communities"})
+        self.assertEqual(roots(old),["back","front"])
+        self.assertGreater(len(old["ids"]),0)
     def test_the_allowlist_covers_every_operation_the_dispatcher_knows(self):
         import re
         # The operations the typed protocol reads (ADR 0019): every op name its parser matches.

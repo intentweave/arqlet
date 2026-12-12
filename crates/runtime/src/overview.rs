@@ -98,10 +98,11 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
                 )?;
             }
             "communities" => {
-                options.communities = value
-                    .as_u64()
-                    .ok_or("Overview option communities must be a number of children (0: never)")?
-                    as usize;
+                // At most `u32::MAX`: the default lens divides at this number, and a hierarchy key's `split` is a `u32`.
+                options.communities =
+                    value.as_u64().filter(|n| *n <= u64::from(u32::MAX)).ok_or(
+                        "Overview option communities must be a number of children (0: never)",
+                    )? as usize;
             }
             // Provisional (#237): the algorithm and the resolution the communities are found with.
             "communityAlgorithm" => {
@@ -1180,7 +1181,7 @@ fn containment_option(value: &Value) -> Result<Option<u64>, String> {
 /// the default lens divides at the request's `communities` when it gives one (0: never), else at `DEFAULT_CONTAINMENT_SPLIT`.
 fn containment_split_of(v: &Value) -> Option<u64> {
     match v["options"].get("containment") {
-        None | Some(Value::Null) => match v["options"].get("communities").and_then(Value::as_u64) {
+        None => match v["options"].get("communities").and_then(Value::as_u64) {
             Some(0) => None,
             Some(n) => Some(n),
             None => Some(DEFAULT_CONTAINMENT_SPLIT),

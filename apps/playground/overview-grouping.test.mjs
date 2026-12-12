@@ -7,9 +7,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createEngine} from '@arqlet/engine-client/wasm-client.js';
 import {createOverviewSession} from '@arqlet/engine-client/session.js';
-import {groupingRequest, leafKinds, leafGroups, containmentRoots, GROUPINGS} from './grouping.js';
+import {groupingRequest, carryPlaces, leafKinds, leafGroups, containmentRoots, GROUPINGS} from './grouping.js';
 
 // Three top containers; `big` has 150 leaves (above the default split of 120) in two dense halves, the others hold one of each kind.
 function graph() {
@@ -40,7 +41,9 @@ const modes = [
   existsSync(native) && {
     name: 'backend (native command)',
     run: async request => {
-      const out = spawnSync(native.pathname, {input: JSON.stringify(request), encoding: 'utf8', maxBuffer: 1 << 28});
+      const out = spawnSync(fileURLToPath(native), {input: JSON.stringify(request), encoding: 'utf8', maxBuffer: 1 << 28});
+      assert.equal(out.status, 0, `layout-command ended with ${out.status ?? out.signal} ${out.error ?? ''}: ${out.stderr}`);
+      assert.equal(out.stderr, '', 'nothing on stderr');
       return JSON.parse(out.stdout);
     },
   },
@@ -51,11 +54,12 @@ const ids = overview => Array.from(overview.ids);
 const clusters = overview => ids(overview).filter((_, i) => Array.from(overview.parent).includes(i));
 const rootsOf = overview => ids(overview).filter((_, i) => overview.parent[i] < 0).sort();
 
-for (const {name, run} of modes) {
-  test(`${name}: containment is the default grouping, communities and kinds switch on the same graph`, async () => {
+for (const {name, run} of modes) for (const options of [{communities: 120}, {}]) {
+  const given = Object.keys(options).length ? 'with communities' : 'without communities (the default path)';
+  test(`${name}, ${given}: containment is the default grouping, communities and kinds switch on the same graph`, async () => {
     const g = graph();
     const session = createOverviewSession(run);
-    const opened = await session.open(g, {options: {communities: 120}});
+    const opened = await session.open(g, {options});
     assert.equal(opened.ok, true, opened.error);
 
     // 1. Containment (no lens): the top clusters are the graph's top containers; only `big` (150 > 120) is divided.
@@ -67,7 +71,7 @@ for (const {name, run} of modes) {
     for (const known of ['front', 'back', 'big', 'front/service']) assert.ok(ids(a).includes(known), `${known} keeps its identity`);
 
     // 2. Communities (the old default, `containment: false`): the same graph, communities nest in `big` as before.
-    const b = (await session.layOut({options: {communities: 120}, ...groupingRequest('communities', g), start: {carry: true}}));
+    const b = (await session.layOut({options, ...groupingRequest('communities', g), start: {carry: true}}));
     assert.equal(b.ok, true, b.error);
     assert.ok(clusters(b.overview).length > 0);
     assert.deepEqual(rootsOf(b.overview), containmentRoots(g));
@@ -75,7 +79,7 @@ for (const {name, run} of modes) {
     assert.ok(b.overview.labels.every(l => typeof l === 'string' && l.length > 0), 'every cluster is named');
 
     // 3. A domain grouping: the groups are the kinds of the leaves (the expected set comes from the graph).
-    const c = await session.layOut({options: {communities: 120}, ...groupingRequest('kind', g), start: {carry: true}});
+    const c = await session.layOut({options, ...groupingRequest('kind', g), start: {carry: true}});
     assert.equal(c.ok, true, c.error);
     assert.ok(clusters(c.overview).length > 0);
     // The groups lie inside each container (`group:<container>:<kind>`): one per kind that occurs in it.
@@ -85,9 +89,24 @@ for (const {name, run} of modes) {
     assert.deepEqual(leafKinds(g), ['database', 'job', 'queue', 'service']);
 
     // 4. Back to the default: the answer of a fresh default request (the places differ with the carry, the hierarchy does not).
-    const d = await session.layOut({options: {communities: 120}, start: {carry: true}});
+    const d = await session.layOut({options, start: {carry: true}});
     assert.equal(d.ok, true, d.error);
     assert.deepEqual(ids(d.overview).sort(), ids(a).sort());
+
+    // 5. A switch of mode is a new session (the page opens the graph there): it continues from the places of the model by id, with
+    // the lens given in full, and then switches grouping again on that session, the lens named only.
+    const other = createOverviewSession(run);
+    const moved = await other.open(g, {options, ...groupingRequest('kind', g), start: {nodes: carryPlaces(c.overview)}});
+    assert.equal(moved.ok, true, moved.error);
+    assert.deepEqual(ids(moved.overview).filter(id => id.startsWith('group:')).sort(), leafGroups(g));
+    const back = await other.layOut({options, ...groupingRequest('communities', g), start: {carry: true}});
+    assert.equal(back.ok, true, back.error);
+    assert.deepEqual(rootsOf(back.overview), containmentRoots(g));
+    // The session has the lens already (it keeps the last set given): a request that names it only is answered as one that carries it.
+    const named = await other.layOut({options, lens: 'communities', start: {carry: true}});
+    assert.equal(named.ok, true, named.error);
+    assert.deepEqual(rootsOf(named.overview), containmentRoots(g));
+    await other.close();
     await session.close();
   });
 }
@@ -100,13 +119,13 @@ test('the lens definitions give no key the panel sends (a key both give is refus
   }
 });
 
-test('the explicit communities lens is the old default, byte for byte', {skip: !engine}, () => {
+test('the default answer is the old default (containment: false) answer, whole; the communities lens keeps its hierarchy', {skip: !engine}, () => {
   const g = graph();
   const old = engine({op: 'overview', graph: g, options: {containment: false}});
   const lens = engine({op: 'overview', graph: g, options: GROUPINGS.communities(g).options, });
   assert.equal(old.ok, true, old.error);
   assert.equal(lens.ok, true, lens.error);
-  // Leiden and the hub-excluded names may differ in the names; the hierarchy's ids are those of the communities of `big` under both.
+  // The lens also says Leiden and hubs-excluded names: the names may differ, the containers are the graph's under both.
   assert.ok(ids(old.overview).some(id => id.startsWith('community:big:')));
   assert.deepEqual(rootsOf(old.overview), rootsOf(lens.overview));
   const plain = engine({op: 'overview', graph: g, options: {}});
