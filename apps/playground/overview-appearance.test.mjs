@@ -69,6 +69,7 @@ test('the request fields: boxes drop nodeRadius, discs send nothing, colour choi
   assert.equal(colorByOption('kind'), 'kind');
   assert.equal(colorByOption('top'), 'depth:0');
   assert.equal(colorByOption('top', true), 'dimension:top');
+  assert.equal(colorByOption('top', true, 'top-container'), 'dimension:top-container');
   assert.equal(colorByOption('depth:1'), 'depth:1');
   assert.equal(colorByOption('depth:1', true), null, 'a graph without containment has no depth');
 });

@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {orbitPoint, orbitDepth, overviewModel, overviewBuffers, pickNode, viewOf, subtreeOf, structuredExcerpt, structuredExcerptOf, EXCERPT_EDGE_PREFIX, representationsOf, flowDirectionOf, displayName, resolvedEdgeIds, clipToFrame, BORDER_PREFIX, ownersOf, placeScene, sceneViewOf, overviewViewOf, pickExpanded, labelsOf, nameOf, chainOf, SHAPE_STRIDE, LINE_STRIDE, OUTLINES, pathOf, revealPathDecisions, viewOfNodes} from './overview.js';
+import {orbitPoint, orbitDepth, overviewModel, overviewBuffers, pickNode, viewOf, subtreeOf, structuredExcerpt, structuredExcerptOf, EXCERPT_EDGE_PREFIX, representationsOf, flowDirectionOf, displayName, resolvedEdgeIds, clipToFrame, BORDER_PREFIX, ownersOf, placeScene, sceneViewOf, overviewViewOf, pickExpanded, labelsOf, nameOf, chainOf, SHAPE_STRIDE, LINE_STRIDE, OUTLINES, pathOf, revealPathDecisions, viewOfNodes, valueColour} from './overview.js';
 
 // Two clusters: c (with leaves a, b) and d (with leaf e); edges a→b, b→a (a cycle) and a→e.
 const overview = {
@@ -814,4 +814,73 @@ test('structuredExcerpt with a graph refuses bundle instead of ignoring it', () 
   assert.throws(() => structuredExcerpt(g, m, 'c', {bundle: true}), /bundle is only available without a graph/);
   assert.doesNotThrow(() => structuredExcerpt(g, m, 'c', {bundle: false}));
   assert.doesNotThrow(() => structuredExcerpt(null, m, 'c', {bundle: true}));
+});
+
+// Provisional (#532, #296): the drawing of boxes, merged edges, ports and a second partition, from hand-made answers (no engine).
+// The same two clusters as above; sizes and places below are worked out by hand.
+const shapesOf = buffer => {
+  const out = [];
+  for (let v = 0; v < buffer.length; v += 6 * SHAPE_STRIDE) out.push({cx: buffer[v], cy: buffer[v + 1], hx: buffer[v + 2], hy: buffer[v + 3], rgb: Array.from(buffer.slice(v + 6, v + 9)), kind: buffer[v + 10]});
+  return out;
+};
+
+test('an answer without the new fields draws as before: the discs and edges are byte for byte those of the earlier viewer', async () => {
+  const {createHash} = await import('node:crypto');
+  const b = overviewBuffers(overviewModel(overview), new Map(), new Set(), 1);
+  const hash = key => createHash('sha256').update(Buffer.from(b[key].buffer)).digest('hex').slice(0, 16);
+  // Hashes taken from the viewer before the boxes, bands, ports and colours were added (origin/main, the same input and selection).
+  assert.equal(hash('discs'), '949a409138dbf3d8');
+  assert.equal(hash('edges'), '2e86d67bb8375cc9');
+  for (const key of ['buses', 'back', 'routes', 'arrows', 'front']) assert.equal(b[key].length, 0, key);
+  const absent = overviewBuffers(overviewModel({...overview, boxWidth: undefined, boxHeight: undefined, edgeWeight: undefined, ports: undefined, colors: undefined}), new Map(), new Set(), 1);
+  assert.deepEqual(Array.from(absent.discs), Array.from(b.discs));
+});
+
+test('boxes: a leaf with a box size is one rect of half that size, a container stays a disc', () => {
+  const o = {...overview, boxWidth: [0, 40, 60, 0, 40], boxHeight: [0, 24, 10, 0, 24]};
+  const shapes = shapesOf(overviewBuffers(overviewModel(o)).discs);
+  const boxes = shapes.filter(s => s.kind === 2);
+  assert.deepEqual(boxes.map(s => [s.cx, s.cy, s.hx, s.hy]).sort(), [[-24, 0, 20, 12], [-16, 0, 30, 5], [20, 0, 20, 12]].sort());
+  assert.deepEqual(shapes.filter(s => s.kind !== 2).map(s => [s.cx, s.hx]).sort(), [[-20, 10], [20, 8]], 'c and d are discs of their radius');
+  // The selected leaf's ring is a box outline of the same size.
+  const selected = shapesOf(overviewBuffers(overviewModel(o), new Map(), new Set(), 2).discs).filter(s => s.kind === 3);
+  assert.deepEqual(selected.map(s => [s.cx, s.hx, s.hy]), [[-16, 30, 5]]);
+});
+
+test('bands: a merged edge is a band as wide as its count says, the others stay lines', () => {
+  const b = overviewBuffers(overviewModel({...overview, edgeWeight: [4, 1, 1]}));
+  // The edges a to b (weight 4), b to a and a to e: one band (six triangle vertices) and two lines (four vertices).
+  assert.equal(b.count.buses, 6);
+  assert.equal(b.count.edges, 4);
+  // Half width 0.3 * sqrt(4) = 0.6: the band's corners are 0.6 above and below the line from a to b (both at y 0).
+  const ys = Array.from({length: 6}, (_, k) => Math.abs(b.buses[k * LINE_STRIDE + 1]).toFixed(2));
+  assert.deepEqual([...new Set(ys)], ['0.60']);
+  const wide = overviewBuffers(overviewModel({...overview, edgeWeight: [400, 1, 1]}));
+  assert.equal(Math.max(...Array.from({length: 6}, (_, k) => wide.buses[k * LINE_STRIDE + 1])), 3, 'capped at 3');
+});
+
+test('ports: each declared port is a small box where the answer puts it, and its edge ends there', () => {
+  const o = {...overview, ports: {ids: ['pa', 'pb'], node: [1, 2], side: ['right', 'left'], x: [-22, -18], y: [1, 2], edgeSource: [0, -1, -1], edgeTarget: [1, -1, -1]}};
+  const b = overviewBuffers(overviewModel(o));
+  const small = shapesOf(b.discs).filter(s => s.hx === 2.5 && s.hy === 2.5);
+  assert.deepEqual(small.map(s => [s.cx, s.cy]), [[-22, 1], [-18, 2]]);
+  // The first edge (a to b) runs from the port pa to the port pb, not from the centres; one without a port starts at its node.
+  assert.deepEqual(Array.from(b.edges.slice(0, 2)), [-22, 1]);
+  assert.deepEqual(Array.from(b.edges.slice(LINE_STRIDE, LINE_STRIDE + 2)), [-18, 2]);
+  assert.deepEqual(Array.from(b.edges.slice(2 * LINE_STRIDE, 2 * LINE_STRIDE + 2)), [-16, 0]);
+});
+
+test('colour: one hue per value of the partition, a node without a value is grey', () => {
+  assert.equal(new Set([0, 1, 2, 3, 4].map(k => valueColour(k).join())).size, 5);
+  assert.deepEqual(valueColour(3), valueColour(3));
+  const o = {...overview, colors: {source: 'kind', values: ['fn', 'method'], color: [0, 0, 1, -1, 1]}};
+  const discs = shapesOf(overviewBuffers(overviewModel(o)).discs);
+  const near = (a, b) => a.every((v, k) => Math.abs(v - b[k]) < 1e-6);
+  const leaf = x => discs.find(s => s.cx === x && s.hx === 4);
+  assert.ok(near(leaf(-24).rgb, valueColour(0)), 'a is fn');
+  assert.ok(near(leaf(-16).rgb, valueColour(1)), 'b is method');
+  assert.ok(near(leaf(20).rgb, valueColour(1)), 'e is method');
+  assert.ok(!near(leaf(-24).rgb, leaf(-16).rgb), 'two values, two colours');
+  const none = discs.find(s => s.cx === 20 && s.hx === 8);
+  assert.ok(none.rgb.every(v => v > 0), 'd has no value: grey (shaded as a cluster), not black');
 });

@@ -15,22 +15,37 @@ const kindOf = n => (n.kind === undefined || n.kind === null ? '(none)' : String
 
 const flats = new WeakMap();
 /**
- * The nodes without children as a graph of their own: no containers, no `parentId`, only the edges between them. The ids are the
- * graph's, so places carry over by id. Built once per graph (the same object comes back).
+ * The nodes without children as a graph of their own: no containers, no `parentId`, and the edges between them (an edge with a
+ * container at an end is left out: `containerEdges` lists them, and the page says so). The ids are the graph's, so places carry
+ * over by id. The containment that is dropped stays as a membership dimension (`topDimension`: one group per top-level container)
+ * next to the graph's own, so that `colorBy: "dimension:<id>"` still tells where a leaf came from. Built once per graph.
  */
 export function flatGraph(graph) {
   if (!flats.has(graph)) {
     const parents = new Set(graph.nodes.map(n => n.parentId).filter(Boolean));
-    const nodes = graph.nodes.filter(n => !parents.has(n.id)).map(n => ({...n, parentId: null}));
+    const nodes = graph.nodes.filter(n => !parents.has(n.id)).map(({parentId: _parent, ...node}) => node);
     const ids = new Set(nodes.map(n => n.id));
-    // The containment that is dropped stays as a membership dimension `top` (one group per top-level container), so that
-    // `colorBy: "dimension:top"` still tells where a leaf came from.
     const top = topOf(graph), groups = new Map();
     if (parents.size) for (const n of nodes) { const t = top(n.id); if (!groups.has(t)) groups.set(t, []); groups.get(t).push(n.id); }
-    const memberships = groups.size ? {dimensions: [{id: 'top', label: 'Top-level container', groups: [...groups].map(([id, members]) => ({id, members}))}]} : undefined;
-    flats.set(graph, {...graph, ...(memberships ? {memberships} : {}), nodes, edges: graph.edges.filter(e => ids.has(e.source) && ids.has(e.target))});
+    const own = graph.memberships?.dimensions ?? [];
+    const dimensions = groups.size ? [...own, {id: topDimension(graph), label: 'Top-level container', groups: [...groups].map(([id, members]) => ({id, members}))}] : own;
+    flats.set(graph, {...graph, ...(dimensions.length ? {memberships: {...graph.memberships, dimensions}} : {}), nodes, edges: graph.edges.filter(e => ids.has(e.source) && ids.has(e.target))});
   }
   return flats.get(graph);
+}
+
+/** The id of the membership dimension that holds the top-level containers in the flat graph: `top`, or `top-container` (then more dashes) where the graph's own dimension has that id. */
+export function topDimension(graph) {
+  const taken = new Set((graph.memberships?.dimensions ?? []).map(d => d.id));
+  let id = 'top';
+  while (taken.has(id)) id = id === 'top' ? 'top-container' : `${id}-`;
+  return id;
+}
+
+/** The edges the flat graph leaves out because an end is a container (there is no leaf to draw them between). */
+export function containerEdges(graph) {
+  const parents = new Set(graph.nodes.map(n => n.parentId).filter(Boolean));
+  return graph.edges.filter(e => parents.has(e.source) || parents.has(e.target));
 }
 
 /** The top-level container of a node of `graph` (the node itself when it has no container). */
@@ -84,6 +99,16 @@ export function groupingRequest(name, graph) {
   if (!byName) requests.set(graph, byName = new Map());
   if (!byName.has(name)) byName.set(name, {lenses: {[name]: GROUPINGS[name](lensGraph(name, graph), graph)}, lens: name});
   return byName.get(name);
+}
+
+/**
+ * What the page records as given to the session after an answer: the lens `name` (with its session and graph) when the answer is ok
+ * and the select still names it, else `null` when the select names none, else the record as it was. An answer for a grouping the
+ * user has left meanwhile (a quick switch from A to B) changes nothing, so B is never marked as given by A's answer.
+ */
+export function lensGivenAfter(state, {session, graph, name, selected, ok}) {
+  if (selected !== name) return state;
+  return name && ok ? {session, graph, name} : null;
 }
 
 /** The places of an overview by node id, as `start.nodes` takes them: what a new session continues from (a carry across a mode switch). */

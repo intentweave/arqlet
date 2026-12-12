@@ -22,9 +22,9 @@ export function leafShapeRequest(shape) {
  * The `options.colorBy` of a panel choice, or null for none. Choices: `kind`, `top` (the top-level container: depth 0 of the
  * containment, or the dimension `top` of the leaves-only graph a flat grouping runs on), `depth:<k>` (the ancestor at depth k).
  */
-export function colorByOption(choice, flat = false) {
+export function colorByOption(choice, flat = false, dimension = 'top') {
   if (!choice) return null;
-  if (choice === 'top') return flat ? 'dimension:top' : 'depth:0';
+  if (choice === 'top') return flat ? `dimension:${dimension}` : 'depth:0';
   if (flat && choice.startsWith('depth:')) return null;
   return choice;
 }

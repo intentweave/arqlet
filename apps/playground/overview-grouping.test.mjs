@@ -6,22 +6,26 @@
 // `layout-command`, one process per request (backend mode). The page itself needs a browser: `browser-checks/overview-grouping.mjs`.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync, readFileSync, mkdtempSync} from 'node:fs';
+import {existsSync, readFileSync, mkdtempSync, rmSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createEngine} from '@arqlet/engine-client/wasm-client.js';
 import {createOverviewSession} from '@arqlet/engine-client/session.js';
-import {groupingRequest, lensGraph, carryPlaces, containmentRoots, flatGroups, flatGraph, topOf, GROUPINGS, FLAT, FINE_SPLIT, DEFAULT_SPLIT} from './grouping.js';
+import {groupingRequest, lensGraph, lensGivenAfter, carryPlaces, containmentRoots, containerEdges, topDimension, flatGroups, flatGraph, topOf, GROUPINGS, FLAT, FINE_SPLIT, DEFAULT_SPLIT} from './grouping.js';
 
 /** The playground's default overview example, generated as `build.sh` does (never a private graph). */
 function codeIndex() {
   const dir = mkdtempSync(join(tmpdir(), 'arqlet-grouping-'));
   const out = join(dir, 'code-10000.json');
   const made = spawnSync('python3', [fileURLToPath(new URL('../../benchmarks/overview/generate.py', import.meta.url)), '--nodes', '10000', '--seed', '1', '--out', out], {encoding: 'utf8'});
-  assert.equal(made.status, 0, made.stderr);
-  return JSON.parse(readFileSync(out, 'utf8'));
+  try {
+    assert.equal(made.status, 0, made.stderr);
+    return JSON.parse(readFileSync(out, 'utf8'));
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
 }
 
 const engine = existsSync(new URL('./generated/arqlet.wasm', import.meta.url))
@@ -134,11 +138,21 @@ test('the lens definitions give no key the panel sends (a key both give is refus
   }
 });
 
-test('the flat lenses run on the leaves without containment, and keep the containers as the dimension `top`', () => {
+test('the flat lenses run on the leaves without containment, keep the containers as the dimension `top` and say which edges they leave out', () => {
   const flat = flatGraph(g);
   assert.equal(flat.nodes.length, leaves.length);
-  assert.ok(flat.nodes.every(n => n.parentId === null));
-  assert.ok(flat.edges.length > 0 && flat.edges.length <= g.edges.length);
+  assert.ok(flat.nodes.every(n => !('parentId' in n)), 'no parentId at all');
+  // The kept edges are exactly those with a leaf at both ends; the others are the ones with a container at an end.
+  const isLeaf = new Set(leaves.map(n => n.id));
+  const kept = g.edges.filter(e => isLeaf.has(e.source) && isLeaf.has(e.target)).map(e => e.id);
+  assert.deepEqual(flat.edges.map(e => e.id), kept);
+  const isContainer = new Set(g.nodes.filter(n => parents.has(n.id)).map(n => n.id));
+  const toContainers = g.edges.filter(e => isContainer.has(e.source) || isContainer.has(e.target)).map(e => e.id);
+  assert.deepEqual(containerEdges(g).map(e => e.id), toContainers);
+  const unresolved = g.edges.filter(e => !e.source || !e.target).length;
+  assert.equal(kept.length + toContainers.length + unresolved, g.edges.length, 'every edge is kept, counted or unresolved');
+  // The exact figures of this example (generate.py --nodes 10000 --seed 1): the leaf edges all stay, none ends in a container.
+  assert.equal(toContainers.length, 0);
   assert.equal(flatGraph(g), flat, 'built once');
   assert.equal(lensGraph('', g), g);
   assert.equal(lensGraph('fine', g), g);
@@ -146,6 +160,43 @@ test('the flat lenses run on the leaves without containment, and keep the contai
   const members = flat.memberships.dimensions[0];
   assert.equal(members.id, 'top');
   assert.equal(members.groups.reduce((n, x) => n + x.members.length, 0), leaves.length);
+});
+
+test('an edge with a container at an end is left out of the flat graph and counted, never turned around', () => {
+  const small = {
+    nodes: [{id: 'c', kind: 'dir', label: 'c'}, {id: 'a', kind: 'fn', label: 'a', parentId: 'c'}, {id: 'b', kind: 'fn', label: 'b', parentId: 'c'}],
+    edges: [{id: 'ab', kind: 'call', source: 'a', target: 'b'}, {id: 'ca', kind: 'call', source: 'c', target: 'a'}, {id: 'bc', kind: 'call', source: 'b', target: 'c'}],
+  };
+  assert.deepEqual(flatGraph(small).edges, [small.edges[0]], 'only a to b stays, in its direction');
+  assert.deepEqual(containerEdges(small).map(e => e.id), ['ca', 'bc']);
+});
+
+test('the flat graph keeps the graph\'s own membership dimensions and does not clash with them', () => {
+  const own = {dimensions: [{id: 'top', label: 'Teams', groups: [{id: 'red', members: ['f0/s0']}]}, {id: 'owner', groups: []}]};
+  const withOwn = {...g, memberships: own};
+  const flat = flatGraph(withOwn);
+  assert.deepEqual(flat.memberships.dimensions.slice(0, 2), own.dimensions, 'the input dimensions come first, unchanged');
+  assert.equal(topDimension(withOwn), 'top-container');
+  assert.equal(flat.memberships.dimensions[2].id, 'top-container');
+  assert.equal(flat.memberships.dimensions.length, 3);
+  assert.equal(topDimension(g), 'top');
+  // A graph without containers keeps its own dimensions and gains none.
+  const plain = {nodes: [{id: 'a', kind: 'k', label: 'a'}], edges: [], memberships: own};
+  assert.deepEqual(flatGraph(plain).memberships.dimensions, own.dimensions);
+});
+
+test('a quick switch from one grouping to another does not mark the second as given by the first one\'s answer', () => {
+  const session = {}, graph = {};
+  // Open on A; the user switches to B before A's answer arrives (select now names B), then B's answer arrives, then A's late one.
+  let state = null;
+  state = lensGivenAfter(state, {session, graph, name: 'top', selected: 'communities', ok: true});
+  assert.equal(state, null, 'the answer for A (the select says B) records nothing');
+  state = lensGivenAfter(state, {session, graph, name: 'communities', selected: 'communities', ok: true});
+  assert.deepEqual(state, {session, graph, name: 'communities'});
+  state = lensGivenAfter(state, {session, graph, name: 'top', selected: 'communities', ok: true});
+  assert.deepEqual(state, {session, graph, name: 'communities'}, 'a late answer for A leaves B as it was');
+  assert.equal(lensGivenAfter(state, {session, graph, name: '', selected: '', ok: true}), null, 'the default lens gives none');
+  assert.equal(lensGivenAfter(state, {session, graph, name: 'communities', selected: 'communities', ok: false}), null, 'a refused request gave none');
 });
 
 test('the default answer is the old default (containment: false) answer for the example: same roots and containers', {skip: !engine}, () => {

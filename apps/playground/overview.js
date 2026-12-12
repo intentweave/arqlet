@@ -9,7 +9,7 @@ import {openZoomViewer} from '@arqlet/viewer/zoom-viewer.js';
 import {coarseGraph, bloomStart} from './progressive.js';
 import {createEngineWorker} from '@arqlet/engine-client/engine.js';
 import {createOverviewSession, workerRun, httpRun} from '@arqlet/engine-client/session.js';
-import {groupingRequest as groupingRequestOf, carryPlaces, lensGraph, FLAT, GROUPING_HINTS} from './grouping.js';
+import {groupingRequest as groupingRequestOf, lensGivenAfter, topDimension, containerEdges, carryPlaces, lensGraph, FLAT, GROUPING_HINTS} from './grouping.js';
 import {layoutOptionsFor, leafShapeRequest, colorByOption, legendOf, cssColour, partitionText} from './appearance.js';
 
 const $ = id => document.getElementById(id);
@@ -110,9 +110,13 @@ function overviewSession() {
 /** An overview of `graph`: on the graph the session has, else opening it (a continuation then sends the positions). */
 async function overviewOf(extra = {}) {
   const session = overviewSession();
+  // The grouping the request was made for: the answer says the session has this lens only while the select still names it (a quick
+  // switch from A to B must not mark B as given because A's answer arrived last).
+  const name = $('grouping').value;
+  const given = result => { lensesGiven = lensGivenAfter(lensesGiven, {session, graph, name, selected: $('grouping').value, ok: result.ok}); };
   if (overviewsGraph === viewGraph()) {
     const result = await session.layOut(request(extra));
-    lensesGiven = $('grouping').value && result.ok ? {session, graph, name: $('grouping').value} : null;
+    given(result);
     return result;
   }
   overviewsGraph = viewGraph();
@@ -121,7 +125,7 @@ async function overviewOf(extra = {}) {
   // continuations (settle, moved) from its positions; never both.
   const start = !extra.start || !o ? undefined : extra.start.carry ? {nodes: carryPlaces(o)} : {...extra.start, x: o.x, y: o.y, r: o.r};
   const result = await session.open(viewGraph(), request({...extra, ...(start ? {start} : {})}));
-  lensesGiven = $('grouping').value && result.ok ? {session, graph, name: $('grouping').value} : null;
+  given(result);
   if (!result.ok && overviewsGraph === viewGraph()) overviewsGraph = null;
   return result;
 }
@@ -167,7 +171,7 @@ function request(extra = {}) {
     ...($('chains').checked ? {chains: true} : {}),
     ...($('bus-rows').checked ? {busRows: true} : {})};
   // Leaf shape and colouring (ADR 0034 sections 14 and 17): a box gives the leaf's radius, so a disc's `nodeRadius` is not sent with it.
-  const shape = $('leaf-shape').value, colorBy = colorByOption($('color-by').value, FLAT.has($('grouping').value));
+  const shape = $('leaf-shape').value, colorBy = colorByOption($('color-by').value, FLAT.has($('grouping').value), graph ? topDimension(graph) : 'top');
   const values = {threads: 4, options: {...layoutOptionsFor(options, shape), ...(colorBy ? {colorBy} : {})}, ...leafShapeRequest(shape), intent: {decisions: Object.fromEntries(decisions)}, ...groupingRequest(), ...extra};
   // The level of detail travels in the config set, so that the engine checks it (a config set needs its base: without
   // one it acts in the viewer only).
@@ -226,6 +230,7 @@ async function layOut(fresh = true, extra = {}) {
     if (fresh) overviewsGraph = null;
     // Built in steps: a rough overview of the top levels first, shown at once, while the whole one is laid out.
     let rough = null;
+    // The rough first picture is for the plain disc view: it is skipped when a grouping, a leaf shape or a colouring is chosen.
     const cut = fresh && $('progressive').checked && !$('grouping').value && $('leaf-shape').value === 'disc' && !$('color-by').value ? coarseGraph(graph, {limit: 600, radius: number('node-radius')}) : null;
     if (cut) {
       const quick = await execute({op: 'overview', graph: cut.graph, options: request().options, radii: cut.radii, threads: 4});
@@ -244,7 +249,9 @@ async function layOut(fresh = true, extra = {}) {
     else show(result.overview, !fresh && !!extra.start?.carry && !!renderer);
     publish(result.overview);
     const s = result.overview.stats;
+    const left = FLAT.has($('grouping').value) ? containerEdges(graph).length : 0;
     status(`${s.nodes.toLocaleString()} nodes in ${s.containers.toLocaleString()} clusters` +
+      (left ? `, ${left.toLocaleString()} edges to containers left out` : '') +
       (s.communities ? ` (${s.communities} found as communities)` : '') + `, ${s.edges.toLocaleString()} edges` +
       ` (${s.unresolvedEdges} unresolved left out) · ${(elapsed / 1000).toFixed(2)} s in this browser, including transfer`);
     const unknown = result.overview.representation?.unknownKinds ?? [];
