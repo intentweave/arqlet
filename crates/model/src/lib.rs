@@ -877,8 +877,9 @@ pub struct PartialScope {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, type = "Array<unknown>"))]
     pub evictions: Vec<serde_json::Value>,
-    /// Provisional (ADR 0043 step 6d): the automatic first page at hubs, `{above, page}` (`openScope` with `open: true` and
-    /// `autoPage`). Omitted when the session has none, so a scope without it serializes as before.
+    /// Provisional (ADR 0043 step 6d): the automatic first page at hubs (`openScope` with `open: true` and `autoPage`). Omitted
+    /// for the default, above 500 new members a page of 250 (a record without the key has the default); `false` when the
+    /// session opted out; else the canonical `{above, page}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "unknown"))]
     pub auto_page: Option<serde_json::Value>,

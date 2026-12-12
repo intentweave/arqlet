@@ -1898,7 +1898,7 @@ impl EngineSession {
         };
         // ADR 0043 step 6d: the automatic first page at hubs.
         let auto_page = match v.get("autoPage") {
-            Some(a) => crate::scope::expand::parse_auto_page(a)
+            Some(a) => crate::scope::expand::stored_auto_page(a)
                 .map_err(|m| format!("openScope: autoPage: {m}"))?,
             None => None,
         };

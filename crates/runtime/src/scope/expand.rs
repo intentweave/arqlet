@@ -160,10 +160,24 @@ pub(crate) fn parse_auto_page(a: &Value) -> Result<Option<Value>, String> {
     Ok(Some(json!({"above": above, "page": page})))
 }
 
-/// The `(above, page)` of a session's `autoPage` (read and stored by `parse_auto_page`).
+/// What a session stores of its `autoPage` (`partial.autoPage`): `None` for the default (above 500, page 250; also what a record without
+/// the key means, so snapshots of earlier versions get the default), `false` for a session that opted out, else the canonical `{above, page}`.
+pub(crate) fn stored_auto_page(a: &Value) -> Result<Option<Value>, String> {
+    Ok(match parse_auto_page(a)? {
+        None => Some(Value::Bool(false)),
+        Some(v) if v == json!({"above": AUTO_PAGE_ABOVE, "page": AUTO_PAGE_PAGE}) => None,
+        Some(v) => Some(v),
+    })
+}
+
+/// The `(above, page)` of a session's `autoPage`, `None` when it is off.
 fn auto_page_of(p: &PartialScope) -> Option<(usize, usize)> {
     // Read through the parser: a loaded `true` or `{above: 5}` is the option it says, never an inert one (`load` keeps what it was given).
-    let a = parse_auto_page(p.auto_page.as_ref()?).ok()??;
+    let default = json!({"above": AUTO_PAGE_ABOVE, "page": AUTO_PAGE_PAGE});
+    let a = match &p.auto_page {
+        None => default,
+        Some(v) => parse_auto_page(v).ok()??,
+    };
     let n = |k: &str| usize::try_from(a.get(k)?.as_u64()?).ok();
     Some((n("above")?, n("page")?))
 }

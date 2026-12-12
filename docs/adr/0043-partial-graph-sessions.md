@@ -901,15 +901,19 @@ Measured in `benchmarks/results/scopes-lazy-open-20261212.md` (before and after,
   refused open and expansion on a session with a scope change nothing (export equal), and a scope of exactly 10,000 members opens.
 - **API status:** provisional.
 
-### Step 6d (proposed, #584 follow-up, provisional): automatic first page at hubs
+### Step 6d (#584 follow-up, provisional): automatic first page at hubs, on by default
 
 **Problem.** An unpaged `expandScope` of a hub with one hop took 741 to 917 ms (322 to 334 ms with `layout: "defer"`) in `benchmarks/results/serve-targets-20261212.md`; the target is 300 ms at p95. The before and after of this
 addendum, measured in one run on one binary, are in `benchmarks/results/hub-auto-page-20261212.md`. A first page of 250 or 500 members takes 94 or 133 ms. A host that does not know about paging misses the
 target at hubs.
 
-**Decision: an option of the session, `autoPage`, off unless asked.** `openScope` with `open: true` takes `autoPage: {above: N, page: M}`; `true` means the
-proposed values below, and a missing key takes its proposed value; `false` or `null` is off. The canonical form (`{above, page}`) is stored in the scope record
-(`partial.autoPage`, omitted when off, so a session without it exports as before) and echoed by the open's answer.
+**Decision: a session option, `autoPage`, on by default (decided by the owner, 2026-12-12).** `openScope` with `open: true` takes `autoPage: {above: N, page: M}`;
+a session opened without the key has `{above: 500, page: 250}`; `true` is the same; a missing key of an object takes its default (a `page` left out is at most
+`above`); `false` or `null` turns it off. The scope record stores `partial.autoPage` **only when it differs from the default**: absent means the default,
+`false` is written explicitly (a session that opted out stays out after export and `load`), else the canonical `{above, page}`. The open's answer echoes the
+stored value (so it carries `autoPage` for `false` or a custom value and not for the default). **Upgrade:** a snapshot of an earlier version has no key and now
+has the default; a host that expanded a hub over 500 new members in one step now gets the first page and a continuation (`page.next`, send it back as
+`after` with `limit: page.limit` and the `storeRevision`), and follows it or opens with `autoPage: false` for the old unpaged answers.
 
 - **Rule.** An `expandScope` with `at` and `hops: 1` and **none** of `limit`, `after` and `maxNew` counts the new members the first hop would bring (the distinct
   far ends of all of `at` that are no member, after `direction` and `edgeTypes`: the total the page's `remaining` would count with no page taken, so the "degree" is of new
@@ -932,10 +936,10 @@ proposed values below, and a missing key takes its proposed value; `false` or `n
   get a page larger than itself); a `page` left out is at most `above`. Numbers over `u32::MAX` count as `u32::MAX`, as for `limit`. `evictScope` is unchanged.
 - **Determinism.** The first page is chosen by edge id, as explicit paging (not by the order of the blocks); the count does not depend on `threads`. The same
   answer on native and WASM (`tools/platform-parity.mjs`).
-- **Default proposal.** Opt-in now; it should become the default when the owner accepts it, with **`above: 500`, `page: 250`**. Basis: the unpaged cost is about
+- **Default.** **`above: 500`, `page: 250`**, accepted by the owner. Basis: the unpaged cost is about
   0.28 ms per new member at load 13 (741 ms for 2,600), so 500 new members cost about 140 ms unpaged and 1,000 about 280 ms, the edge of the target; a page of 250
   took 94 ms (437 ms at load 21) and a page of 500 133 ms (642 ms at load 21), so 250 keeps a margin under load. The figures before and after are in
-  `benchmarks/results/hub-auto-page-20261212.md` (the first page of 250 of 2,581 members of the hub of degree 2,600). Making it the default changes the answer of every old request at a hub over 500 neighbours (it is paged and not
-  complete), so it waits for that decision; the option does not.
+  `benchmarks/results/hub-auto-page-20261212.md` (the first page of 250 of 2,581 members of the hub of degree 2,600). Being the default, it changes the answer of every old request at a hub over 500 new neighbours (it is paged and not
+  complete): the tests that expanded such hubs unpaged opt out (`scope_page::`, `scope_lazy::` open with `autoPage: false`).
 - **Tests.** `scope_autopage::` in `crates/runtime/tests/scope_autopage.rs`, over a hand-built hub.
 - **API status:** provisional.

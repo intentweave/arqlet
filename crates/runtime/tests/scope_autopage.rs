@@ -415,15 +415,22 @@ fn the_option_is_read_strictly_and_kept_with_the_session() {
     let (none, mut s) = echoed(json!({}));
     assert!(none["autoPage"].is_null(), "{none}");
     assert!(s.run_value(&json!({"op": "export"}))["snapshot"]["partial"]["autoPage"].is_null());
-    // `true` is the proposed values; a missing key takes its own; `false` and `null` are off.
-    let (on, _) = echoed(json!({"autoPage": true}));
-    assert_eq!(on["autoPage"], json!({"above": 500, "page": 250}), "{on}");
+    // `true` is the default values, which are not written (the default); a missing key takes its own; `false` and `null` are off and are.
+    for default in [json!(true), json!({"above": 500, "page": 250}), json!({})] {
+        let (on, mut s) = echoed(json!({"autoPage": default}));
+        assert!(on["autoPage"].is_null(), "{on}");
+        assert!(s.run_value(&json!({"op": "export"}))["snapshot"]["partial"]["autoPage"].is_null());
+    }
     let (half, _) = echoed(json!({"autoPage": {"above": 80}}));
     assert_eq!(half["autoPage"], json!({"above": 80, "page": 80}), "{half}");
     for off in [json!(false), json!(null)] {
-        let (answer, _) = echoed(json!({"autoPage": off}));
+        let (answer, mut s) = echoed(json!({"autoPage": off}));
         assert_eq!(answer["ok"], true);
-        assert!(answer["autoPage"].is_null(), "{answer}");
+        assert_eq!(answer["autoPage"], json!(false), "{answer}");
+        assert_eq!(
+            s.run_value(&json!({"op": "export"}))["snapshot"]["partial"]["autoPage"],
+            json!(false)
+        );
     }
     for bad in [
         json!({"above": 0}),
@@ -479,4 +486,105 @@ fn the_result_does_not_depend_on_the_thread_count() {
         ));
     }
     assert_eq!(results[0], results[1]);
+}
+
+/// A hub of 520 new neighbours: over the default threshold of 500.
+fn big_hub() -> Value {
+    let mut nodes = vec![node("r"), node("h")];
+    let mut edges = vec![edge("a-root", "calls", "r", "h")];
+    for i in 0..520 {
+        let n = format!("n{i:03}");
+        nodes.push(node(&n));
+        edges.push(edge(&format!("e{i:03}"), "calls", "h", &n));
+    }
+    json!({"nodes": nodes, "edges": edges})
+}
+
+#[test]
+fn without_the_key_a_hub_over_500_gets_the_first_page_of_250() {
+    let big = big_hub();
+    let mut s = open(&big, 1, json!({}));
+    let answer = expand(&mut s, &big, json!({"at": ["h"], "hops": 1}));
+    assert_eq!(answer["page"]["limit"], 250, "{answer}");
+    assert_eq!(answer["added"]["nodes"], 250);
+    assert_eq!(answer["page"]["remaining"], 270);
+    // As the explicit request of the same page, and as `autoPage: true`.
+    let mut explicit = open(&big, 1, json!({"autoPage": false}));
+    let b = expand(
+        &mut explicit,
+        &big,
+        json!({"at": ["h"], "hops": 1, "limit": 250}),
+    );
+    assert_eq!(answer, b);
+    let mut on = open(&big, 1, json!({"autoPage": true}));
+    assert_eq!(
+        expand(&mut on, &big, json!({"at": ["h"], "hops": 1})),
+        answer
+    );
+}
+
+#[test]
+fn opting_out_gives_the_unpaged_answer_byte_for_byte() {
+    let big = big_hub();
+    // The unpaged answer: `maxNew` set means no page, and 600 is over the 520 (the same request path as before the option).
+    let mut reference = open(&big, 1, json!({"autoPage": false}));
+    let all = expand(&mut reference, &big, json!({"at": ["h"], "hops": 1}));
+    assert!(all["page"].is_null(), "{all}");
+    assert_eq!(all["added"]["nodes"], 520);
+    let mut capped = open(&big, 1, json!({}));
+    let same = expand(
+        &mut capped,
+        &big,
+        json!({"at": ["h"], "hops": 1, "maxNew": 600}),
+    );
+    assert_eq!(same, all);
+    assert_eq!(members(&mut reference), members(&mut capped));
+    // `null` is off too.
+    let mut off = open(&big, 1, json!({"autoPage": null}));
+    assert_eq!(expand(&mut off, &big, json!({"at": ["h"], "hops": 1})), all);
+}
+
+#[test]
+fn the_default_false_and_a_custom_value_round_trip_through_a_snapshot() {
+    let big = big_hub();
+    for (given, key, pages) in [
+        (json!({}), json!(null), Some(250)),
+        (json!(false), json!(false), None),
+        (
+            json!({"above": 100, "page": 40}),
+            json!({"above": 100, "page": 40}),
+            Some(40),
+        ),
+    ] {
+        let mut s = open(&big, 1, json!({"autoPage": given.clone()}));
+        let exported = s.run_value(&json!({"op": "export"}));
+        assert_eq!(exported["snapshot"]["partial"]["autoPage"], key, "{given}");
+        let mut t = EngineSession::default();
+        let loaded = t.run_value(&json!({"op": "load", "snapshot": exported["snapshot"]}));
+        assert_eq!(loaded["ok"], true, "{given}: {loaded}");
+        assert_eq!(
+            t.run_value(&json!({"op": "export"}))["snapshot"]["partial"]["autoPage"],
+            key
+        );
+        let answer = expand(&mut t, &big, json!({"at": ["h"], "hops": 1}));
+        assert_eq!(answer["ok"], true, "{answer}");
+        match pages {
+            Some(limit) => assert_eq!(answer["page"]["limit"], limit, "{given}: {answer}"),
+            None => assert!(answer["page"].is_null(), "{given}: {answer}"),
+        }
+    }
+    // A snapshot of an earlier version has no key: it gets the default.
+    let mut s = open(&big, 1, json!({"autoPage": false}));
+    let mut snapshot = s.run_value(&json!({"op": "export"}))["snapshot"].clone();
+    snapshot["partial"]
+        .as_object_mut()
+        .unwrap()
+        .remove("autoPage");
+    let mut t = EngineSession::default();
+    assert_eq!(
+        t.run_value(&json!({"op": "load", "snapshot": snapshot}))["ok"],
+        true
+    );
+    let answer = expand(&mut t, &big, json!({"at": ["h"], "hops": 1}));
+    assert_eq!(answer["page"]["limit"], 250, "{answer}");
 }
