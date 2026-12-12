@@ -203,6 +203,12 @@ impl Plan {
         o.y = pick(&o.y, &keep);
         o.r = pick(&o.r, &keep);
         o.kind = pick(&o.kind, &keep);
+        if let Some(w) = o.box_width.take() {
+            o.box_width = Some(pick(&w, &keep));
+        }
+        if let Some(h) = o.box_height.take() {
+            o.box_height = Some(pick(&h, &keep));
+        }
         o.parent = keep
             .iter()
             .map(|&i| h.parent[i].map_or(-1, |p| i64::from(index[p])))

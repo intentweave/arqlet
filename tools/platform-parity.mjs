@@ -293,6 +293,10 @@ const changed = {
   ],
 };
 requests.push(['overview with edge data', {op: 'overview', graph: changed, edgeData: true}]);
+// Leaves as boxes (#532, ADR 0034 section 14): the half diagonal as radius, merged parallel edges with counts, the same natively and in WASM.
+requests.push(['overview with boxes', {op: 'overview', graph: changed, leafShape: 'box'}]);
+requests.push(['overview with boxes of another size, 4 threads', {op: 'overview', graph: changed, leafShape: 'box', options: {boxWidth: 60, boxHeight: 10}, threads: 4}]);
+requests.push(['overview with boxes, cut by a node budget', {op: 'overview', graph: changed, leafShape: 'box', nodeBudget: 300}]);
 // The edges' ids (#241), alone and with the edge data: strings in the answer, in the same order natively and in WASM.
 requests.push(['overview with edge ids', {op: 'overview', graph: changed, edgeIds: true}]);
 requests.push(['overview with edge ids and edge data, continued by id', {op: 'overview', graph: changed, edgeIds: true, edgeData: true, start: {nodes: places}, threads: 4}]);
