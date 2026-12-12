@@ -2,6 +2,9 @@ import type {DetailsAnswer, FindAnswer, Graph, GraphNeighbourhood, GraphPatch, G
 import type {SceneColumns} from './columns.js';
 import type {EngineRequest, EngineResponse, Run} from './wasm-client.js';
 
+/** The snapshot a session holds or answers: the contract's, and while a deferred layout is pending (#294, #598) its marks. */
+export type SessionSnapshot = Snapshot & {layoutPending?: boolean; layoutRevision?: number; pendingPatches?: number};
+
 /** An engine answer as the session reports it. `stale`: an import or reset overtook the change, nothing was applied. */
 /** Provisional (drag API): a move gesture of `Session.drag`. */
 export interface DragHandle {
@@ -30,7 +33,7 @@ export interface DragHandle {
 
 export interface SessionResult {
   ok: boolean;
-  snapshot?: Snapshot;
+  snapshot?: SessionSnapshot;
   error?: string;
   stale?: boolean;
   /** `expand`/`collapse`: the container was in that state already; no engine call was made. */
@@ -601,6 +604,17 @@ export interface OpenScopeInit extends ScopeInit {
   options?: Record<string, unknown>;
   layout?: 'defer';
   scene?: false;
+  /**
+   * Provisional (#618, ADR 0043 step 6): a memory budget in model units (at least one key). Beyond it the session evicts the farthest
+   * members that are not pinned in the same change; a declared scope that does not fit is refused (`budget`). Kept in the answers.
+   */
+  budget?: ScopeBudget;
+}
+
+/** Provisional (#618): the budget of a scope session, in nodes and/or model bytes (not a heap measurement). */
+export interface ScopeBudget {
+  nodes?: number;
+  bytes?: number;
 }
 
 /** Provisional (#448): what a scope operation reports besides the session's state. */
@@ -622,8 +636,23 @@ export interface ScopeResult extends SessionResult {
   /** `expandScope`: false when it reached nothing new (nothing changed); such an answer carries no `snapshot`: read `session.snapshot` or `exportSnapshot()`. */
   expanded?: boolean;
   added?: {nodes: number; edges: number};
-  /** `layout: 'defer'` (#598): no scene in the answer; the first request that needs the drawing lays it out. */
-  layoutPending?: boolean;
+  /** The budget the scope was opened with, and its size now (`openScope`, `expandScope`, `evictScope`, `refreshScope` of a session with a budget). */
+  budget?: ScopeBudget;
+  scopeSize?: {nodes: number; bytes: number};
+  /** The ids that went back to stubs (sorted); `evictScope` always has it, the others only when members went. */
+  evicted?: string[];
+  /** `evictScope`: the ids asked for that are no members. */
+  absent?: string[];
+  /** `refreshScope`: true when the session now reads at the new store revision, false when it already did (nothing was applied). */
+  refreshed?: boolean;
+  /** `refreshScope`: false when nothing the session holds changed except the store revision it reads at. */
+  changed?: boolean;
+  /** `refreshScope`: the store revision the session read at before. */
+  previousStoreRevision?: number | string;
+  /** `refreshScope`: what the refresh changed among the members and the edges among them (as the `diff` operation counts it). */
+  diff?: {nodes: {added: number; removed: number; changed: number}; edges: {added: number; removed: number; changed: number}};
+  /** `refreshScope` of a session that was expanded or evicted: the ids that were members and are no longer (expansions are forgotten). */
+  released?: string[];
   /** `expandScope` with `limit` (#584, provisional): the page it brought. */
   page?: ScopePage;
 }
@@ -667,6 +696,13 @@ export interface ScopeDemandAnswer {
   /** `expansionTooLarge`: the edges of `at` that lead to a node that is no member, by node, direction and edge type. */
   boundaryCounts?: Array<{node: string; direction: 'out' | 'in'; type: string; count: number}>;
   message?: string;
+  /**
+   * `evictScope` (#618): `pinned` is the list of the declared-scope members the request named (error `pinned`), or, for the
+   * refusal `budget`, the size of the pinned part `{members, nodes, bytes}`.
+   */
+  pinned?: string[] | {members: number; nodes: number; bytes: number};
+  /** `budget`: the budget the session holds (`openScope`, `expandScope`, `evictScope`, `refreshScope`). */
+  budget?: ScopeBudget;
 }
 
 /** Provisional (#448): the request of `expandScope`. */
@@ -682,7 +718,7 @@ export interface ExpandScopeRequest {
   /**
    * `fresh`: lay the larger scope out anew instead of the patch path. `defer` (provisional, #598): the patch path, with the
    * layout left for the first request that needs the drawing (`scene`, `layout`, ...); with it the answer has no scene and says
-   * `layoutPending: true`. The session mode `layoutMode: 'onDemand'` does the same without the option.
+   * `snapshot.layoutPending: true` (not a field of the answer itself). The session mode `layoutMode: 'onDemand'` does the same without the option.
    */
   layout?: 'fresh' | 'defer';
   /** `false` leaves the scene out of the answer. */
@@ -695,6 +731,33 @@ export interface ExpandScopeRequest {
   maxNew?: number;
 }
 
+/** Provisional (#618): the request of `evictScope`: `keep` or `drop` (one of them), as ADR 0043 step 6 states. */
+export type EvictScopeRequest = ({keep: string[]; drop?: never} | {drop: string[]; keep?: never}) & EvictScopeOptions;
+
+export interface EvictScopeOptions {
+  layout?: 'patch' | 'fresh' | 'defer';
+  scene?: false;
+  expectedRevision?: number;
+  expectedLayoutVersion?: number;
+}
+/* `keep`: everything that is not in the declared scope, in `keep` or an ancestor of those goes. `drop`: exactly these members go;
+   one of the declared scope is refused as `pinned`. */
+
+/** Provisional (#585): the request of `refreshScope` (besides the `storeRevision` it is given). */
+export interface RefreshScopeRequest {
+  /**
+   * `fresh`: lay the members out anew (the scene equals a scope opened fresh) instead of applying the diff through the patch path.
+   * `defer`: the patch path with the layout left pending (the answer has no scene and says `layoutPending`; the first request that
+   * needs the drawing lays it out).
+   */
+  layout?: 'patch' | 'fresh' | 'defer';
+  /** The layout options of a fresh layout (an import takes them again). */
+  options?: Record<string, unknown>;
+  scene?: false;
+  expectedRevision?: number;
+  expectedLayoutVersion?: number;
+}
+
 /** Provisional (#278): the answer of a read that may ask for properties (`query`, `details`, `find`). */
 export type DemandReadAnswer<T> = ReadAnswer<T> | DemandAnswer | DemandRefused;
 
@@ -705,7 +768,7 @@ export interface Session {
    * `layoutVersion`, `collapsedIds`, and while a deferred layout is pending (#294) `layoutPending: true`, `layoutRevision` and
    * `pendingPatches`); `exportSnapshot()` gives the whole snapshot.
    */
-  readonly snapshot: Snapshot | null;
+  readonly snapshot: SessionSnapshot | null;
   /**
    * Lays out `graph` (nodes with `parentId` are containers) and starts the session on it; changes still under way are
    * dropped. `limit`: the most nodes the first view selects (default: all, at most `MAX_VIEW_LIMIT`). `options`: layout
@@ -796,6 +859,21 @@ export interface Session {
   expandScope(options?: ExpandScopeRequest, init?: ScopeInit): Promise<ScopeAnswer>;
   /** Provisional (#448): `expandScope` with the demand loop run against `loadBlocks`. */
   expandScopeWith(options: ExpandScopeRequest | undefined, loadBlocks: LoadBlocks, init?: ScopeLoopInit): Promise<ScopeAnswer>;
+  /**
+   * Provisional (#618): takes members back to stubs (`evictScope`), by `keep` or `drop`. Refusals (`pinned`, `budget`, `stale`)
+   * change nothing; ids that are no members are listed as `absent`; nothing to evict answers `{changed: false, evicted: []}`.
+   */
+  evictScope(options: EvictScopeRequest, init?: ScopeInit): Promise<ScopeAnswer>;
+  /**
+   * Provisional (#585): brings the session to the newer store revision `storeRevision` by diff (`refreshScope`). The declared scope is
+   * demanded again at that revision (blocks read at it); the difference to what the session holds is applied as one change, the
+   * stubs, boundary and completeness are those of the new scope, the expansions and evictions are forgotten and the change log is
+   * cleared (a replica resyncs). The same revision is nothing to do (`refreshed: false`). Every refusal (`stale`, `blockMismatch`,
+   * `unknownAnchor`, `budget`, `demandTooLarge`) leaves the session as it was.
+   */
+  refreshScope(storeRevision: number | string, options?: RefreshScopeRequest, init?: ScopeInit): Promise<ScopeAnswer>;
+  /** Provisional (#585): `refreshScope` with the demand loop run against `loadBlocks`. */
+  refreshScopeWith(storeRevision: number | string, options: RefreshScopeRequest | undefined, loadBlocks: LoadBlocks, init?: ScopeLoopInit): Promise<ScopeAnswer>;
   /**
    * Provisional (read only): the nodes whose label or id contains `query` (ignoring case), best first, with the box that
    * shows each; at most `limit` (default 20), only `nodeKinds` if given.

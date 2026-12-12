@@ -30,6 +30,12 @@ export class World {
   /** A write: to the store and to the graph held beside it. */
   insertEdge(edge) { this.graph.edges.push(edge); this.store.insertEdge(edge); }
   removeEdge(id) { this.graph.edges = this.graph.edges.filter(e => e.id !== id); this.store.removeEdge(id); }
+  insertNode(node) { this.graph.nodes.push({parentId: null, ...node}); this.store.insertNode(node); }
+  /** The row goes; the edges that named it stay (their end is unresolved from now on), as in a store without foreign keys. */
+  removeNode(id) { this.graph.nodes = this.graph.nodes.filter(n => n.id !== id); this.store.removeNode(id); }
+  setLabel(id, label) { this.graph.nodes.find(n => n.id === id).label = label; this.store.setLabel(id, label); }
+  /** An edge moved: its target is another node now. */
+  moveEdge(id, target) { this.graph.edges.find(e => e.id === id).target = target; this.store.setTarget(id, target); }
 
   /** `loadBlocks` over the store. `tamper(answer, demand)` may change what the adapter answered (a faulty host). */
   storeLoader({tamper} = {}) {
@@ -94,31 +100,14 @@ export class Pair {
     return this.both((session, load) => session.expandScopeWith(request, load, {storeRevision: this.world.revision(), ...init}), label);
   }
 
-  // remove with #618 (the typed session methods will carry `evictScope` and `budget`).
-  /** A scope operation the typed methods do not have (`evictScope`), as a session request. */
-  apply(request, label = request.op) {
-    return this.both(session => session.apply({storeRevision: this.world.revision(), ...request}), label);
+  /** `refreshScopeWith` on both: the engine demands the declared scope again at the store's current revision. */
+  refresh(options = undefined, init = {}, label = 'refresh') {
+    return this.both((session, load) => session.refreshScopeWith(this.world.revision(), options, load, init), label);
   }
 
-  // remove with #618
-  /** `openScope` with a budget (the typed method does not carry it), through the session's generic request path and the same demand loop. */
-  openWithBudget(scope, budget, init = {}, label = 'open with budget') {
-    return this.both(async (session, load) => {
-      // The session needs a snapshot to send from; the open replaces it.
-      await session.import({nodes: [{id: 'placeholder', kind: 'k', label: 'placeholder'}], edges: []});
-      const revision = this.world.revision();
-      const blocks = [];
-      let round;
-      for (let n = 0; n < 20; n++) {
-        const answer = await session.apply({op: 'openScope', open: true, scope, budget, revision, ...init, blocks: [...blocks], ...(round === undefined ? {} : {round})});
-        if (answer.ok || answer.error !== 'demand') return answer;
-        const loaded = await load(answer.demand, {round: answer.demand.round, revision});
-        if (!loaded.ok) return loaded;
-        blocks.push(...loaded.blocks);
-        round = answer.demand.round;
-      }
-      return {ok: false, error: 'demandRounds'};
-    }, label);
+  /** `evictScope` on both (typed, #618): `{keep}` or `{drop}`, with the store revision the host knows to be current. */
+  evict(request, init = {}, label = 'evict') {
+    return this.both(session => session.evictScope(request, {storeRevision: this.world.revision(), ...init}), label);
   }
 
   /** The snapshot of the store side's session, as the host holds it (to see that a refusal changed nothing). */
