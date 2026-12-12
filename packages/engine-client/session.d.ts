@@ -707,8 +707,12 @@ export interface ExpandScopeRequest {
 
 /** Provisional (#585): the request of `refreshScope` (besides the `storeRevision` it is given). */
 export interface RefreshScopeRequest {
-  /** `fresh`: lay the members out anew (the scene equals a scope opened fresh) instead of applying the diff through the patch path. */
-  layout?: 'patch' | 'fresh';
+  /**
+   * `fresh`: lay the members out anew (the scene equals a scope opened fresh) instead of applying the diff through the patch path.
+   * `defer`: the patch path with the layout left pending (the answer has no scene and says `layoutPending`; the first request that
+   * needs the drawing lays it out).
+   */
+  layout?: 'patch' | 'fresh' | 'defer';
   /** The layout options of a fresh layout (an import takes them again). */
   options?: Record<string, unknown>;
   scene?: false;

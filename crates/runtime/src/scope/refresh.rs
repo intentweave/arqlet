@@ -39,7 +39,17 @@ pub(crate) fn refresh(old: &PartialScope, v: &Value) -> Result<Refreshed, Value>
             request[key] = value.clone();
         }
     }
-    let scoped = open_scope_response(&request);
+    // The bounds of `openScope` (#598): the view limit and the `nodes` of the budget, checked as the members become known.
+    let budget = super::evict::budget_of(old);
+    let cap = Cap {
+        view: Some(crate::MAX_VIEW_LIMIT),
+        budget_nodes: budget
+            .as_ref()
+            .and_then(|b| b.nodes)
+            .and_then(|n| usize::try_from(n).ok()),
+        budget_bytes: budget.as_ref().and_then(|b| b.bytes),
+    };
+    let scoped = open_scope_capped(&request, &cap);
     if scoped["ok"].as_bool() != Some(true) {
         let mut refused = scoped;
         if refused["error"] == "stale" {
@@ -51,7 +61,7 @@ pub(crate) fn refresh(old: &PartialScope, v: &Value) -> Result<Refreshed, Value>
     let mut partial =
         partial_of(&scoped).ok_or_else(|| refusal("scope", "the scope did not resolve".into()))?;
     let mut size = None;
-    if let Some(budget) = super::evict::budget_of(old) {
+    if let Some(budget) = budget {
         let nodes: Vec<Node> = serde_json::from_value(scoped["graph"]["nodes"].clone())
             .map_err(|e| refusal("scope", e.to_string()))?;
         let edges: Vec<Edge> = serde_json::from_value(scoped["graph"]["edges"].clone())

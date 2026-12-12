@@ -646,7 +646,13 @@ fn d1_a_pending_layout_stays_pending_and_a_fresh_refresh_replaces_it() {
     BOUNDARY[0].1(&mut g1);
     // The patch path with a deferred layout: members and reads equal a fresh session's; the drawing is laid out once.
     let (mut s, _) = open_at(&g0, &scope_m1(), &json!({"layout": "defer"}), OLD);
+    assert!(s.layout_pending());
     let answer = refresh(&mut s, &g1, json!({}));
+    // Still pending, and no scene in the answer, before any read forces the layout.
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["layoutPending"], true, "{answer}");
+    assert!(answer.get("scene").is_none(), "{answer}");
+    assert!(s.layout_pending());
     assert_equals_fresh(
         &mut s,
         &answer,
@@ -882,4 +888,287 @@ fn f_cycles_self_loops_parallel_unresolved_and_target_less_edges() {
             }
         }
     }
+}
+
+// ---- G and H: the bounds of openScope, layout "defer", the patch-path scene, the import fallback ----
+
+/// The store at 8: `graph()` with `n` more neighbours of m1.
+fn crowded(n: usize) -> Value {
+    let mut g = graph();
+    for i in 0..n {
+        nodes(&mut g).push(node(&format!("x{i}"), "signal", None));
+        add_edge(
+            &mut g,
+            &format!("mx{i}"),
+            "drives",
+            "m1",
+            Some(&format!("x{i}")),
+        );
+    }
+    g
+}
+
+#[test]
+fn g1_a_refresh_over_the_view_limit_is_refused_from_the_level_that_shows_it() {
+    let (mut s, _) = open_at(&graph(), &scope_m1(), &json!({}), OLD);
+    let before = export(&mut s);
+    let answer = refresh(&mut s, &crowded(10_050), json!({}));
+    assert_eq!(answer["ok"], false, "{}", &answer.to_string()[..300]);
+    assert_eq!(answer["error"], "viewLimit");
+    assert_eq!(answer["limit"], 10_000);
+    assert_eq!(answer["atLeast"], true);
+    assert!(answer["wanted"].as_u64().unwrap() > 10_000, "{answer}");
+    assert_eq!(export(&mut s), before);
+    // The session still reads at the old revision.
+    assert_eq!(
+        s.run_value(&json!({"op": "find", "query": "m1", "storeRevision": OLD}))["ok"],
+        true
+    );
+}
+
+#[test]
+fn g2_a_refresh_over_the_nodes_of_the_budget_is_refused_before_the_next_level() {
+    let probe = open_at(
+        &graph(),
+        &scope_m1(),
+        &json!({"budget": {"nodes": 1_000_000}}),
+        OLD,
+    )
+    .1;
+    let members = probe["scopeSize"]["nodes"].as_u64().unwrap();
+    let (mut s, _) = open_at(
+        &graph(),
+        &scope_m1(),
+        &json!({"budget": {"nodes": members}}),
+        OLD,
+    );
+    let before = export(&mut s);
+    let answer = refresh(&mut s, &crowded(5), json!({}));
+    assert_eq!(answer["error"], "budget", "{answer}");
+    // The early refusal says it is a lower bound; the sizes of the whole scope would not.
+    assert_eq!(answer["atLeast"], true, "{answer}");
+    assert_eq!(answer["budget"]["nodes"], members);
+    assert_eq!(export(&mut s), before);
+}
+
+#[test]
+fn h1_layout_defer_is_the_patch_path_with_the_layout_left_pending() {
+    let mut g1 = graph();
+    INSIDE[0].1(&mut g1);
+    BOUNDARY[0].1(&mut g1);
+    let (mut s, _) = open_at(&graph(), &scope_m1(), &drawn(), OLD);
+    let answer = refresh(&mut s, &g1, json!({"layout": "defer"}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["layoutPending"], true, "{answer}");
+    assert!(answer.get("scene").is_none(), "{answer}");
+    assert_eq!(answer["changed"], true);
+    assert!(s.layout_pending());
+    // Reads that need the drawing lay it out; members and every read equal the fresh session's.
+    assert_equals_fresh(&mut s, &answer, &g1, &scope_m1(), &drawn(), false, "defer");
+    assert!(!s.layout_pending());
+    // An invalid layout is refused and changes nothing.
+    let (mut s, _) = open_at(&graph(), &scope_m1(), &drawn(), OLD);
+    let before = export(&mut s);
+    let refused = refresh(&mut s, &g1, json!({"layout": "later"}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("layout must be"),
+        "{refused}"
+    );
+    assert_eq!(export(&mut s), before);
+}
+
+#[test]
+fn h1_the_session_mode_on_demand_defers_a_refresh_as_it_defers_a_patch() {
+    let mut g1 = graph();
+    INSIDE[0].1(&mut g1);
+    let (mut s, _) = open_at(&graph(), &scope_m1(), &drawn(), OLD);
+    let mode = s.run_value(&json!({"op": "layoutMode", "mode": "onDemand"}));
+    assert_eq!(mode["ok"], true, "{mode}");
+    let answer = refresh(&mut s, &g1, json!({}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["layoutPending"], true, "{answer}");
+    assert!(answer.get("scene").is_none(), "{answer}");
+    assert_equals_fresh(
+        &mut s,
+        &answer,
+        &g1,
+        &scope_m1(),
+        &drawn(),
+        false,
+        "onDemand",
+    );
+}
+
+/// The scene of a session is valid in itself: the geometry validator finds nothing, no route runs through a box, every edge
+/// between members has a route, which starts on the border of its source and ends on the border of its target (direction kept).
+fn assert_valid_scene(s: &mut EngineSession, what: &str) {
+    let snapshot: arqlet_model::Snapshot =
+        serde_json::from_value(export(s)["snapshot"].clone()).unwrap();
+    let issues =
+        arqlet_scene::validate_geometry(&snapshot.graph, &snapshot.boxes, Default::default());
+    assert!(issues.is_empty(), "{what}: {issues:?}");
+    assert_eq!(
+        arqlet_layout::published_metrics(&snapshot)
+            .expect("metrics")
+            .line_node_hits,
+        0,
+        "{what}: line-node hits"
+    );
+    let scene = s.run_value(&json!({"op": "scene"}));
+    let scene = &scene["scene"];
+    let bounds = |id: &str| -> [f64; 4] {
+        let n = scene["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == id)
+            .unwrap_or_else(|| panic!("{what}: no node {id}"));
+        let b = &n["bounds"];
+        [
+            b["x"].as_f64().unwrap(),
+            b["y"].as_f64().unwrap(),
+            b["width"].as_f64().unwrap(),
+            b["height"].as_f64().unwrap(),
+        ]
+    };
+    let on_box = |b: [f64; 4], p: (f64, f64)| {
+        let near = |a: f64, c: f64| (a - c).abs() < 1e-3;
+        let ix = p.0 >= b[0] - 1e-3 && p.0 <= b[0] + b[2] + 1e-3;
+        let iy = p.1 >= b[1] - 1e-3 && p.1 <= b[1] + b[3] + 1e-3;
+        ((near(p.0, b[0]) || near(p.0, b[0] + b[2])) && iy)
+            || ((near(p.1, b[1]) || near(p.1, b[1] + b[3])) && ix)
+    };
+    let held = snapshot_graph(s);
+    let routes = scene["routes"].as_array().unwrap();
+    for e in held["edges"].as_array().unwrap() {
+        let id = e["id"].as_str().unwrap();
+        let route = routes
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("{what}: edge {id} has no route"));
+        let points = route["points"].as_array().unwrap();
+        let at = |p: &Value| (p["x"].as_f64().unwrap(), p["y"].as_f64().unwrap());
+        assert!(points.len() >= 2, "{what}: route {id}");
+        assert!(
+            on_box(bounds(e["source"].as_str().unwrap()), at(&points[0])),
+            "{what}: route {id} does not start on its source"
+        );
+        assert!(
+            on_box(
+                bounds(e["target"].as_str().unwrap()),
+                at(points.last().unwrap())
+            ),
+            "{what}: route {id} does not end on its target"
+        );
+    }
+}
+
+#[test]
+fn h2_the_scene_of_the_patch_path_is_valid_on_its_own() {
+    for scope in [scope_m1(), scope_labels(), scope_subtree()] {
+        let (mut before, _) = open_at(&graph(), &scope, &drawn(), OLD);
+        assert_valid_scene(&mut before, "a freshly opened session");
+        for (name, change) in INSIDE.iter().chain(BOUNDARY) {
+            let mut g1 = graph();
+            change(&mut g1);
+            let (mut s, _) = open_at(&graph(), &scope, &drawn(), OLD);
+            let answer = refresh(&mut s, &g1, json!({}));
+            assert_eq!(answer["ok"], true, "{name}: {answer}");
+            assert_valid_scene(&mut s, &format!("{scope} / {name}"));
+        }
+    }
+}
+
+#[test]
+fn h3_a_difference_the_patch_cannot_say_is_applied_by_the_import() {
+    let mut g1 = graph();
+    INSIDE[0].1(&mut g1);
+    BOUNDARY[0].1(&mut g1);
+    let (mut s, _) = open_at(&graph(), &scope_m1(), &drawn(), OLD);
+    // A replica that holds a port: the members of the store have none, and a patch carries none.
+    let mut snapshot = export(&mut s)["snapshot"].clone();
+    for key in ["graph", "sourceGraph"] {
+        if snapshot[key].is_object() {
+            snapshot[key]["ports"] =
+                json!([{"id": "p1", "nodeId": "m1", "side": "left", "offset": 10}]);
+        }
+    }
+    let mut replica = EngineSession::default();
+    let loaded = replica.run_value(&json!({"op": "load", "snapshot": snapshot, "scene": false}));
+    assert_eq!(loaded["ok"], true, "{loaded}");
+    let answer = refresh(&mut replica, &g1, json!({"options": drawn()["options"]}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["changed"], true);
+    assert_eq!(answer["diff"]["nodes"]["changed"], 2, "{answer}");
+    // As the fresh session: the scene too (the import is a laid out one), the log is cleared.
+    assert_equals_fresh(
+        &mut replica,
+        &answer,
+        &g1,
+        &scope_m1(),
+        &drawn(),
+        true,
+        "import fallback",
+    );
+    assert_eq!(
+        replica.run_value(&json!({"op": "changesSince", "sequence": 0}))["resync"],
+        true
+    );
+    let held = export(&mut replica);
+    assert!(
+        held["snapshot"]["graph"]["ports"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "the replica's port went with the import"
+    );
+}
+
+#[test]
+fn h4_a_fresh_import_that_is_refused_midway_leaves_the_session_as_it_was() {
+    let mut g1 = graph();
+    INSIDE[0].1(&mut g1);
+    let (mut s, _) = open_at(&graph(), &scope_m1(), &drawn(), OLD);
+    let before = export(&mut s);
+    let answer = refresh(
+        &mut s,
+        &g1,
+        json!({"layout": "fresh", "options": "sideways"}),
+    );
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(
+        export(&mut s),
+        before,
+        "scope record, graph and drawing as before"
+    );
+    assert_eq!(
+        s.run_value(&json!({"op": "find", "query": "m1", "storeRevision": OLD}))["ok"],
+        true
+    );
+    // And the next, valid refresh works.
+    let ok = refresh(
+        &mut s,
+        &g1,
+        json!({"layout": "fresh", "options": drawn()["options"]}),
+    );
+    assert_eq!(ok["ok"], true, "{ok}");
+}
+
+#[test]
+fn h5_released_lists_every_member_that_went() {
+    // Without any expansion or eviction: a member the store removed.
+    let mut g1 = graph();
+    drop_node(&mut g1, "s1", true);
+    let (mut s, _) = open_at(&graph(), &scope_m1(), &json!({}), OLD);
+    let answer = refresh(&mut s, &g1, json!({}));
+    assert_eq!(answer["released"], json!(["s1"]), "{answer}");
+    // Nothing went: the key is absent.
+    let mut g2 = graph();
+    INSIDE[0].1(&mut g2);
+    let (mut s, _) = open_at(&graph(), &scope_m1(), &json!({}), OLD);
+    let answer = refresh(&mut s, &g2, json!({}));
+    assert!(answer.get("released").is_none(), "{answer}");
 }

@@ -220,6 +220,26 @@ test('refreshScopeWith brings the session to a newer store revision, as a scope 
   assert.equal(stateless.error, 'session');
 });
 
+test('refreshScopeWith: the store revision is the argument, an init.revision does not override it, and layout defer is accepted', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  const {loadBlocks} = host(engine);
+  assert.equal((await session.openScopeWith(scope, loadBlocks, {revision, options})).ok, true);
+  const next = {...graph, edges: [...graph.edges.filter(e => e.id !== 'e6'), {id: 'e7', kind: 'calls', source: 'd', target: 'f'}]};
+  const seen = [];
+  const nextBlocks = async (demand, context) => {
+    seen.push(context.revision);
+    return engine({op: 'referenceBlocks', graph: next, revision: 4, demands: demand.blocks});
+  };
+  // `init.revision: 3` would make the loader read at the old revision (and the blocks stale) if it won.
+  const refreshed = await session.refreshScopeWith(4, {layout: 'defer'}, nextBlocks, {revision: 3});
+  assert.equal(refreshed.ok, true, JSON.stringify(refreshed));
+  assert.deepEqual([...new Set(seen)], [4]);
+  assert.equal(refreshed.storeRevision, 4);
+  assert.equal(refreshed.snapshot.layoutPending, true);
+  assert.equal(session.snapshot.layoutPending, true);
+});
+
 // Provisional (ADR 0044, stage 8a): a query with `demand: {structure: true}` on a scope session asks for the adjacency of the stubs
 // it reads and, with the blocks, answers what the full graph answers. Needs the engine built with the cargo feature `query`.
 test('a query that demands its frontier is answered after the host loads the blocks it names', {skip: existsSync(queryWasmUrl) ? false : 'no arqlet-engine-query.wasm'}, async () => {

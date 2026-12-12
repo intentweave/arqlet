@@ -1135,7 +1135,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
 
     /** Provisional (#585): `refreshScope` with the demand loop run against `loadBlocks`, as `openScopeWith`. */
     refreshScopeWith(storeRevision, options, loadBlocks, init = {}) {
-      return driveScope(round => refreshScope(storeRevision, options, {...init, ...round}), loadBlocks, {revision: storeRevision, ...init});
+      // The store revision is the argument: an `init.revision` neither reaches the loader nor the request.
+      const {revision: _ignored, ...rest} = init;
+      return driveScope(round => refreshScope(storeRevision, options, {...rest, ...round}), loadBlocks, {...rest, revision: storeRevision});
     },
 
     /** Provisional (#448): `expandScope` with the demand loop run against `loadBlocks`, as `openScopeWith`. */

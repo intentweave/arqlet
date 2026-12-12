@@ -155,7 +155,7 @@ pub struct EngineSession {
     /// the request is replaced by it.
     refused: Option<Value>,
     /// The size of the session in the model (without the open batch), for the state `publish_key` names.
-    model_memo: Option<((u64, u64, u64, u64, bool, usize), u64)>,
+    model_memo: Option<((u64, u64, u64, u64, bool, usize, u64), u64)>,
     /// A batch that a commit applied, kept (while the session has a cap) in case the commit is undone.
     spent_batch: Option<crate::batch::Batch>,
 }
@@ -1147,7 +1147,7 @@ impl EngineSession {
 
     /// Provisional (ADR 0041, step a): what readers can tell of this session apart: two sessions with the same key answer every
     /// shared read the same. A request that leaves the key as it was needs no new revision.
-    pub(crate) fn publish_key(&self) -> (u64, u64, u64, u64, bool, usize) {
+    pub(crate) fn publish_key(&self) -> (u64, u64, u64, u64, bool, usize, u64) {
         // The address of the snapshot changes whenever it is copied, replaced or taken for a change while it is shared (a published
         // revision always shares it), so a change of the snapshot is a change of the key.
         let (revision, layout_version) = self
@@ -1161,7 +1161,22 @@ impl EngineSession {
             self.log.sequence,
             self.pending.is_some(),
             self.snapshot.address(),
+            self.scope_stamp(),
         )
+    }
+
+    /// What the scope record adds to `publish_key` (#585): the store revision a scope session reads at, hashed (FNV-1a, in `u64`: the
+    /// same on every platform). A refresh that changes only the open ends moves nothing else the key names, besides the sequence
+    /// that clearing the log bumps; with the revision in the key the change is seen without that dependency. 0 without a scope.
+    fn scope_stamp(&self) -> u64 {
+        self.partial.as_ref().map_or(0, |p| {
+            p.store_revision
+                .to_string()
+                .bytes()
+                .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                    (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+                })
+        })
     }
 
     /// Provisional (ADR 0041, step a): whether the session is the only holder of its snapshot and of the structure the in-place path
@@ -1889,15 +1904,20 @@ impl EngineSession {
         let Some(partial) = self.partial.clone() else {
             return Err("refreshScope needs a scope session (openScope with open: true)".into());
         };
-        let fresh = match v.get("layout").and_then(Value::as_str) {
-            None | Some("patch") => false,
-            Some("fresh") => true,
+        // As `expandScope`: `"defer"` is the patch path with the layout left for the first request that needs the drawing.
+        let (fresh, defer) = match v.get("layout").and_then(Value::as_str) {
+            None | Some("patch") => (false, false),
+            Some("fresh") => (true, false),
+            Some("defer") => (false, true),
             Some(other) => {
                 return Err(format!(
-                    "refreshScope: layout must be \"patch\" or \"fresh\", not {other:?}"
+                    "refreshScope: layout must be \"patch\", \"fresh\" or \"defer\", not {other:?}"
                 ))
             }
         };
+        // A layout that is pending stays pending unless the request names the layout (criterion D1): a refresh without `layout` is
+        // a deferred one there, as the session mode `onDemand` makes it for a session that has no pending layout.
+        let defer = defer || (self.pending.is_some() && v.get("layout").is_none_or(Value::is_null));
         crate::diff::check_expected(v, self.current()?, None, None)?;
         let scope_record = |answer: &mut Value, p: &arqlet_model::PartialScope, rounds: u64| {
             answer["scope"] = p.scope.clone();
@@ -1952,7 +1972,7 @@ impl EngineSession {
             let counts = json!({
                 "nodes": {"added": diff.nodes_added, "removed": diff.nodes_removed, "changed": diff.nodes_changed},
                 "edges": {"added": diff.edges_added, "removed": diff.edges_removed, "changed": diff.edges_changed}});
-            let released = history.then(|| json!(released));
+            let released = (!released.is_empty()).then(|| json!(released));
             let before = self.partial.replace(std::sync::Arc::new(new.clone()));
             let applied = if fresh || !diff.expressible() {
                 let mut import = json!({"op": "import", "graph": refreshed.graph, "limit": members.nodes.len().max(1)});
@@ -1961,12 +1981,18 @@ impl EngineSession {
                         import[key] = value.clone();
                     }
                 }
+                if defer {
+                    import["layout"] = json!("defer");
+                }
                 // `import` makes the session ordinary again: the new scope goes back in.
                 self.answer(&import).inspect(|_| {
                     self.partial = Some(std::sync::Arc::new(new.clone()));
                 })
             } else {
                 let mut request = json!({"op": "patch", "patch": diff.patch});
+                if defer {
+                    request["layout"] = json!("defer");
+                }
                 for key in ["scene", "expectedRevision", "expectedLayoutVersion"] {
                     if let Some(value) = v.get(key) {
                         request[key] = value.clone();

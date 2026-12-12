@@ -925,10 +925,21 @@ Built as the criteria say, with these decisions and corrections (the acceptance 
   untouched). Revisions are opaque: only equality is judged, so a refresh to an "older" revision is a refresh to it (criterion B4 is read that way).
 - **Layout rule.** `layout: "fresh"`: the scene equals a scope opened fresh with the same options, byte for byte (tested). The patch path keeps the
   drawing's own state: the same nodes, routes and open ends as a fresh session, geometry (bends, bounds) and the order of lists that the patch path
-  appends to may differ; every other read is equal. With a deferred layout pending, the patch path leaves it pending as `patch` does.
+  appends to may differ; every other read is equal, and the scene is valid on its own (criterion H2, tested: the geometry validator finds nothing, no
+  route through a box, each edge a route that starts on its source and ends on its target). `layout: "defer"` is accepted as `expandScope` accepts it:
+  the patch path with the layout left pending (no scene in the answer, `layoutPending`); the session mode `onDemand` does the same. A layout that is
+  already pending stays pending when the request names no layout (D1; an explicit `"patch"` lays it out, as a `patch` that arrives while a layout is
+  pending does). A difference that cannot be said as a patch is applied by the import (tested with a replica that holds a port), also with the layout
+  deferred; an import refused midway restores the scope record and leaves the session as it was.
+- **The bounds of `openScope`** (G1, G2): the resolution runs under the same `Cap` as `openScope`: the view limit (10,000) and the `nodes` of the
+  session's budget, checked as the members become known, so a scope over them is refused as `viewLimit {wanted, atLeast, limit}` or `budget`
+  (`atLeast: true`) before the demand for the next level, with the session unchanged.
 - **Expansions and evictions are forgotten** (E2): the refreshed session is the declared scope at the new revision, `partial.expansions` and
-  `partial.evictions` are empty, and `released` lists the members that are no longer members (nodes that the store removed and nodes that had joined by
-  an expansion, which the answer cannot tell apart). The budget stays. A host that wants the expansion again expands again; replaying them is open.
+  `partial.evictions` are empty, and `released` lists the members that are no longer members, in every refresh where some went (nodes that the store
+  removed and nodes that had joined by an expansion, which the answer cannot tell apart; absent when none went, H5). The budget stays. A host that wants the expansion again expands again; replaying them is open.
+- **Readers.** `publish_key` names the store revision of the scope record (hashed), so a refresh that changes only the open ends is a new state of the
+  session for readers without depending on the sequence that clearing the log bumps (H6). `refreshScopeWith`'s store revision is its argument: an
+  `init.revision` reaches neither the loader nor the request (H7).
 - **The change log is cleared** whenever the store revision moves, also when nothing else changed, because a replica holds the scope record of the
   old revision (criterion E3 said "left alone" for `changed: false`; corrected). A replica resyncs from `export`; an exported snapshot after a refresh equals
   a fresh session's in `partial`.
