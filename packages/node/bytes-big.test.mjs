@@ -62,10 +62,10 @@ test('import, export and load above 512 MiB round-trip through bytes', {skip, ti
 
   // Criterion 2: the native binary answers the same bytes to the same request (when it is built).
   const command = join(import.meta.dirname, '../../target/fast/layout-command');
-  if (existsSync(command)) {
-    const expected = await viaNativeBinary(command, request);
-    assert.equal(sha(expected), sha(imported));
-  }
+  // With ARQLET_BIG_NODE_TESTS=1 a missing binary fails the test instead of skipping criterion 2 silently.
+  assert.ok(existsSync(command), `${command} is missing: cargo build --profile fast -p arqlet-runtime --bin layout-command`);
+  const expected = await viaNativeBinary(command, request);
+  assert.equal(sha(expected), sha(imported));
 
   // Criterion 1: export answers above the limit, load takes it, the second export is the first.
   const exported = await first.bytes(Buffer.from('{"op":"export"}'));

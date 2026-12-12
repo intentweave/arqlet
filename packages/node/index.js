@@ -84,10 +84,15 @@ function stringify(request) {
 }
 
 // A request as a Buffer over the same memory (no copy) for `engine.runBytes`; anything else is a mistake.
+// The addon reads it on a pool thread until the promise settles: the caller must not modify, resize or transfer it meanwhile.
+// Memory that another thread could write (a SharedArrayBuffer) is refused.
 function asBuffer(request) {
+  if (!(request instanceof Uint8Array)) throw TypeError('bytes(request) takes the request as a Buffer or Uint8Array of UTF-8 JSON');
+  if (typeof SharedArrayBuffer !== 'undefined' && request.buffer instanceof SharedArrayBuffer) {
+    throw TypeError('bytes(request) does not take a SharedArrayBuffer: another thread could change it while the engine reads it; copy it into a Buffer first');
+  }
   if (Buffer.isBuffer(request)) return request;
-  if (request instanceof Uint8Array) return Buffer.from(request.buffer, request.byteOffset, request.byteLength);
-  throw TypeError('bytes(request) takes the request as a Buffer or Uint8Array of UTF-8 JSON');
+  return Buffer.from(request.buffer, request.byteOffset, request.byteLength);
 }
 
 const READS = new Set(['query', 'neighbourhood', 'details', 'find', 'trace']);
@@ -321,6 +326,23 @@ export async function loadEngine({engine = process.env.ARQLET_ENGINE || 'auto', 
   const {loadEngine: loadWasm} = await import('@arqlet/engine-client/engine.js');
   const run = await loadWasm(wasmUrl);
   run.kind = 'wasm';
+  // The interface promise of `bytes` for the fallback: through a string, so the string limit applies (no relief above 512 MiB).
+  const viaString = call => request => {
+    try {
+      return Promise.resolve(Buffer.from(JSON.stringify(call(JSON.parse(asBuffer(request).toString('utf8'))))));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  };
+  run.bytes = viaString(request => run(request));
+  if (run.openSession) {
+    const open = run.openSession.bind(run);
+    run.openSession = (...args) => {
+      const session = open(...args);
+      session.bytes = viaString(request => session.run(request));
+      return session;
+    };
+  }
   // With 'auto': why the native module was not used (a missing module, or the error of loading it).
   if (problem) run.fallbackReason = problem.message;
   return run;

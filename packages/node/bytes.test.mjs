@@ -3,6 +3,7 @@
 // always on; the cases above 512 MiB are `bytes-big.test.mjs` (opt-in).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
 import {loadEngine, nativeAvailable, nativeLoadError} from './index.js';
 
 const native = nativeAvailable();
@@ -64,4 +65,27 @@ test('bytes that are not UTF-8 or not JSON answer an error, not a crash', {skip}
   assert.equal(JSON.parse(await s.bytes(asBytes(importRequest))).ok, true);
   await s.close();
   assert.throws(() => run.bytes('a string'), /Buffer|Uint8Array/);
+});
+
+test('bytes refuses a SharedArrayBuffer-backed request', {skip}, async () => {
+  const run = await loadEngine({engine: 'native'});
+  const session = await run.openSession();
+  const shared = new Uint8Array(new SharedArrayBuffer(2));
+  assert.throws(() => run.bytes(shared), TypeError);
+  assert.throws(() => session.bytes(shared), TypeError);
+  await session.close();
+});
+
+const wasmBuilt = existsSync(new URL('../engine-client/arqlet.wasm', import.meta.url));
+test('the WASM fallback has bytes, through a string', {skip: !wasmBuilt && 'WASM engine not built (apps/playground/build.sh)'}, async () => {
+  const run = await loadEngine({engine: 'wasm'});
+  const request = asBytes({op: 'import', graph: graph(5), limit: 100, scene: false});
+  const viaBytes = await run.bytes(request);
+  assert.equal(JSON.parse(viaBytes.toString('utf8')).ok, true);
+  if (run.openSession) {
+    const session = run.openSession();
+    const answer = await session.bytes(request);
+    assert.equal(JSON.parse(answer.toString('utf8')).ok, true);
+    session.close();
+  }
 });

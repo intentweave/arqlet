@@ -89,6 +89,7 @@ fn string_limit() -> usize {
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|n| *n > 0)
             .unwrap_or(536_870_888)
+            .min(536_870_888)
     })
 }
 
@@ -625,7 +626,7 @@ impl Task for RunTask {
 }
 
 /// Provisional (#614): a request through `dispatch` or a session, as UTF-8 bytes in a `Buffer` (read in the pool's thread without a
-/// copy) and answered as the bytes of the answer text (moved into a `Buffer`, not copied), so that neither passes through a
+/// copy; the host must not modify, resize or transfer it until the promise settles, and the loader refuses a `SharedArrayBuffer`) and answered as the bytes of the answer text (moved into a `Buffer`, not copied), so that neither passes through a
 /// JavaScript string.
 pub struct RunBytesTask {
     request: Buffer,

@@ -143,7 +143,7 @@ jobs:
       - run: node packages/node/build.mjs --profile fast --features query
         env:
           RUSTUP_TOOLCHAIN: stable
-      - run: node --test packages/node/index.test.mjs packages/node/recovery.test.mjs
+      - run: node --test packages/node/index.test.mjs packages/node/recovery.test.mjs packages/node/bytes.test.mjs packages/node/bytes-limit.test.mjs
       # End-to-end suite (#384, tests/e2e): the public packages (native, WASM, sessions, source cache, view controller) driven
       # through scenarios and checked against PGlite (PostgreSQL in WASM, no Docker), a twin import and native vs WASM. Seeded;
       # a failure prints its seed. Needs the native module and the query WASM build above (CI makes a missing engine a failure).

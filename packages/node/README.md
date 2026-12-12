@@ -27,6 +27,18 @@ await session.import(graph, {limit: 2000});
 
 When `'auto'` falls back to WASM, `run.fallbackReason` says why. `nativeLoadError()` gives the same error directly.
 
+### Requests and answers above V8's string limit: `bytes` (provisional, #614)
+
+A JavaScript string holds at most 2^29 - 24 units (about 512 MiB). `run.bytes(request)` and `session.bytes(request, {signal})` take
+the request as UTF-8 JSON in a `Buffer` or `Uint8Array` and answer a `Buffer` with the same bytes as the text answer, for `import`,
+`load` and `export` of a very large graph. The request is read in place, without a copy, on a pool thread:
+
+- Do not modify, resize or transfer the buffer until the promise settles. A `Uint8Array` over a `SharedArrayBuffer` is refused.
+- A string call whose answer passes the limit answers `{ok: false, error: 'tooLargeForString', length, limit, hint}`. A read is
+  repeated with `bytes`. A write refused so has already taken effect and its answer is lost: do not repeat it; send such writes with `bytes`.
+- A `signal` on `session.bytes` is checked only before the call is sent.
+- With the WASM fallback (`engine: 'auto'` without a native module) `bytes` exists too but goes through a string, so the limit still applies.
+
 The raw `nativeBinding()` (the `NativeEngine` class) does not order the calls of one session. Its lock serializes them,
 but concurrent `sessionRun` calls on one handle may run in any order. `loadNativeEngine` queues them in the order
 sent.

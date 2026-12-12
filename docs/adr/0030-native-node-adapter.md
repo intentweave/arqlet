@@ -208,7 +208,7 @@ hold it.
 - **The same JSON, as UTF-8 bytes in a `Buffer`.** New methods beside the string ones: `NativeEngine.runBytes(request: Buffer):
   Promise<Buffer>` (as `run`, stateless `dispatch`) and `sessionRunBytes(id, request: Buffer, cancel?): Promise<Buffer>` (as
   `sessionRun`). The loader (`@arqlet/node`) exposes them as `run.bytes(request)` and `session.bytes(request, init)` with
-  `Buffer | Uint8Array` in and `Buffer` out. The request is read in the pool's thread without a copy; the answer is the engine's
+  `Buffer | Uint8Array` in and `Buffer` out. The request is read in the pool's thread without a copy (see the buffer contract below); the answer is the engine's
   own `String` handed to Node as the memory of a `Buffer` (no copy into a V8 heap string).
 - **Why not `dispatchFramed(json, bytes)` of ADR 0046 section 3.3.** That entry sends the JSON as a string and the bulk beside it,
   and it needs the binary format (stage 1, gated by #591 and ADR 0045). The oversized part today is the JSON itself. A byte
@@ -219,6 +219,14 @@ hold it.
   536870888, "hint": "..."}`. The call has run: a read (`export`, `content`, `query`) changed nothing and is repeated with the bytes
   call; a write whose answer is that large has taken effect, and the hint says so. On the loader side `run(request)` and `session.run` throw an `Error` that names the bytes
   call when `JSON.stringify` of the request is itself too long (`ERR_STRING_TOO_LONG`).
+- **Buffer contract (option a: no copy, with a caveat).** The addon validates the request as UTF-8 on the pool thread and hands the
+  engine a `&str` over the live memory of the `Buffer`. The caller must therefore not modify, resize or transfer the buffer until
+  the promise settles; doing so is a host bug (a changed byte after validation would make the `&str` invalid). The loader refuses a
+  `Uint8Array` over a `SharedArrayBuffer` (`TypeError`), since another thread could write to it. A copy on the JS thread (option b)
+  was rejected: the point is data above 512 MiB. A `signal` of `session.bytes` is checked only before the call is sent. A write whose
+  string answer was refused as `tooLargeForString` has taken effect and its answer is lost; it is not repeated. `ARQLET_STRING_LIMIT`
+  can only lower the limit. The WASM fallback of `loadEngine` has `bytes` too (`run.bytes`, `session.bytes`), through a string: the
+  string limit applies there.
 - **Unchanged:** every string entry point, its answers, and the byte-for-byte identity of the answers with native binaries and
   WASM. A bytes answer is the same bytes as the string answer would be (the string is the UTF-8 decoding of them).
 - **Not in this change:** sources and views (`openSource`, `viewRun`, ...), columns, `sessionRead` (reads are small and stay on

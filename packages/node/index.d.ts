@@ -41,7 +41,13 @@ export interface NativeSession {
    * answer as bytes (a Node `Buffer`; typed as `Uint8Array` so that the types need no `@types/node`) with the same bytes as `text` answers. For requests and answers above V8's string limit (2^29 - 24
    * characters, about 512 MiB): `import`, `load` and `export` of a large session. Ordered like any call that is not one of the reads
    * (a signal aborted before the call is sent answers as cancelled). A string call whose answer is above the limit answers
-   * `{ok: false, error: 'tooLargeForString', length, limit, hint}` instead; repeat a read with this call.
+   * `{ok: false, error: 'tooLargeForString', length, limit, hint}` instead. A read is repeated with this call; a write refused
+   * so has already taken effect and its answer is lost: do not repeat it, send writes with `bytes` from the start.
+   *
+   * The request is read in place on a pool thread, so it must not be modified, resized or transferred (`ArrayBuffer.prototype.transfer`,
+   * `structuredClone` with transfer) until the returned promise settles. A `Uint8Array` over a `SharedArrayBuffer` is refused with a
+   * `TypeError`, since another thread could write to it. A `signal` is checked only before the call is sent (as a bytes call, it
+   * cannot be interrupted once it runs). With the WASM fallback the call goes through a string, so the string limit applies.
    */
   bytes(request: Uint8Array, init?: CallInit): Promise<Uint8Array>;
   /** Ends the session and frees its snapshot; `ok` is false if it was not open (closed, or dropped for the byte limit). */
@@ -57,7 +63,10 @@ export type NativeRun = ((request: EngineRequest) => Promise<EngineResponse>) & 
   readonly kind: 'native';
   /** A request as JSON text, answered as the engine's JSON text (unparsed). */
   text(request: string): Promise<string>;
-  /** Provisional (#614): `text` with the request and the answer as bytes (see `NativeSession.bytes`); stateless `dispatch`. */
+  /**
+   * Provisional (#614): `text` with the request and the answer as bytes (see `NativeSession.bytes`; the same rules for the request's
+   * memory: unchanged and not transferred until the promise settles, no `SharedArrayBuffer`); stateless `dispatch`.
+   */
   bytes(request: Uint8Array): Promise<Uint8Array>;
   /**
    * Opens a session. Provisional (ADR 0041, decision 5, addendum): `writes: 'inPlace'` is an opt-in for a session that nobody reads
@@ -112,6 +121,12 @@ export type WasmRun = Run & {
   kind: 'wasm';
   /** With `engine: 'auto'`: why the native module was not used (not found, or the error of loading it). */
   fallbackReason?: string;
+  /**
+   * Provisional (#614): `bytes(request)` for the interface of `NativeRun`, here through a string (JSON text in and out of the
+   * synchronous engine), so V8's string limit applies: it gives no relief above 512 MiB. Sessions from `openSession()` have
+   * `bytes` as well.
+   */
+  bytes(request: Uint8Array): Promise<Uint8Array>;
 };
 
 export interface NativeOptions {
