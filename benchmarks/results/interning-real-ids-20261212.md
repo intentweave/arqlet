@@ -24,7 +24,8 @@ before stage 2 step 1 builds on it: the same `scopes_memory memory compact` run 
 - **Build:** `--release`, feature `query`: `SCALE=0.01 GRAPH_FILE=<export>/graph.json target/release/examples/scopes_memory memory compact`.
   `GRAPH_FILE` is a small addition to the driver (variant `compact` reads that file instead of the generated graph; the generator
   still runs at `SCALE=0.01` for the counters' baseline and is dropped before the measurement).
-- **Revision:** `d29a161e` (`origin/main`) plus the driver change and the column API of this branch (the compact columns are those of stage 1, unchanged).
+- **Export identity:** sha256 of `graph.json` `7971a8d31335fae06e9bab3b409ba69eeaaa432691d3d0338637abf84573cacb`; the exported tree is the git tree `268388f8acd154f209bbfeaf678a82595ae4a2bc` (of `d29a161e`).
+- **Revision:** the PR head `96b5df06` (`origin/main` `d29a161e` plus the driver change and the column API of this branch; the measured code, `compact.rs`'s columns, is unchanged by later commits of the PR) (the compact columns are those of stage 1, unchanged).
 - **Units:** bytes; per element = bytes / 8,170.
 
 ## Results
@@ -39,15 +40,15 @@ before stage 2 step 1 builds on it: the same `scopes_memory memory compact` run 
 
 `roundTripEqual` is `true`.
 
-The 47.6 B is mostly what cannot be shared: the hash ids of the 2,825 symbols and 4,214 edges are stored whole (16 hex digits each, after the
-kind prefix), against the paths of the synthetic graph that front-code to a segment.
+The 47.6 B is likely mostly what cannot be shared: the ids of the 2,825 symbols and 4,214 edges look like hashes (`symbol:<16 hex>`),
+which would be stored whole (this was not isolated by a measurement of the id bytes), against the paths of the synthetic graph that front-code to a segment.
 
 Against the synthetic graph (366.2 / 324.5 / 30.9 B per element, -90.5 % against trimmed) the saving is smaller, as expected from
 shorter shared paths and from a typed form that is itself cheaper per element here (ids are shorter): **the real figure is 47.6 B per
 element, 1.5 times the synthetic one, and -72.8 % against the trimmed lists instead of -90.5 %.** It is still "well under 100 B per
 element". The estimate of the ADR (-92 %) does not hold for this graph; it is a property of the synthetic shape.
 
-## Instruction cost (millions of instructions retired, one process; load 31)
+## Instruction cost (millions of instructions retired; one run, one process, at load 31; not repeated)
 
 | step | Minstr | per element |
 |---|---|---|
@@ -59,6 +60,10 @@ Build is 0.14 of a parse (0.57 on the synthetic graph), materialization 0.26 of 
 walks fewer parent links.
 
 ## What this does not say
+
+- **The reference columns are barely exercised by this input.** Of 4,214 edges only 724 resolve their target (3,490 are `null`), no
+  source is unresolved, no parent dangles, and the foreign table is empty: the edge `source`/`target` columns and the foreign path
+  are tested by the unit tests, not by this measurement.
 
 - 8,170 elements, one repository, one language mix (Rust, TypeScript, JavaScript, Python, shell, Markdown). Other codebases (deeper
   trees, longer identifiers, many unresolved ends) may differ in either direction. The gate is a floor of evidence, not a bound.

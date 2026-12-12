@@ -125,7 +125,7 @@ later minor version of the format may add a front-coded section; until then the 
    `benchmarks/results/interning-20261212.md`.
    The gate on real ids (`benchmarks/results/interning-real-ids-20261212.md`): an export of this repository, 8,170 elements (under the 10,000
    asked for), 227.4 B per element as parsed, 175.0 B trimmed, 47.6 B compact (-72.8 % against trimmed; the synthetic -90.5 % does not hold,
-   because symbols and edges there have hash ids that cannot be shared). Build 0.14 and materialize 0.26 of a parse.
+   likely because symbols and edges there have hash-like ids that cannot be shared). Build 0.14 and materialize 0.26 of a parse.
 2. **Step 1 (built, this change):** the column read API next to the `&Node` methods of `GraphRead`: `parent_of(at) -> Option<u32>`,
    `ends(at) -> (u32, Option<u32>)`, `with_node_id` and `with_edge_id` (a closure lent the id). A reference is a position (the first node of
    that id, as a duplicate resolves in `IdIndex::first`) or, with the top bit set (`FOREIGN_REF`, `is_foreign_ref`), names no node: an
@@ -134,8 +134,13 @@ later minor version of the format may add a front-coded section; until then the 
    `GraphRef`, `Whole`) forward, so an override is reached. `CompactGraph` has the same four methods inherently, in O(1) for references.
    `u32` safety: positions are below `MAX_IDS` (2^30), `build` refuses more; the default panics rather than wrap for a position past
    it. No reader is migrated, no `graphForm` option, no answer changes. Tests compare the column answers with those implied by the
-   `Node` and `Edge` fields on unresolved ends, dangling parents, self-loops, parallel edges and duplicate ids, for every `GraphRead`
-   implementer here and for `CompactGraph`. Next: readers that only follow references move to it (the id table, the query index), with an
+   `Node` and `Edge` fields on unresolved ends, dangling parents, self-loops, parallel edges and duplicate ids, for `Graph`,
+   `SourceGraph`, `GraphRef`, `Whole`, `&T`, `Arc` and `Box`, and for `CompactGraph` (not for the `Chunks` store of the query-model example,
+   which uses the defaults), and the flat and compact columns are asserted equal on the same fixture. A test implementer with sentinel
+   overrides pins that `&T`, `Arc` and `Box` forward (`GraphRef` and `Whole` hold only types that use the defaults, so their forwarding
+   is pinned by the equal answers only). Foreign values are not comparable (the flat default answers one value, the compact list one per id), and the column API has no
+   way to read the id of a foreign reference: readers keep using `&Node` and `&Edge` for that until a later step adds one.
+   Next: readers that only follow references move to it (the id table, the query index), with an
    indexed override on the flat graph, then the rest of this stage.
    Rest of stage 2: `GraphRead` returns values; `ChunkedVec` of compact chunks with stable keys; `SourceGraph` holds them; `flat()` and `restrict` read them.
    Needs the fingerprints, the parity and the full test suite; touches the files other open work edits (`engine_session.rs`, `scope/*`).

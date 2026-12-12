@@ -653,10 +653,67 @@ mod tests {
             assert_eq!((norm(s), t.map_or(Ref::Absent, norm)), want, "ends {i}");
             assert_eq!(c.with_edge_id(i, |s| s.to_string()), e.id, "edge id {i}");
         }
-        // The same ghost is the same value, another ghost another (the foreign table keeps each id once).
-        assert_eq!(c.ends(3).0, c.ends(6).0);
-        assert_eq!(c.ends(6).0, c.ends(6).1.unwrap());
-        assert_ne!(c.ends(6).0, c.ends(5).1.unwrap());
+    }
+
+    /// The flat default and the compact columns, built from the same lists, give the same columns (foreign values normalized).
+    #[test]
+    fn flat_and_compact_give_the_same_normalized_columns() {
+        use crate::read::{GraphRead, GraphRef};
+        let flat = crate::read::tests::awkward();
+        let c = CompactGraph::build(&flat.nodes, &flat.edges).unwrap();
+        let g = GraphRef::Flat(&flat);
+        for i in 0..flat.nodes.len() {
+            assert_eq!(
+                g.parent_of(i).map(norm),
+                c.parent_of(i).map(norm),
+                "parent {i}"
+            );
+            assert_eq!(
+                g.with_node_id(i, |s| s.to_string()),
+                c.with_node_id(i, |s| s.to_string())
+            );
+        }
+        for i in 0..flat.edges.len() {
+            let (a, b) = (g.ends(i), c.ends(i));
+            assert_eq!(
+                (norm(a.0), a.1.map(norm)),
+                (norm(b.0), b.1.map(norm)),
+                "ends {i}"
+            );
+            assert_eq!(
+                g.with_edge_id(i, |s| s.to_string()),
+                c.with_edge_id(i, |s| s.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn the_column_api_of_an_empty_list_and_out_of_range_positions() {
+        let empty = CompactGraph::build(&[], &[]).unwrap();
+        assert_eq!((empty.node_count(), empty.edge_count()), (0, 0));
+        let c = CompactGraph::build(&[node("n", None)], &[edge("e", "n", None, None)]).unwrap();
+        for f in [
+            Box::new(|| drop(c.parent_of(1))) as Box<dyn Fn() + std::panic::RefUnwindSafe>,
+            Box::new(|| drop(c.ends(1))),
+            Box::new(|| drop(c.with_node_id(1, |_| ()))),
+            Box::new(|| drop(c.with_edge_id(1, |_| ()))),
+            Box::new(|| drop(empty.parent_of(0))),
+        ] {
+            assert!(std::panic::catch_unwind(|| f()).is_err());
+        }
+    }
+
+    #[test]
+    fn an_edge_id_without_a_head_is_lent_whole_past_65535_heads() {
+        let n = vec![node("n", None)];
+        let edges: Vec<Edge> = (0..65_540)
+            .map(|i| edge(&format!("h{i}::e:{i}"), "n", Some("n"), None))
+            .collect();
+        let c = CompactGraph::build(&n, &edges).unwrap();
+        for i in [0, 65_534, 65_535, 65_539] {
+            assert_eq!(c.with_edge_id(i, |s| s.to_string()), edges[i].id, "{i}");
+        }
+        assert!(c.edge_head[65_539] == 0 && c.edge_head[0] != 0);
     }
 
     #[test]

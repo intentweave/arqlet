@@ -30,11 +30,16 @@ pub trait GraphRead {
     // names no node (an unresolved end, a dangling parent; see `is_foreign_ref`). The defaults are derived from `node` and `edge`
     // and find a position by a scan, O(nodes) per call: correct for every implementer, meant to be overridden by one that keeps
     // the columns (a compact list answers in O(1)). A reader that follows many references builds an index once instead.
+    // Two foreign values are not comparable: a flat graph answers `FOREIGN_REF` for every one, a compact list a value per distinct
+    // id. A reader that needs the id of a foreign reference reads it from the `&Node` or `&Edge` (`parent_id`, `source`, `target`)
+    // until a later step adds a way (ADR 0048, section 5).
     // Positions are `u32` (`ids::MAX_IDS`, 2^30, is the bound of an index): a graph with more nodes than that panics when a
     // reference to a node past the bound is asked, it never wraps.
 
     /// The parent of the node at `at`: `None` for a node without one, else its position, or a foreign value when no node has
     /// that id. A node that is its own parent answers its own position. Panics when `at` is out of range.
+    ///
+    /// Cost: O(nodes) per call in the default (a scan); do not call it in a loop until the implementer overrides it.
     fn parent_of(&self, at: usize) -> Option<u32> {
         self.node(at)
             .parent_id
@@ -44,6 +49,8 @@ pub trait GraphRead {
 
     /// The ends of the edge at `at`: the source (a position, or foreign), and the target (`None` for an edge without one,
     /// else a position or foreign). Panics when `at` is out of range.
+    ///
+    /// Cost: O(nodes) per call in the default (two scans); do not call it in a loop until the implementer overrides it.
     fn ends(&self, at: usize) -> (u32, Option<u32>) {
         let e = self.edge(at);
         (
@@ -67,8 +74,9 @@ pub trait GraphRead {
 }
 
 /// Provisional: a reference value with this bit set names no node (an end or a parent whose id is not a node's). Positions are
-/// below it. A flat graph answers exactly `FOREIGN_REF`; a compact one may add an index in the low bits (the same id, the same
-/// value), which is not part of the contract: test with `is_foreign_ref`.
+/// below it. A flat graph answers exactly `FOREIGN_REF`; a compact one adds an index in the low bits (a value per distinct id).
+/// **Comparing two foreign values is meaningless**: they may be equal or not for the same id, by implementer. Test with
+/// `is_foreign_ref`; the low bits are not part of the contract.
 pub const FOREIGN_REF: u32 = 1 << 31;
 
 /// Provisional: whether a reference of the column API names no node.
@@ -77,13 +85,22 @@ pub const fn is_foreign_ref(r: u32) -> bool {
 }
 
 /// The reference to the first node with `id`: its position, or `FOREIGN_REF`. Panics for a position past `ids::MAX_IDS`.
-fn position_ref<'a>(mut nodes: impl Iterator<Item = &'a Node>, id: &str) -> u32 {
+fn position_ref<'a>(nodes: impl Iterator<Item = &'a Node>, id: &str) -> u32 {
+    position_ref_within(nodes, id, crate::ids::MAX_IDS)
+}
+
+/// `position_ref` with the bound as a parameter (so that a test can reach it without 2^30 nodes).
+fn position_ref_within<'a>(
+    mut nodes: impl Iterator<Item = &'a Node>,
+    id: &str,
+    limit: usize,
+) -> u32 {
     match nodes.position(|n| n.id == id) {
         None => FOREIGN_REF,
         Some(p) => {
             assert!(
-                p < crate::ids::MAX_IDS,
-                "a position past MAX_IDS is not a u32 reference"
+                p < limit,
+                "the node at position {p} is past the limit of {limit} positions of a u32 reference"
             );
             p as u32
         }
@@ -498,7 +515,7 @@ impl GraphRead for Whole {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn graph(n: usize) -> Graph {
@@ -590,7 +607,7 @@ mod tests {
     }
 
     /// Unresolved ends, dangling parents, a parent that is its own node, parallel edges, duplicate node and edge ids.
-    fn awkward() -> Graph {
+    pub(crate) fn awkward() -> Graph {
         serde_json::from_str(
             r#"{"nodes":[
                 {"id":"a","kind":"k","label":"a"},
@@ -723,5 +740,132 @@ mod tests {
     fn an_out_of_range_position_panics_as_node_does() {
         let g = graph(2);
         let _ = g.parent_of(2);
+    }
+
+    /// An implementer that overrides all four methods with sentinel answers and counts the calls: the wrappers must reach it.
+    struct Sentinel {
+        calls: std::cell::Cell<usize>,
+        base: Graph,
+    }
+
+    impl GraphRead for Sentinel {
+        fn node_count(&self) -> usize {
+            self.base.node_count()
+        }
+        fn edge_count(&self) -> usize {
+            self.base.edge_count()
+        }
+        fn node(&self, at: usize) -> &Node {
+            self.base.node(at)
+        }
+        fn edge(&self, at: usize) -> &Edge {
+            self.base.edge(at)
+        }
+        fn node_iter(&self) -> impl Iterator<Item = &Node> {
+            self.base.node_iter()
+        }
+        fn edge_iter(&self) -> impl Iterator<Item = &Edge> {
+            self.base.edge_iter()
+        }
+        fn node_iter_from(&self, from: usize) -> impl Iterator<Item = &Node> {
+            self.base.node_iter_from(from)
+        }
+        fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = &Edge> {
+            self.base.edge_iter_from(from)
+        }
+        fn address(&self) -> usize {
+            self as *const Self as usize
+        }
+        fn parent_of(&self, _at: usize) -> Option<u32> {
+            self.calls.set(self.calls.get() + 1);
+            Some(7)
+        }
+        fn ends(&self, _at: usize) -> (u32, Option<u32>) {
+            self.calls.set(self.calls.get() + 1);
+            (8, Some(9))
+        }
+        fn with_node_id<R>(&self, _at: usize, f: impl FnOnce(&str) -> R) -> R {
+            self.calls.set(self.calls.get() + 1);
+            f("sentinel node")
+        }
+        fn with_edge_id<R>(&self, _at: usize, f: impl FnOnce(&str) -> R) -> R {
+            self.calls.set(self.calls.get() + 1);
+            f("sentinel edge")
+        }
+    }
+
+    fn reaches_the_override(g: &impl GraphRead, calls: impl Fn() -> usize, name: &str) {
+        let before = calls();
+        assert_eq!(g.parent_of(0), Some(7), "{name}");
+        assert_eq!(g.ends(0), (8, Some(9)), "{name}");
+        assert_eq!(
+            g.with_node_id(0, |s| s.to_string()),
+            "sentinel node",
+            "{name}"
+        );
+        assert_eq!(
+            g.with_edge_id(0, |s| s.to_string()),
+            "sentinel edge",
+            "{name}"
+        );
+        assert_eq!(calls() - before, 4, "{name}");
+    }
+
+    #[test]
+    fn every_wrapper_forwards_the_column_api_to_an_override() {
+        let make = || Sentinel {
+            calls: std::cell::Cell::new(0),
+            base: awkward(),
+        };
+        let s = make();
+        reaches_the_override(&s, || s.calls.get(), "direct");
+        reaches_the_override(&&s, || s.calls.get(), "&T");
+        let a = Arc::new(make());
+        reaches_the_override(&a, || a.calls.get(), "Arc");
+        let b = Box::new(make());
+        reaches_the_override(&b, || b.calls.get(), "Box");
+        let d: Box<Sentinel> = Box::new(make());
+        reaches_the_override(&&Arc::new(&*d), || d.calls.get(), "Arc of &T");
+    }
+
+    #[test]
+    fn graph_ref_and_whole_dispatch_the_column_api_to_the_graph_they_hold() {
+        // They hold `Graph` or `SourceGraph`, which use the defaults: the answers are the defaults' and must equal the graph's.
+        let flat = awkward();
+        let chunked = SourceGraph::from_graph(flat.clone());
+        let want = columns(&flat);
+        assert_eq!(columns(&GraphRef::Flat(&flat)), want);
+        assert_eq!(columns(&GraphRef::Chunked(&chunked)), want);
+        assert_eq!(columns(&Whole::Flat(Arc::new(flat.clone()))), want);
+        assert_eq!(columns(&Whole::Chunked(Arc::new(chunked))), want);
+    }
+
+    #[test]
+    fn the_column_api_on_an_empty_graph_has_nothing_to_answer() {
+        let g: Graph = serde_json::from_str(r#"{"nodes":[],"edges":[]}"#).unwrap();
+        assert_eq!(columns(&g), (vec![], vec![]));
+        assert_eq!(ids_by_closure(&g), (vec![], vec![]));
+        assert_eq!(
+            columns(&SourceGraph::from_graph(g.clone())),
+            (vec![], vec![])
+        );
+        let r = std::panic::catch_unwind(|| g.parent_of(0));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn a_position_past_the_limit_is_refused_naming_both() {
+        let g = awkward();
+        // Position 5 is `e`: within a limit of 6, past a limit of 5.
+        assert_eq!(position_ref_within(g.nodes.iter(), "e", 6), 5);
+        let err = std::panic::catch_unwind(|| position_ref_within(awkward().nodes.iter(), "e", 5))
+            .unwrap_err();
+        let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(
+            msg.contains("position 5") && msg.contains("limit of 5"),
+            "{msg}"
+        );
+        // An id that is no node is foreign whatever the limit.
+        assert_eq!(position_ref_within(g.nodes.iter(), "nope", 0), FOREIGN_REF);
     }
 }
