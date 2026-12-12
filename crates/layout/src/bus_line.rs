@@ -1182,6 +1182,12 @@ pub(crate) fn redraw(snapshot: &mut Snapshot) {
     snapshot.bus_lines = draw(&graph, &boxes, &snapshot.area_orientations);
 }
 
+/// Whether `expand_snapshot` could change `snapshot`: only a bus given as taps (`Bus::taps`) is turned or expanded. Without one
+/// the snapshot can be read as it is, without a copy.
+pub(crate) fn has_tap_buses(snapshot: &Snapshot) -> bool {
+    snapshot.graph.buses.iter().any(|b| !b.taps.is_empty())
+}
+
 /// A snapshot of a view with bus lines, turned back into the snapshot of the graph the layout sees (`expand`): the bus nodes
 /// and their edges in the graph, their boxes, and the taps' routes, ports and crossings as the layout left them. An
 /// operation that continues a layout works on this; `collapse_snapshot` gives the view back. Nothing changes (and `false`)

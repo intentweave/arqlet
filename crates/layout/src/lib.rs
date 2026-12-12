@@ -805,11 +805,16 @@ fn compute_counted_buses(
         }
     }
     // The earlier layout as the layout left it, with the bus nodes and its trunks in the layout's direction.
-    let earlier = previous.map(|p| {
+    // A drawing without a bus given as taps is read as it is (the expansion would change nothing, and copy all of it).
+    let expanded_earlier = previous.filter(|p| bus_line::has_tap_buses(p)).map(|p| {
         let mut p = p.clone();
         bus_line::expand_snapshot(&mut p);
         p
     });
+    let earlier: Option<&Snapshot> = match &expanded_earlier {
+        Some(p) => Some(p),
+        None => previous,
+    };
     // Provisional (#150): where every bus of this view becomes lines of its own (`bars_to_lines`, below), no later
     // operation reads the routes the layout keeps for the taps: `bus_line::expand_snapshot` restores those of bars. Then
     // the layout need not route them a second time (`undrawn_routes`), unless its drawing is compared with another.
@@ -822,12 +827,12 @@ fn compute_counted_buses(
     let (mut snapshot, stages) = match bus_line::expand(view) {
         Some(expanded) => {
             let (mut snapshot, stages) =
-                compute_counted_forced(&expanded, earlier.as_ref(), dirty, options, lines_only)?;
+                compute_counted_forced(&expanded, earlier, dirty, options, lines_only)?;
             bus_line::collapse(&mut snapshot, view);
             (snapshot, stages)
         }
         None if trunk_roots.is_some() => {
-            compute_counted_forced(view, earlier.as_ref(), dirty, options, false)?
+            compute_counted_forced(view, earlier, dirty, options, false)?
         }
         None => return compute_counted_forced(graph, previous, dirty, options, false),
     };
@@ -1799,10 +1804,14 @@ fn compute_mode_selected(
             .iter()
             .filter_map(|n| n.parent_id.as_deref())
             .collect();
-        let minimum: BTreeMap<String, (f64, f64)> = port_demand(p, spacing)
-            .into_iter()
-            .filter(|(id, _)| !containers.contains(id.as_str()))
-            .collect();
+        // Only nodes of this graph are read from it (`minimum.get(parent)` of a node's own box): the ports of nodes the graph
+        // no longer has are left out, which a drawing that lost most of its nodes would else read in full.
+        let present: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+        let minimum: BTreeMap<String, (f64, f64)> =
+            port_demand_of(p, spacing, |id| present.contains(id))
+                .into_iter()
+                .filter(|(id, _)| !containers.contains(id.as_str()))
+                .collect();
         return compute_once(graph, previous, dirty, optimize, options, &minimum, run);
     }
     // Sizing needs complete placement: a cached box from before a minimum would hide a violation.
@@ -1909,9 +1918,22 @@ fn organic_fixed(
 }
 
 fn port_demand(snapshot: &Snapshot, spacing: f64) -> BTreeMap<String, (f64, f64)> {
+    port_demand_of(snapshot, spacing, |_| true)
+}
+
+/// `port_demand` of the nodes `wanted` names only (the ports of the others are not read).
+fn port_demand_of(
+    snapshot: &Snapshot,
+    spacing: f64,
+    wanted: impl Fn(&str) -> bool,
+) -> BTreeMap<String, (f64, f64)> {
     // Distinct positions per side: bundle members share their leader's port and need no extra room.
     let mut slots: BTreeMap<(&str, u8), BTreeSet<u64>> = BTreeMap::new();
-    for port in &snapshot.resolved_ports {
+    for port in snapshot
+        .resolved_ports
+        .iter()
+        .filter(|p| wanted(p.node_id.as_str()))
+    {
         let along = match port.side {
             PortSide::Left | PortSide::Right => port.position.y,
             PortSide::Top | PortSide::Bottom => port.position.x,
@@ -1924,6 +1946,7 @@ fn port_demand(snapshot: &Snapshot, spacing: f64) -> BTreeMap<String, (f64, f64)
     let nodes: BTreeSet<&str> = snapshot
         .resolved_ports
         .iter()
+        .filter(|p| wanted(p.node_id.as_str()))
         .map(|p| p.node_id.as_str())
         .collect();
     let count = |node: &str, side: PortSide| {
