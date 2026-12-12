@@ -1,7 +1,7 @@
 //! The adapter against the independent oracle (ADR 0021, M5a): every supported case of `examples/cypher/` is run over a
 //! `ModelStore` built from the real `arqlet_model::Graph`, and its rows are compared with the oracle's. The same cases run
 //! in `arqlet-query-cypher` over a store made of the raw JSON; passing here too shows that the adapter agrees with it.
-use arqlet_model::{Graph, GraphRead};
+use arqlet_model::Graph;
 use arqlet_query::{Limits, Value};
 use arqlet_query_cypher::run;
 use arqlet_query_model::{ModelStore, Payload};

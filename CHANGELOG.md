@@ -10,7 +10,10 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   by value. The flat types and the wrappers return `&Node` and `&Edge` as before. `LendingRead` (new, provisional) lends a borrowed
   id where a `&str` must outlive the call (`ModelStore` as a `GraphStore`); `ids::Table` takes ids through `Fn(usize) -> S` with
   `S: Deref<Target = str>`. No answer changes. **Upgrading:** an implementer of `GraphRead` outside this workspace adds
-  `type NodeRef<'a> = &'a Node where Self: 'a;` and `type EdgeRef<'a> = &'a Edge where Self: 'a;`.
+  `type NodeRef<'a> = &'a Node where Self: 'a;` and `type EdgeRef<'a> = &'a Edge where Self: 'a;`. The entry points of
+  `arqlet-query-json` (`run`, `run_partial`, `run_stoppable`, the `write` and `run_indexed` functions) and `ModelStore` as a
+  `GraphStore` (with `node_id` and `edge_id`) now require `LendingRead`: such an implementer also implements it (`node_lent` and
+  `edge_lent`, returning `&self.nodes[at]` and `&self.edges[at]` or the equivalent).
 
 ## 0.16.0 — 2026-12-12
 

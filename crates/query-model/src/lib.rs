@@ -1146,7 +1146,7 @@ fn payload_value(map: Option<&BTreeMap<String, Value>>, key: &str) -> Value {
     map.and_then(|m| m.get(key)).cloned().unwrap_or(Value::Null)
 }
 
-impl<G: GraphRead + arqlet_model::read::LendingRead> GraphStore for ModelStore<'_, G> {
+impl<G: arqlet_model::read::LendingRead> GraphStore for ModelStore<'_, G> {
     fn can_seek(&self, probe: arqlet_query::SeekProbe<'_>) -> bool {
         use arqlet_query::SeekProbe as P;
         match probe {
