@@ -18,6 +18,8 @@ static PEAK: AtomicUsize = AtomicUsize::new(0);
 /// The resident set and footprint once the example's own graph is gone and its pages are given back (the baseline of both).
 static BASE_RSS: AtomicUsize = AtomicUsize::new(0);
 static BASE_FOOT: AtomicUsize = AtomicUsize::new(0);
+static BASE_PHYS: AtomicUsize = AtomicUsize::new(0);
+static BASE_TASK: AtomicUsize = AtomicUsize::new(0);
 
 struct Counting;
 
@@ -77,6 +79,38 @@ fn footprint() -> usize {
         _ => return 0,
     };
     (n.parse::<f64>().unwrap_or(0.0) * unit) as usize
+}
+
+/// macOS `task_vm_info`: `(resident_size, phys_footprint, reusable)` in bytes. `phys_footprint` is what Activity Monitor and jetsam
+/// use; it does not count pages libmalloc marked reusable (`MADV_FREE_REUSABLE`), which `resident_size` still does. The few extern
+/// items are declared here (no crate dependency); the buffer is larger than `task_vm_info_data_t`, the kernel fills what it has.
+/// Layout of the fields used (`mach/task_info.h`, bytes): `resident_size` 16, `reusable` 80, `phys_footprint` 144. None elsewhere.
+#[cfg(target_os = "macos")]
+fn task_vm() -> Option<(usize, usize, usize)> {
+    extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: u32, out: *mut u64, count: *mut u32) -> i32;
+    }
+    const TASK_VM_INFO: u32 = 22;
+    let mut buffer = [0u64; 64];
+    let mut count = (buffer.len() * 2) as u32;
+    // SAFETY: `task_info` writes at most `count` 32-bit words into `buffer`, which holds that many; `mach_task_self_` is the
+    // process's own task port, initialised by the system before `main`.
+    let status = unsafe {
+        task_info(
+            mach_task_self_,
+            TASK_VM_INFO,
+            buffer.as_mut_ptr(),
+            &mut count,
+        )
+    };
+    (status == 0 && count >= 38)
+        .then(|| (buffer[2] as usize, buffer[18] as usize, buffer[10] as usize))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn task_vm() -> Option<(usize, usize, usize)> {
+    None
 }
 
 /// Gives the allocator's free pages back (the host layer's call in `crates/node`; here the example's own, for the measurement).
@@ -203,6 +237,15 @@ fn main() {
             "peakMB": mb(PEAK.load(Relaxed).saturating_sub(base)),
             "rssMB": mb(rss().saturating_sub(BASE_RSS.load(Relaxed))),
             "footprintMB": mb(footprint().saturating_sub(BASE_FOOT.load(Relaxed)))});
+        // `task_info` figures (macOS): resident size, physical footprint (differences to the baseline) and the reusable pages now.
+        let vm = task_vm();
+        row["taskResidentMB"] = vm.map_or(Value::Null, |v| {
+            json!(mb(v.0.saturating_sub(BASE_TASK.load(Relaxed))))
+        });
+        row["physFootprintMB"] = vm.map_or(Value::Null, |v| {
+            json!(mb(v.1.saturating_sub(BASE_PHYS.load(Relaxed))))
+        });
+        row["reusableMB"] = vm.map_or(Value::Null, |v| json!(mb(v.2)));
         if let (Some(row), Some(extra)) = (row.as_object_mut(), extra.as_object()) {
             row.extend(extra.clone());
         }
@@ -215,6 +258,8 @@ fn main() {
     trim();
     BASE_RSS.store(rss(), Relaxed);
     BASE_FOOT.store(footprint(), Relaxed);
+    BASE_PHYS.store(task_vm().map_or(0, |v| v.1), Relaxed);
+    BASE_TASK.store(task_vm().map_or(0, |v| v.0), Relaxed);
     PEAK.store(LIVE.load(Relaxed), Relaxed);
     line(
         "before opening (the request text is held; heap counts from the process start)",
