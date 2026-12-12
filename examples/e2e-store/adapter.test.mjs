@@ -37,6 +37,7 @@ test('the generated graph has what an adapter must answer for', () => {
   let depth = 0;
   for (let at = landmarks.deepLeaf; parentOf.get(at); at = parentOf.get(at)) depth++;
   assert.equal(depth, 12);
+  assert.equal(graph.nodes.filter(n => n.kind === 'tag').length, 154, 'a kind with 154 members');
   assert.ok(graph.edges.filter(e => e.source === 'hub' || e.target === 'hub').length >= 100, 'a hub');
 });
 
@@ -63,7 +64,10 @@ test('every statement of the adapter is answered from an index, not by a scan of
     for (const [name, sql] of Object.entries(SQL)) {
       const parameters = (sql.match(/\?/g) ?? []).map((_, i) => (name === 'kindPage' && i === 2 ? 5 : name.startsWith('kind') ? 'k' : '[]'));
       const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...parameters).map(r => r.detail);
-      assert.ok(!plan.some(d => /^SCAN (entities|relationships)\b/.test(d)), `${name} scans a table: ${plan.join(' | ')}`);
+      // The only scans allowed: the list of ids (`json_each`) and the recursive CTE `up`; no sort on a base table.
+      const scans = plan.filter(d => /^SCAN\b/.test(d) && !/^SCAN (json_each|up)\b/.test(d));
+      assert.deepEqual(scans, [], `${name} scans: ${plan.join(' | ')}`);
+      assert.ok(!plan.some(d => /USE TEMP B-TREE/.test(d) && /\b(entities|relationships)\b/.test(d)), `${name} sorts a base table: ${plan.join(' | ')}`);
     }
   } finally { store.close(); }
 });

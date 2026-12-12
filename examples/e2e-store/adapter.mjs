@@ -55,6 +55,7 @@ export function createAdapter(store) {
     for (const e of edges) { ends.add(e.source); if (e.target !== null) ends.add(e.target); }
     const found = new Set(all(SQL.nodes, JSON.stringify([...ends])).map(r => r.id));
     const wanted = new Set([...ends].filter(id => found.has(id)));
+    // Always 'both': a block certifies the complete adjacency of an id; the traversal's direction filter is the engine's, never the store's.
     const block = {on: 'adjacency', ids, direction: 'both', complete: true};
     let children = null;
     if (d.children === true) {
@@ -76,6 +77,7 @@ export function createAdapter(store) {
   function kinds(d) {
     const kindList = sortedIds(d.kinds ?? []);
     const limit = d.limit === undefined || d.limit === null ? -1 : d.limit;
+    if (limit !== -1 && !(Number.isInteger(limit) && limit > 0)) throw Error(`limit must be a positive integer, got ${JSON.stringify(d.limit)}`);
     const kindCounts = {};
     const byKind = {};
     const more = [];
@@ -102,8 +104,10 @@ export function createAdapter(store) {
      * engine, which refuses blocks of another revision itself.
      */
     answer(demands, {revision} = {}) {
-      store.db.exec('BEGIN');
+      let began = false;
       try {
+        store.db.exec('BEGIN');
+        began = true;
         const current = store.revision();
         if (revision !== undefined && revision !== current) return {ok: false, error: 'stale', storeRevision: current};
         const blocks = demands.map(d => {
@@ -116,7 +120,7 @@ export function createAdapter(store) {
       } catch (error) {
         return {ok: false, error: `adapter: ${error.message}`};
       } finally {
-        store.db.exec('COMMIT');
+        if (began) store.db.exec('COMMIT');
       }
     },
   };

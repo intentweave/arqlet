@@ -22,6 +22,7 @@ export class World {
     this.store = new GraphStore().load(graph);
     this.adapter = createAdapter(this.store);
     this.demands = [];
+    this.answers = [];
   }
 
   revision() { return this.store.revision(); }
@@ -35,6 +36,7 @@ export class World {
     return (demand, {revision}) => {
       this.demands.push(demand);
       const answer = this.adapter.answer(demand.blocks, {revision});
+      if (answer.ok) this.answers.push(...answer.blocks);
       return tamper && answer.ok ? (tamper(answer, demand) ?? answer) : answer;
     };
   }
@@ -92,11 +94,13 @@ export class Pair {
     return this.both((session, load) => session.expandScopeWith(request, load, {storeRevision: this.world.revision(), ...init}), label);
   }
 
+  // remove with #618 (the typed session methods will carry `evictScope` and `budget`).
   /** A scope operation the typed methods do not have (`evictScope`), as a session request. */
   apply(request, label = request.op) {
     return this.both(session => session.apply({storeRevision: this.world.revision(), ...request}), label);
   }
 
+  // remove with #618
   /** `openScope` with a budget (the typed method does not carry it), through the session's generic request path and the same demand loop. */
   openWithBudget(scope, budget, init = {}, label = 'open with budget') {
     return this.both(async (session, load) => {
@@ -138,7 +142,8 @@ export class Pair {
 /**
  * What the engine in hand can do beyond what every scenario needs. `earlyRefusal`: #609 (open when this was written) adds the
  * structured `viewLimit` refusal before the blocks of a level are loaded, and `layout: 'defer'` for expansions; an engine
- * without it refuses `defer`, which is how it is told apart. The scenario that needs it is skipped, with the reason, on one without.
+ * without it refuses `defer`, which is how it is told apart. The scenario that needs it is skipped, with the reason, on one without,
+ * unless `E2E_REQUIRE_VIEW_LIMIT=1` is set: then it runs and fails when the capability is missing (CI sets it once #609 is merged).
  */
 export async function capabilities(engine) {
   const graph = {nodes: ['a', 'b'].map(id => ({id, kind: 'k', label: id, parentId: null})), edges: [{id: 'e1', kind: 'x', source: 'a', target: 'b'}]};
