@@ -4673,6 +4673,11 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub box_height: Option<Vec<f64>>,
+    /// Provisional (#532, ADR 0034 section 14, second step), for a request with `leafShape: "ports"` when a shown leaf has a
+    /// declared port: the ports on the boxes and the port each edge attaches to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub ports: Option<OverviewPorts>,
     /// Provisional, for a request with `edgeData`: the edge kinds in order of first use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -4862,6 +4867,32 @@ pub struct OverviewPurity {
     /// Per node (indexed as `ids`): for a cluster the share in [0, 1] (rounded to hundredths, members without a value count in the
     /// total only), -1 for every other node.
     pub share: Vec<f64>,
+}
+
+/// Provisional (#532, ADR 0034 section 14, second step): the declared ports of the shown leaves of an overview drawn with
+/// `leafShape: "ports"`, and the port each edge attaches to. Ports are listed in the order of the graph's `ports`; a
+/// port sits on its box (a row port at the middle of its row on the left or right side, another by `offset` along its side).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewPorts {
+    /// The port ids.
+    pub ids: Vec<String>,
+    /// The index in the overview's `ids` of the node each port is on.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub node: Vec<u32>,
+    /// The side of the box each port is on.
+    pub side: Vec<PortSide>,
+    /// The absolute place of each port.
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    /// Per edge (indexed as `Overview::edges`): the index in `ids` of the port the source end attaches to, -1 for none (no declared
+    /// port, or an edge with an end lifted to a cluster).
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub edge_source: Vec<i32>,
+    /// As `edgeSource`, for the target end.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub edge_target: Vec<i32>,
 }
 
 /// Provisional (ADR 0034, #376): the references of a multiple membership (`Overview::references`), as columns.
@@ -5697,6 +5728,11 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub leaf_shape: Option<OverviewLeafShape>,
+    /// Provisional (#532, second step): the rows of leaves by node id (as `LayoutOptions::node_rows`), for `leafShape: "ports"`
+    /// (refused without it): a leaf with rows is as large as its rows need, one without is a default box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub node_rows: Option<BTreeMap<String, Vec<Row>>>,
     /// Worker threads (native only); the answer is the same for any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
@@ -5712,6 +5748,9 @@ pub enum OverviewLeafShape {
     Disc,
     /// A box of `boxWidth` by `boxHeight` (40 by 24), without ports or rows.
     Box,
+    /// Provisional (second step): a box sized by its rows (`nodeRows`), with the graph's declared ports on its sides and the edges
+    /// attached to them (`Overview::ports`).
+    Ports,
 }
 
 /// Provisional (ADR 0034, #356): a lens, a named and reusable definition of how to show the same model: a grouping
