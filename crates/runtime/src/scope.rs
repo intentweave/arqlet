@@ -34,6 +34,7 @@ pub const DEFAULT_MAX_DEMAND: usize = 10_000;
 #[serde(rename_all = "camelCase")]
 struct Block {
     on: String,
+    #[serde(default)]
     ids: Vec<String>,
     #[serde(default)]
     revision: Value,
@@ -58,6 +59,18 @@ struct Block {
     /// has its children certified; an id without one has none stated (an old block).
     #[serde(default)]
     child_counts: BTreeMap<String, usize>,
+    /// Optional (step 5b), blocks `on: "kind"` only: the kinds the block answers.
+    #[serde(default)]
+    kinds: Vec<String>,
+    /// The host's count of the nodes of each kind of the block (all of them, not the page): `{kind: n}`.
+    #[serde(default)]
+    kind_counts: BTreeMap<String, usize>,
+    /// The ids of the nodes of each kind, ascending by id, after the demand's cursor (one page; the whole kind when it fits).
+    #[serde(default)]
+    by_kind: BTreeMap<String, Vec<String>>,
+    /// The kinds whose list is a page with more to come (every other kind of the block is stated to the end).
+    #[serde(default)]
+    more: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -87,9 +100,17 @@ struct Subtree {
     depth: Option<usize>,
 }
 
+/// Step 5b: the nodes of some kinds, all of them, or those reachable from `anchors` within `hops` edges along paths of those kinds.
+struct Labels {
+    kinds: Vec<String>,
+    anchors: Option<Vec<String>>,
+    hops: usize,
+}
+
 enum Scope {
     Neighbourhood(Neighbourhood),
     Subtree(Subtree),
+    Labels(Labels),
 }
 
 fn refusal(code: &str, message: String) -> Value {
@@ -121,11 +142,72 @@ fn parse_scope(scope: &Value) -> Result<Scope, Value> {
                 depth,
             }))
         }
+        Some("labels") => parse_labels(scope).map(Scope::Labels),
         Some(other) => Err(bad(&format!(
-            "scope kind {other:?} is not supported yet (only \"neighbourhood\" and \"subtree\")"
+            "scope kind {other:?} is not supported yet (only \"neighbourhood\", \"subtree\" and \"labels\")"
         ))),
         None => Err(bad("a scope needs a kind")),
     }
+}
+
+/// `{kind: "labels", kinds: [..], anchors?: [..], hops?}` (step 5b). Other keys are refused (nothing is guessed): a labels scope
+/// has no direction or edge types. `hops` needs anchors and defaults to 1 with them.
+fn parse_labels(scope: &Value) -> Result<Labels, Value> {
+    let bad = |m: &str| refusal("scope", m.to_string());
+    if let Some(k) = scope.as_object().and_then(|m| {
+        m.keys()
+            .find(|k| !["kind", "kinds", "anchors", "hops"].contains(&k.as_str()))
+    }) {
+        return Err(bad(&format!(
+            "a labels scope has no key {k:?} (kind, kinds, anchors, hops)"
+        )));
+    }
+    let strings = |v: &Value, what: &str| -> Result<BTreeSet<String>, Value> {
+        v.as_array()
+            .and_then(|l| {
+                l.iter()
+                    .map(|x| x.as_str().map(str::to_string))
+                    .collect::<Option<BTreeSet<_>>>()
+            })
+            .ok_or_else(|| bad(&format!("{what} must be a list of strings")))
+    };
+    let kinds = strings(&scope["kinds"], "kinds")?;
+    if kinds.is_empty() {
+        return Err(bad("a labels scope needs at least one kind"));
+    }
+    let anchors = match scope.get("anchors") {
+        None | Some(Value::Null) => None,
+        Some(a) => {
+            let a = strings(a, "anchors")?;
+            if a.is_empty() {
+                return Err(bad(
+                    "anchors must not be empty (leave them out for every node of the kinds)",
+                ));
+            }
+            Some(a.into_iter().collect::<Vec<_>>())
+        }
+    };
+    let hops = match scope.get("hops") {
+        None | Some(Value::Null) => None,
+        Some(h) => Some(
+            h.as_u64()
+                .ok_or_else(|| bad("hops must be a whole number"))?,
+        ),
+    };
+    if hops.is_some() && anchors.is_none() {
+        return Err(bad(
+            "hops belongs to anchors: a labels scope without anchors has none",
+        ));
+    }
+    let hops = hops.unwrap_or(1);
+    if hops > MAX_HOPS {
+        return Err(bad(&format!("hops over the limit of {MAX_HOPS}")));
+    }
+    Ok(Labels {
+        kinds: kinds.into_iter().collect(),
+        anchors,
+        hops: hops as usize,
+    })
 }
 
 fn parse_neighbourhood(scope: &Value) -> Result<Neighbourhood, Value> {
@@ -176,6 +258,14 @@ fn parse_neighbourhood(scope: &Value) -> Result<Neighbourhood, Value> {
 fn canonical(s: &Scope) -> Value {
     let s = match s {
         Scope::Neighbourhood(n) => n,
+        Scope::Labels(l) => {
+            let mut v = json!({"kind": "labels", "kinds": l.kinds});
+            if let Some(a) = &l.anchors {
+                v["anchors"] = json!(a);
+                v["hops"] = json!(l.hops);
+            }
+            return v;
+        }
         Scope::Subtree(t) => {
             let mut v = json!({"kind": "subtree", "root": t.root});
             if let Some(d) = t.depth {
@@ -211,6 +301,24 @@ struct Loaded {
     children: BTreeMap<String, BTreeSet<String>>,
     /// The first block that carried each node.
     node_block: BTreeMap<String, usize>,
+    /// Step 5b: what the blocks `on: "kind"` say of each kind.
+    kinds: BTreeMap<String, KindSet>,
+}
+
+/// The nodes of one kind that blocks `on: "kind"` list, with the host's count.
+struct KindSet {
+    count: usize,
+    ids: BTreeSet<String>,
+    /// Some block states the list to its end (no `more` for the kind): the union must then be the count.
+    last: bool,
+    block: usize,
+}
+
+impl KindSet {
+    /// The kind is certified: the host stated the end of its list and the lists add up to the count.
+    fn complete(&self) -> bool {
+        self.last && self.ids.len() == self.count
+    }
 }
 
 fn mismatch(index: usize, message: String) -> Value {
@@ -238,7 +346,7 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
             Some(_) => {}
             None => *revision = Some(b.revision.clone()),
         }
-        if b.on != "adjacency" {
+        if b.on != "adjacency" && b.on != "kind" {
             return Err(mismatch(
                 i,
                 format!("block kind {:?} is not supported yet", b.on),
@@ -299,6 +407,10 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
                 loaded.nodes.insert(n.id.clone(), n.clone());
                 loaded.node_block.insert(n.id.clone(), i);
             }
+        }
+        if b.on == "kind" {
+            certify_kind_block(i, b, &block_nodes, &mut loaded)?;
+            continue;
         }
         // The containment children (step 5a), certified like the edges: the count is the host's, the list is checked against it
         // and against every node of the block that names the id as its parent.
@@ -463,6 +575,34 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
             }
         }
     }
+    // A kind is certified when its lists add up to the host's count; a node of that kind that any block carries is in the list.
+    for (kind, set) in &loaded.kinds {
+        if set.last && set.ids.len() != set.count {
+            return Err(mismatch(
+                set.block,
+                format!(
+                    "kind {kind}: the host counts {} nodes, the blocks list {}",
+                    set.count,
+                    set.ids.len()
+                ),
+            ));
+        }
+        if set.complete() {
+            if let Some(n) = loaded
+                .nodes
+                .values()
+                .find(|n| n.kind == *kind && !set.ids.contains(&n.id))
+            {
+                return Err(mismatch(
+                    loaded.node_block.get(&n.id).copied().unwrap_or(set.block),
+                    format!(
+                        "node {} is of kind {kind}, which the store lists without it",
+                        n.id
+                    ),
+                ));
+            }
+        }
+    }
     // A node any block carries is among the children of its parent wherever that parent's children are certified.
     for n in loaded.nodes.values() {
         if let Some(set) = n.parent_id.as_ref().and_then(|p| loaded.children.get(p)) {
@@ -500,6 +640,172 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
     Ok(loaded)
 }
 
+/// A block `on: "kind"` (step 5b): the nodes of some kinds, certified by the host's count like edges and children. A kind's list
+/// may be a page (the kind is then in `more`, the list is not empty, and the demand names the cursor `after`); the last page
+/// states the end, and then the union of the lists must be the count (a count that differs from the lists is refused).
+fn certify_kind_block(
+    i: usize,
+    b: &Block,
+    block_nodes: &BTreeMap<&str, &Node>,
+    loaded: &mut Loaded,
+) -> Result<(), Value> {
+    if !(b.ids.is_empty()
+        && b.edges.is_empty()
+        && b.counts.is_empty()
+        && b.missing.is_empty()
+        && b.children.is_empty()
+        && b.child_counts.is_empty())
+    {
+        return Err(mismatch(
+            i,
+            "a block on kind carries nodes, kinds, kindCounts, byKind and more only".into(),
+        ));
+    }
+    let kinds: BTreeSet<&str> = b.kinds.iter().map(String::as_str).collect();
+    if kinds.is_empty() || kinds.len() != b.kinds.len() {
+        return Err(mismatch(
+            i,
+            "a block on kind names its kinds, each once".into(),
+        ));
+    }
+    for (what, keys) in [
+        ("kindCounts", b.kind_counts.keys().collect::<Vec<_>>()),
+        ("byKind", b.by_kind.keys().collect()),
+        ("more", b.more.iter().collect()),
+    ] {
+        if let Some(k) = keys.into_iter().find(|k| !kinds.contains(k.as_str())) {
+            return Err(mismatch(
+                i,
+                format!("{what} names kind {k}, which the block does not answer"),
+            ));
+        }
+    }
+    for kind in &kinds {
+        let Some(count) = b.kind_counts.get(*kind).copied() else {
+            return Err(mismatch(
+                i,
+                format!("the block gives no kindCounts for kind {kind}"),
+            ));
+        };
+        let list = b.by_kind.get(*kind).map(Vec::as_slice).unwrap_or_default();
+        let set: BTreeSet<&str> = list.iter().map(String::as_str).collect();
+        if set.len() != list.len() {
+            return Err(mismatch(i, format!("kind {kind}: a node is listed twice")));
+        }
+        for id in &set {
+            match block_nodes.get(id) {
+                Some(n) if n.kind == *kind => {}
+                Some(n) => {
+                    return Err(mismatch(
+                        i,
+                        format!(
+                            "node {id} is listed under kind {kind} and is of kind {}",
+                            n.kind
+                        ),
+                    ))
+                }
+                None => {
+                    return Err(mismatch(
+                        i,
+                        format!(
+                            "node {id} is listed under kind {kind} and is not a node of the block"
+                        ),
+                    ))
+                }
+            }
+        }
+        let more = b.more.iter().any(|k| k == kind);
+        if more && set.is_empty() {
+            return Err(mismatch(
+                i,
+                format!("kind {kind}: a page with more to come lists no node"),
+            ));
+        }
+        let entry = loaded.kinds.entry(kind.to_string()).or_insert(KindSet {
+            count,
+            ids: BTreeSet::new(),
+            last: false,
+            block: i,
+        });
+        if entry.count != count {
+            return Err(mismatch(
+                i,
+                format!("blocks disagree on the count of kind {kind}"),
+            ));
+        }
+        // A page with more to come must advance the list: a repeated page (or one that ignored the cursor `after`) would make the
+        // engine demand the same page again for ever.
+        if more && set.iter().all(|id| entry.ids.contains(*id)) {
+            return Err(mismatch(
+                i,
+                format!("kind {kind}: a page with more to come lists no node beyond the cursor"),
+            ));
+        }
+        entry.ids.extend(set.iter().map(|s| s.to_string()));
+        entry.last |= !more;
+        if entry.ids.len() > entry.count {
+            return Err(mismatch(
+                i,
+                format!(
+                    "kind {kind}: the host counts {count} nodes, the blocks list {}",
+                    entry.ids.len()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The demand for the nodes of the kinds of a labels scope that no certified list covers yet, or `None` when all are. A page is
+/// named by the cursor `after` (the last id collected); `limit` is the most ids per kind and block (`maxDemand`).
+fn kind_demand(kinds: &[String], loaded: &Loaded, round: u64, max_demand: usize) -> Option<Value> {
+    let pending: Vec<&String> = kinds
+        .iter()
+        .filter(|k| !loaded.kinds.get(*k).is_some_and(KindSet::complete))
+        .collect();
+    if pending.is_empty() {
+        return None;
+    }
+    let mut block = json!({"on": "kind", "kinds": pending, "limit": max_demand.max(1)});
+    let after: BTreeMap<&String, &String> = pending
+        .iter()
+        .filter_map(|k| Some((*k, loaded.kinds.get(*k)?.ids.last()?)))
+        .collect();
+    if !after.is_empty() {
+        block["after"] = json!(after);
+    }
+    Some(json!({"ok": false, "error": "demand",
+        "demand": {"blocks": [block], "round": round.saturating_add(1)},
+        "demandSize": pending.len()}))
+}
+
+/// The demand for the adjacency of nodes of a labels scope: at most `maxDemand` ids a round (the rest follows in the next round),
+/// never `demandTooLarge`: the volume of a kind is not known before it is listed.
+fn chunked_adjacency_demand(mut need: Vec<String>, round: u64, max_demand: usize) -> Value {
+    need.sort();
+    need.truncate(max_demand.max(1));
+    json!({"ok": false, "error": "demand",
+        "demand": {"blocks": [{"on": "adjacency", "ids": need, "direction": "both"}], "round": round.saturating_add(1)},
+        "demandSize": need.len()})
+}
+
+/// The blocks of a request. A block `on: "kind"` has no `ids`; every other block must have them (as before step 5b).
+fn parse_blocks(v: &Value) -> Result<Vec<Block>, Value> {
+    let malformed = |m: String| refusal("blockMismatch", format!("blocks are malformed: {m}"));
+    let Some(b) = v.get("blocks").filter(|b| !b.is_null()) else {
+        return Ok(Vec::new());
+    };
+    if let Some(list) = b.as_array() {
+        if list
+            .iter()
+            .any(|x| x.get("on").and_then(Value::as_str) != Some("kind") && x.get("ids").is_none())
+        {
+            return Err(malformed("missing field `ids`".into()));
+        }
+    }
+    serde_json::from_value(b.clone()).map_err(|e| malformed(e.to_string()))
+}
+
 /// `openScope`: the members, stubs and boundary edges of a neighbourhood scope, or the demand for the blocks it still needs.
 pub fn open_scope_response(v: &Value) -> Value {
     match open_scope(v) {
@@ -513,17 +819,14 @@ fn open_scope(v: &Value) -> Result<Value, Value> {
     let max_demand = v["maxDemand"].as_u64().map_or(DEFAULT_MAX_DEMAND, |m| {
         usize::try_from(m).unwrap_or(usize::MAX)
     });
-    let blocks: Vec<Block> = match v.get("blocks") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(b) => serde_json::from_value(b.clone())
-            .map_err(|e| refusal("blockMismatch", format!("blocks are malformed: {e}")))?,
-    };
+    let blocks = parse_blocks(v)?;
     let mut revision = v.get("revision").filter(|r| !r.is_null()).cloned();
     let loaded = load_blocks(&blocks, &mut revision)?;
 
     let depth: BTreeMap<String, usize> = match &scope {
         Scope::Neighbourhood(scope) => traverse_neighbourhood(scope, &loaded, round, max_demand)?,
         Scope::Subtree(t) => traverse_subtree(t, &loaded, round, max_demand)?,
+        Scope::Labels(l) => traverse_labels(l, &loaded, round, max_demand)?,
     };
     open_scope_from(&scope, &loaded, depth, revision, round)
 }
@@ -654,6 +957,87 @@ fn traverse_subtree(
         frontier = next.into_iter().collect();
     }
     Ok(depth)
+}
+
+/// The traversal of a labels scope. Without anchors: the certified lists of the kinds are the members (round one asks for the lists,
+/// then the adjacency of the members, `maxDemand` ids a round). With anchors: the nodes of the kinds within `hops` edges of an
+/// anchor, along paths whose nodes after the anchor are all of those kinds (a node of another kind is not crossed: the scope is
+/// the kinds' own subgraph around the anchors, and it can be read again from the members and their boundary alone). An anchor is
+/// a member only if it is of those kinds.
+fn traverse_labels(
+    scope: &Labels,
+    loaded: &Loaded,
+    round: u64,
+    max_demand: usize,
+) -> Result<BTreeMap<String, usize>, Value> {
+    let in_kinds = |id: &str| {
+        loaded
+            .nodes
+            .get(id)
+            .is_some_and(|n| scope.kinds.contains(&n.kind))
+    };
+    let Some(anchors) = &scope.anchors else {
+        if let Some(demand) = kind_demand(&scope.kinds, loaded, round, max_demand) {
+            return Err(demand);
+        }
+        let members: BTreeSet<&String> = scope
+            .kinds
+            .iter()
+            .flat_map(|k| loaded.kinds[k].ids.iter())
+            .collect();
+        let need: Vec<String> = members
+            .iter()
+            .filter(|id| !loaded.adjacency.contains_key(**id))
+            .map(|id| id.to_string())
+            .collect();
+        if !need.is_empty() {
+            return Err(chunked_adjacency_demand(need, round, max_demand));
+        }
+        return Ok(members.into_iter().map(|id| (id.clone(), 0)).collect());
+    };
+    let mut reach: BTreeMap<String, usize> = anchors.iter().map(|a| (a.clone(), 0)).collect();
+    let mut frontier: Vec<String> = anchors.clone();
+    for d in 0..=scope.hops {
+        let need: Vec<String> = frontier
+            .iter()
+            .filter(|id| !loaded.adjacency.contains_key(*id))
+            .cloned()
+            .collect();
+        if !need.is_empty() {
+            return Err(chunked_adjacency_demand(need, round, max_demand));
+        }
+        if d == 0 {
+            if let Some(a) = frontier.iter().find(|a| !loaded.nodes.contains_key(*a)) {
+                return Err(refusal(
+                    "unknownAnchor",
+                    format!("the store has no node {a}"),
+                ));
+            }
+        }
+        if d == scope.hops {
+            break;
+        }
+        let mut next: BTreeSet<String> = BTreeSet::new();
+        for id in &frontier {
+            for eid in &loaded.adjacency[id] {
+                let e = &loaded.edges[eid];
+                for o in [Some(e.source.as_str()), e.target.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if in_kinds(o) && !reach.contains_key(o) {
+                        next.insert(o.to_string());
+                    }
+                }
+            }
+        }
+        for n in &next {
+            reach.insert(n.clone(), d + 1);
+        }
+        frontier = next.into_iter().collect();
+    }
+    reach.retain(|id, _| in_kinds(id));
+    Ok(reach)
 }
 
 /// The answer of an opened scope from the members (`depth` holds their ids): their edges, the boundary, the stubs.
@@ -813,8 +1197,18 @@ pub fn reference_blocks_response(v: &Value) -> Value {
     let revision = v.get("revision").cloned().unwrap_or(Value::Null);
     let mut blocks = Vec::new();
     for d in demands {
+        if d["on"].as_str() == Some("kind") {
+            match kind_block(&graph.nodes, &nodes, &revision, d) {
+                Ok(block) => blocks.push(block),
+                Err(refused) => return refused,
+            }
+            continue;
+        }
         if d["on"].as_str() != Some("adjacency") {
-            return refusal("demands", "only adjacency demands are known".into());
+            return refusal(
+                "demands",
+                "only adjacency and kind demands are known".into(),
+            );
         }
         let Some(ids) = d["ids"]
             .as_array()
@@ -921,6 +1315,76 @@ pub fn reference_blocks_response(v: &Value) -> Value {
     json!({"ok": true, "revision": revision, "blocks": blocks})
 }
 
+/// The block the reference adapter answers for a demand `{on: "kind", kinds, after?, limit?}` (step 5b): per kind the count of
+/// all its nodes, and the ids ascending after the cursor `after[kind]`, at most `limit` of them; a kind with more to come is in
+/// `more`. The nodes of the block are those listed and all their ancestors.
+fn kind_block(
+    all: &[Node],
+    nodes: &BTreeMap<&str, &Node>,
+    revision: &Value,
+    d: &Value,
+) -> Result<Value, Value> {
+    let Some(kinds) = d["kinds"]
+        .as_array()
+        .and_then(|l| l.iter().map(Value::as_str).collect::<Option<BTreeSet<_>>>())
+    else {
+        return Err(refusal("demands", "kinds must be a list of strings".into()));
+    };
+    let limit = match d.get("limit") {
+        None | Some(Value::Null) => usize::MAX,
+        Some(l) => l
+            .as_u64()
+            .map(|l| usize::try_from(l).unwrap_or(usize::MAX))
+            .ok_or_else(|| refusal("demands", "limit must be a whole number".into()))?,
+    };
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut by_kind: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut more: BTreeSet<&str> = BTreeSet::new();
+    let mut wanted: BTreeSet<&str> = BTreeSet::new();
+    for kind in &kinds {
+        let mut ids: Vec<&str> = all
+            .iter()
+            .filter(|n| n.kind == *kind)
+            .map(|n| n.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        counts.insert(kind, ids.len());
+        let after = d["after"][*kind].as_str();
+        let rest: Vec<&str> = ids
+            .into_iter()
+            .filter(|id| after.is_none_or(|a| *id > a))
+            .collect();
+        if rest.len() > limit {
+            more.insert(kind);
+        }
+        let page: Vec<&str> = rest.into_iter().take(limit).collect();
+        wanted.extend(page.iter().copied());
+        by_kind.insert(kind, page);
+    }
+    let mut with_ancestors = wanted.clone();
+    for id in &wanted {
+        let mut at = nodes[id].parent_id.as_deref();
+        let mut walked = BTreeSet::from([*id]);
+        while let Some(p) = at {
+            if !walked.insert(p) {
+                return Err(refusal(
+                    "blockMismatch",
+                    format!("node {id} is in a cycle of parents"),
+                ));
+            }
+            with_ancestors.insert(p);
+            at = nodes.get(p).and_then(|n| n.parent_id.as_deref());
+        }
+    }
+    let mut block = json!({"on": "kind", "kinds": kinds, "revision": revision, "complete": true,
+        "nodes": with_ancestors.iter().filter_map(|i| nodes.get(i)).collect::<Vec<_>>(),
+        "kindCounts": counts, "byKind": by_kind});
+    if !more.is_empty() {
+        block["more"] = json!(more);
+    }
+    Ok(block)
+}
+
 // ---- Step 2: a session on a scope (#448, ADR 0043 addendum 2026-12-11) ----
 
 /// The scope of an `openScope` answer, as a session keeps it. `None` when the answer is not an answer of an opened scope.
@@ -968,6 +1432,19 @@ pub(crate) fn boundary_ends(p: &PartialScope) -> Vec<arqlet_scene::open_ends::Bo
         .collect()
 }
 
+const MORE_KINDS_SHAPE: &str =
+    "load: partial.expansions moreKinds must be a non-empty array of strings";
+
+/// Step 5b: the kinds an expansion added are a list of strings.
+fn more_kinds_shaped(list: &[Value]) -> bool {
+    list.iter().all(|e| {
+        e.get("moreKinds").is_none_or(|k| {
+            k.as_array()
+                .is_some_and(|l| !l.is_empty() && l.iter().all(Value::is_string))
+        })
+    })
+}
+
 const EVICTIONS_SHAPE: &str =
     "load: partial.evictions entries must be objects with an `ids` array of strings and a `reason`";
 
@@ -1006,6 +1483,9 @@ pub(crate) fn check_partial_shape(snapshot: &Value) -> Result<(), String> {
                 "load: partial.expansions entries must be objects with an `at` array".into(),
             );
         }
+        if !more_kinds_shaped(list) {
+            return Err(MORE_KINDS_SHAPE.into());
+        }
     }
     if let Some(b) = r.get("budget").filter(|x| !x.is_null()) {
         evict::parse_budget(b).map_err(|m| format!("load: partial.budget: {m}"))?;
@@ -1030,11 +1510,45 @@ pub(crate) fn validate_partial(p: &PartialScope, graph: &Graph) -> Result<(), St
     if !evictions_shaped(&p.evictions) {
         return Err(EVICTIONS_SHAPE.into());
     }
+    if !more_kinds_shaped(&p.expansions) {
+        return Err(MORE_KINDS_SHAPE.into());
+    }
+    // Step 5b: a labels scope is read again, and what it declares must hold. Without anchors it holds every node of its kinds,
+    // so no stub is of one of them (the declared members are never evicted); `moreKinds` belongs to labels scopes alone.
+    let scope = match p.scope["kind"].as_str() {
+        Some("labels") => Some(parse_scope(&p.scope).map_err(|e| {
+            format!(
+                "load: partial.scope: {}",
+                e["message"].as_str().unwrap_or("not a scope")
+            )
+        })?),
+        _ => None,
+    };
+    if scope.is_none() && p.expansions.iter().any(|e| e.get("moreKinds").is_some()) {
+        return Err(
+            "load: partial.expansions names moreKinds, which only a labels scope has".into(),
+        );
+    }
     let mut stub_ids = BTreeSet::new();
     for stub in &p.stubs {
         let id = stub["id"]
             .as_str()
             .ok_or("load: partial.stubs entries need a string id")?;
+        if let Some(Scope::Labels(Labels {
+            kinds,
+            anchors: None,
+            ..
+        })) = &scope
+        {
+            if stub["kind"]
+                .as_str()
+                .is_some_and(|k| kinds.iter().any(|x| x == k))
+            {
+                return Err(format!(
+                    "load: partial.stubs names {id}, of a kind the labels scope holds entirely (a stub is outside the scope)"
+                ));
+            }
+        }
         stub_ids.insert(id);
     }
     let mut members = BTreeSet::new();
