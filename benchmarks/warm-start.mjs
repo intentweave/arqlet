@@ -64,8 +64,15 @@ async function engine() {
   const {instance} = await WebAssembly.instantiate(wasm, {env: {lw_now: () => performance.now(), lw_publish: () => {}}});
   const api = instance.exports;
   const id = api.lw_session_open();
+  // Experiment of #615: WARM_START_PREGROW_MIB=n grows the linear memory by one block before the step (alloc, then free: dlmalloc
+  // keeps the block), to tell the cost of many `memory.grow` calls from the cost of the bytes.
+  const pregrow = Number(process.env.WARM_START_PREGROW_MIB || 0) * 1048576;
+  if (pregrow) api.lw_free(api.lw_alloc(pregrow), pregrow);
   return {
     memory: () => api.memory.buffer.byteLength,
+    // Only in a module built with the local grow statistics of #615 (see the results file): [grows, pages, bigGrows, bigPages,
+    // reallocGrows, bigAllocs, bigReallocs].
+    grow: api.lw_grow_stats && (() => [0, 1, 2, 3, 4, 5, 6].map(i => Number(api.lw_grow_stats(i)))),
     call: async request => {
       const t0 = performance.now();
       const ptr = api.lw_alloc(request.length);
@@ -98,7 +105,7 @@ async function timed(name, e, request, extra = {}) {
   const cpu = process.cpuUsage(cpu0);
   emit({what: name, ms: round(r.ms), copyInMs: r.copyInMs && round(r.copyInMs), copyOutMs: r.copyOutMs && round(r.copyOutMs),
     cpuMs: round((cpu.user + cpu.system) / 1000), answerMiB: mib(r.answer.length), requestMiB: mib(request.length),
-    wasmMemoryMiB: e.memory && mib(e.memory()), maxRssMiB: mib(process.resourceUsage().maxRSS * 1024), ...extra});
+    wasmMemoryMiB: e.memory && mib(e.memory()), grow: e.grow?.(), maxRssMiB: mib(process.resourceUsage().maxRSS * 1024), ...extra});
   return r;
 }
 
