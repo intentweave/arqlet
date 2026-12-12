@@ -73,7 +73,7 @@ Rules that keep it safe and deterministic:
   entries are coded against: then its coded descendants (at most `MAX_REF_DEPTH` levels deep, but any number of children) are re-encoded
   whole or against the new id, and their chunks are copied too. An insert never changes another entry. (The alternative, chunk
   boundaries that store ids whole, costs the saving of the first entry of each chunk, about 1 in 1,024, and is the fallback if re-encoding
-  shows up in a measurement.) The prototype of stage 1 uses positions
+  shows up in a measurement. Section 6 proposes the reverse: front coding only within a chunk, with an immutable base and a delta.) The prototype of stage 1 uses positions
   because a built list is immutable.
 - **`SourceGraph::from_arc`** lends the flat graph (a `Weak`) and copies it into chunks. At the stage that wires the compact form the
   chunks become compact chunks, `flat()` makes a `Graph` from them as it does now, and `from_arc` still lends.
@@ -127,6 +127,53 @@ later minor version of the format may add a front-coded section; until then the 
    Needs the fingerprints, the parity and the full test suite; touches the files other open work edits (`engine_session.rs`, `scope/*`).
 3. The id table and the query index read the compact columns (compact adjacency, lever 4 of the design note); the interner shared across revisions.
 4. Binary `load` copies the columns (ADR 0046 stage 2).
+
+### 6. Proposed direction for stage 2: an immutable base plus a delta (proposed, 2026-12-12)
+
+Compact columns and revisions pull in opposite directions when one structure must serve both:
+
+| Compact columns want | Revisions want |
+|---|---|
+| `u32` positions, densely packed | an identity that is stable across revisions (diff, `changesSince`, cursors, `storeRevision`) |
+| front coding against the parent, so an entry depends on other bytes | writes that stay local: a write copies its own chunk, O(change) |
+| large immutable arrays (a binary load, mmap) | small pieces shared by `Arc` and replaced one at a time |
+| build once, then read | change continuously while readers hold older revisions |
+| append-only tables (kinds, heads) | long sessions where things also go away |
+
+The proposed direction does not ask one structure for both. It splits them into two layers, as column stores with a main and a delta part
+and LSM trees do:
+
+1. **An immutable base per revision.** It is compact, columnar and front-coded, and can be loaded from the binary format (ADR 0046).
+   Readers share it by `Arc`. A base is never written in place.
+2. **A small delta on top.** It holds the changes since the base, keyed by stable keys (section 2). A read sees the base plus the delta.
+   The delta may use the flat types.
+3. **Compaction.** When the delta passes a size (a share of the base, measured), a new base is built from the base plus the delta, as a
+   new revision. Readers of the old revision keep the old base. Compaction is also where the append-only tables are rebuilt and where
+   stable keys may be renumbered, so the bounds of section 1 (2^31 keys, 256 kinds) are met there.
+
+Two rules keep the cost of compaction local:
+
+- **Front coding only within a chunk.** The first entry of each chunk stores its id whole, and an entry is coded only against a
+  parent in the same chunk. A chunk then decodes without other chunks, and a compaction rebuilds only the chunks the delta touches. This
+  costs about 1 in 1,024 entries of the saving. It reverses the stage 2 rule of section 2 (re-encoding coded descendants across chunks),
+  which becomes the alternative if the measured saving of cross-chunk coding is large.
+- **Stable keys wherever a reference outlives a revision.** `parent`, `source` and `target` in the delta, cursors and diffs name keys,
+  not positions. The `key -> position` map is itself chunked. Positions stay valid inside one immutable base.
+
+Why this fits the two paths:
+
+- **A host that serves pinned revisions read-only.** It needs the base only: no delta, no compaction, and the full saving of the compact form.
+- **A host that builds whole revisions** (the ingest build buffer, the row diff). It writes a new base per revision and diffs bases;
+  it does not need fine-grained mutation of a base.
+- **Fine-grained writes with structural sharing** (#521, #580, #528: the editor and playground sessions). They go to the delta.
+
+Open until stage 2 is designed in detail:
+
+- the compaction threshold and whether compaction runs inline or is requested by the host;
+- the form of the delta (flat types or compact);
+- the read cost of base plus delta on the hot paths, measured against the flat form.
+
+The acceptance criteria of this ADR are unchanged.
 
 ## Acceptance (as requests and answers)
 
