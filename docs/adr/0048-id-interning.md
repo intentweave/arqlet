@@ -150,9 +150,19 @@ later minor version of the format may add a front-coded section; until then the 
    every type that lends `&Node`; it goes when `GraphStore` lends through a closure (PR 3). The iterators (`node_iter`, ...) still yield
    `&Node` (PR 2). No answer, snapshot or fingerprint changes.
    Plan, accepted 2026-12-12 (each a reviewable PR, flat form unchanged):
-   2. Implement `GraphRead` for `CompactGraph` (owned wrappers; iterators by value or a lending form), with differential tests that run
+   2. **(built)** Implement `GraphRead` for `CompactGraph` (owned wrappers; iterators by value or a lending form), with differential tests that run
       the generic readers on the flat and the compact form of the same fixtures (unresolved ends, dangling parents, self-loops, parallel
       edges, duplicate ids) and compare byte for byte.
+      Built: the iterators yield `Self::NodeRef<'_>` and `Self::EdgeRef<'_>` (the smallest change: equal to `&Node` and `&Edge` for every flat
+      or chunked type, so no implementer or caller of those changes; only a generic caller that needs a real `&Node` from an item
+      must now go through `Deref`). `CompactGraph` implements `GraphRead` (`CompactNode`, `CompactEdge`: owned and decoded, one
+      allocation per item; the column methods route to the O(1) inherent ones) and not `LendingRead`, so `ModelStore`, `arqlet-query-json`
+      and everything else that takes `LendingRead` cannot read a compact graph yet (PR 3). Differential tests (flat is the oracle):
+      `compact.rs` runs one generic reader (counts, `node`, `edge`, the iterators from several starts, the columns, ids through
+      closures and `ids::Table`) over the flat and the compact form of the fixtures of stage 1 (awkward, nested with weights, parent cycles,
+      unicode, 256 kinds, empty), also through `&T`, `Arc` and `Box`; `crates/query-model/tests/compact.rs` builds `ModelIndex` over both
+      forms and compares the structure (`equivalent`, both ways), every lookup, the unresolved list, the rows, `ignored_payload`, and
+      `apply_appended` and `apply_patch`. No session, answer, snapshot or fingerprint changes; nothing is wired into the runtime.
    3. Move `ModelIndex`, `GraphIds`/`Positions` and the `GraphStore` of `ModelStore` to the column API and closures where they only follow
       references or read ids; drop `LendingRead` where nothing needs it.
    4. Make `scope/expand.rs`, `evict.rs` and `overlay.rs` generic over `GraphRead` (or columns plus a payload accessor).

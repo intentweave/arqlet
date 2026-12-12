@@ -24,12 +24,12 @@ pub trait GraphRead {
     /// The node at `at` (panics when out of range, as a slice does).
     fn node(&self, at: usize) -> Self::NodeRef<'_>;
     fn edge(&self, at: usize) -> Self::EdgeRef<'_>;
-    /// The nodes in order.
-    fn node_iter(&self) -> impl Iterator<Item = &Node>;
-    fn edge_iter(&self) -> impl Iterator<Item = &Edge>;
+    /// The nodes in order, as the graph's `NodeRef` (`&Node` for a flat one, an owned wrapper for a compact one).
+    fn node_iter(&self) -> impl Iterator<Item = Self::NodeRef<'_>>;
+    fn edge_iter(&self) -> impl Iterator<Item = Self::EdgeRef<'_>>;
     /// The nodes from position `from` on (O(1) to start).
-    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = &Node>;
-    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = &Edge>;
+    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = Self::NodeRef<'_>>;
+    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = Self::EdgeRef<'_>>;
     /// Where the graph lives, to tell whether an index was made for this very object.
     fn address(&self) -> usize;
 
@@ -197,13 +197,13 @@ pub const fn is_foreign_ref(r: u32) -> bool {
 }
 
 /// The reference to the first node with `id`: its position, or `FOREIGN_REF`. Panics for a position past `ids::MAX_IDS`.
-fn position_ref<'a>(nodes: impl Iterator<Item = &'a Node>, id: &str) -> u32 {
+fn position_ref<R: Deref<Target = Node>>(nodes: impl Iterator<Item = R>, id: &str) -> u32 {
     position_ref_within(nodes, id, crate::ids::MAX_IDS)
 }
 
 /// `position_ref` with the bound as a parameter (so that a test can reach it without 2^30 nodes).
-fn position_ref_within<'a>(
-    mut nodes: impl Iterator<Item = &'a Node>,
+fn position_ref_within<R: Deref<Target = Node>>(
+    mut nodes: impl Iterator<Item = R>,
     id: &str,
     limit: usize,
 ) -> u32 {
@@ -240,16 +240,16 @@ impl GraphRead for Graph {
     fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         &self.edges[at]
     }
-    fn node_iter(&self) -> impl Iterator<Item = &Node> {
+    fn node_iter(&self) -> impl Iterator<Item = Self::NodeRef<'_>> {
         self.nodes.iter()
     }
-    fn edge_iter(&self) -> impl Iterator<Item = &Edge> {
+    fn edge_iter(&self) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         self.edges.iter()
     }
-    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = &Node> {
+    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = Self::NodeRef<'_>> {
         self.nodes[from..].iter()
     }
-    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = &Edge> {
+    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         self.edges[from..].iter()
     }
     fn address(&self) -> usize {
@@ -278,16 +278,16 @@ impl GraphRead for SourceGraph {
     fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         &self.edges()[at]
     }
-    fn node_iter(&self) -> impl Iterator<Item = &Node> {
+    fn node_iter(&self) -> impl Iterator<Item = Self::NodeRef<'_>> {
         self.nodes().iter()
     }
-    fn edge_iter(&self) -> impl Iterator<Item = &Edge> {
+    fn edge_iter(&self) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         self.edges().iter()
     }
-    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = &Node> {
+    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = Self::NodeRef<'_>> {
         self.nodes().iter_from(from)
     }
-    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = &Edge> {
+    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         self.edges().iter_from(from)
     }
     fn address(&self) -> usize {
@@ -316,16 +316,16 @@ impl<T: GraphRead + ?Sized> GraphRead for &T {
     fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         (**self).edge(at)
     }
-    fn node_iter(&self) -> impl Iterator<Item = &Node> {
+    fn node_iter(&self) -> impl Iterator<Item = Self::NodeRef<'_>> {
         (**self).node_iter()
     }
-    fn edge_iter(&self) -> impl Iterator<Item = &Edge> {
+    fn edge_iter(&self) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         (**self).edge_iter()
     }
-    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = &Node> {
+    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = Self::NodeRef<'_>> {
         (**self).node_iter_from(from)
     }
-    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = &Edge> {
+    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         (**self).edge_iter_from(from)
     }
     fn address(&self) -> usize {
@@ -366,16 +366,16 @@ impl<T: GraphRead + ?Sized> GraphRead for Arc<T> {
     fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         (**self).edge(at)
     }
-    fn node_iter(&self) -> impl Iterator<Item = &Node> {
+    fn node_iter(&self) -> impl Iterator<Item = Self::NodeRef<'_>> {
         (**self).node_iter()
     }
-    fn edge_iter(&self) -> impl Iterator<Item = &Edge> {
+    fn edge_iter(&self) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         (**self).edge_iter()
     }
-    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = &Node> {
+    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = Self::NodeRef<'_>> {
         (**self).node_iter_from(from)
     }
-    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = &Edge> {
+    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         (**self).edge_iter_from(from)
     }
     fn address(&self) -> usize {
@@ -416,16 +416,16 @@ impl<T: GraphRead + ?Sized> GraphRead for Box<T> {
     fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         (**self).edge(at)
     }
-    fn node_iter(&self) -> impl Iterator<Item = &Node> {
+    fn node_iter(&self) -> impl Iterator<Item = Self::NodeRef<'_>> {
         (**self).node_iter()
     }
-    fn edge_iter(&self) -> impl Iterator<Item = &Edge> {
+    fn edge_iter(&self) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         (**self).edge_iter()
     }
-    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = &Node> {
+    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = Self::NodeRef<'_>> {
         (**self).node_iter_from(from)
     }
-    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = &Edge> {
+    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         (**self).edge_iter_from(from)
     }
     fn address(&self) -> usize {
@@ -509,13 +509,13 @@ impl GraphRead for GraphRef<'_> {
             GraphRef::Chunked(g) => &g.edges()[at],
         }
     }
-    fn node_iter(&self) -> impl Iterator<Item = &Node> {
+    fn node_iter(&self) -> impl Iterator<Item = Self::NodeRef<'_>> {
         self.node_iter_from(0)
     }
-    fn edge_iter(&self) -> impl Iterator<Item = &Edge> {
+    fn edge_iter(&self) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         self.edge_iter_from(0)
     }
-    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = &Node> {
+    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = Self::NodeRef<'_>> {
         let (flat, chunked) = match self {
             GraphRef::Flat(g) => (Some(g.nodes[from..].iter()), None),
             GraphRef::Chunked(g) => (None, Some(g.nodes().iter_from(from))),
@@ -524,7 +524,7 @@ impl GraphRead for GraphRef<'_> {
             .flatten()
             .chain(chunked.into_iter().flatten())
     }
-    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = &Edge> {
+    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         let (flat, chunked) = match self {
             GraphRef::Flat(g) => (Some(g.edges[from..].iter()), None),
             GraphRef::Chunked(g) => (None, Some(g.edges().iter_from(from))),
@@ -637,13 +637,13 @@ impl GraphRead for Whole {
             Whole::Chunked(g) => &g.edges()[at],
         }
     }
-    fn node_iter(&self) -> impl Iterator<Item = &Node> {
+    fn node_iter(&self) -> impl Iterator<Item = Self::NodeRef<'_>> {
         self.node_iter_from(0)
     }
-    fn edge_iter(&self) -> impl Iterator<Item = &Edge> {
+    fn edge_iter(&self) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         self.edge_iter_from(0)
     }
-    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = &Node> {
+    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = Self::NodeRef<'_>> {
         let (flat, chunked) = match self {
             Whole::Flat(g) => (Some(g.nodes[from..].iter()), None),
             Whole::Chunked(g) => (None, Some(g.nodes().iter_from(from))),
@@ -652,7 +652,7 @@ impl GraphRead for Whole {
             .flatten()
             .chain(chunked.into_iter().flatten())
     }
-    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = &Edge> {
+    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         let (flat, chunked) = match self {
             Whole::Flat(g) => (Some(g.edges[from..].iter()), None),
             Whole::Chunked(g) => (None, Some(g.edges().iter_from(from))),
@@ -966,16 +966,16 @@ pub(crate) mod tests {
         fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
             self.base.edge(at)
         }
-        fn node_iter(&self) -> impl Iterator<Item = &Node> {
+        fn node_iter(&self) -> impl Iterator<Item = Self::NodeRef<'_>> {
             self.base.node_iter()
         }
-        fn edge_iter(&self) -> impl Iterator<Item = &Edge> {
+        fn edge_iter(&self) -> impl Iterator<Item = Self::EdgeRef<'_>> {
             self.base.edge_iter()
         }
-        fn node_iter_from(&self, from: usize) -> impl Iterator<Item = &Node> {
+        fn node_iter_from(&self, from: usize) -> impl Iterator<Item = Self::NodeRef<'_>> {
             self.base.node_iter_from(from)
         }
-        fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = &Edge> {
+        fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = Self::EdgeRef<'_>> {
             self.base.edge_iter_from(from)
         }
         fn address(&self) -> usize {

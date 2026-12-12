@@ -298,7 +298,7 @@ impl CompactGraph {
         }
     }
 
-    // The column API of `GraphRead`, by the same names (this list has no `&Node` to return, so it is not a `GraphRead`).
+    // The column API of `GraphRead`, by the same names (the `GraphRead` impl below routes to these, in O(1)).
     // `u32` references: a position below `FOREIGN_REF`, or a foreign value (`FOREIGN_REF | index` into the foreign table: the
     // same id gives the same value). A position is below `MAX_IDS` (checked by `build`).
 
@@ -415,6 +415,75 @@ impl CompactGraph {
             + strs(&self.edge_kinds)
             + strs(&self.heads)
             + strs(&self.foreign)
+    }
+}
+
+/// Provisional (ADR 0048, stage 2, PR 2): a node of a `CompactGraph`, decoded: what `GraphRead::NodeRef` is for a compact list. It
+/// owns the `Node` (a compact list has none to lend) and derefs to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompactNode(Node);
+
+impl std::ops::Deref for CompactNode {
+    type Target = Node;
+    fn deref(&self) -> &Node {
+        &self.0
+    }
+}
+
+/// As `CompactNode`, for an edge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompactEdge(Edge);
+
+impl std::ops::Deref for CompactEdge {
+    type Target = Edge;
+    fn deref(&self) -> &Edge {
+        &self.0
+    }
+}
+
+/// Reads by position. `node`, `edge` and the iterators decode (one `Node` or `Edge` allocated per item, which is the cost of not
+/// holding them); the column methods answer from the columns without decoding. Not `LendingRead`: a compact list cannot lend a `&str`.
+impl crate::read::GraphRead for CompactGraph {
+    type NodeRef<'a> = CompactNode;
+    type EdgeRef<'a> = CompactEdge;
+    fn node_count(&self) -> usize {
+        CompactGraph::node_count(self)
+    }
+    fn edge_count(&self) -> usize {
+        CompactGraph::edge_count(self)
+    }
+    fn node(&self, at: usize) -> CompactNode {
+        CompactNode(CompactGraph::node(self, at))
+    }
+    fn edge(&self, at: usize) -> CompactEdge {
+        CompactEdge(CompactGraph::edge(self, at))
+    }
+    fn node_iter(&self) -> impl Iterator<Item = CompactNode> {
+        self.node_iter_from(0)
+    }
+    fn edge_iter(&self) -> impl Iterator<Item = CompactEdge> {
+        self.edge_iter_from(0)
+    }
+    fn node_iter_from(&self, from: usize) -> impl Iterator<Item = CompactNode> {
+        (from..self.node_count()).map(|at| CompactNode(CompactGraph::node(self, at)))
+    }
+    fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = CompactEdge> {
+        (from..self.edge_count()).map(|at| CompactEdge(CompactGraph::edge(self, at)))
+    }
+    fn address(&self) -> usize {
+        self as *const CompactGraph as usize
+    }
+    fn parent_of(&self, at: usize) -> Option<u32> {
+        CompactGraph::parent_of(self, at)
+    }
+    fn ends(&self, at: usize) -> (u32, Option<u32>) {
+        CompactGraph::ends(self, at)
+    }
+    fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        CompactGraph::with_node_id(self, at, f)
+    }
+    fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
+        CompactGraph::with_edge_id(self, at, f)
     }
 }
 
@@ -730,5 +799,165 @@ mod tests {
             assert_eq!(c.with_node_id(i, |s| s.to_string()), n.id);
             assert_eq!(c.parent_of(i), (i > 0).then(|| i as u32 - 1));
         }
+    }
+
+    // ---- ADR 0048, stage 2, PR 2: the same generic reader on the flat and on the compact form --------------------------------
+
+    use crate::read::GraphRead;
+
+    /// Everything a reader generic over `GraphRead` can see of a graph, as plain values (foreign references normalized).
+    #[derive(Debug, PartialEq)]
+    struct Seen {
+        nodes: Vec<Node>,
+        edges: Vec<Edge>,
+        node_iter: Vec<Node>,
+        edge_iter: Vec<Edge>,
+        node_iter_from: Vec<Vec<String>>,
+        edge_iter_from: Vec<Vec<String>>,
+        parents: Vec<Option<Ref>>,
+        ends: Vec<(Ref, Option<Ref>)>,
+        node_ids: Vec<String>,
+        edge_ids: Vec<String>,
+        /// `Table::first` and `Table::last` over the ids, asked for every id and one that is not there.
+        node_first: Vec<Option<usize>>,
+        node_last: Vec<Option<usize>>,
+        edge_first: Vec<Option<usize>>,
+        repeated_node_id: Option<usize>,
+    }
+
+    fn see<G: GraphRead>(g: &G) -> Seen {
+        let (nc, ec) = (g.node_count(), g.edge_count());
+        let node_ids: Vec<String> = (0..nc)
+            .map(|i| g.with_node_id(i, |s| s.to_string()))
+            .collect();
+        let edge_ids: Vec<String> = (0..ec)
+            .map(|i| g.with_edge_id(i, |s| s.to_string()))
+            .collect();
+        let probe = |ids: &[String]| -> Vec<String> {
+            let mut v = ids.to_vec();
+            v.push("no such id".into());
+            v
+        };
+        let (first, repeated) = crate::ids::Table::first(nc, |i| crate::read::node_id(g, i));
+        let (last, _) = crate::ids::Table::last(nc, |i| crate::read::node_id(g, i));
+        let (efirst, _) = crate::ids::Table::first(ec, |i| crate::read::edge_id(g, i));
+        let ids = |v: Vec<String>| -> Vec<String> { v };
+        Seen {
+            nodes: (0..nc).map(|i| (*g.node(i)).clone()).collect(),
+            edges: (0..ec).map(|i| (*g.edge(i)).clone()).collect(),
+            node_iter: g.node_iter().map(|n| (*n).clone()).collect(),
+            edge_iter: g.edge_iter().map(|e| (*e).clone()).collect(),
+            node_iter_from: [0, 1.min(nc), nc.saturating_sub(1), nc]
+                .into_iter()
+                .map(|f| ids(g.node_iter_from(f).map(|n| n.id.clone()).collect()))
+                .collect(),
+            edge_iter_from: [0, 1.min(ec), ec.saturating_sub(1), ec]
+                .into_iter()
+                .map(|f| ids(g.edge_iter_from(f).map(|e| e.id.clone()).collect()))
+                .collect(),
+            parents: (0..nc).map(|i| g.parent_of(i).map(norm)).collect(),
+            ends: (0..ec)
+                .map(|i| {
+                    let (s, t) = g.ends(i);
+                    (norm(s), t.map(norm))
+                })
+                .collect(),
+            node_first: probe(&node_ids)
+                .iter()
+                .map(|id| first.get(id, |p| crate::read::node_id(g, p)))
+                .collect(),
+            node_last: probe(&node_ids)
+                .iter()
+                .map(|id| last.get(id, |p| crate::read::node_id(g, p)))
+                .collect(),
+            edge_first: probe(&edge_ids)
+                .iter()
+                .map(|id| efirst.get(id, |p| crate::read::edge_id(g, p)))
+                .collect(),
+            node_ids,
+            edge_ids,
+            repeated_node_id: repeated,
+        }
+    }
+
+    /// The flat form is the oracle: the compact form of the same lists must be seen identically.
+    fn assert_same_seen(name: &str, nodes: Vec<Node>, edges: Vec<Edge>) {
+        let flat: crate::Graph =
+            serde_json::from_value(serde_json::json!({"nodes": nodes, "edges": edges})).unwrap();
+        let compact = CompactGraph::build(&nodes, &edges).unwrap();
+        let (a, b) = (see(&flat), see(&compact));
+        assert_eq!(a, b, "{name}");
+        // The same through the forwarding wrappers.
+        assert_eq!(see(&&compact), b, "{name}: &T");
+        assert_eq!(see(&std::sync::Arc::new(compact.clone())), b, "{name}: Arc");
+        assert_eq!(see(&Box::new(compact.clone())), b, "{name}: Box");
+    }
+
+    #[test]
+    fn generic_readers_see_the_flat_and_the_compact_form_alike() {
+        let flat = crate::read::tests::awkward();
+        // The fixture has the cases (a guard against an edit that makes the test vacuous).
+        let seen = see(&flat);
+        assert!(seen.parents.contains(&Some(Ref::Foreign)));
+        assert!(seen.ends.iter().any(|e| e.1 == Some(Ref::Foreign)));
+        assert!(seen.ends.iter().any(|e| e.1.is_none()));
+        assert!(seen.repeated_node_id.is_some());
+        assert_same_seen("awkward", flat.nodes.to_vec(), flat.edges.to_vec());
+
+        let a = "src1::module:crates/model";
+        let b = "src1::file:crates/model/src/lib.rs";
+        let c = "src1::fn:crates/model/src/lib.rs/Graph::validate";
+        assert_same_seen(
+            "nested, weights, self-loop, parallel edges, duplicate edge ids",
+            vec![node(a, None), node(b, Some(a)), node(c, Some(b))],
+            vec![
+                edge("src1::edge:0", c, Some(b), None),
+                edge("src1::edge:1", c, Some(c), Some(0)),
+                edge("src1::edge:2", c, Some(b), Some(7)),
+                edge("src1::edge:2", c, Some(b), None),
+                edge("src1::edge:3", c, Some(b), Some(0)),
+                edge("other::edge:4", "ghost", None, Some(0)),
+            ],
+        );
+
+        let long = "p::t:aaaaaaaaaaaaaaaa/long/long";
+        assert_same_seen(
+            "parent cycles, forward parents, unicode, empty id",
+            vec![
+                node("p::t:aaaaaaaaaaaaaaaa/x", Some("p::t:aaaaaaaaaaaaaaaa/y")),
+                node("p::t:aaaaaaaaaaaaaaaa/y", Some("p::t:aaaaaaaaaaaaaaaa/x")),
+                node(
+                    "p::t:aaaaaaaaaaaaaaaa/self",
+                    Some("p::t:aaaaaaaaaaaaaaaa/self"),
+                ),
+                node("\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}", None),
+                node(
+                    "\u{e4}\u{e4}\u{e4}\u{e4}\u{f6}",
+                    Some("\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}"),
+                ),
+                node(long, Some("p::t:aaaaaaaaaaaaaaaa/x")),
+                node("", Some("")),
+            ],
+            vec![
+                edge("e", "", Some(""), None),
+                edge("f", long, Some("\u{e4}"), None),
+            ],
+        );
+
+        // 256 kinds is the most a list takes (257 is refused, see above): every one comes back.
+        let nodes: Vec<Node> = (0..256)
+            .map(|i| Node {
+                kind: format!("k{i}"),
+                ..node(&format!("n{i}"), (i > 0).then(|| "n0"))
+            })
+            .collect();
+        let edges: Vec<Edge> = (0..256)
+            .map(|i| Edge {
+                kind: format!("c{i}"),
+                ..edge(&format!("e{i}"), &format!("n{i}"), Some("n255"), None)
+            })
+            .collect();
+        assert_same_seen("256 kinds", nodes, edges);
+        assert_same_seen("empty", vec![], vec![]);
     }
 }
