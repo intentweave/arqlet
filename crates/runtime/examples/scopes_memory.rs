@@ -1654,6 +1654,69 @@ fn part_reads(c: &Ctx) {
     }
 }
 
+/// The traversal of #586 while #612 (queries with demand) is not merged: the `neighbourhood` read at 1 to 3 hops on a scope session
+/// (a subtree of about 3,000 members, and a neighbourhood scope of 2 hops around an ordinary node). It reads only what the session holds.
+fn part_traverse(c: &Ctx) {
+    let h = &c.h;
+    let Some(root) = h
+        .tree_roots
+        .iter()
+        .copied()
+        .find(|r| (2_500..=3_500).contains(&h.sub_size[*r as usize]))
+    else {
+        return;
+    };
+    let members = h.descendants(root, None);
+    let mut rng = Rng(9);
+    let mut anchor = 0usize;
+    while !(3..=6).contains(&h.degree(anchor)) || h.hubs.contains(&(anchor as u32)) {
+        anchor = rng.below(h.nodes.len());
+    }
+    let cases = [
+        (
+            "subtree 3000",
+            json!({"kind": "subtree", "root": h.nodes[root as usize].id}),
+            members.clone(),
+        ),
+        (
+            "neighbourhood 2 hops",
+            json!({"kind": "neighbourhood", "anchors": [h.nodes[anchor].id], "hops": 2}),
+            h.within(&[anchor as u32], 2),
+        ),
+    ];
+    for (name, scope, mem) in cases {
+        let mut s = opened(h, scope, json!({}));
+        let picks: Vec<u32> = (0..64).map(|_| mem[rng.below(mem.len())]).collect();
+        for hops in 1..=3u32 {
+            let mut runs = Vec::new();
+            for k in 0..c.reps.max(20) {
+                let t = Instant::now();
+                let i0 = instructions();
+                let a = s.run_value(&json!({"op": "neighbourhood", "nodeId": h.nodes[picks[k % 64] as usize].id, "hops": hops}));
+                let ms = t.elapsed().as_secs_f64() * 1e3;
+                let mi = match (i0, instructions()) {
+                    (Some(a0), Some(a1)) => (a1 - a0) as f64 / 1e6,
+                    _ => 0.,
+                };
+                runs.push(Served {
+                    engine_ms: ms,
+                    minstr: mi,
+                    rounds: 1,
+                    answer: json!({"ok": a["ok"]}),
+                    ..Default::default()
+                });
+            }
+            report(
+                "traverse",
+                &format!("neighbourhood op, {hops} hops on {name}"),
+                "single",
+                &runs,
+                json!({"scopeMembers": mem.len()}),
+            );
+        }
+    }
+}
+
 /// The block-building cost of `referenceBlocks` itself (the graph travels in the request), against the indexed host.
 fn part_reference(c: &Ctx) {
     let h = &c.h;
@@ -1753,6 +1816,9 @@ fn ops(reps: usize, parts: &str) {
     }
     if want("reads") {
         part_reads(&c);
+    }
+    if want("traverse") {
+        part_traverse(&c);
     }
 }
 
@@ -2046,6 +2112,6 @@ fn main() {
         }
         Some("ops") => ops(args.get(2).and_then(|r| r.parse().ok()).unwrap_or(15), args.get(3).map(String::as_str).unwrap_or("all")),
         Some("memory") => memory_run(args.get(2).map(String::as_str).unwrap_or("typed")),
-        _ => eprintln!("usage (needs `--features query`, see the top of the file): scopes_memory shape | ops [REPS] [host,open,limit,nb,expand,evict,exportload,reads] | memory VARIANT"),
+        _ => eprintln!("usage (needs `--features query`, see the top of the file): scopes_memory shape | ops [REPS] [host,open,limit,nb,expand,evict,exportload,reads,traverse] | memory VARIANT"),
     }
 }
