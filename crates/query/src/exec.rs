@@ -1238,6 +1238,11 @@ impl Run<'_> {
     /// expansion starts at, then by edge) and the row limit are the scan's; steps are one for the lookup of each input row
     /// and one for each candidate edge. Not done (the scan decides) when the store cannot seek the key, when the run keeps
     /// only a prefix of the rows (a `LIMIT` without `ORDER BY`, `overBudget: "answer"`) or is inside `EXISTS`.
+    ///
+    /// The candidates are named, mapped to (start node, edge, other end) and sorted once per call, before the loop over the
+    /// input rows, so with many input rows (a second `MATCH`) the cost is the rows' own, rows × candidates, and no sort per
+    /// row. An `OPTIONAL MATCH` runs its pattern through `apply_op` row by row and never calls this: the seek is not taken
+    /// there (#546), so nothing is sorted per row either.
     fn edge_seek_start(
         &self,
         plan: &Plan,
@@ -2651,7 +2656,6 @@ impl Run<'_> {
         Ok(true)
     }
 
-    /// Whether an edge may be taken by a step: its type, the edges already used in this pattern or path, its properties.
     /// Whether the edge passes the per-edge predicates of the `WHERE` of a path selector (#518): `all(r IN relationships(p)
     /// WHERE pred)` wants `pred` true for it, `none(...)` false for it (null is neither).
     fn edge_passes(&self, s: &Shortest, edge: EdgeId, row: &Row) -> Result<bool, QueryError> {
@@ -2687,6 +2691,7 @@ impl Run<'_> {
         Ok(true)
     }
 
+    /// Whether an edge may be taken by a step: its type, the edges already used in this pattern or path, its properties.
     fn edge_fits(
         &self,
         x: &Expand,
@@ -4764,8 +4769,6 @@ pub(crate) fn edge_reach_decision(plan: &Plan, i: usize, props: bool) -> Result<
     decide_rest(plan, at + 1, *slot, &hide, props)
 }
 
-/// The `WHERE` conditions between the variable-length step `plan.ops[i]` and the `LIMIT` ([`first_path_decision`] has checked
-/// that they read neither the path nor anything computed after the step): the search for the first path tests them on each end node it finds.
 /// What names the edges of a pattern that starts from nodes nobody anchors (#539, see [`Run::edge_seek_start`]).
 pub(crate) struct EdgeSeekShape<'a> {
     pub expand: &'a Expand,
@@ -4816,6 +4819,8 @@ pub(crate) fn edge_seek_shape(plan: &Plan, i: usize) -> Option<EdgeSeekShape<'_>
     })
 }
 
+/// The `WHERE` conditions between the variable-length step `plan.ops[i]` and the `LIMIT` ([`first_path_decision`] has checked
+/// that they read neither the path nor anything computed after the step): the search for the first path tests them on each end node it finds.
 pub(crate) fn first_path_filters(plan: &Plan, i: usize) -> Vec<&Expr> {
     plan.ops[i + 1..]
         .iter()
