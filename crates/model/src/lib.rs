@@ -1,5 +1,7 @@
 //! Portable graph and resumable scene contract for the first prototype.
 pub mod chunked;
+#[doc(hidden)]
+pub mod compact;
 pub mod source;
 pub use source::SourceGraph;
 pub mod read;
@@ -84,6 +86,28 @@ pub enum NodeShape {
 }
 
 impl NodeShape {
+    /// Provisional: the stable number of the shape (the `u8` of the column forms, ADR 0046 `NODE.shape` and ADR 0048): Rect 0, Square 1,
+    /// Circle 2, BusLine 3. New shapes get new numbers; none is reused.
+    pub fn number(self) -> u8 {
+        match self {
+            Self::Rect => 0,
+            Self::Square => 1,
+            Self::Circle => 2,
+            Self::BusLine => 3,
+        }
+    }
+
+    /// Provisional: the shape of a number, `None` for a number no shape has (a reader refuses it; it never maps to `Rect`).
+    pub fn from_number(n: u8) -> Option<Self> {
+        match n {
+            0 => Some(Self::Rect),
+            1 => Some(Self::Square),
+            2 => Some(Self::Circle),
+            3 => Some(Self::BusLine),
+            _ => None,
+        }
+    }
+
     fn is_default(&self) -> bool {
         *self == Self::Rect
     }
