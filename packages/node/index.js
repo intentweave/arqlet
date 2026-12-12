@@ -170,8 +170,9 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
   // Provisional (#491): how many reads took the engine's exclusive way so far (a measurement).
   run.exclusiveReads = () => engine.exclusiveReads();
   // Provisional (ADR 0041, decision 5, addendum): `{writes: 'inPlace'}` makes this session's writes edit in place (see `NativeOpenOptions`).
-  run.openSession = async ({writes} = {}) => {
-    const id = engine.openSession(writes ?? undefined);
+  // Provisional (#590): `{maxBytes}` gives the session a byte cap in the engine's portable model (see `NativeOpenOptions`).
+  run.openSession = async ({writes, maxBytes} = {}) => {
+    const id = engine.openSession(writes ?? undefined, maxBytes ?? undefined);
     const schedule = orderedCalls();
     const serial = step => schedule(false, step);
     const text = (body, init) => call(schedule, CancelToken, (b, token) => (engine.sessionRead && isRead(b) ? readOnReadThreads(engine, id, b, token) : engine.sessionRun(id, b, token)), body, init);

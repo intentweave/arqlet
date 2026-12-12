@@ -135,8 +135,15 @@ impl NativeEngine {
     /// addendum): `writes` is `"copy"` (the default: a write builds beside the published revision, readers never wait) or
     /// `"inPlace"` (a write takes the revision out and edits it in place when nobody holds it; a reader that arrives meanwhile waits
     /// for the write; for sessions nobody reads while they are written). It is this session's alone. Any other text is an error.
+    /// Provisional (#590): `max_bytes` gives the session a byte cap in the portable model of `arqlet_runtime::cap`: a growing request
+    /// that would take it over is answered `{ok: false, error: "tooLarge", bytes, cap, held}` and changes nothing. A whole number of
+    /// at least 1 (below 2^53), or none.
     #[napi]
-    pub fn open_session(&self, writes: Option<String>) -> napi::Result<u32> {
+    pub fn open_session(
+        &self,
+        writes: Option<String>,
+        max_bytes: Option<f64>,
+    ) -> napi::Result<u32> {
         let writes = match writes.as_deref() {
             None => Writes::Copy,
             Some(text) => Writes::parse(text).ok_or_else(|| {
@@ -145,8 +152,19 @@ impl NativeEngine {
                 ))
             })?,
         };
+        let cap = match max_bytes {
+            None => None,
+            Some(n) if n.fract() == 0.0 && (1.0..9_007_199_254_740_992.0).contains(&n) => {
+                Some(n as u64)
+            }
+            Some(_) => {
+                return Err(napi::Error::from_reason(
+                    "maxBytes must be a whole number of at least 1 (below 2^53)",
+                ))
+            }
+        };
         // Handles count up from 1; more than 2^32 sessions in one engine would wrap, which a host does not reach.
-        Ok(self.store.open_with(writes) as u32)
+        Ok(self.store.open_with_cap(writes, cap) as u32)
     }
 
     /// Closes a session and frees its snapshot; answers whether it was open. A request running on it still answers.

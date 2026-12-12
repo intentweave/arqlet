@@ -566,6 +566,60 @@ let batchDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${batchDiffer ? 'DIFFERENT' : 'same     '} batch session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// The byte cap of a session (#590, provisional): the portable model must give the same figure and the same refusals on every
+// platform, and a refusal changes nothing. Every answer text must be the same bytes in WASM, in the native `layout-command
+// --sessions` and, with --node, in the native Node module. The cap is given on open natively and in band (`sessionLimit`) in WASM.
+let capDiffer = 0;
+{
+  const mixed = graph('benchmarks/datasets/mixed-layouts.json');
+  const [first, second] = mixed.nodes;
+  const probe = wasmText.open();
+  wasmText.session(probe, JSON.stringify({op: 'import', graph: mixed, limit: 200, scene: false}));
+  const held = JSON.parse(wasmText.session(probe, '{"op":"sessionLimit"}')).bytes;
+  wasmText.close(probe);
+  const cap = held + 3000;
+  const many = Array.from({length: 120}, (_, i) => ({id: `cap-${i}`, kind: first.kind, label: `cap ${i}`, parentId: null}));
+  const script = [
+    {op: 'import', graph: mixed, limit: 200, scene: false},
+    {op: 'sessionLimit'},
+    {op: 'export'},
+    {op: 'patch', patch: {nodes: many}, scene: false},
+    {op: 'patch', patch: {nodes: many, removeNodes: [second.id]}, scene: false},
+    {op: 'patch', patch: {nodes: [{id: 'cap-ok', kind: first.kind, label: 'ok', parentId: null}]}, scene: false},
+    {op: 'payload', set: {nodes: {[first.id]: {blob: 'x'.repeat(9000)}}}},
+    {op: 'change', patch: {changeNodes: [{id: second.id, label: 'y'.repeat(9000)}]}, scene: false},
+    {op: 'batch', action: 'begin'},
+    {op: 'batch', action: 'write', payload: {nodes: {[first.id]: {n: 1}}}},
+    {op: 'batch', action: 'write', payload: {nodes: {[first.id]: {blob: 'z'.repeat(9000)}}}},
+    {op: 'batch', action: 'commit', scene: false},
+    {op: 'sessionLimit', maxBytes: 10},
+    {op: 'sessionLimit', maxBytes: 0},
+    {op: 'changesSince', sequence: 0},
+    {op: 'export'},
+  ];
+  const handle = wasmText.open();
+  wasmText.session(handle, JSON.stringify({op: 'sessionLimit', maxBytes: cap}));
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const lines = [{session: 'open', maxBytes: cap}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession({maxBytes: cap});
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const refused = wasmAnswers.filter(a => JSON.parse(a).error === 'tooLarge').length;
+  if (refused < 5) { capDiffer++; console.error(`capped session: expected at least 5 tooLarge answers, got ${refused}`); }
+  script.forEach((request, i) => {
+    const tag = `${request.op}${request.action ? ` ${request.action}` : ''} #${i}`;
+    if (binary[i] !== wasmAnswers[i]) { capDiffer++; console.error(`capped session: native command and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { capDiffer++; console.error(`capped session: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${capDiffer ? 'DIFFERENT' : 'same     '} capped session (${script.length} requests, ${refused} refusals)${digest ? `  ${hash}` : ''}`);
+}
 // A session on a scope (#448 step 2, provisional): the demand, the opening, the reads with their `completeness`, the export that
 // carries the scope, and a restore. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions`
 // and, with --node, in the native Node module.
@@ -987,4 +1041,4 @@ let labelsDiffer = 0;
   console.log(`${labelsDiffer ? 'DIFFERENT' : 'same     '} scope labels (${all.length} requests)${digest ? `  ${hash}` : ''}`);
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || scopeDiffer || openEndsDiffer || expandDiffer || subtreeDiffer || evictDiffer || labelsDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || openEndsDiffer || expandDiffer || subtreeDiffer || evictDiffer || labelsDiffer ? 1 : 0);

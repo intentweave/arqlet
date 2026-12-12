@@ -236,6 +236,8 @@ mod scope_subtree;
 mod search_cost;
 #[path = "separate_containers.rs"]
 mod separate_containers;
+#[path = "session_cap.rs"]
+mod session_cap;
 #[path = "session_store.rs"]
 mod session_store;
 #[path = "shape_change.rs"]

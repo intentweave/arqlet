@@ -245,10 +245,21 @@ export function columnarSet(rows) {
   return {ids, columns};
 }
 
-export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false, index: indexOption, writes: writesOption} = {}) {
+export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false, index: indexOption, writes: writesOption, maxBytes: maxBytesOption} = {}) {
+  if (maxBytesOption !== undefined && !(Number.isSafeInteger(maxBytesOption) && maxBytesOption >= 1)) throw Error('maxBytes must be a whole number of at least 1');
   if (writesOption !== undefined && writesOption !== 'copy' && writesOption !== 'inPlace') throw Error('writes must be "copy" or "inPlace"');
   // Provisional (ADR 0041, decision 5, addendum): handed to `openSession` only when set, so that the default call stays what it was.
-  const openArgs = writesOption === undefined ? [] : [{writes: writesOption}];
+  const openArgs = writesOption === undefined && maxBytesOption === undefined ? [] : [{...(writesOption === undefined ? {} : {writes: writesOption}), ...(maxBytesOption === undefined ? {} : {maxBytes: maxBytesOption})}];
+  // Provisional (#590): the byte cap, in band (`sessionLimit`) so that every engine and host takes it (the native engine takes it on
+  // open as well; the request is then the same cap again). A session that is not resident has no cap: it holds nothing in the engine.
+  const openOn = async engine => {
+    const resident = await engine.openSession(...openArgs);
+    if (maxBytesOption !== undefined) {
+      const limit = await resident.run({op: 'sessionLimit', maxBytes: maxBytesOption});
+      if (!limit.ok) { await resident.close?.(); throw Error(limit.error); }
+    }
+    return resident;
+  };
   // The engine and, when resident, its session: replaced by `recycle` (a new worker, ADR 0023 R7).
   let run = engine;
   let snapshot = null;
@@ -262,7 +273,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   const scenes = new WeakMap();
   if (wanted === true && !run.openSession) throw Error('This engine has no resident sessions');
   const resident = wanted === true || (wanted === 'auto' && typeof run.openSession === 'function');
-  let opened = resident ? Promise.resolve(run.openSession(...openArgs)) : null;
+  let opened = resident ? openOn(run) : null;
   if (recoveryOption && !resident) throw Error('recovery needs a resident session');
   const recoveryOptions = recoveryOption ? (recoveryOption === true ? {} : recoveryOption) : null;
   const recovers = recoveryOptions !== null;
@@ -442,7 +453,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       // The rebuilt session is idle between two replayed requests, so the engine may drop it for its byte limit while other
       // sessions run (#328): a rebuild that finds its session gone starts again, a few times (the replay is deterministic).
       for (let attempt = 1; ; attempt++) {
-        const fresh = await run.openSession(...openArgs);
+        const fresh = await openOn(run);
         try {
           const done = await rebuild(fresh);
           rec.recoveries++;
@@ -1377,7 +1388,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
         if (!exported.ok) return exported;
         const content = await engineRun({op: 'content'});
         if (!content.ok) return content;
-        const fresh = await newEngine.openSession(...openArgs);
+        const fresh = await openOn(newEngine);
         // No scene in the answer: the host has it already, and writing it would grow the new engine's memory.
         const loaded = await fresh.run({op: 'load', scene: false, snapshot: exported.snapshot, sequence: content.sequence,
           content: {contentRevision: content.contentRevision, nodes: content.nodes, edges: content.edges,

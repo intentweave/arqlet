@@ -21,8 +21,8 @@ use super::*;
 use arqlet_model::Node as GNode;
 
 /// What a node and an edge cost beside their strings (the portable model of the budget's `bytes`).
-const NODE_FIXED: u64 = 112;
-const EDGE_FIXED: u64 = 96;
+pub(crate) const NODE_FIXED: u64 = 112;
+pub(crate) const EDGE_FIXED: u64 = 96;
 
 /// The budget of a session: at most `nodes` members and/or `bytes` of the model in this module.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,7 +81,7 @@ impl Sizes {
 }
 
 /// The length of the compact JSON text of a value (without building it).
-fn text_len(v: &Value) -> u64 {
+pub(crate) fn text_len(v: &Value) -> u64 {
     match v {
         Value::Null => 4,
         Value::Bool(b) => {
@@ -106,13 +106,13 @@ fn text_len(v: &Value) -> u64 {
     }
 }
 
-fn node_bytes(n: &GNode) -> u64 {
+pub(crate) fn node_bytes(n: &GNode) -> u64 {
     NODE_FIXED
         + (n.id.len() + n.kind.len() + n.label.len() + n.parent_id.as_ref().map_or(0, String::len))
             as u64
 }
 
-fn edge_bytes(e: &Edge) -> u64 {
+pub(crate) fn edge_bytes(e: &Edge) -> u64 {
     EDGE_FIXED
         + (e.id.len() + e.kind.len() + e.source.len() + e.target.as_ref().map_or(0, String::len))
             as u64

@@ -146,11 +146,41 @@ pub struct EngineSession {
     /// the snapshot, never in it (an `export` stamps it into the snapshot it hands out, `load` takes it out again). `None` for every
     /// ordinary session, whose answers are then unchanged. A new `import` makes the session ordinary again.
     partial: Option<std::sync::Arc<arqlet_model::PartialScope>>,
+    /// Provisional (#590): the byte cap of this session in the portable model of `crate::cap` (`None`: none, and then nothing of
+    /// it runs). Set when the session is opened or by `sessionLimit`.
+    max_bytes: Option<u64>,
+    /// Set while a capped request runs, so that the requests it makes of itself are not held to the cap again.
+    in_cap: bool,
+    /// The refusal a hook inside a request made (an import or load that is over the cap once its graph is read); the answer of
+    /// the request is replaced by it.
+    refused: Option<Value>,
+    /// The size of the session in the model (without the open batch), for the state `publish_key` names.
+    model_memo: Option<((u64, u64, u64, u64, bool, usize), u64)>,
+    /// A batch that a commit applied, kept (while the session has a cap) in case the commit is undone.
+    spent_batch: Option<crate::batch::Batch>,
+}
+
+/// What a capped request puts back when it is refused after it ran (#590): the parts it changes that are shared or cheap to hold.
+/// Caches (the query store, columns, the overview's results, the id tables) are made again, not put back.
+struct Backup {
+    snapshot: SnapSlot,
+    content: crate::content::Content,
+    log: crate::changes::ChangeLog,
+    pending: Option<Pending>,
+    next_mark: u64,
+    kept: Option<Vec<(u64, Snapshot)>>,
+    partial: Option<std::sync::Arc<arqlet_model::PartialScope>>,
+    view_mark: Option<ViewMark>,
+    unvalidated: Option<std::sync::Weak<arqlet_model::SourceGraph>>,
+    revision_key: Option<RevisionKey>,
+    /// How many stagings `staging_out` held (`None`: it records none).
+    staging_len: Option<usize>,
 }
 
 /// Provisional (#354): a host's opaque key for the content of a source graph, bound to the graph it was recorded for (not kept
 /// alive by it: the pointer of a graph that is gone cannot be taken by another while the `Weak` holds its allocation) and to
 /// its size.
+#[derive(Clone)]
 struct RevisionKey {
     key: String,
     graph: std::sync::Weak<arqlet_model::Graph>,
@@ -228,6 +258,7 @@ pub(crate) fn empty_snapshot() -> Snapshot {
 /// view the next layout refreshes from what changed since, instead of restricting the whole graph again. Valid while the
 /// snapshot's view is that very graph (the mark holds it weakly, so the address is the allocation's) and the pending set starts at
 /// that revision.
+#[derive(Clone)]
 struct ViewMark {
     view: std::sync::Weak<arqlet_model::Graph>,
     revision: u64,
@@ -703,8 +734,246 @@ impl EngineSession {
         self.overview.columns()
     }
 
+    /// Provisional (#590): sets (`Some`) or removes (`None`) the byte cap of this session, in the portable model of `crate::cap`.
+    /// Answers the refusal (`tooLarge`) and changes nothing when the session is over the new cap already.
+    pub fn set_max_bytes(&mut self, cap: Option<u64>) -> Option<Value> {
+        if let Some(cap) = cap {
+            let held = self.model_total();
+            if held > cap {
+                return Some(crate::cap::refusal(held, cap, held));
+            }
+        }
+        self.max_bytes = cap;
+        None
+    }
+
+    /// Provisional (#590): the byte cap of this session.
+    pub fn max_bytes(&self) -> Option<u64> {
+        self.max_bytes
+    }
+
+    /// Provisional (#590): what the session holds in the portable model of `crate::cap`, with the open batch.
+    pub fn model_bytes(&self) -> u64 {
+        self.model_total()
+    }
+
+    fn model_session(&self) -> u64 {
+        self.snapshot.as_ref().map_or(0, crate::cap::snapshot_model) + self.content.model_bytes()
+    }
+
+    fn model_total(&self) -> u64 {
+        let key = self.publish_key();
+        let session = match self.model_memo {
+            Some((k, bytes)) if k == key => bytes,
+            _ => self.model_session(),
+        };
+        session + self.batch.as_ref().map_or(0, |b| b.bytes)
+    }
+
+    fn cap_backup(&mut self, op: &str) -> Backup {
+        Backup {
+            snapshot: self.snapshot.clone(),
+            content: self.content.clone(),
+            log: self.log.clone(),
+            pending: self.pending.clone(),
+            next_mark: self.next_mark,
+            // Taken, not cloned: a cloned copy would double the memory of a session near its cap. `capped` puts it back.
+            kept: matches!(op, "import" | "load" | "expandScope")
+                .then(|| std::mem::take(&mut self.kept)),
+            partial: self.partial.clone(),
+            view_mark: self.view_mark.clone(),
+            unvalidated: self.unvalidated.clone(),
+            revision_key: self.revision_key.clone(),
+            staging_len: self.staging_out.as_ref().map(Vec::len),
+        }
+    }
+
+    fn cap_undo(&mut self, b: Backup) {
+        self.snapshot = b.snapshot;
+        self.content = b.content;
+        self.log = b.log;
+        self.pending = b.pending;
+        self.next_mark = b.next_mark;
+        if let Some(kept) = b.kept {
+            self.kept = kept;
+        }
+        self.partial = b.partial;
+        self.view_mark = b.view_mark;
+        self.unvalidated = b.unvalidated;
+        self.revision_key = b.revision_key;
+        if let (Some(log), Some(len)) = (self.staging_out.as_mut(), b.staging_len) {
+            log.truncate(len);
+        }
+        if let Some(batch) = self.spent_batch.take() {
+            self.batch = Some(batch);
+        }
+        self.columns = None;
+        self.graph_ids = None;
+        self.weight_rest.set(None);
+        self.query_cache.clear();
+        self.overview.drop_results();
+    }
+
+    /// Provisional (#590): `f` is a request that may grow the session, held to the cap. `op`, `action` and `value` describe it.
+    /// Refused before it runs when its own size says it cannot fit (a batch write; a patch or change that only adds); otherwise
+    /// run, measured and undone when over (see `crate::cap`).
+    fn capped<R>(
+        &mut self,
+        cap: u64,
+        op: &str,
+        action: Option<&str>,
+        value: Option<&Value>,
+        keeps: bool,
+        f: impl FnOnce(&mut Self) -> R,
+        refused: impl Fn(Value) -> R,
+    ) -> R {
+        let held = self.model_total();
+        if op == "batch" && action == Some("write") {
+            let wanted = value.map_or(0, crate::cap::write_model);
+            if held + wanted > cap {
+                return refused(crate::cap::refusal(held + wanted, cap, held));
+            }
+            return f(self);
+        }
+        if matches!(op, "patch" | "change") {
+            let patch = value
+                .and_then(|v| v.get("patch"))
+                .filter(|p| !p.is_null())
+                .and_then(|p| {
+                    <arqlet_model::GraphPatch as serde::Deserialize>::deserialize(p).ok()
+                });
+            if let Some(patch) = patch.filter(crate::cap::patch_only_adds) {
+                let wanted = crate::cap::patch_added(&patch);
+                if held + wanted > cap {
+                    return refused(crate::cap::refusal(held + wanted, cap, held));
+                }
+            }
+        }
+        let mut backup = self.cap_backup(op);
+        let key = self.publish_key();
+        let batch_before = self.batch.as_ref().map(|b| b.writes);
+        self.in_cap = true;
+        self.spent_batch = None;
+        let answer = f(self);
+        self.in_cap = false;
+        if let Some(refusal) = self.refused.take() {
+            self.cap_undo(backup);
+            return refused(refusal);
+        }
+        let unchanged = self.publish_key() == key
+            && self.batch.as_ref().map(|b| b.writes) == batch_before
+            && self.spent_batch.is_none();
+        if unchanged {
+            // The kept snapshots were taken for the request; it did nothing, so they are as they were.
+            if let Some(kept) = backup.kept.take() {
+                self.kept = kept;
+            }
+            return answer;
+        }
+        let session = self.model_session();
+        let after = session + self.batch.as_ref().map_or(0, |b| b.bytes);
+        // A session that is over its cap already (by a request that is not held to it) may shrink: only a request that makes
+        // it larger than it was, and than the cap, is refused.
+        if after > cap && after > held {
+            self.cap_undo(backup);
+            return refused(crate::cap::refusal(after, cap, held));
+        }
+        self.spent_batch = None;
+        if keeps {
+            // A `load` with `keep: true` continues the same graph: the snapshots it was taken from stay.
+            if let Some(kept) = backup.kept.take() {
+                self.kept = kept;
+            }
+        }
+        self.model_memo = Some((self.publish_key(), session));
+        answer
+    }
+
+    /// The hook of an import: refuses (and says so in `refused`) when the graph read from the request is over the cap, before the
+    /// layout, the snapshot and the id tables are made.
+    fn import_over_cap(&mut self, graph: &arqlet_model::Graph) -> Option<Value> {
+        let cap = self.max_bytes?;
+        let bytes = crate::cap::graph_ref_model(arqlet_model::GraphRef::Flat(graph))
+            + crate::cap::drawing_floor(graph);
+        let held = self.model_total();
+        // A session over its cap already may be replaced by a graph that is not larger than it.
+        if bytes <= cap || bytes <= held {
+            return None;
+        }
+        let refusal = crate::cap::refusal(bytes, cap, held);
+        self.refused = Some(refusal.clone());
+        Some(refusal)
+    }
+
+    /// The hook of a load, the same for the snapshot (and the content) a request brings.
+    fn load_over_cap(
+        &mut self,
+        snapshot: &Snapshot,
+        content: Option<&crate::content::Content>,
+    ) -> Option<Value> {
+        let cap = self.max_bytes?;
+        let bytes = crate::cap::snapshot_model(snapshot) + content.map_or(0, |c| c.model_bytes());
+        let held = self.model_total();
+        // A session over its cap already may be replaced by a graph that is not larger than it.
+        if bytes <= cap || bytes <= held {
+            return None;
+        }
+        let refusal = crate::cap::refusal(bytes, cap, held);
+        self.refused = Some(refusal.clone());
+        Some(refusal)
+    }
+
+    /// `sessionLimit`: `{maxBytes: n}` sets the cap, `{maxBytes: null}` removes it, no field only reads it.
+    fn session_limit(&mut self, v: &Value) -> Result<Value, String> {
+        match v.get("maxBytes") {
+            None => {}
+            Some(Value::Null) => self.max_bytes = None,
+            Some(n) => {
+                let cap = n
+                    .as_u64()
+                    .filter(|n| *n >= 1)
+                    .ok_or("maxBytes must be a whole number of at least 1, or null")?;
+                if let Some(refusal) = self.set_max_bytes(Some(cap)) {
+                    return Ok(refusal);
+                }
+            }
+        }
+        Ok(json!({"ok": true, "maxBytes": self.max_bytes, "bytes": self.model_total()}))
+    }
+
     /// Runs one request given as JSON text and answers as JSON text.
     pub fn run(&mut self, input: &str) -> String {
+        if let Some(cap) = self.max_bytes.filter(|_| !self.in_cap) {
+            let op = crate::protocol::peek_op_early(input);
+            let action = (op.as_deref() == Some("batch"))
+                .then(|| {
+                    crate::protocol::peek_field(input, "action")
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .flatten();
+            if crate::cap::grows(op.as_deref(), action.as_deref()) {
+                let value = matches!(op.as_deref(), Some("patch" | "change" | "batch"))
+                    .then(|| serde_json::from_str::<Value>(input).ok())
+                    .flatten();
+                return self.capped(
+                    cap,
+                    op.as_deref().unwrap_or_default(),
+                    action.as_deref(),
+                    value.as_ref(),
+                    op.as_deref() == Some("load")
+                        && crate::protocol::peek_field(input, "keep")
+                            .is_some_and(|k| k.as_bool() == Some(true)),
+                    |s| s.run_plain(input),
+                    |r| r.to_string(),
+                );
+            }
+        }
+        self.run_plain(input)
+    }
+
+    fn run_plain(&mut self, input: &str) -> String {
         // Provisional (phase timings): a request with `timings: true` is run as if it had no such field, and its answer
         // gets the timings. Not through a JSON value of the request and its copy: with a graph in it (an import, an
         // overview) they would take several times its size (#247, #263).
@@ -1113,6 +1382,9 @@ impl EngineSession {
                 return None;
             }
         }
+        if let Some(refusal) = self.load_over_cap(&load.snapshot, content.as_ref()) {
+            return Some(refusal);
+        }
         self.unvalidated = load
             .snapshot
             .full_graph
@@ -1175,6 +1447,11 @@ impl EngineSession {
         };
         self.release_structure();
         let (request, _) = crate::protocol::Request::from_json_delivered(input).ok()?;
+        if let Request::Import { graph, .. } = &request {
+            if let Some(refusal) = self.import_over_cap(graph) {
+                return Some(refusal);
+            }
+        }
         let with_scene = head.scene.as_ref().and_then(Value::as_bool) != Some(false);
         let applied = if defer {
             self.import_deferred(request, with_scene)
@@ -1277,6 +1554,24 @@ impl EngineSession {
 
     /// Runs one request given as a JSON value.
     pub fn run_value(&mut self, v: &Value) -> Value {
+        if let Some(cap) = self.max_bytes.filter(|_| !self.in_cap) {
+            let op = v["op"].as_str().unwrap_or_default();
+            if crate::cap::grows(Some(op), v["action"].as_str()) {
+                return self.capped(
+                    cap,
+                    op,
+                    v["action"].as_str(),
+                    Some(v),
+                    op == "load" && v["keep"].as_bool() == Some(true),
+                    |s| s.run_value_plain(v),
+                    |r| r,
+                );
+            }
+        }
+        self.run_value_plain(v)
+    }
+
+    fn run_value_plain(&mut self, v: &Value) -> Value {
         // Provisional (#513): a write, an import or a load moves the session's revision; the overview's kept results are of the
         // earlier one (the overview reads its own graph, so they would still be right, but nothing is served across a revision).
         if moves_revision(v["op"].as_str(), || v["action"].as_str().map(str::to_owned)) {
@@ -1314,7 +1609,10 @@ impl EngineSession {
         }
         let mut answer = match self.answer(v) {
             Ok(answer) => answer,
-            Err(error) => json!({"ok": false, "error": error}),
+            Err(error) => match self.refused.clone() {
+                Some(refusal) => refusal,
+                None => json!({"ok": false, "error": error}),
+            },
         };
         if let Some(partial) = &self.partial {
             crate::scope::annotate(partial, v, &mut answer);
@@ -2025,6 +2323,8 @@ impl EngineSession {
         match v["op"].as_str() {
             Some("openScope") if v["open"].as_bool() == Some(true) => self.open_scope(v),
             Some("expandScope") => self.expand_scope(v),
+            // Provisional (#590): the byte cap of the session.
+            Some("sessionLimit") => self.session_limit(v),
             Some("evictScope") => self.evict_scope(v),
             Some("import") => {
                 self.release_structure();
@@ -2044,6 +2344,11 @@ impl EngineSession {
                 } else {
                     Request::from_value(v)?
                 };
+                if let Request::Import { graph, .. } = &request {
+                    if self.import_over_cap(graph).is_some() {
+                        return Err("tooLarge".into());
+                    }
+                }
                 let mut answer = if defer {
                     self.import_deferred(request, with_scene)?
                 } else {
@@ -2145,6 +2450,9 @@ impl EngineSession {
                 if let Some(p) = &snapshot.partial {
                     let graph = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
                     crate::scope::validate_partial(p, graph)?;
+                }
+                if self.load_over_cap(&snapshot, content.as_ref()).is_some() {
+                    return Err("tooLarge".into());
                 }
                 self.partial = snapshot.partial.take();
                 self.snapshot.set(snapshot);
@@ -3467,6 +3775,9 @@ impl EngineSession {
                     ),
                     _ => Err("The session has no shared source graph".into()),
                 };
+                if result.is_ok() && self.max_bytes.is_some() {
+                    batch.bytes += crate::cap::write_model(v);
+                }
                 self.batch = Some(batch);
                 result
             }
@@ -3547,6 +3858,10 @@ impl EngineSession {
                                 batch_change: c - b,
                                 ..Default::default()
                             });
+                        }
+                        // Provisional (#590): kept for a capped session, in case the commit is undone for the cap.
+                        if self.max_bytes.is_some() {
+                            self.spent_batch = Some(batch);
                         }
                         Ok(answer)
                     }
@@ -3853,6 +4168,7 @@ fn reads_only(op: Option<&str>) -> bool {
         op,
         Some(
             "query"
+                | "sessionLimit"
                 | "details"
                 | "find"
                 | "peek"
@@ -3893,6 +4209,37 @@ mod tests {
         // Shared with a published revision, the marks are still counted once.
         let _held = session.read_revision();
         assert_eq!(content(&session), counted);
+    }
+
+    /// #590: a refused patch leaves no staging behind (views behind the source's writer would share it for another write).
+    #[test]
+    fn a_refused_patch_takes_its_staging_back() {
+        let mut session = EngineSession::new();
+        session.record_staging();
+        let nodes: Vec<Value> = (0..10)
+            .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("n{i}")}))
+            .collect();
+        let a = session.run_value(
+            &json!({"op":"import","graph":{"nodes":nodes,"edges":[]},"limit":5,"scene":false}),
+        );
+        assert_eq!(a["ok"], true, "{a}");
+        let ok = session.run_value(&json!({"op":"patch","scene":false,
+            "patch":{"nodes":[{"id":"x","kind":"fn","label":"x"}]}}));
+        assert_eq!(ok["ok"], true, "{ok}");
+        assert_eq!(session.take_staged().len(), 1);
+        let cap = session.model_bytes() + 600;
+        assert!(session.set_max_bytes(Some(cap)).is_none());
+        let many: Vec<Value> = (0..200)
+            .map(|i| json!({"id": format!("m{i}"), "kind": "fn", "label": format!("m{i}")}))
+            .collect();
+        // A removal, so that the request is built before it is measured, and refused after the staging was recorded.
+        let refused = session.run_value(&json!({"op":"patch","scene":false,
+            "patch":{"nodes":many,"removeNodes":["n9"]}}));
+        assert_eq!(refused["error"], "tooLarge", "{refused}");
+        assert!(
+            session.take_staged().is_empty(),
+            "the refused patch left a staging"
+        );
     }
 
     fn fixture() -> Value {
