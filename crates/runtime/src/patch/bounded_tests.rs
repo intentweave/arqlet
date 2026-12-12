@@ -877,3 +877,20 @@ fn a_bounded_session_holds_the_whole_graph_once() {
     let one = crate::memory::source_graph(&held(&s)) as u64;
     assert_eq!(whole, one, "one copy: the chunks");
 }
+
+/// (#583) `memory` names the query index by the unshared figure `heap_estimate` uses (what a view shares with its source is
+/// counted once, by `structureIndex`): the two agree, and it is never more than the whole store's weight.
+#[test]
+fn memory_counts_the_query_index_unshared() {
+    let mut s = EngineSession::new();
+    let a = s.run_value(
+        &json!({"op": "import", "graph": graph(300, 3, 600, 3), "limit": 20, "scene": false}),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    let read = json!({"op": "neighbourhood", "nodeId": "n7", "hops": 2});
+    assert_eq!(s.run_value(&read)["ok"], true);
+    let m = s.run_value(&json!({"op": "memory"}));
+    let named = m["parts"]["queryCache"].as_u64().unwrap() as usize;
+    assert_eq!(named, s.cache_bytes(), "{m}");
+    assert!(named <= s.cache_total_bytes(), "{m}");
+}

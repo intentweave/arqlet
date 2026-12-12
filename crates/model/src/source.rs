@@ -98,6 +98,19 @@ impl SourceGraph {
         })
     }
 
+    /// Whether the flat form is `graph` (the same object), without making it: the pinned flat form, else the lent graph while it
+    /// lives. When neither exists the flat form would be a new copy, so the answer is `false`.
+    pub fn flat_ptr_eq(&self, graph: &Arc<Graph>) -> bool {
+        if let Some(flat) = self.flat.get() {
+            return Arc::ptr_eq(flat, graph);
+        }
+        self.lent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()
+            .is_some_and(|lent| Arc::ptr_eq(&lent, graph))
+    }
+
     /// Whether a flat form exists, held by this source or lent to it and alive (tests and measurements).
     pub fn has_flat(&self) -> bool {
         self.flat.get().is_some() || self.lent_alive()

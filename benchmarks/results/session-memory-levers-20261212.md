@@ -11,7 +11,7 @@ per variant). Same graph: seed 586, 176,000 nodes, 385,605 edges (generated at r
   depend on load; RSS depends on the allocator's reuse and is noisy.
 - **Build:** `--release` (thin LTO), feature `query`: `cargo build --release --locked -p arqlet-runtime --features query --example scopes_memory`;
   `target/release/examples/scopes_memory memory VARIANT`.
-- **Revision:** before = `origin/main` `132879b1`; after = branch `session-memory-levers` on top of it (the commit that adds this file).
+- **Revision:** before = `origin/main` `132879b1`; after = branch `session-memory-levers` at `bcea5e52` (the commit that adds this file; the review-fix commits above it change the `queryCache` figure of `memory` to the unshared one, which is equal to the whole figure in these runs, and add `SourceGraph::flat_ptr_eq`, no other measured path). `git log -1 -- benchmarks/results/session-memory-levers-20261212.md` finds the first.
 - **Units: MiB (2^20 bytes)** throughout, the counting allocator's requested bytes ("live"), and `memory()` = the `total` of the
   session's `memory` operation. The earlier file `scopes-memory-20261211.md` printed some of the same bytes divided by 10^6 and
   called them MiB (for example 388.0 "MiB" for 388,049,113 bytes, which is 370.1 MiB; 433.4 for 413.3 MiB; 16.9 for 16.2 and
@@ -53,6 +53,14 @@ per variant). Same graph: seed 586, 176,000 nodes, 385,605 edges (generated at r
 - Per element (561,605 nodes and edges): the ordinary session 691 B before (370.1 MiB) to 366 B after (196.2 MiB), at the first
   measure (after the import); the target of the issue is well under 100 B.
 
+## Known cost: writes that fall back to the whole graph
+
+A bounded write that cannot run on the chunks (`staged.whole` is `None`: port bindings, buses, deep removals) takes the copying path:
+its staged `Arc<Graph>` is moved into `SourceGraph::from_arc` and is dropped when the write ends (the source only lends it), so the
+next such write makes the flat form again from the chunks (O(N), then dropped). That is the price of holding the structure once; it was
+not measured here (no fallback write was run), and the common writes (nodes, edges, payload, kinds) stay on the chunks.
+Keeping the staged graph alive for the next write would pin the second copy again, which this change removes.
+
 ## Not done (see `docs/architecture.md`, "Memory of a structure-only session")
 
 - **No layout and view state until a view is opened** (lever 2): when layout runs belongs to #598; a deferred import still holds
@@ -66,3 +74,4 @@ per variant). Same graph: seed 586, 176,000 nodes, 385,605 edges (generated at r
 Default output: the 15 views of `fingerprints-20261210-default-0.15.0.jsonl` at threads 1 and 4 (`bench --limit 100 --reps 1 --threads 1,4`,
 release, `benchmark-timings`): `benchmarks/fingerprint_compare.py` says `summary: identical 15` (the local `layerweave-code` input is
 the one of the stored file: 2,778 / 8,235).
+The `cfg(test)` check of a refreshed view now compares it with `restrict(full, ..)` on the chunked whole graph (it compared with the restriction of the flat form before), so the tests run the same read path as the engine.

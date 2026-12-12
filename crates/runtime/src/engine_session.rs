@@ -509,7 +509,7 @@ impl EngineSession {
             snapshot.source_bounded = Some(graph.nodes.len());
             // The source's chunked graph when it is the one `graph` is the flat form of (shared, not copied).
             snapshot.full_graph = Some(match full {
-                Some(full) if std::sync::Arc::ptr_eq(full.flat(), &graph) => full.clone(),
+                Some(full) if full.flat_ptr_eq(&graph) => full.clone(),
                 _ => std::sync::Arc::new(arqlet_model::SourceGraph::from_arc(graph)),
             });
         } else {
@@ -2730,7 +2730,9 @@ impl EngineSession {
         );
         parts.insert("overview".into(), json!(self.overview.heap_estimate()));
         // The kept query index (built by the first `find` or `neighbourhood`; #583): counted by `heap_estimate`, now named here too.
-        let query = self.query_cache.heap_bytes();
+        // Without what a view shares with its source (`heap_bytes_unshared`, as `heap_estimate` counts it): `structureIndex`
+        // above counts the structure's index already, so the whole figure would count it twice.
+        let query = self.query_cache.heap_bytes_unshared();
         if query > 0 {
             parts.insert("queryCache".into(), json!(query));
         }

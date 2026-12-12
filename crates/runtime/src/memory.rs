@@ -48,17 +48,19 @@ fn values(list: &Vec<Value>) -> usize {
 }
 
 /// The heap of the record of a scope session (#583): the stubs, the boundary entries, the reparented members, the expansions and
-/// evictions, the scope and the budget, which are JSON values (it was not counted before: 85 of the 97 MiB of a 9,500-member scope).
+/// evictions, the scope and the budget, which are JSON values (it was not counted before: 81 of the 92 MiB of a 9,500-member scope).
+/// Summed in `u64`: `usize` is 32 bits on wasm32.
 pub fn partial(p: &arqlet_model::PartialScope) -> usize {
-    value(&p.scope)
-        + p.scope_key.capacity()
-        + value(&p.store_revision)
-        + values(&p.stubs)
-        + values(&p.boundary)
-        + values(&p.reparented)
-        + values(&p.expansions)
-        + values(&p.evictions)
-        + p.budget.as_ref().map_or(0, value)
+    let sum = value(&p.scope) as u64
+        + p.scope_key.capacity() as u64
+        + value(&p.store_revision) as u64
+        + values(&p.stubs) as u64
+        + values(&p.boundary) as u64
+        + values(&p.reparented) as u64
+        + values(&p.expansions) as u64
+        + values(&p.evictions) as u64
+        + p.budget.as_ref().map_or(0, value) as u64;
+    usize::try_from(sum).unwrap_or(usize::MAX)
 }
 
 /// The heap of a graph: its lists and every string in them (ports, buses and memberships included, roughly).
