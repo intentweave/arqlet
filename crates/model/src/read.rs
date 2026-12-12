@@ -432,4 +432,158 @@ mod tests {
         assert!(a.ptr_eq(&b) && !a.ptr_eq(&c) && !c.ptr_eq(&a));
         assert_eq!(GraphRead::address(&a), GraphRead::address(&*flat));
     }
+
+    // ---- the column API (#605, ADR 0048 section 3, step 1) -------------------------------------------------------------
+
+    /// What a reference is, with the value of a foreign one left out (its low bits are not part of the contract).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Ref {
+        Absent,
+        Foreign,
+        At(u32),
+    }
+
+    fn norm(r: u32) -> Ref {
+        if is_foreign_ref(r) {
+            Ref::Foreign
+        } else {
+            Ref::At(r)
+        }
+    }
+
+    /// Unresolved ends, dangling parents, a parent that is its own node, parallel edges, duplicate node and edge ids.
+    fn awkward() -> Graph {
+        serde_json::from_str(
+            r#"{"nodes":[
+                {"id":"a","kind":"k","label":"a"},
+                {"id":"b","kind":"k","label":"b","parentId":"a"},
+                {"id":"c","kind":"k","label":"c","parentId":"ghost"},
+                {"id":"d","kind":"k","label":"d","parentId":"d"},
+                {"id":"a","kind":"k","label":"second a","parentId":"b"},
+                {"id":"e","kind":"k","label":"e","parentId":"a"},
+                {"id":"","kind":"k","label":"empty id"}],
+              "edges":[
+                {"id":"e0","kind":"c","source":"a","target":"b"},
+                {"id":"e1","kind":"c","source":"a","target":"a"},
+                {"id":"e2","kind":"c","source":"b","target":"c"},
+                {"id":"e2","kind":"c","source":"b","target":"c"},
+                {"id":"e4","kind":"c","source":"ghost","target":"a"},
+                {"id":"e5","kind":"c","source":"a"},
+                {"id":"e6","kind":"c","source":"a","target":"ghost2"},
+                {"id":"e7","kind":"c","source":"ghost","target":"ghost"},
+                {"id":"e8","kind":"c","source":"","target":""},
+                {"id":"e9","kind":"c","source":"e","target":"d"}]}"#,
+        )
+        .unwrap()
+    }
+
+    /// The expectation, from the `&Node` and `&Edge` fields alone: a reference is the first node of that id, or foreign.
+    fn expected(g: &Graph) -> (Vec<Ref>, Vec<(Ref, Ref)>) {
+        let at = |id: &str| match g.nodes.iter().position(|n| n.id == id) {
+            Some(p) => Ref::At(p as u32),
+            None => Ref::Foreign,
+        };
+        let parents = g
+            .nodes
+            .iter()
+            .map(|n| n.parent_id.as_deref().map_or(Ref::Absent, at))
+            .collect();
+        let ends = g
+            .edges
+            .iter()
+            .map(|e| (at(&e.source), e.target.as_deref().map_or(Ref::Absent, at)))
+            .collect();
+        (parents, ends)
+    }
+
+    fn columns(g: &impl GraphRead) -> (Vec<Ref>, Vec<(Ref, Ref)>) {
+        let parents = (0..g.node_count())
+            .map(|i| g.parent_of(i).map_or(Ref::Absent, norm))
+            .collect();
+        let ends = (0..g.edge_count())
+            .map(|i| {
+                let (s, t) = g.ends(i);
+                (norm(s), t.map_or(Ref::Absent, norm))
+            })
+            .collect();
+        (parents, ends)
+    }
+
+    fn ids_by_closure(g: &impl GraphRead) -> (Vec<String>, Vec<String>) {
+        (
+            (0..g.node_count())
+                .map(|i| g.with_node_id(i, |s| s.to_string()))
+                .collect(),
+            (0..g.edge_count())
+                .map(|i| g.with_edge_id(i, |s| s.to_string()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn the_column_api_answers_what_the_node_and_edge_fields_imply() {
+        let flat = awkward();
+        let want = expected(&flat);
+        // The fixture really has the cases (a guard against an edit that makes the test vacuous).
+        assert!(want.0.contains(&Ref::Foreign) && want.0.contains(&Ref::At(3)));
+        assert!(want.1.iter().any(|e| e.0 == Ref::Foreign));
+        assert!(want.1.iter().any(|e| e.1 == Ref::Absent));
+        assert!(want.1.iter().any(|e| e.1 == Ref::Foreign));
+        // A duplicate id resolves to its first node: `e` has the parent "a", which is position 0, not 4.
+        assert_eq!(want.0[5], Ref::At(0));
+        assert_eq!(want.1[1], (Ref::At(0), Ref::At(0)));
+
+        let chunked = SourceGraph::from_graph(flat.clone());
+        let ids = (
+            flat.nodes.iter().map(|n| n.id.clone()).collect::<Vec<_>>(),
+            flat.edges.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
+        );
+        assert_eq!(columns(&flat), want);
+        assert_eq!(columns(&&flat), want);
+        assert_eq!(columns(&chunked), want);
+        assert_eq!(columns(&GraphRef::Flat(&flat)), want);
+        assert_eq!(columns(&GraphRef::Chunked(&chunked)), want);
+        assert_eq!(columns(&Whole::Flat(Arc::new(flat.clone()))), want);
+        assert_eq!(columns(&Whole::Chunked(Arc::new(chunked.clone()))), want);
+        assert_eq!(columns(&Arc::new(flat.clone())), want);
+        assert_eq!(columns(&Box::new(flat.clone())), want);
+        for (name, got) in [
+            ("flat", ids_by_closure(&flat)),
+            ("chunked", ids_by_closure(&chunked)),
+            ("ref", ids_by_closure(&GraphRef::Chunked(&chunked))),
+            (
+                "whole",
+                ids_by_closure(&Whole::Flat(Arc::new(flat.clone()))),
+            ),
+        ] {
+            assert_eq!(got, ids, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_position_is_below_the_foreign_flag_and_a_foreign_reference_names_no_node() {
+        assert!(!is_foreign_ref(0) && !is_foreign_ref(FOREIGN_REF - 1));
+        assert!(is_foreign_ref(FOREIGN_REF) && is_foreign_ref(u32::MAX));
+        // Positions stay below the flag: the id bound of an index is below it.
+        assert!(crate::ids::MAX_IDS <= FOREIGN_REF as usize);
+        let flat = awkward();
+        assert_eq!(flat.ends(4).0, FOREIGN_REF);
+        assert_eq!(flat.parent_of(2), Some(FOREIGN_REF));
+        assert_eq!(flat.parent_of(0), None);
+    }
+
+    #[test]
+    fn the_column_api_on_a_chain_is_the_position_of_the_neighbour() {
+        let g = graph(5);
+        assert_eq!(g.ends(0), (0, Some(1)));
+        assert_eq!(g.ends(3), (3, Some(4)));
+        assert_eq!(g.parent_of(2), None);
+    }
+
+    #[test]
+    #[should_panic]
+    fn an_out_of_range_position_panics_as_node_does() {
+        let g = graph(2);
+        let _ = g.parent_of(2);
+    }
 }

@@ -553,4 +553,82 @@ mod tests {
         assert!(CompactGraph::build(&nodes[..256], &[]).is_ok());
         round(vec![], vec![]);
     }
+
+    /// Every reference of the column API, as a plain value: a position, none, or "names no node" (its index is not compared).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Ref {
+        Absent,
+        Foreign,
+        At(u32),
+    }
+
+    fn norm(r: u32) -> Ref {
+        if crate::read::is_foreign_ref(r) {
+            Ref::Foreign
+        } else {
+            Ref::At(r)
+        }
+    }
+
+    #[test]
+    fn the_column_api_equals_the_one_derived_from_the_lists() {
+        let a = "s::m:aaaaaaaaaaaaaaaa";
+        let nodes = vec![
+            node(a, None),
+            node("s::f:aaaaaaaaaaaaaaaa/b", Some(a)),
+            node("s::f:aaaaaaaaaaaaaaaa/c", Some("ghost")),
+            node("d", Some("d")),
+            node(a, Some("s::f:aaaaaaaaaaaaaaaa/b")),
+            node("", None),
+        ];
+        let edges = vec![
+            edge("s::e:0", a, Some("s::f:aaaaaaaaaaaaaaaa/b"), None),
+            edge("s::e:1", a, Some(a), Some(0)),
+            edge("s::e:1", a, Some(a), None),
+            edge("x", "ghost", Some(a), None),
+            edge("y", a, None, None),
+            edge("z", a, Some("ghost2"), None),
+            edge("w", "ghost", Some("ghost"), None),
+            edge("v", "", Some(""), None),
+        ];
+        let c = CompactGraph::build(&nodes, &edges).unwrap();
+        let first = |id: &str| match nodes.iter().position(|n| n.id == id) {
+            Some(p) => Ref::At(p as u32),
+            None => Ref::Foreign,
+        };
+        for (i, n) in nodes.iter().enumerate() {
+            let want = n.parent_id.as_deref().map_or(Ref::Absent, first);
+            assert_eq!(c.parent_of(i).map_or(Ref::Absent, norm), want, "parent {i}");
+            assert_eq!(c.with_node_id(i, |s| s.to_string()), n.id, "node id {i}");
+        }
+        for (i, e) in edges.iter().enumerate() {
+            let want = (
+                first(&e.source),
+                e.target.as_deref().map_or(Ref::Absent, first),
+            );
+            let (s, t) = c.ends(i);
+            assert_eq!((norm(s), t.map_or(Ref::Absent, norm)), want, "ends {i}");
+            assert_eq!(c.with_edge_id(i, |s| s.to_string()), e.id, "edge id {i}");
+        }
+        // The same ghost is the same value, another ghost another (the foreign table keeps each id once).
+        assert_eq!(c.ends(3).0, c.ends(6).0);
+        assert_eq!(c.ends(6).0, c.ends(6).1.unwrap());
+        assert_ne!(c.ends(6).0, c.ends(5).1.unwrap());
+    }
+
+    #[test]
+    fn the_column_api_decodes_deep_chains_within_the_depth_bound() {
+        let mut nodes = vec![node("s::t:root-segment", None)];
+        let mut id = String::from("s::t:root-segment");
+        for i in 0..200 {
+            let parent = id.clone();
+            id = format!("{parent}/segment-{i}");
+            nodes.push(node(&id, Some(&parent)));
+        }
+        let c = CompactGraph::build(&nodes, &[]).unwrap();
+        for (i, n) in nodes.iter().enumerate() {
+            assert_eq!(c.with_node_id(i, |s| s.to_string()), n.id);
+            assert_eq!(c.parent_of(i), (i > 0).then(|| i as u32 - 1));
+        }
+    }
 }
