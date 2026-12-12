@@ -297,6 +297,23 @@ requests.push(['overview with edge data', {op: 'overview', graph: changed, edgeD
 requests.push(['overview with boxes', {op: 'overview', graph: changed, leafShape: 'box'}]);
 requests.push(['overview with boxes of another size, 4 threads', {op: 'overview', graph: changed, leafShape: 'box', options: {boxWidth: 60, boxHeight: 10}, threads: 4}]);
 requests.push(['overview with boxes, cut by a node budget', {op: 'overview', graph: changed, leafShape: 'box', nodeBudget: 300}]);
+// Level 3 (#532, ADR 0034 section 14, second step): boxes sized by rows, declared ports on their sides, edges attached to ports.
+{
+  const rowsOf = {};
+  const portsGraph = {...changed, ports: [], edgePorts: []};
+  changed.nodes.filter(n => !containers.has(n.id)).filter((_, i) => i % 7 === 0).slice(0, 300).forEach((n, i) => {
+    rowsOf[n.id] = [{id: 'r1', width: 60 + (i % 5) * 10, height: 14}, {id: 'r2', width: 90, height: 16}];
+    portsGraph.ports.push({id: `${n.id}#in`, nodeId: n.id, side: 'left', offset: 0.5, row: 'r1'}, {id: `${n.id}#out`, nodeId: n.id, side: 'right', offset: 0.3});
+  });
+  for (const e of changed.edges) {
+    const sourcePort = e.source in rowsOf ? `${e.source}#out` : undefined;
+    const targetPort = e.target in rowsOf ? `${e.target}#in` : undefined;
+    if (sourcePort || targetPort) portsGraph.edgePorts.push({edgeId: e.id, sourcePort, targetPort});
+  }
+  requests.push(['overview with rows and ports', {op: 'overview', graph: portsGraph, leafShape: 'ports', nodeRows: rowsOf}]);
+  requests.push(['overview with rows and ports, 4 threads, another size', {op: 'overview', graph: portsGraph, leafShape: 'ports', nodeRows: rowsOf, options: {boxWidth: 60, boxHeight: 10}, threads: 4}]);
+  requests.push(['overview with rows and ports, cut by a node budget', {op: 'overview', graph: portsGraph, leafShape: 'ports', nodeRows: rowsOf, nodeBudget: 300}]);
+}
 // The edges' ids (#241), alone and with the edge data: strings in the answer, in the same order natively and in WASM.
 requests.push(['overview with edge ids', {op: 'overview', graph: changed, edgeIds: true}]);
 requests.push(['overview with edge ids and edge data, continued by id', {op: 'overview', graph: changed, edgeIds: true, edgeData: true, start: {nodes: places}, threads: 4}]);

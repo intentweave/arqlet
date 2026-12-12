@@ -111,6 +111,14 @@ export function clusterColour(rootOrdinal) {
   return hsl(h, 0.62, 0.62);
 }
 
+/** Provisional (ADR 0034 section 17): the colour of value number `k` of an answer's `colors.values`, one hue per value (golden angle). */
+export function valueColour(k) {
+  return hsl((k * 137.508 + 20) % 360, 0.7, 0.58);
+}
+
+/** The colour of a node without a value of the `colorBy` partition. */
+export const NO_VALUE_COLOUR = [0.5, 0.55, 0.62];
+
 function hsl(h, s, l) {
   const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
   const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
@@ -282,7 +290,12 @@ export function overviewBuffers(model, expanded = new Map(), collapsed = new Set
     return k > 0 ? outlineCode[k] : 0;
   };
   const ordinal = new Map(tops.map((r, k) => [r, k]));
-  const colour = look?.hasOwnPalette ? i => rgb(look.palette[ordinal.get(cluster[i]) % look.palette.length]) : i => clusterColour(ordinal.get(cluster[i]));
+  const byCluster = look?.hasOwnPalette ? i => rgb(look.palette[ordinal.get(cluster[i]) % look.palette.length]) : i => clusterColour(ordinal.get(cluster[i]));
+  // Provisional (section 17): an answer with `colors` (the request's `colorBy`) colours every node by its value, one hue per value.
+  const valued = !galaxy && o.colors?.color ? o.colors.color : null;
+  const colour = valued ? i => (valued[i] >= 0 ? valueColour(valued[i]) : NO_VALUE_COLOUR) : byCluster;
+  // Provisional (#532): an answer with `boxWidth` and `boxHeight` draws a leaf as a box of that size (0: a container, a disc).
+  const boxed = !galaxy && o.boxWidth && o.boxHeight ? i => (o.boxWidth[i] > 0 ? [o.boxWidth[i] / 2, o.boxHeight[i] / 2] : null) : () => null;
   const owner = ownersOf(model, expanded, collapsed);
   // A container inside a chain shares its top's disc: only the top's ring is drawn.
   const folded = i => model.chainTop && model.chainTop[i] !== i && children[i].length > 0;
@@ -309,7 +322,9 @@ export function overviewBuffers(model, expanded = new Map(), collapsed = new Set
     const ring = children[i].length > 0 && !collapsed.has(i);
     const shade = ring ? 0.35 + 0.1 * Math.min(depth[i], 4) : collapsed.has(i) ? 0.72 : 1;
     const [red, green, blue] = dim(colour(i), i);
-    pushShape(discs, o.x[i], o.y[i], o.r[i], o.r[i], [red * shade, green * shade, blue * shade], collapsed.has(i) ? 0.9 : 1, (ring ? 1 : 0) + outline(i));
+    const box = boxed(i);
+    if (box) pushShape(discs, o.x[i], o.y[i], box[0], box[1], [red, green, blue], 1, 2);
+    else pushShape(discs, o.x[i], o.y[i], o.r[i], o.r[i], [red * shade, green * shade, blue * shade], collapsed.has(i) ? 0.9 : 1, (ring ? 1 : 0) + outline(i));
   }
   // The path's nodes as amber rings on the disc that shows them now (themselves, or the collapsed cluster that holds them).
   if (trace) {
@@ -318,11 +333,18 @@ export function overviewBuffers(model, expanded = new Map(), collapsed = new Set
       const shown = owner[i] >= 0 && !expanded.has(owner[i]) ? owner[i] : i;
       if (owner[shown] >= 0 || ringed.has(shown)) continue;
       ringed.add(shown);
-      pushShape(discs, o.x[shown], o.y[shown], o.r[shown], o.r[shown], AMBER, 1, 1 + outline(shown));
+      const box = boxed(shown), [hx, hy] = box ?? [o.r[shown], o.r[shown]];
+      pushShape(discs, o.x[shown], o.y[shown], hx, hy, AMBER, 1, box ? 3 : 1 + outline(shown));
     }
   }
   // The selected cluster: a bright ring on top of its disc.
-  if (selected >= 0 && owner[selected] < 0 && !lines.has(selected)) pushShape(discs, o.x[selected], o.y[selected], o.r[selected], o.r[selected], MARK, 1, 1 + outline(selected));
+  if (selected >= 0 && owner[selected] < 0 && !lines.has(selected)) {
+    const box = boxed(selected);
+    pushShape(discs, o.x[selected], o.y[selected], box ? box[0] : o.r[selected], box ? box[1] : o.r[selected], MARK, 1, box ? 3 : 1 + outline(selected));
+  }
+  // Provisional (#532, level 3): the declared ports of the shown leaves as small boxes on their boxes' borders.
+  const portAt = o.ports?.x ? k => [o.ports.x[k], o.ports.y[k]] : null;
+  if (portAt) for (let k = 0; k < o.ports.x.length; k++) pushShape(discs, ...portAt(k), 2.5, 2.5, [1, 0.85, 0.4], 1, 2);
   // Scene geometry per structured cluster, where each of its nodes' boxes is, and the border port of each edge that
   // leaves it.
   const back = [], routes = [], arrows = [], front = [];
@@ -371,7 +393,7 @@ export function overviewBuffers(model, expanded = new Map(), collapsed = new Set
       sceneInDisc(sceneBuffers(excerpt, {style, trace: sceneTrace, noArrow: outwardIds}), place, {back, front, routes, arrows});
     }
   }
-  const edges = [];
+  const edges = [], bands = [];
   // Edges between collapsed clusters are drawn once per pair and direction, stronger the more they stand for.
   const bundled = new Map(), litBundles = new Set();
   for (let k = 0; k < o.edges.length / 2; k++) {
@@ -388,13 +410,13 @@ export function overviewBuffers(model, expanded = new Map(), collapsed = new Set
     }
     // An end inside a structured cluster is its border port there (or, without one, its box); in a collapsed cluster,
     // that cluster's centre.
-    const end = i => {
-      if (owner[i] < 0) return [o.x[i], o.y[i]];
+    const end = (i, declared = -1) => {
+      if (owner[i] < 0) return declared >= 0 && portAt ? portAt(declared) : [o.x[i], o.y[i]];
       if (collapsed.has(owner[i])) return [o.x[owner[i]], o.y[owner[i]]];
       const port = model.edgeIds && ports.get(`${owner[i]}:${model.edgeIds[k]}`);
       return port ?? boxCentre.get(o.ids[i]) ?? [o.x[owner[i]], o.y[owner[i]]];
     };
-    const from = end(a), to = end(b);
+    const from = end(a, o.ports?.edgeSource?.[k] ?? -1), to = end(b, o.ports?.edgeTarget?.[k] ?? -1);
     // In the galaxy style every edge takes its source's colour: where a cluster's edges run, its light runs.
     const [red, green, blue] = galaxy || cluster[a] === cluster[b] ? colour(a) : NEUTRAL;
     // An edge that leaves a structured cluster is drawn stronger: it is one of few. It ends in an arrow at a disc outside.
@@ -403,7 +425,10 @@ export function overviewBuffers(model, expanded = new Map(), collapsed = new Set
     const alpha = lit ? 0.95 : (leg ? 0.3 : galaxy ? 0.05 : 0.06) * (trace?.fade ? 0.3 : 1);
     // In the galaxy style the lines are a darker shade of their cluster's colour: faint threads, not light.
     const [er, eg, eb] = lit ? AMBER : galaxy && !leg ? [red * 0.7, green * 0.7, blue * 0.7] : [red, green, blue];
-    edges.push(...from, er, eg, eb, alpha, ...to, er, eg, eb, alpha);
+    // Provisional (#532): a merged edge (`edgeWeight` above 1) is a band, wider with the square root of what it stands for.
+    const weight = o.edgeWeight?.[k] ?? 1;
+    if (weight > 1 && !leg) bands.push({from, to, half: Math.min(3, 0.3 * Math.sqrt(weight)), rgb: [er, eg, eb], alpha: Math.min(0.8, alpha * 3)});
+    else edges.push(...from, er, eg, eb, alpha, ...to, er, eg, eb, alpha);
     if (leg && owner[a] >= 0 && expanded.has(owner[a]) && !(owner[b] >= 0 && expanded.has(owner[b]))) {
       const target = owner[b] >= 0 ? owner[b] : b;
       const l = Math.hypot(to[0] - from[0], to[1] - from[1]);
@@ -424,6 +449,7 @@ export function overviewBuffers(model, expanded = new Map(), collapsed = new Set
   // leaves its disc at the rim (the stub), runs at a right angle to the line and, for a member beyond the line's ends,
   // along it to the end; a square junction where it meets the line. All as triangles, so they keep their width.
   const BUS = themed ? rgb(look.theme.bus) : [0.44, 0.58, 0.72], buses = [];
+  for (const {from, to, half, rgb: c, alpha} of bands) thickSegment(buses, from, to, half, c, alpha);
   for (const [i, l] of lines) {
     const lit = !!trace && trace.nodes.has(i);
     const [red, green, blue] = i === selected ? MARK : lit ? AMBER : dim(BUS, i);

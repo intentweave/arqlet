@@ -22,6 +22,7 @@ pub use export::{DerivedExport, ExportReport, PICTURE_NODES};
 mod color;
 mod cut;
 mod naming;
+mod ports;
 mod reads;
 
 /// Provisional (#513): the most results the result cache keeps per session (least recently used out first).
@@ -157,6 +158,10 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             }
         }
     }
+    // Provisional (#532, second step): rows are for leaves drawn as boxes with ports.
+    if !ports_level(v)? && !v.get("nodeRows").is_none_or(Value::is_null) {
+        return Err("Overview nodeRows needs leafShape ports".into());
+    }
     Ok(options)
 }
 
@@ -170,7 +175,7 @@ fn leaf_box_of(v: &Value) -> Result<Option<(f64, f64)>, String> {
     match v.get("leafShape") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) if s == "disc" => Ok(None),
-        Some(Value::String(s)) if s == "box" => {
+        Some(Value::String(s)) if s == "box" || s == "ports" => {
             let size = |key: &str, default: f64| {
                 v["options"]
                     .get(key)
@@ -182,8 +187,14 @@ fn leaf_box_of(v: &Value) -> Result<Option<(f64, f64)>, String> {
                 size("boxHeight", BOX_HEIGHT),
             )))
         }
-        Some(_) => Err("Overview leafShape must be \"disc\" or \"box\"".into()),
+        Some(_) => Err("Overview leafShape must be \"disc\", \"box\" or \"ports\"".into()),
     }
+}
+
+/// Provisional (#532, second step): whether the request draws leaves as boxes with rows and ports (`leafShape: "ports"`).
+fn ports_level(v: &Value) -> Result<bool, String> {
+    leaf_box_of(v)?;
+    Ok(v.get("leafShape").and_then(Value::as_str) == Some("ports"))
 }
 
 /// The radius of the disc that encloses a box (its half diagonal).
@@ -1556,6 +1567,15 @@ fn lay_out(
     let cut = budget.as_ref().is_some_and(|b| !b.unclustered.is_empty());
     let t_hints = arqlet_model::clock::now();
     let (mut hints, continuation, ignored) = hints_of(v, h, from_places, cut, options)?;
+    // Provisional (#532, second step): the rows of the leaves give their boxes' sizes; a leaf's radius is the half diagonal of its own box
+    // (one a host gives in `radii` wins).
+    let node_rows = ports::read_rows(v, h, source)?;
+    for (i, list) in node_rows.values() {
+        if !list.is_empty() {
+            let (w, hgt) = ports::box_of(list);
+            hints.radius.entry(*i).or_insert_with(|| box_radius(w, hgt));
+        }
+    }
     arqlet_model::clock::mark("hints", t_hints);
     let carried = continuation.as_ref().is_some_and(|c| c.carried.is_some());
     let plan = cutting.map(|c| c.plan(h, options, &mut hints));
@@ -1847,8 +1867,9 @@ fn lay_out(
             overlaps: count(o.overlaps),
             references: reference_count,
         },
-        box_width: leaf_box.map(|(w, _)| leaf_column(h, w)),
-        box_height: leaf_box.map(|(_, hgt)| leaf_column(h, hgt)),
+        box_width: leaf_box.map(|(w, _)| leaf_column(h, w, &node_rows, true)),
+        box_height: leaf_box.map(|(_, hgt)| leaf_column(h, hgt, &node_rows, false)),
+        ports: None,
         edge_kinds,
         edge_kind,
         edge_weight,
@@ -1880,15 +1901,38 @@ fn lay_out(
     if leaf_box.is_some() {
         merge_parallel_edges(&mut overview);
     }
+    if ports_level(v)? {
+        ports::attach(&mut overview, source, &node_rows);
+    }
     arqlet_model::clock::mark("arrays", t_arrays);
     Ok((overview, full))
 }
 
-/// Provisional (#532): one size per node, `size` for a leaf and 0 for a container.
-fn leaf_column(h: &overview::Hierarchy, size: f64) -> Vec<f64> {
+/// Provisional (#532): one size per node, `size` for a leaf and 0 for a container; a leaf with rows (`nodeRows`, the second step) has
+/// the size its rows need (the width with `width`, else the height).
+fn leaf_column(
+    h: &overview::Hierarchy,
+    size: f64,
+    rows: &ports::NodeRows,
+    width: bool,
+) -> Vec<f64> {
+    let mut sized: BTreeMap<usize, f64> = BTreeMap::new();
+    for (i, list) in rows.values() {
+        if !list.is_empty() {
+            let (w, hgt) = ports::box_of(list);
+            sized.insert(*i, if width { w } else { hgt });
+        }
+    }
     h.children
         .iter()
-        .map(|c| if c.is_empty() { round(size) } else { 0. })
+        .enumerate()
+        .map(|(i, c)| {
+            if c.is_empty() {
+                round(sized.get(&i).copied().unwrap_or(size))
+            } else {
+                0.
+            }
+        })
         .collect()
 }
 
@@ -1940,6 +1984,8 @@ fn positions_only(v: &Value) -> bool {
         && v["options"]
             .get("purity")
             .is_none_or(|p| p.is_null() || p == &Value::Bool(false))
+        // Provisional (#532, second step): the ports follow the places, so level 3 answers whole.
+        && v["leafShape"].as_str() != Some("ports")
         && v.get("focus").is_none_or(Value::is_null)
 }
 

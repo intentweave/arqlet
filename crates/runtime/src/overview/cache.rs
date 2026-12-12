@@ -156,6 +156,9 @@ pub(super) fn overview_bytes(o: &Overview) -> usize {
         + o.edge_kind.as_ref().map_or(0, |v| numbers(v.capacity(), 4))
         + o.edge_weight.as_ref().map_or(0, |v| numbers(v.capacity(), 4))
         + o.edge_ids.as_ref().map_or(0, strings)
+        + o.ports.as_ref().map_or(0, |p| {
+            strings(&p.ids) + p.ids.len() * (4 + 1 + 8 + 8) + (p.edge_source.len() + p.edge_target.len()) * 4
+        })
         + o.shown_by.as_ref().map_or(0, |v| numbers(v.capacity(), 4))
         // The parts a request adds on top (stats of containers, the cut, bus lines, the continuation) by what they hold
         // as numbers: counted as one number per node and edge each, a rough upper figure.

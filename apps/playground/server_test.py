@@ -124,6 +124,33 @@ class BackendTest(unittest.TestCase):
         old=ask({"lenses":{"communities":{"options":{"containment":False}}},"lens":"communities"})
         self.assertEqual(roots(old),["back","front"])
         self.assertGreater(len(old["ids"]),0)
+    def test_an_overview_with_boxes_and_colours_runs_at_the_backend(self):
+        # ADR 0034 sections 14 and 17: the playground's leaf shape and colour controls in backend mode: `leafShape: "box"` gives the
+        # leaves' box sizes and merged edges with their count, `options.colorBy` one colour index per node and a purity per cluster.
+        node=lambda i,k,p=None:{"id":i,"kind":k,"label":i,"parentId":p}
+        graph={"nodes":[node("c","crate"),node("a","fn","c"),node("b","fn","c"),node("d","method","c"),node("o","fn")],
+               "edges":[{"id":"e1","kind":"call","source":"a","target":"b"},{"id":"e2","kind":"call","source":"a","target":"b"},
+                        {"id":"e3","kind":"call","source":"b","target":"d"}]}
+        def ask(extra):
+            with self.request({"op":"overview","graph":graph,**extra}) as response:
+                result=json.load(response)
+            self.assertTrue(result["ok"],result)
+            return result["overview"]
+        plain=ask({"options":{"communities":0}})
+        self.assertNotIn("boxWidth",plain);self.assertNotIn("colors",plain)
+        boxed=ask({"options":{"communities":0},"leafShape":"box"})
+        ids=boxed["ids"]
+        self.assertEqual(sorted(i for i,w in zip(ids,boxed["boxWidth"]) if w>0),["a","b","d","o"])
+        self.assertEqual(boxed["boxWidth"][ids.index("c")],0)
+        self.assertEqual([w for w in boxed["edgeWeight"] if w>1],[2])
+        coloured=ask({"options":{"communities":0,"colorBy":"kind"}})
+        self.assertEqual(coloured["colors"]["values"],["crate","fn","method"])
+        by_id=dict(zip(coloured["ids"],coloured["colors"]["color"]))
+        self.assertEqual((by_id["a"],by_id["b"],by_id["d"],by_id["c"]),(1,1,2,0))
+        import urllib.error
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            self.request({"op":"overview","graph":graph,"options":{"nodeRadius":4},"leafShape":"box"})
+        self.assertEqual(refused.exception.code,400);self.assertIn("nodeRadius",refused.exception.read().decode())
     def test_the_allowlist_covers_every_operation_the_dispatcher_knows(self):
         import re
         # The operations the typed protocol reads (ADR 0019): every op name its parser matches.

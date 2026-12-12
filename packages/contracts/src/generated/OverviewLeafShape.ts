@@ -3,4 +3,4 @@
 /**
  * Provisional (#532, ADR 0034 section 14): how the leaves of an overview are drawn.
  */
-export type OverviewLeafShape = "disc" | "box";
+export type OverviewLeafShape = "disc" | "box" | "ports";
