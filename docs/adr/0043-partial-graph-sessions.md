@@ -900,3 +900,39 @@ Measured in `benchmarks/results/scopes-lazy-open-20261212.md` (before and after,
   session mode), a deferred expansion likewise, one or two deferred expansions after a default open, a deferred open with deferred expansions against the larger scope opened fresh (members and node geometry), `evictScope` with `layout: "defer"`, an expansion on a budget that makes room by eviction, the count of an expansion that reaches members (no double count) at the limit, the refusal at the level that shows the excess (subtree and neighbourhood, one round, no state), the nodes budget refused as early, a
   refused open and expansion on a session with a scope change nothing (export equal), and a scope of exactly 10,000 members opens.
 - **API status:** provisional.
+
+### Step 6d (proposed, #584 follow-up, provisional): automatic first page at hubs
+
+**Problem.** An unpaged `expandScope` of a hub with one hop takes 741 to 917 ms (322 to 334 ms with `layout: "defer"`); the target is 300 ms at p95
+(`benchmarks/results/serve-targets-20261212.md`). A first page of 250 or 500 members takes 94 or 133 ms. A host that does not know about paging misses the
+target at hubs.
+
+**Decision: an option of the session, `autoPage`, off unless asked.** `openScope` with `open: true` takes `autoPage: {above: N, page: M}`; `true` means the
+proposed values below, and a missing key takes its proposed value; `false` or `null` is off. The canonical form (`{above, page}`) is stored in the scope record
+(`partial.autoPage`, omitted when off, so a session without it exports as before) and echoed by the open's answer.
+
+- **Rule.** An `expandScope` with `at` and `hops: 1` and **none** of `limit`, `after` and `maxNew` counts the new members the first hop would bring (the distinct
+  far ends that are no member, after `direction` and `edgeTypes`; the number the page's `remaining` counts, so the "degree" is of new neighbours, not of all edges).
+  Up to `above` it is expanded exactly as before (same code path, same bytes). Over `above`, the request is answered as if it had carried `limit: page`: the same
+  members (by edge id, the order of explicit paging), the same `page` field (`{limit, next, storeRevision, remaining, unloaded}`), the same open ends, `completeness`
+  (`complete: false`, reason `frontier`) and the same expansion record. The answer is **byte-identical to the explicit request** (a test); the marker is the `page`
+  field, which an unpaged answer never has. The continuation is the explicit one: `limit` (the page size, `page.limit`), `after: page.next` and the `storeRevision`
+  sent back. The decision needs the adjacency of `at`, which the first demand round brings anyway; it costs no further round.
+- **Not applied** to `hops` other than 1, `moreHops`, a subtree scope, a `moreKinds`-only request, and `hops: 0`: paging has no meaning there (an explicit `limit` is
+  refused for them too). A host that wants everything at a hub sends an explicit `limit` at least as large as the hub (an explicit page wins over the option, also
+  when it is larger than `above`). `maxNew` set means the host chose a cap, not a page: the request is read as before and `autoPage` does not apply.
+- **Interaction.** `budget`: the page is what is merged, so the budget sees `page` new members, not the hub's neighbourhood: a hub that would have been refused or
+  would have evicted half the session now brings its first page, within the budget as before (a page that does not fit is evicted for or refused as any
+  expansion). `layout: "defer"`: independent; the page is the expansion and the layout is deferred as before (both together are the fastest path). `viewLimit`:
+  counted on the page's members, so a hub over the view limit gives a page instead of a refusal; the refusal stays for a page that itself passes the limit.
+  `refreshScope`: no such operation exists in this tree; a re-read of a scope is an `openScope` and takes its own `autoPage`. A session `load`ed from a snapshot
+  keeps the option (it is in the scope record). `evictScope` is unchanged.
+- **Determinism.** The first page is chosen by edge id, as explicit paging (not by the order of the blocks); the count does not depend on `threads`. The same
+  answer on native and WASM (`tools/platform-parity.mjs`).
+- **Default proposal.** Opt-in now; it should become the default when the owner accepts it, with **`above: 500`, `page: 250`**. Basis: the unpaged cost is about
+  0.28 ms per new member at load 13 (741 ms for 2,600), so 500 new members cost about 140 ms unpaged and 1,000 about 280 ms, the edge of the target; a page of 250
+  took 94 ms (437 ms at load 21) and a page of 500 133 ms (642 ms at load 21), so 250 keeps a margin under load. The figures after the change are in
+  `benchmarks/results/hub-auto-page-20261212.md`. Making it the default changes the answer of every old request at a hub over 500 neighbours (it is paged and not
+  complete), so it waits for that decision; the option does not.
+- **Tests.** `scope_autopage::` in `crates/runtime/tests/scope_autopage.rs`, over a hand-built hub.
+- **API status:** provisional.
