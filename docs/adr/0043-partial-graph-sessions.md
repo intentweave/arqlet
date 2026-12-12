@@ -735,7 +735,7 @@ SHA-256 digest of section 1 (the `scopeKey` is still the canonical text) and the
   answer confirms no revision). The answer carries the recomputed `stubs`, `boundary`, `boundaryCounts`, `reparented`,
   `completeness` and the patch's `revision`, `layoutVersion` and `scene`. `expandScope` takes `keep` too.
 - **Cost.** An eviction builds the new state in one pass over the members, their edges and the scope's stubs and boundary (`O(members + edges + stubs +
-  boundary)`); a bytes budget repeats it `O(log members)` times per over-budget expansion. Measured: nothing. No claim is made about large sessions.
+  boundary)`); a bytes budget repeats it `O(log members)` times per over-budget expansion (a budget in nodes does not: step 6a). Measured in step 6a.
 - **#573 follow-ups, in this step.** `depth` and `moreDepth` are read as `u64` and refused above `MAX_DEPTH` (65,536; `depth` left out is still no
   limit), so that native and wasm32 answer alike. The certification of children groups a block's nodes by parent once. **Block volume:** every round of
   a subtree resends and parses all blocks again, so the total cost over a tree of height h is O(h^2) in block volume (the host's round cap bounds it);
@@ -748,6 +748,63 @@ SHA-256 digest of section 1 (the `scopeKey` is still the canonical text) and the
   `keep`, ties by id), pinned members under any sequence, refusals with sizes and nothing applied, a bytes budget, determinism (twice, text path, shuffled
   and padded blocks), export and load with budget and evictions (and damaged ones refused on both paths), the request's errors, the change log,
   refused writes, open ends. `scope_subtree::` has the #573 tests. Native = WASM = Node module: the line `scope evict` of `tools/platform-parity.mjs`.
+- **API status:** provisional.
+
+### Step 6a as built (#599, provisional): eviction and budgeted expansion cost
+
+No protocol change; answers are byte for byte those of step 6 (the `scope_evict` tests and the other `scope_` tests, and a digest check of the
+stubs, boundary, `evictions`, `reparented` and sizes of ten evictions and budgeted expansions on a synthetic session of 9,500 members, against the code before). What changed is the work.
+
+- **Profile.** With phase timings inside the operation (temporary `eprintln!`, not kept) and instructions retired
+  (`benchmarks/results/scope-budget-speed-20261212.md`): the inference of #586 was right. An expansion that makes room spent about 70 % of its time
+  in the bisection of the prefix to evict: `derive` (the whole session's state, with its stubs, boundary and `reparented`, rebuilt as JSON) was run
+  once for the whole candidate list and about `log2(candidates)` times more, each time rebuilding the lookups by id and cloning the scope's lists. The
+  rest was one more derivation, the patch path (layout of the changed session) and the demand rounds. `evictScope` of thousands of members was the
+  same derivation once, with the scope record cloned about four times.
+- **Budget in nodes.** The members that stay are the members less the prefix, so the shortest prefix that fits is `members - budget` and no
+  derivation is needed to find it (the whole-list derivation is made only to word a refusal). This is the same prefix the bisection found.
+- **Budget in bytes.** Still a bisection, because the bytes are not monotone in the prefix (step 6), but over one index of the session (the lookups
+  by id, the true parents, the children of a subtree scope) built once and shared by all the prefixes.
+- **One copy of the scope's lists.** The scope record is built once and moved into the session (it was cloned for the change, for the derivation, for
+  the new state and for the session). The boundary entries of members that stay are cloned once, not twice; a record is cloned without its three
+  lists where the new lists replace them; an eviction alone borrows the session's members and edges instead of copying them.
+- **Not proportional to the change yet.** An expansion or an eviction still reads the whole session once (`O(members + edges + stubs +
+  boundary)`): the answer carries the full `stubs` and `boundary`, so any version of this is at least that large, and the patch path lays out the
+  changed session. A session kept to a budget is bounded by it; an `evictScope` of a very large session is dominated by the patch path (the removal
+  and layout of the members that go), which this step does not touch. The per-member byte figures and the pinned set are not kept between requests:
+  they would have to be maintained by every writer of the scope (`expandScope`, `evictScope`, `load`) and the profile does not show them as the cost.
+
+### Step 6b as built (#584, provisional): paged expansion at hubs
+
+A hub has few neighbours that matter to one screen and thousands that do not (measured: degrees up to 2,600; expanding the neighbours of one hub in
+one step takes 1.6 s). `expandScope` takes three more fields, all optional; a request without them is read and answered exactly as before.
+
+- **`limit: n`** (a whole number of at least 1) pages the first hop: the expansion brings at most `n` new members, the neighbours of `at` taken
+  by **edge id** (the order of the ids as bytes). It needs `hops: 1` (a page of a deeper traversal has no meaning) and `at`; it does not apply to
+  `moreHops`, to the `moreKinds` of a labels scope alone, or to a subtree scope (refused, `scope`).
+- **`after: cursor`** continues a page: only edges whose id is greater than the cursor are taken. The cursor is the `page.next` of the page before
+  (the id of the last edge it consumed); it needs `limit`. `direction` and `edgeTypes` are the request's own, so each direction and each type has its
+  own sequence of pages: a host that pages `out`/`calls` and then `in`/`owns` gets two sequences, each with its own cursor, and together the whole
+  neighbourhood. A neighbour reached by several edges is brought by the first of them (by id); the edges after it find it a member.
+- **`maxNew: n`** caps the step. When the first hop would bring more than `n` new members (after the page, when there is one) the request is refused
+  and nothing is applied: `{ok: false, error: "tooLarge", message, size: {nodes, total}, maxNew, boundaryCounts: [{node, direction, type, count}]}`.
+  `size.nodes` is what the step would bring, `total` what is there to bring beyond the cursor, and `boundaryCounts` counts the **edges** of `at`
+  that lead to a node that is no member, by node, direction (`out`, `in`) and edge type, sorted. The refusal is made as soon as the adjacency of
+  `at` is known, which costs the one demand round for a hub that is still a stub and none for a member (a member's adjacency is held).
+- **The page.** The answer carries `page: {limit, after?, next, remaining, unloaded}`: `next` is the cursor of the next page (`null` when there is
+  none), `remaining` the number of new members beyond this page, and `unloaded` the edges of `at` that still lead to a node that is no member, by
+  node, direction and type (the shape of the refusal's `boundaryCounts`). What is not loaded is not lost: the hub is a member and holds its whole
+  adjacency, so the edges to the neighbours not yet brought are boundary entries (open ends, `boundaryCounts`, `completeness`, stubs) exactly as
+  after any expansion; **completeness stays exact on every page**. A page that brings nothing answers `expanded: false` as any expansion does.
+- **Pages join.** After the last page the session holds what `{at, hops: 1}` without a page holds: the same members and edges, the same stubs,
+  boundary, counts and completeness (tested over 2,400 neighbours with parallel edges, a self-loop and an edge between two neighbours, with the hub
+  a member and a stub, in pages of 500 and 700). The order of the pages does not depend on the order of the blocks or of the lists in them
+  (tested with every list reversed). A page is a function of the state and the request. `partial.expansions` records `limit` and `after` of a page
+  (omitted otherwise, so an unpaged session exports as before).
+- **Demand.** The demand after the first round names only the page's members, not the neighbourhood: the cost of a page follows its size.
+- **Not in 6b:** a cap or a page for deeper hops, for subtree scopes (they page by depth already), a default cap per session, a page of the
+  boundary entries in `openScope`, a typed npm method.
+- **Tests.** `scope_page::` in `crates/runtime/tests/scope_page.rs`; the measurement is in `benchmarks/results/scope-budget-speed-20261212.md`.
 - **API status:** provisional.
 
 ### Usability: npm methods and the playground (#448, provisional)
