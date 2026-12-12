@@ -112,6 +112,8 @@ mod isolated_grid_from;
 mod lanes;
 #[path = "layered_construction.rs"]
 mod layered_construction;
+#[path = "lens_expression.rs"]
+mod lens_expression;
 #[path = "lens_views.rs"]
 mod lens_views;
 #[path = "level_budget.rs"]

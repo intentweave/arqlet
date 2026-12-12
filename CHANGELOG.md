@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Lens expression, step 1** (#657, ADR 0050 sections 1 to 5, proposed; provisional). `openScope` accepts
+  `scope: {kind: "expression", seeds, expand?}`: seeds `{subtree, depth?}` or `{query, params?, column?}` (a query is read over the graph
+  of the session, needs the cargo feature `query`), and the closed rule `expand {hops, direction, edgeTypes, nodeKinds, order,
+  limit}` (breadth first by level, ties by id, induced edges). The answer adds `q` (hash of the expression) and, with a `limit`,
+  `bound` apart from `completeness`. The `neighbourhood` and `subtree` kinds go through the same resolver; their answers are
+  unchanged. Not yet: `community` and `search` seeds, set operations, `order` by a node property, the lens key `subgraph`, a query
+  seed on a scope session, and `expandScope`, `evictScope` and `refreshScope` of an expression scope (refused).
 - **`GraphRead` returns its nodes and edges through associated types** (ADR 0048 stage 2, step 1; provisional). `node(at)` and
   `edge(at)` return `Self::NodeRef<'_>` and `Self::EdgeRef<'_>` (`Deref` to `Node` and `Edge`), so a compact graph can later answer
   by value. The flat types and the wrappers return `&Node` and `&Edge` as before. `LendingRead` (new, provisional) lends a borrowed
