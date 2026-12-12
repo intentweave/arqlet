@@ -640,6 +640,94 @@ impl Synth {
             "selfLoops": selfl, "parallelEdges": parallel, "edgesInsideOneTree": local,
             "largestTrees": self.tree_roots.iter().take(5).map(|r| self.sub_size[*r as usize]).collect::<Vec<_>>()})
     }
+    /// #646: the same indexes for a graph read from a file (`GRAPH_FILE`); edges whose ends are not nodes are left out (as the
+    /// import does before selection). Hubs are the three nodes of the highest degree.
+    fn from_graph(text: &str) -> Synth {
+        #[derive(serde::Deserialize)]
+        struct In {
+            nodes: Vec<Node>,
+            edges: Vec<Edge>,
+        }
+        let g: In = serde_json::from_str(text).expect("GRAPH_FILE is a graph export");
+        let nodes = g.nodes;
+        let index: HashMap<String, u32> = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, x)| (x.id.clone(), i as u32))
+            .collect();
+        let edges: Vec<Edge> = g
+            .edges
+            .into_iter()
+            .filter(|e| {
+                index.contains_key(&e.source)
+                    && e.target.as_ref().is_some_and(|t| index.contains_key(t))
+            })
+            .collect();
+        let n = nodes.len();
+        let parent: Vec<u32> = nodes
+            .iter()
+            .map(|x| {
+                x.parent_id
+                    .as_ref()
+                    .and_then(|p| index.get(p).copied())
+                    .unwrap_or(NONE)
+            })
+            .collect();
+        let mut children: Vec<Vec<u32>> = vec![Vec::new(); n];
+        for (i, p) in parent.iter().enumerate() {
+            if *p != NONE {
+                children[*p as usize].push(i as u32);
+            }
+        }
+        let tree_roots: Vec<u32> = (0..n as u32)
+            .filter(|i| parent[*i as usize] == NONE)
+            .collect();
+        let mut depth = vec![0u8; n];
+        let mut root = vec![NONE; n];
+        let mut sub_size = vec![1u32; n];
+        let mut order: Vec<u32> = Vec::with_capacity(n);
+        for r in &tree_roots {
+            root[*r as usize] = *r;
+            let mut stack = vec![*r];
+            while let Some(i) = stack.pop() {
+                order.push(i);
+                for c in &children[i as usize] {
+                    depth[*c as usize] = depth[i as usize].saturating_add(1);
+                    root[*c as usize] = *r;
+                    stack.push(*c);
+                }
+            }
+        }
+        for i in order.iter().rev() {
+            if parent[*i as usize] != NONE {
+                sub_size[parent[*i as usize] as usize] += sub_size[*i as usize];
+            }
+        }
+        let mut out_e: Vec<Vec<u32>> = vec![Vec::new(); n];
+        let mut in_e: Vec<Vec<u32>> = vec![Vec::new(); n];
+        for (i, e) in edges.iter().enumerate() {
+            out_e[index[&e.source] as usize].push(i as u32);
+            in_e[index[e.target.as_ref().unwrap()] as usize].push(i as u32);
+        }
+        let mut by_degree: Vec<u32> = (0..n as u32).collect();
+        by_degree
+            .sort_by_key(|i| std::cmp::Reverse(out_e[*i as usize].len() + in_e[*i as usize].len()));
+        by_degree.truncate(3);
+        Synth {
+            nodes,
+            edges,
+            depth,
+            parent,
+            children,
+            root,
+            sub_size,
+            out_e,
+            in_e,
+            index,
+            hubs: by_degree,
+            tree_roots,
+        }
+    }
     fn text(&self) -> String {
         serde_json::to_string(&GraphOut {
             nodes: &self.nodes,
@@ -1881,6 +1969,293 @@ fn part_traverse_query(c: &Ctx) {
     }
 }
 
+// ---- #646: lens latency (ADR 0049 section 7) ----
+
+/// The graph of a set of members as an overview request carries it: a node whose parent is not a member becomes a root.
+fn member_graph(h: &Synth, members: &[u32]) -> Value {
+    let set: HashSet<u32> = members.iter().copied().collect();
+    let mut sorted = members.to_vec();
+    sorted.sort_unstable();
+    let nodes: Vec<Value> = sorted
+        .iter()
+        .map(|i| {
+            let mut n = h.nodes[*i as usize].clone();
+            if h.parent[*i as usize] == NONE || !set.contains(&h.parent[*i as usize]) {
+                n.parent_id = None;
+            }
+            serde_json::to_value(n).unwrap()
+        })
+        .collect();
+    let edges: Vec<Value> = h
+        .edges
+        .iter()
+        .filter(|e| {
+            set.contains(&h.index[&e.source]) && set.contains(&h.index[e.target.as_ref().unwrap()])
+        })
+        .map(|e| serde_json::to_value(e).unwrap())
+        .collect();
+    json!({"nodes": nodes, "edges": edges})
+}
+
+/// A query on the session, served in demand rounds by the host (timed apart), as `serve` does for a scope request.
+#[cfg(feature = "query")]
+fn serve_query(s: &mut EngineSession, h: &Synth, q: &str) -> Served {
+    let mut out = Served::default();
+    let mut blocks: Vec<Value> = Vec::new();
+    for round in 0..60u64 {
+        let req = json!({"op": "query", "query": q, "demand": {"structure": true}, "blocks": blocks, "round": round, "storeRevision": 1});
+        let t = Instant::now();
+        let a = s.run_value(&req);
+        out.engine_ms += t.elapsed().as_secs_f64() * 1e3;
+        out.rounds += 1;
+        if a["error"] == "demand" {
+            let t = Instant::now();
+            let new = h.answer(&a["demand"]["blocks"], &json!(1));
+            out.host_ms += t.elapsed().as_secs_f64() * 1e3;
+            blocks.extend(new);
+            continue;
+        }
+        out.answer =
+            json!({"ok": a["ok"], "rows": a["rows"].as_array().map(Vec::len), "error": a["error"]});
+        return out;
+    }
+    panic!("the query's demand never ended");
+}
+
+/// The `memory` answer as (total bytes, nodes).
+fn mem_of(s: &mut EngineSession) -> (u64, u64) {
+    let m = s.run_value(&json!({"op": "memory"}));
+    (
+        m["total"].as_u64().unwrap_or(0),
+        m["nodes"].as_u64().unwrap_or(0),
+    )
+}
+
+fn ms_of<T>(f: impl FnOnce() -> T) -> (T, f64) {
+    let t = Instant::now();
+    let r = f();
+    (r, t.elapsed().as_secs_f64() * 1e3)
+}
+
+fn assert_ok(a: &Value) {
+    assert_eq!(
+        a["ok"],
+        true,
+        "{}",
+        a.to_string().chars().take(300).collect::<String>()
+    );
+}
+
+/// One lens-latency run on one scope: every phase's time and the memory after it.
+fn lens_run(h: &Synth, scope: &Value, members: &[u32], rep: usize) -> Value {
+    let mut phases = serde_json::Map::new();
+    let mut note = |name: &str, ms: f64, mem: (u64, u64), extra: Value| {
+        let mut p = json!({"ms": (ms * 100.).round() / 100., "memoryTotalBytes": mem.0, "memoryNodes": mem.1,
+            "bytesPerNode": if mem.1 > 0 { mem.0 / mem.1 } else { 0 }});
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            p[k] = v.clone();
+        }
+        phases.insert(name.into(), p);
+    };
+    let mut s = EngineSession::new();
+    // First lens: the structure is not resident. Open without layout (the demand rounds are served by the host, whose block
+    // building is timed apart), then the first scene (layout and scene).
+    let open_req = open_request(
+        scope.clone(),
+        json!({"layout": "defer", "scene": false, "maxDemand": 1_000_000}),
+    );
+    let opened = serve(&mut s, h, &open_req, Vec::new(), 0.);
+    assert_ok(&opened.answer);
+    let mem = mem_of(&mut s);
+    note(
+        "openScope",
+        opened.engine_ms,
+        mem,
+        json!({"hostMs": opened.host_ms, "rounds": opened.rounds}),
+    );
+    let view_ms = first_view(&mut s);
+    let mem = mem_of(&mut s);
+    note(
+        "firstScene",
+        view_ms,
+        mem,
+        json!({"firstLensMs": opened.engine_ms + opened.host_ms + view_ms}),
+    );
+    // Switch: the grouping of the resident structure (containment, communities, none); the first overview request carries
+    // the graph, the next ones do not. The order alternates by repetition, so a slow start does not fall on one grouping.
+    let graph = member_graph(h, members);
+    let groupings: [(&str, Value); 3] = [
+        ("containment", json!({"containment": true})),
+        ("communities", json!({})),
+        ("flat", json!({"communities": 0})),
+    ];
+    let (a, first) = ms_of(|| {
+        s.run_value(&json!({"op": "overview", "graph": graph, "options": groupings[rep % 3].1}))
+    });
+    assert_ok(&a);
+    let mem = mem_of(&mut s);
+    note(
+        &format!("overviewFirst({})", groupings[rep % 3].0),
+        first,
+        mem,
+        json!({"shown": a["overview"]["ids"].as_array().map(Vec::len)}),
+    );
+    for k in 1..=3 {
+        let (name, options) = &groupings[(rep + k) % 3];
+        let (a, ms) = ms_of(|| s.run_value(&json!({"op": "overview", "options": options})));
+        assert_ok(&a);
+        let mem = mem_of(&mut s);
+        note(
+            &format!(
+                "switch({name}, {})",
+                if k < 3 { "first time" } else { "back, cached" }
+            ),
+            ms,
+            mem,
+            json!({"shown": a["overview"]["ids"].as_array().map(Vec::len)}),
+        );
+    }
+    // Expand: one boundary stub of the scope, one hop; evict what it added; a query pivot on a member.
+    let stubs = s.run_value(&json!({"op": "export"}))["snapshot"]["partial"]["stubs"].clone();
+    let subtree = scope["kind"] == "subtree";
+    let stub = stubs.as_array().and_then(|l| {
+        l.iter()
+            .find(|x| {
+                subtree
+                    || x["reasons"]
+                        .as_array()
+                        .is_some_and(|r| r.iter().any(|y| y == "boundary"))
+            })
+            .cloned()
+    });
+    if let Some(stub) = stub {
+        // A subtree grows by `depth` below a stub, a neighbourhood by `hops`.
+        let mut base = json!({"op": "expandScope", "at": [stub["id"]], "revision": 1, "maxDemand": 1_000_000, "layout": "defer", "scene": false});
+        base[if subtree { "depth" } else { "hops" }] = json!(1);
+        let r = serve(&mut s, h, &base, Vec::new(), 0.);
+        assert_ok(&r.answer);
+        let mem = mem_of(&mut s);
+        note(
+            "expandScope",
+            r.engine_ms,
+            mem,
+            json!({"hostMs": r.host_ms, "rounds": r.rounds, "addedNodes": r.answer["added"]["nodes"]}),
+        );
+        let (a, ms) = ms_of(|| {
+            s.run_value(&json!({"op": "evictScope", "keep": [], "layout": "defer", "scene": false}))
+        });
+        assert_ok(&a);
+        let mem = mem_of(&mut s);
+        note(
+            "evictScope",
+            ms,
+            mem,
+            json!({"evicted": a["evicted"].as_array().map(Vec::len)}),
+        );
+    }
+    #[cfg(feature = "query")]
+    {
+        let id = h.nodes[members[(rep * 37 + 11) % members.len()] as usize]
+            .id
+            .replace('\'', "");
+        let r = serve_query(
+            &mut s,
+            h,
+            &format!("MATCH (n {{id: '{id}'}})-[r]-(m) RETURN m.id"),
+        );
+        assert_ok(&r.answer);
+        let mem = mem_of(&mut s);
+        note(
+            "queryPivot",
+            r.engine_ms,
+            mem,
+            json!({"hostMs": r.host_ms, "rounds": r.rounds}),
+        );
+    }
+    Value::Object(phases)
+}
+
+/// #646: time to first lens, to switch, to expand, evict and pivot, and memory per element, on a few scopes of the graph.
+/// Through `EngineSession::run_value` (the session's `dispatch`); the host's block building is timed apart (`hostMs`).
+fn part_lens(c: &Ctx) {
+    let h = &c.h;
+    let mut cases: Vec<(String, Value, Vec<u32>)> = Vec::new();
+    // The largest tree of at most `LENS_MAX` members (default 3,000), one of about a sixth of that, and a 2-hop neighbourhood.
+    let max: u32 = std::env::var("LENS_MAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3_000);
+    for (name, target) in [("subtree", max), ("subtree small", max / 6)] {
+        let pick = h
+            .tree_roots
+            .iter()
+            .copied()
+            .filter(|r| h.sub_size[*r as usize] <= target && h.sub_size[*r as usize] >= 20)
+            .max_by_key(|r| h.sub_size[*r as usize]);
+        if let Some(r) = pick {
+            let m = h.descendants(r, None);
+            cases.push((
+                format!("{name}, {} members", m.len()),
+                json!({"kind": "subtree", "root": h.nodes[r as usize].id}),
+                m,
+            ));
+        }
+    }
+    let mut rng = Rng(646);
+    for _ in 0..20_000 {
+        let a = rng.below(h.nodes.len());
+        if !(3..=6).contains(&h.degree(a)) {
+            continue;
+        }
+        let m = h.within(&[a as u32], 2);
+        if (30..=max as usize).contains(&m.len()) {
+            cases.push((
+                format!("neighbourhood 2 hops, {} members", m.len()),
+                json!({"kind": "neighbourhood", "anchors": [h.nodes[a].id], "hops": 2}),
+                m,
+            ));
+            break;
+        }
+    }
+    for (name, scope, members) in &cases {
+        let runs: Vec<Value> = (0..c.reps)
+            .map(|r| lens_run(h, scope, members, r))
+            .collect();
+        let mut names: Vec<String> = Vec::new();
+        for r in &runs {
+            for k in r.as_object().unwrap().keys() {
+                if !names.contains(k) {
+                    names.push(k.clone());
+                }
+            }
+        }
+        let mut table = serde_json::Map::new();
+        for k in &names {
+            let of = |f: &str| -> Vec<f64> {
+                runs.iter()
+                    .filter_map(|r| r.get(k).and_then(|p| p[f].as_f64()))
+                    .collect()
+            };
+            let mb_total: Vec<f64> = of("memoryTotalBytes")
+                .iter()
+                .map(|b| b / 1048576.)
+                .collect();
+            let mut line = json!({"n": of("ms").len(), "ms": stats(&of("ms")), "bytesPerNode": stats(&of("bytesPerNode")), "memoryTotalMB": stats(&mb_total)});
+            for f in ["hostMs", "firstLensMs", "rounds"] {
+                let v = of(f);
+                if !v.is_empty() {
+                    line[f] = stats(&v);
+                }
+            }
+            table.insert(k.clone(), line);
+        }
+        println!(
+            "{}",
+            json!({"part": "lens", "case": name, "members": members.len(), "reps": c.reps, "load": (load() * 100.).round() / 100., "phases": table})
+        );
+    }
+}
+
 /// The block-building cost of `referenceBlocks` itself (the graph travels in the request), against the indexed host.
 fn part_reference(c: &Ctx) {
     let h = &c.h;
@@ -1948,15 +2323,22 @@ fn ops(reps: usize, parts: &str) {
         .and_then(|s| s.parse().ok())
         .unwrap_or(1.0);
     let t = Instant::now();
-    let h = generate(seed, scale);
+    let graph_file = std::env::var("GRAPH_FILE").ok();
+    let h = match &graph_file {
+        Some(f) => Synth::from_graph(&std::fs::read_to_string(f).expect("GRAPH_FILE is readable")),
+        None => generate(seed, scale),
+    };
     println!(
         "{}",
-        json!({"measure": "environment", "seed": seed, "scale": scale, "reps": reps, "generateS": t.elapsed().as_secs_f64(),
+        json!({"measure": "environment", "graphFile": graph_file.as_deref().map(|f| f.rsplit('/').next().unwrap_or(f)), "nodes": h.nodes.len(), "edges": h.edges.len(), "seed": seed, "scale": scale, "reps": reps, "generateS": t.elapsed().as_secs_f64(),
         "load": load(), "instructionsCounter": instructions().is_some(), "build": if cfg!(debug_assertions) { "debug" } else { "release" }})
     );
     println!("{}", h.shape());
     let c = Ctx { h, reps };
     let want = |p: &str| parts == "all" || parts.split(',').any(|x| x == p);
+    if want("lens") {
+        part_lens(&c);
+    }
     if want("host") {
         part_reference(&c);
     }

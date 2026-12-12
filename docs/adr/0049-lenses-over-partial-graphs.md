@@ -166,7 +166,7 @@ The measures for 0.17:
 - memory per element of the resident structure (ADR 0048's measure) and of the payload cache.
 
 They follow the rules of `benchmarks/` (hardware, build, seed and options recorded; a results file before any figure is stated).
-No budget is set here: a budget needs the baseline, and the baseline is the first step.
+No budget is set here: a budget needs the baseline, and the baseline is the first step. The baseline driver is the part `lens` of `crates/runtime/examples/scopes_memory.rs` (#646, usage in `benchmarks/README.md`).
 
 ## Acceptance (requests and answers)
 
