@@ -666,3 +666,93 @@ another revision, a forged member block) is refused; the session is byte-identic
 `count` as a lower bound, the classification table and `allowPartial` (8c); the exactness rule of `shortestPath` (8d); taint and
 `OPTIONAL MATCH`/`NOT EXISTS` over a partial frontier (8e); `queryWith`, the reach hint, `retain`, the engine-side measurement of
 section 9a and the playground control (8f). No performance claim is made: nothing was measured.
+
+## Addendum 2026-12-12: the first page when the demand is too large
+
+Owner decision 2026-12-12. Provisional, opt-in. A traversal on a scope session whose demand is over `maxDemand` answers
+`demandTooLarge` and no rows. The measurement ([serve-targets-20261212](../../benchmarks/results/serve-targets-20261212.md)) shows it
+for `[*1..3]` from a hub that is not a member (the demand of a later round is thousands of adjacencies). The refusal stays the
+default. With the key below the query returns **the first page** of its answer, marked incomplete, and the client decides whether to
+fetch more. The second page is built here because it is cheap (see "The continuation"); full paging beyond it is the same mechanism
+repeated.
+
+**The request.** `demand: {structure: true, maxDemand: k, onTooLarge: "page"}`. The name follows `expansionTooLarge` and the paging of
+`expandScope` (#584: `limit`, `after`, `page.next`, `page.storeRevision`): `onTooLarge` is the answer to "too large", and `"page"` the
+only value besides the default (`"refuse"`, today's behaviour; any other value is an error). Without the key (or with `"refuse"`) the
+refusal is byte-identical to today's. Two more keys exist only with `onTooLarge: "page"` (else an error): `leftOut` and `after`, below.
+
+**What the first page is.** Rounds run as in 8a (the demand, the host's blocks, the repeat). The one change is in a round whose
+demand `D` (the open ends the run read plus the ids the plan names that are neither known nor certified absent, sorted by id) has
+more than `k` ids: instead of refusing, the engine demands **the first `k` ids of `D` in id order** and puts the others in the
+**left-out set** `L`. `L` travels with the request: the demand answer carries it as `demand.leftOut = {n, ids, storeRevision}` and the
+host sends it back as `demand.leftOut` with the next round (a pure function of the request, as the rest of the protocol). In every later
+round `D` is computed without the ids of `L` (their open ends are still read and are not demanded), cut again to `k` if it is still too
+large, and the cut ids join `L`. The page ends when `D \ L` is empty: **the run on what is loaded is the answer.** So every round
+names at most `k` ids, the rounds of a page are bounded by the walk (the hops of the pattern, `maxHops`) and by the host's own round cap,
+and the page is a deterministic function of the query, the store revision and `k`: the order is the id order, not the order of
+blocks, of rounds or of threads. Left-out ids that the host loaded anyway (padding) are not open any more and do not count.
+
+**Rows and their class.** The rows of the page are those of a run that read open ends (the left-out ones). They are claimed as
+ADR 0044 section 6 and 8a already define, and no more:
+
+- `rows: "subset"` for a monotone plan (`MATCH`, `WHERE` without negation, variable length, `DISTINCT`, projection, `ORDER BY` without
+  `LIMIT`): each row is a true row of the full answer, rows may be missing;
+- `rows: "unknown"` for a plan with an aggregation, `OPTIONAL MATCH`, `LIMIT`, `SKIP` (so `ORDER BY ... LIMIT`), `shortestPath` or an
+  existence test: fewer loaded nodes can change a row or add one. The rows are delivered, flagged, as 8a delivers them over a scan; 8c
+  refuses or demands them. (Same classification as `Anchors::non_monotone`; nothing new is decided.)
+
+**`ORDER BY` and `LIMIT` with pages.** A page of a query with `ORDER BY` is sorted, and a sorted subset when monotone. With a
+`LIMIT` or `SKIP` it is `unknown`: the top rows of a part are not the top rows of the whole, and a later page can reorder them. A page
+is **not a prefix** of the full answer even for a total `ORDER BY` (a later page inserts rows anywhere in the order); only the final,
+complete answer equals the full graph's rows, up to row order and tie-breaks as in 8a. Without a total `ORDER BY` the row order and
+the pick of `LIMIT k` follow the overlay (ids), as in 8a.
+
+**The marker.** An answer from a page that left ids out has, in 8a's `completeness` record:
+
+```
+"completeness": {"complete": false, "reason": "demandSize", "rows": "subset" | "unknown",
+                 "storeRevision": ..., "rounds": r, "loaded": {"nodes": n, "edges": m},
+                 "page": {"n": 1, "limit": k, "left": 2, "leftIds": [first 32 by id],
+                          "next": {"n": 1, "storeRevision": ...}}}
+```
+
+`left` is the number of left-out ids the final run still read as open ends, `leftIds` the first 32. `reason: "demandSize"` is the name
+section 5 already has for "more ids than one round may name". When a scan or an outside property also applies, `reason` names
+the first of `demandSize`, `scan`, `properties` and `rows` takes the weaker class. A run that reads no left-out id is not marked
+(`complete: true` as before); from the second page on a complete answer carries `page: {n, left: 0}` so that a client sees the
+page it ended on. The demand answers of page mode carry `demand.leftOut`.
+
+**The continuation (second page).** `next` is a cursor naming what is left: `{n, storeRevision}`. The client sends the same
+request again with all the blocks it holds and `demand.after: next`. The engine checks the revision, forgets `L`, and the first round's
+demand is the open ends the run reads, which are exactly the ids left out (all else is loaded): the first `k` of them are demanded,
+the rest go to `L`, and the page ends as above, with `n + 1`. A page is therefore the answer for a larger part, **not a disjoint slice**:
+its rows contain the rows of the page before (for a monotone plan, a superset), and the client replaces, not appends. This is cheap
+because it needs no state beyond the blocks the host already holds; it is built now. Paging **beyond** this (a page size apart from
+the demand limit, a cap on blocks per page, partial blocks, a server-held cursor) is not designed here and answers `notYet` where asked.
+
+**Consistency.** A page belongs to one store revision, the session's. `storeRevision` in a request, and the one in `leftOut` and in
+`after`, are compared with the session's as in 8a: another one is `{ok: false, error: "stale", storeRevision}`, rows are never
+derived from a stale cursor, and the client starts again from page 1 at the new revision. A block of another revision is
+`stale` as before. `leftOut` and `after` do not name the query: a client that sends a cursor of another query gets the page of the
+query it sends, correctly marked (it only has a wrong cut). `leftOut` carries every left id, so its size grows with the demand
+(about the id lengths times `D - k`); a cap on the token is open (the measurement records its size).
+
+**Not changed.** The default refusal; the demand without the key; `allowPartial`, `maxRounds` and `maxOverlay` stay refused as
+requests; `explain` with `demand`. Determinism: ids are sorted, no clock, no thread: the answer is identical at any `threads` value and
+the same in native and WASM (the text path takes the same JSON; `tools/platform-parity.mjs` gets a line for it).
+
+**Acceptance criteria** (as `dispatch` requests and answers, committed before the code; `crates/runtime/tests/scope_query_page.rs`, with
+`--features query`). Graph: a member `m`, a hub `H` that is not a member (`m -> H`), `H -> c1..c4`, `ci -> di` (`i` in 1..4); scope
+`neighbourhood` of `m` with 0 hops; `maxDemand: 2`; query `MATCH (n {id:'H'})-[*1..3]->(x) RETURN DISTINCT x.id ORDER BY x.id`.
+The expected values are derived by hand from the graph, not from the engine:
+
+1. Without the key: the round after `H` is loaded answers `{ok: false, error: "demandTooLarge", demandSize: 4, maxDemand: 2}` and no rows.
+2. With `onTooLarge: "page"` the same round answers the demand `["c1","c2"]` with `demand.leftOut.ids == ["c3","c4"]`; the next
+   demands `["d1","d2"]`; then the first page: rows `c1 c2 c3 c4 d1 d2`, `complete: false`, `reason: "demandSize"`,
+   `rows: "subset"`, `page: {n: 1, limit: 2, left: 2, leftIds: ["c3","c4"]}`, `next: {n: 1, storeRevision: 7}`.
+3. The same with `RETURN count(DISTINCT x) AS c` answers the loaded 6 with `rows: "unknown"` (the full answer is 8).
+4. `after: next` demands `["c3","c4"]`, then `["d3","d4"]`; the final answer has rows `c1..c4 d1..d4`, `complete: true`,
+   `page: {n: 2, left: 0}`, equal to the full graph's rows (the same query on a full session).
+5. `after` or `leftOut` with a `storeRevision` other than the session's: `stale`, no rows. `after` without `onTooLarge`: an error.
+6. The answers are the same for reversed and padded blocks, for `threads` 1 and 4, and as text and as value.
+7. Native equals WASM: a line in `tools/platform-parity.mjs` (the scope session section of that script has the frontier query).
