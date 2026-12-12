@@ -1514,6 +1514,8 @@ pub(crate) fn defer_import(
 pub(crate) fn defer_prepared(mut prepared: PreparedImport) -> (Snapshot, deferred::Initial) {
     let laid_out = prepared.take_laid_out();
     let snapshot = prepared.placeholder(laid_out);
+    // (#583) The placeholder holds the whole graph (chunked); the prepared import does not hold it a second time.
+    prepared.release_whole();
     (snapshot, deferred::Initial { prepared })
 }
 
@@ -1576,6 +1578,8 @@ pub(crate) struct Bounds {
     pub whole: usize,
     pub full: std::sync::Arc<Graph>,
     pub limit: usize,
+    /// (#583) `full` was let go (`release_whole`) and is a shell until `restore_whole` takes the graph back.
+    pub released: bool,
 }
 
 impl Bounds {
@@ -1606,6 +1610,53 @@ impl PreparedImport {
         match self {
             PreparedImport::Projected { projected, .. } => *projected = graph,
             PreparedImport::Plain { graph: slot, .. } => *slot = graph,
+        }
+    }
+
+    /// (#583) Lets go of the whole graph of a bounded import (the pending first layout of a session holds it in the placeholder
+    /// snapshot, chunked, and the import would hold it flat as well: the structure twice until the first layout).
+    pub(crate) fn release_whole(&mut self) {
+        // With `detailSecondGate: simplify` the retry record holds the same graph (`Retry.graph`): letting `full` go would free
+        // nothing and the first layout would then copy the graph again, so such an import keeps it (a limit, noted in the
+        // results file of #583).
+        if self.retry().is_some() {
+            return;
+        }
+        if let Some(bounds) = self.bounds_mut() {
+            bounds.full = std::sync::Arc::new(bounds.full.shell());
+            bounds.released = true;
+        }
+    }
+
+    /// (#583) Takes the whole graph back from the placeholder (`release_whole`), for the first layout, which records it in the
+    /// snapshot it makes (moved into chunks there: the flat copy is gone again when the layout is made).
+    pub(crate) fn restore_whole(&mut self, whole: Option<&arqlet_model::SourceGraph>) {
+        if let Some(bounds) = self.bounds_mut().filter(|b| b.released) {
+            debug_assert!(
+                whole.is_some(),
+                "a bounded placeholder holds the whole graph"
+            );
+            if let Some(whole) = whole {
+                bounds.full = std::sync::Arc::new(whole.to_graph());
+                bounds.released = false;
+            }
+        }
+    }
+
+    /// (#583) The whole graph a bounded import holds flat (`release_whole` lets it go); `None` for an import without a bound.
+    pub(crate) fn held_whole(&self) -> Option<&Graph> {
+        match self {
+            PreparedImport::Projected { bounded, .. } | PreparedImport::Plain { bounded, .. } => {
+                bounded.as_ref().map(|b| &*b.full)
+            }
+        }
+    }
+
+    fn bounds_mut(&mut self) -> Option<&mut Bounds> {
+        match self {
+            PreparedImport::Projected { bounded, .. } | PreparedImport::Plain { bounded, .. } => {
+                bounded.as_mut()
+            }
         }
     }
 
@@ -2127,7 +2178,12 @@ fn prepare_selection(
         full = Some(graph_in.clone());
         owned = Some(graph);
     }
-    let bounded = full.map(|full| Bounds { whole, full, limit });
+    let bounded = full.map(|full| Bounds {
+        whole,
+        full,
+        limit,
+        released: false,
+    });
     // Experimental (global layering, iteration 1): within a node budget the first view collapses containers, the
     // outermost first, and a collapsed container takes the size estimated from its content. A grouping priority other
     // than the parent hierarchy (ADR 0022, M1) projects another tree, so it takes this path too.
