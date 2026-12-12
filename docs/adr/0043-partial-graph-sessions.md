@@ -824,3 +824,42 @@ refreshes a session opened at 7.
 **Also required.** The answer of every case above is the same text natively, in the WASM engine and through the Node adapter (the line
 "scope refresh" of `tools/platform-parity.mjs`). Default answers and snapshots without a scope are unchanged (the operation is new and a
 request without a scope session is an error). `expandScope` after a refresh works on the new revision (a block read at 7 is `stale`).
+
+#### refreshScope: as built
+
+Built as the criteria say, with these decisions and corrections (the acceptance tests are `crates/runtime/tests/scope_refresh.rs`, the parity line
+"scope refresh"; code: `crates/runtime/src/scope/refresh.rs` for the pure resolution, `EngineSession::refresh_scope`):
+
+- **Resolution.** The declared scope (`partial.scope`, canonical) is resolved again by the same traversal and the same demand as `openScope`, from the
+  blocks of the request read at `storeRevision`. The first round names the anchors (or the kinds, or the root), the next rounds the members the new
+  revision reaches, so a node that joined is found and one that left is not demanded. The engine does not re-demand the old members as a list: the
+  traversal is what finds the new member set, and it is the oracle's. A block of another revision than `storeRevision` is `stale` (the answer carries
+  the revision the session still reads), torn blocks are `blockMismatch`, a removed anchor `unknownAnchor`, a demand over `maxDemand`
+  `demandTooLarge`, a declared scope over the session's `budget` is `budget` with the sizes (as `openScope`); the session is not touched by any of them.
+- **The difference** is `diff::compare` of the members the session holds against the new members (what the `diff` operation says): nodes and edges
+  added, removed and changed (kind, label, parent, shape; kind, ends, weight), applied as one `patch` through the patch path. A difference that a
+  patch cannot say, or `layout: "fresh"`, imports the new members (`options`, `scene` and `nextMark` as for `expandScope`). Cost: the resolution is
+  proportional to the declared scope (it reads its blocks once, as opening does), the apply to the difference. The answer says `diff` counts.
+- **Revisions.** The store revision becomes `storeRevision` and `previousStoreRevision` names the old one. The session revision moves by one when a node or
+  an edge of the canonical graph changed (patch path). A change only in the open ends (stubs, boundary, `reparented`) leaves the graph's revision
+  as it is (an empty patch does not make one): the answer says `changed: true`, carries the scene (unless `scene: false`) and the new records, and the
+  log is cleared. When nothing changed at all (a change outside the scope) the session keeps its revision, layout version and scene, reads at the
+  new store revision, and `changed` is `false`. The same `storeRevision` as the session's is nothing to do (`refreshed: false`, blocks ignored, log
+  untouched). Revisions are opaque: only equality is judged, so a refresh to an "older" revision is a refresh to it (criterion B4 is read that way).
+- **Layout rule.** `layout: "fresh"`: the scene equals a scope opened fresh with the same options, byte for byte (tested). The patch path keeps the
+  drawing's own state: the same nodes, routes and open ends as a fresh session, geometry (bends, bounds) and the order of lists that the patch path
+  appends to may differ; every other read is equal. With a deferred layout pending, the patch path leaves it pending as `patch` does.
+- **Expansions and evictions are forgotten** (E2): the refreshed session is the declared scope at the new revision, `partial.expansions` and
+  `partial.evictions` are empty, and `released` lists the members that are no longer members (nodes that the store removed and nodes that had joined by
+  an expansion, which the answer cannot tell apart). The budget stays. A host that wants the expansion again expands again; replaying them is open.
+- **The change log is cleared** whenever the store revision moves, also when nothing else changed, because a replica holds the scope record of the
+  old revision (criterion E3 said "left alone" for `changed: false`; corrected). A replica resyncs from `export`; an exported snapshot after a refresh equals
+  a fresh session's in `partial`.
+- **Corrections to the criteria above.** D2 (a batch is open) cannot happen: a scope session refuses `batch begin`, and a batch begun before
+  `openScope` refuses it; the check is not built. A2's "revision moved by exactly one" holds when a member or an internal edge changed; see Revisions.
+- **Deployment modes.** A session operation through `dispatch` like `expandScope`: the stateless operation answers `error: "session"`; native,
+  WASM and the Node adapter answer the same bytes (`tools/platform-parity.mjs`). The playground backend lists it in `OPERATIONS`.
+  `session.refreshScope(storeRevision, options?, init?)` and `refreshScopeWith(storeRevision, options, loadBlocks, init?)` of the engine client.
+  Recovery does not replay it (a scope session is opened again from the host's blocks, as for `openScope`).
+- **Not built:** replaying expansions, a refresh by `changesSince` of the store (the host sends blocks), a diff that skips the traversal when the
+  host says nothing near the scope changed.

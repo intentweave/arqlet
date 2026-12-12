@@ -208,7 +208,7 @@ const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', '
 const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'import', 'load', 'queryWrite']);
 // Provisional (#448): the fields of a scope answer that the session result carries besides `snapshot`.
 const SCOPE_FIELDS = ['scope', 'scopeKey', 'storeRevision', 'completeness', 'stubs', 'boundary', 'boundaryCounts', 'reparented',
-  'rounds', 'expanded', 'added'];
+  'rounds', 'expanded', 'added', 'refreshed', 'changed', 'previousStoreRevision', 'diff', 'released'];
 const scopeFieldsOf = answer => Object.fromEntries(SCOPE_FIELDS.filter(key => answer[key] !== undefined).map(key => [key, answer[key]]));
 // The most rounds `openScopeWith` and `expandScopeWith` take by default: a scope of `h` hops needs `h + 1` (at most 17).
 const DEFAULT_MAX_ROUNDS = 20;
@@ -353,7 +353,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     if (op === 'queryWrite' && answer.applied !== true) return;
     if (op === 'keep' && Number.isSafeInteger(answer.mark)) rec.mark = Math.max(rec.mark, answer.mark);
     // Provisional (#448): a scope session is rebuilt from blocks the host holds, not from a graph; recovery does not replay it.
-    if (op === 'openScope' || op === 'expandScope') {
+    if (op === 'openScope' || op === 'expandScope' || op === 'refreshScope') {
       rec.base = null;
       rec.journal = [];
       rec.bytes = 0;
@@ -569,7 +569,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       // Provisional (#497): what a `batch` request answers (the commit's net change, the open batch's counts).
       ...(answer.batch !== undefined ? {batch: answer.batch} : {}),
       // Provisional (#448, ADR 0043): what `openScope` (with `open`) and `expandScope` answer besides the state.
-      ...(answer.scopeKey !== undefined || answer.expanded !== undefined ? scopeFieldsOf(answer) : {})};
+      ...(answer.scopeKey !== undefined || answer.expanded !== undefined || answer.refreshed !== undefined ? scopeFieldsOf(answer) : {})};
   };
 
   // Takes the checkpoint (`rec.base`): the engine's state as a snapshot, lean when this side holds the source graph (then
@@ -751,6 +751,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     const {signal} = init;
     if (!resident) return Promise.resolve({ok: false, error: 'expandScope needs a resident session'});
     return enqueue(() => send(scopeRequest('expandScope', options, init), {signal}));
+  };
+  const refreshScope = (storeRevision, options = {}, init = {}) => {
+    const {signal} = init;
+    if (!resident) return Promise.resolve({ok: false, error: 'refreshScope needs a resident session'});
+    return enqueue(() => send(scopeRequest('refreshScope', {...options, storeRevision}, init), {signal}));
   };
 
   return {
@@ -1113,6 +1118,19 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * names only nodes that are not members yet; `expandScopeWith` runs the loop.
      */
     expandScope,
+
+    /**
+     * Provisional (#585): brings the scope of this session to a newer store revision by diff (`refreshScope`): `storeRevision`
+     * is the revision the blocks were read at; `options`: `{layout?, options?, scene?}`. The declared scope is demanded again at
+     * the new revision and the difference is applied as one change (the expansions and evictions are forgotten); the change log
+     * is cleared, so a replica resyncs. A refusal changes nothing; `refreshScopeWith` runs the demand loop.
+     */
+    refreshScope,
+
+    /** Provisional (#585): `refreshScope` with the demand loop run against `loadBlocks`, as `openScopeWith`. */
+    refreshScopeWith(storeRevision, options, loadBlocks, init = {}) {
+      return driveScope(round => refreshScope(storeRevision, options, {...init, ...round}), loadBlocks, {revision: storeRevision, ...init});
+    },
 
     /** Provisional (#448): `expandScope` with the demand loop run against `loadBlocks`, as `openScopeWith`. */
     expandScopeWith(options, loadBlocks, init = {}) {

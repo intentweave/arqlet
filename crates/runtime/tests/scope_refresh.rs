@@ -263,9 +263,16 @@ fn bare(mut v: Value) -> Value {
         Value::Object(m) => {
             m.remove("bounds");
             m.remove("length");
+            m.remove("bends");
             m.values_mut().for_each(|x| *x = bare(x.take()));
         }
-        Value::Array(l) => l.iter_mut().for_each(|x| *x = bare(x.take())),
+        Value::Array(l) => {
+            l.iter_mut().for_each(|x| *x = bare(x.take()));
+            // The patch path keeps the earlier order and appends what is new; the lists of ids are read as sets.
+            if l.iter().all(Value::is_string) {
+                l.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            }
+        }
         _ => {}
     }
     v
@@ -362,7 +369,13 @@ fn check(scope: &Value, changes: &[(&str, Change)]) {
             assert_eq!(answer["refreshed"], true, "{what}: {answer}");
             assert_eq!(answer["previousStoreRevision"], OLD, "{what}");
             assert_equals_fresh(&mut s, &answer, &g1, scope, &drawn(), fresh, &what);
-            if !fresh && answer["changed"] == true {
+            // One revision when the canonical graph changed; a change of the open ends alone leaves the graph's revision as it is.
+            let graph_changed = ["nodes", "edges"].iter().any(|k| {
+                answer["diff"][k]
+                    .as_object()
+                    .is_some_and(|c| c.values().any(|n| n != 0))
+            });
+            if !fresh && graph_changed {
                 assert_eq!(
                     answer["revision"].as_u64().unwrap(),
                     before + 1,
@@ -666,7 +679,7 @@ fn d1_a_pending_layout_stays_pending_and_a_fresh_refresh_replaces_it() {
 fn d2_a_session_that_is_not_on_a_scope_and_the_stateless_operation_refuse() {
     let mut plain = EngineSession::default();
     assert_eq!(
-        plain.run_value(&json!({"op": "import", "graph": graph(), "limit": 100}))["ok"],
+        plain.run_value(&json!({"op": "import", "graph": {"nodes": [node("a", "k", None)], "edges": []}, "limit": 100}))["ok"],
         true
     );
     let answer = plain.run_value(&json!({"op": "refreshScope", "storeRevision": NEW}));
@@ -796,7 +809,8 @@ fn e3_the_change_log_is_cleared_by_a_change_and_left_alone_by_none() {
         assert_eq!(refresh(&mut s, &g1, extra)["changed"], true);
         let after = s.run_value(&json!({"op": "changesSince", "sequence": since}));
         assert_eq!(after["resync"], true, "fresh {fresh}: {after}");
-        // A refresh that changes nothing in the scope leaves the log alone.
+        // A refresh that changes nothing in the scope moves the store revision of the record, so a replica resyncs too; the
+        // same revision again is nothing to do and leaves the log alone.
         let head = s.run_value(&json!({"op": "changesSince", "sequence": 0}))["sequence"]
             .as_u64()
             .unwrap();
@@ -809,6 +823,13 @@ fn e3_the_change_log_is_cleared_by_a_change_and_left_alone_by_none() {
             9,
         );
         assert_eq!(r["changed"], false, "{r}");
+        let r = s.run_value(&json!({"op": "changesSince", "sequence": head}));
+        assert_eq!(r["resync"], true, "{r}");
+        let head = s.run_value(&json!({"op": "changesSince", "sequence": 0}))["sequence"]
+            .as_u64()
+            .unwrap();
+        let same = s.run_value(&json!({"op": "refreshScope", "storeRevision": 9}));
+        assert_eq!(same["refreshed"], false, "{same}");
         let r = s.run_value(&json!({"op": "changesSince", "sequence": head}));
         assert!(r.get("resync").is_none(), "{r}");
     }

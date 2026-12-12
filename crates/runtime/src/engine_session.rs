@@ -778,7 +778,7 @@ impl EngineSession {
             pending: self.pending.clone(),
             next_mark: self.next_mark,
             // Taken, not cloned: a cloned copy would double the memory of a session near its cap. `capped` puts it back.
-            kept: matches!(op, "import" | "load" | "expandScope")
+            kept: matches!(op, "import" | "load" | "expandScope" | "refreshScope")
                 .then(|| std::mem::take(&mut self.kept)),
             partial: self.partial.clone(),
             view_mark: self.view_mark.clone(),
@@ -1602,7 +1602,7 @@ impl EngineSession {
         }
         // Provisional (#448, step 2): a request for another store revision than the scope was read at is refused, and the reads
         // that the cut can affect say what it cut.
-        if let Some(partial) = &self.partial {
+        if let Some(partial) = self.partial.as_ref().filter(|_| v["op"] != "refreshScope") {
             if let Err(error) = crate::scope::check_store_revision(partial, v) {
                 return json!({"ok": false, "error": "stale", "message": error, "storeRevision": partial.store_revision});
             }
@@ -1847,6 +1847,133 @@ impl EngineSession {
         if let Some(budget) = &p.budget {
             answer["budget"] = budget.clone();
         }
+        Ok(answer)
+    }
+
+    /// Provisional (#585): `refreshScope` brings a scope session to a newer store revision by diff. Request: `storeRevision` (the
+    /// revision the blocks were read at, required), `blocks`, `round` and `maxDemand` as `openScope`, `layout` (`"patch"`, the
+    /// default, or `"fresh"`), `options` (with a fresh layout, as the import takes them), `scene`, `expectedRevision` and
+    /// `expectedLayoutVersion`. The declared scope is resolved again from the blocks (the demand names its anchors, then the
+    /// members the new revision reaches), compared with the members the session holds, and the difference is applied as one
+    /// change: through the patch path, or, with `layout: "fresh"` (or when the difference cannot be said as a patch), through the
+    /// import of the new members. The stubs, boundary and completeness are those of the new scope; the expansions and evictions are
+    /// forgotten (the session is the declared scope at the new revision); the change log is cleared. A request that needs blocks
+    /// is answered with the demand, and every refusal leaves the session as it was. The same store revision is nothing to do.
+    fn refresh_scope(&mut self, v: &Value) -> Result<Value, String> {
+        let Some(partial) = self.partial.clone() else {
+            return Err("refreshScope needs a scope session (openScope with open: true)".into());
+        };
+        let fresh = match v.get("layout").and_then(Value::as_str) {
+            None | Some("patch") => false,
+            Some("fresh") => true,
+            Some(other) => {
+                return Err(format!(
+                    "refreshScope: layout must be \"patch\" or \"fresh\", not {other:?}"
+                ))
+            }
+        };
+        crate::diff::check_expected(v, self.current()?, None, None)?;
+        let scope_record = |answer: &mut Value, p: &arqlet_model::PartialScope, rounds: u64| {
+            answer["scope"] = p.scope.clone();
+            answer["scopeKey"] = json!(p.scope_key);
+            answer["storeRevision"] = p.store_revision.clone();
+            answer["completeness"] = crate::scope::expand::completeness_of(p);
+            answer["stubs"] = json!(p.stubs);
+            answer["boundary"] = json!(p.boundary);
+            answer["boundaryCounts"] = json!(crate::scope::expand::counts_of(p));
+            answer["reparented"] = json!(p.reparented);
+            answer["rounds"] = json!(rounds);
+            if let Some(budget) = &p.budget {
+                answer["budget"] = budget.clone();
+            }
+        };
+        if v.get("storeRevision") == Some(&partial.store_revision) {
+            let current = self.current()?;
+            let mut answer = json!({"ok": true, "refreshed": false, "changed": false,
+                "revision": current.revision, "layoutVersion": current.layout_version});
+            scope_record(&mut answer, &partial, 0);
+            return Ok(answer);
+        }
+        let refreshed = match crate::scope::refresh::refresh(&partial, v) {
+            Ok(refreshed) => refreshed,
+            Err(refusal) => return Ok(refusal),
+        };
+        let (members, _) = crate::diff::revision_of(&refreshed.graph)?;
+        let current = self.current()?;
+        let diff = crate::diff::compare(current, &members, 0);
+        let (revision, layout_version) = (current.revision, current.layout_version);
+        let held = current.source_graph.as_deref().unwrap_or(&current.graph);
+        let kept: std::collections::BTreeSet<&str> =
+            members.nodes.iter().map(|n| n.id.as_str()).collect();
+        let released: Vec<&str> = held
+            .nodes
+            .iter()
+            .map(|n| n.id.as_str())
+            .filter(|id| !kept.contains(id))
+            .collect();
+        let new = &refreshed.partial;
+        let record_same = new.stubs == partial.stubs
+            && new.boundary == partial.boundary
+            && new.reparented == partial.reparented;
+        let history = !partial.expansions.is_empty() || !partial.evictions.is_empty();
+        let mut answer = if diff.is_empty() && record_same && !history && !fresh {
+            // Nothing the session draws changed: only the revision it reads at. A replica must still resync (its record is older).
+            self.partial = Some(std::sync::Arc::new(new.clone()));
+            self.log.clear();
+            json!({"ok": true, "refreshed": true, "changed": false,
+                "revision": revision, "layoutVersion": layout_version})
+        } else {
+            let counts = json!({
+                "nodes": {"added": diff.nodes_added, "removed": diff.nodes_removed, "changed": diff.nodes_changed},
+                "edges": {"added": diff.edges_added, "removed": diff.edges_removed, "changed": diff.edges_changed}});
+            let released = history.then(|| json!(released));
+            let before = self.partial.replace(std::sync::Arc::new(new.clone()));
+            let applied = if fresh || !diff.expressible() {
+                let mut import = json!({"op": "import", "graph": refreshed.graph, "limit": members.nodes.len().max(1)});
+                for key in ["options", "scene", "nextMark"] {
+                    if let Some(value) = v.get(key) {
+                        import[key] = value.clone();
+                    }
+                }
+                // `import` makes the session ordinary again: the new scope goes back in.
+                self.answer(&import).inspect(|_| {
+                    self.partial = Some(std::sync::Arc::new(new.clone()));
+                })
+            } else {
+                let mut request = json!({"op": "patch", "patch": diff.patch});
+                for key in ["scene", "expectedRevision", "expectedLayoutVersion"] {
+                    if let Some(value) = v.get(key) {
+                        request[key] = value.clone();
+                    }
+                }
+                let done = self.edit(&request, v["scene"].as_bool() != Some(false));
+                if done.is_ok() {
+                    // As the `patch` operation: the content marks follow the new members, and a replica behind the log resyncs.
+                    self.structure_changed(&request["patch"]);
+                }
+                done
+            };
+            let mut answer = match applied {
+                Ok(answer) => answer,
+                Err(error) => {
+                    self.partial = before;
+                    return Err(error);
+                }
+            };
+            self.log.clear();
+            answer["changed"] = json!(true);
+            answer["refreshed"] = json!(true);
+            answer["diff"] = counts;
+            if let Some(released) = released {
+                answer["released"] = released;
+            }
+            if let Some(size) = &refreshed.size {
+                answer["scopeSize"] = size.json();
+            }
+            answer
+        };
+        answer["previousStoreRevision"] = partial.store_revision.clone();
+        scope_record(&mut answer, new, refreshed.rounds);
         Ok(answer)
     }
 
@@ -2323,6 +2450,7 @@ impl EngineSession {
         match v["op"].as_str() {
             Some("openScope") if v["open"].as_bool() == Some(true) => self.open_scope(v),
             Some("expandScope") => self.expand_scope(v),
+            Some("refreshScope") => self.refresh_scope(v),
             // Provisional (#590): the byte cap of the session.
             Some("sessionLimit") => self.session_limit(v),
             Some("evictScope") => self.evict_scope(v),
@@ -4149,7 +4277,7 @@ fn moves_revision(op: Option<&str>, action: impl FnOnce() -> Option<String>) -> 
     match op {
         Some(
             "import" | "load" | "patch" | "change" | "diff" | "queryWrite" | "expandScope"
-            | "evictScope",
+            | "refreshScope" | "evictScope",
         ) => true,
         Some("batch") => !matches!(action().as_deref(), Some("write" | "abort")),
         _ => false,

@@ -196,3 +196,26 @@ test('a throwing loadBlocks is an answer, not a rejection; the signal reaches it
   assert.equal(aborted.cancelled, true);
   assert.equal(session.snapshot, null);
 });
+
+test('refreshScopeWith brings the session to a newer store revision, as a scope opened there', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  const {loadBlocks} = host(engine);
+  assert.equal((await session.openScopeWith(scope, loadBlocks, {revision, options})).ok, true);
+  // At revision 4 the store has a new edge c-f (f becomes a stub) and one edge b-c less.
+  const next = {...graph, edges: [...graph.edges.filter(e => e.id !== 'e6'), {id: 'e7', kind: 'calls', source: 'c', target: 'f'}]};
+  const nextBlocks = async demand => engine({op: 'referenceBlocks', graph: next, revision: 4, demands: demand.blocks});
+  // Blocks of the old revision are refused as stale and change nothing.
+  const stale = await session.refreshScopeWith(4, undefined, loadBlocks);
+  assert.deepEqual([stale.ok, stale.error], [false, 'stale']);
+  const refreshed = await session.refreshScopeWith(4, undefined, nextBlocks);
+  assert.equal(refreshed.ok, true, JSON.stringify(refreshed));
+  assert.equal(refreshed.refreshed, true);
+  assert.equal(refreshed.previousStoreRevision, revision);
+  assert.equal(refreshed.storeRevision, 4);
+  assert.deepEqual(sorted(refreshed.stubs.map(s => s.id)), ['a', 'e', 'f']);
+  const again = await session.refreshScope(4);
+  assert.deepEqual([again.ok, again.refreshed, again.changed], [true, false, false]);
+  const stateless = await engine({op: 'refreshScope', storeRevision: 5});
+  assert.equal(stateless.error, 'session');
+});
