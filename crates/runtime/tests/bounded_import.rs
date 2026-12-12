@@ -730,3 +730,95 @@ fn a_bounded_patch_is_laid_out_as_the_unbounded_twin_of_its_selection() {
     assert!(b["routes"] == t["routes"], "routes");
     assert_eq!(b["fullGraph"]["nodes"].as_array().unwrap().len(), 239);
 }
+
+/// #583 lever 2: a bounded import that left its first layout for later holds the whole graph once (the placeholder's chunks),
+/// not a second time as the flat graph its pending layout was prepared with. The first layout takes the whole graph back from
+/// the placeholder and gives the scene and the snapshot an immediate import gives.
+#[test]
+fn a_pending_first_layout_does_not_hold_the_whole_graph_twice() {
+    let graph = many_roots(GRAPH.0, GRAPH.1);
+    let (mut deferred, _) = import(&graph, 60, json!({"layout": "defer"}));
+    assert!(deferred.layout_pending());
+    let m = ok(deferred.run_value(&json!({"op": "memory"})));
+    let full = m["parts"]["fullGraph"].as_u64().unwrap();
+    let pending = m["parts"]["pendingImport"].as_u64().unwrap();
+    assert!(
+        pending * 20 < full,
+        "pending import {pending} B beside the whole graph {full} B"
+    );
+    // A read that needs no drawing does not bring it back.
+    ok(deferred.run_value(&json!({"op": "neighbourhood", "nodeId": "p39f4", "hops": 2})));
+    assert!(deferred.layout_pending());
+    // The first view: the same scene, snapshot and whole graph as an immediate import.
+    let (mut immediate, _) = import(&graph, 60, json!({}));
+    let a = ok(deferred.run_value(&json!({"op": "scene"})));
+    let b = ok(immediate.run_value(&json!({"op": "scene"})));
+    assert_eq!(a["scene"], b["scene"]);
+    let (a, b) = (export(&mut deferred), export(&mut immediate));
+    assert_eq!(a["fullGraph"], b["fullGraph"]);
+    assert_eq!(a["fullGraph"]["nodes"].as_array().unwrap().len(), 240);
+    let m = ok(deferred.run_value(&json!({"op": "memory"})));
+    assert!(m["parts"].get("pendingImport").is_none());
+}
+
+/// A graph with what the whole graph's `rest` holds beside nodes and edges: ports and their bindings, a bus, memberships and an
+/// edge without a target (a repeated node id is refused by validation, so the chunks' round trip covers it in the model).
+fn with_rest(graph: &Value) -> Value {
+    let mut g = graph.clone();
+    g["ports"] = json!([
+        {"id": "p0f1.out", "nodeId": "p0f1", "side": "right", "offset": 0.5},
+        {"id": "p0f2.in", "nodeId": "p0f2", "side": "left", "offset": 0.5}
+    ]);
+    g["edgePorts"] = json!([{"edgeId": "c0-2", "sourcePort": "p0f1.out", "targetPort": "p0f2.in"}]);
+    g["buses"] = json!([{"id": "bus", "edges": ["c1-2", "c1-3"]}]);
+    g["memberships"] = json!({"dimensions": [{"id": "team", "groups": [
+        {"id": "red", "members": ["p1f1", "p2f1", "p39f1"]}]}]});
+    g["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "open", "kind": "calls", "source": "p3f1"}));
+    g
+}
+
+/// #583 lever 2: the first layout of a deferred import takes the whole graph back from the placeholder; on a graph with ports,
+/// bindings, a bus, memberships and an open edge, the snapshot (the export) is the immediate import's, not only its scene.
+#[test]
+fn a_deferred_import_of_a_graph_with_ports_and_buses_equals_an_immediate_one() {
+    let graph = with_rest(&many_roots(GRAPH.0, GRAPH.1));
+    let (mut deferred, _) = import(&graph, 60, json!({"layout": "defer"}));
+    let (mut immediate, _) = import(&graph, 60, json!({}));
+    assert!(deferred.layout_pending());
+    let a = ok(deferred.run_value(&json!({"op": "scene"})));
+    let b = ok(immediate.run_value(&json!({"op": "scene"})));
+    assert_eq!(a["scene"], b["scene"]);
+    let (a, b) = (export(&mut deferred), export(&mut immediate));
+    assert_eq!(a["fullGraph"], b["fullGraph"]);
+    assert_eq!(a["fullGraph"]["ports"].as_array().map(Vec::len), Some(2));
+    assert_eq!(a["fullGraph"]["buses"].as_array().map(Vec::len), Some(1));
+    assert_eq!(a, b, "the whole snapshot");
+}
+
+/// The same with a patch before the first layout: the layout is made from the placeholder's patched graph, and the snapshot
+/// keeps the patched whole graph.
+#[test]
+fn a_patch_before_the_first_layout_keeps_the_patched_whole_graph() {
+    let graph = with_rest(&many_roots(GRAPH.0, GRAPH.1));
+    let patch = json!({
+        "removeNodes": ["p39f4"],
+        "nodes": [{"id": "new", "kind": "fn", "label": "new", "parentId": "p38"}],
+        "edges": [{"id": "e-new", "kind": "calls", "source": "p38f1", "target": "new"}],
+    });
+    let (mut deferred, _) = import(&graph, 60, json!({"layout": "defer"}));
+    ok(deferred
+        .run_value(&json!({"op": "patch", "patch": patch, "layout": "defer", "scene": false})));
+    assert!(deferred.layout_pending());
+    let (mut immediate, _) = import(&graph, 60, json!({}));
+    ok(immediate.run_value(&json!({"op": "patch", "patch": patch, "scene": false})));
+    ok(deferred.run_value(&json!({"op": "scene"})));
+    let (a, b) = (export(&mut deferred), export(&mut immediate));
+    assert_eq!(a["fullGraph"], b["fullGraph"]);
+    assert_eq!(a["sourceGraph"], b["sourceGraph"]);
+    assert_eq!(a["revision"], b["revision"]);
+    assert_eq!(a["fullGraph"]["nodes"].as_array().unwrap().len(), 240);
+    assert!(!deferred.layout_pending());
+}
