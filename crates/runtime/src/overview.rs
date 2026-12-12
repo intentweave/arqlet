@@ -19,6 +19,7 @@ mod derived;
 mod export;
 pub use derived::RevisionDerived;
 pub use export::{DerivedExport, ExportReport, PICTURE_NODES};
+mod color;
 mod cut;
 mod naming;
 mod reads;
@@ -63,6 +64,14 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             // Provisional (#296): how a community is named; read again by `lay_out`.
             "naming" => {
                 naming::rule_of(v)?;
+            }
+            // Provisional (#296, section 17): read again by `lay_out`; labels only, so not in the hierarchy key.
+            "colorBy" => {
+                color::source_of(v)?;
+            }
+            // Provisional (#296, section 17): purity of the clusters under the naming rule's partition.
+            "purity" => {
+                color::purity_of(v)?;
             }
             // Provisional (#355): read by `hierarchy_of`, with the groups.
             "compressGroups" => {
@@ -1526,6 +1535,9 @@ fn lay_out(
             overview::cut::REST_ID
         ));
     }
+    // Provisional (#296): computed on the hierarchy before a budget wraps and cuts it.
+    let colored = color::of(v, h, source)?;
+    let uncut = h;
     let h = match cutting.as_ref().and_then(|c| c.wrapped(h)) {
         Some(w) => {
             wrapped = w;
@@ -1851,6 +1863,8 @@ fn lay_out(
         shown_by,
         references,
         ignored_counts: None,
+        colors: None,
+        purity: None,
         cut: None,
         version: None,
         hint: None,
@@ -1860,6 +1874,9 @@ fn lay_out(
     }
     // The nodes the budget left out leave the answer; a session keeps the places of all of them (radius -1 for those).
     let full = plan.map(|plan| plan.apply(&mut overview, h, levels.len(), edge_data));
+    if let Some(colored) = colored {
+        colored.place(&mut overview, uncut, full.is_some());
+    }
     if leaf_box.is_some() {
         merge_parallel_edges(&mut overview);
     }
@@ -1918,6 +1935,11 @@ fn merge_parallel_edges(o: &mut Overview) {
 fn positions_only(v: &Value) -> bool {
     v["positionsOnly"].as_bool() == Some(true)
         && v["shownBy"].as_bool() != Some(true)
+        // The values depend on the request's source (section 17), as the mapping of `shownBy` does.
+        && v["options"].get("colorBy").is_none_or(Value::is_null)
+        && v["options"]
+            .get("purity")
+            .is_none_or(|p| p.is_null() || p == &Value::Bool(false))
         && v.get("focus").is_none_or(Value::is_null)
 }
 

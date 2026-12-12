@@ -4743,6 +4743,16 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub ignored_counts: Option<OverviewIgnoredCounts>,
+    /// Provisional (#296, ADR 0034 section 17), for a request with `options.colorBy`: each node's group in a second partition
+    /// (labels only; the places come from the clustering, and the viewer chooses colours).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub colors: Option<OverviewColors>,
+    /// Provisional (#296, ADR 0034 section 17), for a request with `options.colorBy`, or with `options.purity: true` and a `naming`
+    /// rule that is a partition (`parent`, `property:<key>`): how pure each cluster is in that partition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub purity: Option<OverviewPurity>,
     /// Provisional (#490), for a request with `nodeBudget`: what the budget left out. The arrays above hold only what is shown;
     /// a collapsed container is one disc, and `expand` (by its id) opens it in a later request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4824,6 +4834,34 @@ pub struct OverviewCut {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub expand_ignored: Vec<String>,
+}
+
+/// Provisional (#296, ADR 0034 section 17): the values of a second partition (`Overview::colors`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewColors {
+    /// The request's `colorBy` (`kind`, `depth:<k>` or `dimension:<id>`). An empty kind is no value; a node that several groups of
+    /// a dimension list takes the first declared group.
+    pub source: String,
+    /// The values in byte order of their text: the table `color` indexes. In a `nodeBudget` answer only the values the shown nodes
+    /// use (compare with the uncut answer by text, not by index).
+    pub values: Vec<String>,
+    /// Per node (indexed as `ids`), the index into `values`, or -1 for none. A cluster has the most common value of its members.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub color: Vec<i64>,
+}
+
+/// Provisional (#296, ADR 0034 section 17): the share of the most common value among each cluster's members (`Overview::purity`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewPurity {
+    /// `colorBy`'s text, else `naming:` and the naming rule (`naming:parent`, `naming:property:<key>`).
+    pub source: String,
+    /// Per node (indexed as `ids`): for a cluster the share in [0, 1] (rounded to hundredths, members without a value count in the
+    /// total only), -1 for every other node.
+    pub share: Vec<f64>,
 }
 
 /// Provisional (ADR 0034, #376): the references of a multiple membership (`Overview::references`), as columns.

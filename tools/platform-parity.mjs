@@ -341,6 +341,12 @@ requests.push(
   ['overview within a node budget, edge data, 4 threads', {op: 'overview', graph: large, nodeBudget: 400, edgeData: true, threads: 4}],
   ['overview within a node budget, one container opened', {op: 'overview', graph: large, nodeBudget: 400, expand: [budgeted.ids[budgeted.cut.collapsed[0]], 'nope']}],
   ['overview within a node budget below the roots', {op: 'overview', graph: large, nodeBudget: 3, edgeData: true}],
+  // A second partition (#296, ADR 0034 section 17): colours by kind and by an ancestor, the purity of each cluster, the same
+  // within a node budget, and the purity by the naming rule (counts and divisions, byte order of the values).
+  ['overview coloured by kind', {op: 'overview', graph: large, options: {colorBy: 'kind'}}],
+  ['overview coloured by depth, 4 threads', {op: 'overview', graph: large, options: {colorBy: 'depth:1'}, threads: 4}],
+  ['overview coloured by kind within a node budget', {op: 'overview', graph: large, options: {colorBy: 'kind'}, nodeBudget: 400}],
+  ['overview purity by the naming rule', {op: 'overview', graph: large, options: {naming: 'property:kind'}}],
   ['overview refined from a node budget, continued by id', {op: 'overview', graph: large, nodeBudget: 2000, start: {nodes: budgetedPlaces, carry: true}}],
 );
 // Switching between two partitions from the old places (#239): the leaves of every container in groups of the host,
