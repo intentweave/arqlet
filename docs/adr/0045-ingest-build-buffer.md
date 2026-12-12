@@ -285,6 +285,11 @@ protects the writer's memory, and there is no log to protect.
 
 ### I4. A versioned binary snapshot keyed by content
 
+> **Superseded in part by [ADR 0046](0046-binary-graph-and-snapshot-format.md)** (proposed): the container is `ARQB` (magic `0x89 ARQB`),
+> one for graph, snapshot and page, not `ARQS`; the codec lives in `crates/model` (container, string table, graph) and `crates/runtime`
+> (snapshot assembly), not wholly in the runtime; the content key is written `arqb-<formatMajor>-<hashVersion>-<hex>`. The rest of this
+> section (the gate, content, strict engine version, the content key's input) stands.
+
 *Exists.* `exportSnapshot` (an engine-client method over the engine operation `export`; it is not part of the Node adapter) and `load`: JSON with `schemaVersion: 1` and `engineVersion`;
 every load path refuses a snapshot whose `engineVersion` differs from `arqlet_model::ENGINE_VERSION` (the check in
 `crates/runtime/src/lib.rs`). Chunked tables serialise as one plain list (ADR 0041 section 11.8, byte identity). The snapshot is a
@@ -382,6 +387,9 @@ a measurement shows the host cannot do it cheaply. Depends on I4 and I7.
 
 ### I7. Checkpoint and resume
 
+> **Superseded in part by [ADR 0046](0046-binary-graph-and-snapshot-format.md)** (proposed): a checkpoint is written as `ARQB`, not
+> `ARQS`; the rest stands.
+
 *Exists.* `exportSnapshot` (over the engine operation `export`) and `load` for a session with a graph (JSON, with layout, **without
 content**); nothing for a build in progress.
 
@@ -403,6 +411,9 @@ in Rust's default allocator is **not** a panic: it aborts.
 allocator failure elsewhere still aborts. The mitigation that works is a cap below the machine and a resumable build, not catching.
 
 ### I9. Sharing with child processes
+
+> **Superseded in part by [ADR 0046](0046-binary-graph-and-snapshot-format.md)** (proposed): the file handed over by path is `ARQB`, read
+> by the codec in `crates/model`; a framed binary mode of `layout-command` (`--framed`) is the new protocol for bytes. The rest stands.
 
 *Exists.* Nothing in the engine; children exchange JSON text with the host.
 

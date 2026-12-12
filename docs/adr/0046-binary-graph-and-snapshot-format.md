@@ -19,7 +19,8 @@ Status: proposed. A design for review before anything is built; nothing here is 
   expansions, evictions) into the snapshot; a binary snapshot must carry it.
 - [ADR 0045](0045-ingest-build-buffer.md) section I4 sketches a binary container `ARQS` and gates it on the #591 measurement. **This
   ADR is the decision that sketch asked for**: it refines the layout and the interface, and where the two differ (one container for
-  graph, snapshot and page, the magic `ARQB`) this ADR is the later word. The gate is kept (stage 0).
+  graph, snapshot and page, the magic `ARQB`, the codec in `model` and `runtime`, the text form of the content key) this ADR is the
+  later word. ADR 0045 I4, I7 and I9 carry a "superseded in part" note that says so. The gate is kept (stage 0).
 
 ## Why
 
@@ -30,7 +31,8 @@ the file reports instructions retired beside them):
   (run A and B); `load` from text takes 1,898 to 2,668 ms, and from a parsed value 2,172 to 3,121 ms. Of the load from text the JSON
   parse is 533 to 850 ms.
 - The layout state dominates that snapshot (`layeredPlans` 130.2 MiB and `snapshotRest` 52.5 MiB of 218.8 MiB of layout state, by
-  memory). A structure-only snapshot is much smaller; the measurement reports the structure of the same session at 96.9 MiB of memory
+  memory; `snapshotRest` is the measurement's own label for the other `Snapshot` fields together, `layered_plans` being the largest
+  named one; the field-by-field list is section 2.1). A structure-only snapshot is much smaller; the measurement reports the structure of the same session at 96.9 MiB of memory
   of which about 85 MiB is the scope record (JSON values, about 1.5 KB per stub or boundary entry).
 - The ordinary session of 176,000 nodes and 385,605 edges holds about 809 B per element, the typed graph 384 B per element, and 79.5 MiB
   of its 120.1 MiB of id strings are the `source` and `target` copies of the edges: the text repeats what a table of ids would hold once.
@@ -45,12 +47,12 @@ precomputes, browser loads), ingest (ADR 0045: checkpoint, resume, warm start), 
 | # | Question | Decision (proposed) |
 |---|---|---|
 | 1 | Own layout or Arrow IPC | **Own layout**, small, no dependency. Arrow IPC stays the candidate for the browser-facing result frame of ADR 0019, and the columns are chosen so that a conversion is mechanical. |
-| 2 | Byte layout | Header (magic, version, kind, flags, lengths), section table, 8-byte aligned sections, one **string table**, typed **little-endian columns** with validity bitmaps, **CRC-32C per section**, the SHA-256 of ADR 0045 only for the optional **content key**. |
-| 3 | Interface | Core: `&[u8]` in, `Vec<u8>` out, pure. Hosts own files and mmap. A **frame** carries JSON beside bytes: `lw_run_framed` (WASM), `dispatchFramed(json, buffer)` (napi), a framed body or a path handover (`layout-command`, `server.py`). The same bytes everywhere. |
+| 2 | Byte layout | Header (magic, version, kind, flags, lengths), section table, 8-byte aligned sections, one **string table**, typed **little-endian columns** with validity bitmaps, **CRC-32C per section** (portable slicing tables), the SHA-256 of ADR 0045 only for the optional **content key**. |
+| 3 | Interface | Core: `&[u8]` in, `Vec<u8>` out, pure. Hosts own files and mmap. A **frame** carries JSON beside bytes: `lw_run_framed` (WASM), `dispatchFramed(json, buffer)` (napi), a framed body or a path handover (`layout-command` in a new binary mode, `server.py`). The same bytes everywhere. Framing is a new protocol (3.3). |
 | 4 | Zero-copy | Today only a **read view** over the bytes is zero-copy (header, counts, an id lookup, a diff stream, a store). Loading into `Graph` copies strings, because the model owns `String`. With interned ids (#583) the in-memory columns can equal the file's. |
-| 5 | Untrusted input | Every count and offset checked against the length before any allocation, all arithmetic in `u64` with checked operations, the byte cap applied from the header, refusals that leave the session unchanged. |
-| 6 | Stages | 0 baseline (#591); 1 snapshot `export` and `load`, scope sessions included; 2 graph import and export; 3 the paged and delta frame (#588, #592). Each has its measurement. |
-| 7 | Compatibility | JSON unchanged and the reference; **binary to JSON round trip is identical**; default outputs unchanged; a format major and minor, and the strict engine-version rule for snapshots. |
+| 5 | Untrusted input | Every count and offset checked against the length before any allocation, all arithmetic in `u64` with checked operations, the byte cap applied from the header, one size limit on every platform (`u32::MAX` bytes per file), refusals that leave the session unchanged. |
+| 6 | Stages | 0 baseline (#591) with a numeric gate; 1 structure-only snapshot `export` and `load`, scope sessions included (layout columns later); 2 graph import and export; 3 the paged and delta frame (#588, #592). Each has its measurement. |
+| 7 | Compatibility | JSON unchanged and the reference; the round trip is identical **for the JSON-expressible subset** (engine-written JSON); default outputs unchanged; a format major and minor, little-endian only, and the strict engine-version rule for snapshots. |
 
 ## 1. Own layout against Arrow IPC
 
@@ -102,7 +104,8 @@ tool, not a change of this format.
 
 ## 2. The byte layout
 
-All integers are **little-endian**, all floats are IEEE 754 binary64 stored as their 8 bytes; there is no `usize` in the format,
+All integers are **little-endian** (there is no big-endian form; a big-endian host converts on read and write, and the format has no
+byte-order mark), all floats are IEEE 754 binary64 stored as their 8 bytes; there is no `usize` in the format,
 no pointer, no platform-dependent value. A reader never casts a byte slice to a typed slice (no `unsafe` in the core): it reads
 with `u32::from_le_bytes` and the like. (A JavaScript host that wants a typed-array view of a column may take one when the column's
 offset is aligned in its `ArrayBuffer`, and copies when it is not.)
@@ -117,50 +120,173 @@ header   (fixed, 64 bytes)
   flags        u32   bit 0: has content key; bit 1: sections checksummed (always set in version 1);
                      bit 2: reserved for a compressed section body (not defined in version 1)
   totalLength  u64   the exact length of the whole file or buffer
-  sectionCount u32
+  sectionCount u32   at most 64 (checked before the table is read)
   tableOffset  u64   offset of the section table (8-aligned)
+  tableCrc     u32   CRC-32C of the section table's bytes (sectionCount x 40)
   headerCrc    u32   CRC-32C of the header with this field zero
   (rest of the 64 bytes zero)
 section table (sectionCount x 40 bytes)
-  tag u32, sflags u32 (bit 0: required), offset u64 (8-aligned), length u64, count u64, crc u32, zero u32
-sections (each 8-aligned, in the table's order, no overlap, no gap that is not zero)
-trailer
-  content key (16 bytes, when flag 0) and a repeat of the CRC of the section table
+  tag u32, sflags u32 (bit 0: required), offset u64 (8-aligned), length u64 (a multiple of 8), count u64, crc u32, zero u32
+sections (each 8-aligned, length padded to a multiple of 8, in the table's order, no overlap)
+trailer (at totalLength - 24, fixed)
+  content key (16 bytes, zero when flag 0), tableCrc repeated (u32), zero u32
 ```
+
+The trailer's position is fixed by `totalLength` (the last 24 bytes), so a reader finds it without the table. A file without a valid
+trailer (the `tableCrc` in it equals the header's, the zero fields are zero) is refused: a file cut short or still being written
+cannot be mistaken for a whole one (section 5, partial writes).
+
+**Padding is a check, not a convention.** Every byte that is not in a header field, a table entry, a section's data or the trailer
+(the gaps between sections, the padding of a section's length to 8, the padding inside a section between columns, the bits of a
+bitmap past `count`) must be zero, and the reader checks it. There is one encoding of a value, and the content key and a byte-for-byte
+comparison do not depend on what the padding held. A section's `length` is its data rounded up to a multiple of 8. A bitmap of
+`count` elements has `ceil(count / 8)` bytes rounded up to 8, with the bits past `count` zero.
+
+**Size limit.** A file is at most `u32::MAX` bytes (4 GiB minus 1) on every platform. The section table's `u64` fields are
+there for later versions; in version 1 `offset + length` of every section must be at most `u32::MAX`, and the string table's `u32`
+offsets follow from it. The writer refuses (`tooLarge`) a file that would be larger and the reader refuses one whose `totalLength` is
+larger, on wasm32 and on native alike, so the same inputs are accepted everywhere. The limit also matches the answer of `lw_run`,
+which returns `(len << 32) | ptr`, so an answer is at most 4 GiB; an input to `lw_alloc` is aligned as the allocator aligns it (8 bytes
+for the system allocator on every target here), which is what the 8-byte section alignment relies on for in-place reads of a framed
+buffer, and the reader never assumes more. Whether 4 GiB is enough for the target sizes is open question 7.
 
 **Sections.** A reader looks sections up by tag; an unknown tag with `required` clear is skipped (this is how a minor version adds
 sections), an unknown required tag is refused (`unsupportedFormat`).
 
 | tag | section | content |
 |---|---|---|
-| `STRS` | string table | `count` strings: `u32 offsets[count + 1]` then the UTF-8 bytes. Every distinct string once, in the **order of first use** in the canonical traversal (below). Offsets are `u32`: a pool over `u32::MAX` bytes is not written on any platform (`tooLarge`), so the bytes are the same everywhere and a wasm32 reader can hold them. |
-| `META` | engine and schema | `engineVersion`, `schemaVersion`, `hashVersion` as string indices; for a snapshot also the revision the host set. |
+| `STRS` | string table | `count` strings: `u32 offsets[count + 1]` then the UTF-8 bytes. Every distinct string once, in the **order of first use** in the canonical traversal (below). Offsets are `u32` and the file is at most `u32::MAX` bytes (the size limit above), so the bytes are the same everywhere and a wasm32 reader can hold them. The `count + 1` offsets (4 bytes each, plus padding) must fit in the section's length, and the section is in the validation list (section 5, step 6). |
+| `META` | engine and schema | `engineVersion`, `schemaVersion`, `hashVersion` as string indices. **The version tag a file carries:** a `Snapshot` has `schema_version` and `engine_version` as fields; a `Graph` has **no** version field in `crates/model`, so a graph file (`kind` 1) carries its `schemaVersion` only in `META` (the value `Snapshot::schema_version` would have), and no `engineVersion`. For a snapshot `META` also holds `revision`, `layout_version` and `base_revision` (`u64`, with a validity bit for the last), as the snapshot has them. |
 | `NODE` | nodes | columns, in graph order: `id u32` (string index), `kind u32`, `label u32`, `parent u32` (`0xFFFF_FFFF` = none), `shape u8` (the enum's stable number, with the table of numbers in this ADR's code). |
 | `EDGE` | edges | `id u32`, `kind u32`, `source u32`, `target u32` (none = `0xFFFF_FFFF`: an unresolved edge), `weight u32` plus a **validity bitmap** (`Some(0)` and `None` must stay different; no sentinel is safe in a `u32`). |
-| `MEMB` | memberships, buses, directions | the graph-level data of a revision: columns where the shape is fixed (membership pairs as two `u32`s), otherwise one canonical-JSON value (below). |
+| `MEMB` | memberships and graph-level constraints | memberships as columns (pairs as two `u32`s); buses, directions, strategies and routing (`default_*`, `container_*`) as one canonical-JSON value (2.1). |
+| `PORT` | ports and edge ports | `Graph::ports` and `Graph::edge_ports` as columns of string indices (a port: id, node, row; an edge port: edge, source port, target port, each with a validity bit). Absent for a graph without ports. |
 | `OPTS` | `LayoutOptions` | canonical JSON, defaults omitted as today. Small, and a serde type of hundreds of fields, so a column form would add a second source of truth. |
-| `PAYL` | content | the property columns of the content store: per key a key string index, the row ids and the values as canonical JSON, or, for a value type that is uniform (all numbers, all strings), a typed column. First version: canonical JSON values per row; typed columns when a measurement asks (ADR 0023 addendum already has the columnar `set`). |
+| `PAYL` | content | **Binary-only** (the JSON snapshot carries no content, ADR 0045 I4; see 2.2). The property columns of the content store: per key a key string index, the row ids and the values as canonical JSON, or, for a value type that is uniform (all numbers, all strings), a typed column. First version: canonical JSON values per row; typed columns when a measurement asks (ADR 0023 addendum already has the columnar `set`). The JSON values are parsed as in 2.3. |
 | `SCOP` | scope record | for a partial scope session (ADR 0043): the declared scope and its digest, the store revision, and the stubs, boundary entries, `reparented`, expansions and evictions as columns (a stub is a string index and counts) with one JSON side value for fields that are open-ended. Absent for an ordinary session, so a snapshot without a scope is as small as one without. |
 | `LAYB` | boxes and routes | `x, y, w, h` as `f64` columns keyed by node string index; route points as one coordinate column and an offsets column (as the overview and ADR 0019 §4). |
-| `LAYR` | the rest of the layout state | canonical JSON of what is not columnar (`layeredPlans`, `snapshotRest`, labels, diagnostics). **Stage 1 starts with this as a blob.** |
+| `LAYR` | the rest of the layout state | canonical JSON of the `Snapshot` fields that are not columnar (`layered_plans`, `placement_plans`, `labels`, `corridor_gaps`, `held_groups`, the reports and the other fields of the inventory in 2.1), written through the serde types. **Stage 1 starts with this as a blob** (parsed as in 2.3), or leaves it out of a structure-only snapshot. |
 | `LKUP` | id index | `u32` node and edge numbers sorted by the id's bytes, so an id is found by binary search with no hash table built (optional; flag in `sflags`). |
 | `HASH` | content hashes | stage 3: per entity the 128-bit hash of ADR 0045 I2. |
 
-**Canonical traversal and the same bytes.** The string table is filled in a fixed order: the `META` strings, then nodes in graph
-order (id, kind, label, parent), then edges (id, kind, source, target), then the rest. Maps are written in the key order that
-serde already gives (`BTreeMap`); canonical JSON values use the formatter ADR 0045 I2 fixes (keys sorted bytewise, the engine's own
-shortest round-trip float, no platform formatting). Two engines on two platforms writing one revision give one file, and
-`tools/platform-parity.mjs` gets a line that compares them.
+**Canonical traversal and the same bytes.** The string table is filled in a fixed order: the `META` strings, then nodes in **`Graph`
+order** (id, kind, label, parent), then edges in `Graph` order (id, kind, source, target), then the other `Graph` lists in their
+order, then the rest. The order is "first use in this traversal" over the `Graph`'s own vectors **only**: it is never derived from
+`ids::Table` or any other hash table (iteration order of a hash table is not a contract, and differs with the hasher), nor from a
+`HashMap` anywhere. Maps are written in the key order that serde gives a `BTreeMap`. A parity test pins it: the same graph, written
+natively and in WASM, and from a graph whose id tables were built in another order, gives one file.
+
+**Canonical JSON values and floats.** The embedded JSON values (`OPTS`, `LAYR`, `PAYL`, the open-ended part of `SCOP`) are written as
+`serde_json` writes the serde types: keys in `BTreeMap` order, which is bytewise order of the UTF-8 keys; no pretty printing; floats
+by the shortest round-trip form that `serde_json` produces (`ryu`), with the `float_roundtrip` feature the workspace already enables
+on its reading side. **The assumptions, to be pinned by a test and a CI check on the dependency tree:** `serde_json` is built
+**without** `preserve_order` (else object keys follow insertion order, not bytewise order) and **without** `arbitrary_precision`
+(else a number is kept as text and the form differs). A formatter of the engine's own (as ADR 0045 I2 sketches for the hash) is not
+needed for the container and is not a stage 1 deliverable; if the content key of stage 3 needs a formatter that does not depend on
+`serde_json`'s version, that formatter is that stage's deliverable and the container keeps `serde_json`'s. The writer refuses a `NaN`
+or an infinity (`badBinary`; JSON cannot carry one either). Export always goes through the serde types, so every `skip_serializing_if`
+of the model is applied and defaults stay omitted exactly as in the JSON form.
+
+### 2.1 Inventory: which section carries which field
+
+Taken from `crates/model/src/lib.rs` (`Graph`, `Snapshot`, `Node`, `Edge`) at the revision of this ADR.
+
+**`Graph`** (the fields of one graph; `shell()` lists them all):
+
+| field | section |
+|---|---|
+| `nodes` (`id`, `kind`, `label`, `parent_id`, `shape`) | `NODE` |
+| `edges` (`id`, `kind`, `source`, `target: Option`, `weight: Option<u32>`) | `EDGE` |
+| `memberships` | `MEMB` (columns for the pairs) |
+| `buses` (with `edges` and `taps`) | `MEMB`, as one canonical JSON value in version 1 (a column form only when measured) |
+| `default_direction`, `container_directions` | `MEMB`, canonical JSON value (small; `Option` and map defaults omitted as serde omits them) |
+| `default_strategy`, `container_strategies` | `MEMB`, canonical JSON value |
+| `default_routing`, `container_routing` | `MEMB`, canonical JSON value |
+| `ports` (`id`, `node_id`, `row`, ...) | `PORT`, columns keyed by string index (new section) |
+| `edge_ports` (`edge_id`, `source_port`, `target_port`) | `PORT`, the second column group |
+
+`MEMB` is therefore the "graph-level data" section of the table: memberships as columns and the constraint maps and buses as one JSON
+value. A graph without any of them has no `MEMB` section and no `PORT` section.
+
+**`Snapshot`:**
+
+| field | section or rule |
+|---|---|
+| `schema_version`, `engine_version`, `revision`, `layout_version`, `base_revision` | `META` |
+| `options` | `OPTS` (omitted when `LayoutOptions::is_default`) |
+| `graph` | the view's graph: `NODE`, `EDGE`, `MEMB`, `PORT` |
+| `source_graph` (`Option<Arc<Graph>>`) | a second set of graph sections (`NODE`, `EDGE`, `MEMB`, `PORT` with `sflags` bit 1 "source" set, so the two graphs are told apart by the flag, not by order). Absent when the snapshot is lean. The graphs share strings through the one `STRS`. |
+| `source_digest` | `META` string. Present only for a lean snapshot (`omitSource`) |
+| `full_graph` (`SourceGraph`, set when `source_bounded`) | a third set of graph sections (`sflags` bit 2 "full"); `source_bounded` and `view_limit` in `META` |
+| `collapsed_ids`, `recomputed_containers`, `straight_edges`, `routing_issues`, `layout_diagnostics` | `LAYR` (lists of strings; a column of string indices once measured) |
+| `boxes`, `routes` | `LAYB` (box columns; route coordinates and offsets) |
+| `placement_boxes` (`fixedBlocks`), `bus_boxes` | `LAYB`, further box groups |
+| `placement_plans`, `layered_plans` | `LAYR` |
+| `bus_lines`, `bus_taps`, `hub_refs`, `held_groups`, `holding` | `LAYR` |
+| `labels`, `corridor_gaps`, `area_orientations`, `area_strategies`, `route_conflicts`, `geometry_issues`, `resolved_ports`, `boundary_crossings` | `LAYR` |
+| `edit_report`, `optimization`, `detail`, `gesture`, `omitted_unresolved_edges` | `LAYR` (small values, canonical JSON) |
+| `partial` (`PartialScope`) | `SCOP` |
+| `structure`, `separate_cache` | **never serialized** (`#[serde(skip)]`): not in the file; a loaded snapshot computes them on first use, as the JSON load does |
+
+A field added to `Snapshot` or `Graph` later has to be placed in this table; a test builds a snapshot with every field set and checks
+that the binary round trip loses none of them (the discipline `Graph::shell` already has: it is written without `..`).
+
+**`export` and the `{ok, snapshot}` wrapper.** The JSON answer of `export` is `{"ok": true, "snapshot": ..., "lean": bool,
+"sourceDigest"?: ...}` (`engine_session.rs`, `export`). `omitSource` leaves the source graph out and gives its digest when the host
+says it holds that graph; `haveDigest` makes the snapshot lean only when the digest matches; a view of a bounded import
+(`sourceBounded`) is never lean. With `format: "binary"` **the same decision is made** and the answer is a frame (3.3): the JSON half
+is `{"ok": true, "lean": bool, "sourceDigest"?: ..., "bytes": true}` and the bytes are the file (the snapshot without the `snapshot`
+key, since it is in the buffer). `lean` and `sourceDigest` stay in the JSON half so a host that does not read the file can still decide
+what to do. `load` of a lean binary snapshot gets its source from the request's `source` and checks the digest, as the JSON load does
+(`attach_lean_source`).
+
+### 2.2 Binary-only parts and the round trip
+
+The JSON snapshot carries **no content** (ADR 0045 I4: `content.rs`, "the snapshot does not carry it"). The binary snapshot may
+(`PAYL`): `PAYL`, the `HASH` section and the content key are **binary-only**. So the round trip is defined in two ways, and only
+these:
+
+- **The JSON-expressible subset.** For the JSON snapshot `J` that the engine wrote (`export`), `J -> binary -> load -> export JSON`
+  equals `J` byte for byte. This is restricted to **engine-written JSON**: a hand-written document that is equal as a value but
+  differs in key order, number spelling or whitespace is not promised to come back identical (the engine's `export` of it is, since it
+  goes through the serde types). A binary snapshot written without `PAYL` is exactly this subset.
+- **With content.** A binary snapshot with `PAYL` is compared against `export` **plus** the `content` operation's answer of the same
+  session: `binary -> load -> export` and `-> content` give what the source session gives. There is no single JSON document for it.
+
+Also: `binary -> load -> export binary` is byte-identical (one encoding).
+
+### 2.3 Embedded JSON blobs (`OPTS`, `LAYR`, `PAYL`, `SCOP`)
+
+These are parsed by `serde_json`, so they carry the old risks:
+
+- **Typed, not `Value`.** A blob is deserialised straight into its typed serde struct (`LayoutOptions`, the `Snapshot` field types)
+  from the section's bytes, not into a `serde_json::Value` first (the `Value` tree is the allocation #263 removed from the import
+  path). Only `PAYL` values, which are arbitrary JSON, are `Value`s, and they are parsed one row at a time and counted against the cap
+  as they are built.
+- **Depth.** The nesting limit of `serde_json` (128 levels, its recursion limit; the engine does not disable it) applies to every
+  blob. A blob over it is `badBinary`.
+- **Bounds beyond the section length.** A blob's length is at most its section's, and the section's length is part of the cap of
+  section 5, step 2. In addition a blob has its own limit from `DecodeLimits` (a host may set it lower than the cap), and the parse
+  reads exactly one value: bytes after it that are not the zero padding make the blob `badBinary`.
+
 
 **Alignment.** Sections start at 8-byte multiples; inside a section a column starts at a multiple of its element size and is padded
 with zero bytes (checked as zero on read, so there is one encoding of a value and the content key does not depend on padding).
 
 **Checksum.** The decision is two different tools, because they answer two different questions:
 
-- **CRC-32C per section and for the header**, hand-written (a small table, no dependency, `u32` words). It catches truncation,
-  a bad copy and a flipped bit, at a cost that is one pass over memory that the validation already reads. It is **not** a defence
-  against a malicious file (section 5 is). It is verified by default; a host that has verified the file by other means may switch it
-  off with a request field, never by default.
+- **CRC-32C per section, for the section table and for the header**, hand-written, **portable and table-driven**: slicing-by-8 (or
+  by-16) tables built at compile time, no dependency, no hardware instruction (WASM has none, and native and WASM must agree on
+  the code path as well as on the value; the tables are `u32`, the loop words `u32` and `u64`, never `usize`). It catches truncation,
+  a bad copy and a flipped bit. It is **not** a defence against a malicious file (section 5 is). **Its cost is not free**: a table
+  CRC runs at a fraction of memory speed and is a second pass over every byte, so it is **measured in stage 0 and stage 1** (its
+  time as a share of `load`, native and WASM, for the 219 MiB snapshot) and the choice of slicing width follows the measurement.
+- **A host may skip the full CRC for a mapped file, and stay safe**, by this rule: the CRC protects against accidental damage, not
+  against an attacker, and every structural check of section 5 (lengths, counts, indices, UTF-8, padding) **runs regardless**. A host
+  that already verified the file (it wrote it itself and keeps a checksum, or it came over a checked transport) may set
+  `verifyCrc: false` in the request (never the default). The header and the section-table CRCs are always checked (they are small),
+  so a mapped file is still known to have a valid table and trailer. The decoder never relies on a skipped CRC for memory safety:
+  with the CRC off, a damaged but structurally valid file decodes into a damaged but valid value, which is the host's accepted risk.
 - **SHA-256 truncated to 128 bits** (ADR 0045 I2, hand-written in `model`, FIPS 180-4 vectors as tests) only for the **content key**
   of a snapshot or graph: a hash over the canonical entity encodings in id order, **not over the file's bytes** (so alignment and
   row numbering do not change it). It is optional (flag bit 0), written on request, and computed in stage 3 together with the row
@@ -217,11 +343,20 @@ The request stays a JSON document (it names the operation, the options, the sess
   buffer is not ignored).
 - **WASM:** a new export `lw_run_framed(ptr, len) -> u64` with the same return convention as `lw_run`. The buffer is a **frame**:
   `u32 jsonLength` (LE), the JSON, zero padding to 8, then the bytes (their length is the rest). The answer is a frame in the same
-  shape. `lw_run` is unchanged. Both functions stay `unsafe extern "C"` with `# Safety` sections.
-- **napi:** `dispatchFramed(json: string, bytes?: Buffer): Promise<{json: string, bytes?: Buffer}>` as an async task like `dispatch`
-  (the `Buffer` is read in the worker thread, not copied).
-- **`layout-command`:** one message is a frame on stdin and the answer a frame on stdout (the sessions mode feeds it one message at a
-  time, with the time limit per message, ADR 0019), or the request names a path the bin reads itself.
+  shape, at most 4 GiB (`(len << 32) | ptr`). `lw_run` is unchanged. Both functions stay `unsafe extern "C"` with `# Safety` sections.
+- **napi:** `dispatchFramed(json: string, bytes?: Buffer): Promise<{json: string, bytes?: Buffer}>`, **a new method beside `run` and
+  `sessionRun`** (`crates/node`; those two take and return strings and stay as they are), as an async task like `dispatch`
+  (the `Buffer` is read in the worker thread, not copied; a session variant `sessionRunFramed` follows the same shape).
+- **`layout-command`:** **a new protocol, not an extension of the old one.** Today the bin reads all of stdin with `read_to_string`
+  (one JSON request, one answer), and `--sessions` is line-based (one JSON message per line). Neither can carry bytes. This ADR adds a
+  **binary mode** behind a flag, `layout-command --framed` (and `--framed --sessions` for the session process): each message is
+  `u64 frameLength` (LE) then the frame of 3.3 (JSON length, JSON, padding, bytes), and each answer is a frame with the same
+  prefix. The text modes are unchanged, byte for byte, and a text-mode process refuses a frame (it fails to parse as JSON, and
+  the answer is the usual parse error). The length prefix is checked against `maxRequestBytes` before any byte of the frame is read.
+  **Timeout and restart:** as in ADR 0019, the host serialises messages, bounds the time of each (a frame is read whole, then
+  processed), and kills and restarts the process on a timeout or on a malformed length prefix, because a framed stream cannot
+  resynchronise after a bad prefix (a line-based stream can); the sessions are lost then, as today. A request may also name a **path**
+  the bin reads itself (host-level, same machine), in text mode too.
 - **Browser worker:** the frame is a transferable `ArrayBuffer` (no copy between page and worker, ADR 0019 §4).
 - **`server.py` to browser:** the frame is the HTTP body. The loopback backend already takes one process per request with a limit; the
   body limit is `maxRequestBytes` (ADR 0045 I5), checked on the length before reading.
@@ -266,13 +401,17 @@ on a number in the file:
 2. **The cap from the header, before parsing.** The counts of the sections (`NODE`, `EDGE`, the string table's count and byte length,
    the payload and layout section lengths) give a **lower bound of the decoded size** through the same portable measure as the
    byte cap of #590 (`crate::cap`: native and WASM agree). A session with a cap (`maxBytes`) or a request limit answers `tooLarge`
-   with `scope`, `bytes`, `cap` and `wanted` **before the first column is decoded**, so the cap is applied to the file's
+   in the shape of `crates/runtime/src/cap.rs`, `{ok: false, error: "tooLarge", bytes, cap, held}` (`bytes` the size the session
+   would have, `held` the size before; there is no `scope` and no `wanted` field), **before the first column is decoded**, so the cap is applied to the file's
    claim and not to what a parse has already built. (The measure is a lower bound from counts; a decoder that finds more refuses at the
    point it passes the cap, and the state is unchanged as for any capped request.) This closes the gap that the parse buffers of
    JSON `load` leave open.
-3. **Section table.** `sectionCount * 40` and `tableOffset + that` in `u64` with checked arithmetic and against the length; each
-   section's `offset` 8-aligned, `offset + length <= totalLength`, no overlap, in table order; a duplicate tag refused; the section
-   CRC (unless the request turns the check off).
+3. **Section table.** `sectionCount <= 64` **before** the table is read; then `sectionCount * 40` and `tableOffset + that` in `u64`
+   with checked arithmetic and against the length; the `tableCrc`; the trailer at `totalLength - 24`. Each section's `offset`
+   8-aligned and `length` a multiple of 8, `offset + length <= totalLength` and `<= u32::MAX` (the size limit of section 2: a larger
+   file is refused the same way on wasm32 and native), no overlap, in table order; a duplicate tag of the same group refused; **every
+   byte outside the fields, sections and trailer is zero** (the padding rule, checked); the section CRC (unless the request turns
+   it off, section 2).
 4. **Counts before capacity.** A column of `count` elements of width `w` needs `count * w <= section length - header of the section`,
    checked with `checked_mul` in `u64`. No `Vec::with_capacity(count)` from a number that has not been checked against the bytes that
    are really there, so a file that claims a billion nodes in 100 bytes costs nothing. Counts that do not fit in `usize` of the
@@ -281,15 +420,33 @@ on a number in the file:
 5. **No `usize` overflow on wasm32.** Every offset, count and product is computed in `u64`, compared with the length, and only then
    converted. Hash-mixing (the content key, the CRC) uses `u32` and `u64` words, never `usize`. The same test vectors run natively
    and in the WASM module (`tools/platform-parity.mjs`, and a test with a count chosen to overflow a 32-bit product).
-6. **Strings.** `offsets` monotone, `offsets[0] == 0`, the last offset equal to the byte length; the whole pool is checked as UTF-8
+6. **Strings.** The `count + 1` offsets (`4 * (count + 1)` bytes, checked) fit in the section; `offsets` monotone, `offsets[0] == 0`, the last offset equal to the byte length; the whole pool is checked as UTF-8
    once (`from_utf8` on the pool), and every offset must fall on a character boundary, so no slice can split a character.
 7. **Indices.** Every string index `< count`; `parent`, `source` and `target` either the none value or a valid **node** index (an edge
    endpoint need not be in the same container, as in JSON); duplicate ids refused as `import` refuses them; a parent cycle refused where
    `import` refuses it. Enum bytes (`shape`) in range. Floats finite (JSON cannot carry a `NaN`, so neither can this).
-8. **JSON sections** (`OPTS`, `LAYR`, canonical JSON values) are parsed by the existing `serde_json` with the existing depth and size
-   limits and are bounded by the section's length; a section that is longer than the cap allows is refused in step 2.
+8. **JSON sections** (`OPTS`, `LAYR`, `PAYL`, canonical JSON values) are parsed as in 2.3: typed, depth-limited, one value, bounded by
+   the section's length and by their own limit; a section that is longer than the cap allows is refused in step 2.
 9. **No expansion.** Version 1 has no compression, so the decoded size is bounded by a constant times the file size and a decode bomb is
    not possible. A later compressed body (flag bit 2) must carry its decoded length and be checked against the cap before inflating.
+
+10. **Partial writes.** A host that writes a file writes it to a **temporary name in the same directory, `fsync`s it, and renames it**
+    over the final name (and `fsync`s the directory where the platform needs it), so a reader sees the old file or the whole new one.
+    A reader that finds a file without a valid trailer (a crash, a cut copy, a download that stopped) refuses it as `badBinary`; the
+    trailer and `totalLength` exist for exactly this.
+11. **A mapped file changed under the map.** The bytes of a mapped file are **untrusted for as long as the map lives**, not only at
+    validation: another process may change them after the check. So the host-owned mapping is read through a copy of what is
+    used (the decoder copies a column or a string before it indexes with it, never validates a range and then re-reads it from the
+    map), or the host maps with a mechanism that makes the file immutable for the map's life (a sealed file, a private copy). Both
+    are the host's contract; the core's contract is that **no decision is made from a second read of a byte it validated once**
+    (no time-of-check to time-of-use gap): validation produces the values (offsets, counts) that the decode then uses, and the
+    decode reads only inside the ranges validated, so a changed byte can give a different value but never an out-of-range access.
+12. **Format evolution.** An unknown **required** section is refused (`unsupportedFormat`); an unknown optional one is skipped; a
+    higher `formatMajor` is refused. An **older reader** that meets a binary snapshot is refused by its **magic**: the old JSON
+    `load` fails to parse `0x89 'A' 'R' 'Q' 'B'` as JSON and answers its ordinary parse error, never a partial load, and the first
+    byte is not valid UTF-8 text start, so a text reader does not mistake it for anything.
+13. **Endianness.** The format is little-endian only (section 2). A big-endian host converts; the CRC and the content key are
+    computed on the little-endian bytes, so they agree.
 
 **Errors.** A refusal is an answer, never a panic, in the style of `blockMismatch` of the scope operations: `{ok: false, error:
 "badBinary", reason, section?, offset?}`, with `error` one of `badBinary` (structure, checksum, counts), `unsupportedFormat` (a higher
@@ -307,24 +464,32 @@ results; none is claimed.
 **Stage 0: the baseline (#591) and the gate.** Measure on the cases named in the results file: the 176,000-node, 385,605-edge graph
 (seed 586, `scopes_memory`) and the scope sessions of 500, 3,000 and 9,500 members. For JSON, native, Node and WASM: `export` and `load`
 time (p50, p95, with the instruction counts, since the machine is loaded), the peak memory including the parse buffers, and the size;
-plus the warm start at about 450,000 nodes (#591). Also the throwaway Arrow build of section 1. **Gate:** if the JSON `load` already
-meets the host's budget and the byte cap of #590 and the build buffer of ADR 0045 solve the memory problem, stage 1 is deferred
-(ADR 0045's own gate); the JSON parse part of the load (533 to 850 ms of 1,898 to 2,668 ms at 9,500 members) is the number that
-tells.
+plus the warm start at about 450,000 nodes (#591). Also the throwaway Arrow build of section 1. Also the cost of CRC-32C (portable, slicing-by-8) over the same
+bytes, native and WASM. **Gate, with numbers.** Per scenario (the three below), stage 1 proceeds when **both** hold: the JSON parse
+is at least **25 %** of `load` at p50, and the `load` time exceeds the host's budget (to be set per scenario before the
+measurement is read; no budget is invented here). If the JSON parse is below 25 % of `load`, or the `load` already meets its budget
+with the byte cap of #590 and the build buffer of ADR 0045 in place, stage 1 is deferred (ADR 0045's own gate) and the faster-JSON
+fallback (Alternatives) is taken first. The scenarios: **structure-only** (a snapshot without layout state), **laid out** (the
+9,500-member session), **warm start at about 450,000 nodes** (#591). For orientation, the one measurement there is: at 9,500
+members the parse is 533 to 850 ms of 1,898 to 2,668 ms, which is about 28 to 32 % of `load` for the laid-out case, above the
+threshold but not by much, so a binary snapshot that keeps the layout state as a JSON blob (`LAYR`) saves **at most that share** of the laid-out
+`load` and no more. That is why stage 1 is the structure-only snapshot (below).
 
-**Stage 1: snapshot `export` and `load`, scope sessions included.** The container, the string table, the column readers, the CRC and
-the validation of section 5; sections `META`, `NODE`, `EDGE`, `MEMB`, `OPTS`, `PAYL`, `SCOP`, `LAYB`, `LAYR`. `LAYR` is an embedded canonical-JSON blob at first: the layout state is the bulk of a laid-out
-snapshot (the 9,500-member session's 219.2 MiB), and it is nested serde state that is not columnar; only the structure, the scope record
-and the boxes and routes are columns. A snapshot of a session with the layout deferred, or the structure-only snapshot of a scope
-session, is where the format saves the most; whether `LAYR` is later split into columns is decided by what the stage 1
-measurement shows its share to be. Tests: a snapshot restored equals the session it came from; `export` then `load` then `export` is
+**Stage 1: the structure-only snapshot, `export` and `load`, scope sessions included; layout columns later.** The container, the
+string table, the column readers, the CRC and the validation of section 5; sections `META`, `NODE`, `EDGE`, `MEMB`, `PORT`, `OPTS`,
+`PAYL`, `SCOP`. A snapshot of a session with the **layout deferred**, or the structure-only snapshot of a scope session, is where the
+format saves the most (the layout state is the bulk of a laid-out snapshot, 219.2 MiB at 9,500 members, and is nested serde state that
+is not columnar). `LAYB` and `LAYR` (boxes, routes and the rest of the layout state) are **a later step of stage 1, or stage 1b**:
+they are written, as a blob for `LAYR`, only when the structure-only form has been measured, and their columns when the stage 1
+measurement shows their share. **Acceptance for the laid-out case:** there is **no target** in stage 1 for a laid-out snapshot beyond
+"not slower than JSON `load` and valid"; the saving there is bounded by the parse share (28 to 32 %, above) until `LAYR` is columns. Tests: a snapshot restored equals the session it came from; `export` then `load` then `export` is
 byte-identical; a partial session is restored partial with its stubs, counts and store revision (ADR 0043 step 2); a snapshot
 without a scope has no `SCOP` section.
 *Measurement and targets to check:* `load` time at p50 against JSON `load` from text on the same machine and build (target: clearly
 below, the order of the JSON parse share, and decided against stage 0's numbers); the peak of the process during `load` as a multiple of
 the live heap after it (JSON: about 1.5 times; target: below it, and **counted by the byte cap**); the size of the binary against the
 JSON text (target: well under half for a structure-only snapshot, where the edges' repeated ids dominate the text; no claim for a laid-out
-snapshot until `LAYR` is measured); `export` time and peak.
+snapshot until `LAYR` is measured); `export` time and peak; the CRC-32C time as a share of `load` and `export` (native and WASM).
 
 **Stage 2: graph import and export.** `kind` 1: the canonical graph as input to `import`, as output of a host tool, and as the file an
 adapter hands over; the read view (`GraphView`) and `LKUP`. `layout-command` gets a graph-file input, the Node addon and WASM take a
@@ -345,8 +510,9 @@ Order and dependencies: 0 before 1; 2 may follow 1 without waiting for 3; 3 foll
 - **JSON is the reference form.** Every operation that takes or gives the binary form has the JSON form with the same meaning, and the
   default (no `format` field) is unchanged: **default answers and the stored refinement fingerprints
   (`benchmarks/results/fingerprints-20261210-default-0.15.0.jsonl`) are unchanged**. The binary form is opt-in.
-- **Round trip.** For any graph or snapshot, `binary -> load -> export JSON` equals the JSON export of the same state byte for byte,
-  and `JSON -> export binary -> load -> export JSON` equals the original. This is a test (the existing fixtures and the generated graph
+- **Round trip (section 2.2).** For the JSON-expressible subset, `binary -> load -> export JSON` equals the JSON export of the same
+  state byte for byte, and `JSON -> export binary -> load -> export JSON` equals the original **when the JSON was written by the engine**.
+  The `PAYL` content is binary-only and compared against `export` plus `content`. This is a test (the existing fixtures and the generated graph
   of the benchmark, including cycles, self-loops, parallel edges, unresolved edges, `Some(0)` weights, empty and non-ASCII strings,
   `-0.0`) and a parity check. A JSON document that the engine would refuse (an integer beyond `i64` and `u64` in a payload, a duplicate
   id) is refused by the binary writer for the same reason.
@@ -358,6 +524,10 @@ Order and dependencies: 0 before 1; 2 may follow 1 without waiting for 3; 3 foll
   snapshot is (ADR 0045 I4). The separate `dataVersion` for loading across engine versions stays a decision for its own ADR, once the
   first release shows how often the engine version moves. A **graph** has `schemaVersion` only.
 - **`hashVersion`** of ADR 0045 is separate from the format version.
+- **Content key text form (decided here).** `arqb-<formatMajor>-<hashVersion>-<hex>` (ADR 0045 I4 sketched `arqs-<format>-<hashVersion>-<hex>`
+  for a container called `ARQS`; the container is `ARQB`, one for graph, snapshot and page, so the prefix is `arqb`). The hash and
+  its input are as ADR 0045 I2/I4 say (128 bits over the canonical entity encodings in id order, not over file bytes).
+- **Byte order and old readers.** Little-endian only; a reader of the JSON form refuses a binary file by its magic (section 5, step 12).
 - **Public surface.** New Rust functions and the facade's TypeScript types are marked provisional; the npm package `.d.ts`
   gets the frame function beside `lw_run`'s wrapper.
 
