@@ -356,6 +356,39 @@ export interface QueryInit {
   maxDemand?: number;
   maxDemandIds?: number;
   round?: number;
+  /**
+   * Provisional (ADR 0044, stage 8a): on a scope session, a query that reads the edges of a stub answers a
+   * {@link StructureDemandAnswer} instead of reading the members only; `maxDemand` is the most ids one demand may name
+   * (default 10 000; stage 8b adds `maxRounds` and `maxOverlay`). Without a scope session it changes nothing.
+   * A `complete: true` answer has the rows of the full graph **up to row order and tie-breaks**: the overlay orders nodes and
+   * edges by id, the full graph by store order, so row order, `LIMIT` without `ORDER BY`, `collect()`, `head()` and the path
+   * `shortestPath` picks may differ. A query needs a total `ORDER BY` for an identical sequence. `explain` with `demand` is
+   * refused.
+   */
+  demand?: {structure: true; maxDemand?: number};
+  /** With `demand`: the adjacency blocks the host loaded so far (all of them, every round); they serve this request only. */
+  blocks?: ScopeBlock[];
+  /**
+   * With `demand`: the store revision the session reads (a request or a block of another is refused as `stale`). A request
+   * without it and without blocks is read against the session's revision; send it with every round.
+   */
+  storeRevision?: number | string;
+}
+
+/**
+ * Provisional (ADR 0044, stage 8a): the answer of a query on a scope session that demands its frontier: the run read the edges of
+ * these stubs (and named these ids), which the session does not hold. Load the blocks (`loadBlocks`, ADR 0042) and ask again with
+ * all blocks and `round: demand.round`. The rows of that run are not an answer. More than `demand.maxDemand` ids is
+ * `{ok: false, error: 'demandTooLarge', demandSize, maxDemand}`.
+ */
+export interface StructureDemandAnswer {
+  ok: false;
+  error: 'demand';
+  demand: ScopeDemand;
+  /** The ids demanded. */
+  demandSize: number;
+  /** The steps of work the discarded run counted. */
+  steps: number;
 }
 
 /** Provisional (ADR 0039, step 1): what `queryWrite` is given besides its text. */
@@ -447,8 +480,23 @@ export interface ScopeCompleteness {
   complete: boolean;
   /** The store revision the session reads. */
   storeRevision: number | string;
-  /** `boundary`: a member the walk reached has an edge across the cut; `scope`: the answer reads the whole scope and it has a cut. */
-  reason?: 'boundary' | 'scope';
+  /**
+   * `boundary`: a member the walk reached has an edge across the cut; `scope`: the answer reads the whole scope and it has a cut.
+   * Provisional (ADR 0044, 8a), on a query with `demand: {structure: true}`: `scan` (the query scans nodes no id names, so the rows
+   * are those of the nodes the session holds, `rows: 'subset'`) or `properties` (the query read a property of a node outside the
+   * scope, which is not the session's content).
+   */
+  reason?: 'boundary' | 'scope' | 'scan' | 'properties';
+  /**
+   * Provisional (ADR 0044, 8a): with `reason: 'scan'`: `subset` (a plan with no aggregation, `OPTIONAL MATCH`, `LIMIT`, `SKIP`,
+   * `shortestPath` or `EXISTS`: every row is one of the full graph's) or `unknown` (any other plan: nothing is claimed about
+   * the rows; stage 8c refuses or demands it).
+   */
+  rows?: 'subset' | 'unknown';
+  /** Provisional (ADR 0044, 8a): the round of the request (the rounds of demand before it). */
+  rounds?: number;
+  /** Provisional (ADR 0044, 8a): what the request's blocks carry. */
+  loaded?: {nodes: number; edges: number};
   /** The number of cut edges (open ends) the answer touches. */
   openEnds?: number;
   /** The members that have them. */
@@ -584,6 +632,24 @@ export interface ScopeResult extends SessionResult {
   diff?: {nodes: {added: number; removed: number; changed: number}; edges: {added: number; removed: number; changed: number}};
   /** `refreshScope` of a session that was expanded or evicted: the ids that were members and are no longer (expansions are forgotten). */
   released?: string[];
+  /** `layout: 'defer'` (#598): no scene in the answer; the first request that needs the drawing lays it out. */
+  layoutPending?: boolean;
+  /** `expandScope` with `limit` (#584, provisional): the page it brought. */
+  page?: ScopePage;
+}
+
+/** Provisional (#584): the page of a paged `expandScope`. */
+export interface ScopePage {
+  limit: number;
+  after?: string;
+  /** The cursor of the next page (the id of the last edge consumed), or null when there is none. Send it as `after`. */
+  next: string | null;
+  /** The store revision the page was built against: send it back as `storeRevision` with `after`. */
+  storeRevision: number | string;
+  /** New members beyond this page. */
+  remaining: number;
+  /** The edges of `at` that still lead to a node that is no member, by node, direction and edge type. */
+  unloaded: Array<{node: string; direction: 'out' | 'in'; type: string; count: number}>;
 }
 
 /** Provisional (#448): a scope operation answers with its result, or asks for blocks (`demand`), or is refused. */
@@ -591,13 +657,26 @@ export type ScopeAnswer = ScopeResult | ScopeDemandAnswer;
 
 export interface ScopeDemandAnswer {
   ok: false;
-  /** `demand`: load `demand` and repeat; `demandTooLarge`, `stale`, `blockMismatch`, `unknownAnchor`, `scope`, `demandRounds` (the loop's cap), others as the engine words them. */
+  /** `demand`: load `demand` and repeat; `expansionTooLarge` (#584: `maxNew` refused the step; see `wanted`, `limit`, `boundaryCounts`), `demandTooLarge`, `stale`, `blockMismatch`, `unknownAnchor`, `scope`, `demandRounds` (the loop's cap), others as the engine words them. */
   error: string;
   demand?: ScopeDemand;
   demandSize?: number;
   maxDemand?: number;
   maxRounds?: number;
   storeRevision?: number | string;
+  /**
+   * Provisional (#598), `viewLimit`: the scope has `wanted` members, at least (`atLeast: true`) or exactly (false), over `limit`
+   * (the view limit). For `budget` the same keys as step 6 (`budget`, `pinned`, `wanted: {nodes, bytes}`, with `bytes: null` in an
+   * early refusal) and `atLeast`. Refused as soon as the blocks in hand show it, before the next level is asked for; nothing is
+   * applied.
+   */
+  wanted?: number | {nodes: number; bytes: number | null};
+  atLeast?: boolean;
+  /** `viewLimit`: the view limit. `expansionTooLarge`: the request's `maxNew` (it caps only the first hop); then `wanted` is the number of new members the step would bring. */
+  limit?: number;
+  /** `expansionTooLarge`: the edges of `at` that lead to a node that is no member, by node, direction and edge type. */
+  boundaryCounts?: Array<{node: string; direction: 'out' | 'in'; type: string; count: number}>;
+  message?: string;
 }
 
 /** Provisional (#448): the request of `expandScope`. */
@@ -610,8 +689,20 @@ export interface ExpandScopeRequest {
   moreHops?: number;
   direction?: 'out' | 'in' | 'both';
   edgeTypes?: string[];
-  /** `fresh`: lay the larger scope out anew instead of the patch path. */
-  layout?: 'fresh';
+  /**
+   * `fresh`: lay the larger scope out anew instead of the patch path. `defer` (provisional, #598): the patch path, with the
+   * layout left for the first request that needs the drawing (`scene`, `layout`, ...); with it the answer has no scene and says
+   * `layoutPending: true`. The session mode `layoutMode: 'onDemand'` does the same without the option.
+   */
+  layout?: 'fresh' | 'defer';
+  /** `false` leaves the scene out of the answer. */
+  scene?: false;
+  /** Provisional (#584): at most this many new members of the first hop, by edge id; needs `hops: 1`. */
+  limit?: number;
+  /** The `page.next` of the page before; needs `limit`, and the `storeRevision` of that page sent back (`ScopeInit.storeRevision`). */
+  after?: string;
+  /** Refuse (`expansionTooLarge`, nothing applied) a step whose first hop would bring more new members than this. */
+  maxNew?: number;
 }
 
 /** Provisional (#585): the request of `refreshScope` (besides the `storeRevision` it is given). */
@@ -745,6 +836,10 @@ export interface Session {
    * Provisional (ADR 0021, M5b; read only): an openCypher query over the session's source graph and its content. Needs an
    * engine built with the cargo feature `query`; otherwise `{ok: false, error}` says so. See {@link QueryAnswer}.
    */
+  query(
+    text: string,
+    init: QueryInit & {demand: {structure: true; maxDemand?: number}},
+  ): Promise<DemandReadAnswer<QueryAnswer> | StructureDemandAnswer>;
   query(text: string, init?: QueryInit): Promise<DemandReadAnswer<QueryAnswer>>;
   /**
    * Provisional (ADR 0039, step 1): a write query (`CREATE`, `SET`, `DELETE`/`DETACH DELETE`) as one change. Needs an engine

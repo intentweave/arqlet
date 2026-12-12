@@ -208,7 +208,7 @@ const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', '
 const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'import', 'load', 'queryWrite']);
 // Provisional (#448): the fields of a scope answer that the session result carries besides `snapshot`.
 const SCOPE_FIELDS = ['scope', 'scopeKey', 'storeRevision', 'completeness', 'stubs', 'boundary', 'boundaryCounts', 'reparented',
-  'rounds', 'expanded', 'added', 'refreshed', 'changed', 'previousStoreRevision', 'diff', 'released'];
+  'rounds', 'expanded', 'added', 'page', 'refreshed', 'changed', 'previousStoreRevision', 'diff', 'released'];
 const scopeFieldsOf = answer => Object.fromEntries(SCOPE_FIELDS.filter(key => answer[key] !== undefined).map(key => [key, answer[key]]));
 // The most rounds `openScopeWith` and `expandScopeWith` take by default: a scope of `h` hops needs `h + 1` (at most 17).
 const DEFAULT_MAX_ROUNDS = 20;
@@ -1075,10 +1075,16 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * host loads and asks again with `round: demand.round` (`createSourceCache(...).query` does it). A demand larger than
      * `maxDemand` cells (default 100 000) answers `{ok: false, error, demandSize, maxDemand}`; a column demand lists ids up
      * to `maxDemandIds` (default 256) and names kinds beyond.
+     *
+     * Provisional (ADR 0044, stage 8a): on a scope session (`openScope`), `demand: {structure: true}` makes a query that reads the
+     * edges of a stub answer `{ok: false, error: 'demand', demand: {blocks, round}, demandSize, steps}`: the adjacency blocks it
+     * needs. The host loads them and asks again with all blocks (`blocks`), `round: demand.round` and the session's
+     * `storeRevision`; a run that reads no stub answers, with `completeness`. The blocks are for that request only.
      */
-    async query(text, {params, view, maxSteps, maxRows, maxHops, overBudget, plan, explain, signal, maxDemand, maxDemandIds, round} = {}) {
+    async query(text, {params, view, maxSteps, maxRows, maxHops, overBudget, plan, explain, signal, maxDemand, maxDemandIds, round, demand, blocks, storeRevision} = {}) {
       if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
       return call({op: 'query', snapshot, query: text, ...(params ? {params} : {}), ...(view ? {view: true} : {}),
+        ...(demand ? {demand} : {}), ...(blocks ? {blocks} : {}), ...(storeRevision !== undefined ? {storeRevision} : {}),
         ...(maxSteps !== undefined ? {maxSteps} : {}), ...(maxRows !== undefined ? {maxRows} : {}),
         ...(maxHops !== undefined ? {maxHops} : {}), ...(overBudget !== undefined ? {overBudget} : {}),
         ...(plan ? {plan: true} : {}), ...(explain ? {explain: true} : {}), ...demandOf({maxDemand, maxDemandIds, round})}, {signal});

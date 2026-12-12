@@ -26,6 +26,8 @@ pub(crate) struct Expanded {
     pub orphan: Vec<String>,
     /// Step 6: the sizes after the change, when a budget or an eviction measured them.
     pub size: Option<super::evict::Sizes>,
+    /// Step 6b (#584): the page the expansion brought (`{limit, after?, next, remaining, unloaded}`), when it was paged.
+    pub page: Option<Value>,
 }
 
 pub(crate) enum Outcome {
@@ -55,6 +57,58 @@ struct Request {
     subtree: bool,
     direction: Direction,
     edge_types: Option<BTreeSet<String>>,
+    /// Step 6b (#584): the page of the first hop (`limit`, `after`) and the cap of the step (`maxNew`).
+    page: Page,
+}
+
+/// Step 6b (#584, provisional): how many of the neighbours of `at` an expansion brings, and from where. Paging is by edge id.
+#[derive(Clone, Default)]
+struct Page {
+    /// The most new members the first hop brings (a page).
+    limit: Option<usize>,
+    /// The cursor of the page before: the id of the last edge it consumed.
+    after: Option<String>,
+    /// The step is refused (`expansionTooLarge`, with the size) when its first hop would bring more new members than this.
+    max_new: Option<usize>,
+}
+
+impl Page {
+    fn is_set(&self) -> bool {
+        self.limit.is_some() || self.after.is_some() || self.max_new.is_some()
+    }
+}
+
+/// `limit`, `after` and `maxNew` of a request.
+fn parse_page(v: &Value) -> Result<Page, Value> {
+    let bad = |m: &str| refusal("scope", m.to_string());
+    let whole = |key: &str| -> Result<Option<usize>, Value> {
+        match v.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(x) => x
+                .as_u64()
+                .filter(|n| *n >= 1)
+                .and_then(|n| usize::try_from(n.min(u64::from(u32::MAX))).ok())
+                .map(Some)
+                .ok_or_else(|| bad(&format!("{key} must be a whole number of at least 1"))),
+        }
+    };
+    let after = match v.get("after") {
+        None | Some(Value::Null) => None,
+        Some(a) => Some(
+            a.as_str()
+                .ok_or_else(|| bad("after must be a cursor (the `next` of a page)"))?
+                .to_string(),
+        ),
+    };
+    let page = Page {
+        limit: whole("limit")?,
+        after,
+        max_new: whole("maxNew")?,
+    };
+    if page.after.is_some() && page.limit.is_none() {
+        return Err(bad("after is the cursor of a page: it needs limit"));
+    }
+    Ok(page)
 }
 
 fn text(b: &Value, k: &str) -> Option<String> {
@@ -108,7 +162,7 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
     let at_given = v.get("at").is_some_and(|a| !a.is_null());
     let use_at = labels.is_none() || at_given || requested.is_none();
     if !use_at {
-        for key in ["hops", "direction", "edgeTypes"] {
+        for key in ["hops", "direction", "edgeTypes", "limit", "after", "maxNew"] {
             if v.get(key).is_some_and(|x| !x.is_null()) {
                 return Err(bad(&format!(
                     "{key} belongs to at: with moreKinds alone it has nothing to follow"
@@ -150,7 +204,13 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
                 .collect::<BTreeSet<_>>(),
         ),
     };
+    let page = parse_page(v)?;
     if let Some(more) = v.get("moreHops").filter(|m| !m.is_null()) {
+        if page.is_set() {
+            return Err(bad(
+                "limit, after and maxNew page the neighbours of at: they do not apply to moreHops",
+            ));
+        }
         // k more hops from the declared anchors, with the declared direction and edge kinds.
         if v.get("at").is_some_and(|a| !a.is_null()) || v.get("hops").is_some_and(|a| !a.is_null())
         {
@@ -174,6 +234,7 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
             subtree: false,
             direction: direction.unwrap_or(declared.direction),
             edge_types: edge_types.or(declared.edge_types),
+            page: Page::default(),
         });
     }
     let hops = match v.get("hops") {
@@ -184,6 +245,16 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
     };
     if hops > MAX_HOPS {
         return Err(bad(&format!("hops over the limit of {MAX_HOPS}")));
+    }
+    if page.limit.is_some() && hops != 1 {
+        return Err(bad(
+            "limit pages the first hop: it needs hops: 1 (a page of a deeper traversal has no meaning)",
+        ));
+    }
+    if page.max_new.is_some() && hops < 1 {
+        return Err(bad(
+            "maxNew caps the first hop: it needs hops of at least 1",
+        ));
     }
     let at: BTreeSet<String> = match v.get("at") {
         None | Some(Value::Null) if !use_at => BTreeSet::new(),
@@ -207,6 +278,7 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
         subtree: false,
         direction: direction.unwrap_or(Direction::Both),
         edge_types,
+        page,
     })
 }
 
@@ -215,7 +287,16 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
 /// edge types do not apply: refused, not guessed.
 fn parse_subtree(p: &PartialScope, v: &Value, declared: &Subtree) -> Result<Request, Value> {
     let bad = |m: &str| refusal("scope", m.to_string());
-    for key in ["hops", "moreHops", "direction", "edgeTypes", "moreKinds"] {
+    for key in [
+        "hops",
+        "moreHops",
+        "direction",
+        "edgeTypes",
+        "moreKinds",
+        "limit",
+        "after",
+        "maxNew",
+    ] {
         if v.get(key).is_some_and(|x| !x.is_null()) {
             return Err(bad(&format!(
                 "{key} does not apply to a subtree scope (it grows by at, depth or moreDepth)"
@@ -257,6 +338,7 @@ fn parse_subtree(p: &PartialScope, v: &Value, declared: &Subtree) -> Result<Requ
             subtree: true,
             direction: Direction::Both,
             edge_types: None,
+            page: Page::default(),
         });
     }
     let at: BTreeSet<String> = match v.get("at") {
@@ -287,6 +369,7 @@ fn parse_subtree(p: &PartialScope, v: &Value, declared: &Subtree) -> Result<Requ
         subtree: true,
         direction: Direction::Both,
         edge_types: None,
+        page: Page::default(),
     })
 }
 
@@ -322,6 +405,18 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                 return Err(e);
             }
         }
+    }
+    // Step 6b: a cursor is only good for the store revision its page was built against (`page.storeRevision`): edges inserted
+    // below it, or removed, between two pages would go unnoticed otherwise. The host sends it back; without it, no `after`.
+    if req.page.after.is_some()
+        && ["revision", "storeRevision"]
+            .iter()
+            .all(|k| v.get(*k).is_none_or(Value::is_null))
+    {
+        return Err(refusal(
+            "scope",
+            "after is the cursor of a page of one store revision: send back the page's storeRevision with it".to_string(),
+        ));
     }
     let blocks = parse_blocks(v)?;
     let mut revision = Some(p.store_revision.clone());
@@ -427,8 +522,24 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
         }
     };
 
+    // Provisional (#598): the view limit refuses by the count of the members known so far, as `openScope` does. A session with a
+    // budget may make room by eviction, so there the count is checked after the eviction (`engine_session`), not here.
+    let cap = Cap {
+        view: p.budget.is_none().then_some(crate::MAX_VIEW_LIMIT),
+        ..Default::default()
+    };
+    let known_after = |depth: &BTreeMap<String, usize>| {
+        cap.check(
+            graph.nodes.len()
+                + depth
+                    .keys()
+                    .filter(|id| !members.contains_key(id.as_str()))
+                    .count(),
+        )
+    };
     // The traversal, one depth per round.
     let mut depth: BTreeMap<String, usize> = BTreeMap::new();
+    let mut paging: Option<Value> = None;
     let mut frontier: Vec<String> = req.at.clone();
     for a in &frontier {
         depth.insert(a.clone(), 0);
@@ -499,6 +610,107 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             for n in &next {
                 depth.insert(n.clone(), d + 1);
             }
+            known_after(&depth)?;
+            frontier = next.into_iter().collect();
+            continue;
+        }
+        if d == 0 && (req.page.limit.is_some() || req.page.max_new.is_some()) {
+            // Step 6b (#584): the first hop is paged and/or capped. The candidates are the edges of `at` that lead to a node that
+            // is no member (and is not in `at`), taken by edge id, so the pages do not depend on the order of the blocks.
+            let mut cands: Vec<(String, String, &str, String, String)> = Vec::new();
+            for id in &frontier {
+                for a in adj_of(id) {
+                    if req
+                        .edge_types
+                        .as_ref()
+                        .is_some_and(|t| !t.contains(&a.kind))
+                    {
+                        continue;
+                    }
+                    let mut ends: Vec<(&str, &str)> = Vec::new();
+                    if a.source == *id && req.direction != Direction::In {
+                        if let Some(t) = a.target.as_deref() {
+                            ends.push(("out", t));
+                        }
+                    }
+                    if a.target.as_deref() == Some(id.as_str()) && req.direction != Direction::Out {
+                        ends.push(("in", a.source.as_str()));
+                    }
+                    for (direction, o) in ends {
+                        if exists(o) && !is_member(o) && !depth.contains_key(o) {
+                            cands.push((
+                                a.id.clone(),
+                                id.clone(),
+                                direction,
+                                a.kind.clone(),
+                                o.to_string(),
+                            ));
+                        }
+                    }
+                }
+            }
+            cands.sort();
+            cands.dedup();
+            if let Some(after) = &req.page.after {
+                cands.retain(|c| c.0.as_str() > after.as_str());
+            }
+            let mut taken: Vec<&str> = Vec::new();
+            let mut taken_set: BTreeSet<&str> = BTreeSet::new();
+            let mut last_edge: Option<&str> = None;
+            for c in &cands {
+                if taken_set.contains(c.4.as_str()) {
+                    continue;
+                }
+                if req.page.limit.is_some_and(|l| taken.len() >= l) {
+                    break;
+                }
+                taken.push(c.4.as_str());
+                taken_set.insert(c.4.as_str());
+                last_edge = Some(c.0.as_str());
+            }
+            let counts_of_edges = |keep: &dyn Fn(&str) -> bool| -> Vec<Value> {
+                let mut counts: BTreeMap<(&str, &str, &str), usize> = BTreeMap::new();
+                for c in cands.iter().filter(|c| keep(c.4.as_str())) {
+                    *counts.entry((c.1.as_str(), c.2, c.3.as_str())).or_default() += 1;
+                }
+                counts
+                    .into_iter()
+                    .map(|((node, direction, kind), count)| {
+                        json!({"node": node, "direction": direction, "type": kind, "count": count})
+                    })
+                    .collect()
+            };
+            let distinct: BTreeSet<&str> = cands.iter().map(|c| c.4.as_str()).collect();
+            if let Some(cap) = req.page.max_new.filter(|cap| taken.len() > *cap) {
+                let mut e = refusal(
+                    "expansionTooLarge",
+                    format!(
+                        "the expansion would bring {} new members, over maxNew {cap}; nothing is applied (maxNew caps only the first hop: expand by limit and after, or by direction and edgeTypes)",
+                        taken.len()
+                    ),
+                );
+                e["wanted"] = json!(taken.len());
+                e["limit"] = json!(cap);
+                e["boundaryCounts"] = json!(counts_of_edges(&|_| true));
+                return Err(e);
+            }
+            if req.page.limit.is_some() {
+                let remaining = distinct.len() - taken.len();
+                let mut page = json!({"limit": req.page.limit, "next": null, "storeRevision": p.store_revision, "remaining": remaining,
+                    "unloaded": counts_of_edges(&|o| !taken_set.contains(o))});
+                if let Some(after) = &req.page.after {
+                    page["after"] = json!(after);
+                }
+                if remaining > 0 {
+                    page["next"] = json!(last_edge);
+                }
+                paging = Some(page);
+            }
+            let next: BTreeSet<String> = taken.iter().map(|t| t.to_string()).collect();
+            for n in &next {
+                depth.insert(n.clone(), d + 1);
+            }
+            known_after(&depth)?;
             frontier = next.into_iter().collect();
             continue;
         }
@@ -530,6 +742,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
         for n in &next {
             depth.insert(n.clone(), d + 1);
         }
+        known_after(&depth)?;
         frontier = next.into_iter().collect();
     }
     // Step 5b: the kinds that join a labels scope. Without anchors: every node of the new kinds (the certified lists); with anchors:
@@ -578,6 +791,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                 for id in wanted {
                     depth.entry(id.clone()).or_insert(0);
                 }
+                known_after(&depth)?;
             }
             Some(anchors) => {
                 let union: BTreeSet<&str> = l
@@ -637,6 +851,13 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                     for n in &next {
                         reach.insert(n.clone(), d + 1);
                     }
+                    cap.check(
+                        graph.nodes.len()
+                            + reach
+                                .keys()
+                                .filter(|id| in_union(id) && !is_member(id))
+                                .count(),
+                    )?;
                     frontier = next.into_iter().collect();
                 }
                 for id in reach.keys().filter(|id| in_union(id)) {
@@ -892,6 +1113,12 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
     if let Some(t) = &req.edge_types {
         record["edgeTypes"] = json!(t);
     }
+    if let Some(l) = req.page.limit {
+        record["limit"] = json!(l);
+        if let Some(after) = &req.page.after {
+            record["after"] = json!(after);
+        }
+    }
     if let Some(l) = req.labels.as_ref().filter(|l| !l.more_kinds.is_empty()) {
         record["moreKinds"] = json!(l.more_kinds);
     }
@@ -909,6 +1136,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
         remove: Vec::new(),
         orphan: Vec::new(),
         size: None,
+        page: paging,
     })))
 }
 
