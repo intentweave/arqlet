@@ -770,3 +770,57 @@ SHA-256 digest of section 1 (the `scopeKey` is still the canonical text) and the
   open end (`onOpenEnd` of the SVG viewer) expands there: at its stubs, or one hop at its node. The WebGL scene view does not draw open ends
   (see step 3). Edits of the page's other controls on a scope view are not a supported flow (a write belongs to the store, step 7).
 
+
+### refreshScope as built (acceptance) (#585, provisional)
+
+Status: the criteria below are written **before** the code (acceptance first, PR #611) and are the contract of `refreshScope`. The tests
+`crates/runtime/tests/scope_refresh.rs` and the line "scope refresh" of `tools/platform-parity.mjs` encode them. A section "As built"
+follows once the operation exists.
+
+**What a host asks.** A scope session pins one store revision. When the store moved, the host sends
+`{op: "refreshScope", storeRevision: R2, blocks?, round?, maxDemand?, layout?: "patch" | "fresh", options?, scene?, expectedRevision?,
+expectedLayoutVersion?}` through `dispatch` (a session operation, so in all three deployment modes; the stateless operation answers
+`error: "session"`, a session that is not on a scope is an error). `storeRevision` is the revision the blocks were read at, and it is
+required. The engine demands the blocks of the declared scope again at R2 (the demand and resume protocol of section 4, a repeat and not
+a continuation) and, when they are all there, compares the scope they give with what it holds.
+
+**The oracle (outside the implementation).** For every criterion the expected answer is a **fresh session**: the same declared scope
+opened with `openScope` (`open: true`, the same `options`) on the store graph at R2, fed by `referenceBlocks`. A refreshed session must
+equal it in: the members (nodes with kind, label, parent, shape) and the edges among them, `stubs`, `boundary`, `boundaryCounts`,
+`reparented`, `completeness`, `storeRevision`, `scope` and `scopeKey`, every read of a member (`neighbourhood`, `details`, `find`,
+`trace`, `query`, with their `completeness`), and the exported `snapshot.partial`. With `layout: "fresh"` the **scene** is byte for byte
+the fresh session's. The layout rule for the default `layout: "patch"`: the diff goes through the patch path under the session's own
+rules (the drawing keeps its state; geometry may differ from a fresh layout; the same nodes and routes, no conflicts). A refusal changes
+**no state**: the export before and after is the same text, the session revision and layout version are the same.
+
+**Criteria.** Graph G1 is the chain-with-border graph of `scope_expand.rs` (a container, a cycle, a self-loop, parallel edges across the
+border, an edge to an id the store lacks, an edge without a target). Each criterion changes the store from revision 7 to 8 and
+refreshes a session opened at 7.
+
+| # | Store change from 7 to 8 | Request | Expected answer |
+|---|---|---|---|
+| A1 | A member's label and kind change; an edge among members changes its kind; an edge among members is removed; a member (not an anchor) is removed with its edges; a new edge makes a node join the scope | `refreshScope {storeRevision: 8, blocks}` (after the demand rounds) | `ok`, `refreshed: true`, `changed: true`, `previousStoreRevision: 7`, `storeRevision: 8`; equals the fresh session (all of the oracle's list). `diff` counts what changed (nodes and edges added, removed, changed). The session revision moved by exactly one |
+| A2 | Boundary only: a member gets a new edge to an outside node (a new stub), another loses its cut edge (the stub disappears), an edge to an id the store lacks is added (`unresolved`), a target-less edge appears or gets a target | as A1 | equals the fresh session in `stubs`, `boundary` (each cut edge once, logical direction kept), `boundaryCounts` and `completeness` (`complete` and `reason` recomputed); the scene's `openEnds` equal the fresh scene's with `layout: "fresh"`. `changed: true` although no member or internal edge changed |
+| A3 | A change entirely outside the scope and not touching its boundary | as A1 | `ok`, `refreshed: true`, `changed: false`, `storeRevision: 8`; the graph, the session revision, the layout version and the scene are as before; the session now reads at 8 (a read with `storeRevision: 8` is answered, one with 7 is `stale`) |
+| A4 | A `labels` scope: a node changes to a kind of the scope (joins), another leaves it (becomes a stub or boundary), the count of a kind changes | as A1, with the `kind` demand | equals the fresh session; the demand names the kinds again (a certified list per kind) |
+| A5 | A `subtree` scope: a child is added under the root, one is removed, one moves to another parent (leaves the subtree) | as A1, with the `children` demand | equals the fresh session; `reparented` and stubs of the containment closure recomputed |
+| A6 | The anchor (root) of the declared scope no longer exists at 8 | as A1 | refused `unknownAnchor`, no state change |
+| B1 | Request without `storeRevision`, or with the revision the session holds | `{op: "refreshScope"}`; `{op: "refreshScope", storeRevision: 7}` | the first is refused (`error: "storeRevision"`); the second answers `ok`, `refreshed: false`, `changed: false`, applies nothing and ignores blocks |
+| B2 | Blocks of another revision than `storeRevision` (a block read at 7 in a request for 8; blocks of two revisions) | refresh with those blocks | refused `stale`, the answer carries the session's `storeRevision`, no state change |
+| B3 | A torn block: not `complete`, counts that do not match the edges, an id neither in `nodes` nor in `missing` | refresh with it | refused `blockMismatch` (the block is named); the old state stays, the session revision does not move |
+| B4 | A request for a store revision after a refresh to 8 that names 7 | `storeRevision: 7` after the refresh | the read-side rule holds: reads of the session with `storeRevision: 7` are `stale`; a refresh with `storeRevision: 7` and blocks read at 7 is not guessed older: revisions are opaque, only equality is judged, so it is a refresh to 7 |
+| C1 | The scope at 8 does not fit the session's `budget` (`nodes` or `bytes`) | refresh of a session opened with `budget` | refused `budget` with the sizes of the new declared scope (as `openScope` refuses), no state change; the budget stays |
+| C2 | The demand of a round is over `maxDemand` | `maxDemand: 1` | refused `demandTooLarge` with `demandSize`, loads nothing, no state change |
+| C3 | Expected state: `expectedRevision` or `expectedLayoutVersion` that is not the session's | refresh with either | refused `Stale edit revision`, no state change |
+| D1 | The session has a layout pending (opened or edited with `layout: "defer"`) | refresh on the patch path; refresh with `layout: "fresh"` | the patch path leaves the layout pending as the patch operation does (the members and every read equal the fresh session's, the drawing is laid out once at the next read that needs it); `layout: "fresh"` replaces it by a laid out import whose scene equals the fresh session's |
+| D2 | A batch is open | refresh | refused as `expandScope` is (`A batch is open`), no state change |
+| E1 | Export a session opened at 7, **load** it into a new session, refresh the replica to 8 | `export`, `load`, `refreshScope` | the replica refreshes as the original does (same answer text without the scene); `export` after the refresh equals the fresh session's export in `partial`; that export loads again and refreshes again |
+| E2 | A session that was **expanded** and had members **evicted** before the store moved | refresh | the session is the declared scope at 8: the expansions and evictions are forgotten (`partial.expansions` and `partial.evictions` are empty), the members beyond the declared scope go (`released` names those that were members), and the session equals a fresh session on the declared scope. The host expands again if it wants more |
+| E3 | After a refresh that changed something: the change log | `changesSince` with the sequence from before | `resync: true` (the log is cleared), as after an expansion; after `changed: false` the log is left alone |
+| F1 | A cycle, a self-loop on a member, and parallel edges are added or removed across the border and among members | as A1 | equals the fresh session; each cut edge once in `boundary`, the self-loop internal |
+| F2 | An edge that was unresolved (names a missing id) now resolves because the id was created, and the reverse (a node is deleted, its edges become unresolved) | as A1 | the edge moves between `boundary` (`end: unresolved`), `boundary` (`end: stub`) and `graph.edges` exactly as the fresh session has it; an unresolved edge is never an edge of the session |
+| F3 | A target-less edge at a member, and a member removed that had one | as A1 | `end: noTarget` entries as in the fresh session |
+
+**Also required.** The answer of every case above is the same text natively, in the WASM engine and through the Node adapter (the line
+"scope refresh" of `tools/platform-parity.mjs`). Default answers and snapshots without a scope are unchanged (the operation is new and a
+request without a scope session is an error). `expandScope` after a refresh works on the new revision (a block read at 7 is `stale`).
