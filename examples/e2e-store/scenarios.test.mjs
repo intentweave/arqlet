@@ -399,5 +399,57 @@ scenario('refusal: a tampered expansion and blocks of another revision leave the
 
 // ---- not in 0.16 ----
 
-test.todo('refresh by diff: after a store write, refreshScope brings the session to the new revision (#585, not merged)');
+// ---- refresh by diff (#585, ADR 0043) ----
+
+scenario('refresh by diff: after store writes, refreshScope brings the session to the new revision and equals a scope opened there', async (world, pair) => {
+  const anchor = nodeWith(world, e => e.target !== null);
+  const scope = {kind: 'neighbourhood', anchors: [anchor], hops: 1};
+  const {store: opened} = await pair.open(scope, openEnds);
+  await assertOracle(world, pair, scope, opened, 'before the writes');
+  const before = expectedScope(world.graph, scope);
+  assert.ok(before.edges.length > 0, 'the scope has an internal edge to remove');
+  const stranger = world.graph.nodes.map(n => n.id).find(id => !before.members.includes(id));
+
+  // Nothing written: the store has not moved, there is nothing to do.
+  const idle = await pair.store.refreshScopeWith(world.revision(), undefined, world.storeLoader());
+  assert.deepEqual([idle.ok, idle.refreshed, idle.changed], [true, false, false]);
+
+  // The store moves twice: an internal edge goes, and a node outside the scope gets an edge to the anchor (it joins).
+  const oldRevision = world.revision();
+  world.removeEdge(before.edges[0]);
+  world.insertEdge({id: 'e-refresh-1', kind: 'calls', source: anchor, target: stranger});
+  assert.ok(world.revision() > oldRevision);
+
+  // The patch path: the members, the cut and the counts are the oracle's at the new revision.
+  const {store: refreshed} = await pair.refresh();
+  assert.equal(refreshed.ok, true, JSON.stringify(refreshed).slice(0, 300));
+  assert.deepEqual([refreshed.refreshed, refreshed.changed, refreshed.previousStoreRevision, refreshed.storeRevision],
+    [true, true, oldRevision, world.revision()]);
+  await assertOracle(world, pair, scope, refreshed, 'refreshed');
+  const after = expectedScope(world.graph, scope);
+  assert.ok(after.members.includes(stranger) && !after.edges.includes(before.edges[0]), 'the writes changed the scope');
+  // It equals the scope opened afresh at the new revision (the drawing aside: the patch path keeps its own).
+  const fresh = await pair.openedAtOnce(scope, openEnds);
+  const record = ({answer, exported}) => ({
+    nodes: exported.graph.nodes.map(n => n.id).sort(), edges: exported.graph.edges.map(e => e.id).sort(),
+    stubs: answer.stubs, boundary: answer.boundary, boundaryCounts: answer.boundaryCounts, completeness: answer.completeness,
+    reparented: answer.reparented, storeRevision: answer.storeRevision, partial: exported.partial,
+  });
+  const mine = {answer: refreshed, exported: await pair.exportStore()};
+  assert.deepEqual(record({answer: mine.answer, exported: {graph: mine.exported.sourceGraph ?? mine.exported.graph, partial: mine.exported.partial}}),
+    record({answer: fresh.answer, exported: {graph: fresh.exported.sourceGraph ?? fresh.exported.graph, partial: fresh.exported.partial}}));
+  // The session reads at the new revision now: blocks of the old one are refused.
+  const stale = await pair.store.refreshScopeWith(oldRevision, undefined, (demand, context) => world.adapter.answer(demand.blocks, {revision: oldRevision}));
+  assert.equal(stale.error, 'stale');
+
+  // A fresh layout: the scene is the scope opened afresh, byte for byte.
+  world.insertEdge({id: 'e-refresh-2', kind: 'calls', source: stranger, target: anchor});
+  const {store: again} = await pair.refresh({layout: 'fresh', options: openEnds.options});
+  assert.equal(again.ok, true, JSON.stringify(again).slice(0, 300));
+  await assertOracle(world, pair, scope, again, 'refreshed fresh');
+  assert.deepStrictEqual(state(await pair.openedAtOnce(scope, openEnds)).scene, JSON.parse(JSON.stringify(await pair.store.scene())));
+});
+
+// Merged (#612) but not a small step here: the operation `query` needs an engine built with the cargo feature `query` (a second WASM
+// module or a native addon built with it), which the harness's engine and CI do not build; the engine-client test has the loop on the reference adapter.
 test.todo('queries with demand: a query on a scope session loads its frontier from the store (#582, ADR 0044)');
