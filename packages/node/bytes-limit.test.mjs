@@ -39,7 +39,7 @@ test('a request too long for JSON.stringify names the bytes call', {skip}, async
   const run = await loadEngine({engine: 'native'});
   const s = await run.openSession();
   const hostile = {toJSON() { throw Object.assign(new RangeError('Invalid string length'), {code: 'ERR_STRING_TOO_LONG'}); }};
-  await assert.rejects(s.run({op: 'import', graph: hostile}), /bytes/);
+  assert.throws(() => s.run({op: 'import', graph: hostile}), /bytes/);
   await assert.rejects(run({op: 'import', graph: hostile}), /bytes/);
   await s.close();
 });

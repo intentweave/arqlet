@@ -217,8 +217,7 @@ hold it.
 - **A clear refusal, not `stringTooLong`.** A string call whose answer would exceed the limit (the answer is a UTF-16 count above
   536,870,888) is not converted to a string; it answers `{"ok": false, "error": "tooLargeForString", "length": n, "limit":
   536870888, "hint": "..."}`. The call has run: a read (`export`, `content`, `query`) changed nothing and is repeated with the bytes
-  call; a write whose answer is that large (`import` with a huge scene) has taken effect, and the answer says so (`applied: true`
-  is not guessed: the hint names it). On the loader side `run(request)` and `session.run` throw an `Error` that names the bytes
+  call; a write whose answer is that large has taken effect, and the hint says so. On the loader side `run(request)` and `session.run` throw an `Error` that names the bytes
   call when `JSON.stringify` of the request is itself too long (`ERR_STRING_TOO_LONG`).
 - **Unchanged:** every string entry point, its answers, and the byte-for-byte identity of the answers with native binaries and
   WASM. A bytes answer is the same bytes as the string answer would be (the string is the UTF-8 decoding of them).
@@ -229,9 +228,9 @@ hold it.
 
 1. **Round trip above 512 MiB.** On one session, `import` of a graph whose request is above 536,870,888 bytes through `bytes` answers
    `ok: true`; `export` through `bytes` answers a `Buffer` above that size with `ok: true`; `load` of that snapshot (request above
-   the limit) into a second session answers `ok: true`; `export` of the second session equals the first byte for byte.
+   the limit) into a second session answers `ok: true`; the snapshot in the `export` answer of the second session equals the first's byte for byte (the fields beside it, `laidOut` and `layoutState`, say whether a layout was pending and differ between an imported and a loaded session, as with the string API).
 2. **Identity with native.** For the same requests, the bytes answer equals the string answer byte for byte (small, always on), and
-   the big `import` answer equals the answer of the native binary `layout-command` to the same request (opt-in).
+   the big `import` answer equals the answer of the native binary's session process (`layout-command --sessions`) to the same request (opt-in).
 3. **Existing API unchanged.** All string calls answer as before; `packages/node` tests and `tools/platform-parity.mjs --node` pass
    without change of their expectations.
 4. **Refusal.** In the string API, an `export` whose answer is above the limit answers `error: "tooLargeForString"` with the
