@@ -18,7 +18,7 @@ const MAX_REF_DEPTH: u8 = 32;
 /// A shared head shorter than this is not worth a reference.
 const MIN_LCP: usize = 8;
 
-/// Why a list was not compacted. The caller keeps the plain lists.
+/// Provisional: why a list was not compacted. The caller keeps the plain lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactError {
     /// More than 256 distinct kinds in nodes or in edges.
@@ -27,8 +27,8 @@ pub enum CompactError {
     TooLarge,
 }
 
-/// The nodes and edges of one graph, interned. Provisional.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// Provisional: the nodes and edges of one graph, interned.
+#[derive(Clone, Default, PartialEq)]
 pub struct CompactGraph {
     // nodes
     node_parent: Vec<u32>,
@@ -68,24 +68,6 @@ fn cut(id: &[u8]) -> usize {
         .map_or(0, |q| p + 2 + q + 1)
 }
 
-fn shape_number(s: NodeShape) -> u8 {
-    match s {
-        NodeShape::Rect => 0,
-        NodeShape::Square => 1,
-        NodeShape::Circle => 2,
-        NodeShape::BusLine => 3,
-    }
-}
-
-fn shape_of(n: u8) -> NodeShape {
-    match n {
-        1 => NodeShape::Square,
-        2 => NodeShape::Circle,
-        3 => NodeShape::BusLine,
-        _ => NodeShape::Rect,
-    }
-}
-
 fn kind_index(
     table: &mut Vec<Box<str>>,
     seen: &mut HashMap<String, u8>,
@@ -104,6 +86,16 @@ fn offset(len: usize) -> Result<u32, CompactError> {
     u32::try_from(len).map_err(|_| CompactError::TooLarge)
 }
 
+impl std::fmt::Debug for CompactGraph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompactGraph")
+            .field("nodes", &self.node_count())
+            .field("edges", &self.edge_count())
+            .field("heap_bytes", &self.heap_bytes())
+            .finish()
+    }
+}
+
 impl CompactGraph {
     /// Compacts the lists. O(total id bytes); the lists are not changed.
     pub fn build(nodes: &[Node], edges: &[Edge]) -> Result<CompactGraph, CompactError> {
@@ -120,6 +112,10 @@ impl CompactGraph {
             }
             if let Some(&f) = foreign_at.get(id) {
                 return Ok(f);
+            }
+            // `FOREIGN | idx` must never equal `NONE` (idx = 2^31 - 1), so that index is refused too.
+            if g.foreign.len() >= (FOREIGN - 1) as usize {
+                return Err(CompactError::TooLarge);
             }
             let f = FOREIGN | offset(g.foreign.len())?;
             g.foreign.push(id.into());
@@ -162,7 +158,7 @@ impl CompactGraph {
             g.node_parent.push(parent);
             g.node_kind
                 .push(kind_index(&mut g.node_kinds, &mut kind_seen, &n.kind)?);
-            g.node_shape.push(shape_number(n.shape));
+            g.node_shape.push(n.shape.number());
             g.node_lcp.push(lcp as u16);
             g.node_pre.push(pre as u16);
             // Stored: the id's own head (form 2), then what the parent's id does not give.
@@ -239,6 +235,22 @@ impl CompactGraph {
         self.weights.shrink_to_fit();
     }
 
+    /// The longest reference chain a decode follows (0 when every id is stored whole). At most `MAX_REF_DEPTH`.
+    #[cfg(test)]
+    fn max_chain(&self) -> usize {
+        (0..self.node_count())
+            .map(|mut at| {
+                let mut n = 0;
+                while self.node_lcp[at] != 0 {
+                    at = self.node_parent[at] as usize;
+                    n += 1;
+                }
+                n
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn node_count(&self) -> usize {
         self.node_parent.len()
     }
@@ -295,7 +307,8 @@ impl CompactGraph {
             label: String::from_utf8(self.label_bytes[from..to].to_vec())
                 .expect("labels are stored as valid UTF-8"),
             parent_id: self.reference(self.node_parent[at]),
-            shape: shape_of(self.node_shape[at]),
+            shape: NodeShape::from_number(self.node_shape[at])
+                .expect("the builder wrote a shape number"),
         }
     }
 
@@ -458,7 +471,71 @@ mod tests {
             id = format!("{parent}/segment-{i}");
             nodes.push(node(&id, Some(&parent)));
         }
+        let c = CompactGraph::build(&nodes, &[]).unwrap();
+        // The bound is reached (the chain is longer than 32 ids) and never passed.
+        assert_eq!(c.max_chain(), MAX_REF_DEPTH as usize);
+        assert_eq!(c.to_nodes(), nodes);
+    }
+
+    #[test]
+    fn a_split_inside_a_multi_byte_character_round_trips() {
+        // The ids share the first byte of `ä` (0xC3) with `ö` (0xC3 0xB6) and `ü`: the common prefix of the bytes ends inside a character.
+        let p = "s::t:aaaaaaaaaaaaaaaa\u{e4}";
+        let nodes = vec![
+            node(p, None),
+            node("s::t:aaaaaaaaaaaaaaaa\u{f6}", Some(p)),
+            node("s::t:aaaaaaaaaaaaaaaa\u{fc}x", Some(p)),
+            node("s::u:aaaaaaaaaaaaaaaa\u{f6}y", Some(p)),
+            node("\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}", None),
+            node(
+                "\u{e4}\u{e4}\u{e4}\u{e4}\u{f6}",
+                Some("\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}"),
+            ),
+        ];
         round(nodes, vec![]);
+    }
+
+    #[test]
+    fn an_id_over_65535_bytes_is_clamped_and_round_trips() {
+        let long = format!("s::t:{}", "a".repeat(70_000));
+        let child = format!("{long}/{}", "b".repeat(70_000));
+        let nodes = vec![node(&long, None), node(&child, Some(&long))];
+        let edges = vec![edge(
+            &format!("s::{}", "c".repeat(70_000)),
+            &long,
+            Some(&child),
+            None,
+        )];
+        let c = CompactGraph::build(&nodes, &edges).unwrap();
+        // The shared length is clamped to u16::MAX, the rest is stored.
+        assert_eq!(c.node_lcp[1] as usize, u16::MAX as usize);
+        round(nodes, edges);
+    }
+
+    #[test]
+    fn more_than_65535_edge_heads_store_the_rest_whole() {
+        let n = vec![node("n", None)];
+        let edges: Vec<Edge> = (0..65_540)
+            .map(|i| edge(&format!("h{i}::e:{i}"), "n", Some("n"), None))
+            .collect();
+        let c = CompactGraph::build(&n, &edges).unwrap();
+        assert_eq!(c.heads.len(), u16::MAX as usize);
+        assert!(c.edge_head.iter().any(|&h| h == 0));
+        round(n, edges);
+    }
+
+    #[test]
+    fn shape_numbers_are_stable_and_unknown_ones_are_refused() {
+        for s in [
+            NodeShape::Rect,
+            NodeShape::Square,
+            NodeShape::Circle,
+            NodeShape::BusLine,
+        ] {
+            assert_eq!(NodeShape::from_number(s.number()), Some(s));
+        }
+        assert_eq!(NodeShape::BusLine.number(), 3);
+        assert_eq!(NodeShape::from_number(4), None);
     }
 
     #[test]
