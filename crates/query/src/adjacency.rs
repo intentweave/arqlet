@@ -3,6 +3,7 @@
 
 use crate::store::{Direction, EdgeRef, GraphStore};
 use crate::value::NodeId;
+use std::collections::BTreeSet;
 
 const UNLOADED: usize = usize::MAX;
 
@@ -12,12 +13,17 @@ const UNLOADED: usize = usize::MAX;
 pub(crate) struct Adjacency {
     nodes: usize,
     lists: [Dir; 3],
+    /// Provisional (ADR 0044, 8a): the nodes whose edges were read while the store said they are an open end (a sorted set:
+    /// no hash order enters the demand).
+    frontier: BTreeSet<NodeId>,
 }
 
 struct Dir {
     /// Per node: where its edges start in `data` (`UNLOADED` before the first read) and how many there are.
     index: Vec<(usize, usize)>,
     data: Vec<EdgeRef>,
+    /// The nodes whose edges in this direction are an open end (asked once, when they were loaded).
+    open: BTreeSet<u32>,
 }
 
 fn slot(direction: Direction) -> usize {
@@ -33,10 +39,12 @@ impl Adjacency {
         let dir = || Dir {
             index: Vec::new(),
             data: Vec::new(),
+            open: BTreeSet::new(),
         };
         Adjacency {
             nodes,
             lists: [dir(), dir(), dir()],
+            frontier: BTreeSet::new(),
         }
     }
 
@@ -58,8 +66,20 @@ impl Adjacency {
             let start = list.data.len();
             store.edges_into(node, direction, &mut list.data);
             list.index[at] = (start, list.data.len() - start);
+            if store.open_end(node, direction) {
+                list.open.insert(node.0);
+            }
+        }
+        // Every read of an open end is recorded, not only the first: a later use of a node already loaded is a use too.
+        if !list.open.is_empty() && list.open.contains(&node.0) {
+            self.frontier.insert(node);
         }
         list.index[at]
+    }
+
+    /// The nodes whose edges were read through an open end, ascending.
+    pub(crate) fn frontier(&self) -> &BTreeSet<NodeId> {
+        &self.frontier
     }
 
     pub(crate) fn edge(&self, direction: Direction, position: usize) -> EdgeRef {

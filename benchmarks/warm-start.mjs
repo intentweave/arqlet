@@ -1,0 +1,137 @@
+#!/usr/bin/env node
+// Node and WASM twin of `crates/runtime/examples/warm_start.rs` (#591, ADR 0046 stage 0). One process runs one step, cold.
+//
+//   node benchmarks/warm-start.mjs node|wasm import|export|load|baseline DIR [props]
+//
+// `node` is the native addon (`node packages/node/build.mjs --profile release`), `wasm` the engine module in this process
+// (`cargo build -p arqlet-wasm --target wasm32-unknown-unknown --release --locked`). DIR holds `graph.json`, `payload.json`
+// and, after the native `export` step, `snapshot[-props].json` and `content.json`. Every request is a text the step builds from
+// those files; the clock covers the engine call alone (for WASM also the copy in and out, reported apart). The addon takes a
+// JavaScript string, so a request above V8's string limit (2^29 - 24 = 536,870,888 characters, 512 MiB) cannot be sent: the
+// step then prints `{"error": "stringTooLong"}` and exits 0 (a finding, not a failure). `baseline` reads the files and
+// instantiates the engine without a call, for the process-level instruction count of `/usr/bin/time -l`.
+// MiB = 2^20 bytes throughout.
+import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {loadavg} from 'node:os';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+const root = join(import.meta.dirname, '..');
+const [engineName, step, dir, variant] = process.argv.slice(2);
+const props = variant === 'props';
+const suffix = props ? '-props' : '';
+const mib = n => Math.round((n / 1048576) * 10) / 10;
+const round = x => Math.round(x * 10) / 10;
+const read = name => readFileSync(join(dir, name));
+const emit = o => console.log(JSON.stringify({platform: engineName, step, props, load: round(loadavg()[0]), ...o}));
+
+// Request pieces as buffers (no JavaScript string until the addon needs one).
+const parts = (...p) => Buffer.concat(p.map(x => (typeof x === 'string' ? Buffer.from(x) : x)));
+const importRequest = () => parts('{"op":"import","graph":', read('graph.json'), ',"limit":10000,"options":{"levelOfDetail":{"depth":0}},"layout":"defer","scene":false}');
+const payloadRequest = () => parts('{"op":"payload","set":', read('payload.json'), ',"layout":"defer","scene":false}');
+const marker = Buffer.from(',"ok":true,"snapshot":');
+const loadRequest = () => {
+  const answer = read(`snapshot${suffix}.json`);
+  const at = answer.indexOf(marker);
+  const body = answer.subarray(at + marker.length, answer.length - 1);
+  return props ? parts('{"op":"load","snapshot":', body, ',"content":', read('content.json'), '}') : parts('{"op":"load","snapshot":', body, '}');
+};
+
+// An engine with one call that takes a request buffer and answers a buffer.
+async function engine() {
+  if (engineName === 'node') {
+    const {loadNativeEngine} = await import(pathToFileURL(join(root, 'packages/node/index.js')).href);
+    const run = loadNativeEngine();
+    const session = await run.openSession();
+    return {
+      call: async request => {
+        let text;
+        try {
+          text = request.toString('utf8');
+        } catch (e) {
+          if (e.code === 'ERR_STRING_TOO_LONG') return null;
+          throw e;
+        }
+        if (text.length >= 536870888) return null;
+        const t = performance.now();
+        const answer = await session.text(text);
+        return {ms: performance.now() - t, answer: Buffer.from(answer)};
+      },
+    };
+  }
+  const wasm = readFileSync(join(root, 'target/wasm32-unknown-unknown/release/arqlet_wasm.wasm'));
+  const {instance} = await WebAssembly.instantiate(wasm, {env: {lw_now: () => performance.now(), lw_publish: () => {}}});
+  const api = instance.exports;
+  const id = api.lw_session_open();
+  // Experiment of #615: WARM_START_PREGROW_MIB=n grows the linear memory by one block before the step (alloc, then free: dlmalloc
+  // keeps the block), to tell the cost of many `memory.grow` calls from the cost of the bytes.
+  const pregrow = Number(process.env.WARM_START_PREGROW_MIB || 0) * 1048576;
+  if (pregrow) api.lw_free(api.lw_alloc(pregrow), pregrow);
+  return {
+    memory: () => api.memory.buffer.byteLength,
+    // Only in a module built with the local grow statistics of #615 (see the results file): [grows, pages, bigGrows, bigPages,
+    // reallocGrows, bigAllocs, bigReallocs].
+    grow: api.lw_grow_stats && (() => [0, 1, 2, 3, 4, 5, 6].map(i => Number(api.lw_grow_stats(i)))),
+    call: async request => {
+      const t0 = performance.now();
+      const ptr = api.lw_alloc(request.length);
+      new Uint8Array(api.memory.buffer, ptr, request.length).set(request);
+      const t1 = performance.now();
+      const result = api.lw_session_run(id, ptr, request.length);
+      const t2 = performance.now();
+      const out = Number(result & 0xffffffffn);
+      const len = Number(result >> 32n);
+      const answer = Buffer.from(new Uint8Array(api.memory.buffer, out, len));
+      api.lw_free(ptr, request.length);
+      api.lw_free(out, len);
+      const t3 = performance.now();
+      return {ms: t2 - t1, copyInMs: t1 - t0, copyOutMs: t3 - t2, answer};
+    },
+  };
+}
+
+const ok = a => {
+  if (!a.answer.includes('"ok":true') && !a.answer.includes('"snapshot"')) throw Error(a.answer.subarray(0, 300).toString());
+};
+async function timed(name, e, request, extra = {}) {
+  const cpu0 = process.cpuUsage();
+  const r = await e.call(request);
+  if (!r) {
+    emit({what: name, error: 'stringTooLong', requestMiB: mib(request.length), limitChars: 536870888});
+    return null;
+  }
+  ok(r);
+  const cpu = process.cpuUsage(cpu0);
+  emit({what: name, ms: round(r.ms), copyInMs: r.copyInMs && round(r.copyInMs), copyOutMs: r.copyOutMs && round(r.copyOutMs),
+    cpuMs: round((cpu.user + cpu.system) / 1000), answerMiB: mib(r.answer.length), requestMiB: mib(request.length),
+    wasmMemoryMiB: e.memory && mib(e.memory()), grow: e.grow?.(), maxRssMiB: mib(process.resourceUsage().maxRSS * 1024), ...extra});
+  return r;
+}
+
+const e = await engine();
+try {
+  if (step === 'baseline') {
+    const request = loadRequest();
+    emit({what: 'baseline', requestMiB: mib(request.length), importMiB: mib(importRequest().length)});
+  } else if (step === 'import') {
+    const request = importRequest();
+    await timed('import', e, request);
+    if (props) await timed('payload', e, payloadRequest());
+  } else if (step === 'export') {
+    await timed('import', e, importRequest());
+    if (props) await timed('payload', e, payloadRequest());
+    const r = await timed('export', e, Buffer.from('{"op":"export"}'));
+    if (r) emit({what: 'exportAnswer', bytes: r.answer.length, sha256: createHash('sha256').update(r.answer).digest('hex').slice(0, 16)});
+    if (props) {
+      const c = await timed('content', e, Buffer.from('{"op":"content"}'));
+      if (c) emit({what: 'contentAnswer', bytes: c.answer.length, sha256: createHash('sha256').update(c.answer).digest('hex').slice(0, 16)});
+    }
+  } else if (step === 'load') {
+    await timed('load', e, loadRequest());
+  } else {
+    throw Error('usage: warm-start.mjs node|wasm import|export|load|baseline DIR [props]');
+  }
+} catch (error) {
+  emit({what: step, error: String(error?.message ?? error).slice(0, 300), wasmMemoryMiB: e.memory && mib(e.memory())});
+}

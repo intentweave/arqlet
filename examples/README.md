@@ -14,3 +14,5 @@ file-backed `GraphSource`, a source cache under a byte budget, a new revision ap
 
 `view-cache/` is a stateless HTTP host over the view cache with leases (#368, ADR 0033 step 4): `QUERY` (or `POST`) with a
 descriptor or a `viewKey` in the body, copy on write, leases on the host's clock, catch-up on a new source revision. See its README.
+
+`e2e-store/` is a harness for the storage adapter (#607, ADR 0042 and 0043): an SQLite store (`node:sqlite`) answers the engine's block demands, and a Node host runs scenarios (open, expand, page a hub, evict, refusals) checked against `referenceBlocks` on the whole graph. See its README.

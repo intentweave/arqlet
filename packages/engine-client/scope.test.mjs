@@ -4,7 +4,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {defaultWasmUrl, loadEngine} from './engine.js';
+import {defaultWasmUrl, queryWasmUrl, loadEngine} from './engine.js';
 import {createSession} from './session.js';
 
 const has = existsSync(defaultWasmUrl);
@@ -195,4 +195,33 @@ test('a throwing loadBlocks is an answer, not a rejection; the signal reaches it
   assert.equal(aborted.ok, false);
   assert.equal(aborted.cancelled, true);
   assert.equal(session.snapshot, null);
+});
+
+// Provisional (ADR 0044, stage 8a): a query with `demand: {structure: true}` on a scope session asks for the adjacency of the stubs
+// it reads and, with the blocks, answers what the full graph answers. Needs the engine built with the cargo feature `query`.
+test('a query that demands its frontier is answered after the host loads the blocks it names', {skip: existsSync(queryWasmUrl) ? false : 'no arqlet-engine-query.wasm'}, async () => {
+  const engine = await loadEngine({query: true});
+  const full = createSession(engine);
+  await full.import(graph);
+  const text = "MATCH (n {id: 'c'})-[*]->(m) RETURN DISTINCT m.id ORDER BY m.id";
+  const want = await full.query(text);
+  assert.equal(want.ok, true, JSON.stringify(want));
+  const session = createSession(engine);
+  await session.openScopeWith(scope, host(engine).loadBlocks, {revision});
+  let blocks = [];
+  const demanded = [];
+  let answer;
+  for (let round = 0; round < 12; round++) {
+    answer = await session.query(text, {demand: {structure: true}, blocks, round, storeRevision: revision});
+    if (answer.error !== 'demand') break;
+    assert.equal(answer.demand.round, round + 1);
+    demanded.push(answer.demand.blocks[0].ids);
+    const loaded = await engine({op: 'referenceBlocks', graph, revision, demands: answer.demand.blocks});
+    blocks = [...blocks, ...loaded.blocks];
+  }
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.deepEqual(answer.rows, want.rows);
+  assert.equal(answer.completeness.complete, true);
+  assert.ok(demanded.length >= 1, 'the walk leaves the scope');
+  assert.deepEqual(demanded[0], ['e']);
 });

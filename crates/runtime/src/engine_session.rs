@@ -1063,6 +1063,10 @@ impl EngineSession {
         }
         let snapshot = self.snapshot.as_ref()?;
         let v: Value = serde_json::from_str(input).ok()?;
+        // Provisional (ADR 0044, 8a): a query that demands the structure of a scope session builds its own graph: the exclusive way.
+        if self.partial.is_some() && crate::query::wants_structure(&v) {
+            return None;
+        }
         let cache = &self.query_cache;
         let answer = match v["op"].as_str()? {
             "neighbourhood" => crate::trace::neighbourhood_shared(snapshot, &v, cache)?,
@@ -1673,6 +1677,18 @@ impl EngineSession {
             Ok(e) => e,
             Err(refusal) => return Ok(refusal),
         };
+        // Provisional (#598): what the early check left (a session with a budget) is checked with the eviction known.
+        let after =
+            (graph.nodes.len() + expanded.nodes.len()).saturating_sub(expanded.remove.len());
+        if let Err(mut refusal) = (crate::scope::Cap {
+            view: Some(crate::MAX_VIEW_LIMIT),
+            ..Default::default()
+        })
+        .check(after)
+        {
+            refusal["atLeast"] = json!(false);
+            return Ok(refusal);
+        }
         let added = json!({"nodes": expanded.nodes.len(), "edges": expanded.edges.len()});
         let mut answer = self.merge_scope_change(v, expanded)?;
         answer["expanded"] = json!(true);
@@ -1725,12 +1741,15 @@ impl EngineSession {
         v: &Value,
         mut expanded: crate::scope::expand::Expanded,
     ) -> Result<Value, String> {
-        let fresh = match v.get("layout").and_then(Value::as_str) {
-            None | Some("patch") => false,
-            Some("fresh") => true,
+        // Provisional (#598): `"defer"` is the patch path with the layout left for the first request that needs the drawing (the
+        // session mode `onDemand` does the same without it); `"fresh"` defers through the session mode only.
+        let (fresh, defer) = match v.get("layout").and_then(Value::as_str) {
+            None | Some("patch") => (false, false),
+            Some("fresh") => (true, false),
+            Some("defer") => (false, true),
             Some(other) => {
                 return Err(format!(
-                    "{}: layout must be \"patch\" or \"fresh\", not {other:?}",
+                    "{}: layout must be \"patch\", \"fresh\" or \"defer\", not {other:?}",
                     v["op"].as_str().unwrap_or("expandScope")
                 ))
             }
@@ -1808,6 +1827,9 @@ impl EngineSession {
                 patch["removeNodes"] = json!(expanded.remove);
             }
             let mut request = json!({"op": "patch", "patch": patch});
+            if defer {
+                request["layout"] = json!("defer");
+            }
             for key in ["scene", "expectedRevision", "expectedLayoutVersion"] {
                 if let Some(value) = v.get(key) {
                     request[key] = value.clone();
@@ -1865,7 +1887,24 @@ impl EngineSession {
         if v.get("limit").is_some_and(|l| !l.is_null()) {
             return Err("openScope with open takes no `limit`: the scope is the bound".into());
         }
-        let scoped = crate::scope::open_scope_response(v);
+        // Provisional (#598): the bounds that refuse by the member count are checked as the members become known, before the
+        // blocks of the next level are asked for: the view limit of the session, and the nodes of a budget.
+        let budget = match v.get("budget").filter(|b| !b.is_null()) {
+            Some(b) => Some(
+                crate::scope::evict::parse_budget(b)
+                    .map_err(|m| format!("openScope: budget: {m}"))?,
+            ),
+            None => None,
+        };
+        let cap = crate::scope::Cap {
+            view: Some(crate::MAX_VIEW_LIMIT),
+            budget_nodes: budget
+                .as_ref()
+                .and_then(|b| b.nodes)
+                .and_then(|n| usize::try_from(n).ok()),
+            budget_bytes: budget.as_ref().and_then(|b| b.bytes),
+        };
+        let scoped = crate::scope::open_scope_capped(v, &cap);
         if scoped["ok"].as_bool() != Some(true) {
             return Ok(scoped);
         }
@@ -1873,9 +1912,7 @@ impl EngineSession {
             crate::scope::partial_of(&scoped).ok_or("openScope answered without a scope")?;
         // Step 6: a budget. The declared scope is what a session never holds less than, so a scope that does not fit is refused.
         let mut size = None;
-        if let Some(b) = v.get("budget").filter(|b| !b.is_null()) {
-            let budget = crate::scope::evict::parse_budget(b)
-                .map_err(|m| format!("openScope: budget: {m}"))?;
+        if let Some(budget) = budget {
             let nodes: Vec<arqlet_model::Node> =
                 serde_json::from_value(scoped["graph"]["nodes"].clone())
                     .map_err(|e| e.to_string())?;
@@ -2549,7 +2586,18 @@ impl EngineSession {
                     .snapshot
                     .as_ref()
                     .ok_or("The session has no view yet: import or load one first.")?;
-                crate::query::query_cached(snapshot, Some(&self.content), &mut self.query_cache, v)
+                match self.partial.as_deref() {
+                    // Provisional (ADR 0044, stage 8a): a scope session that demands the structure it is missing.
+                    Some(partial) if crate::query::wants_structure(v) => {
+                        crate::query::query_scoped(snapshot, Some(&self.content), partial, v)
+                    }
+                    _ => crate::query::query_cached(
+                        snapshot,
+                        Some(&self.content),
+                        &mut self.query_cache,
+                        v,
+                    ),
+                }
             }
             Some("digest") => Ok(crate::find::digest_on(self.current()?)),
             Some("compactBookmark") => crate::bookmark::compact_on(self.current()?, v),

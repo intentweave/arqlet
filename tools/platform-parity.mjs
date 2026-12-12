@@ -637,6 +637,10 @@ let scopeDiffer = 0;
   }
   const resolved = nativeCall({op: 'openScope', scope, revision: 1, blocks, round: 3});
   const cut = resolved.boundary[0];
+  // Stage 8a of ADR 0044: a query that walks from a stub demands its adjacency; with the block it answers with its completeness.
+  const stub = resolved.boundary.find(b => b.end === 'stub').other;
+  const stubBlocks = nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: [{on: 'adjacency', ids: [stub]}]}).blocks;
+  const frontierQuery = {op: 'query', query: `MATCH (n {id: '${stub}'})-[r]->(m) RETURN r.id, m.id ORDER BY r.id`, demand: {structure: true}, storeRevision: 1};
   const script = [
     {op: 'openScope', open: true, scope, revision: 1, scene: false},
     {op: 'openScope', open: true, scope, revision: 1, blocks, round: 3},
@@ -646,6 +650,9 @@ let scopeDiffer = 0;
     {op: 'find', query: anchor},
     {op: 'trace', from: anchor, to: cut.member},
     {op: 'query', query: 'MATCH (n) RETURN count(n) AS n'},
+    frontierQuery,
+    {...frontierQuery, blocks: stubBlocks, round: 1},
+    {...frontierQuery, blocks: stubBlocks.map(b => ({...b, revision: 2})), round: 1},
     {op: 'find', query: anchor, storeRevision: 2},
     {op: 'patch', patch: {removeNodes: [anchor]}, expectedRevision: 0},
     {op: 'batch', action: 'begin'},
@@ -674,6 +681,11 @@ let scopeDiffer = 0;
   }
   const opened = JSON.parse(wasmAnswers[1]);
   if (opened.ok !== true || opened.completeness?.complete !== false || JSON.parse(wasmAnswers[2]).completeness?.openEnds < 1) { scopeDiffer++; console.error(`scope session: not flagged: ${wasmAnswers[1].slice(0, 200)}`); }
+  const demandAt = script.indexOf(frontierQuery);
+  const [asked, resolvedQuery, staleQuery] = [1, 2, 3].map(i => JSON.parse(wasmAnswers[demandAt + i - 1]));
+  if (asked.error !== 'demand' || asked.demand?.blocks?.[0]?.ids?.[0] !== stub || resolvedQuery.ok !== true || resolvedQuery.completeness?.complete !== true || staleQuery.error !== 'stale') {
+    scopeDiffer++; console.error(`scope session: the frontier query did not demand, resume and refuse a stale block as expected: ${wasmAnswers[demandAt].slice(0, 200)}`);
+  }
   if (JSON.parse(wasmAnswers[wasmAnswers.length - 1]).snapshot?.partial?.storeRevision !== 1) { scopeDiffer++; console.error('scope session: the restored session lost its scope'); }
   all.forEach((request, i) => {
     const tag = `${request.op} #${i}`;

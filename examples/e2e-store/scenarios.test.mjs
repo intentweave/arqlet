@@ -1,0 +1,403 @@
+// Acceptance scenarios of the harness (#607), from the host's view. Each is a sequence of host steps (open, expand, page, evict,
+// write to the store); the expected result is never read from the adapter. It is what the same request gives over
+// `referenceBlocks` on the whole graph (the `Pair` runs every step on both and compares answers, snapshot and scene), and, where
+// ADR 0043 says an expansion equals opening the larger scope at once, the larger scope opened on the whole graph.
+//
+//   node --test examples/e2e-store/scenarios.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createSession} from '../../packages/engine-client/session.js';
+import {openEngine, capabilities, World, Pair} from './host.mjs';
+import {byteOrder} from './adapter.mjs';
+import {expectedScope, assertScope} from './oracle.mjs';
+
+const engine = await openEngine();
+const {earlyRefusal} = await capabilities(engine);
+const requireViewLimit = process.env.E2E_REQUIRE_VIEW_LIMIT === '1';
+const openEnds = {options: {appearance: {openEnds: true}}};
+
+// Runs `body(world, pair)` on a fresh world, and closes what it opened.
+const scenario = (name, body, options, skip = false) => test(name, {skip}, async () => {
+  const world = new World(options);
+  const pair = await Pair.open(engine, world);
+  try { await body(world, pair); } finally { await pair.close(); world.close(); }
+});
+
+// The members, edges and open ends a scope session states: what "equal to opening the larger scope at once" compares.
+const state = ({answer, exported, scene}) => ({
+  graph: exported.graph, scene, stubs: answer.stubs, boundary: answer.boundary, boundaryCounts: answer.boundaryCounts,
+  reparented: answer.reparented, completeness: answer.completeness,
+});
+
+// What the session states (members and internal edges from its exported snapshot, the cut from the answer) equals the independent
+// walk of the oracle over the graph the store was loaded from. The oracle never reads the engine or the adapter.
+async function assertOracle(world, pair, scope, answer, label) {
+  assert.equal(answer.ok, true, `${label}: ${JSON.stringify(answer).slice(0, 200)}`);
+  const exported = await pair.exportStore();
+  assertScope(expectedScope(world.graph, scope), {graph: exported.sourceGraph, boundary: answer.boundary, boundaryCounts: answer.boundaryCounts, stubs: answer.stubs}, label);
+}
+
+// The counts of the kind blocks the store answered equal the graph's and SQL's own COUNT(*).
+function assertKindCounts(world, kinds) {
+  const blocks = world.answers.filter(b => b.on === 'kind');
+  assert.ok(blocks.length > 0, 'the store answered kind blocks');
+  for (const kind of kinds) {
+    const expected = world.graph.nodes.filter(n => n.kind === kind).length;
+    assert.equal(world.store.prepare('SELECT COUNT(*) AS n FROM entities WHERE kind = ?').get(kind).n, expected, `SQL count of ${kind}`);
+    for (const b of blocks.filter(b => kind in b.kindCounts)) assert.equal(b.kindCounts[kind], expected, `kindCounts of ${kind}`);
+  }
+}
+
+// A node of modest degree with an edge of the given kind of end, to start a small scope from.
+function nodeWith(world, test) {
+  const degree = new Map();
+  for (const e of world.graph.edges) for (const end of [e.source, e.target]) if (end !== null) degree.set(end, (degree.get(end) ?? 0) + 1);
+  const ids = new Set(world.graph.nodes.map(n => n.id));
+  const found = world.graph.edges.find(e => test(e, ids) && ids.has(e.source) && e.source !== 'hub' && degree.get(e.source) <= 14);
+  assert.ok(found, 'the generated graph has such a node');
+  return found.source;
+}
+
+// A fresh session on the whole graph for the expected state of an unpaged expansion.
+async function onWholeGraph(world, scope, expansion) {
+  const session = createSession(engine);
+  const load = world.referenceLoader(engine);
+  const opened = await session.openScopeWith(scope, load, {revision: world.revision()});
+  assert.equal(opened.ok, true);
+  const expanded = await session.expandScopeWith(expansion, load, {storeRevision: world.revision()});
+  const exported = await session.exportSnapshot();
+  await session.close();
+  return {answer: expanded, exported};
+}
+
+// ---- neighbourhood scopes ----
+
+scenario('neighbourhood: open, expand the frontier, and the result equals the larger scope opened at once', async (world, pair) => {
+  const unresolved = nodeWith(world, (e, ids) => e.target !== null && !ids.has(e.target));
+  const noTarget = nodeWith(world, e => e.target === null);
+  const scope = {kind: 'neighbourhood', anchors: [world.landmarks.selfLoop, unresolved, noTarget], hops: 1};
+  const {store: opened} = await pair.open(scope);
+  await assertOracle(world, pair, scope, opened, 'neighbourhood');
+  assert.equal(opened.completeness.complete, false);
+  // The cut has every kind of end: a stub, an edge to a node the store does not have, an edge with no target.
+  assert.deepEqual([...new Set(opened.boundary.map(b => b.end))].sort(), ['noTarget', 'stub', 'unresolved']);
+
+  // Expanding the frontier by 0 hops is the scope of one hop more; with a fresh layout the drawing is that of opening it at once.
+  const {store: grown} = await pair.expand({layout: 'fresh'});
+  assert.equal(grown.expanded, true);
+  const seen = {answer: grown, exported: await pair.exportStore(), scene: await pair.store.scene()};
+  const atOnce = await pair.openedAtOnce({...scope, hops: 2});
+  assert.deepEqual(JSON.parse(JSON.stringify(state(seen))), state(atOnce));
+  await assertOracle(world, pair, {...scope, hops: 2}, grown, 'neighbourhood, expanded');
+
+  // A second step, by the patch path, from a node the walk has not reached.
+  assert.equal((await pair.expand({at: [world.landmarks.triangle[2]], hops: 1})).store.ok, true);
+});
+
+scenario('neighbourhood: direction and edge kinds filter the walk, never the cut', async (world, pair) => {
+  const scope = {kind: 'neighbourhood', anchors: [world.landmarks.triangle[1]], hops: 2, direction: 'out', edgeTypes: ['calls']};
+  const {store: opened} = await pair.open(scope);
+  await assertOracle(world, pair, scope, opened, 'direction out, kind calls');
+  assert.ok(opened.boundary.length > 0);
+  const grown = (await pair.expand({at: [world.landmarks.ring[0]], hops: 1, direction: 'in'})).store;
+  // The expansion's walk is one hop from the ring node, against the edges coming in; the session is the union with the first scope.
+  const union = expectedScope(world.graph, {kind: 'neighbourhood', anchors: [world.landmarks.ring[0]], hops: 1, direction: 'in'});
+  const first = expectedScope(world.graph, scope);
+  await assertOracle(world, pair, {kind: 'neighbourhood', anchors: [...new Set([...first.members, ...union.members])].sort(), hops: 0}, grown, 'direction, expanded');
+
+});
+
+scenario('cycles, self-loops and parallel edges across the cut', async (world, pair) => {
+  const [a, b] = world.landmarks.parallel;
+  const {store: opened} = await pair.open({kind: 'neighbourhood', anchors: [a, world.landmarks.selfLoop, ...world.landmarks.ring], hops: 0}, openEnds);
+  await assertOracle(world, pair, {kind: 'neighbourhood', anchors: [a, world.landmarks.selfLoop, ...world.landmarks.ring], hops: 0}, opened, 'cycle, self-loop, parallel');
+  const edges = (await pair.exportStore()).sourceGraph.edges;
+  assert.ok(edges.some(e => e.source === e.target), 'a self-loop is an internal edge');
+  assert.ok(opened.boundary.filter(x => x.member === a && x.other === b).length >= 2, 'parallel edges across the cut are listed once each');
+  const grown = (await pair.expand({at: [b], hops: 0})).store;
+  await assertOracle(world, pair, {kind: 'neighbourhood', anchors: [a, b, world.landmarks.selfLoop, ...world.landmarks.ring], hops: 0}, grown, 'parallel edges become internal');
+});
+
+// Anchors on the cycles, self-loops and parallel edges, with every direction and edge-kind filter, equal the oracle's walk.
+scenario('oracle: neighbourhoods around cycles, self-loops and parallel edges, every direction and kind filter', async (world, pair) => {
+  const {triangle, ring, selfLoop, parallel} = world.landmarks;
+  const scopes = [];
+  for (const anchors of [[triangle[0]], ring, [selfLoop], parallel, [world.landmarks.hub]]) {
+    for (const hops of [0, 1, 2]) {
+      for (const direction of ['out', 'in', 'both']) {
+        for (const edgeTypes of [undefined, ['calls'], ['owns', 'recurses']]) scopes.push({kind: 'neighbourhood', anchors, hops, direction, ...(edgeTypes ? {edgeTypes} : {})});
+      }
+    }
+  }
+  for (const [i, scope] of scopes.entries()) {
+    const {store: answer} = await pair.open(scope, {maxDemand: 20000}, `open ${i}`);
+    await assertOracle(world, pair, scope, answer, `neighbourhood ${JSON.stringify(scope)}`);
+  }
+});
+
+// ---- subtree scopes ----
+
+scenario('subtree: one level per round, the cut by depth, expansion by containment', async (world, pair) => {
+  const scope = {kind: 'subtree', root: world.landmarks.deepRoot, depth: 4};
+  const {store: opened} = await pair.open(scope);
+  await assertOracle(world, pair, scope, opened, 'subtree');
+  assert.ok(opened.rounds >= 5, 'a level per round');
+  assert.ok(opened.stubs.some(s => s.reasons.includes('child')), 'the cut by depth leaves child stubs');
+  const {store: grown} = await pair.expand({layout: 'fresh'});
+  assert.equal(grown.expanded, true);
+  const seen = {answer: grown, exported: await pair.exportStore(), scene: await pair.store.scene()};
+  assert.deepEqual(JSON.parse(JSON.stringify(state(seen))), state(await pair.openedAtOnce({...scope, depth: 5})));
+  await assertOracle(world, pair, {...scope, depth: 5}, grown, 'subtree, expanded');
+  const {store: whole} = await pair.expand({moreDepth: 20});
+  await assertOracle(world, pair, {kind: 'subtree', root: world.landmarks.deepRoot}, whole, 'subtree, whole');
+  assert.ok((await pair.exportStore()).sourceGraph.nodes.some(n => n.id === world.landmarks.deepLeaf), 'the leaf of the deep chain is a member');
+});
+
+scenario('subtree: a container with edges across its border', async (world, pair) => {
+  const {store: opened} = await pair.open({kind: 'subtree', root: world.landmarks.modules[3]}, openEnds);
+  await assertOracle(world, pair, {kind: 'subtree', root: world.landmarks.modules[3]}, opened, 'subtree of a module');
+  assert.ok(opened.boundary.length > 0);
+  assert.ok(opened.stubs.some(s => s.reasons.includes('ancestor')), 'the chain above the root is stubs');
+  assert.deepEqual(opened.reparented.map(r => r.id), [world.landmarks.modules[3]]);
+});
+
+scenario('oracle: subtrees at several roots and depths', async (world, pair) => {
+  for (const root of ['app', ...world.landmarks.modules.slice(0, 4), 'hub', world.landmarks.deepRoot, 'deep/d06']) {
+    for (const depth of [undefined, 0, 1, 2]) {
+      const scope = {kind: 'subtree', root, ...(depth === undefined ? {} : {depth})};
+      const {store: answer} = await pair.open(scope, {}, `open ${root} ${depth}`);
+      await assertOracle(world, pair, scope, answer, JSON.stringify(scope));
+    }
+  }
+});
+
+// ---- labels scopes and kind paging ----
+
+scenario('labels: a kind, anchored with hops, and moreKinds', async (world, pair) => {
+  const {store: modules} = await pair.open({kind: 'labels', kinds: ['module']}, openEnds);
+  await assertOracle(world, pair, {kind: 'labels', kinds: ['module']}, modules, 'labels: module');
+  assertKindCounts(world, ['module']);
+  assert.equal((await pair.exportStore()).sourceGraph.nodes.length, world.landmarks.modules.length + 1, 'every module, and the app');
+  const scope = {kind: 'labels', kinds: ['fn'], anchors: [world.landmarks.triangle[0]], hops: 2};
+  const {store: anchored} = await pair.open(scope);
+  await assertOracle(world, pair, scope, anchored, 'labels: fn around an anchor');
+  const {store: more} = await pair.expand({moreKinds: ['type'], layout: 'fresh'});
+  assert.equal(more.ok, true);
+  const seen = {answer: more, exported: await pair.exportStore(), scene: await pair.store.scene()};
+  assert.deepEqual(JSON.parse(JSON.stringify(state(seen))), state(await pair.openedAtOnce({...scope, kinds: ['fn', 'type']})));
+  await assertOracle(world, pair, {...scope, kinds: ['fn', 'type']}, more, 'labels: moreKinds');
+});
+
+scenario('kind paging: pages by byte order of the ids, and the cursor is the last id of the page before', async (world, pair) => {
+  const tags = world.graph.nodes.filter(n => n.kind === 'tag').map(n => n.id);
+  const odd = ['tag/ｚ', 'tag/😀'];
+  assert.notDeepEqual([...odd].sort(), [...odd].sort(byteOrder), 'the fixture has ids that a string compare orders differently from UTF-8');
+  const expected = [...tags].sort(byteOrder);
+  world.demands.length = 0;
+  const {store: opened} = await pair.open({kind: 'labels', kinds: ['tag']}, {maxDemand: 40, ...openEnds});
+  await assertOracle(world, pair, {kind: 'labels', kinds: ['tag']}, opened, 'labels: tag');
+  assertKindCounts(world, ['tag']);
+  assert.equal(tags.length, 154, 'the fixture: a kind with 154 members');
+  assert.equal((await pair.exportStore()).sourceGraph.nodes.length, tags.length, 'every tag is a member');
+  // The kind demands the store saw: the first has no cursor, each next one the last id of the page before, in byte order.
+  const kindDemands = world.demands.flatMap(d => d.blocks).filter(b => b.on === 'kind' && b.after);
+  assert.ok(kindDemands.length >= 3, 'a kind of 154 ids at 40 a page takes several pages');
+  kindDemands.forEach((d, i) => { assert.equal(d.after.tag, expected[40 * (i + 1) - 1]); assert.equal(d.limit, 40); });
+});
+
+// ---- hubs: paged expansion ----
+
+const hubPages = (world, pair, anchor, limit) => async () => {
+  const {store: opened} = await pair.open({kind: 'neighbourhood', anchors: [anchor], hops: 0});
+  assert.equal(opened.ok, true);
+  let after;
+  let pages = 0;
+  do {
+    const {store: page} = await pair.expand({at: [world.landmarks.hub], hops: 1, limit, maxNew: limit + 20, ...(after ? {after} : {})});
+    assert.equal(page.ok, true, JSON.stringify(page));
+    assert.ok(page.page.limit === limit && page.added.nodes <= limit + 1, 'a page brings at most `limit` members (and the hub when it was a stub)');
+    pages++;
+    after = page.page.next ?? undefined;
+    if (after) assert.equal(page.page.storeRevision, world.revision());
+  } while (after && pages < 50);
+  assert.ok(pages >= 3, 'the hub takes several pages');
+  // The pages together are the unpaged expansion of the hub.
+  const joined = await pair.exportStore();
+  const whole = await onWholeGraph(world, {kind: 'neighbourhood', anchors: [anchor], hops: 0}, {at: [world.landmarks.hub], hops: 1});
+  assert.deepEqual(joined.graph.nodes.map(n => n.id).sort(), whole.exported.graph.nodes.map(n => n.id).sort());
+  assert.deepEqual(joined.graph.edges.map(e => e.id).sort(), whole.exported.graph.edges.map(e => e.id).sort());
+  assert.deepEqual(joined.partial.stubs, whole.exported.partial.stubs);
+  assert.deepEqual(joined.partial.boundary, whole.exported.partial.boundary);
+};
+scenario('hub paging: the hub is a stub, and pages of 40 join to the unpaged expansion', (world, pair) => hubPages(world, pair, world.landmarks.hubNeighbours[0], 40)());
+scenario('hub paging: the hub is a member', (world, pair) => hubPages(world, pair, 'hub', 40)());
+
+scenario('hub paging: a step over maxNew is refused with its size and changes nothing', async (world, pair) => {
+  await pair.open({kind: 'neighbourhood', anchors: [world.landmarks.hubNeighbours[0]], hops: 0});
+  const before = await pair.exportStore();
+  const {store: refused} = await pair.expand({at: [world.landmarks.hub], hops: 1, maxNew: 20});
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error, 'expansionTooLarge');
+  assert.ok(refused.wanted > 20 && refused.limit === 20 && refused.boundaryCounts.length > 0);
+  assert.deepEqual(await pair.exportStore(), before);
+});
+
+scenario('hub paging: a store that moved between pages gives a stale cursor, never a skipped edge', async (world, pair) => {
+  const hub = world.landmarks.hub;
+  const scope = {kind: 'neighbourhood', anchors: [world.landmarks.hubNeighbours[0]], hops: 0};
+  await pair.open(scope);
+  const {store: first} = await pair.expand({at: [hub], hops: 1, limit: 40});
+  assert.equal(first.ok, true);
+  const cursor = first.page.next;
+  const before = await pair.exportStore();
+
+  // A write lands below the cursor (an edge id that sorts first), to a node that is not a neighbour yet.
+  const stranger = world.graph.nodes.find(n => n.kind === 'type').id;
+  const oldRevision = world.revision();
+  world.insertEdge({id: 'e00000', kind: 'calls', source: hub, target: stranger});
+  assert.notEqual(world.revision(), oldRevision, 'a write moves the store revision');
+  assert.ok(byteOrder('e00000', cursor) < 0);
+
+  // The host that does not know the store moved sends the revision of its session: the adapter itself sees that the store
+  // has moved past it and answers `stale` (no blocks), and the engine passes that on.
+  const page = {at: [hub], hops: 1, limit: 40, after: cursor};
+  const blind = await pair.expand(page, {storeRevision: oldRevision}, 'blind page');
+  assert.equal(blind.store.error, 'stale');
+  // A host that knows it moved says so, and the engine refuses the cursor.
+  const aware = await pair.expand(page, {storeRevision: world.revision()}, 'aware page');
+  assert.equal(aware.store.error, 'stale');
+  assert.equal(aware.store.storeRevision, oldRevision);
+  // A cursor without a revision is refused too.
+  const none = await pair.expand(page, {storeRevision: undefined}, 'page without a revision');
+  assert.equal(none.store.error, 'scope');
+  assert.deepEqual(await pair.exportStore(), before, 'every refusal left the session as it was');
+
+  // The host opens the scope again at the new revision and starts the pages over: the new edge is on the first page.
+  await pair.open(scope);
+  const {store: again} = await pair.expand({at: [hub], hops: 1, limit: 40});
+  assert.equal(again.ok, true);
+  assert.ok((await pair.exportStore()).sourceGraph.edges.some(e => e.id === 'e00000'), 'the edge below the old cursor is in the first page');
+});
+
+// ---- eviction ----
+
+scenario('eviction: a node budget evicts what is far from the declared scope, and expanding it again restores the state', async (world, pair) => {
+  const anchor = world.landmarks.triangle[0];
+  const scope = {kind: 'neighbourhood', anchors: [anchor], hops: 1};
+  await pair.open(scope);
+  const size = (await pair.exportStore()).sourceGraph.nodes.length;
+  const budget = size + 2;
+  const {store: opened} = await pair.openWithBudget(scope, {nodes: budget});
+  assert.equal(opened.ok, true);
+  assert.equal((await pair.exportStore()).sourceGraph.nodes.length, size);
+
+  // One stub after the other joins: the budget has room for two, then the farthest members that are not pinned go.
+  const stubs = opened.stubs.filter(s => s.reasons.includes('boundary')).map(s => s.id);
+  assert.ok(stubs.length >= 4);
+  // (The typed result of the session does not carry `evicted` or `scopeSize` yet: the host reads the eviction record from the snapshot.)
+  const evictedIds = async () => ((await pair.exportStore()).partial.evictions ?? []).flatMap(e => e.ids);
+  for (const id of stubs.slice(0, 4)) {
+    const {store: step} = await pair.expand({at: [id]});
+    assert.equal(step.ok, true, JSON.stringify(step).slice(0, 300));
+    assert.ok((await pair.exportStore()).sourceGraph.nodes.length <= budget, 'the budget holds');
+  }
+  assert.ok((await evictedIds()).length >= 1, 'a budget that is exceeded evicts');
+
+  // Evict one on purpose and bring it back: the state is the one before (members, edges, cut), the drawing laid out afresh.
+  const last = stubs[3];
+  const before = await pair.exportStore();
+  const {store: dropped} = await pair.apply({op: 'evictScope', drop: [last], layout: 'fresh'});
+  assert.equal(dropped.ok, true);
+  assert.deepEqual((await evictedIds()).slice(-1), [last]);
+  const {store: back} = await pair.expand({at: [last], layout: 'fresh'});
+  assert.equal(back.ok, true);
+  const after = await pair.exportStore();
+  assert.deepEqual(after.sourceGraph.nodes.map(n => n.id).sort(), before.sourceGraph.nodes.map(n => n.id).sort());
+  assert.deepEqual(after.partial.stubs, before.partial.stubs);
+  assert.deepEqual(after.partial.boundary, before.partial.boundary);
+});
+
+// A pinned scope and `keep`: members of the declared scope are never evicted, even on request.
+scenario('eviction: the declared scope is never evicted', async (world, pair) => {
+  const anchor = world.landmarks.triangle[0];
+  await pair.open({kind: 'neighbourhood', anchors: [anchor], hops: 1});
+  const {store: refused} = await pair.apply({op: 'evictScope', drop: [anchor]});
+  assert.equal(refused.ok, false);
+  assert.deepEqual(refused.pinned, [anchor]);
+});
+
+scenario('eviction: a budget the declared scope does not fit in is refused', async (world, pair) => {
+  const {store: refused} = await pair.openWithBudget({kind: 'neighbourhood', anchors: [world.landmarks.triangle[0]], hops: 2}, {nodes: 2});
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error, 'budget');
+});
+
+// ---- refusals ----
+
+scenario('refusal: viewLimit, the scope is over the view limit before its blocks are all loaded', async (world, pair) => {
+  assert.ok(earlyRefusal, 'E2E_REQUIRE_VIEW_LIMIT=1: this engine lacks the early viewLimit refusal and `layout: defer` (#609)');
+  const {store: subtree} = await pair.open({kind: 'subtree', root: 'wide'});
+  assert.equal(subtree.error, 'viewLimit');
+  assert.equal(subtree.limit, 10000);
+  assert.equal(subtree.atLeast, true);
+  const {store: labels} = await pair.open({kind: 'labels', kinds: ['leaf']});
+  assert.equal(labels.error, 'viewLimit');
+  assert.equal(await pair.store.exportSnapshot(), null, 'nothing was opened');
+}, {wide: 10100}, !earlyRefusal && !requireViewLimit && 'needs the early viewLimit refusal of #609 (not in this engine)');
+
+scenario('refusal: an unknown anchor, a demand over maxDemand, the host\'s cap on rounds', async (world, pair) => {
+  assert.equal((await pair.open({kind: 'neighbourhood', anchors: ['no-such-node'], hops: 1})).store.error, 'unknownAnchor');
+  assert.equal((await pair.open({kind: 'neighbourhood', anchors: world.landmarks.ring, hops: 1}, {maxDemand: 2})).store.error, 'demandTooLarge');
+  assert.equal((await pair.open({kind: 'subtree', root: world.landmarks.deepRoot}, {maxRounds: 3})).store.error, 'demandRounds');
+});
+
+// A faulty host: the adapter's answer is changed on its way to the engine. The engine must refuse it, apply nothing, and the
+// session must stay as it was.
+const tampers = {
+  'an edge dropped from an adjacency block': {scope: {kind: 'neighbourhood', anchors: ['mod03/f005'], hops: 1}, tamper: answer => {
+    for (const b of answer.blocks) if (b.on === 'adjacency' && b.edges.length) b.edges.pop();
+  }},
+  'a count that is not the list': {scope: {kind: 'neighbourhood', anchors: ['mod03/f005'], hops: 1}, tamper: answer => {
+    for (const b of answer.blocks) if (b.on === 'adjacency') for (const id of Object.keys(b.counts)) b.counts[id].out += 1;
+  }},
+  'a child dropped from a subtree block': {scope: {kind: 'subtree', root: 'mod03'}, tamper: answer => {
+    for (const b of answer.blocks) if (b.children?.mod03) { b.children.mod03.pop(); b.childCounts.mod03 -= 1; }
+  }},
+  'an id dropped from a kind list': {scope: {kind: 'labels', kinds: ['module']}, tamper: answer => {
+    for (const b of answer.blocks) if (b.on === 'kind') b.byKind.module.pop();
+  }},
+  'a node that is neither present nor missing': {scope: {kind: 'neighbourhood', anchors: ['mod03/f005'], hops: 1}, tamper: answer => {
+    for (const b of answer.blocks) if (b.on === 'adjacency') b.nodes = b.nodes.filter(n => n.id !== 'mod03/f006');
+  }},
+};
+for (const [name, {scope, tamper}] of Object.entries(tampers)) {
+  scenario(`refusal: blockMismatch, ${name}`, async world => {
+    const session = createSession(engine);
+    try {
+      const refused = await session.openScopeWith(scope, world.storeLoader({tamper}), {revision: world.revision()});
+      assert.equal(refused.ok, false);
+      assert.equal(refused.error, 'blockMismatch', JSON.stringify(refused).slice(0, 300));
+      assert.equal(await session.exportSnapshot(), null, 'nothing was applied');
+      // The same request with the untampered adapter opens.
+      assert.equal((await session.openScopeWith(scope, world.storeLoader(), {revision: world.revision()})).ok, true);
+    } finally { await session.close(); }
+  });
+}
+
+scenario('refusal: a tampered expansion and blocks of another revision leave the session as it was', async (world, pair) => {
+  const scope = {kind: 'neighbourhood', anchors: ['mod03/f005'], hops: 1};
+  await pair.open(scope);
+  const before = await pair.exportStore();
+  const tampered = await pair.store.expandScopeWith({}, world.storeLoader({tamper: answer => { for (const b of answer.blocks) b.counts && Object.values(b.counts).forEach(c => { c.in += 1; }); }}),
+    {storeRevision: world.revision()});
+  assert.equal(tampered.error, 'blockMismatch');
+  const old = world.revision();
+  const stale = await pair.store.expandScopeWith({}, world.storeLoader({tamper: answer => { for (const b of answer.blocks) b.revision = old - 1; }}), {storeRevision: old});
+  assert.equal(stale.error, 'stale');
+  assert.deepEqual(await pair.exportStore(), before);
+});
+
+// ---- not in 0.16 ----
+
+test.todo('refresh by diff: after a store write, refreshScope brings the session to the new revision (#585, not merged)');
+test.todo('queries with demand: a query on a scope session loads its frontier from the store (#582, ADR 0044)');
