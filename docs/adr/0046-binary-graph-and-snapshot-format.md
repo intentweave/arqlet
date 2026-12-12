@@ -565,13 +565,148 @@ Order and dependencies: 0 before 1; 2 may follow 1 without waiting for 3; 3 foll
    times too small); not decided here, but the byte cap's portable measure for a scope snapshot must count it.
 7. **Limits of a buffer:** a `Buffer` in Node and a linear memory in wasm32 have different practical sizes. The format writes a section
    of up to `u32::MAX` bytes everywhere (a larger one is `tooLarge` on every platform), so the same bytes are producible everywhere; is
-   that limit enough for the target graph sizes, or does a snapshot become several files?
+   that limit enough for the target graph sizes, or does a snapshot become several files? **Decided in the addendum of 2026-12-12:** the
+   limit stays and a large graph is a set of linked files.
 8. **Mapped files and the Node addon:** the shape of the handle and who closes it; a file changed under the map (a mapped read is then
    undefined at the OS level, which is why the core never maps).
 9. **Frame or two arguments in every adapter:** the frame is the one portable shape for a pipe or a WASM call; whether napi should
    offer only the two-argument form is an adapter decision.
+10. **Budgets of the stage 0 gate:** the per-scenario budgets of the gate (section 6) are still to be set, per scenario, **before** the
+    stage 0 measurement is read. No budget is invented here; the gate does not decide until they are written down.
+11. **File sets:** the default maximum depth per part (rule P1 of the addendum) and the part size aimed at, once stages 0 and 1 give
+    bytes per element; whether the manifest's boundary summary carries ids or counts only for large boundaries.
 
 ## Not decided here
 
 The storage engine of a host, the compression of files by hosts, the Arrow bridge for results, the interning of ids (the change of
 `model`), and the cross-version `dataVersion`.
+
+## Addendum (2026-12-12): large graphs are sets of linked files
+
+**Decision (the owner's).** The limit of `u32::MAX` bytes (4 GiB minus 1) per file stays, on every platform, as section 2 says. A graph
+or snapshot that would be larger is not one big file; it is a **set of linked files**, tied together by a small **manifest**. The
+section tables, the `u32` string offsets and the answer of `lw_run` do not change. This answers open question 7.
+
+### A1. What one file may hold
+
+One ARQB file holds **one role** and, within a role, **one part**. It is a complete ARQB file of section 2 (header, section table,
+CRC-32C per section, trailer) and stays under the size limit; it is readable alone, with its own string table. Roles:
+
+| Role | Holds | Notes |
+|---|---|---|
+| `structure` | nodes, edges, containment, ids: the index or structure graph (sections `NODE`, `EDGE`, `STRS`, `LKUP` as in 2.1) | One file in a small graph; one file per part in a partitioned one (A3). |
+| `layout` | derived state of one view or lens: `LAYB` and `LAYR` | Named by view key. Loaded, replaced or dropped without touching any structure file. A stale one is refused by its revision, never applied silently. |
+| `overview` | overview or lens state (clusters, communities, abstraction layers) | Same rules as `layout`. |
+| `payload` | content and properties (`PAYL`) | Keyed by the structure part whose entities it describes. |
+| `scope` | the scope record (`SCOP`) of a partial snapshot | Optional; only with a partial set. |
+
+Each file records its role, the set id, and for a part its partition key in a `PART` section (role, set id, part index, partition key,
+and the `schemaVersion` and `engineVersion` of section 7). A `structure` part never holds derived state, and a derived file never
+holds structure, so each can change alone. Strings are not shared across files: a cross-file reference is an **id string**, never an
+index into another file's string table.
+
+### A2. The set manifest
+
+**Format: an ARQB file of its own kind** (`kind` 4, "set manifest"), not JSON. Reasons: one validator, one set of limits, the same CRC
+and trailer (a manifest cut short is refused like any file), and the same bytes everywhere. A JSON rendering of the manifest is the
+reference and inspection form (JSON stays the reference form, section 7): the same fields, written through the serde types, and a host
+may hand either to `load`. The manifest is small by construction (one entry per part and per derived file, plus boundary summaries) and
+is itself under the size limit; a set whose manifest would not fit is split into a two-level set (a manifest of manifests), which this
+addendum does not define further.
+
+It carries:
+
+- `setId` (a content key over the sorted part keys), `formatMajor`, `formatMinor`, the **`schemaVersion`** and **`engineVersion`** of
+  the set (the strict engine-version rule of section 7 applies to every part and to the set), the store revision when a partial set
+  is a scope of a store (ADR 0043), and the partition rule (A3) with its parameters.
+- **Per part:** `role`, `kind` (as in the header), `partitionKey` (A3), `length` (exact bytes), the **content key** (the 16 bytes of the
+  trailer) or at least the **CRC-32C** of the whole file, entity counts (nodes, edges), and a file name or locator as an opaque host
+  string (the manifest gives it no path semantics; hosts map names to storage, A7).
+- **Cross-part references** needed to stitch the parts: for each part its **boundary**, the ids of the nodes in other parts that its
+  edges and containment point at (or, for a hub, their count), with direction and kind counts per boundary node and the part that
+  owns each boundary id. A part not in the set is thereby known as an **open end** with a count, as the stubs and boundary counts of
+  ADR 0043 describe a frontier. The parent chain above a part's roots (ids only) is recorded, so a part can be placed in the
+  containment tree without loading its siblings.
+- **Derived files:** for each `layout` or `overview` file its view key, the set id and structure revision it was derived from, and its
+  length and key. A derived file whose structure key does not match the manifest is stale.
+
+### A3. The partition rule
+
+A part is a bounded piece of the structure; its **partition key** says which piece, and the rule that produced the keys is recorded in
+the manifest, so a loader needs no knowledge outside it. **General rule:** a partition is a deterministic function from the canonical
+graph to disjoint parts that cover every node exactly once, defined only through ids, containment and the stored order, so the same
+graph and parameters give the same parts. Every edge belongs to the part of its source node (a part's edge list is complete for its
+nodes' out-edges) and is recorded as boundary where the target lies elsewhere. An in-edge index per part (the target's side) is
+written, because an adjacency block of ADR 0043 needs both directions.
+
+Rules, in the order they are built:
+
+- **P1 (first): limited graph depth per part.** The parts are the subtrees below a containment depth `d`: every node at depth `d` with
+  its whole subtree is one part, and everything above (the roots down to depth `d - 1`) is the **top part**. A subtree larger than the
+  part budget is split by P2, not by a lower depth.
+- **P2: root ranges.** Roots (or the children of a node) are taken in the stored order and cut into ranges of at most a bounded number
+  of entities; a range is a part, keyed by its first and last id. This is the fallback for a wide, shallow graph, where depth gives
+  one huge part, and for a hub's children.
+- Later rules (by community, by lens) are allowed only if they satisfy the general rule, and arrive as new values of the rule field
+  (an additive minor).
+
+**Mapping to ADR 0043.** A part is a **block** at rest: a P1 subtree part is a subtree block and a P2 range a range block (ADR 0043
+section 4), each **complete** for what it holds (nodes, internal edges, boundary counts), so it can answer a block demand without a
+store. Scopes map the same way: a subtree scope loads the parts that cover the subtree and the top part for its ancestors; a
+neighbourhood scope loads the parts that own the anchors, then the parts named by the boundary ids it crosses, one round per hop, as
+demands; a label or query scope loads the parts a label index points at, when the host has one, or all structure parts. The engine
+still checks every block as ADR 0043 says (revision, ends, counts): a part read from a file is a block whose source is a file.
+
+### A4. Loading a whole set against a partial set
+
+- **Whole set:** `load` receives the manifest and all parts (the core sees bytes per part, A7). It validates (A5), stitches the parts
+  into one graph (every boundary id must resolve), then loads derived files by view key. The result equals what a single file of a small
+  graph would give, and its JSON snapshot is the same.
+- **Partial set:** when the host **asks** (`partial: true`), absent parts are not an error: the nodes at their boundary become
+  **stubs** with the boundary counts the manifest recorded, the session carries a scope record (ADR 0043) and says it is partial, and a
+  part can be loaded later like an expansion (`expandScope`) or answer a demand round. A replica never claims completeness of a partial
+  set. Without that request a missing part is refused.
+- All parts of a session belong to one set id (as all blocks of a session belong to one store revision in ADR 0043).
+
+### A5. Validation and refusal
+
+Loading a set validates **every part against the manifest** before anything is applied: exact `length`, content key or CRC, the `PART`
+section (role, set id, part index and partition key equal the manifest's entry), `schemaVersion` and `engineVersion`, entity counts,
+and then the section-5 validation of the file itself. Then the set: no duplicate partition key, every node owned by exactly one part,
+every boundary id resolves to an owner part (or, partial, to a stub), boundary counts equal the counts the owning part holds, parent
+chains agree. A **missing or mismatched part** is **refused with no state change** (`setMismatch` with the part key and the reason;
+a missing part is `setIncomplete`). When the host asked for a partial session, a **missing** part becomes open ends, but a **mismatched**
+one (length, key, version, counts) is still refused: a part that is present and wrong is never loaded as if it were right. A derived
+file that does not match is dropped with a note and the structure loads without it (it can be recomputed); it never blocks the structure.
+
+### A6. The byte cap and determinism
+
+- **Byte cap (#590).** The cap applies **per part**, from its header, before anything is allocated, and **summed**: the manifest's part
+  lengths are added in `u64` (checked) and compared with the session's cap (`maxBytes`) before the first part is read, so a set
+  whose sum exceeds the cap is `tooLarge` at the manifest. A partial load counts only the parts it loads. Each part is also at most
+  `u32::MAX`.
+- **Determinism.** The same graph, partition rule and parameters give the **same bytes**: the same parts in the same order, the same
+  string tables (order of first use within the part), the same manifest, the same content keys. The set id is a function of the part
+  keys. Nothing depends on the platform, the thread count or the host's file names (locators are not part of any content key). The
+  parity run compares a set, written natively and in WASM, byte for byte.
+
+### A7. Where the files live
+
+**In hosts only.** The core never sees a file system, a path or a directory: it takes **bytes per part** (the manifest, and a part's
+bytes when asked) as `&[u8]` and returns bytes per part. The host (`layout-command`, the Node addon, the backend, a browser host with
+its own storage) stores the files, maps the manifest's names to storage, memory-maps what it can (section 3.2), and supplies a part when
+the core asks (a demand round, as in ADR 0043). In WASM the host copies only the parts a session needs into linear memory, one at a
+time, which is what keeps a large set loadable on wasm32 at all.
+
+### A8. Stages
+
+- **Stage 1 is unchanged:** a **structure-only single file** below 4 GiB, no manifest. A single file is a set of one without a manifest.
+- **Set stage (a later stage, before anything can exceed 4 GiB):** the `PART` section, the manifest (`kind` 4), the writer's partition
+  rule P1 and then P2, whole-set load with validation and refusal, and derived files as separate files by view key. Until it exists, a
+  writer whose output would pass `u32::MAX` answers `tooLarge`, as section 2 says. *Measurement:* bytes per element and per part,
+  the manifest's size, whole-set load against the single file at a size that fits in one, and peak memory while stitching.
+- **Partition files answering blocks (after the set stage):** a part serves the block demands of ADR 0043 directly from the file for a
+  host without another store (the adjacency of a node set, a subtree, a range), through the same `loadBlocks` contract, so that a scope
+  session can run on files alone. It needs its own measurement (round latency against a store adapter) before any claim.
+
+Nothing here changes the JSON form, the default answers or the fingerprints.
