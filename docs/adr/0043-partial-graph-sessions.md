@@ -770,3 +770,34 @@ SHA-256 digest of section 1 (the `scopeKey` is still the canonical text) and the
   open end (`onOpenEnd` of the SVG viewer) expands there: at its stubs, or one hop at its node. The WebGL scene view does not draw open ends
   (see step 3). Edits of the page's other controls on a scope view are not a supported flow (a write belongs to the store, step 7).
 
+
+### Open without layout, and the early refusal (#598, provisional)
+
+Measured in `benchmarks/results/scopes-lazy-open-20261212.md` (before and after, the #586 driver). Not a new operation and no new default.
+
+- **Decision: the mechanism is the one that exists; the form is an option.** `openScope` with `open: true` takes `layout: "defer"` (and `scene: false`) as
+  `import` does (#350), and the session mode `layoutMode: "onDemand"` does the same without it. `expandScope` takes `layout: "defer"` in addition to
+  `"patch"` (default) and `"fresh"`: the patch path, with its layout left (the patch's own deferral, #294); `"fresh"` defers through the session mode only.
+  `evictScope` takes the same value. With a deferred layout the answer has no scene and says `layoutPending: true`; the scope fields (`scope`, `completeness`,
+  `stubs`, `boundary`, ...) are those of the default answer (a test compares them). The drawing is made by the first request that needs it (`scene`, `layout`,
+  `columns`, `export`, a view operation) and equals that of a default open (same scene, a test). **Not a separate request and not a new default:** the
+  default open and expansion are the same code and bytes as before; a host that reads the structure only (queries, `find`, `completeness`) asks for no layout, and a
+  host that wants the view at once leaves the option out. Changing the default would change what every existing host receives; it is a decision for the day a
+  measurement says most hosts do not draw at once.
+- **What it buys, and what not.** The open of a 3,000-member subtree takes 1.0 s per round (0.2 s pre-sent) instead of 13 s; the layout is the same work and
+  runs at the first view (9.7 s). Nothing was made faster: the layout of a scope above about 500 members stays the limit for a first view. The hub's expansion
+  (2,581 new members) takes 292 ms instead of 718 ms (target 300 ms) and its view 433 ms.
+- **Decision: the member count is checked as it becomes known.** `openScope` with `open: true` and `expandScope` check the view limit (`MAX_VIEW_LIMIT`, 10,000) and the
+  `nodes` of a budget after every level (a subtree: the children certified by `childCounts`; a neighbourhood: the far ends of the adjacency of the level; a labels scope
+  without anchors: the certified lists), before the demand for the next level. The refusal is `{ok: false, error: "viewLimit", members, atLeast: true, limit}` or
+  `{error: "budget", ...}` (with the existing `budget`, `pinned` and `wanted` fields, the sizes as lower bounds), `members` being the count known at that level (a lower bound:
+  `atLeast`), and the session is unchanged. The stateless `openScope` has no bound and is unchanged. An `expandScope` on a session with a budget does not check early (an eviction
+  may make room); it checks the count after the eviction (`atLeast: false`). **Not covered:** the byte cap of the session (#590) and a `bytes` budget are measured in
+  bytes, which a count does not give; they refuse after resolution as before. A host that sends all blocks with the first request pays for them and the engine's reading of all of
+  them before the traversal (4.2 s for 13,873 members); an earlier refusal there needs the count before the blocks (a protocol change, not made).
+- **Not changed:** how layout or view state is held (#583), the layout, the scene, and the demand protocol. `@arqlet/engine-client`: `ExpandScopeRequest.layout` and `scene`, and the refusal's
+  fields in `ScopeDemandAnswer` (hand-written `session.d.ts`); `@arqlet/node` and the WASM module pass the request through `dispatch`.
+- **Tests.** `scope_lazy::` in `crates/runtime/tests/scope_lazy.rs`: a deferred open has no scene and lays out on the first view equal to the default open (option and
+  session mode), a deferred expansion likewise, the refusal at the level that shows the excess (subtree and neighbourhood, one round, no state), the nodes budget refused as early, a
+  refused open and expansion on a session with a scope change nothing (export equal), and a scope of exactly 10,000 members opens.
+- **API status:** provisional.

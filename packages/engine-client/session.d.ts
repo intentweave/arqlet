@@ -588,6 +588,14 @@ export interface ScopeDemandAnswer {
   maxDemand?: number;
   maxRounds?: number;
   storeRevision?: number | string;
+  /**
+   * Provisional (#598), `viewLimit` and `budget`: the scope has at least `members` members (`atLeast: true`; exactly when
+   * false), over `limit` (the view limit) or over `budget.nodes`. Refused as soon as the blocks in hand show it, before the next
+   * level is asked for; nothing is applied.
+   */
+  members?: number;
+  atLeast?: boolean;
+  limit?: number;
 }
 
 /** Provisional (#448): the request of `expandScope`. */
@@ -600,8 +608,14 @@ export interface ExpandScopeRequest {
   moreHops?: number;
   direction?: 'out' | 'in' | 'both';
   edgeTypes?: string[];
-  /** `fresh`: lay the larger scope out anew instead of the patch path. */
-  layout?: 'fresh';
+  /**
+   * `fresh`: lay the larger scope out anew instead of the patch path. `defer` (provisional, #598): the patch path, with the
+   * layout left for the first request that needs the drawing (`scene`, `layout`, ...); with it the answer has no scene and says
+   * `layoutPending: true`. The session mode `layoutMode: 'onDemand'` does the same without the option.
+   */
+  layout?: 'fresh' | 'defer';
+  /** `false` leaves the scene out of the answer. */
+  scene?: false;
 }
 
 /** Provisional (#278): the answer of a read that may ask for properties (`query`, `details`, `find`). */

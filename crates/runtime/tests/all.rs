@@ -228,6 +228,8 @@ mod scope_evict;
 mod scope_expand;
 #[path = "scope_labels.rs"]
 mod scope_labels;
+#[path = "scope_lazy.rs"]
+mod scope_lazy;
 #[path = "scope_session.rs"]
 mod scope_session;
 #[path = "scope_subtree.rs"]
