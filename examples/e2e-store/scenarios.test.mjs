@@ -287,27 +287,33 @@ scenario('eviction: a node budget evicts what is far from the declared scope, an
   await pair.open(scope);
   const size = (await pair.exportStore()).sourceGraph.nodes.length;
   const budget = size + 2;
-  const {store: opened} = await pair.openWithBudget(scope, {nodes: budget});
+  const {store: opened} = await pair.open(scope, {budget: {nodes: budget}});
   assert.equal(opened.ok, true);
+  assert.deepEqual([opened.budget, opened.scopeSize.nodes], [{nodes: budget}, size]);
   assert.equal((await pair.exportStore()).sourceGraph.nodes.length, size);
 
   // One stub after the other joins: the budget has room for two, then the farthest members that are not pinned go.
   const stubs = opened.stubs.filter(s => s.reasons.includes('boundary')).map(s => s.id);
   assert.ok(stubs.length >= 4);
-  // (The typed result of the session does not carry `evicted` or `scopeSize` yet: the host reads the eviction record from the snapshot.)
+  // The typed answers carry `evicted` and `scopeSize` (#618); the snapshot's eviction record says the same.
   const evictedIds = async () => ((await pair.exportStore()).partial.evictions ?? []).flatMap(e => e.ids);
+  const evictedByAnswers = [];
   for (const id of stubs.slice(0, 4)) {
     const {store: step} = await pair.expand({at: [id]});
     assert.equal(step.ok, true, JSON.stringify(step).slice(0, 300));
     assert.ok((await pair.exportStore()).sourceGraph.nodes.length <= budget, 'the budget holds');
+    assert.equal(step.scopeSize.nodes, (await pair.exportStore()).sourceGraph.nodes.length);
+    evictedByAnswers.push(...(step.evicted ?? []));
   }
   assert.ok((await evictedIds()).length >= 1, 'a budget that is exceeded evicts');
+  assert.deepEqual(evictedByAnswers.sort(), (await evictedIds()).sort());
 
   // Evict one on purpose and bring it back: the state is the one before (members, edges, cut), the drawing laid out afresh.
   const last = stubs[3];
   const before = await pair.exportStore();
-  const {store: dropped} = await pair.apply({op: 'evictScope', drop: [last], layout: 'fresh'});
+  const {store: dropped} = await pair.evict({drop: [last], layout: 'fresh'});
   assert.equal(dropped.ok, true);
+  assert.deepEqual(dropped.evicted, [last]);
   assert.deepEqual((await evictedIds()).slice(-1), [last]);
   const {store: back} = await pair.expand({at: [last], layout: 'fresh'});
   assert.equal(back.ok, true);
@@ -321,13 +327,13 @@ scenario('eviction: a node budget evicts what is far from the declared scope, an
 scenario('eviction: the declared scope is never evicted', async (world, pair) => {
   const anchor = world.landmarks.triangle[0];
   await pair.open({kind: 'neighbourhood', anchors: [anchor], hops: 1});
-  const {store: refused} = await pair.apply({op: 'evictScope', drop: [anchor]});
+  const {store: refused} = await pair.evict({drop: [anchor]});
   assert.equal(refused.ok, false);
   assert.deepEqual(refused.pinned, [anchor]);
 });
 
 scenario('eviction: a budget the declared scope does not fit in is refused', async (world, pair) => {
-  const {store: refused} = await pair.openWithBudget({kind: 'neighbourhood', anchors: [world.landmarks.triangle[0]], hops: 2}, {nodes: 2});
+  const {store: refused} = await pair.open({kind: 'neighbourhood', anchors: [world.landmarks.triangle[0]], hops: 2}, {budget: {nodes: 2}});
   assert.equal(refused.ok, false);
   assert.equal(refused.error, 'budget');
 });
@@ -448,6 +454,180 @@ scenario('refresh by diff: after store writes, refreshScope brings the session t
   assert.equal(again.ok, true, JSON.stringify(again).slice(0, 300));
   await assertOracle(world, pair, scope, again, 'refreshed fresh');
   assert.deepStrictEqual(state(await pair.openedAtOnce(scope, openEnds)).scene, JSON.parse(JSON.stringify(await pair.store.scene())));
+});
+
+// ---- refresh by diff, the harness's own cases (#607): rows added, removed and changed, an edge moved, a stale scope, torn blocks,
+// layout defer, a change outside the scope. The expected state is the oracle's walk over the graph the store was loaded from
+// (never the engine's answer); the pair also checks that the adapter's session equals the reference's.
+
+// The scope a refresh scenario starts from: one hop around a node with resolved edges.
+async function refreshStart(world, pair) {
+  const anchor = nodeWith(world, e => e.target !== null);
+  const scope = {kind: 'neighbourhood', anchors: [anchor], hops: 1};
+  const {store: opened} = await pair.open(scope, openEnds);
+  await assertOracle(world, pair, scope, opened, 'before the writes');
+  return {anchor, scope, before: expectedScope(world.graph, scope), opened};
+}
+
+const labelsOf = async pair => new Map((await pair.exportStore()).sourceGraph.nodes.map(n => [n.id, n.label]));
+
+scenario('refresh by diff: rows added, removed and changed and an edge moved give the oracle\'s scope', async (world, pair) => {
+  const {anchor, scope, before} = await refreshStart(world, pair);
+  const rowsBefore = new Map(world.graph.edges.map(e => [e.id, JSON.stringify(e)]));
+  const parents = new Set(world.graph.nodes.map(n => n.parentId));
+  const others = before.members.filter(id => id !== anchor && !parents.has(id));
+  assert.ok(others.length >= 2, 'the scope has two members to remove and rename');
+  const [gone, renamed] = others;
+  const moved = before.edges.map(id => world.graph.edges.find(e => e.id === id))
+    .find(e => e.source === anchor && e.source !== e.target && ![e.source, e.target].includes(gone) && ![e.source, e.target].includes(renamed));
+  assert.ok(moved, 'the scope has an internal edge of the anchor to move (its new end joins the scope)');
+  const stranger = world.graph.nodes.map(n => n.id).find(id => !before.members.includes(id) && !parents.has(id));
+
+  // The store changes: a row is added (with an edge from the anchor), one removed (its edges stay and no longer resolve), one
+  // changed, and an edge moved to a node outside the scope.
+  const oldRevision = world.revision();
+  world.insertNode({id: 'n-added', kind: 'fn', label: 'added row'});
+  world.insertEdge({id: 'e-added', kind: 'calls', source: anchor, target: 'n-added'});
+  world.removeNode(gone);
+  world.setLabel(renamed, 'renamed row');
+  world.moveEdge(moved.id, stranger);
+
+  const {store: refreshed} = await pair.refresh();
+  assert.equal(refreshed.ok, true, JSON.stringify(refreshed).slice(0, 300));
+  assert.deepEqual([refreshed.refreshed, refreshed.changed, refreshed.previousStoreRevision, refreshed.storeRevision],
+    [true, true, oldRevision, world.revision()]);
+  await assertOracle(world, pair, scope, refreshed, 'refreshed');
+  const after = expectedScope(world.graph, scope);
+  // What the writes did to the scope, from the oracle's two states: the row is a member, the removed one is not, and the moved edge
+  // (from the anchor, to a node the anchor now reaches) brought its new end in.
+  assert.ok(after.members.includes('n-added') && !after.members.includes(gone));
+  assert.ok(after.edges.includes('e-added'));
+  assert.ok(after.members.includes(stranger) && after.edges.includes(moved.id), 'the moved edge leads to its new end, which joined');
+  const labels = await labelsOf(pair);
+  assert.equal(labels.get('n-added'), 'added row');
+  assert.equal(labels.get(renamed), 'renamed row');
+  assert.ok(!labels.has(gone));
+  // The counts of the change, from the oracle's two states (the label is the one change by hand): nodes that joined, nodes that left
+  // (the removed row, and the old end of the moved edge if nothing else keeps it), edges likewise.
+  const left = before.members.filter(id => !after.members.includes(id));
+  const joined = after.members.filter(id => !before.members.includes(id));
+  assert.ok(left.includes(gone) && joined.includes('n-added') && joined.includes(stranger));
+  assert.deepEqual(refreshed.diff.nodes, {added: joined.length, removed: left.length, changed: 1});
+  const keptEdges = after.edges.filter(id => before.edges.includes(id));
+  const rowsAfter = new Map(world.graph.edges.map(e => [e.id, JSON.stringify(e)]));
+  assert.equal(refreshed.diff.edges.changed, keptEdges.filter(id => rowsBefore.get(id) !== rowsAfter.get(id)).length);
+  assert.equal(refreshed.diff.edges.added, after.edges.filter(id => !before.edges.includes(id)).length);
+  assert.equal(refreshed.diff.edges.removed, before.edges.filter(id => !after.edges.includes(id)).length);
+  assert.deepEqual(refreshed.released, left);
+});
+
+scenario('refresh by diff: a scope is stale after the store changed, until it is refreshed', async (world, pair) => {
+  const {anchor, scope, before} = await refreshStart(world, pair);
+  // A node two hops away: an edge from a neighbour to it makes it a stub of the scope, not a member.
+  const stranger = world.graph.nodes.map(n => n.id).find(id => !before.members.includes(id) && !before.stubs.includes(id));
+  const neighbour = before.members.find(id => id !== anchor);
+  const oldRevision = world.revision();
+  world.insertEdge({id: 'e-stale', kind: 'calls', source: neighbour, target: stranger});
+  const kept = await pair.exportStore();
+
+  // The host knows the store moved: the session still reads at the old revision and refuses to expand on the new one.
+  const aware = await pair.expand({}, {storeRevision: world.revision()}, 'aware expand');
+  assert.deepEqual([aware.store.ok, aware.store.error, aware.store.storeRevision], [false, 'stale', oldRevision]);
+  // A host that does not know reads old blocks from a store that has moved: the adapter refuses them.
+  const blind = await pair.expand({}, {storeRevision: oldRevision}, 'blind expand');
+  assert.equal(blind.store.error, 'stale');
+  assert.deepEqual(await pair.exportStore(), kept, 'the refusals left the session as it was');
+
+  // The refresh brings the new edge in (the stranger is a stub now) and the session reads at the new revision.
+  const {store: refreshed} = await pair.refresh();
+  assert.equal(refreshed.ok, true, JSON.stringify(refreshed).slice(0, 300));
+  await assertOracle(world, pair, scope, refreshed, 'refreshed');
+  assert.ok(refreshed.stubs.some(s => s.id === stranger));
+  const grown = await pair.expand({at: [stranger]});
+  assert.equal(grown.store.ok, true, JSON.stringify(grown.store).slice(0, 300));
+  // Blocks of the old revision are stale now, whoever sends them.
+  const old = await pair.store.expandScopeWith({at: [stranger]}, world.storeLoader(), {storeRevision: oldRevision});
+  assert.equal(old.error, 'stale');
+});
+
+scenario('refresh by diff: a torn block is refused as blockMismatch and the session keeps its revision', async (world, pair) => {
+  const {anchor, scope} = await refreshStart(world, pair);
+  const kept = await pair.exportStore();
+  world.insertEdge({id: 'e-torn', kind: 'calls', source: anchor, target: anchor});
+  const tears = {
+    'an edge dropped': answer => { for (const b of answer.blocks) if (b.on === 'adjacency' && b.edges.length) b.edges.pop(); },
+    'a count that is not the list': answer => { for (const b of answer.blocks) if (b.on === 'adjacency') for (const id of Object.keys(b.counts)) b.counts[id].out += 1; },
+  };
+  for (const [name, tamper] of Object.entries(tears)) {
+    const refused = await pair.store.refreshScopeWith(world.revision(), undefined, world.storeLoader({tamper}));
+    assert.equal(refused.ok, false, name);
+    assert.equal(refused.error, 'blockMismatch', `${name}: ${JSON.stringify(refused).slice(0, 300)}`);
+    assert.deepEqual(await pair.exportStore(), kept, `${name}: nothing was applied`);
+  }
+  // The untampered refresh of the same store works, and equals the oracle.
+  const {store: refreshed} = await pair.refresh();
+  await assertOracle(world, pair, scope, refreshed, 'refreshed after the refusals');
+  assert.equal(refreshed.storeRevision, world.revision());
+});
+
+// `Pair.both` reads the exported snapshot and the scene after every step, which lays the drawing out: the deferral is tested on a
+// session of its own that nothing has read since the refresh.
+scenario('refresh by diff: layout defer leaves the drawing pending until the first read, which gives the oracle\'s members', async (world, pair) => {
+  const {anchor, scope, before} = await refreshStart(world, pair);
+  const stranger = world.graph.nodes.map(n => n.id).find(id => !before.members.includes(id));
+  const session = pair.store;
+  const versionBefore = session.snapshot.layoutVersion;
+  assert.notEqual(session.snapshot.layoutPending, true);
+  world.insertNode({id: 'n-deferred', kind: 'fn', label: 'deferred'});
+  world.insertEdge({id: 'e-deferred', kind: 'calls', source: anchor, target: 'n-deferred'});
+  world.insertEdge({id: 'e-deferred-2', kind: 'calls', source: stranger, target: anchor});
+  const refreshed = await session.refreshScopeWith(world.revision(), {layout: 'defer'}, world.storeLoader());
+  assert.equal(refreshed.ok, true, JSON.stringify(refreshed).slice(0, 300));
+  assert.equal(session.snapshot.layoutPending, true, 'the drawing is pending after the refresh');
+  assert.equal(refreshed.snapshot.layoutPending, true);
+  assert.equal(session.snapshot.layoutVersion, versionBefore, 'no layout ran');
+  // The first read that needs the drawing lays it out: the layout version moves and the scene has the oracle's members.
+  const expected = expectedScope(world.graph, scope);
+  assert.ok(expected.members.includes('n-deferred'));
+  const scene = await session.scene();
+  assert.ok(session.snapshot.layoutPending !== true, 'the read laid the drawing out');
+  assert.ok(session.snapshot.layoutVersion > versionBefore);
+  assert.deepEqual(scene.nodes.map(n => n.id).sort(), expected.members);
+  await assertOracle(world, pair, scope, refreshed, 'deferred, then read');
+});
+
+scenario('refresh by diff: a change outside the scope moves only the store revision the session reads at', async (world, pair) => {
+  const {anchor, scope, opened, before} = await refreshStart(world, pair);
+  // Two nodes that are neither members nor ends of the cut: an edge between them is out of the scope's sight.
+  const near = new Set([...before.members, ...before.stubs]);
+  // A block's `nodes` carries the ancestors of every id it names (ADR 0043, "Step 1 as built", the Block contract), so an ancestor's
+  // label is part of what the scope reads; the far nodes are chosen outside that closure.
+  const byId = new Map(world.graph.nodes.map(n => [n.id, n]));
+  const seen = new Set(near);
+  for (const id of near) for (let p = byId.get(id)?.parentId; p && !seen.has(p); p = byId.get(p)?.parentId) seen.add(p);
+  const far = world.graph.nodes.filter(n => !seen.has(n.id) && !world.graph.nodes.some(c => c.parentId === n.id)).map(n => n.id).slice(0, 2);
+  assert.equal(far.length, 2);
+  const kept = await pair.exportStore();
+  const sceneBefore = JSON.parse(JSON.stringify(await pair.store.scene()));
+  const oldRevision = world.revision();
+  world.insertEdge({id: 'e-far', kind: 'calls', source: far[0], target: far[1]});
+  world.setLabel(far[0], 'changed far away');
+
+  const {store: refreshed} = await pair.refresh();
+  assert.equal(refreshed.ok, true, JSON.stringify(refreshed).slice(0, 300));
+  assert.deepEqual([refreshed.refreshed, refreshed.changed, refreshed.previousStoreRevision, refreshed.storeRevision],
+    [true, false, oldRevision, world.revision()]);
+  assert.equal(refreshed.released, undefined);
+  await assertOracle(world, pair, scope, refreshed, 'outside change');
+  // The session is as it was but for the revision it reads at.
+  const after = await pair.exportStore();
+  assert.deepEqual(after.sourceGraph, kept.sourceGraph);
+  assert.deepEqual({...after.partial, storeRevision: undefined}, {...kept.partial, storeRevision: undefined});
+  assert.deepEqual(JSON.parse(JSON.stringify(await pair.store.scene())), sceneBefore);
+  assert.deepEqual(refreshed.stubs, opened.stubs);
+  // It reads at the new revision now: an expansion with the new one is answered, with the old one it is stale.
+  assert.equal((await pair.expand({at: [anchor]}, {storeRevision: world.revision()})).store.ok, true);
+  assert.equal((await pair.store.expandScopeWith({at: [anchor]}, world.storeLoader(), {storeRevision: oldRevision})).error, 'stale');
 });
 
 // Merged (#612) but not a small step here: the operation `query` needs an engine built with the cargo feature `query` (a second WASM

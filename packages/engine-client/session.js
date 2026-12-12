@@ -208,7 +208,9 @@ const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', '
 const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'import', 'load', 'queryWrite']);
 // Provisional (#448): the fields of a scope answer that the session result carries besides `snapshot`.
 const SCOPE_FIELDS = ['scope', 'scopeKey', 'storeRevision', 'completeness', 'stubs', 'boundary', 'boundaryCounts', 'reparented',
-  'rounds', 'expanded', 'added', 'page', 'refreshed', 'changed', 'previousStoreRevision', 'diff', 'released'];
+  'rounds', 'expanded', 'added', 'page', 'refreshed', 'changed', 'previousStoreRevision', 'diff', 'released',
+  // The budget a scope was opened with and what an eviction under it did (#618): kept in every answer that has them.
+  'budget', 'scopeSize', 'evicted', 'absent'];
 const scopeFieldsOf = answer => Object.fromEntries(SCOPE_FIELDS.filter(key => answer[key] !== undefined).map(key => [key, answer[key]]));
 // The most rounds `openScopeWith` and `expandScopeWith` take by default: a scope of `h` hops needs `h + 1` (at most 17).
 const DEFAULT_MAX_ROUNDS = 20;
@@ -353,7 +355,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     if (op === 'queryWrite' && answer.applied !== true) return;
     if (op === 'keep' && Number.isSafeInteger(answer.mark)) rec.mark = Math.max(rec.mark, answer.mark);
     // Provisional (#448): a scope session is rebuilt from blocks the host holds, not from a graph; recovery does not replay it.
-    if (op === 'openScope' || op === 'expandScope' || op === 'refreshScope') {
+    if (op === 'openScope' || op === 'expandScope' || op === 'refreshScope' || op === 'evictScope') {
       rec.base = null;
       rec.journal = [];
       rec.bytes = 0;
@@ -569,7 +571,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       // Provisional (#497): what a `batch` request answers (the commit's net change, the open batch's counts).
       ...(answer.batch !== undefined ? {batch: answer.batch} : {}),
       // Provisional (#448, ADR 0043): what `openScope` (with `open`) and `expandScope` answer besides the state.
-      ...(answer.scopeKey !== undefined || answer.expanded !== undefined || answer.refreshed !== undefined ? scopeFieldsOf(answer) : {})};
+      ...(answer.scopeKey !== undefined || answer.expanded !== undefined || answer.refreshed !== undefined
+        || answer.evicted !== undefined ? scopeFieldsOf(answer) : {})};
   };
 
   // Takes the checkpoint (`rec.base`): the engine's state as a snapshot, lean when this side holds the source graph (then
@@ -742,15 +745,20 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     ...(blocks?.length ? {blocks} : {}), ...(round !== undefined ? {round} : {}), ...(maxDemand !== undefined ? {maxDemand} : {}),
     ...(revision !== undefined ? {revision} : {}), ...(storeRevision !== undefined ? {storeRevision} : {})});
   const openScope = (scope, init = {}) => {
-    const {options, layout, scene, signal} = init;
+    const {options, layout, scene, budget, signal} = init;
     if (!resident) return Promise.resolve({ok: false, error: 'openScope needs a resident session'});
     return enqueue(() => call(scopeRequest('openScope', {open: true, scope, ...(options ? {options} : {}),
-      ...(layout ? {layout} : {}), ...(scene === false ? {scene: false} : {})}, init), {signal}));
+      ...(layout ? {layout} : {}), ...(budget ? {budget} : {}), ...(scene === false ? {scene: false} : {})}, init), {signal}));
   };
   const expandScope = (options = {}, init = {}) => {
     const {signal} = init;
     if (!resident) return Promise.resolve({ok: false, error: 'expandScope needs a resident session'});
     return enqueue(() => send(scopeRequest('expandScope', options, init), {signal}));
+  };
+  const evictScope = (options = {}, init = {}) => {
+    const {signal} = init;
+    if (!resident) return Promise.resolve({ok: false, error: 'evictScope needs a resident session'});
+    return enqueue(() => send(scopeRequest('evictScope', options, init), {signal}));
   };
   const refreshScope = (storeRevision, options = {}, init = {}) => {
     const {signal} = init;
@@ -1124,6 +1132,15 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * names only nodes that are not members yet; `expandScopeWith` runs the loop.
      */
     expandScope,
+
+    /**
+     * Provisional (#618, ADR 0043 step 6): takes members of the scope back to stubs, on the host's say: `{keep: [ids]}` (everything
+     * that is not in the declared scope, in `keep` or an ancestor of those goes) or `{drop: [ids]}` (exactly those; a member of the
+     * declared scope is refused as `pinned`). Ids that are no members are listed as `absent`; nothing to evict answers
+     * `{changed: false, evicted: []}`. The change is one revision; the answer carries `evicted`, and `budget` and `scopeSize` of a
+     * scope opened with a `budget`. `init.storeRevision` is the revision the host knows to be current.
+     */
+    evictScope,
 
     /**
      * Provisional (#585): brings the scope of this session to a newer store revision by diff (`refreshScope`): `storeRevision`
