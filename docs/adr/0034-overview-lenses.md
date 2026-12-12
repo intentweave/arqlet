@@ -561,3 +561,57 @@ rule; unset, the answers are byte-identical to those without the option (test `o
   their source container and the share is 100 %; the rule tells something where the hierarchy is not the source's containment (the lens of #530).
   Not built here, left in #296: colouring or grouping by a second partition (`colorBy`), purity per cluster, host-supplied properties
   (payload) and a label function.
+
+### 17. Colouring by a second partition, and purity per cluster (addendum, #296; provisional, opt-in; 2026-12-12)
+
+Status: *Proposed*, with the rest of this ADR. Section 16 named communities; this section labels the members of an overview with a group of a
+second partition while the places keep coming from the clustering, and says how pure each cluster is in that partition. The engine only
+labels: no colour, no palette and no legend are in the answer. A viewer maps a value to a colour and draws the legend from the value table.
+Unset, the answers are byte-identical to those without the option (acceptance test `overview_colors::an_answer_without_the_option_is_the_answer_with_it_null`).
+
+**Request.** `options.colorBy`, a string (null is unset), in a request or in a lens's `options` (as `naming` and `referenceEdges`):
+
+- `"kind"`: the node's kind; an empty kind is no value (-1), not the value `""`.
+- `"depth:<k>"`: the node's ancestor at depth `k` in the source graph's containment (`parentId`; a top-level node is at depth 0, `k` a whole number), the node itself when it is at depth `k`; the value is that ancestor's id. A node above depth `k` has no value. (`k` is plain digits: `+1`, `1.0`, ` 1` and a number too large for a count are refused. A cycle of `parentId` ends the walk up, so every node of it has a value or none, the same on every run.)
+- `"dimension:<id>"`: the group of the membership dimension `<id>` (ADR 0022, `Graph::memberships`) that lists the node; the value is the group's id. A node listed by several groups of the dimension takes the first declared; a node no group lists has no value. A dimension the graph does not declare is refused (`Overview option colorBy dimension:<id> is not declared in the graph's memberships`), as is any other text (`... must be "kind", "depth:<k>" or "dimension:<id>"`).
+
+**Answer.** Two optional objects, indexed as `ids` (so after a cut, as the shown nodes), arrays that stay in the JSON beside `ids` in a columnar answer (as `edgeIds`):
+
+- `colors: {source, values, color}`: `source` is the request's text; `values` is the table of values in byte order of the text (deterministic, independent of node order); `color[i]` is the index into `values`, or -1 for none.
+  - A source node has its own value (a collapsed container too: it keeps the value it has uncut).
+  - A cluster the overview added (a community, a hub with its satellites) has the most common value among its members, the members being those `naming` counts (the real nodes below it, through nested clusters); a tie goes to the smaller text. A cluster with no member that has a value, a group the lens added and a reference have -1.
+- `purity: {source, share}`: `share[i]` of a cluster is the number of its members with the most common value divided by all its members (members without a value count in the total only; a cluster none of whose members has a value has share 0 and colour -1), as a fraction rounded to hundredths; -1 for every node that is not a cluster. `source` is the value source: `colorBy` when given. A request that sets only `naming` is answered as before, **without** `purity` (byte identity): `options.purity: true` asks for the purity under the partition of a `naming` rule that is `parent` or `property:<key>` when there is no `colorBy` (`source` is then `naming:parent` or `naming:property:<key>`, and no `colors` is answered). `purity: true` with neither a `colorBy` nor such a rule is refused; with `colorBy` it changes nothing. The share of `naming` in a name (`≈ fn (75 %)`) is the same number, in whole percent.
+
+**Interactions.**
+
+- *`nodeBudget` and `expand` (cut).* Both columns are computed on the whole hierarchy, before the cut, and the cut answer picks the entries of the nodes it shows. So a shown node has the colour and the purity it has without the budget, by value text: a collapsed container or cluster keeps its uncut colour and purity and is not aggregated from what is shown. `values` of a cut answer holds only the values the shown nodes use, in byte order, with the indices renumbered (the table of `depth:k` or `dimension:` can be as large as the containers or groups, which a first picture must not carry); a host keys its palette by value text, not by index. Only the container that gathers the roots a budget left out (`cut:rest`) has -1, and the groups a lens added have none (-1) as in the uncut answer.
+- *`positionsOnly`.* The answer to a request with `colorBy`, or with `purity: true`, is the whole overview, not positions only (as for `shownBy`): the mapping depends on the request, and the host's last whole answer may have been made with another source.
+- *Keys.* `colorBy` and `purity` are not part of the hierarchy key: the clusters, the places and every other field are the same under every source. It is part of the result cache's key through the request's options, so a cached result of one source is never served for another (test). The memberships and the kinds are those of the graph the overview is made from, which the cache's revision already covers.
+- *Lens views.* A lens's `options.colorBy` is read as a request's. All views of one source read the same graph's memberships; two lens views of one source may colour by different sources.
+- *`leafShape: "box"` and `"ports"` (section 14).* No interaction: `colorBy` labels the nodes of `ids`, whatever shape they are drawn in. Anything section 14 adds to the answer that is not a node of `ids` (ports, rows) has no colour until a rule for it is decided.
+- *Determinism.* Counts and a division of two whole numbers, rounded to hundredths; values in byte order. The answer is the same for any thread count and on every platform (`tools/platform-parity.mjs`).
+
+**Criteria** (`crates/runtime/tests/overview_colors.rs`, on the graph of `overview_naming.rs`: crate `Alpha` with three rings of 20 functions, which the clustering finds as three communities `r0`, `r1`, `r2`; kinds: ring 0 has 15 `fn` and 5 `method`, ring 1 only `method`, ring 2 ten of each; the test adds the dimension `team` with two groups, in this order: `blue` = `r0n00` to `r0n09` and `r2n00` to `r2n04`; `green` = `r0n00` (also in `blue`, which is declared first), `r0n10` to `r0n19` and `r1n00` to `r1n19`). Expected values worked out by hand from this:
+
+| Request (`options` added to `communities: 30`) | Answer |
+|---|---|
+| none, and `colorBy: null` | no `colors`, no `purity`; the two answers are equal |
+| `colorBy: "kind"` | `values = ["crate", "fn", "method"]`; `Alpha` is 0; every leaf its kind's index; ring 0's cluster 1 (`fn`), ring 1's 2, ring 2's 1 (tie, smaller text); `purity.share` 0.75, 1, 0.5; -1 for the 61 nodes that are no cluster |
+| `colorBy: "depth:0"` | `values = ["Alpha"]`; every node 0, clusters too; purity 1, 1, 1 |
+| `colorBy: "depth:1"` | `values` the 60 ids of the functions; `Alpha` is -1; purity 0.05 for each cluster (one of twenty; the tie goes to the smallest id) |
+| `colorBy: "dimension:team"` | `values = ["blue", "green"]`; unlisted nodes and `Alpha` -1; ring 0's cluster `blue` (ten each, tie), ring 1's `green`, ring 2's `blue`; purity 0.5, 1, 0.25 |
+| `naming: "parent"` only | no `purity`, no `colors`: the answer is that of `purity: false` |
+| `naming: "parent"`, `purity: true` | no `colors`; `purity.source = "naming:parent"`, shares 1, 1, 1 |
+| `purity: true` alone, or with `naming: "hubs-excluded"`, or `purity: 1` | refused, the message names `purity` |
+| `colorBy` and `naming: "property:kind"`, `purity: true` | `purity.source` is `colorBy`'s |
+| every kind empty, `colorBy: "kind"` | `values = []`, every colour -1, purity 0, 0, 0 |
+| `colorBy: "depth:5"` | no value anywhere; an empty graph has empty `values` and `color` |
+| `depth:+1`, `1.0`, ` 1`, `99999999999999999999` | refused |
+| `colorBy: "kind"`, `nodeBudget: 10` | every shown node has the colour (by text) and purity it has in the uncut answer (by id); the table is the values the shown nodes use; a collapsed cluster among them; five roots with a budget of three: `cut:rest` has -1 |
+| `colorBy: "kind"`, or `purity: true`, with `positionsOnly: true` on a session's second request | the whole overview |
+| `colorBy` of one source, then another, then the first, on one session | each answer its own colours; the third is served from the cache |
+| `colorBy: "dimension:zone"` (not declared), `"size"`, `"depth:x"`, `3` | refused, the message names `colorBy` |
+| the same through a lens view with `options.colorBy` | the answer of the session with the same option |
+| every request above at 1, 2, 4 and 8 threads | identical answers |
+
+**Left out, for follow-ups in #296:** hulls and outlines of the groups; a host label function; the playground switch; host-supplied properties (the payload does not reach the overview, as for `naming`); several memberships of one node at once (the first declared wins); colour and purity in typed columns of a columnar answer; a colour for ports and rows.
