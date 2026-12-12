@@ -1763,6 +1763,13 @@ fn part_traverse_query(c: &Ctx) {
                 format!("MATCH (n {{id: '{id}'}})-[*1..3]-(m) RETURN count(DISTINCT m) AS c")
             }),
         ),
+        // ADR 0044 addendum "the first page": the hub's 3-hop walk that is refused without the key, answered with it.
+        (
+            "var-length 1..3 first page",
+            Box::new(|id, _| {
+                format!("MATCH (n {{id: '{id}'}})-[*1..3]-(m) RETURN count(DISTINCT m) AS c")
+            }),
+        ),
         (
             "shortestPath to a member",
             Box::new(|id, other| {
@@ -1782,6 +1789,10 @@ fn part_traverse_query(c: &Ctx) {
             ),
             ("hub", vec![hub.clone()]),
         ] {
+            let first_page = name.ends_with("first page");
+            if first_page && label != "hub" {
+                continue;
+            }
             let mut runs = Vec::new();
             let reps = if label == "hub" { 3 } else { c.reps.max(10) };
             for k in 0..reps {
@@ -1794,8 +1805,14 @@ fn part_traverse_query(c: &Ctx) {
                 let q = make(&id, &other);
                 let mut blocks: Vec<Value> = Vec::new();
                 let mut out = Served::default();
+                let mut demand = if first_page {
+                    json!({"structure": true, "onTooLarge": "page"})
+                } else {
+                    json!({"structure": true})
+                };
+                let mut token_bytes = 0usize;
                 for round in 0..60u64 {
-                    let req = json!({"op": "query", "query": q, "demand": {"structure": true}, "blocks": blocks, "round": round, "storeRevision": 1});
+                    let req = json!({"op": "query", "query": q, "demand": demand, "blocks": blocks, "round": round, "storeRevision": 1});
                     let i0 = instructions();
                     let t = Instant::now();
                     let a = s.run_value(&req);
@@ -1805,13 +1822,18 @@ fn part_traverse_query(c: &Ctx) {
                     }
                     out.rounds += 1;
                     if a["error"] == "demand" {
+                        if let Some(left) = a["demand"].get("leftOut") {
+                            demand["leftOut"] = left.clone();
+                            token_bytes = token_bytes.max(left.to_string().len());
+                        }
                         let t = Instant::now();
                         let new = h.answer(&a["demand"]["blocks"], &json!(1));
                         out.host_ms += t.elapsed().as_secs_f64() * 1e3;
                         blocks.extend(new);
                         continue;
                     }
-                    out.answer = json!({"ok": a["ok"], "error": a["error"], "rows": a["rows"]});
+                    out.answer = json!({"ok": a["ok"], "error": a["error"], "rows": a["rows"],
+                        "completeness": a["completeness"], "leftOutTokenBytes": token_bytes});
                     break;
                 }
                 assert!(

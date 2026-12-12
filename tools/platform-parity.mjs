@@ -641,6 +641,10 @@ let scopeDiffer = 0;
   const stub = resolved.boundary.find(b => b.end === 'stub').other;
   const stubBlocks = nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: [{on: 'adjacency', ids: [stub]}]}).blocks;
   const frontierQuery = {op: 'query', query: `MATCH (n {id: '${stub}'})-[r]->(m) RETURN r.id, m.id ORDER BY r.id`, demand: {structure: true}, storeRevision: 1};
+  // ADR 0044 addendum, the first page: a walk from the stub with `maxDemand: 1` and `onTooLarge: 'page'` (the demand, the cut left out,
+  // the marked page, the next page's demand, and a cursor of another store revision, which is stale).
+  const pageQuery = {op: 'query', query: `MATCH (n {id: '${stub}'})-[*1..2]->(m) RETURN DISTINCT m.id ORDER BY m.id`, storeRevision: 1};
+  const paged = {structure: true, maxDemand: 1, onTooLarge: 'page'};
   const script = [
     {op: 'openScope', open: true, scope, revision: 1, scene: false},
     {op: 'openScope', open: true, scope, revision: 1, blocks, round: 3},
@@ -653,6 +657,9 @@ let scopeDiffer = 0;
     frontierQuery,
     {...frontierQuery, blocks: stubBlocks, round: 1},
     {...frontierQuery, blocks: stubBlocks.map(b => ({...b, revision: 2})), round: 1},
+    {...pageQuery, demand: paged, blocks: stubBlocks, round: 1},
+    {...pageQuery, demand: {...paged, after: {n: 1, storeRevision: 1}}, blocks: stubBlocks, round: 1},
+    {...pageQuery, demand: {...paged, after: {n: 1, storeRevision: 2}}, blocks: stubBlocks, round: 1},
     {op: 'find', query: anchor, storeRevision: 2},
     {op: 'patch', patch: {removeNodes: [anchor]}, expectedRevision: 0},
     {op: 'batch', action: 'begin'},
@@ -686,6 +693,7 @@ let scopeDiffer = 0;
   if (asked.error !== 'demand' || asked.demand?.blocks?.[0]?.ids?.[0] !== stub || resolvedQuery.ok !== true || resolvedQuery.completeness?.complete !== true || staleQuery.error !== 'stale') {
     scopeDiffer++; console.error(`scope session: the frontier query did not demand, resume and refuse a stale block as expected: ${wasmAnswers[demandAt].slice(0, 200)}`);
   }
+  if (JSON.parse(wasmAnswers[demandAt + 5]).error !== 'stale') { scopeDiffer++; console.error(`scope session: a cursor of another store revision was not refused as stale: ${wasmAnswers[demandAt + 5].slice(0, 200)}`); }
   if (JSON.parse(wasmAnswers[wasmAnswers.length - 1]).snapshot?.partial?.storeRevision !== 1) { scopeDiffer++; console.error('scope session: the restored session lost its scope'); }
   all.forEach((request, i) => {
     const tag = `${request.op} #${i}`;
