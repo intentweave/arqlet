@@ -1966,6 +1966,7 @@ fn settle() {
 }
 
 /// `memory VARIANT`: one variant per process, so that no other part of the run is in the heap or the resident set.
+/// `compact` reads the graph file named by `GRAPH_FILE` when it is set (the generated graph is then only the baseline of the counters).
 /// Variants: `typed` (the model's graph and its index), `session-deferred`, `session-l1000`, `session-l10000`,
 /// `session-nodes-l1000` (the same nodes without edges), `scope-structure` and `scope-layout` (a scope session on the largest subtree).
 fn memory_run(variant: &str) {
@@ -2041,6 +2042,9 @@ fn memory_run(variant: &str) {
         .unwrap()
     } else if scope_variant {
         String::new()
+    } else if let (Some(file), "compact") = (std::env::var_os("GRAPH_FILE"), variant) {
+        // #605: the compact form of a graph read from a file (an export), in place of the generated one.
+        std::fs::read_to_string(file).unwrap()
     } else {
         h.text()
     };
@@ -2132,13 +2136,19 @@ fn memory_run(variant: &str) {
                     "parseMinstr": parse_minstr, "buildMinstr": build_minstr, "materializeMinstr": materialize_minstr, "roundTripEqual": equal})
             );
         }
-        "session-deferred" | "session-l1000" | "session-l10000" | "session-nodes-l1000" => {
+        "session-deferred"
+        | "session-l1000"
+        | "session-l1000-deferred"
+        | "session-l10000"
+        | "session-nodes-l1000" => {
             let (limit, extra): (usize, Value) = match variant {
                 "session-deferred" => (
                     10_000,
                     json!({"options": {"levelOfDetail": {"depth": 0}}, "layout": "defer", "scene": false}),
                 ),
                 "session-l10000" => (10_000, json!({"scene": false})),
+                // #583 lever 2: the same session with its first layout left for later; the first view is asked for below.
+                "session-l1000-deferred" => (1_000, json!({"scene": false, "layout": "defer"})),
                 _ => (1_000, json!({"scene": false})),
             };
             let store = SharedSessionStore::with_limit(None);
@@ -2169,6 +2179,21 @@ fn memory_run(variant: &str) {
                 mem,
                 json!({"ok": ok, "peakAboveStartMB": mb(peak), "limit": limit}),
             );
+            if variant == "session-l1000-deferred" {
+                // The first view: what it costs to bring the layout in (time, and the heap after it).
+                let t = Instant::now();
+                let a = store.run(id, "{\"op\":\"scene\"}");
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                let ok = a.contains("\"ok\":true");
+                drop(a);
+                settle();
+                let m: Value = serde_json::from_str(&store.run(id, "{\"op\":\"memory\"}")).unwrap();
+                gap(
+                    "  after the first view (scene)",
+                    start,
+                    json!({"ok": ok, "firstViewMs": ms, "memoryTotalBytes": m["total"], "memoryParts": m["parts"]}),
+                );
+            }
             // The revision copy: a one-node patch, with the copy-on-write default.
             let patch = "{\"op\":\"patch\",\"patch\":{\"nodes\":[{\"id\":\"zz::added:1\",\"kind\":\"function\",\"label\":\"\"}]},\"layout\":\"defer\",\"scene\":false}";
             let b = (live(), live16());
