@@ -1063,6 +1063,10 @@ impl EngineSession {
         }
         let snapshot = self.snapshot.as_ref()?;
         let v: Value = serde_json::from_str(input).ok()?;
+        // Provisional (ADR 0044, 8a): a query that demands the structure of a scope session builds its own graph: the exclusive way.
+        if self.partial.is_some() && crate::query::wants_structure(&v) {
+            return None;
+        }
         let cache = &self.query_cache;
         let answer = match v["op"].as_str()? {
             "neighbourhood" => crate::trace::neighbourhood_shared(snapshot, &v, cache)?,
@@ -2582,7 +2586,18 @@ impl EngineSession {
                     .snapshot
                     .as_ref()
                     .ok_or("The session has no view yet: import or load one first.")?;
-                crate::query::query_cached(snapshot, Some(&self.content), &mut self.query_cache, v)
+                match self.partial.as_deref() {
+                    // Provisional (ADR 0044, stage 8a): a scope session that demands the structure it is missing.
+                    Some(partial) if crate::query::wants_structure(v) => {
+                        crate::query::query_scoped(snapshot, Some(&self.content), partial, v)
+                    }
+                    _ => crate::query::query_cached(
+                        snapshot,
+                        Some(&self.content),
+                        &mut self.query_cache,
+                        v,
+                    ),
+                }
             }
             Some("digest") => Ok(crate::find::digest_on(self.current()?)),
             Some("compactBookmark") => crate::bookmark::compact_on(self.current()?, v),

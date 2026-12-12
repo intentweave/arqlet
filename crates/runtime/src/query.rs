@@ -31,7 +31,13 @@ pub fn query_response(v: &Value) -> Value {
                 None | Some(Value::Null) => None,
                 Some(c) => Some(content_of(c)?),
             };
-            query_on(&snapshot, content.as_ref(), v)
+            // Provisional (ADR 0044, 8a): a snapshot of a scope session with `demand: {structure: true}`.
+            match snapshot.partial.as_ref() {
+                Some(partial) if wants_structure(v) => {
+                    query_scoped(&snapshot, content.as_ref(), partial, v)
+                }
+                _ => query_on(&snapshot, content.as_ref(), v),
+            }
         });
     result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
 }
@@ -1396,7 +1402,7 @@ pub fn query_on(
     content: Option<&Content>,
     v: &Value,
 ) -> Result<Value, String> {
-    answer_on(snapshot, content, None, None, v, false, None)
+    answer_on(snapshot, content, None, None, v, false, None, None)
 }
 
 /// Provisional (ADR 0039, step 1): the change a write query describes on a snapshot the caller holds, with its content; nothing
@@ -1407,7 +1413,7 @@ pub fn write_on(
     content: Option<&Content>,
     v: &Value,
 ) -> Result<Value, String> {
-    answer_on(snapshot, content, None, None, v, true, None)
+    answer_on(snapshot, content, None, None, v, true, None, None)
 }
 
 /// [`write_on`] for a session: the store's index is the one the session keeps (#318).
@@ -1422,7 +1428,7 @@ pub fn write_cached(
     v: &Value,
     ids: Option<&crate::content::GraphIds>,
 ) -> Result<Value, String> {
-    answer_on(snapshot, content, Some(cache), None, v, true, ids)
+    answer_on(snapshot, content, Some(cache), None, v, true, ids, None)
 }
 
 /// Provisional (ADR 0039, step 1): a stateless request that carries its snapshot (and content): the change, never applied.
@@ -1460,6 +1466,36 @@ pub fn write_cached(
     Err("queryWrite is not built into this engine (cargo feature `query` of arqlet-runtime)".into())
 }
 
+/// Provisional (ADR 0044, stage 8a): whether the request asks a scope session to demand the structure it is missing
+/// (`demand: {structure: true}`). Without it a query on a scope session reads the members only, as before.
+pub fn wants_structure(v: &Value) -> bool {
+    v["demand"]["structure"] == true
+}
+
+#[cfg(not(feature = "query"))]
+pub fn query_scoped(
+    _: &Snapshot,
+    _: Option<&Content>,
+    _: &arqlet_model::PartialScope,
+    _: &Value,
+) -> Result<Value, String> {
+    Err("query is not built into this engine (cargo feature `query` of arqlet-runtime)".into())
+}
+
+/// Provisional (ADR 0044, stage 8a): a query on a scope session (`partial`: its record, `snapshot`: its members) that demands the
+/// adjacency of the stubs it reads. The answer is the demand `{ok: false, error: "demand", demand: {blocks, round}, ...}` while the
+/// run reads an open end, or the rows with a `completeness` record when it reads none; the blocks the host loaded come with the
+/// request and make a graph for this request only (nothing of the session changes). See `scope::overlay`.
+#[cfg(feature = "query")]
+pub fn query_scoped(
+    snapshot: &Snapshot,
+    content: Option<&Content>,
+    partial: &arqlet_model::PartialScope,
+    v: &Value,
+) -> Result<Value, String> {
+    answer_on(snapshot, content, None, None, v, false, None, Some(partial))
+}
+
 /// `query_on` for a session: the store's index is kept in `cache` and reused while the session does not clear it (#318).
 #[cfg(feature = "query")]
 pub fn query_cached(
@@ -1468,7 +1504,7 @@ pub fn query_cached(
     cache: &mut QueryCache,
     v: &Value,
 ) -> Result<Value, String> {
-    answer_on(snapshot, content, Some(cache), None, v, false, None)
+    answer_on(snapshot, content, Some(cache), None, v, false, None, None)
 }
 
 /// Provisional (#353): `query_cached` on a cache several reads share; `None` when the cache would first have to change (the index,
@@ -1481,7 +1517,7 @@ pub fn query_shared(
     cache: &QueryCache,
     v: &Value,
 ) -> Option<Result<Value, String>> {
-    match answer_on(snapshot, content, None, Some(cache), v, false, None) {
+    match answer_on(snapshot, content, None, Some(cache), v, false, None, None) {
         Err(e) if e == NEEDS_EXCLUSIVE => None,
         other => Some(other),
     }
@@ -1510,6 +1546,7 @@ fn answer_on(
     v: &Value,
     write: bool,
     ids: Option<&crate::content::GraphIds>,
+    scope: Option<&arqlet_model::PartialScope>,
 ) -> Result<Value, String> {
     use crate::content::{Cell as Stored, Kind};
 
@@ -1881,6 +1918,9 @@ fn answer_on(
         rows: None,
         orders: RefCell::new(HashMap::new()),
     };
+    if let Some(partial) = scope {
+        return scoped_answer(snapshot, partial, &plain, &skipped, v);
+    }
     let outcome = match cache {
         None => match shared {
             None => {
@@ -2073,6 +2113,100 @@ fn answer_on(
             .collect();
         answer["shown"] = json!({ "nodes": shown_nodes, "edges": shown_edges });
     }
+    Ok(answer)
+}
+
+/// The answer of `query_scoped` (stage 8a).
+#[cfg(feature = "query")]
+fn scoped_answer(
+    snapshot: &Snapshot,
+    partial: &arqlet_model::PartialScope,
+    inner: &dyn arqlet_query_model::PayloadSource,
+    skipped: &std::cell::Cell<usize>,
+    v: &Value,
+) -> Result<Value, String> {
+    use arqlet_query::Value as Cell;
+    use arqlet_query_model::PayloadSource;
+    use std::cell::Cell as Flag;
+    use std::collections::BTreeSet;
+
+    let overlay = match crate::scope::overlay::build(partial, snapshot.whole_graph(), v) {
+        Ok(overlay) => overlay,
+        Err(refusal) => return Ok(refusal),
+    };
+    /// The session's content, for the members: a property of a node or an edge the session does not hold (a stub, a node of a
+    /// block) is not in it, and reading one is told in the answer instead of reading as if the node had none.
+    struct Watched<'a> {
+        inner: &'a dyn PayloadSource,
+        nodes: &'a BTreeSet<String>,
+        edges: &'a BTreeSet<String>,
+        outside: Flag<bool>,
+    }
+    impl PayloadSource for Watched<'_> {
+        fn node_property(&self, id: &str, key: &str) -> Cell {
+            if self.nodes.contains(id) {
+                self.outside.set(true);
+            }
+            self.inner.node_property(id, key)
+        }
+        fn edge_property(&self, id: &str, key: &str) -> Cell {
+            if self.edges.contains(id) {
+                self.outside.set(true);
+            }
+            self.inner.edge_property(id, key)
+        }
+        fn node_property_at(&self, _position: usize, id: &str, key: &str) -> Cell {
+            self.node_property(id, key)
+        }
+        fn edge_property_at(&self, _position: usize, id: &str, key: &str) -> Cell {
+            self.edge_property(id, key)
+        }
+        fn key_reads_cleanly(&self, key: &str) -> bool {
+            self.inner.key_reads_cleanly(key)
+        }
+        fn unknown(
+            &self,
+            known_node: &dyn Fn(&str) -> bool,
+            known_edge: &dyn Fn(&str) -> bool,
+        ) -> usize {
+            self.inner.unknown(known_node, known_edge)
+        }
+    }
+    let watched = Watched {
+        inner,
+        nodes: &overlay.outside_nodes,
+        edges: &overlay.outside_edges,
+        outside: Flag::new(false),
+    };
+    let outcome = arqlet_query_json::run_partial(
+        &overlay.graph,
+        &watched,
+        &overlay.ends,
+        v,
+        Some(crate::guard::stopped),
+    )?;
+    let mut answer = outcome.answer;
+    if answer["ok"] == json!(false) {
+        return Ok(answer);
+    }
+    if answer["explain"] == json!(true) {
+        // Nothing ran, so nothing was read, demanded or loaded: there is no completeness to tell.
+        return Err(
+            "query: `explain` (or EXPLAIN) cannot be combined with `demand` on a scope session"
+                .into(),
+        );
+    }
+    if skipped.get() > 0 {
+        answer["skippedValues"] = json!(skipped.get());
+    }
+    let c = &mut answer["completeness"];
+    if watched.outside.get() && c["complete"] == json!(true) {
+        c["complete"] = json!(false);
+        c["reason"] = json!("properties");
+    }
+    c["storeRevision"] = partial.store_revision.clone();
+    c["rounds"] = json!(v["round"].as_u64().unwrap_or(0));
+    c["loaded"] = json!({"nodes": overlay.loaded_nodes, "edges": overlay.loaded_edges});
     Ok(answer)
 }
 

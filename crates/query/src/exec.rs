@@ -346,14 +346,51 @@ fn run_plan_counted(
     limits: Limits,
     partial: bool,
 ) -> (Result<(ResultSet, bool, bool), QueryError>, u64) {
+    let (result, steps, _) = run_plan_open(plan, store, params, limits, partial);
+    (result, steps)
+}
+
+/// [`execute_counted`] that also gives the [`Frontier`] of the run (provisional, ADR 0044 stage 8a): the nodes whose edges the
+/// run read through an open end of the store ([`GraphStore::open_end`]). A store without open ends gives an empty frontier and
+/// the same result and steps as `execute_counted`. A run that read an open end saw an incomplete graph: its result (rows or
+/// error) is not an answer, only the frontier is; the host loads the adjacency of those nodes and runs the query again.
+pub fn execute_frontier(
+    plan: &Plan,
+    store: &dyn GraphStore,
+    params: &BTreeMap<String, Value>,
+    limits: Limits,
+    partial: bool,
+) -> (
+    Result<(ResultSet, bool, bool), QueryError>,
+    u64,
+    crate::demand::Frontier,
+) {
+    run_plan_open(plan, store, params, limits, partial)
+}
+
+#[allow(clippy::type_complexity)]
+fn run_plan_open(
+    plan: &Plan,
+    store: &dyn GraphStore,
+    params: &BTreeMap<String, Value>,
+    limits: Limits,
+    partial: bool,
+) -> (
+    Result<(ResultSet, bool, bool), QueryError>,
+    u64,
+    crate::demand::Frontier,
+) {
     let first = run_once(plan, store, params, limits, partial, true);
     // Two equal values of different kinds (`1` and `1.0`) met in a group of a projection that went breadth first on an
     // end node's property (#414): which one is kept depends on the order of the rows, so the query runs again on the walk.
     if first.2 {
-        let (result, steps, _) = run_once(plan, store, params, limits, partial, false);
-        return (result, first.1.saturating_add(steps));
+        let (result, steps, _, second) = run_once(plan, store, params, limits, partial, false);
+        // What either run read through an open end is demanded (a sorted union, so the demand does not depend on the order).
+        let mut frontier = first.3;
+        frontier.nodes.extend(second.nodes);
+        return (result, first.1.saturating_add(steps), frontier);
     }
-    (first.0, first.1)
+    (first.0, first.1, first.3)
 }
 
 #[allow(clippy::type_complexity)]
@@ -364,7 +401,12 @@ fn run_once(
     limits: Limits,
     partial: bool,
     props_reach: bool,
-) -> (Result<(ResultSet, bool, bool), QueryError>, u64, bool) {
+) -> (
+    Result<(ResultSet, bool, bool), QueryError>,
+    u64,
+    bool,
+    crate::demand::Frontier,
+) {
     let run = Run {
         props_reach,
         edge_slot: Cell::new(None),
@@ -397,7 +439,10 @@ fn run_once(
     let result = run
         .run(plan)
         .map(|result| (result, run.truncated.get(), run.exceeded.get()));
-    (result, run.steps.get(), run.mixed.get())
+    let frontier = crate::demand::Frontier {
+        nodes: run.adj.borrow().frontier().clone(),
+    };
+    (result, run.steps.get(), run.mixed.get(), frontier)
 }
 
 /// What a run knows of one `EXISTS` with a variable-length step (#415): the steps its start nodes cost one by one so far,
