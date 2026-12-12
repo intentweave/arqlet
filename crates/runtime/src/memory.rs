@@ -42,6 +42,25 @@ pub fn value(v: &Value) -> usize {
     }
 }
 
+/// The heap of a list of JSON values: its room and every value's parts.
+fn values(list: &Vec<Value>) -> usize {
+    list.capacity() * size_of::<Value>() + list.iter().map(value).sum::<usize>()
+}
+
+/// The heap of the record of a scope session (#583): the stubs, the boundary entries, the reparented members, the expansions and
+/// evictions, the scope and the budget, which are JSON values (it was not counted before: 85 of the 97 MiB of a 9,500-member scope).
+pub fn partial(p: &arqlet_model::PartialScope) -> usize {
+    value(&p.scope)
+        + p.scope_key.capacity()
+        + value(&p.store_revision)
+        + values(&p.stubs)
+        + values(&p.boundary)
+        + values(&p.reparented)
+        + values(&p.expansions)
+        + values(&p.evictions)
+        + p.budget.as_ref().map_or(0, value)
+}
+
 /// The heap of a graph: its lists and every string in them (ports, buses and memberships included, roughly).
 pub fn graph(g: &Graph) -> usize {
     graph_beside(g, None)
@@ -80,10 +99,9 @@ pub fn source_graph_beside(
         + g.edges().chunk_count() * chunk * size_of::<arqlet_model::Edge>()
         + g.edges().spine_bytes()
         + edge_strings
-        + if g.has_flat() && !shared.is_some_and(|x| std::sync::Arc::ptr_eq(x, g.flat())) {
-            graph(g.flat())
-        } else {
-            0
+        + match g.pinned_flat() {
+            Some(flat) if !shared.is_some_and(|x| std::sync::Arc::ptr_eq(x, flat)) => graph(flat),
+            _ => 0,
         }
 }
 
@@ -356,6 +374,11 @@ mod source_graph_tests {
         let shared = Arc::new(make(500));
         let source = SourceGraph::from_arc(shared.clone());
         assert!(source.has_flat());
+        assert!(
+            source.pinned_flat().is_none(),
+            "the source does not hold the shared graph"
+        );
+        let _ = source.flat();
         let alone = source_graph(&source);
         let beside = source_graph_beside(&source, Some(&shared));
         assert_eq!(alone - beside, graph(&shared));
@@ -364,5 +387,28 @@ mod source_graph_tests {
         // Another graph is not the flat form: counted.
         let other = Arc::new(make(1));
         assert_eq!(source_graph_beside(&source, Some(&other)), alone);
+    }
+}
+
+#[cfg(test)]
+mod partial_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The record of a scope session weighs what its JSON values do (#583).
+    #[test]
+    fn the_scope_record_is_counted() {
+        let empty = arqlet_model::PartialScope::default();
+        let mut p = empty.clone();
+        p.stubs = (0..100)
+            .map(|i| json!({"id": format!("stub-{i}"), "kind": "fn"}))
+            .collect();
+        p.boundary = (0..50)
+            .map(
+                |i| json!({"edge": format!("e{i}"), "inside": "a", "outside": format!("stub-{i}")}),
+            )
+            .collect();
+        let bytes = partial(&p);
+        assert!(bytes > partial(&empty) + 100 * 40 + 50 * 60, "{bytes}");
     }
 }

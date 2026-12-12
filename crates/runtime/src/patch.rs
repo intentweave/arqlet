@@ -911,7 +911,7 @@ pub(crate) fn lay_out_bounded(
     // the whole graph.
     let view = match view {
         Some(view) => view,
-        None => phases::time("layout.restrict", || restrict(full.flat(), selection)),
+        None => phases::time("layout.restrict", || restrict(&full, selection)),
     };
     let old = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
     let (changed, before_len) = phases::time("layout.edge_share", || {
@@ -944,33 +944,36 @@ pub(crate) fn lay_out_bounded(
     Ok(result)
 }
 
-/// The graph of the nodes in `selection` (closed under their containers), with the ports at them and the edges between them.
-pub(crate) fn restrict(full: &Graph, selection: &BTreeSet<String>) -> Graph {
+/// The graph of the nodes in `selection` (closed under their containers), with the ports at them and the edges between them,
+/// taken from the chunks of the whole graph (no flat form of it is made: #583). `rest` is what the whole graph holds beside
+/// its two big lists (`SourceGraph::rest`: constraints, ports, port bindings, buses, memberships).
+pub(crate) fn restrict(full: &SourceGraph, selection: &BTreeSet<String>) -> Graph {
     let keep: std::collections::HashSet<&str> = selection.iter().map(String::as_str).collect();
     let is_kept = |id: &str| keep.contains(id);
-    let mut graph = full.shell();
+    let rest = full.rest();
+    let mut graph = rest.shell();
     graph.nodes = full
-        .nodes
+        .nodes()
         .iter()
         .filter(|n| is_kept(&n.id))
         .cloned()
         .collect();
-    graph.ports = full
+    graph.ports = rest
         .ports
         .iter()
         .filter(|p| is_kept(&p.node_id))
         .cloned()
         .collect();
     graph.edges = full
-        .edges
+        .edges()
         .iter()
         .filter(|e| is_kept(&e.source) && e.target.as_deref().is_some_and(is_kept))
         .cloned()
         .collect::<Vec<_>>()
         .into();
-    if !full.edge_ports.is_empty() {
+    if !rest.edge_ports.is_empty() {
         let ids: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
-        graph.edge_ports = full
+        graph.edge_ports = rest
             .edge_ports
             .iter()
             .filter(|b| ids.contains(b.edge_id.as_str()))

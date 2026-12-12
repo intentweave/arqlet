@@ -11,13 +11,17 @@
 use crate::chunked::ChunkedVec;
 use crate::{Edge, Graph, Node};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 pub struct SourceGraph {
     rest: Graph,
     nodes: ChunkedVec<Node>,
     edges: ChunkedVec<Edge>,
+    /// The flat form once a reader asked for it: kept (pinned) with this revision.
     flat: OnceLock<Arc<Graph>>,
+    /// The shared graph this source was made from (`from_arc`), lent and not held (#583): while another holder keeps that graph
+    /// alive, `flat` takes it instead of making a copy; when the last holder lets go, the source holds the structure once.
+    lent: Mutex<Weak<Graph>>,
 }
 
 impl SourceGraph {
@@ -30,23 +34,24 @@ impl SourceGraph {
             nodes,
             edges,
             flat: OnceLock::new(),
+            lent: Mutex::new(Weak::new()),
         }
     }
 
-    /// The source made from a shared graph: its flat form is that graph (kept as the revision's flat form), the chunks are a copy.
+    /// The source made from a shared graph: its flat form is that graph while another holder keeps it (the source does not hold it,
+    /// #583: the structure is held once, in the chunks, when the others have let go), the chunks are a copy.
     pub fn from_arc(graph: Arc<Graph>) -> SourceGraph {
         let nodes = ChunkedVec::from_vec(graph.nodes.clone());
         let edges = ChunkedVec::from_vec(graph.edges.to_vec());
         let mut rest = graph.shell();
         rest.ports = graph.ports.clone();
         rest.edge_ports = graph.edge_ports.clone();
-        let flat = OnceLock::new();
-        let _ = flat.set(graph);
         SourceGraph {
             rest,
             nodes,
             edges,
-            flat,
+            flat: OnceLock::new(),
+            lent: Mutex::new(Arc::downgrade(&graph)),
         }
     }
 
@@ -76,17 +81,39 @@ impl SourceGraph {
     /// The parts, to edit. The flat form is dropped (it would describe the graph before the edit).
     pub fn parts_mut(&mut self) -> (&mut Graph, &mut ChunkedVec<Node>, &mut ChunkedVec<Edge>) {
         self.flat = OnceLock::new();
+        *self.lent.get_mut().unwrap_or_else(|e| e.into_inner()) = Weak::new();
         (&mut self.rest, &mut self.nodes, &mut self.edges)
     }
 
-    /// The graph as a `Graph`, shared: made from the chunks on the first call (O(N)) and kept until this source is dropped.
+    /// The graph as a `Graph`, shared: the graph this source was made from while another holder keeps it, else made from the
+    /// chunks on the first call (O(N)); kept until this source is dropped.
     pub fn flat(&self) -> &Arc<Graph> {
-        self.flat.get_or_init(|| Arc::new(self.to_graph()))
+        self.flat.get_or_init(|| {
+            let lent = self
+                .lent
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .upgrade();
+            lent.unwrap_or_else(|| Arc::new(self.to_graph()))
+        })
     }
 
-    /// Whether the flat form exists (tests and measurements).
+    /// Whether a flat form exists, held by this source or lent to it and alive (tests and measurements).
     pub fn has_flat(&self) -> bool {
-        self.flat.get().is_some()
+        self.flat.get().is_some() || self.lent_alive()
+    }
+
+    fn lent_alive(&self) -> bool {
+        self.lent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .strong_count()
+            > 0
+    }
+
+    /// The flat form this source itself holds (a reader asked for it), not one it only borrows (measurements).
+    pub fn pinned_flat(&self) -> Option<&Arc<Graph>> {
+        self.flat.get()
     }
 
     /// A copy as a plain `Graph` (O(N)).
@@ -106,6 +133,7 @@ impl Clone for SourceGraph {
             nodes: self.nodes.clone(),
             edges: self.edges.clone(),
             flat: OnceLock::new(),
+            lent: Mutex::new(Weak::new()),
         }
     }
 }
@@ -185,5 +213,23 @@ mod tests {
         assert_eq!(next.edges().shared_chunks(source.edges()), 3);
         assert_eq!(source.nodes()[1500].label, "l1500");
         assert_eq!(next.flat().nodes[1500].label, "changed");
+    }
+
+    /// A source made from a shared graph does not hold it (#583): it gives the graph while another holder keeps it, and the
+    /// structure is held once (the chunks) when the others have let go; a reader that asks afterwards makes the flat form again.
+    #[test]
+    fn a_source_made_from_a_shared_graph_does_not_hold_it() {
+        let shared = Arc::new(graph(3000));
+        let source = SourceGraph::from_arc(shared.clone());
+        assert!(source.has_flat() && source.pinned_flat().is_none());
+        assert!(Arc::ptr_eq(source.flat(), &shared));
+        drop(shared);
+        let source = {
+            let shared = Arc::new(graph(3000));
+            SourceGraph::from_arc(shared)
+        };
+        assert!(!source.has_flat(), "the graph is gone");
+        let again = source.flat();
+        assert_eq!(again.nodes.len(), 3000);
     }
 }
