@@ -466,8 +466,9 @@ results; none is claimed.
 time (p50, p95, with the instruction counts, since the machine is loaded), the peak memory including the parse buffers, and the size;
 plus the warm start at about 450,000 nodes (#591). Also the throwaway Arrow build of section 1. Also the cost of CRC-32C (portable, slicing-by-8) over the same
 bytes, native and WASM. **Gate, with numbers.** Per scenario (the three below), stage 1 proceeds when **both** hold: the JSON parse
-is at least **25 %** of `load` at p50, and the `load` time exceeds the host's budget (to be set per scenario before the
-measurement is read; no budget is invented here). If the JSON parse is below 25 % of `load`, or the `load` already meets its budget
+is at least **25 %** of `load` at p50, and the `load` time exceeds the budget of its scenario (**set by the owner on 2026-12-12, before the
+measurement was read**: structure-only `load` 1 s; `load` of a laid-out scope session of at most 10,000 members 1 s; warm start at about
+450,000 nodes 5 s, which the owner finds long, so **5 s is the budget and a lower target is wanted**; budgets are on the `load` wall time at p50, release build, on the measurement machine of the results file). If the JSON parse is below 25 % of `load`, or the `load` already meets its budget
 with the byte cap of #590 and the build buffer of ADR 0045 in place, stage 1 is deferred (ADR 0045's own gate) and the faster-JSON
 fallback (Alternatives) is taken first. The scenarios: **structure-only** (a snapshot without layout state), **laid out** (the
 9,500-member session), **warm start at about 450,000 nodes** (#591). For orientation, the one measurement there is: at 9,500
@@ -571,8 +572,9 @@ Order and dependencies: 0 before 1; 2 may follow 1 without waiting for 3; 3 foll
    undefined at the OS level, which is why the core never maps).
 9. **Frame or two arguments in every adapter:** the frame is the one portable shape for a pipe or a WASM call; whether napi should
    offer only the two-argument form is an adapter decision.
-10. **Budgets of the stage 0 gate:** the per-scenario budgets of the gate (section 6) are still to be set, per scenario, **before** the
-    stage 0 measurement is read. No budget is invented here; the gate does not decide until they are written down.
+10. **Budgets of the stage 0 gate:** set by the owner on 2026-12-12, before the measurement was read: `load` of a structure-only snapshot 1 s;
+    `load` of a laid-out scope session of at most 10,000 members 1 s; warm start at about 450,000 nodes 5 s (a lower target is wanted).
+    The gate decides per scenario (section 6).
 11. **File sets:** the default maximum depth per part (rule P1 of the addendum) and the part size aimed at, once stages 0 and 1 give
     bytes per element.
 12. **A partitioned top part:** when the top part does not fit even at depth 1 (A3), options: a tree of top parts, or `tooLarge` as now.
