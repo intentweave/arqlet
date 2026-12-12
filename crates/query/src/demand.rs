@@ -285,6 +285,99 @@ impl Walker<'_> {
     }
 }
 
+/// Provisional (ADR 0044, stage 8a): what a run read through an open end of the store ([`GraphStore::open_end`]): the nodes
+/// whose edges it read although the store knows they are incomplete. Kept as a sorted set only (never a hash order), so
+/// that the demand a host gets is the same on every platform and for any order the blocks arrived in.
+///
+/// Unlike [`Missed`] this is not recorded at the store seam (which sees only the first read of a node and direction) but in
+/// the executor's adjacency, which every expansion, variable-length walk, `shortestPath` and `EXISTS` reads through.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frontier {
+    pub nodes: BTreeSet<NodeId>,
+}
+
+impl Frontier {
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+}
+
+/// The nodes a plan starts from by a constant id, and whether it also starts from a scan that no id anchors.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Anchors {
+    /// The ids written as `{id: 'x'}` or `{id: $x}` (a literal or a string parameter) on a node the plan scans.
+    pub ids: BTreeSet<String>,
+    /// Some scan has no such id (a label scan, a scan of every node, an id computed per row, a scan inside an `EXISTS`): on a
+    /// partial graph it ranges over the nodes the store holds, which is a subset of the graph's.
+    pub unanchored: bool,
+}
+
+/// Reads the scans of a plan (provisional, ADR 0044 8a): a query that starts from nodes named by id is answered in full once
+/// those nodes and what the run reads from them are loaded; a query that starts from a scan is answered for the nodes the
+/// store holds, and the answer says so.
+pub fn scan_anchors(plan: &Plan, params: &BTreeMap<String, Value>) -> Anchors {
+    let mut out = Anchors::default();
+    scans_of(plan, params, &mut out);
+    out
+}
+
+fn scans_of(plan: &Plan, params: &BTreeMap<String, Value>, out: &mut Anchors) {
+    ops_scans(&plan.ops, params, out);
+}
+
+fn ops_scans(ops: &[Op], params: &BTreeMap<String, Value>, out: &mut Anchors) {
+    for op in ops {
+        match op {
+            Op::ScanNodes { props, .. } => {
+                let id = props
+                    .iter()
+                    .find(|(k, _)| k == "id")
+                    .and_then(|(_, e)| match e {
+                        Expr::Literal(Value::String(s)) => Some(s.clone()),
+                        Expr::Param(name) => match params.get(name) {
+                            Some(Value::String(s)) => Some(s.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    });
+                match id {
+                    Some(id) => {
+                        out.ids.insert(id);
+                    }
+                    None => out.unanchored = true,
+                }
+            }
+            Op::Optional(inner) => ops_scans(inner, params, out),
+            Op::Union { branches, .. } => branches.iter().for_each(|b| scans_of(b, params, out)),
+            Op::Filter(e) | Op::Skip(e) | Op::Limit(e) | Op::Unwind { expr: e, .. } => {
+                expr_scans(e, params, out)
+            }
+            Op::Project { items, .. } => items.iter().for_each(|(e, _)| expr_scans(e, params, out)),
+            Op::Aggregate { keys, aggregates } => {
+                keys.iter().for_each(|(e, _)| expr_scans(e, params, out));
+                aggregates
+                    .iter()
+                    .filter_map(|a| a.arg.as_ref())
+                    .for_each(|e| expr_scans(e, params, out));
+            }
+            Op::Sort(keys) => keys.iter().for_each(|k| expr_scans(&k.expr, params, out)),
+            Op::Expand(_) | Op::CheckNode { .. } | Op::Shortest(_) | Op::Distinct(_) => {}
+        }
+    }
+}
+
+fn expr_scans(e: &Expr, params: &BTreeMap<String, Value>, out: &mut Anchors) {
+    if let Expr::Exists(x) = e {
+        let mut inner = Anchors::default();
+        scans_of(&x.plan, params, &mut inner);
+        // A scan inside an existence test is a pattern part that no import binds: not anchored.
+        if !inner.ids.is_empty() || inner.unanchored {
+            out.unanchored = true;
+        }
+    }
+    e.for_each_child(&mut |child| expr_scans(child, params, out));
+}
+
 /// What a run read of properties that are not known (not loaded), by element.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Missed {
@@ -384,6 +477,11 @@ impl GraphStore for Watching<'_> {
 
     fn edges_into(&self, node: NodeId, direction: Direction, out: &mut Vec<EdgeRef>) {
         self.inner.edges_into(node, direction, out);
+    }
+
+    // The open end of a partial graph is the inner store's (ADR 0044, 8a).
+    fn open_end(&self, node: NodeId, direction: Direction) -> bool {
+        self.inner.open_end(node, direction)
     }
 
     // The ends of an edge are structure, not payload: `startNode` and `endNode` read no property.

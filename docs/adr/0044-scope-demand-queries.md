@@ -1,7 +1,7 @@
 # ADR 0044: Queries and traversals on a scope session that demand their missing frontier and resume
 
 Date: 2026-12-11.
-Status: proposed. A design for review before anything is built; nothing here is built. Provisional throughout. Issue
+Status: proposed. A design for review; stage 8a is built (addendum "Stage 8a as built" at the end), 8b to 8f are not. Provisional throughout. Issue
 [#582](https://github.com/intentweave/arqlet/issues/582) (milestone 0.16 for the ADR; building belongs to 0.17 with the rest of the
 partial graphs, and depends on the measurement in section 9).
 
@@ -562,3 +562,87 @@ session unchanged, and **no row derived from a refused block**.
 - The validated-block cache (8f, only on measurement).
 - Queries that write (frozen, ADR 0039); a write on a scope session stays refused (step 2).
 - Distributed or multi-session queries (ADR 0043 section 8).
+
+## Addendum 2026-12-12: stage 8a as built
+
+Issue [#582](https://github.com/intentweave/arqlet/issues/582). What 8a builds is what the stage table of section 10 names: the open
+flag in the executor, the overlay, the `demand: {structure: true}` request and the demand answer, for **expand and variable-length
+expand** (and, because they go through the same adjacency read, `shortestPath`, `EXISTS` and pattern predicates, conservatively),
+on neighbourhood scopes (tested; the overlay reads only the scope record and the step 1 contract, so subtree and labels scopes
+use the same code, but 8a has no test of them), in a session and stateless (a `snapshot` that carries `partial`). Provisional, opt-in. Where the ADR left a
+choice the simplest was taken; every such choice is listed.
+
+**The open flag (section 1).**
+
+- `GraphStore::open_end(node, direction) -> bool` (default `false`, so every existing store and answer is unchanged).
+  `Watching` forwards it. `ModelStore::with_open_ends(ids)` marks nodes by id (`has_open_ends`, `has_node`).
+- `Adjacency` (`crates/query/src/adjacency.rs`) asks it once per (node, direction) when it loads the edges, keeps the flag per
+  direction, and records the node in a sorted set on **every** read of an open end, the first or a later one (the point of putting it
+  in the executor, not at the seam). `execute_frontier` (beside `execute_counted`) returns `(result, steps, Frontier)`; `Frontier`
+  (`arqlet_query::demand`) is a `BTreeSet<NodeId>`. A run that is repeated for the `1` against `1.0` rule (#414) gives the union of
+  both runs.
+- **Not in 8a:** the walk depth of a read and the `read_open` bit per decision. Both serve later stages (the exactness rule of 8d,
+  taint of 8e); 8a needs neither, because **every run that read an open end is discarded, whatever it decided**: its rows and its error
+  are not an answer, only the frontier is. That is the conservative end of the taint rule: no `LIMIT` early stop (8b), no found
+  `EXISTS` (8e), no partial answer. A run that reads no open end is exact. `shortestPath` demands every open node its search read, not
+  the nodes the exactness rule needs (8d narrows it); `multi_build` (a multi-source `EXISTS`) records the open ends it reads, so the
+  wholesale-taint problem of section 2 does not arise (the whole run is discarded), at the cost of demanding more than the per-row path
+  would. The degree pass still reads the store directly and records nothing (it only chooses a strategy).
+
+**The overlay (section 3).** `crates/runtime/src/scope/overlay.rs`: from the session record and the request's blocks, for this request
+only, a graph of the members (with the parent the store has, from `reparented`), the stubs, the nodes of the blocks, every edge the
+session or a block states, ordered by id. Certification beyond step 1's `load_blocks` (one revision, counts, `missing`): a block that
+names a **member** must list exactly the session's edges of it; the block of any other node must list every boundary entry that names
+it and may reach a member only by an edge the session holds; a block's node and edge must equal the session's; else `blockMismatch`
+(a block of another store revision, or a request for one, is `stale`). Boundary entries whose end is `unresolved` or `noTarget`
+are certified dangling and are not edges of the graph, as on a full session. Open nodes: every node that is not a member and that no
+block resolved (listed in the block's `ids`). `PartialEnds {open, absent}` (the ids a block declared missing) is what `arqlet_query_json::run_partial`
+takes. The session, its revision, change log and replicas are untouched (tested: `export` is byte-identical after a query that
+demanded and loaded); the blocks are not kept (the next request finds none). Promotion (`retain`) is 8f.
+
+**The request and the demand (sections 5, 7).** `demand: {structure: true, maxDemand?}` and `round` on the `query` request, with
+`blocks`, `storeRevision` (or `revision`). Without `structure` the request is as before (`reason: "scope"`); on a session without a
+scope `demand` is ignored (a host can run one loop against both). The answer while a run reads an open end:
+
+```
+{ok: false, error: "demand", demand: {blocks: [{on: "adjacency", ids, direction: "both"}], round: round + 1},
+ demandSize, steps}
+```
+
+`ids` are the open nodes the run read, once each, sorted, **plus the ids the plan names** (`{id: 'x'}`, `{id: $x}`, a literal or a
+string parameter) that the overlay neither has nor has certified absent: this is the id-seek demand of section 2 (row 5), done in 8a
+because without it a query anchored at a node outside the scope would read as an empty answer; the host's `missing` certifies absence.
+More than `maxDemand` ids (default 10 000) is `{ok: false, error: "demandTooLarge", demandSize, maxDemand, steps}`, as in step 1. A
+request key of the ADR that is not built (`maxRounds`, `maxOverlay`, `allowPartial`) is **refused, not ignored**. The reach hint is not
+built (8f). A property demand and a structure demand in one run: structure first (no `columns` in that answer); with
+a source that loads on demand the property demand follows once the structure is resident.
+
+**The answer once no open end is read.** The rows are those of `run`, plus
+`completeness: {complete, storeRevision, rounds, loaded: {nodes, edges}, rows?, reason?}`. `complete` is false when
+(a) the plan has a **scan** that no constant id anchors (`demand::scan_anchors`: a label scan, a scan of every node, an id computed
+per row, a scan inside an `EXISTS`): `rows: "subset"`, `reason: "scan"`, because a scan ranges over the nodes the overlay holds; or
+(b) the run read a property of a node or edge outside the session (a stub or a node of a block has no content in the session): `reason:
+"properties"`, so that an absent value is never read as if the node had none. The ADR's value classes (exact, subset, lower bound),
+the refusal of the non-monotone rows and `allowPartial` are 8b and 8c; in 8a a delivered answer is **always exact** (anchored,
+`complete: true`) or flagged as above, and everything else was a demand.
+
+**Choices.** `maxRounds` is the host's loop in 8a (a block that resolves every demanded id guarantees progress). The 8a test loop cap
+is 40 rounds. `Frontier` depth is deferred (above). The shared-read path (`run_shared`) declines these requests, so they take the
+exclusive way that builds the overlay.
+
+**Tests.** `crates/query-json/tests/partial.rs` (the open flag and the demand: once, sorted, both directions, a node read by two steps,
+an error of a run that read an open end is not an answer, the request keys, structure before properties) and
+`crates/runtime/tests/scope_query_demand.rs`: over a graph with a cycle, a self-loop, parallel edges, a container, an edge to an id
+the store lacks and an edge without a target, **14 traversals** (one hop from a member and from a stub, both directions, bounded and
+unbounded var-length, var-length against the direction from a non-resident node, a two-hop mix, `count`, `EXISTS`, `shortestPath`,
+an isolated node, an id the store lacks) from three scopes; each repeated answer equals the full graph's rows and columns and is
+`complete: true`; the answer is the same for a reversed block order, blocks padded with unasked nodes and any split into rounds; the
+first demands name exactly the frontier the walk read (`c`, then `d`); a query that reads no open end loads nothing; a scan is
+flagged `subset`; the outside property is flagged; block tampering (an edge dropped with its count adjusted, counts that differ,
+another revision, a forged member block) is refused; the session is byte-identical after the loop; stateless equals session;
+`parity` line in `tools/platform-parity.mjs` ("scope session": the demand, the resumed answer and a stale block).
+
+**Not built in 8a (so the next stage knows):** `LIMIT` early stop and the budgets other than `maxDemand` and `maxSteps` (8b);
+`count` as a lower bound, the classification table and `allowPartial` (8c); the exactness rule of `shortestPath` (8d); taint and
+`OPTIONAL MATCH`/`NOT EXISTS` over a partial frontier (8e); `queryWith`, the reach hint, `retain`, the engine-side measurement of
+section 9a and the playground control (8f). No performance claim is made: nothing was measured.

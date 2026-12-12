@@ -22,8 +22,8 @@ pub mod write;
 #[doc(hidden)]
 pub use exec::one_sided_shortest_reference;
 pub use exec::{
-    execute, execute_counted, execute_partial, execute_partial_report, Limits, ResultSet,
-    CANCELLED, STOP_EVERY,
+    execute, execute_counted, execute_frontier, execute_partial, execute_partial_report, Limits,
+    ResultSet, CANCELLED, STOP_EVERY,
 };
 pub use explain::explain;
 pub use functions::MAX_VALUE_BYTES;

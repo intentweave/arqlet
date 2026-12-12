@@ -149,6 +149,16 @@ pub trait GraphStore {
         None
     }
 
+    /// Provisional (ADR 0044, stage 8a): whether the edges `edges_of(node, direction)` lists are known to be fewer than the
+    /// node's true edges, because the store holds the node as a stub of a partial graph whose adjacency is not loaded (an
+    /// **open end**). A store that returns true still returns the edges it knows, never an invented one. The executor asks
+    /// once per (node, direction) and run, remembers the answer in its adjacency and records every node it read through an
+    /// open end ([`crate::demand::Frontier`]), so that a host can load what is missing and repeat. The default is `false`: a
+    /// complete graph has no open end, and every answer stays as it was.
+    fn open_end(&self, _node: NodeId, _direction: Direction) -> bool {
+        false
+    }
+
     /// Whether reading the property `key` of a node has no effect beyond giving its value (a virtual property, or a payload key
     /// whose values the store reads without refusing or counting any). The default says no.
     fn property_reads_cleanly(&self, _key: &str) -> bool {

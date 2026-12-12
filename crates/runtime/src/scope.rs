@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod evict;
 pub(crate) mod expand;
+#[cfg(feature = "query")]
+pub(crate) mod overlay;
 
 /// The most hops a neighbourhood scope may have.
 pub const MAX_HOPS: u64 = 16;
@@ -1674,6 +1676,10 @@ pub(crate) fn annotate(p: &PartialScope, request: &Value, answer: &mut Value) {
             ("scope", false)
         }
         "query" => {
+            // Stage 8a (ADR 0044): a query that demands its frontier carries its own record, about what it read.
+            if answer.get("completeness").is_some() && request["demand"]["structure"] == true {
+                return;
+            }
             touched = BTreeSet::new();
             ("scope", false)
         }
