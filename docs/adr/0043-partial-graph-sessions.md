@@ -859,3 +859,44 @@ members still cost about 2,450 Minstr (`benchmarks/results/evict-patch-path-2026
   open end (`onOpenEnd` of the SVG viewer) expands there: at its stubs, or one hop at its node. The WebGL scene view does not draw open ends
   (see step 3). Edits of the page's other controls on a scope view are not a supported flow (a write belongs to the store, step 7).
 
+
+### Open without layout, and the early refusal (#598, provisional)
+
+Measured in `benchmarks/results/scopes-lazy-open-20261212.md` (before and after, the #586 driver). Not a new operation and no new default.
+
+- **Decision: the mechanism is the one that exists; the form is an option.** `openScope` with `open: true` takes `layout: "defer"` (and `scene: false`) as
+  `import` does (#350), and the session mode `layoutMode: "onDemand"` does the same without it. `expandScope` takes `layout: "defer"` in addition to
+  `"patch"` (default) and `"fresh"`: the patch path, with its layout left (the patch's own deferral, #294); `"fresh"` defers through the session mode only.
+  `evictScope` takes the same value. With a deferred layout the answer has no scene and says `layoutPending: true`; the scope fields (`scope`, `completeness`,
+  `stubs`, `boundary`, ...) are those of the default answer (a test compares them). The drawing is made by the first request that needs it (`scene`, `layout`,
+  `columns`, `export`, a view operation) and equals that of a default open (the whole scene, a test). **What is the same scene and what is not:** a deferred open followed by the scene equals the default open; a default
+  open followed by **one** deferred expansion equals that expansion made by default (whole scene, a test). Several deferred steps lay out once, on the union, from the state the
+  first view finds: a deferred open plus deferred expansions has the members and the node geometry of the larger scope opened fresh, but not the bytes of a default open
+  followed by default expansions (those lay out step by step), nor of the larger scope opened fresh (the patch appends the new nodes and edges after the old ones, so the
+  arrays are in another order, and routes, `revision` and `layoutVersion` may differ); two deferred expansions after a default open end in the same members, not
+  necessarily the same geometry as two default ones (tests). **Not a separate request and not a new default:** the
+  default open and expansion are the same code and bytes as before; a host that reads the structure only (queries, `find`, `completeness`) asks for no layout, and a
+  host that wants the view at once leaves the option out. Changing the default would change what every existing host receives; it is a decision for the day a
+  measurement says most hosts do not draw at once.
+- **What it buys, and what not.** The open of a 3,000-member subtree takes 1.0 s per round (0.2 s pre-sent) instead of 13 s (both figures from the one `open,limit` run after the change, at the same load: the 13 s is that run's default open, not a figure from before the change); the layout is the same work and
+  runs at the first view (9.7 s). Nothing was made faster: the layout of a scope above about 500 members stays the limit for a first view. The hub's expansion
+  (2,581 new members) takes 292 ms instead of 718 ms (target 300 ms) and its view 433 ms.
+- **Decision: the member count is checked as it becomes known.** `openScope` with `open: true` and `expandScope` check the view limit (`MAX_VIEW_LIMIT`, 10,000) and the
+  `nodes` of a budget after every level (a subtree: the children certified by `childCounts`; a neighbourhood: the far ends of the adjacency of the level; a labels scope
+  without anchors: the certified lists), before the demand for the next level. The refusal is `{ok: false, error: "viewLimit", wanted, atLeast: true, limit}` or
+  `{error: "budget", ...}` (with the existing `budget`, `pinned` and `wanted` fields, the sizes as lower bounds; the keys are those of the refusal of step 6, the `bytes` of
+  `pinned` and `wanted` are `null` because a count does not give them), `wanted` being the count known at that level (a lower bound: `atLeast`), and the session is unchanged.
+  **Vocabulary:** `viewLimit` is `{wanted, atLeast, limit}`; `expansionTooLarge` of the paged expansion (#604) is `{wanted, limit, boundaryCounts}`: `wanted` is the member count
+  in both, `atLeast` says that it is a lower bound where the traversal stopped. When both could answer, `expansionTooLarge` comes first, then `viewLimit`. The stateless `openScope` has no bound and is unchanged. An `expandScope` on a session with a budget does not check early (an eviction
+  may make room); it checks the count after the eviction (`atLeast: false`). **A change of answer for old requests (documented, not hidden):** before, `openScope` with `open: true` over 10,000 members failed after the import with the plain string
+  `"View limit must be between 1 and 10000"`; it now answers the structured `viewLimit` (and earlier). And `expandScope` on a scope session was not bounded by the view limit on
+  the patch path (a scope could grow past 10,000 members); it is now refused with `viewLimit` when the members after it (after the eviction, with a budget) would pass the
+  limit: a view over the limit is not allowed (the import refuses it, `MAX_VIEW_LIMIT`), so the scope cannot be opened again from its export. **Not covered:** the byte cap of the session (#590) and a `bytes` budget are measured in
+  bytes, which a count does not give; they refuse after resolution as before. A host that sends all blocks with the first request pays for them and the engine's reading of all of
+  them before the traversal (4.2 s for 13,873 members); an earlier refusal there needs the count before the blocks (a protocol change, not made).
+- **Not changed:** how layout or view state is held (#583), the layout, the scene, and the demand protocol. `@arqlet/engine-client`: `ExpandScopeRequest.layout` and `scene`, and the refusal's
+  fields in `ScopeDemandAnswer` (hand-written `session.d.ts`); `@arqlet/node` and the WASM module pass the request through `dispatch`.
+- **Tests.** `scope_lazy::` in `crates/runtime/tests/scope_lazy.rs`: a deferred open has no scene and lays out on the first view equal to the default open (whole scene; option and
+  session mode), a deferred expansion likewise, one or two deferred expansions after a default open, a deferred open with deferred expansions against the larger scope opened fresh (members and node geometry), `evictScope` with `layout: "defer"`, an expansion on a budget that makes room by eviction, the count of an expansion that reaches members (no double count) at the limit, the refusal at the level that shows the excess (subtree and neighbourhood, one round, no state), the nodes budget refused as early, a
+  refused open and expansion on a session with a scope change nothing (export equal), and a scope of exactly 10,000 members opens.
+- **API status:** provisional.
