@@ -332,3 +332,78 @@ fn a_source_that_loads_on_demand_never_seeks_edges() {
     assert!(!explain(&plan, &store, &BTreeMap::new()).contains("edge seek"));
     assert!(store.edges_with_property("since", &Value::Int(5)).is_none());
 }
+
+/// #546: `edges_of` lists the edges of a node in ascending edge-id order, each once, in every direction (the edge seek's row
+/// order depends on it, see `GraphStore::edges_of`).
+#[test]
+fn edges_of_lists_the_edges_in_ascending_id_order() {
+    for (seed, n, edges) in [(3, 6, 20), (4, 12, 60), (5, 25, 200)] {
+        let (graph, payload) = world(seed, n, edges);
+        let store = ModelStore::new(&graph, &payload);
+        for node in 0..store.node_count() as u32 {
+            for direction in [Direction::Out, Direction::In, Direction::Both] {
+                let ids: Vec<u32> = store
+                    .edges_of(NodeId(node), direction)
+                    .iter()
+                    .map(|e| e.edge.0)
+                    .collect();
+                assert!(
+                    ids.windows(2).all(|w| w[0] < w[1]),
+                    "seed {seed}: node {node}: {ids:?}"
+                );
+            }
+        }
+    }
+}
+
+/// #546: with many input rows (a second `MATCH` in front of the pattern) the seek's rows come in the scan's order: for each
+/// input row, by the node the expansion starts at, then by edge. An `OPTIONAL MATCH` runs its pattern as plain operations,
+/// row by row, so it never takes the seek (the candidates are not named and sorted per row); its rows are the scan's too.
+/// The test pins the row order and which plans seek. That the candidates are sorted once per call and not per input row is by
+/// construction (the pairs are built before the loop over the rows in `edge_seek_start`); no test counts the sorts.
+#[test]
+fn the_seek_keeps_the_scans_row_order_for_many_input_rows() {
+    let (graph, payload) = world(9, 300, 1200);
+    let store = ModelStore::new(&graph, &payload);
+    let plain = Plain(&store);
+    let limits = Limits::default();
+    let none = BTreeMap::new();
+    for (q, seeks) in [
+        (
+            "MATCH (z:a) MATCH (a)-[r {since: 5}]->(b) RETURN z.id, a.id, r.id, b.id",
+            true,
+        ),
+        (
+            "MATCH (z:a) MATCH (a)<-[r {since: 5}]-(b) RETURN z.id, a.id, r.id, b.id",
+            true,
+        ),
+        (
+            "MATCH (z:a) MATCH (a)-[r]-(b) WHERE r.since > 1 RETURN z.id, a.id, r.id, b.id",
+            true,
+        ),
+        (
+            "MATCH (z:a) OPTIONAL MATCH (a)-[r {since: 5}]->(b) RETURN z.id, a.id, r.id, b.id",
+            false,
+        ),
+    ] {
+        let plan = lower(q).unwrap();
+        assert_eq!(
+            explain(&plan, &store, &none).contains("edge seek on"),
+            seeks,
+            "{q}"
+        );
+        let (fast, fast_steps) = execute_counted(&plan, &store, &none, limits, false);
+        let (slow, slow_steps) = execute_counted(&plan, &plain, &none, limits, false);
+        let (fast, slow) = (fast.unwrap().0, slow.unwrap().0);
+        assert!(!fast.rows.is_empty(), "{q}");
+        assert_eq!(fast.rows, slow.rows, "row order: {q}");
+        if seeks {
+            assert!(fast_steps < slow_steps, "{q}: {fast_steps} / {slow_steps}");
+        } else {
+            assert!(
+                fast_steps * 100 > slow_steps * 99,
+                "{q}: {fast_steps} / {slow_steps}"
+            );
+        }
+    }
+}
