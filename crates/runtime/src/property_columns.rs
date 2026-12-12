@@ -480,6 +480,37 @@ impl Side {
             .collect()
     }
 
+    /// Provisional (#590): this side in the portable model of `crate::cap` (what a session's byte cap counts): a fixed cost and the
+    /// id per row with properties, and per present cell a fixed cost plus its key and the length of its text. Independent of the
+    /// pointer width and of how the pages are laid out.
+    pub fn model_bytes(&self) -> u64 {
+        const ROW: u64 = 48;
+        const CELL: u64 = 16;
+        let mut n: u64 = 0;
+        for (id, &r) in &self.rows {
+            if self.alive[r as usize] {
+                n += ROW + id.len() as u64;
+            }
+        }
+        for (key, col) in &self.cols {
+            if col.count == 0 {
+                continue;
+            }
+            n += 48 + key.len() as u64;
+            for row in col.present_rows() {
+                n += CELL
+                    + match col.cell(row) {
+                        Some(Cell::Bool(_)) => 1,
+                        Some(Cell::Int(_)) | Some(Cell::Float(_)) => 8,
+                        Some(Cell::Str(s)) => s.len() as u64 + 2,
+                        Some(Cell::Json(v)) => crate::scope::evict::text_len(v),
+                        None => 0,
+                    };
+            }
+        }
+        n
+    }
+
     /// The number of ids that have properties.
     pub fn len(&self) -> usize {
         self.live
