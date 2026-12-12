@@ -351,3 +351,24 @@ identical execution policies. The outer operation timeout remains a process-grou
 `node benchmarks/memberships.mjs [--out FILE.jsonl]` (needs the release `layout-command`) counts how soft membership groups
 are drawn (whole, split, marked) on the fixtures and on planted groups, and compares a dimension taken first with the default
 view. No timing; deterministic.
+
+## Lens latency (ADR 0049 section 7, #646)
+
+The part `lens` of the scope driver (`crates/runtime/examples/scopes_memory.rs`) measures, through the session's `run_value` (the
+`dispatch` of a session; the reference host serves the demand rounds and its block building is timed apart as `hostMs`), on a
+subtree, a smaller subtree and a 2-hop neighbourhood of the graph: time to first lens (`openScope` without layout, then the first
+scene), time to switch the grouping of the overview on a graph the session holds (overview with containment, communities, flat; the first
+time and back to a cached one; the member graph is built host-side and sent in the first overview request, so this is not a regrouping
+of the scope's own structure), `expandScope` of one stub, `evictScope` and one query pivot, and the `memory` answer after every phase.
+
+```sh
+cargo build --release -p arqlet-runtime --features query --example scopes_memory
+target/release/examples/scopes_memory ops 6 lens                         # synthetic fixture (SEED, SCALE as for the other parts)
+python3 benchmarks/overview/generate.py --nodes 10000 --seed 1 --out benchmarks/datasets/code-10000.json   # sha-256 2fe8e1c6...afd233b
+GRAPH_FILE=benchmarks/datasets/code-10000.json target/release/examples/scopes_memory ops 6 lens   # a graph export
+SCALE=0.05 LENS_MAX=600 target/release/examples/scopes_memory ops 2 lens  # smoke run (seconds)
+```
+
+`LENS_MAX` (default 3,000) caps the members of a case. Use a multiple of 3 repetitions: the order of the three groupings rotates by
+repetition (n per row is then 6, 4 for a first-time switch and 2 for a cached one, per grouping). Results: `benchmarks/results/lens-latency-*.md`. Not measured: WASM, the rendering switch (no operation switches only
+the rendering of a scope), a lens that owns its scope (not built).
