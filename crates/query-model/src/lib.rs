@@ -1036,6 +1036,9 @@ pub struct ModelStore<'a, G: GraphRead = Graph> {
     payload: &'a dyn PayloadSource,
     index: IndexRef<'a>,
     ignored: usize,
+    /// Provisional (ADR 0044, 8a): by node position, whether the node is an open end (a stub of a partial graph whose
+    /// adjacency is not loaded). Empty when the graph has none, which is every store a session builds today.
+    open: Vec<bool>,
 }
 
 impl<'a, G: GraphRead> ModelStore<'a, G> {
@@ -1048,6 +1051,7 @@ impl<'a, G: GraphRead> ModelStore<'a, G> {
             payload,
             index: IndexRef::Owned(Box::new(index)),
             ignored,
+            open: Vec::new(),
         }
     }
 
@@ -1066,7 +1070,32 @@ impl<'a, G: GraphRead> ModelStore<'a, G> {
             payload,
             index: IndexRef::Borrowed(index),
             ignored,
+            open: Vec::new(),
         }
+    }
+
+    /// Provisional (ADR 0044, 8a): marks the nodes with these ids as open ends: nodes of a partial graph whose edges the graph
+    /// holds only in part (`GraphStore::open_end` answers true for them). An id the graph does not have is ignored.
+    pub fn with_open_ends(mut self, ids: &std::collections::BTreeSet<String>) -> Self {
+        if ids.is_empty() {
+            return self;
+        }
+        self.open = self
+            .graph
+            .node_iter()
+            .map(|n| ids.contains(&n.id))
+            .collect();
+        self
+    }
+
+    /// Whether any node is marked as an open end (see [`ModelStore::with_open_ends`]).
+    pub fn has_open_ends(&self) -> bool {
+        self.open.iter().any(|o| *o)
+    }
+
+    /// Whether the graph has a node with this id.
+    pub fn has_node(&self, id: &str) -> bool {
+        self.index.node_of(self.graph, id).is_some()
     }
 
     /// How many payload entries named an id the graph does not have (or an unresolved edge) and were ignored.
@@ -1182,6 +1211,10 @@ impl<G: GraphRead> GraphStore for ModelStore<'_, G> {
         let mut out = Vec::new();
         self.edges_into(node, direction, &mut out);
         out
+    }
+
+    fn open_end(&self, node: NodeId, _direction: Direction) -> bool {
+        self.open.get(node.0 as usize).copied().unwrap_or(false)
     }
 
     fn nodes_by_id(&self, id: &str) -> Option<Vec<NodeId>> {
