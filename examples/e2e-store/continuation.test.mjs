@@ -163,3 +163,9 @@ test.todo(`continuing a query: the engine answers demand.continue, the host's ro
 test.todo(`the same host without the capability, or with "unsupported": same rows by block loading, continuation.used false (acceptance 7; ${engineTodo})`);
 test.todo(`a continued token of an older revision answers stale, one of another query or plan is refused, neither changes the session (acceptance 8; ${engineTodo})`);
 test.todo(`a query outside the subset (-[*2..3]->, a path returned) demands blocks only, no continue (acceptance 9; ${engineTodo})`);
+
+// The progress record (ADR 0052 section 6): what a UI shows without reading the internals of a demand.
+test.todo(`progress while blocks load: phase "blocks", reason "frontier", round and pending.blocks equal demandSize on each demand, "done" on the last; the same on native and WASM (acceptance 10; ${engineTodo})`);
+test.todo(`progress while the store continues: phase "store", reason "continuation", no pending.rows and no estimate; then blocks for the row ids and store as the store reported it (acceptance 11; ${engineTodo})`);
+test.todo(`progress of a page: reason "page", estimate {kind: "blocks", bound: "atLeast", exact: false} and never exact: true, no field holds a time (acceptance 12; ${engineTodo})`);
+test.todo(`progress without the capability: the same record with reason "frontier"; continuation.used false (acceptance 13; ${engineTodo})`);

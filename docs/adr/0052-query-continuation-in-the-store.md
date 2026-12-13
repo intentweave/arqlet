@@ -1,7 +1,7 @@
 # ADR 0052: Query continuation in the store: a step plan the host runs in the store
 
 Date: 2026-12-13.
-Status: proposed. A design for review (issue #651, ADR 0049 section 4, whose open question "a step plan in a bounded subset, or the query itself pushed down" this ADR answers with a proposal). Nothing of the engine part is built. The store side exists as a reference in `examples/e2e-store/` (`continuation.mjs`, tested against an independent oracle); the engine-side scenarios there are `test.todo`. Provisional throughout: every shape below is a sketch until built.
+Status: accepted (owner decision 2026-12-13, answers in "Decisions" at the end; the addition of section 6, the progress record, is the owner's of the same day). Issue #651, ADR 0049 section 4. Nothing of the engine part is built. The store side exists as a reference in `examples/e2e-store/` (`continuation.mjs`, tested against an independent oracle); the engine-side scenarios there are `test.todo`. Provisional throughout: every shape below is a sketch until built.
 Relates to: [ADR 0049](0049-lenses-over-partial-graphs.md) (section 4, acceptance 4 and 5), [ADR 0044](0044-scope-demand-queries.md) (demand queries, tokens `q` and `storeRevision`, the `reach` hint), [ADR 0042](0042-storage-adapter.md) (the adapter: the engine names demands, the host fulfils them), [ADR 0043](0043-partial-graph-sessions.md) (scope sessions, blocks).
 
 ## Why
@@ -139,6 +139,65 @@ are `test.todo` in the same file.
 8. **Stale or foreign token (engine).** A `continued` with a token of an older revision answers `stale` with the current revision and no rows;
    a token of another query is refused; neither changes the session.
 9. **A query that cannot be lifted (engine).** `-[:calls*2..3]->` or `RETURN b, length(p)`: blocks only (`continue` absent), answered as today.
+10. **Progress while blocks load (engine).** A query on a scope session that needs two rounds of blocks: the first demand answer carries
+   `progress: {phase: "blocks", reason: "frontier", round: 1, pending: {blocks: <demandSize>}}`; the next one `round: 2`; the final one
+   `phase: "done"`. The record is identical on the native and the WASM engine and for the same request on every call.
+11. **Progress while the store continues (engine).** The demand answer of scenario 6 carries `phase: "store"`, `reason: "continuation"`, no
+   `pending.rows` (the engine cannot know it) and no `estimate`; after the rows are given, the next answer has `phase: "blocks"` with
+   `pending.blocks` equal to the number of row ids, and `store: {statements: 1, levels}` as the store reported it.
+12. **Progress of a page (engine).** A paged demand (`onTooLarge: "page"`) carries `reason: "page"`, `pending.blocks` the page's ids, and an
+   `estimate: {kind: "blocks", value: <left>, bound: "atLeast", exact: false}`; no field is a time, and an estimate never has `exact: true`.
+13. **Without the capability (engine).** The same query on a host that ignores `continue` has the same record but `reason: "frontier"` and
+   `phase: "blocks"`; `continuation.used` is false.
+
+## 6. The progress record (for hosts that show where a query stands)
+
+A host that shows "more data must be loaded" or "this takes longer" needs a small record it can show without reading the internals of a
+demand. Today a demand answer carries `demand.round`, `demandSize`, `steps`, `demand.leftOut`, `completeness` and, in page mode,
+`completeness.page = {n, limit, left, leftIds, next}`; the host loop adds `rounds` and `loaded`. The record below **adds no new
+facts**: it states those in one place with a fixed meaning. It is a field of every demand answer, of the stop answers of ADR 0044 section 5
+and of the final answer of a query on a session that has the demand protocol:
+
+```
+progress: {
+  phase:   "blocks" | "store" | "resume" | "done",
+  reason:  "frontier" | "continuation" | "page",      // absent when phase is "done"
+  round:   <integer>,                                  // the request's round plus one for a demand, the request's for the others
+  maxRounds?: <integer>,                               // only when the request named it (stage 8b); else the host's, and not stated
+  pending: {blocks?: <integer>},                       // what the host must load or run next
+  store?:  {statements, levels},                       // echoed from `continued.ran`
+  estimate?: {kind: "blocks" | "rows", value, bound: "atLeast", exact: false}
+}
+```
+
+- **`phase` says what the host does next.** `blocks`: load the ids of `demand.blocks` and repeat. `store`: run `demand.continue` (or, without
+  the capability, load `demand.blocks` as for `blocks`; the record is the same, so a UI need not know). `resume`: nothing to load, the
+  answer is partial and `page.next` (or a cursor) continues it when the host chooses. `done`: the answer is complete or a final partial one; no more is asked.
+- **`reason`:** `frontier` (open ends of the walk must be loaded), `continuation` (the walk can run in the store), `page` (the demand was
+  cut to a page and more follows).
+- **Exact:** `phase`, `reason`, `round`, `maxRounds` (when present), `pending.blocks` (the number of ids of this demand, `demandSize`) and
+  `store` (what the store reported, passed through as a fact about the store, not computed). **Never exact:** anything about later rounds.
+  `estimate`, when present, is a lower bound (`bound: "atLeast"`, `exact: false` always; the field is a literal, so the UI cannot take it as a
+  count) derived only from numbers the engine holds: `left` of a page, the count of a block. It is left out when the engine has no such number.
+  `pending.rows` is never stated by the engine (only the store knows it).
+- **No time.** The record holds no duration, no rate and no prediction in seconds: the engine has no clock and no knowledge of the store. A UI
+  that says "this takes longer" measures it itself (the time since the demand was sent) and may pick the wording from `phase` and `round`.
+- **Deterministic and the same in all three modes.** It is computed from the request (query, blocks, round, limits, token) and the session, with
+  no clock, thread count or platform call, like `completeness`; native and WASM give identical records, which `tools/platform-parity.mjs`
+  checks once built. In the split and backend-only modes the backend forwards the answer's record as it is; a host that adds its own phase
+  (waiting for a network call) shows it beside the record and does not edit it.
+- **Stable.** Fields are only added, never reinterpreted; a reader ignores keys it does not know, and an unknown `phase` or `reason` is shown generically.
+
+## Decisions (owner, 2026-12-13)
+
+1. **Subset or pushdown:** the reach plan first; pushing the query down is a later `op` of the same capability.
+2. **Property filters:** none in version 1.
+3. **`both` direction:** later.
+4. **Trust:** the engine trusts the store's rows as it trusts blocks (certified for consistency, not for truth); the revision check protects.
+5. **Opt-in:** `demand.continuation: true` first; the default may change later.
+6. **Several traversals in one query:** one `continue` at a time, so the order of rounds stays deterministic.
+7. **Row nodes:** blocks for the row ids (no new block kind), as proposed.
+8. **Progress:** section 6.
 
 ## Alternatives considered
 
@@ -157,16 +216,3 @@ are `test.todo` in the same file.
   `arqlet-query-cypher`; the executor stays) and a validation of `continued`; the engine's query-local overlay (ADR 0044 section 3) takes the rows as it takes blocks.
 - The reference adapter in `examples/e2e-store/` gets `continue` over a recursive CTE; with its oracle test it is the definition of the plan's meaning for other stores.
 
-## Open questions (for the owner)
-
-1. **Subset or pushdown.** Is the reach plan the right first subset, or should version 1 push the query down for stores that are query engines (a
-   graph database)? Proposed: the plan, pushdown later as another `op`.
-2. **Property filters.** Equality on an indexed property in the plan: wanted in version 1, and which keys count as indexed (declared by the adapter, or by the host's config)?
-3. **`both` direction.** Needed early? It needs a per-edge uniqueness rule in the store (path state), which a recursive CTE can carry at a cost.
-4. **Trust.** The rows are claims. Does the engine verify reachability (it can check one hop back once it holds a row's block and the previous
-   level's), or trust the store as it trusts blocks?
-5. **Row nodes.** Blocks for the row ids (adjacency, certified; neighbours become stubs; no engine change) or a lighter node-only certificate (a new
-   block kind: fewer bytes, a new contract)? This ADR assumes the first.
-6. **Opt-in.** Is `demand.continuation: true` the right switch, or should the engine always send `continue` once built (the fallback fields keep old
-   hosts working, but answers grow)?
-7. **Several traversals in one query.** One `continue` per pending traversal in the same demand, or one at a time (assumed: one at a time, so the order of rounds stays deterministic).
