@@ -3,9 +3,15 @@
 // fallback write the same bytes, and a loaded file exports the JSON it came from.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
 import {loadEngine, nativeAvailable, nativeBinding, nativeLoadError} from './index.js';
 
 const native = nativeAvailable();
+// The WASM engine as in `cache.test.mjs`: the engine-client copy, else the release build the platform workflows make.
+const wasmUrl = [
+  new URL('../engine-client/arqlet.wasm', import.meta.url),
+  new URL('../../target/wasm32-unknown-unknown/release/arqlet_wasm.wasm', import.meta.url),
+].find((url) => existsSync(url));
 if (!native && (process.env.CI || process.env.ARQLET_REQUIRE_NATIVE)) throw nativeLoadError();
 
 const graph = n => ({
@@ -17,7 +23,7 @@ const graph = n => ({
 });
 
 async function roundTrip(engine) {
-  const run = await loadEngine({engine});
+  const run = await loadEngine({engine, wasmUrl: engine === 'wasm' ? wasmUrl : undefined});
   const a = await run.openSession();
   const b = await run.openSession();
   assert.equal((await a.run({op: 'import', graph: graph(30), limit: 200, scene: false})).ok, true);
@@ -50,7 +56,7 @@ test('the native module writes and reads the snapshot file', {skip: !native && '
   await roundTrip('native');
 });
 
-test('the WASM engine writes and reads the snapshot file, the same bytes as the native module', async () => {
+test('the WASM engine writes and reads the snapshot file, the same bytes as the native module', {skip: wasmUrl ? false : 'no WASM engine built (packages/engine-client/arqlet.wasm or target/wasm32-unknown-unknown/release/arqlet_wasm.wasm)'}, async () => {
   const wasm = await roundTrip('wasm');
   if (native) assert.ok((await roundTrip('native')).equals(wasm));
 });
