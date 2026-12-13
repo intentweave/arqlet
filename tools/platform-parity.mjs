@@ -1371,5 +1371,105 @@ let labelsDiffer = 0;
   const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${labelsDiffer ? 'DIFFERENT' : 'same     '} scope labels (${all.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// The payload budget of a scope session (ADR 0049 section 3, provisional): properties loaded on demand, the least recently read
+// evicted after each answer, `memory` with the payload apart. A host (a table of properties) drives the requests through a WASM
+// session and records them; the recorded script is replayed, and every answer text must be the same bytes in WASM, in the native
+// `layout-command --sessions` and, with --node, in the native Node module.
+let payloadDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const anchor = base.edges.find(e => e.target).source;
+  const scope = {kind: 'neighbourhood', anchors: [anchor], hops: 2};
+  let blocks = [];
+  for (let round = 0; round < 8; round++) {
+    const answer = nativeCall({op: 'openScope', scope, revision: 1, blocks, round});
+    if (answer.ok) break;
+    blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
+  }
+  const store = {nodes: {}, edges: {}};
+  base.nodes.forEach((n, i) => { store.nodes[n.id] = {loc: (i * 7) % 11, owner: `o${i % 5}`}; });
+  base.edges.forEach((e, i) => { store.edges[e.id] = {since: 2015 + (i % 9)}; });
+  const queries = [
+    'MATCH (n) WHERE n.loc > 3 RETURN n.id, n.owner ORDER BY n.id',
+    'MATCH ()-[r]->() WHERE r.since >= 2018 RETURN r.id ORDER BY r.id',
+    'MATCH (a)-[r]->(b) WHERE a.loc >= 5 AND r.since > 2016 RETURN a.id, r.id, b.id ORDER BY r.id',
+    'MATCH (n) WHERE n.loc > 3 RETURN n.id, n.owner ORDER BY n.id',
+  ];
+  // Runs the host against a fresh WASM session: the requests sent and the answer texts, in order.
+  const hostRun = budget => {
+    const handle = wasmText.open();
+    const sent = [];
+    const texts = [];
+    const send = request => {
+      sent.push(request);
+      const text = wasmText.session(handle, JSON.stringify(request));
+      texts.push(text);
+      return JSON.parse(text);
+    };
+    let qblocks = [];
+    const ask = query => {
+      qblocks = [];
+      let request = {op: 'query', query, ...(structure ? {demand: {structure: true}, storeRevision: 1} : {})};
+      for (let round = 0; round < 12; round++) {
+        const answer = send(request);
+        if (!answer.demand) return answer;
+        request = {...request, round: answer.demand.round};
+        if (answer.demand.blocks) {
+          qblocks = [...qblocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
+          request.blocks = qblocks;
+          continue;
+        }
+        const set = {nodes: {}, edges: {}};
+        const loaded = {columns: [], rows: {nodes: [], edges: []}};
+        for (const column of answer.demand.columns) {
+          for (const e of base[column.on]) {
+            const wanted = column.ids ? column.ids.includes(e.id) : column.kinds ? column.kinds.includes(e.kind) : true;
+            const v = store[column.on][e.id]?.[column.key];
+            if (wanted && v !== undefined) (set[column.on][e.id] ??= {})[column.key] = v;
+          }
+          loaded.columns.push(column);
+        }
+        for (const on of ['nodes', 'edges']) for (const id of answer.demand.rows[on]) { if (store[on][id]) set[on][id] = store[on][id]; loaded.rows[on].push(id); }
+        send({op: 'payload', set, loaded});
+      }
+      throw new Error('payload budget: no answer after 12 rounds');
+    };
+    let structure = false;
+    send({op: 'openScope', open: true, scope, revision: 1, blocks, round: 3, payloadBudget: budget});
+    const rows = [];
+    for (const q of queries) { rows.push(JSON.stringify(ask(q).rows)); send({op: 'memory'}); }
+    structure = true;
+    for (const q of queries) { rows.push(JSON.stringify(ask(q).rows)); send({op: 'memory'}); }
+    send({op: 'content'});
+    wasmText.close(handle);
+    return {sent, texts, rows};
+  };
+  const wide = hostRun(2 ** 40);
+  const loadedBytes = Math.max(...wide.texts.map(t => JSON.parse(t).payload?.bytes ?? 0));
+  const budget = Math.max(1, Math.floor(loadedBytes / 3));
+  const {sent: script, texts: wasmAnswers, rows} = hostRun(budget);
+  const evicted = JSON.parse(wasmAnswers.filter(t => t.includes('"evicted"')).pop() ?? '{}').payload?.evicted;
+  if (!evicted || evicted.nodes + evicted.edges === 0) { payloadDiffer++; console.error(`payload budget: nothing was evicted (budget ${budget} of ${loadedBytes}): ${JSON.stringify(evicted)}`); }
+  if (JSON.stringify(rows) !== JSON.stringify(wide.rows)) { payloadDiffer++; console.error('payload budget: the rows differ from the unbudgeted run'); }
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const r of script) viaNode.push(await session.text(JSON.stringify(r)));
+    await session.close();
+  }
+  script.forEach((r, i) => {
+    const tag = `${r.op} #${i}`;
+    // `memory` counts the heap, which depends on the pointer width: only its `payload` (the portable model) is compared.
+    const same = text => r.op === 'memory' ? JSON.stringify(JSON.parse(text).payload) : text;
+    if (same(binary[i]) !== same(wasmAnswers[i])) { payloadDiffer++; console.error(`payload budget: native command and WASM differ: ${tag}`); }
+    if (node && same(viaNode[i]) !== same(wasmAnswers[i])) { payloadDiffer++; console.error(`payload budget: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.map((t, i) => script[i].op === 'memory' ? JSON.stringify(JSON.parse(t).payload) : t).join('\n')).digest('hex').slice(0, 16);
+  console.log(`${payloadDiffer ? 'DIFFERENT' : 'same     '} payload budget (${script.length} requests, budget ${budget} of ${loadedBytes} bytes, ${evicted?.nodes}+${evicted?.edges} evicted)${digest ? `  ${hash}` : ''}`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || openEndsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || openEndsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer ? 1 : 0);

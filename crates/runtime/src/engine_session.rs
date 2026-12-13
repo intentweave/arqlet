@@ -2063,6 +2063,13 @@ impl EngineSession {
             ),
             None => None,
         };
+        // Provisional (ADR 0049 section 3): the byte budget of the payload (properties of nodes and edges), in portable bytes.
+        let payload_budget = match v.get("payloadBudget").filter(|b| !b.is_null()) {
+            Some(b) => {
+                Some(crate::content::budget_bytes(b).map_err(|m| format!("openScope: {m}"))?)
+            }
+            None => None,
+        };
         // ADR 0043 step 6d: the automatic first page at hubs.
         let auto_page = match v.get("autoPage") {
             Some(a) => crate::scope::expand::stored_auto_page(a)
@@ -2124,6 +2131,12 @@ impl EngineSession {
             }
         };
         self.partial = Some(std::sync::Arc::new(partial));
+        // The import began a content without a budget; the session now loads its payload on demand, within it.
+        if let Some(bytes) = payload_budget {
+            self.content
+                .apply(&json!({"loaded": {"payloadBudget": bytes}}), None, None)?;
+            answer["payloadBudget"] = json!(bytes);
+        }
         for (to, from) in [
             ("scope", "scope"),
             ("scopeKey", "scopeKey"),
@@ -2393,6 +2406,23 @@ impl EngineSession {
         }
     }
 
+    /// Provisional (ADR 0049 section 3): after a query of a session with a payload budget. What the answer read is the most recently
+    /// read (only an answer that has rows reads what it needs; a demand's reads are not kept); then the least recently read elements
+    /// go until the payload is within the budget, as a payload change (`evict`) that goes into the change log like any other. The
+    /// structure is not touched.
+    fn keep_payload_within_budget(&mut self, answered: bool) -> Result<(), String> {
+        let (nodes, edges) = self.query_cache.take_payload_reads();
+        if !answered {
+            return Ok(());
+        }
+        self.content.touch_payload(&nodes, &edges);
+        while let Some(change) = self.content.payload_evictions() {
+            self.content.apply(&change, None, None)?;
+            self.log.push(json!({"payload": change}))?;
+        }
+        Ok(())
+    }
+
     /// `payload`: applies it and says whether it goes into the change log (a change of the content, or of what is loaded).
     fn payload_apply(&mut self, v: &Value) -> Result<(Value, bool), String> {
         let before = self.content.revision;
@@ -2457,7 +2487,22 @@ impl EngineSession {
         }
         // Provisional (#448, step 2): a scoped session reads one store revision and holds a cut of the graph; an edit of its graph
         // would leave the boundary describing what is no longer there (the writes belong to the store adapter, step 7; the expansion of step 4 is the only merge), so none is applied.
-        if let Some(error) = self.scope_write_refusal(v["op"].as_str()) {
+        // Provisional (ADR 0049 section 3): a payload that says what it loaded fills the content cache of the session (the answer to a
+        // property demand); the store is not written.
+        // Only that: `op`, `set` and `loaded` (the host's answer to a demand), and not `loaded: {complete: true}`, which ends the
+        // tracking. `unset`, `clear`, `dropKeys` and `evict` stay refused.
+        let cache_fill = v["op"].as_str() == Some("payload")
+            && v.get("loaded").is_some_and(|l| {
+                l.is_object() && l.get("complete").and_then(Value::as_bool) != Some(true)
+            })
+            && v.as_object().is_some_and(|m| {
+                m.keys()
+                    .all(|k| matches!(k.as_str(), "op" | "set" | "loaded"))
+            });
+        if let Some(error) = self
+            .scope_write_refusal(v["op"].as_str())
+            .filter(|_| !cache_fill)
+        {
             return Err(error);
         }
         // `release` of `content` drops properties of the cut as a `payload` does (the other parts are caches).
@@ -2764,10 +2809,16 @@ impl EngineSession {
                     .snapshot
                     .as_ref()
                     .ok_or("The session has no view yet: import or load one first.")?;
-                match self.partial.as_deref() {
+                let answer = match self.partial.as_deref() {
                     // Provisional (ADR 0044, stage 8a): a scope session that demands the structure it is missing.
                     Some(partial) if crate::query::wants_structure(v) => {
-                        crate::query::query_scoped(snapshot, Some(&self.content), partial, v)
+                        crate::query::query_scoped(
+                            snapshot,
+                            Some(&self.content),
+                            Some(&mut self.query_cache),
+                            partial,
+                            v,
+                        )
                     }
                     _ => crate::query::query_cached(
                         snapshot,
@@ -2775,7 +2826,12 @@ impl EngineSession {
                         &mut self.query_cache,
                         v,
                     ),
+                };
+                if self.content.payload_budget().is_some() {
+                    let answered = answer.as_ref().is_ok_and(|a| a["ok"] == json!(true));
+                    self.keep_payload_within_budget(answered)?;
                 }
+                answer
             }
             Some("digest") => Ok(crate::find::digest_on(self.current()?)),
             Some("compactBookmark") => crate::bookmark::compact_on(self.current()?, v),
@@ -2993,6 +3049,11 @@ impl EngineSession {
         let total: u64 = parts.values().filter_map(Value::as_u64).sum();
         let mut answer = json!({"ok": true, "estimated": true, "parts": parts, "total": total, "nodes": nodes,
             "perNode": if nodes == 0 { 0 } else { total / nodes as u64 }});
+        // Provisional (ADR 0049 section 3): the payload apart, in the portable model (not the heap: `parts.content` is that, and
+        // already in `total`), for a session that loads it on demand.
+        if let Some(payload) = self.content.payload_stats() {
+            answer["payload"] = payload;
+        }
         // Provisional (#513): what the overview's result cache holds and has served; left out until an overview used it.
         let (entries, hits, misses) = self.overview_cache_stats();
         if hits + misses > 0 {
@@ -4177,7 +4238,7 @@ impl EngineSession {
             }
         }
         let has_patch = v.get("patch").is_some_and(|p| !p.is_null());
-        let has_payload = ["set", "unset", "clear", "dropKeys", "loaded"]
+        let has_payload = ["set", "unset", "clear", "dropKeys", "loaded", "evict"]
             .iter()
             .any(|k| v.get("payload").and_then(|p| p.get(k)).is_some());
         if !has_patch && !has_payload {
@@ -5145,7 +5206,7 @@ mod tests {
 fn payload_part_owned(v: &mut Value) -> Value {
     let mut part = json!({});
     if let Some(map) = v.as_object_mut() {
-        for key in ["set", "unset", "clear", "dropKeys", "loaded"] {
+        for key in ["set", "unset", "clear", "dropKeys", "loaded", "evict"] {
             if let Some(x) = map.remove(key) {
                 part[key] = x;
             }
@@ -5156,7 +5217,7 @@ fn payload_part_owned(v: &mut Value) -> Value {
 
 fn payload_part(v: &Value) -> Value {
     let mut part = json!({});
-    for key in ["set", "unset", "clear", "dropKeys", "loaded"] {
+    for key in ["set", "unset", "clear", "dropKeys", "loaded", "evict"] {
         if let Some(x) = v.get(key) {
             part[key] = x.clone();
         }
