@@ -5,6 +5,7 @@
 //! `GraphRead` is the small read trait the query crates are generic over; `GraphRef` is the same as a `Copy` value (a match per
 //! access) for hosts that hold either. `Whole` is the owned, shared handle of either.
 use crate::{Edge, Graph, Node, SourceGraph};
+use std::borrow::Cow;
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -82,77 +83,23 @@ pub trait GraphRead {
     fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
         f(&self.edge(at).id)
     }
-}
 
-/// A `GraphRead` whose nodes and edges are lent as `&Node` and `&Edge` (every flat or chunked graph). A reader that must hand out
-/// a borrowed `&str` of a node (the `GraphStore` of the query layer) needs this until the store trait lends through a closure
-/// (ADR 0048 stage 2, a later step).
-pub trait LendingRead: GraphRead {
-    /// The node at `at`, lent for as long as the graph is borrowed.
-    fn node_lent(&self, at: usize) -> &Node;
-    fn edge_lent(&self, at: usize) -> &Edge;
-}
-
-impl LendingRead for Graph {
-    fn node_lent(&self, at: usize) -> &Node {
-        &self.nodes[at]
+    /// The id of the node at `at`: borrowed from a graph that holds `Node`s, owned from one that decodes it (a compact list).
+    /// The default clones. Panics when `at` is out of range. Provisional (ADR 0048, stage 2, PR 3).
+    fn node_id_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Owned(self.node(at).id.clone())
     }
-    fn edge_lent(&self, at: usize) -> &Edge {
-        &self.edges[at]
+    /// As `node_id_str`, for the edge at `at`.
+    fn edge_id_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Owned(self.edge(at).id.clone())
     }
-}
-impl LendingRead for SourceGraph {
-    fn node_lent(&self, at: usize) -> &Node {
-        &self.nodes()[at]
+    /// The kind of the node at `at` (borrowed where the graph can lend it, as `node_id_str`).
+    fn node_kind_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Owned(self.node(at).kind.clone())
     }
-    fn edge_lent(&self, at: usize) -> &Edge {
-        &self.edges()[at]
-    }
-}
-impl LendingRead for GraphRef<'_> {
-    fn node_lent(&self, at: usize) -> &Node {
-        match self {
-            GraphRef::Flat(g) => &g.nodes[at],
-            GraphRef::Chunked(g) => &g.nodes()[at],
-        }
-    }
-    fn edge_lent(&self, at: usize) -> &Edge {
-        match self {
-            GraphRef::Flat(g) => &g.edges[at],
-            GraphRef::Chunked(g) => &g.edges()[at],
-        }
-    }
-}
-impl LendingRead for Whole {
-    fn node_lent(&self, at: usize) -> &Node {
-        self.graph_ref().node(at)
-    }
-    fn edge_lent(&self, at: usize) -> &Edge {
-        self.graph_ref().edge(at)
-    }
-}
-impl<T: LendingRead + ?Sized> LendingRead for &T {
-    fn node_lent(&self, at: usize) -> &Node {
-        (**self).node_lent(at)
-    }
-    fn edge_lent(&self, at: usize) -> &Edge {
-        (**self).edge_lent(at)
-    }
-}
-impl<T: LendingRead + ?Sized> LendingRead for Arc<T> {
-    fn node_lent(&self, at: usize) -> &Node {
-        (**self).node_lent(at)
-    }
-    fn edge_lent(&self, at: usize) -> &Edge {
-        (**self).edge_lent(at)
-    }
-}
-impl<T: LendingRead + ?Sized> LendingRead for Box<T> {
-    fn node_lent(&self, at: usize) -> &Node {
-        (**self).node_lent(at)
-    }
-    fn edge_lent(&self, at: usize) -> &Edge {
-        (**self).edge_lent(at)
+    /// The kind of the edge at `at`.
+    fn edge_kind_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Owned(self.edge(at).kind.clone())
     }
 }
 
@@ -256,6 +203,18 @@ impl GraphRead for Graph {
     fn address(&self) -> usize {
         self as *const Graph as usize
     }
+    fn node_id_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.node(at).id)
+    }
+    fn edge_id_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.edge(at).id)
+    }
+    fn node_kind_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.node(at).kind)
+    }
+    fn edge_kind_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.edge(at).kind)
+    }
 }
 
 impl GraphRead for SourceGraph {
@@ -293,6 +252,18 @@ impl GraphRead for SourceGraph {
     }
     fn address(&self) -> usize {
         self as *const SourceGraph as usize
+    }
+    fn node_id_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.node(at).id)
+    }
+    fn edge_id_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.edge(at).id)
+    }
+    fn node_kind_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.node(at).kind)
+    }
+    fn edge_kind_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.edge(at).kind)
     }
 }
 
@@ -344,6 +315,18 @@ impl<T: GraphRead + ?Sized> GraphRead for &T {
     fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
         (**self).with_edge_id(at, f)
     }
+    fn node_id_str(&self, at: usize) -> Cow<'_, str> {
+        (**self).node_id_str(at)
+    }
+    fn edge_id_str(&self, at: usize) -> Cow<'_, str> {
+        (**self).edge_id_str(at)
+    }
+    fn node_kind_str(&self, at: usize) -> Cow<'_, str> {
+        (**self).node_kind_str(at)
+    }
+    fn edge_kind_str(&self, at: usize) -> Cow<'_, str> {
+        (**self).edge_kind_str(at)
+    }
 }
 
 impl<T: GraphRead + ?Sized> GraphRead for Arc<T> {
@@ -394,6 +377,18 @@ impl<T: GraphRead + ?Sized> GraphRead for Arc<T> {
     fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
         (**self).with_edge_id(at, f)
     }
+    fn node_id_str(&self, at: usize) -> Cow<'_, str> {
+        (**self).node_id_str(at)
+    }
+    fn edge_id_str(&self, at: usize) -> Cow<'_, str> {
+        (**self).edge_id_str(at)
+    }
+    fn node_kind_str(&self, at: usize) -> Cow<'_, str> {
+        (**self).node_kind_str(at)
+    }
+    fn edge_kind_str(&self, at: usize) -> Cow<'_, str> {
+        (**self).edge_kind_str(at)
+    }
 }
 
 impl<T: GraphRead + ?Sized> GraphRead for Box<T> {
@@ -443,6 +438,18 @@ impl<T: GraphRead + ?Sized> GraphRead for Box<T> {
     }
     fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
         (**self).with_edge_id(at, f)
+    }
+    fn node_id_str(&self, at: usize) -> Cow<'_, str> {
+        (**self).node_id_str(at)
+    }
+    fn edge_id_str(&self, at: usize) -> Cow<'_, str> {
+        (**self).edge_id_str(at)
+    }
+    fn node_kind_str(&self, at: usize) -> Cow<'_, str> {
+        (**self).node_kind_str(at)
+    }
+    fn edge_kind_str(&self, at: usize) -> Cow<'_, str> {
+        (**self).edge_kind_str(at)
     }
 }
 
@@ -564,6 +571,18 @@ impl GraphRead for GraphRef<'_> {
             GraphRef::Chunked(g) => g.with_edge_id(at, f),
         }
     }
+    fn node_id_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.node(at).id)
+    }
+    fn edge_id_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.edge(at).id)
+    }
+    fn node_kind_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.node(at).kind)
+    }
+    fn edge_kind_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.edge(at).kind)
+    }
 }
 
 impl<'a> From<&'a Graph> for GraphRef<'a> {
@@ -680,6 +699,18 @@ impl GraphRead for Whole {
     }
     fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
         self.graph_ref().with_edge_id(at, f)
+    }
+    fn node_id_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.node(at).id)
+    }
+    fn edge_id_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.edge(at).id)
+    }
+    fn node_kind_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.node(at).kind)
+    }
+    fn edge_kind_str(&self, at: usize) -> Cow<'_, str> {
+        Cow::Borrowed(&self.edge(at).kind)
     }
 }
 
@@ -908,9 +939,28 @@ pub(crate) mod tests {
         same(&&flat, &flat);
         same(&Arc::new(flat.clone()), &flat);
         same(&Box::new(flat.clone()), &flat);
-        let at = flat.nodes.len() - 1;
-        assert_eq!(flat.node_lent(at), &flat.nodes[at]);
-        assert_eq!(whole.node_lent(at), &flat.nodes[at]);
+        // The ids and kinds as `str`: the same for every type, and borrowed (no allocation) where the graph holds `Node`s.
+        fn strs<G: GraphRead + ?Sized>(g: &G, want: &Graph, borrowed: bool) {
+            for (i, n) in want.nodes.iter().enumerate() {
+                assert_eq!(g.node_id_str(i), n.id.as_str());
+                assert_eq!(g.node_kind_str(i), n.kind.as_str());
+                assert_eq!(matches!(g.node_id_str(i), Cow::Borrowed(_)), borrowed);
+                assert_eq!(matches!(g.node_kind_str(i), Cow::Borrowed(_)), borrowed);
+            }
+            for (i, e) in want.edges.iter().enumerate() {
+                assert_eq!(g.edge_id_str(i), e.id.as_str());
+                assert_eq!(g.edge_kind_str(i), e.kind.as_str());
+                assert_eq!(matches!(g.edge_id_str(i), Cow::Borrowed(_)), borrowed);
+                assert_eq!(matches!(g.edge_kind_str(i), Cow::Borrowed(_)), borrowed);
+            }
+        }
+        strs(&flat, &flat, true);
+        strs(&source, &flat, true);
+        strs(&GraphRef::Chunked(&source), &flat, true);
+        strs(&whole, &flat, true);
+        strs(&&flat, &flat, true);
+        strs(&Arc::new(flat.clone()), &flat, true);
+        strs(&Box::new(flat.clone()), &flat, true);
     }
 
     #[test]

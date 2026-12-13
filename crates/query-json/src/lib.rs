@@ -28,7 +28,7 @@
 //! asks for every property of the listed elements. The request's `round` (0 for the first) is returned incremented.
 #![forbid(unsafe_code)]
 
-use arqlet_model::read::LendingRead;
+use arqlet_model::read::GraphRead;
 use arqlet_query::demand::{self, Anchors, Frontier, Target, Watching};
 use arqlet_query::{
     execute_counted, execute_frontier, EdgeId, GraphStore, Limits, NodeId, Value as Cell,
@@ -57,7 +57,7 @@ pub const DEFAULT_MAX_DEMAND_IDS: u64 = 256;
 
 /// Runs the request `v` over `graph` with the properties of `payload`.
 pub fn run(
-    graph: &impl LendingRead,
+    graph: &impl GraphRead,
     payload: &dyn PayloadSource,
     v: &Value,
 ) -> Result<Outcome, String> {
@@ -96,7 +96,7 @@ pub struct PartialEnds {
 /// "unknown", page: {n, limit, left, leftIds, next: {n}}}`; `demand.after: next` asks for the next page. Without the key the
 /// refusal is unchanged.
 pub fn run_partial(
-    graph: &impl LendingRead,
+    graph: &impl GraphRead,
     payload: &dyn PayloadSource,
     ends: &PartialEnds,
     v: &Value,
@@ -114,7 +114,7 @@ pub fn run_partial(
 
 /// `run` that asks `stop` (provisional, #353).
 pub fn run_stoppable(
-    graph: &impl LendingRead,
+    graph: &impl GraphRead,
     payload: &dyn PayloadSource,
     v: &Value,
     stop: Option<Stop>,
@@ -137,7 +137,7 @@ pub fn run_stoppable(
 /// that holds content can drop it in the same change. The store is only read; the host commits the change to its database, then
 /// applies it with `change` and the token it read at. A payload that loads on demand is refused: a write needs complete content.
 pub fn write(
-    graph: &impl LendingRead,
+    graph: &impl GraphRead,
     payload: &dyn PayloadSource,
     v: &Value,
 ) -> Result<Value, String> {
@@ -146,7 +146,7 @@ pub fn write(
 
 /// [`write`] that asks `stop` (see [`run_stoppable`]).
 pub fn write_stoppable(
-    graph: &impl LendingRead,
+    graph: &impl GraphRead,
     payload: &dyn PayloadSource,
     v: &Value,
     stop: Option<Stop>,
@@ -156,7 +156,7 @@ pub fn write_stoppable(
 
 /// [`write`] over an index the host kept for the graph (see [`run_indexed`]): no index is built for the call.
 pub fn write_indexed(
-    graph: &impl LendingRead,
+    graph: &impl GraphRead,
     index: &ModelIndex,
     ignored: usize,
     payload: &dyn PayloadSource,
@@ -167,7 +167,7 @@ pub fn write_indexed(
 
 /// [`write_indexed`] that asks `stop`.
 pub fn write_indexed_stoppable(
-    graph: &impl LendingRead,
+    graph: &impl GraphRead,
     index: &ModelIndex,
     ignored: usize,
     payload: &dyn PayloadSource,
@@ -183,7 +183,7 @@ pub fn write_indexed_stoppable(
 }
 
 fn write_with(
-    store: &ModelStore<'_, impl LendingRead>,
+    store: &ModelStore<'_, impl GraphRead>,
     payload: &dyn PayloadSource,
     v: &Value,
     stop: Option<Stop>,
@@ -258,7 +258,7 @@ pub type Stop = fn() -> bool;
 /// `run` over an index the host kept for `graph` (see [`ModelIndex`]) and the count of payload entries that name ids the graph
 /// does not have ([`ModelIndex::ignored_payload`]): nothing in it grows with the graph. The same answer as `run`.
 pub fn run_indexed(
-    graph: &impl LendingRead,
+    graph: &impl GraphRead,
     index: &ModelIndex,
     ignored: usize,
     payload: &dyn PayloadSource,
@@ -269,7 +269,7 @@ pub fn run_indexed(
 
 /// `run_indexed` that asks `stop` (provisional, #353).
 pub fn run_indexed_stoppable(
-    graph: &impl LendingRead,
+    graph: &impl GraphRead,
     index: &ModelIndex,
     ignored: usize,
     payload: &dyn PayloadSource,
@@ -287,8 +287,8 @@ pub fn run_indexed_stoppable(
 }
 
 fn run_with(
-    store: ModelStore<'_, impl LendingRead>,
-    graph: &impl LendingRead,
+    store: ModelStore<'_, impl GraphRead>,
+    graph: &impl GraphRead,
     payload: &dyn PayloadSource,
     v: &Value,
     stop: Option<Stop>,
@@ -435,7 +435,7 @@ fn run_with(
         edge_set: BTreeSet<String>,
         edges: Vec<String>,
     }
-    fn show(store: &ModelStore<'_, impl LendingRead>, v: &Cell, seen: &mut Seen) -> Value {
+    fn show(store: &ModelStore<'_, impl GraphRead>, v: &Cell, seen: &mut Seen) -> Value {
         match v {
             Cell::Null => Value::Null,
             Cell::Bool(b) => json!(b),
@@ -717,7 +717,7 @@ fn structure_request(v: &Value) -> Result<StructureRequest, String> {
 /// adjacency of the nodes it read through an open end, and the ids it names that the graph neither has nor certified absent, once
 /// each, sorted. The run's rows or error are not an answer when this is `Some`.
 fn structure_demand(
-    store: &ModelStore<'_, impl LendingRead>,
+    store: &ModelStore<'_, impl GraphRead>,
     frontier: &Frontier,
     anchors: &Anchors,
     ends: &PartialEnds,
@@ -929,7 +929,7 @@ impl Needs {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn run_on_demand(
     plan: &arqlet_query::Plan,
-    store: &ModelStore<'_, impl LendingRead>,
+    store: &ModelStore<'_, impl GraphRead>,
     payload: &dyn PayloadSource,
     params: &BTreeMap<String, Cell>,
     limits: Limits,
@@ -940,10 +940,11 @@ fn run_on_demand(
     let request = demand_request(v)?;
     let node_known = |n: NodeId, key: &str| {
         VIRTUAL_KEYS.contains(&key)
-            || payload.node_known(store.node_id(n), store.node_label(n), key)
+            || payload.node_known(&store.node_id(n), &store.node_label(n), key)
     };
     let edge_known = |e: EdgeId, key: &str| {
-        VIRTUAL_KEYS.contains(&key) || payload.edge_known(store.edge_id(e), store.edge_type(e), key)
+        VIRTUAL_KEYS.contains(&key)
+            || payload.edge_known(&store.edge_id(e), &store.edge_type(e), key)
     };
     let watching = Watching::new(store, &node_known, &edge_known).declare_known(&VIRTUAL_KEYS);
     let (result, counted, frontier) = execute_frontier(plan, &watching, params, limits, partial);
@@ -986,10 +987,11 @@ fn run_on_demand(
             .collect();
     }
     for (key, nodes) in missed.nodes.iter().filter(|_| !analysis.dynamic) {
-        let kinds: BTreeSet<&str> = nodes.iter().map(|n| store.node_label(*n)).collect();
+        let kinds: BTreeSet<std::borrow::Cow<'_, str>> =
+            nodes.iter().map(|n| store.node_label(*n)).collect();
         let scope = || {
             (0..store.node_count())
-                .filter(|i| kinds.contains(store.node_label(NodeId(*i as u32))))
+                .filter(|i| kinds.contains(&*store.node_label(NodeId(*i as u32))))
                 .count() as u64
         };
         let ids = nodes.iter().map(|n| store.node_id(*n).to_string());
@@ -997,10 +999,11 @@ fn run_on_demand(
         needs.columns.insert((Target::Nodes, key.clone()), ask);
     }
     for (key, edges) in missed.edges.iter().filter(|_| !analysis.dynamic) {
-        let kinds: BTreeSet<&str> = edges.iter().map(|e| store.edge_type(*e)).collect();
+        let kinds: BTreeSet<std::borrow::Cow<'_, str>> =
+            edges.iter().map(|e| store.edge_type(*e)).collect();
         let scope = || {
             (0..store.edge_count())
-                .filter(|i| kinds.contains(store.edge_type(EdgeId(*i as u32))))
+                .filter(|i| kinds.contains(&*store.edge_type(EdgeId(*i as u32))))
                 .count() as u64
         };
         let ids = edges.iter().map(|e| store.edge_id(*e).to_string());
@@ -1036,17 +1039,17 @@ fn run_on_demand(
                 (
                     store.node_id(n),
                     store.node_label(n),
-                    payload.node_known(store.node_id(n), store.node_label(n), &k.key),
+                    payload.node_known(&store.node_id(n), &store.node_label(n), &k.key),
                 )
             } else {
                 let e = EdgeId(i as u32);
                 (
                     store.edge_id(e),
                     store.edge_type(e),
-                    payload.edge_known(store.edge_id(e), store.edge_type(e), &k.key),
+                    payload.edge_known(&store.edge_id(e), &store.edge_type(e), &k.key),
                 )
             };
-            if known || !in_scope(kind) {
+            if known || !in_scope(&kind) {
                 continue;
             }
             missing.insert(id.to_string());
@@ -1080,7 +1083,7 @@ fn run_on_demand(
 fn ask_for(
     count: usize,
     ids: impl Iterator<Item = String>,
-    kinds: &BTreeSet<&str>,
+    kinds: &BTreeSet<std::borrow::Cow<'_, str>>,
     scope: impl Fn() -> u64,
     request: &DemandRequest,
 ) -> Ask {

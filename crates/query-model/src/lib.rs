@@ -1127,18 +1127,16 @@ impl<'a, G: GraphRead> ModelStore<'a, G> {
     }
 }
 
-impl<G: arqlet_model::read::LendingRead> ModelStore<'_, G> {
+impl<G: arqlet_model::read::GraphRead> ModelStore<'_, G> {
     /// The id of a node of the graph.
-    pub fn node_id(&self, node: NodeId) -> &str {
-        &self.graph.node_lent(node.0 as usize).id
+    pub fn node_id(&self, node: NodeId) -> std::borrow::Cow<'_, str> {
+        self.graph.node_id_str(node.0 as usize)
     }
 
     /// The id of an edge of the graph.
-    pub fn edge_id(&self, edge: EdgeId) -> &str {
-        &self
-            .graph
-            .edge_lent(self.index.edges[edge.0 as usize].0 as usize)
-            .id
+    pub fn edge_id(&self, edge: EdgeId) -> std::borrow::Cow<'_, str> {
+        self.graph
+            .edge_id_str(self.index.edges[edge.0 as usize].0 as usize)
     }
 }
 
@@ -1146,7 +1144,7 @@ fn payload_value(map: Option<&BTreeMap<String, Value>>, key: &str) -> Value {
     map.and_then(|m| m.get(key)).cloned().unwrap_or(Value::Null)
 }
 
-impl<G: arqlet_model::read::LendingRead> GraphStore for ModelStore<'_, G> {
+impl<G: arqlet_model::read::GraphRead> GraphStore for ModelStore<'_, G> {
     fn can_seek(&self, probe: arqlet_query::SeekProbe<'_>) -> bool {
         use arqlet_query::SeekProbe as P;
         match probe {
@@ -1173,12 +1171,12 @@ impl<G: arqlet_model::read::LendingRead> GraphStore for ModelStore<'_, G> {
         self.graph.node_count()
     }
 
-    fn node_label(&self, node: NodeId) -> &str {
-        &self.graph.node_lent(node.0 as usize).kind
+    fn node_label(&self, node: NodeId) -> std::borrow::Cow<'_, str> {
+        self.graph.node_kind_str(node.0 as usize)
     }
 
     fn node_property(&self, node: NodeId, key: &str) -> Value {
-        let n = &self.graph.node_lent(node.0 as usize);
+        let n = self.graph.node(node.0 as usize);
         match key {
             "id" => Value::String(n.id.clone()),
             "kind" => Value::String(n.kind.clone()),
@@ -1192,17 +1190,15 @@ impl<G: arqlet_model::read::LendingRead> GraphStore for ModelStore<'_, G> {
         self.index.edges.len()
     }
 
-    fn edge_type(&self, edge: EdgeId) -> &str {
-        &self
-            .graph
-            .edge_lent(self.index.edges[edge.0 as usize].0 as usize)
-            .kind
+    fn edge_type(&self, edge: EdgeId) -> std::borrow::Cow<'_, str> {
+        self.graph
+            .edge_kind_str(self.index.edges[edge.0 as usize].0 as usize)
     }
 
     fn edge_property(&self, edge: EdgeId, key: &str) -> Value {
-        let e = &self
+        let e = self
             .graph
-            .edge_lent(self.index.edges[edge.0 as usize].0 as usize);
+            .edge(self.index.edges[edge.0 as usize].0 as usize);
         match key {
             "id" => Value::String(e.id.clone()),
             "kind" => Value::String(e.kind.clone()),
