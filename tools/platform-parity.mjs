@@ -50,7 +50,36 @@ const withNode = process.argv.includes('--node');
 const addon = join(ROOT, `target/${profile}`, {darwin: 'libarqlet_node.dylib', win32: 'arqlet_node.dll'}[process.platform] ?? 'libarqlet_node.so');
 for (const f of [native, wasm, ...(withNode ? [addon] : [])]) if (!existsSync(f)) { console.error(`Missing ${f}; build it first (see the header).`); process.exit(2); }
 const run = await createEngine(readFileSync(wasm));
-const node = withNode ? loadNativeEngine({path: addon}) : null;
+
+// The in-process addon has no child process to time out (napi-rs tasks on libuv's thread pool, ADR 0030; a hang at 0 % CPU, #663):
+// every call of it (and of the sessions, sources and views it opens) is raced against the same timeout. On expiry the call
+// that did not settle is named (method, session, start of the request) with the last printed line, and the run exits 1.
+let watchedHandles = 0;
+const OPENS = new Set(['openSession', 'openSource', 'openView']);
+function watched(target, label) {
+  return new Proxy(target, {
+    apply: (fn, self, args) => watchedCall(fn, self, args, label),
+    get(obj, key, receiver) {
+      const value = Reflect.get(obj, key, receiver);
+      return typeof value === 'function' && typeof key === 'string' ? (...args) => watchedCall(value, obj, args, `${label}.${key}`, OPENS.has(key)) : value;
+    },
+  });
+}
+function watchedCall(fn, self, args, name, opens = false) {
+  const result = Reflect.apply(fn, self, args);
+  if (typeof result?.then !== 'function') return result;
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const first = args[0];
+      const start = typeof first === 'string' ? first : first === undefined ? '' : JSON.stringify(first) ?? String(first);
+      console.error(`TIMEOUT after ${CALL_TIMEOUT_MS / 1000} s: node addon ${name}\n  last printed line: ${lastLine}\n  request starts: ${start.slice(0, 200)}`);
+      process.exit(1);
+    }, CALL_TIMEOUT_MS);
+  });
+  return Promise.race([result, expired]).then(v => (opens && v && typeof v === 'object' ? watched(v, `${name}#${++watchedHandles}`) : v)).finally(() => clearTimeout(timer));
+}
+const node = withNode ? watched(loadNativeEngine({path: addon}), 'node') : null;
 
 // The WASM engine's answers as text, exactly as the module writes them (no JSON round trip), for the byte comparison with
 // the native Node module: `dispatch`, and sessions by handle.
