@@ -660,7 +660,10 @@ export interface ScopeInit {
   signal?: AbortSignal;
 }
 
-/** Provisional (ADR 0049 section 3): the display fields a request names, per kind of node and of edge. */
+/**
+ * Provisional (ADR 0049 section 3): the display fields a request names, per kind of node and of edge. The keys are content keys:
+ * `id`, `kind`, `label`, `parentId` and `weight` are reserved (see `PayloadChange`), so a payload cannot hold them as fields.
+ */
 export interface SceneFieldsRequest {
   nodes?: Record<string, string[]>;
   edges?: Record<string, string[]>;
@@ -1074,6 +1077,12 @@ export interface Session {
    * `missing` is loaded with `payload`, and the scene asked again; this client does not do it.
    */
   scene(init?: {fields?: SceneFieldsRequest}): Promise<Scene>;
+  /**
+   * Provisional (ADR 0049 section 3): the scene with `fields` and the engine's demand for the keys it marks `missing`, from the same
+   * `ok` answer: `{scene, demand?, demandSize?}`. The host loads `demand` with `payload` and asks again with `round: demand.round`.
+   * Asked afresh every time; `scene()` is unchanged. Throws the engine's error.
+   */
+  sceneWithDemand(init?: {fields?: SceneFieldsRequest; round?: number}): Promise<{scene: Scene; demand?: Demand; demandSize?: number}>;
   /**
    * Provisional (ADR 0019, step 4): the scene of the current snapshot as columns. In a resident WASM session called
    * directly, the arrays are views into the engine's memory, valid until the next request to the session (copy what
