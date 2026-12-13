@@ -15,6 +15,28 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `sessionRunFramed`, `session.framed(request, bytes)` in `@arqlet/node` and `@arqlet/engine-client`. The same bytes natively and in
   WASM (`tools/platform-parity.mjs`). Measurements: `benchmarks/results/binary-snapshot-20261213.md`. Not yet: the framed mode of
   `layout-command` and `server.py`, graph import in binary (stage 2).
+- **Behaviour change: a large scope is drawn coarse by default (#693, ADR 0051 section 6, provisional).** `openScope` with
+  `open: true` over a scope of 1,000 members or more now gets `liftEdges: true` and `levelOfDetail: {nodes: 1500}` unless the
+  request names those options (a present key wins: `liftEdges: false`, `levelOfDetail: null`, a budget of its own). The first scene of
+  such a lens has collapsed containers and weighted routes instead of every box and every edge; the answer carries
+  `scopeDefault: {members, threshold, liftEdges?, nodes?}` so a host can show "coarse" and offer the detail. To keep the old
+  drawing send `options: {liftEdges: false, levelOfDetail: null}`. `expandScope` and `refreshScope` follow the rule: a scope that grows
+  across the threshold (no `layout` named, no such option in the request or the session) is drawn again fresh with the default, and
+  a coarse scope's patches stay coarse; the applied defaults persist in the session's options. Fix: a fresh re-import of a scope
+  (`expandScope` or `refreshScope` with `layout: "fresh"`, or a refresh that is not a patch) used to start from the default options
+  and so dropped the session's other options (for example `selfLoopClearance`); it now starts from the session's options, the
+  request's `options` over them key by key. Scopes below 1,000 members and whole-graph imports are unchanged
+  (the default fingerprints are identical). The threshold and the budget are provisional and to be checked against real data.
+
+- **The query executor reads the index's CSR rows in place** (#314, provisional). A defaulted method on `GraphStore`,
+  `edge_row(node, direction) -> Option<EdgeRow>` (a borrowed slice of edge ids plus the edge table), lets a store that
+  keeps prebuilt rows for `Out` and `In` say so; `ModelStore` does (the CSR of `ModelIndex`, which a patch already carries over), and
+  the executor then neither allocates its per-run cache for those directions nor copies the edges of each node it meets. `Both`
+  stays on the per-run cache (the merged row is made per run), and so does every other store (the defaults answer `None`). Rows,
+  their order, errors and the steps counted are unchanged (`crates/query-model/tests/csr.rs`: random graphs with parallel edges,
+  self-loops, cycles and unresolved edges, and after random patches, against the per-run cache and a fresh index). Measurements:
+  `benchmarks/results/query-csr-20261213.md` (instructions retired against main: anchored typed walks 17 to 31 % fewer, hub expansions 4 to 9 % fewer, the two-hop over all nodes 4 % fewer).
+  **Upgrading:** nothing for an implementer of `GraphStore`; a wrapper that forwards the seeks should forward `edge_row` as well.
 - **Open ends in layout and scene: the levels of `appearance.openEnds` (#447, ADR 0032 addendum A1, provisional).** The boolean
   becomes `"hidden"` (default, omitted: every default scene, snapshot and fingerprint is unchanged), `"unresolved"` and `"all"`
   (`true`, `false` and `null` are refused, with an error that names the three levels). `"unresolved"` draws the edges without a target and the edges to an id the graph does not have as a short

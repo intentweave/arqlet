@@ -618,3 +618,116 @@ fn query_carry_bench() {
         println!("  stats {:?}", s.query_index_stats());
     }
 }
+
+/// #314: traversal queries on a resident session, before and after the executor reads the index's CSR in place. The graph of
+/// `graph(n)` plus a hub (`n0`, 5 000 more edges, half out and half in). Ignored; run it with
+/// `QS_SIZES=100000,200000 QS_RUNS=7 cargo test --release -p arqlet-runtime --features query --test all query_store_bench::query_traversal_bench -- --ignored --nocapture --exact --test-threads=1`.
+/// Prints the p50 in ms and the answer rows (the same before and after a change that must keep answers).
+#[test]
+#[ignore]
+fn query_traversal_bench() {
+    let sizes: Vec<usize> = std::env::var("QS_SIZES")
+        .unwrap_or_else(|_| "100000,200000".into())
+        .split(',')
+        .map(|s| s.trim().parse().unwrap())
+        .collect();
+    let runs: usize = std::env::var("QS_RUNS")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(7);
+    for n in sizes {
+        let mut g = graph(n);
+        let mut rng = SEED + 7;
+        for h in 0..5000 {
+            let a = next(&mut rng) as usize % n;
+            let (s, t) = if h % 2 == 0 {
+                ("n0".to_string(), format!("n{a}"))
+            } else {
+                (format!("n{a}"), "n0".to_string())
+            };
+            g["edges"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": format!("h{h}"),
+                "kind": if h % 3 == 0 {"uses"} else {"calls"}, "source": s, "target": t}));
+        }
+        let mut s = EngineSession::new();
+        let a = s.run_value(&json!({"op": "import", "graph": g, "limit": 1000,
+            "options": {"levelOfDetail": {"depth": 0}}, "scene": false}));
+        assert_eq!(a["ok"], true, "{a}");
+        let queries: [(&str, String); 10] = [
+            (
+                "anchored 1 hop",
+                format!("MATCH (a {{id: 'n{}'}})-[]-(b) RETURN count(b)", n / 3),
+            ),
+            (
+                "hub 1 hop typed out",
+                "MATCH (a {id: 'n0'})-[:calls]->(b) RETURN count(b)".into(),
+            ),
+            (
+                "hub 2 hops",
+                "MATCH (a {id: 'n0'})-[]->(b)-[]->(c) RETURN count(c)".into(),
+            ),
+            (
+                "hub undirected 2 hops",
+                "MATCH (a {id: 'n0'})-[]-(b)-[]-(c) RETURN count(DISTINCT c)".into(),
+            ),
+            (
+                "all edges, count",
+                "MATCH (a)-[]->(b) RETURN count(*)".into(),
+            ),
+            (
+                "all edges undirected, count",
+                "MATCH (a)-[]-(b) RETURN count(*)".into(),
+            ),
+            (
+                "typed 2-hop over all nodes",
+                "MATCH (a)-[:calls]->(b)-[:uses]->(c) RETURN count(*)".into(),
+            ),
+            (
+                "typed *1..3 anchored",
+                format!(
+                    "MATCH (a {{id: 'n{}'}})-[:calls*1..3]->(b) RETURN count(DISTINCT b)",
+                    n / 3
+                ),
+            ),
+            (
+                "undirected *1..4 reach",
+                "MATCH (a {id: 'n7'})-[*1..4]-(b) RETURN count(DISTINCT b)".into(),
+            ),
+            (
+                "shortest path",
+                format!(
+                    "MATCH p = shortestPath((a {{id: 'n1'}})-[*]-(b {{id: 'n{}'}})) RETURN length(p)",
+                    n / 2
+                ),
+            ),
+        ];
+        println!("nodes {n}:");
+        // `QS_ONLY=text` runs the queries whose name contains the text (one process per query, for instruction counts).
+        let only = std::env::var("QS_ONLY").unwrap_or_default();
+        for (name, q) in queries {
+            if !name.contains(&only) {
+                continue;
+            }
+            let request = json!({"op": "query", "query": q});
+            let warm = s.run_value(&request);
+            assert_eq!(warm["ok"], true, "{name}: {warm}");
+            let times: Vec<f64> = (0..runs)
+                .map(|_| {
+                    let t = Instant::now();
+                    let a = s.run_value(&request);
+                    let ms = t.elapsed().as_secs_f64() * 1e3;
+                    assert_eq!(a["rows"], warm["rows"]);
+                    ms
+                })
+                .collect();
+            println!(
+                "  {name:32} p50 {:9.2} ms   rows {} {}",
+                p50(times),
+                warm["rowCount"],
+                warm["rows"]
+            );
+        }
+    }
+}
