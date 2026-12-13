@@ -192,6 +192,62 @@ fn main() {
                 ask(&format!("focus {focus} #{}", i + 1), &focus_request(&focus));
             }
         }
+        "edit" => {
+            // Provisional (#531): a source with a lens without groups, a focus (the index is built), a one-node edit (a node and an edge to it),
+            // then the same focus again: what the next request costs after a structural patch. `EDIT_KIND=remove` removes a leaf instead
+            // (not derived: built again); `EDIT_KIND=none` writes content only (the control: the same requests, no hierarchy to rebuild).
+            let store = SharedViewStore::with_limit(None);
+            let text = json!({"graph": graph, "lenses": {"tree": {}}}).to_string();
+            drop((graph, groups));
+            let opened: Value = serde_json::from_str(&store.open_source(&text)).unwrap();
+            drop(text);
+            let source = opened["source"].as_u64().unwrap();
+            let view = serde_json::from_str::<Value>(
+                &store.open_view(source, &json!({"lens": "tree"}).to_string()),
+            )
+            .unwrap()["view"]
+                .as_u64()
+                .unwrap();
+            let mut ask = |what: &str, r: &Value| -> Value {
+                let t = now_ms();
+                let text = store.view_run(view, &r.to_string());
+                let ms = now_ms() - t;
+                report(what, ms, &text, Value::Null)
+            };
+            let first = ask("miss (first request)", &request);
+            let focus = focus_of(&first);
+            ask(
+                &format!("focus {focus} before the edit"),
+                &focus_request(&focus),
+            );
+            let patch = if std::env::var("EDIT_KIND").as_deref() == Ok("remove") {
+                json!({"removeNodes": ["n7"]})
+            } else if std::env::var("EDIT_KIND").as_deref() == Ok("none") {
+                // No structural change (a payload write): the control of an instruction count, the same requests without the rebuild.
+                json!({"op": "payload"})
+            } else {
+                json!({"nodes": [{"id": "edit-node", "kind": "function", "label": "Edit", "parentId": "c2-1"}],
+                    "edges": [{"id": "edit-edge", "kind": "calls", "source": "edit-node", "target": "n3"}]})
+            };
+            let t = now_ms();
+            let write = if patch.get("op").is_some() {
+                json!({"op": "payload", "set": {"nodes": {"c0-0": {"x": 1}}}})
+            } else {
+                json!({"op": "patch", "patch": patch})
+            };
+            let written = store.source_run(source, &write.to_string());
+            println!(
+                "{}",
+                json!({"what": "patch", "ms": ((now_ms() - t) * 10.).round() / 10., "ok": serde_json::from_str::<Value>(&written).unwrap()["ok"]})
+            );
+            let _ = arqlet_model::clock::take_marks();
+            for i in 0..repeats {
+                ask(
+                    &format!("focus {focus} after the edit #{}", i + 1),
+                    &focus_request(&focus),
+                );
+            }
+        }
         "set" => {
             // Provisional (#513, ADR 0034 section 12): the lens set as a snapshot, with and without the derived data (index, small picture).
             // Each phase prints its wall time and marks; `ask` is a request on a view of the store given.

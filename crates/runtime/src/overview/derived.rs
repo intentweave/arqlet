@@ -234,6 +234,21 @@ impl RevisionDerived {
         total
     }
 
+    /// The bases of the index, owned when nothing else holds the derived data (the last holder gives them up without a copy).
+    pub(super) fn into_bases(self: Arc<Self>) -> Vec<(String, Arc<Base>)> {
+        match Arc::try_unwrap(self) {
+            Ok(d) => d
+                .index
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
+                .bases
+                .into_iter()
+                .map(|b| (b.key, b.base))
+                .collect(),
+            Err(shared) => shared.bases(),
+        }
+    }
+
     pub(super) fn bases(&self) -> Vec<(String, Arc<Base>)> {
         lock(&self.index)
             .bases
