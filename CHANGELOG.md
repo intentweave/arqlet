@@ -5,6 +5,27 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Lens expression, step 1** (#657, ADR 0050 sections 1 to 5, proposed; provisional). `openScope` accepts
+  `scope: {kind: "expression", seeds, expand?}`: seeds `{subtree, depth?}` or `{query, params?, column?}` (a query is read over the graph
+  of the session, needs the cargo feature `query`), and the closed rule `expand {hops, direction, edgeTypes, nodeKinds, order,
+  limit}` (breadth first by level, ties by id, induced edges). The answer adds `q` (hash of the expression) and, with a `limit`,
+  `bound` apart from `completeness`. The `neighbourhood` and `subtree` kinds go through the same resolver; their answers are
+  unchanged. Not yet: `community` and `search` seeds, set operations, `order` by a node property, the lens key `subgraph`, a query
+  seed on a scope session, and `expandScope`, `evictScope` and `refreshScope` of an expression scope (refused).
+- **A byte budget for the payload of a scope session** (ADR 0049 section 3, first slice; provisional). `openScope` with `open: true`
+  takes `payloadBudget` (portable bytes of the properties of nodes and edges, as `Side::model_bytes`; absent: unbounded, nothing
+  changes). The session then loads its payload on demand, and a `payload` request that says what it loaded (`loaded`) is accepted on a
+  scope session (the answer to a property demand; a plain write is still refused). After each `query` answer with rows, the least
+  recently read elements go (a payload change `{evict: {nodes, edges}}`, in the change log; ties by side and id, the same on every
+  platform) until the payload is within the budget; a later read demands the properties again. The structure is not touched. `memory`
+  reports `payload: {bytes, budget, evicted}` apart. Not yet: a payload revision independent of the content revision (an overlay).
+  **Behaviour change for hosts:** a scope-session `query` with `demand: {structure: true}` over content that loads on demand
+  (`payload` with `loaded`) now answers a property demand (`error: "demand"` with `columns` and `rows`) where it used to read every
+  unloaded property as null and answer rows from that; a host that loads on demand and sends `demand.structure` must serve it, as
+  it does for a query without `demand`. A scope session accepts a `payload` only as the answer to a demand (`op`, `set` and
+  `loaded` and nothing else; not `loaded: {complete: true}`); `unset`, `clear`, `dropKeys` and `evict` stay refused. A query whose
+  answer reads more payload than the budget keeps is answered and then evicted at once, so the next identical query demands it
+  again; reads through a range or ordered filter are stamped like any other (an on-demand session does not use property indexes).
 - **The hierarchy index is carried across the structural patches that can be derived exactly** (#531; provisional). After a write that
   adds nodes, appends edges or changes nodes in kind, label or shape, the next revision's derived data starts with the base hierarchy
   of every plain lens (no groups) made from the old one and the patches, instead of empty; any other patch (a removal, a move, a change

@@ -487,6 +487,12 @@ fn declared(p: &PartialScope, nodes: &[GNode], edges: &[Edge]) -> Result<BTreeSe
                 }
             }
         }
+        Scope::Expression(_) => {
+            return Err(refusal(
+                "scope",
+                "this operation does not handle an expression scope yet (ADR 0050, step 1)".into(),
+            ))
+        }
         Scope::Subtree(s) => {
             if ids.contains(s.root.as_str()) {
                 let mut kids: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -523,6 +529,12 @@ fn origins(p: &PartialScope, nodes: &[GNode], edges: &[Edge]) -> Result<Vec<Stri
         Scope::Neighbourhood(s) => s.anchors,
         Scope::Subtree(s) => vec![s.root],
         Scope::Labels(_) => declared(p, nodes, edges)?.into_iter().collect(),
+        Scope::Expression(_) => {
+            return Err(refusal(
+                "scope",
+                "this operation does not handle an expression scope yet (ADR 0050, step 1)".into(),
+            ))
+        }
     })
 }
 
