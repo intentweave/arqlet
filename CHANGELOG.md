@@ -5,6 +5,16 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Query continuation in the store and the `progress` record (ADR 0052, #651, provisional; opt-in).** With `demand: {structure: true, continuation: true}` a query on a
+  scope session whose walk meets open ends and is of the form `MATCH (a {id: $a})-[:T*1..n]->(b) RETURN DISTINCT b...` (or `<-[..]-`, with an optional end label, and a
+  deduplication before any `SKIP`/`LIMIT`) is lowered to a `reach` step plan: the demand answer carries `demand.continue: {token, plan, limit?}` beside `blocks`. A host
+  whose store can walk (the reference adapter's `continue`, a recursive query) runs it and repeats the query with `continued: {token, rows, more?, ran}`; the engine checks the
+  query (`q`), the plan hash and the rows (`continuationMismatch`) and the store revision (`stale`), demands blocks for the row ids only, and answers the rows of the full graph.
+  A host without the capability, a store that answers `unsupported` and a query outside the subset load blocks as before; the final answer says which path ran
+  (`continuation: {used, reason?}`). Every answer of such a request carries `progress: {phase, reason?, round, pending, store?, estimate?}` (exact facts; an estimate is a lower
+  bound and never exact; no times). Requests without `continuation: true` are answered byte for byte as before (a test compares them). New: `arqlet_query_cypher::reach`,
+  `arqlet_query_json::progress`, the key `continued` of `session.query` and the types `ContinueStep`, `ContinuedRows`, `QueryProgress` in `session.d.ts`; the e2e harness gets
+  the host loop `queryContinued`. No performance is claimed: nothing was measured. **Upgrading:** nothing without the opt-in.
 - **A binary snapshot, `export` and `load` without JSON** (ADR 0046 stage 1, #600; provisional, opt-in). `export` with `format: "binary"`
   (and `content: true` for the session's content) answers the snapshot as an `ARQB` file beside the JSON answer, `load` with
   `bytes: true` reads it; the default stays JSON and every JSON answer is unchanged. The file has a header, a section table, CRC-32C
