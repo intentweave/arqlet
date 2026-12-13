@@ -167,6 +167,7 @@ mod tests {
         Staged {
             source: Arc::new(serde_json::from_value(json!({"nodes": [], "edges": []})).unwrap()),
             whole: None,
+            delta: None,
             omitted: 0,
             removed: removed.iter().map(|s| s.to_string()).collect(),
             structure: None,

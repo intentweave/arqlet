@@ -174,9 +174,10 @@ pub(crate) fn unshared(snapshot: &Snapshot, cache_holds: usize) -> bool {
         && kept.index.container.len() == view.nodes.len()
         && kept.index.ends.len() == source.edges.len()
         && kept.cache.as_ref().is_none_or(|c| {
-            c.children.len() == source.nodes.len()
-                && c.degree.len() == source.nodes.len()
-                && c.below.len() == view.nodes.len() - source.nodes.len()
+            !c.counts_made()
+                || (c.children.len() == source.nodes.len()
+                    && c.degree.len() == source.nodes.len()
+                    && c.below.len() == view.nodes.len() - source.nodes.len())
         })
 }
 
@@ -455,9 +456,11 @@ impl Detached {
 
     /// The counts a patch reads, made in one pass over the structure when it has none.
     fn ensure_cache(&mut self) {
-        if self.cache.is_some() {
+        if self.cache.as_ref().is_some_and(PatchCache::counts_made) {
             return;
         }
+        // A cache with the projection only (a patch beside the published revision made it) keeps its projection.
+        let projection = self.cache.take().and_then(|c| c.projection);
         let real = self.graph.nodes.len();
         let clusters = self.view.as_ref().map_or(0, |v| v.nodes.len() - real);
         let mut cache = PatchCache {
@@ -469,7 +472,7 @@ impl Detached {
             degree: vec![0; real],
             below: vec![0; clusters],
             best: vec![None; clusters],
-            projection: None,
+            projection,
         };
         for i in 0..real {
             match source_parent(&self.parent, real, self.parent[i]) {
@@ -878,6 +881,7 @@ impl Detached {
             first_edge: edges_old,
             changed: changed_view,
             base_revision: 0,
+            ids_by_content: false,
             flips: !undo.flipped.is_empty() || parents.iter().flatten().any(|&p| p >= real),
         };
         undo.shell = std::mem::take(&mut self.shell);

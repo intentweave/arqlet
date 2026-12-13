@@ -296,6 +296,33 @@ fn main() {
             }
         }
     }
+    if want("memory") {
+        // #580: a session that keeps its revisions (`keep` after each write, as a client with history does): the heap the session
+        // reports (`memory`; its `patchCache` part is the head's) and the resident set of the process, after each kept revision.
+        let rss = || -> u64 {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .parse::<u64>()
+                .unwrap_or(0)
+        };
+        let report = |s: &mut EngineSession, label: &str| {
+            let m: Value = serde_json::from_str(&s.run("{\"op\":\"memory\"}")).unwrap();
+            println!(
+                "{}",
+                json!({"measure": "memory", "at": label, "rssKb": rss(), "total": m["total"], "patchCache": m["parts"]["patchCache"], "kept": m["parts"]["kept"]})
+            );
+        };
+        report(&mut s, "head");
+        for i in 0..reps {
+            patch(&mut s, 10, "now");
+            run(&mut s, "{\"op\":\"keep\",\"limit\":100}");
+            report(&mut s, &format!("kept {}", i + 1));
+        }
+    }
     if want("diff") {
         let mut d = EngineSession::new();
         run(&mut d, &import);

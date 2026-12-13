@@ -605,6 +605,7 @@ pub(crate) fn apply(
     let staged = Staged {
         source: Arc::new(source.rest().clone()),
         whole: Some(source),
+        delta: None,
         omitted: omitted_before + plan.omitted_new,
         removed: removed_ids,
         structure: None,

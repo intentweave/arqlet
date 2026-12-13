@@ -460,7 +460,10 @@ fn patch_with(
             revision: snapshot.revision + 1,
             base_revision: snapshot.revision,
             patch_omitted: patch.omitted_unresolved_edges,
-            delta: None,
+            delta: staged.delta.map(|d| project_delta::Delta {
+                base_revision: snapshot.revision,
+                ..d
+            }),
         },
     )
 }
@@ -816,6 +819,8 @@ pub(crate) struct Staged {
     pub edges_changed: Vec<String>,
     /// The number of edges of the source before the patch.
     pub edges_before: usize,
+    /// What the incremental path added to the view, when it can say (#580); the base revision is set where the patch is laid out.
+    pub delta: Option<project_delta::Delta>,
 }
 
 /// The patch applied to the source graph of `snapshot` (validated), without a layout.
@@ -1000,18 +1005,19 @@ fn stage_with(
     } else {
         None
     };
-    let (source, omitted, removed, structure, edges_dropped) = match fast {
+    let (source, omitted, removed, structure, edges_dropped, delta) = match fast {
         Some(done) => (
             done.source,
             done.omitted,
             done.removed.into_iter().collect::<BTreeSet<String>>(),
             Some(done.structure),
             done.edges_dropped,
+            done.delta,
         ),
         None => {
             let (graph, omitted, removed, dropped) =
                 phases::time("stage.whole", || patched_whole(snapshot, patch))?;
-            (Arc::new(graph), omitted, removed, None, dropped)
+            (Arc::new(graph), omitted, removed, None, dropped, None)
         }
     };
     Ok(Staged {
@@ -1033,6 +1039,7 @@ fn stage_with(
         edges_re_ended: re_ended_edges(source_before, patch),
         edges_changed: patch.change_edges.iter().map(|c| c.id.clone()).collect(),
         edges_before,
+        delta,
     })
 }
 
@@ -1114,7 +1121,28 @@ pub(crate) struct Laid {
 /// `source_graph` may be a later one than its drawing: only its view graph, boxes, options and collapsed containers are
 /// read), as one patch lays it out.
 pub(crate) fn lay_out(snapshot: &Snapshot, laid: Laid) -> Result<Snapshot, String> {
-    lay_out_with(snapshot, laid, &mut Recorded::default())
+    let mut recorded = Recorded::default();
+    let mut result = lay_out_with(snapshot, laid, &mut recorded)?;
+    // Provisional (#580): a patch beside the published revision keeps its projection with the structure of its result, for the
+    // next patch to continue (the structure is new here, and nothing else holds it yet). The collapsed set is the base's: the
+    // list is a copy of the snapshot's own.
+    if recorded.ids_reused {
+        result.collapsed_ids = snapshot.collapsed_ids.clone();
+    }
+    if let Some(mut p) = recorded.projection {
+        p.layout_version = result.layout_version;
+        p.ids_at = result.collapsed_ids.as_ptr() as usize;
+        p.ids_len = result.collapsed_ids.len();
+        if let Some(s) = result.structure.as_mut().and_then(Arc::get_mut) {
+            if s.cache.is_none() {
+                s.cache = Some(Arc::new(arqlet_model::PatchCache {
+                    projection: Some(p),
+                    ..Default::default()
+                }));
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// What a layout of a patch applied in place leaves for the next one.
@@ -1178,6 +1206,7 @@ fn lay_out_with(
         (Some(delta), Some(_)) if abstracts(&options) => kept
             .as_ref()
             .and_then(|k| k.cache.as_ref())
+            .or_else(|| snapshot.structure.as_ref().and_then(|s| s.cache.as_ref()))
             .and_then(|c| c.projection.as_ref())
             .filter(|base| project_delta::continues(base, snapshot, delta)),
         _ => None,
