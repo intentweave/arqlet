@@ -279,3 +279,89 @@ fn a_query_that_demands_structure_obeys_the_budget_too() {
     assert!(p["evicted"]["nodes"].as_u64().unwrap() > 0, "{p}");
     assert!(demands[3] > 0, "{demands:?}");
 }
+
+/// A full-graph session: every property loaded up front, the way it always was.
+fn complete() -> EngineSession {
+    let mut s = EngineSession::new();
+    ok(s.run_value(&json!({"op": "import", "graph": graph(), "limit": 100, "scene": false})));
+    ok(s.run_value(&json!({"op": "payload", "set": store()})));
+    s
+}
+
+#[test]
+fn a_scoped_query_over_tracked_content_demands_and_answers_the_full_graphs_rows_without_a_budget() {
+    // Behaviour pinned (it was: null for every property not loaded): no budget, content that loads on demand.
+    for q in [NODES, EDGES, BOTH] {
+        let want = ok(complete().run_value(&json!({"op": "query", "query": q})))["rows"].clone();
+        let mut s = open(None);
+        let (got, demands) = ask_with(
+            &mut s,
+            json!({"op": "query", "query": q, "demand": {"structure": true}, "storeRevision": 7}),
+        );
+        assert!(demands > 0, "{q} demanded nothing");
+        assert_eq!(got, want, "{q}");
+    }
+}
+
+#[test]
+fn only_a_demand_answer_fills_the_cache_of_a_scope_session() {
+    let mut s = open(Some(100_000));
+    for extra in [
+        json!({"unset": {"nodes": {"a": ["loc"]}}}),
+        json!({"clear": true}),
+        json!({"dropKeys": ["loc"]}),
+        json!({"evict": {"nodes": ["a"]}}),
+        json!({"expectedContentRevision": 0}),
+    ] {
+        let mut request = json!({"op": "payload", "loaded": {}});
+        for (k, v) in extra.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        let r = s.run_value(&request);
+        assert_eq!(r["ok"], false, "{request}: {r}");
+        assert!(
+            r["error"].as_str().unwrap().contains("scope session"),
+            "{r}"
+        );
+    }
+    let r = s.run_value(&json!({"op": "payload", "loaded": {"complete": true}}));
+    assert_eq!(r["ok"], false, "{r}");
+    // The demand answer itself is accepted.
+    ok(s.run_value(
+        &json!({"op": "payload", "set": {"nodes": {"a": {"loc": 10}}}, "loaded": {"rows": {"nodes": ["a"]}}}),
+    ));
+}
+
+#[test]
+fn a_range_filter_stamps_its_reads_and_an_answer_over_the_budget_is_evicted_right_after() {
+    let range = "MATCH (n) WHERE n.loc >= 20 AND n.loc < 100 RETURN n.id ORDER BY n.loc DESC";
+    let mut oracle = open(None);
+    let want = ask(&mut oracle, range).0;
+    let all = payload(&mut oracle)["bytes"].as_u64().unwrap();
+    // One byte too much: the answer needs more than the budget keeps. `a` was read first, the range query reads every node and
+    // stamps them alike, so the tie goes by id and `a` is the one evicted (unstamped reads would evict `b`).
+    let mut s = open(Some(all - 1));
+    ask(&mut s, "MATCH (n {id: 'a'}) RETURN n.loc");
+    assert_eq!(ask(&mut s, range).0, want);
+    let ids = held(&mut s, "nodes");
+    assert!(
+        !ids.contains(&"a".into()) && ids.contains(&"b".into()),
+        "{ids:?}"
+    );
+    assert!(payload(&mut s)["bytes"].as_u64().unwrap() < all);
+    // The next identical query demands again.
+    let (rows, demands) = ask(&mut s, range);
+    assert_eq!(rows, want);
+    assert!(demands > 0);
+}
+
+#[test]
+fn an_eviction_counts_only_elements_that_held_properties() {
+    // The session's own `evict` change on a session that allows it (a scope session refuses a host's).
+    let mut plain = complete();
+    ok(plain.run_value(&json!({"op": "payload", "loaded": {"payloadBudget": 1000000}})));
+    ok(plain
+        .run_value(&json!({"op": "payload", "evict": {"nodes": ["a", "zz"], "edges": ["nope"]}})));
+    let p = payload(&mut plain);
+    assert_eq!(p["evicted"], json!({"nodes": 1, "edges": 0}), "{p}");
+}

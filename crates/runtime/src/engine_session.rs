@@ -2487,8 +2487,16 @@ impl EngineSession {
         // would leave the boundary describing what is no longer there (the writes belong to the store adapter, step 7; the expansion of step 4 is the only merge), so none is applied.
         // Provisional (ADR 0049 section 3): a payload that says what it loaded fills the content cache of the session (the answer to a
         // property demand); the store is not written.
-        let cache_fill =
-            v["op"].as_str() == Some("payload") && v.get("loaded").is_some_and(|l| !l.is_null());
+        // Only that: `op`, `set` and `loaded` (the host's answer to a demand), and not `loaded: {complete: true}`, which ends the
+        // tracking. `unset`, `clear`, `dropKeys` and `evict` stay refused.
+        let cache_fill = v["op"].as_str() == Some("payload")
+            && v.get("loaded").is_some_and(|l| {
+                l.is_object() && l.get("complete").and_then(Value::as_bool) != Some(true)
+            })
+            && v.as_object().is_some_and(|m| {
+                m.keys()
+                    .all(|k| matches!(k.as_str(), "op" | "set" | "loaded"))
+            });
         if let Some(error) = self
             .scope_write_refusal(v["op"].as_str())
             .filter(|_| !cache_fill)

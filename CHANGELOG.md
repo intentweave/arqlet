@@ -12,6 +12,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   recently read elements go (a payload change `{evict: {nodes, edges}}`, in the change log; ties by side and id, the same on every
   platform) until the payload is within the budget; a later read demands the properties again. The structure is not touched. `memory`
   reports `payload: {bytes, budget, evicted}` apart. Not yet: a payload revision independent of the content revision (an overlay).
+  **Behaviour change for hosts:** a scope-session `query` with `demand: {structure: true}` over content that loads on demand
+  (`payload` with `loaded`) now answers a property demand (`error: "demand"` with `columns` and `rows`) where it used to read every
+  unloaded property as null and answer rows from that; a host that loads on demand and sends `demand.structure` must serve it, as
+  it does for a query without `demand`. A scope session accepts a `payload` only as the answer to a demand (`op`, `set` and
+  `loaded` and nothing else; not `loaded: {complete: true}`); `unset`, `clear`, `dropKeys` and `evict` stay refused. A query whose
+  answer reads more payload than the budget keeps is answered and then evicted at once, so the next identical query demands it
+  again; reads through a range or ordered filter are stamped like any other (an on-demand session does not use property indexes).
 
 - **`GraphRead` returns its nodes and edges through associated types** (ADR 0048 stage 2, step 1; provisional). `node(at)` and
   `edge(at)` return `Self::NodeRef<'_>` and `Self::EdgeRef<'_>` (`Deref` to `Node` and `Edge`), so a compact graph can later answer

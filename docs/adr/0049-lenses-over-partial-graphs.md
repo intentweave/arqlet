@@ -132,6 +132,9 @@ If the structure is large, lens latency is the load time of the structure. It mu
 - **What eviction does.** One payload change `{evict: {nodes, edges}}` (logged, replayable): all properties of those elements go and
   they leave `loaded` (rows, id marks; a whole-column or kind mark gets them as exceptions), so a read demands them again. The
   structure, its revision and the layout are not touched. The content revision counts the change.
+- **An answer over the budget.** An answer that reads more payload than the budget keeps is still answered (the run is done);
+  its elements are evicted right after, oldest stamp first with ties by id, so the next identical query demands them again. Reads
+  through range or ordered filters are stamped like the others: a session that loads on demand uses no property index.
 - **Reported.** `memory` has `payload: {bytes, budget, evicted: {nodes, edges}}` beside `parts` (the portable bytes; `parts.content`
   is the heap and already in `total`). Between a host's load and the next answer the payload may exceed the budget; after each
   answer with rows it does not.

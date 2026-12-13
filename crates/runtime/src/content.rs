@@ -469,9 +469,11 @@ impl Loaded {
 
     /// Provisional (ADR 0049 section 3): the properties of the elements `ids` are gone (evicted): none of their keys is loaded
     /// any more, so a read of one demands it again. The whole-column and kind marks no longer vouch for them.
-    fn unload(&mut self, nodes: bool, ids: &[&str]) {
+    fn unload(&mut self, nodes: bool, ids: &[&str], held: impl Fn(&str) -> bool) {
         let side = self.side_mut(nodes);
         for id in ids {
+            // Only an element that held properties is an eviction.
+            side.evicted += u64::from(held(id));
             side.rows.remove(*id);
             side.read.remove(*id);
             for column in side.columns.values_mut() {
@@ -480,7 +482,6 @@ impl Loaded {
                     column.except.insert((*id).to_string());
                 }
             }
-            side.evicted += 1;
         }
     }
 
@@ -974,7 +975,8 @@ impl Content {
                     .and_then(Value::as_array)
                 {
                     let ids: Vec<&str> = ids.iter().filter_map(Value::as_str).collect();
-                    Arc::make_mut(l).unload(nodes, &ids);
+                    let side = self.side(nodes);
+                    Arc::make_mut(l).unload(nodes, &ids, |id| side.has(id));
                 }
             }
         }
@@ -1173,8 +1175,10 @@ impl Content {
             }
         } else {
             let mut next = self.clone();
+            // The marks first, as in the fast path: an eviction counts the elements that still hold properties.
+            let loaded = next.marks(v, graph)?;
             let changed = next.run(v, track)?;
-            next.loaded = next.marks(v, graph)?;
+            next.loaded = loaded;
             if changed {
                 next.revision = self
                     .revision
