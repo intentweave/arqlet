@@ -345,3 +345,35 @@ test('openScope passes autoPage through: an expansion over the threshold answers
   assert.equal(plain.page, undefined);
   assert.equal(plain.added.nodes, 2);
 });
+
+// Provisional (ADR 0049 section 3): display fields of a lens on a scope session whose payload loads on demand (`payloadBudget`).
+// The scope answers `ok` with the fields missing in the scene and a demand for them; the host loads them with `payload` and asks again.
+test('openScope with fields: missing and demanded, then loaded with payload and asked again', {skip}, async () => {
+  const engine = await loadEngine();
+  const session = createSession(engine);
+  const fields = {nodes: {fn: ['owner']}, edges: {calls: ['cost']}};
+  const opened = await session.openScopeWith(scope, host(engine).loadBlocks, {revision, fields, payloadBudget: 1_000_000});
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+  const scene = await session.scene();
+  assert.ok(scene.nodes.length > 0 && scene.routes.length > 0);
+  assert.deepEqual(scene.nodes.map(n => n.fields?.missing), scene.nodes.map(() => ['owner']));
+  assert.ok(scene.routes.every(r => r.fields.missing.length === 1 && r.fields.missing[0] === 'cost'));
+  assert.ok(scene.nodes.every(n => Object.keys(n.fields.values).length === 0));
+  // The same ok answer demands what is missing, in the payload's shape.
+  const keys = opened.demand.columns.map(column => `${column.on}:${column.key}`).sort();
+  assert.deepEqual(keys, ['edges:cost', 'nodes:owner']);
+  assert.equal(typeof opened.demand.round, 'number');
+  assert.ok(opened.demandSize > 0);
+  // The host loads it, with the marks that say so, and asks the scene again.
+  const nodes = Object.fromEntries(scene.nodes.map(n => [n.id, {owner: `o-${n.id}`}]));
+  const edges = Object.fromEntries(scene.routes.map(r => [r.id, {cost: 7}]));
+  const loaded = await session.payload({set: {nodes, edges}, loaded: {columns: opened.demand.columns}});
+  assert.equal(loaded.ok, true, JSON.stringify(loaded));
+  const again = await session.scene({fields});
+  for (const node of again.nodes) assert.deepEqual(node.fields, {values: {owner: `o-${node.id}`}, missing: []});
+  for (const route of again.routes) assert.deepEqual(route.fields, {values: {cost: 7}, missing: []});
+  // Without fields, nothing is added to the scene.
+  const plain = createSession(engine);
+  await plain.openScopeWith(scope, host(engine).loadBlocks, {revision});
+  assert.ok((await plain.scene()).nodes.every(n => !('fields' in n)));
+});

@@ -131,3 +131,39 @@ test('openScope passes the payload budget on', async () => {
   await session.openScope({kind: 'subtree', root: 'a'});
   assert.equal(seen.filter(r => r.request.op === 'openScope')[1].request.payloadBudget, undefined);
 });
+
+test('the scope methods pass the display fields on, and only when given', async () => {
+  const {run, seen, release} = stub();
+  release();
+  const session = createSession(run);
+  await session.import({nodes: [], edges: []});
+  const fields = {nodes: {fn: ['owner']}, edges: {calls: ['weight']}};
+  await session.openScope({kind: 'subtree', root: 'a'}, {fields});
+  await session.expandScope({}, {fields});
+  await session.refreshScope(2, {}, {fields});
+  for (const op of ['openScope', 'expandScope', 'refreshScope']) {
+    assert.deepEqual(seen.find(r => r.request.op === op).request.fields, fields, op);
+  }
+  seen.length = 0;
+  await session.openScope({kind: 'subtree', root: 'a'});
+  await session.expandScope();
+  await session.refreshScope(3);
+  assert.equal(seen.length, 3);
+  for (const {request} of seen) assert.ok(!('fields' in request), request.op);
+});
+
+test('scene passes the display fields on, is not cached with them, and sends none otherwise', async () => {
+  const {run, seen, release} = stub();
+  release();
+  const session = createSession(run);
+  await session.import({nodes: [], edges: []});
+  const fields = {nodes: {fn: ['owner']}};
+  await session.scene({fields});
+  await session.scene({fields});
+  await session.scene();
+  const scenes = seen.filter(r => r.request.op === 'scene').map(r => r.request);
+  assert.equal(scenes.length, 3);
+  assert.deepEqual(scenes[0].fields, fields);
+  assert.deepEqual(scenes[1].fields, fields);
+  assert.ok(!('fields' in scenes[2]));
+});

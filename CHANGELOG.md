@@ -14,6 +14,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   view's under-count (23.7 against 31.6 MB live) has no missing part: no field of the snapshot beyond the counted ones holds more than a few bytes, the
   difference is in the JSON-length stand-ins of `layeredPlans` and `snapshotRest`. Also: the first view's peak and where it comes from
   (`benchmarks/results/first-view-rss-20261213.md`; measured, not changed).
+- **The engine-client forwards the display fields of a lens** (ADR 0049 section 3, #681 follow-up; provisional). `openScope`,
+  `expandScope`, `refreshScope` (and their `...With` forms) take `fields` in their init, and `session.scene({fields})` asks the scene
+  with them (not cached). The `ok` answer of a scope method carries `demand` and `demandSize` for what the scene marks `missing`; the
+  client does not load it: the host loads with `payload` and asks again. Without `fields` nothing is sent.
+
 - **`session.openScope` passes `payloadBudget` on** (#662 follow-up). The engine-client declared `payloadBudget` in
   `session.d.ts` but did not send it; a scope opened through the client was unbounded. Now forwarded as given.
 

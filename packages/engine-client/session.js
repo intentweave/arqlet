@@ -210,7 +210,9 @@ const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'import', 'loa
 const SCOPE_FIELDS = ['scope', 'scopeKey', 'storeRevision', 'completeness', 'stubs', 'boundary', 'boundaryCounts', 'reparented',
   'rounds', 'expanded', 'added', 'page', 'refreshed', 'changed', 'previousStoreRevision', 'diff', 'released',
   // The budget a scope was opened with and what an eviction under it did (#618): kept in every answer that has them.
-  'budget', 'scopeSize', 'evicted', 'absent'];
+  'budget', 'scopeSize', 'evicted', 'absent',
+  // Display fields (ADR 0049 section 3): what the scene marks missing, demanded in the same ok answer.
+  'demand', 'demandSize'];
 const scopeFieldsOf = answer => Object.fromEntries(SCOPE_FIELDS.filter(key => answer[key] !== undefined).map(key => [key, answer[key]]));
 // The most rounds `openScopeWith` and `expandScopeWith` take by default: a scope of `h` hops needs `h + 1` (at most 17).
 const DEFAULT_MAX_ROUNDS = 20;
@@ -741,9 +743,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       round = answer.demand.round;
     }
   };
-  const scopeRequest = (op, body, {blocks, round, maxDemand, revision, storeRevision}) => ({op, ...body,
+  const scopeRequest = (op, body, {blocks, round, maxDemand, revision, storeRevision, fields}) => ({op, ...body,
     ...(blocks?.length ? {blocks} : {}), ...(round !== undefined ? {round} : {}), ...(maxDemand !== undefined ? {maxDemand} : {}),
-    ...(revision !== undefined ? {revision} : {}), ...(storeRevision !== undefined ? {storeRevision} : {})});
+    ...(revision !== undefined ? {revision} : {}), ...(storeRevision !== undefined ? {storeRevision} : {}), ...(fields ? {fields} : {})});
   const openScope = (scope, init = {}) => {
     const {options, layout, scene, budget, payloadBudget, autoPage, signal} = init;
     if (!resident) return Promise.resolve({ok: false, error: 'openScope needs a resident session'});
@@ -1320,14 +1322,20 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     filter(hide = {}) { return change({op: 'filter', hide}); },
 
     /** The scene (drawing) of the current snapshot, computed once per snapshot. */
-    async scene() {
+    async scene({fields} = {}) {
       const current = snapshot;
       if (!current) throw Error('Nothing imported yet.');
       // A pending layout is made first (the state the host holds then moves on): never the scene of an older drawing.
       if (current.layoutPending) {
         const laid = await this.layout();
         if (!laid.ok) throw Error(laid.error);
-        return this.scene();
+        return this.scene({fields});
+      }
+      // Display fields (ADR 0049 section 3) depend on what is loaded: asked every time, never cached.
+      if (fields) {
+        const answer = await call({op: 'scene', snapshot: current, fields});
+        if (!answer.ok) throw Error(answer.error);
+        return answer.scene;
       }
       const known = scenes.get(current);
       if (known) return known;
