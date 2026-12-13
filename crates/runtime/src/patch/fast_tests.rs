@@ -4,7 +4,7 @@ use super::incremental::tests::{assert_node_lookups, assert_structure_is_whole};
 use super::project_delta::{MADE, SHARED};
 use super::{patch_snapshot_in_place, patch_snapshot_whole};
 use crate::{import_graph_with, structured};
-use arqlet_model::{GraphPatch, LayoutOptions, Snapshot};
+use arqlet_model::{GraphPatch, Hidden, LayoutOptions, Snapshot};
 use serde_json::{json, Value};
 
 struct Rng(u64);
@@ -892,4 +892,135 @@ fn copy_patches_give_the_answers_of_the_whole_path() {
     copy_stream(0, 7, 100);
     copy_stream(0, 8, 100);
     copy_stream(20, 11, 60);
+}
+
+type Between = fn(&Snapshot) -> Result<Snapshot, String>;
+
+fn to_json(s: &Snapshot) -> String {
+    serde_json::to_string(s).unwrap()
+}
+
+/// #580: a view operation between copy patches (it gives a new layout version, or other collapsed ids, or other options)
+/// does not let a later patch continue a projection that is not its own: the answers stay those of the whole path.
+fn copy_stream_between(between: Between, seed: u64) {
+    let mut cur = start_with(20, true);
+    let mut reference = start_with(20, true);
+    let mut ids: Vec<String> = cur
+        .source_graph
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .map(|n| n.id.clone())
+        .collect();
+    let mut rng = Rng(seed);
+    let mut applied = 0;
+    for step in 0..60 {
+        if step % 15 == 7 {
+            let (a, b) = (between(&cur), between(&reference));
+            assert_eq!(a.is_ok(), b.is_ok(), "step {step}: the view operation");
+            if let (Ok(a), Ok(b)) = (a, b) {
+                assert_eq!(to_json(&a), to_json(&b), "step {step}: the view operation");
+                (cur, reference) = (a, b);
+                applied += 1;
+            }
+        }
+        let patch = patch_of(write(&mut rng, &mut ids, step));
+        let (r, l) = (cur.revision, cur.layout_version);
+        match (
+            super::patch_snapshot(&cur, r, l, &patch),
+            patch_snapshot_whole(&reference, r, l, &patch),
+        ) {
+            (Ok(a), Ok(b)) => {
+                assert_eq!(to_json(&a), to_json(&b), "step {step}: the answers differ");
+                (cur, reference) = (a, b);
+            }
+            (Err(a), Err(b)) => assert_eq!(a, b, "step {step}"),
+            (a, b) => panic!("step {step}: one path refuses, the other does not: {a:?} {b:?}"),
+        }
+    }
+    assert!(applied >= 3, "the view operation ran {applied} times");
+}
+
+fn toggle(s: &Snapshot) -> Result<Snapshot, String> {
+    crate::toggle_container(s, s.revision, s.layout_version, "p3")
+}
+
+fn filter(s: &Snapshot) -> Result<Snapshot, String> {
+    let hide = Hidden {
+        node_kinds: vec!["dir".into()],
+        ..Default::default()
+    };
+    crate::filter::filter_view(s, s.revision, s.layout_version, hide)
+}
+
+fn configure(s: &Snapshot) -> Result<Snapshot, String> {
+    let lift = s.revision % 2 == 0;
+    crate::configure_snapshot(s, s.revision, s.layout_version, &json!({"liftEdges": lift}))
+}
+
+#[test]
+fn copy_patches_after_a_toggle_a_filter_or_a_configure() {
+    copy_stream_between(toggle, 21);
+    copy_stream_between(filter, 22);
+    copy_stream_between(configure, 23);
+}
+
+/// #580: two different patches from one snapshot (the stored projection is read by both and written by neither), then one more
+/// patch from each result, answer as the whole path does.
+#[test]
+fn copy_patches_branching_from_one_snapshot() {
+    for communities in [0, 20] {
+        let mut cur = start_with(communities, true);
+        let mut ids: Vec<String> = cur
+            .source_graph
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .map(|n| n.id.clone())
+            .collect();
+        let mut rng = Rng(40 + communities as u64);
+        let mut step = 0;
+        for round in 0..12 {
+            let reference = cur.clone();
+            let mut branches = Vec::new();
+            for _ in 0..2 {
+                let mut own = ids.clone();
+                let first = patch_of(write(&mut rng, &mut own, step));
+                step += 1;
+                let (r, l) = (cur.revision, cur.layout_version);
+                let (a, b) = (
+                    super::patch_snapshot(&cur, r, l, &first),
+                    patch_snapshot_whole(&reference, r, l, &first),
+                );
+                match (a, b) {
+                    (Ok(a), Ok(b)) => {
+                        assert_eq!(to_json(&a), to_json(&b), "round {round}: first patch");
+                        let second = patch_of(write(&mut rng, &mut own, step));
+                        step += 1;
+                        let (r, l) = (a.revision, a.layout_version);
+                        match (
+                            super::patch_snapshot(&a, r, l, &second),
+                            patch_snapshot_whole(&b, r, l, &second),
+                        ) {
+                            (Ok(c), Ok(d)) => {
+                                assert_eq!(to_json(&c), to_json(&d), "round {round}: second patch");
+                            }
+                            (Err(x), Err(y)) => assert_eq!(x, y, "round {round}"),
+                            (x, y) => panic!("round {round}: {x:?} {y:?}"),
+                        }
+                        branches.push((a, own));
+                    }
+                    (Err(x), Err(y)) => assert_eq!(x, y, "round {round}"),
+                    (x, y) => panic!("round {round}: {x:?} {y:?}"),
+                }
+            }
+            // Go on from the first branch.
+            if let Some((next, own)) = branches.into_iter().next() {
+                cur = next;
+                ids = own;
+            }
+        }
+    }
 }
