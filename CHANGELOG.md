@@ -19,6 +19,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `loaded` and nothing else; not `loaded: {complete: true}`); `unset`, `clear`, `dropKeys` and `evict` stay refused. A query whose
   answer reads more payload than the budget keeps is answered and then evicted at once, so the next identical query demands it
   again; reads through a range or ordered filter are stamped like any other (an on-demand session does not use property indexes).
+- **A session without an engine session reuses clusters only when the detection options are the same** (#265). `createOverviewSession`
+  (non-resident) took `communityAlgorithm` and `communityResolution` out of its decision to continue on the last clusters, which the
+  engine's hierarchy key includes; a request that changed only one continued as if the clusters were the same. It is now refused as
+  for any other cluster option (`The clusters changed since the last overview; lay out without start.`). The defaults written out
+  (`louvain`, 1) count as unset. Documented: a small `workBudget` can make the engine rebuild where the client converts.
 
 - **The open batch counts in the session's weight, and a batch can be limited** (#509; provisional, opt-in). The overlay of a
   batch (touched entities, payloads, net change) is part of `heap_estimate`, so the session store's and the shared book's byte limit
@@ -28,18 +33,24 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   has a new field. `session.batch.begin({maxWrites, maxBytes})` in `@arqlet/engine-client`.
 - **`GraphRead` returns its nodes and edges through associated types** (ADR 0048 stage 2, step 1; provisional). `node(at)` and
   `edge(at)` return `Self::NodeRef<'_>` and `Self::EdgeRef<'_>` (`Deref` to `Node` and `Edge`), so a compact graph can later answer
-  by value. The flat types and the wrappers return `&Node` and `&Edge` as before. `LendingRead` (new, provisional) lends a borrowed
-  id where a `&str` must outlive the call (`ModelStore` as a `GraphStore`); `ids::Table` takes ids through `Fn(usize) -> S` with
-  `S: Deref<Target = str>`. No answer changes. **Upgrading:** an implementer of `GraphRead` outside this workspace adds
-  `type NodeRef<'a> = &'a Node where Self: 'a;` and `type EdgeRef<'a> = &'a Edge where Self: 'a;`. The entry points of
-  `arqlet-query-json` (`run`, `run_partial`, `run_stoppable`, the `write` and `run_indexed` functions) and `ModelStore` as a
-  `GraphStore` (with `node_id` and `edge_id`) now require `LendingRead`: such an implementer also implements it (`node_lent` and
-  `edge_lent`, returning `&self.nodes[at]` and `&self.edges[at]` or the equivalent).
+  by value. The flat types and the wrappers return `&Node` and `&Edge` as before. `ids::Table` takes ids through `Fn(usize) -> S`
+  with `S: Deref<Target = str>`. No answer changes. **Upgrading:** an implementer of `GraphRead` outside this workspace adds
+  `type NodeRef<'a> = &'a Node where Self: 'a;` and `type EdgeRef<'a> = &'a Edge where Self: 'a;`.
 - **`GraphRead`: the iterators yield the associated types; `CompactGraph` is a `GraphRead`** (ADR 0048 stage 2, PR 2; provisional).
   `node_iter`, `edge_iter` and their `_from` forms yield `Self::NodeRef<'_>` and `Self::EdgeRef<'_>` instead of `&Node` and
   `&Edge`: for every flat or chunked type that is the same type, so callers and implementers that name `&Node` keep compiling.
-  `CompactGraph` implements `GraphRead` with owned `CompactNode` and `CompactEdge` (decoded, `Deref`); it does not implement
-  `LendingRead`. Nothing is wired into a session: no answer changes.
+  `CompactGraph` implements `GraphRead` with owned `CompactNode` and `CompactEdge` (decoded, `Deref`). Nothing is wired into a session: no answer changes.
+- **`GraphStore` lends labels and ids as `Cow<str>`; `ModelStore` and `arqlet-query-json` take any `GraphRead`, `CompactGraph` included**
+  (ADR 0048 stage 2, PR 3; provisional; API change of the published `arqlet-query`, `arqlet-query-model` and `arqlet-query-json`).
+  `GraphStore::node_label` and `edge_type` return `Cow<'_, str>` (borrowed from a store that holds the string, owned from one that
+  decodes it), and so do `ModelStore::node_id` and `edge_id`. `GraphRead` gains four methods with default bodies (`node_id_str`,
+  `edge_id_str`, `node_kind_str`, `edge_kind_str`; the flat and chunked types and the wrappers borrow, `CompactGraph` borrows kinds
+  and decodes ids). `LendingRead` (and its `node_lent` and `edge_lent`) is gone. No answer changes: a `ModelStore` over
+  `CompactGraph::build` of a graph answers every oracle case as over the flat graph. **Upgrading:** an implementer of
+  `GraphStore` changes `fn node_label(&self, n: NodeId) -> &str` to `-> Cow<'_, str>` (and `edge_type` likewise), returning
+  `Cow::from(the_str)` (or `.into()`); a caller that needs a `&str` takes `&*store.node_label(n)`; a comparison with a `String`
+  compares with `.as_str()`. Code that bounded a generic reader by `LendingRead` (the entry points of `arqlet-query-json`, `ModelStore`)
+  bounds it by `GraphRead`. A `GraphRead` implementer needs nothing (the defaults clone) and may override the four methods to borrow.
 
 ## 0.16.0 — 2026-12-12
 

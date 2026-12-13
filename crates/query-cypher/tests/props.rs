@@ -43,8 +43,8 @@ impl GraphStore for Graph {
     fn node_count(&self) -> usize {
         self.labels.len()
     }
-    fn node_label(&self, n: NodeId) -> &str {
-        self.labels[n.0 as usize]
+    fn node_label(&self, n: NodeId) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::from(self.labels[n.0 as usize])
     }
     fn node_property(&self, n: NodeId, key: &str) -> Value {
         let i = n.0 as usize;
@@ -58,8 +58,8 @@ impl GraphStore for Graph {
     fn edge_count(&self) -> usize {
         self.edges.len()
     }
-    fn edge_type(&self, e: EdgeId) -> &str {
-        self.edges[e.0 as usize].0
+    fn edge_type(&self, e: EdgeId) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::from(self.edges[e.0 as usize].0)
     }
     fn edge_property(&self, e: EdgeId, key: &str) -> Value {
         match key {
