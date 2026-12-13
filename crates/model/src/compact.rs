@@ -442,7 +442,7 @@ impl std::ops::Deref for CompactEdge {
 }
 
 /// Reads by position. `node`, `edge` and the iterators decode (one `Node` or `Edge` allocated per item, which is the cost of not
-/// holding them); the column methods answer from the columns without decoding. Not `LendingRead`: a compact list cannot lend a `&str`.
+/// holding them); the column methods answer from the columns without decoding. Ids come out owned (`Cow::Owned`), kinds borrowed from the kind tables.
 impl crate::read::GraphRead for CompactGraph {
     type NodeRef<'a> = CompactNode;
     type EdgeRef<'a> = CompactEdge;
@@ -484,6 +484,18 @@ impl crate::read::GraphRead for CompactGraph {
     }
     fn with_edge_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
         CompactGraph::with_edge_id(self, at, f)
+    }
+    fn node_id_str(&self, at: usize) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Owned(CompactGraph::node_id(self, at))
+    }
+    fn edge_id_str(&self, at: usize) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Owned(self.with_edge_id(at, str::to_string))
+    }
+    fn node_kind_str(&self, at: usize) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(&self.node_kinds[self.node_kind[at] as usize])
+    }
+    fn edge_kind_str(&self, at: usize) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(&self.edge_kinds[self.edge_kind[at] as usize])
     }
 }
 

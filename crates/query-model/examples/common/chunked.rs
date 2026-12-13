@@ -1,6 +1,5 @@
 //! Shared by the two measurement drivers of #521 step (d2) (`chunked_access`, native; `chunked_access_wasm`, the same operations
 //! in a WASM module that Node times): the graph, the lists in chunks of K entries, and the operations measured.
-use arqlet_model::read::LendingRead;
 use arqlet_model::{Edge, Graph, GraphRead, Node};
 use arqlet_query::{Direction, EdgeId, GraphStore, NodeId};
 use arqlet_query_model::{ModelIndex, ModelStore, Payload};
@@ -103,14 +102,17 @@ impl<const K: usize> GraphRead for Chunks<K> {
     fn address(&self) -> usize {
         self as *const Self as usize
     }
-}
-
-impl<const K: usize> LendingRead for Chunks<K> {
-    fn node_lent(&self, at: usize) -> &Node {
-        &self.nodes[at]
+    fn node_id_str(&self, at: usize) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(&self.nodes[at].id)
     }
-    fn edge_lent(&self, at: usize) -> &Edge {
-        &self.edges[at]
+    fn edge_id_str(&self, at: usize) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(&self.edges[at].id)
+    }
+    fn node_kind_str(&self, at: usize) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(&self.nodes[at].kind)
+    }
+    fn edge_kind_str(&self, at: usize) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(&self.edges[at].kind)
     }
 }
 
@@ -138,7 +140,7 @@ pub fn ops_of(op: usize, nodes: usize, edges: usize, probes: usize, names: usize
 }
 
 /// One run of measure `op` over `graph` with its `index`; a checksum of what it read, so that nothing is optimised away.
-pub fn run_op<G: LendingRead>(
+pub fn run_op<G: GraphRead>(
     op: usize,
     graph: &G,
     index: &ModelIndex,

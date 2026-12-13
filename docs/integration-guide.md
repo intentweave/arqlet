@@ -352,7 +352,9 @@ answer alone.
 
 `bundle: true` draws the leaving edges of one inner node to one stand-in, of one kind and direction, as one edge whose
 `weight` is the sum of theirs, for a cluster with many leaving edges: fewer routes, each weighted. The graph then differs
-from `structuredExcerpt`'s. Provisional, as the overview.
+from `structuredExcerpt`'s. With `edgeIds` the bundled edge keeps only the first input edge's id, so `overviewTrace` and
+`overviewNeighbourhood` paths cannot be mapped onto the other edges of the bundle (do not bundle where they are mapped).
+Provisional, as the overview.
 
 ### Overview into scene into SVG, one view (provisional)
 
@@ -686,7 +688,9 @@ answer (with their parents) does, and the answer reports `continuation`. Without
 of that answer, which the session keeps: the arrays must have its length, and a different length is refused (`Overview
 start x has N values for M nodes; it must come from the same graph`). `createOverviewSession` without a resident session
 does the same: it converts them to places by id (and answers without `continuation`, as the resident session does) or
-refuses with that error. Other cluster options than the last answer's cluster again anew, in both. A plain `dispatch`
+refuses with that error. A typed-array `start.x` after such a continuation works in a non-resident session and with
+`columns`; a resident session without `columns` fails on it (JSON turns typed arrays into objects), so send plain arrays
+there. Other cluster options than the last answer's cluster again anew, in both. A plain `dispatch`
 request with a graph and `x`, `y`, `r` has no earlier clusters: they apply to the clustering of that graph. Entries of
 `start.nodes` accept `x`, `y`, `r` and `parent` only; any other key is refused (`Overview start nodes <id> has an unknown
 key`), as the typed `OverviewPlace` does.

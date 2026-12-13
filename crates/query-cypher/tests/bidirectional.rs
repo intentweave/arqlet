@@ -62,8 +62,8 @@ impl GraphStore for Csr {
     fn node_count(&self) -> usize {
         self.nodes
     }
-    fn node_label(&self, _: NodeId) -> &str {
-        "N"
+    fn node_label(&self, _: NodeId) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::from("N")
     }
     fn node_property(&self, node: NodeId, key: &str) -> Value {
         match key {
@@ -84,8 +84,8 @@ impl GraphStore for Csr {
     fn edge_count(&self) -> usize {
         self.edges.len()
     }
-    fn edge_type(&self, edge: EdgeId) -> &str {
-        self.edges[edge.0 as usize].2
+    fn edge_type(&self, edge: EdgeId) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::from(self.edges[edge.0 as usize].2)
     }
     fn edge_property(&self, _: EdgeId, _: &str) -> Value {
         Value::Null

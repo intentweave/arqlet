@@ -936,8 +936,8 @@ mod tests {
         fn node_count(&self) -> usize {
             0
         }
-        fn node_label(&self, _: crate::value::NodeId) -> &str {
-            ""
+        fn node_label(&self, _: crate::value::NodeId) -> std::borrow::Cow<'_, str> {
+            std::borrow::Cow::from("")
         }
         fn node_property(&self, _: crate::value::NodeId, _: &str) -> Value {
             Value::Null
@@ -945,8 +945,8 @@ mod tests {
         fn edge_count(&self) -> usize {
             0
         }
-        fn edge_type(&self, _: crate::value::EdgeId) -> &str {
-            ""
+        fn edge_type(&self, _: crate::value::EdgeId) -> std::borrow::Cow<'_, str> {
+            std::borrow::Cow::from("")
         }
         fn edge_property(&self, _: crate::value::EdgeId, _: &str) -> Value {
             Value::Null

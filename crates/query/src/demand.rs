@@ -463,7 +463,7 @@ impl GraphStore for Watching<'_> {
     fn node_count(&self) -> usize {
         self.inner.node_count()
     }
-    fn node_label(&self, node: NodeId) -> &str {
+    fn node_label(&self, node: NodeId) -> std::borrow::Cow<'_, str> {
         self.inner.node_label(node)
     }
     fn node_property(&self, node: NodeId, key: &str) -> Value {
@@ -481,7 +481,7 @@ impl GraphStore for Watching<'_> {
     fn edge_count(&self) -> usize {
         self.inner.edge_count()
     }
-    fn edge_type(&self, edge: EdgeId) -> &str {
+    fn edge_type(&self, edge: EdgeId) -> std::borrow::Cow<'_, str> {
         self.inner.edge_type(edge)
     }
     fn edge_property(&self, edge: EdgeId, key: &str) -> Value {
