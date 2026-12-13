@@ -356,14 +356,19 @@ pub fn length(route: &Route) -> f64 {
 }
 type Score = (usize, usize, usize, f64);
 
-fn score(route: &Probe, obstacles: &[&Outline], earlier: &[Probe]) -> Score {
+fn score(route: &Probe, obstacles: &[&Outline], grid: &RouteGrid, near: &mut Vec<usize>) -> Score {
+    grid.near(&route.points, near);
     (
         obstacles
             .iter()
             .filter(|o| hits_outline_probe(route, o))
             .count(),
-        earlier.iter().filter(|r| shares_probe(route, r)).count(),
-        earlier.iter().filter(|r| crosses_probe(route, r)).count(),
+        near.iter()
+            .filter(|s| shares_probe(route, &grid.probe(**s)))
+            .count(),
+        near.iter()
+            .filter(|s| crosses_probe(route, &grid.probe(**s)))
+            .count(),
         length(route) + 4. * route.points.len() as f64,
     )
 }
@@ -373,7 +378,8 @@ fn score(route: &Probe, obstacles: &[&Outline], earlier: &[Probe]) -> Score {
 fn better_score(
     route: &Probe,
     obstacles: &[&Outline],
-    earlier: &[Probe],
+    grid: &RouteGrid,
+    near: &mut Vec<usize>,
     limit: &Score,
 ) -> Option<Score> {
     let mut hit = 0;
@@ -385,9 +391,10 @@ fn better_score(
             }
         }
     }
+    grid.near(&route.points, near);
     let mut shared = 0;
-    for r in earlier {
-        if shares_probe(route, r) {
+    for r in near.iter() {
+        if shares_probe(route, &grid.probe(*r)) {
             shared += 1;
             if hit == limit.0 && shared > limit.1 {
                 return None;
@@ -395,8 +402,8 @@ fn better_score(
         }
     }
     let mut crossed = 0;
-    for r in earlier {
-        if crosses_probe(route, r) {
+    for r in near.iter() {
+        if crosses_probe(route, &grid.probe(*r)) {
             crossed += 1;
             if hit == limit.0 && shared == limit.1 && crossed > limit.2 {
                 return None;
@@ -407,6 +414,163 @@ fn better_score(
     let candidate = (hit, shared, crossed, total);
     (candidate < *limit).then_some(candidate)
 }
+
+/// The routes that occupy space while one edge is routed. The routes lie in a uniform grid by the boxes of their segments,
+/// so a candidate is tested only against the routes that share a cell with one of its segments (the first lens spent a
+/// quarter of its layout testing every candidate against every other route). The test of a pair stays the exact one
+/// (`shares_probe`, `crosses_probe`); the grid only leaves out routes that cannot qualify, so every count is the one over
+/// all routes. The boxes are widened by `EPS`, the tolerance of the tests of a pair.
+struct RouteGrid {
+    routes: Vec<Route>,
+    bounds: Vec<Bounds>,
+    active: Vec<bool>,
+    /// The stamp of the last query that listed a route (one list per query without repeats).
+    seen: Vec<std::cell::Cell<u64>>,
+    stamp: std::cell::Cell<u64>,
+    cells: Vec<Vec<u32>>,
+    /// Routes with a segment over too many cells: listed for every query.
+    always: Vec<u32>,
+    origin: [f64; 2],
+    cell: [f64; 2],
+}
+
+/// Cells per axis of a `RouteGrid`.
+const GRID: usize = 128;
+/// A segment over more cells than this puts its route on the `always` list.
+const GRID_WIDE: usize = 1024;
+
+impl RouteGrid {
+    /// A grid over the finite points of `extent_of` (the routes themselves are added with `insert`).
+    fn new<'a>(extent_of: impl Iterator<Item = &'a Route>) -> Self {
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for route in extent_of {
+            for p in &route.points {
+                if p.x.is_finite() && p.y.is_finite() {
+                    lo = [lo[0].min(p.x), lo[1].min(p.y)];
+                    hi = [hi[0].max(p.x), hi[1].max(p.y)];
+                }
+            }
+        }
+        if lo[0] > hi[0] {
+            lo = [0.; 2];
+            hi = [1.; 2];
+        }
+        RouteGrid {
+            routes: Vec::new(),
+            bounds: Vec::new(),
+            active: Vec::new(),
+            seen: Vec::new(),
+            stamp: std::cell::Cell::new(0),
+            cells: vec![Vec::new(); GRID * GRID],
+            always: Vec::new(),
+            origin: lo,
+            cell: [
+                (hi[0] - lo[0]).max(1.) / GRID as f64,
+                (hi[1] - lo[1]).max(1.) / GRID as f64,
+            ],
+        }
+    }
+
+    fn cell_of(&self, axis: usize, v: f64) -> usize {
+        let t = ((v - self.origin[axis]) / self.cell[axis]).floor();
+        if t.is_nan() {
+            0
+        } else {
+            t.clamp(0., (GRID - 1) as f64) as usize
+        }
+    }
+
+    /// The cell ranges `[x0, x1, y0, y1]` of a segment's box, widened by `EPS`.
+    fn range(&self, a: &Point, b: &Point) -> [usize; 4] {
+        [
+            self.cell_of(0, a.x.min(b.x) - EPS),
+            self.cell_of(0, a.x.max(b.x) + EPS),
+            self.cell_of(1, a.y.min(b.y) - EPS),
+            self.cell_of(1, a.y.max(b.y) + EPS),
+        ]
+    }
+
+    /// Adds a route and returns its slot.
+    fn insert(&mut self, route: Route) -> usize {
+        let slot = self.routes.len();
+        let id = u32::try_from(slot).expect("fewer than 2^32 routes");
+        let mut wide = false;
+        for w in route.points.windows(2) {
+            let [x0, x1, y0, y1] = self.range(&w[0], &w[1]);
+            if (x1 + 1).saturating_sub(x0) * (y1 + 1).saturating_sub(y0) > GRID_WIDE {
+                wide = true;
+                continue;
+            }
+            for cy in y0..=y1 {
+                for cx in x0..=x1 {
+                    let cell = &mut self.cells[cy * GRID + cx];
+                    if cell.last() != Some(&id) {
+                        cell.push(id);
+                    }
+                }
+            }
+        }
+        if wide {
+            self.always.push(id);
+        }
+        self.bounds.push(route_bounds(&route));
+        self.routes.push(route);
+        self.active.push(true);
+        self.seen.push(std::cell::Cell::new(0));
+        slot
+    }
+
+    /// The route no longer occupies space (its entries in the cells stay and are skipped).
+    fn deactivate(&mut self, slot: usize) {
+        self.active[slot] = false;
+    }
+
+    fn probe(&self, slot: usize) -> Probe<'_> {
+        Probe {
+            route: &self.routes[slot],
+            bounds: self.bounds[slot],
+        }
+    }
+
+    /// The routes in use.
+    fn active_routes(&self) -> impl Iterator<Item = &Route> {
+        self.routes
+            .iter()
+            .zip(&self.active)
+            .filter(|(_, on)| **on)
+            .map(|(route, _)| route)
+    }
+
+    /// Lists, once each, the routes in use that share a cell with a segment of `points`. Every route that shares a segment
+    /// with, or crosses, a route of these points is in the list.
+    fn near(&self, points: &[Point], out: &mut Vec<usize>) {
+        out.clear();
+        let stamp = self.stamp.get().wrapping_add(1);
+        self.stamp.set(stamp);
+        let mut take = |slot: u32| {
+            let s = slot as usize;
+            if self.active[s] && self.seen[s].get() != stamp {
+                self.seen[s].set(stamp);
+                out.push(s);
+            }
+        };
+        for w in points.windows(2) {
+            let [x0, x1, y0, y1] = self.range(&w[0], &w[1]);
+            for cy in y0..=y1 {
+                for cx in x0..=x1 {
+                    for slot in &self.cells[cy * GRID + cx] {
+                        take(*slot);
+                    }
+                }
+            }
+        }
+        for slot in &self.always {
+            take(*slot);
+        }
+    }
+}
+
 fn clean(mut route: Route) -> Route {
     route
         .points
@@ -1963,7 +2127,7 @@ fn best_route(
     rects: &BTreeMap<String, Rect>,
     parents: &NodeInfo<'_>,
     cache: &PassObstacles<'_>,
-    occupied: &[Probe],
+    grid: &RouteGrid,
     params: Params,
     counters: &mut channel::SearchCounters,
 ) -> Route {
@@ -2021,7 +2185,7 @@ fn best_route(
             obstacle_tracks(&cache.body[i], true, vertical, params, &mut small);
         }
         small.extend([a.min(b) - 24., a.max(b) + 24., (a + b) / 2.]);
-        for route in occupied {
+        for route in grid.active_routes() {
             for w in route.points.windows(2) {
                 if (vertical && (w[0].x - w[1].x).abs() < EPS)
                     || (!vertical && (w[0].y - w[1].y).abs() < EPS)
@@ -2167,16 +2331,11 @@ fn best_route(
             .filter(|i| !apart(&reach, &cache.body_box[**i]))
             .map(|i| &cache.body[*i]),
     );
-    let near: Vec<Probe> = occupied
-        .iter()
-        .filter(|p| !apart(&reach, &p.bounds))
-        .copied()
-        .collect();
-    let occupied = &near[..];
+    let mut near: Vec<usize> = Vec::new();
     let mut best = original.clone();
     let mut best_zone = in_zone(&best);
     counters.legacy_candidates += 1;
-    let mut best_score = score(&probe(&best), &obstacles, occupied);
+    let mut best_score = score(&probe(&best), &obstacles, grid, &mut near);
     for option in options {
         counters.legacy_candidates += 1;
         let zone = in_zone(&option);
@@ -2184,11 +2343,11 @@ fn best_route(
             continue;
         }
         if zone < best_zone {
-            best_score = score(&probe(&option), &obstacles, occupied);
+            best_score = score(&probe(&option), &obstacles, grid, &mut near);
             best_zone = zone;
             best = option;
         } else if let Some(candidate) =
-            better_score(&probe(&option), &obstacles, occupied, &best_score)
+            better_score(&probe(&option), &obstacles, grid, &mut near, &best_score)
         {
             best_score = candidate;
             best = option;
@@ -2211,53 +2370,32 @@ fn improve_pass(
     counters: &mut channel::SearchCounters,
 ) -> Result<Vec<Route>, channel::Stopped> {
     let edges: BTreeMap<_, _> = graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
-    let fixed_probes: Vec<Probe> = fixed.iter().map(probe).collect();
-    // The boxes of the routes are computed once, not for every edge.
-    let later_bounds: Vec<Bounds> = if reserve_later {
-        routes.iter().map(route_bounds).collect()
-    } else {
-        Vec::new()
-    };
+    // Occupied: the routes placed before, the fixed ones, and (second pass) the ones still to come.
+    let mut grid = RouteGrid::new(routes.iter().chain(fixed));
+    for route in fixed {
+        grid.insert(route.clone());
+    }
+    let mut later: Vec<usize> = Vec::new();
+    if reserve_later {
+        later = routes.iter().map(|r| grid.insert(r.clone())).collect();
+    }
     let mut result: Vec<Route> = Vec::new();
-    let mut result_bounds: Vec<Bounds> = Vec::new();
     for (index, original) in routes.iter().enumerate() {
         if stop() {
             return Err(channel::Stopped);
         }
-        // References only: copying whole routes for every candidate dominated the search cost.
-        let mut occupied: Vec<Probe> = result
-            .iter()
-            .zip(&result_bounds)
-            .map(|(route, bounds)| Probe {
-                route,
-                bounds: *bounds,
-            })
-            .collect();
-        occupied.extend(fixed_probes.iter().map(|p| Probe {
-            route: p.route,
-            bounds: p.bounds,
-        }));
         if reserve_later {
-            occupied.extend(
-                routes[index + 1..]
-                    .iter()
-                    .zip(&later_bounds[index + 1..])
-                    .map(|(route, bounds)| Probe {
-                        route,
-                        bounds: *bounds,
-                    }),
-            );
+            grid.deactivate(later[index]);
         }
         let edge = edges[original.id.as_str()];
-        if original.points.len() < 2 {
-            result_bounds.push(route_bounds(original));
-            result.push(original.clone());
-            continue;
-        }
-        let best = best_route(
-            original, edge, rects, parents, cache, &occupied, params, counters,
-        );
-        result_bounds.push(route_bounds(&best));
+        let best = if original.points.len() < 2 {
+            original.clone()
+        } else {
+            best_route(
+                original, edge, rects, parents, cache, &grid, params, counters,
+            )
+        };
+        grid.insert(best.clone());
         result.push(best);
     }
     Ok(result)
@@ -4274,6 +4412,8 @@ pub fn improve_subset_counted(
     let parents = parent_map(graph);
     let cache = PassObstacles::new(rects, &parents, params);
     let mut result = routes.to_vec();
+    let mut grid = RouteGrid::new(routes.iter());
+    let mut slots: Vec<usize> = routes.iter().map(|r| grid.insert(r.clone())).collect();
     for index in 0..result.len() {
         let original = result[index].clone();
         let Some(edge) = edges.get(original.id.as_str()) else {
@@ -4282,15 +4422,11 @@ pub fn improve_subset_counted(
         if !changed.contains(&original.id) || original.points.len() < 2 {
             continue;
         }
-        let occupied: Vec<Probe> = result
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != index)
-            .map(|(_, r)| probe(r))
-            .collect();
+        grid.deactivate(slots[index]);
         let best = best_route(
-            &original, edge, rects, &parents, &cache, &occupied, params, counters,
+            &original, edge, rects, &parents, &cache, &grid, params, counters,
         );
+        slots[index] = grid.insert(best.clone());
         result[index] = best;
     }
     result
@@ -4974,5 +5110,91 @@ mod search_corner_tests {
         let found = grid_route(&through, &[&outline], &[false], params, &mut at_limit);
         assert!(found.is_none());
         assert!(at_limit.legacy_grid_pops <= 1);
+    }
+}
+
+#[cfg(test)]
+mod route_grid_tests {
+    use super::*;
+
+    /// A seeded sequence (no dependency): the same routes on every platform.
+    fn next(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+
+    fn random_route(id: usize, state: &mut u64) -> Route {
+        fn at(state: &mut u64) -> f64 {
+            (next(state) % 60) as f64 * 10. + (next(state) % 3) as f64 * 5e-7
+        }
+        let mut points = vec![Point {
+            x: at(state),
+            y: at(state),
+        }];
+        for _ in 0..(2 + next(state) % 5) {
+            let last = points.last().unwrap().clone();
+            // Mostly axis-parallel segments, some diagonal ones, some long.
+            points.push(match next(state) % 5 {
+                0 => Point {
+                    x: at(state),
+                    y: at(state),
+                },
+                1 | 2 => Point {
+                    x: at(state),
+                    y: last.y,
+                },
+                _ => Point {
+                    x: last.x,
+                    y: at(state),
+                },
+            });
+        }
+        Route::new(&format!("r{id}"), points)
+    }
+
+    #[test]
+    fn the_grid_lists_every_route_that_shares_or_crosses() {
+        let mut state = 7_u64;
+        let routes: Vec<Route> = (0..300).map(|i| random_route(i, &mut state)).collect();
+        let mut grid = RouteGrid::new(routes.iter());
+        for r in &routes {
+            grid.insert(r.clone());
+        }
+        let mut near = Vec::new();
+        let mut hits = 0;
+        for i in 0..300 {
+            let candidate = random_route(1000 + i, &mut state);
+            let p = probe(&candidate);
+            grid.near(&candidate.points, &mut near);
+            let all_shared = routes
+                .iter()
+                .filter(|r| shares_probe(&p, &probe(r)))
+                .count();
+            let all_crossed = routes
+                .iter()
+                .filter(|r| crosses_probe(&p, &probe(r)))
+                .count();
+            let shared = near
+                .iter()
+                .filter(|s| shares_probe(&p, &grid.probe(**s)))
+                .count();
+            let crossed = near
+                .iter()
+                .filter(|s| crosses_probe(&p, &grid.probe(**s)))
+                .count();
+            assert_eq!((shared, crossed), (all_shared, all_crossed));
+            hits += all_shared + all_crossed;
+            let mut sorted = near.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(sorted.len(), near.len(), "a route is listed once");
+        }
+        assert!(hits > 100, "the test must see real shares and crossings");
+        // A route out of use is not listed.
+        grid.deactivate(0);
+        grid.near(&routes[0].points, &mut near);
+        assert!(!near.contains(&0));
     }
 }
