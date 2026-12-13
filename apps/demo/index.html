@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Arqlet: a guided tour (provisional)</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="demo.css">
+</head>
+<body>
+<header>
+  <h1>Arqlet</h1>
+  <p class="lede">An incremental layout engine for nested graphs with cycles, running here in your browser as WebAssembly. A guided tour in six steps.</p>
+  <p class="status-line"><span class="badge">Provisional</span> This is a bounded correctness prototype. Every capability shown is provisional; the page makes no performance claim. Engine <span id="engine-version">&hellip;</span>.</p>
+  <p id="small-screen" class="note">This page is made for a desktop screen. On a small screen the drawings are hard to read.</p>
+</header>
+<main>
+  <nav aria-label="Tour steps">
+    <ol id="steps"></ol>
+    <p class="hint">Keyboard: arrow keys or the buttons below go to the previous and next step.</p>
+  </nav>
+  <section id="stage" aria-labelledby="step-title">
+    <div class="stage-head">
+      <h2 id="step-title" tabindex="-1"></h2>
+      <span id="step-badge" class="badge" hidden>Provisional</span>
+    </div>
+    <p id="caption"></p>
+    <p id="limits" class="note"></p>
+    <div id="controls" role="group" aria-label="Views of this step"></div>
+    <div id="view" aria-busy="false">
+      <svg id="canvas" role="img" aria-labelledby="step-title" focusable="false"></svg>
+    </div>
+    <p id="summary" role="status" aria-live="polite"></p>
+    <details id="text-view" open>
+      <summary>Result as text</summary>
+      <div id="text"></div>
+    </details>
+    <p id="doc"></p>
+    <div class="pager">
+      <button id="prev" type="button">Previous step</button>
+      <button id="next" type="button">Next step</button>
+    </div>
+  </section>
+  <aside aria-labelledby="data-title">
+    <h2 id="data-title">Data</h2>
+    <dl id="dataset"></dl>
+  </aside>
+</main>
+<footer>
+  <p>Engine module <code id="module-name"></code>: <span id="module-size"></span>, built for size and served as it is built (one run of one build, not a benchmark; <a href="https://github.com/intentweave/arqlet/blob/main/benchmarks/results/demo-wasm-size-20261213.md">the record</a>). The engine runs in a worker, single-threaded, with no server and no request to a third party.</p>
+  <p><a href="notices.html">Notices and licences</a> &middot; <a href="https://github.com/intentweave/arqlet/blob/main/docs/adr/0047-public-demo-page.md">How this page is decided (ADR 0047)</a> &middot; <a href="https://github.com/intentweave/arqlet/blob/main/docs/comparison.md">Comparison with other engines (links only)</a></p>
+</footer>
+<script type="module" src="demo.js"></script>
+</body>
+</html>
