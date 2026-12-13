@@ -24,7 +24,7 @@ fn endpoint_bound(
     lane: &LaneReservation,
     start: bool,
     upper: bool,
-    joint: &JointSummary,
+    bends: &std::collections::HashMap<(&str, usize), (f64, f64)>,
     trials: &BTreeMap<String, Trial>,
 ) -> Result<f64, String> {
     let trial = trials
@@ -41,12 +41,10 @@ fn endpoint_bound(
     } else {
         lane.junction
     };
-    let bend = joint
-        .bends
-        .iter()
-        .find(|b| b.edge == lane.edge && b.section == section)
+    let bounds = bends
+        .get(&(lane.edge.as_str(), section))
         .ok_or_else(|| format!("Missing chain bend {}:{section}", lane.edge))?;
-    Ok(if upper { bend.bounds.1 } else { bend.bounds.0 })
+    Ok(if upper { bounds.1 } else { bounds.0 })
 }
 
 fn select(
@@ -61,6 +59,13 @@ fn select(
         ..Summary::default()
     };
     let mut orders = BTreeSet::new();
+    // The first bend of each (edge, section), as a linear search would find it.
+    let mut bends = std::collections::HashMap::new();
+    for b in &summary.probe_joint.bends {
+        bends
+            .entry((b.edge.as_str(), b.section))
+            .or_insert(b.bounds);
+    }
     for (index, witness) in summary
         .probe_continuity
         .capacity_witnesses
@@ -77,10 +82,8 @@ fn select(
                 if first.edge == second.edge {
                     continue;
                 }
-                let earliest_end =
-                    endpoint_bound(first, false, false, &summary.probe_joint, trials)?;
-                let latest_start =
-                    endpoint_bound(second, true, true, &summary.probe_joint, trials)?;
+                let earliest_end = endpoint_bound(first, false, false, &bends, trials)?;
+                let latest_start = endpoint_bound(second, true, true, &bends, trials)?;
                 let slack = latest_start - earliest_end;
                 let displacement = (first.main.1 - second.main.0).max(0.);
                 if !slack.is_finite() || !displacement.is_finite() {
