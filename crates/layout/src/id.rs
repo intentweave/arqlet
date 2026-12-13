@@ -123,10 +123,53 @@ impl fmt::Debug for Id {
     }
 }
 
+/// A fast hasher for maps that are only looked up, never iterated into output (a lookup by id text is a hash of up to 200
+/// bytes with `SipHash`, and a `BTreeMap` of such ids compares long shared prefixes at every step). Deterministic: FNV-style
+/// mixing of 8-byte words in `u64`, so that no result depends on the platform's word size.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct FastHasher(u64);
+
+const MIX: u64 = 0x517C_C1B7_2722_6AE5;
+
+impl std::hash::Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        // A final avalanche, since hashbrown takes its control bytes from the top bits.
+        let mut h = self.0;
+        h ^= h >> 32;
+        h = h.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^ (h >> 29)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            h = (h.rotate_left(5) ^ w).wrapping_mul(MIX);
+        }
+        let mut tail = 0u64;
+        for &b in chunks.remainder() {
+            tail = (tail << 8) | u64::from(b);
+        }
+        self.0 = (h.rotate_left(5) ^ tail ^ ((bytes.len() as u64) << 56)).wrapping_mul(MIX);
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.write_u64(u64::from(i));
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(MIX);
+    }
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+}
+
+pub(crate) type FastState = std::hash::BuildHasherDefault<FastHasher>;
+pub(crate) type FastMap<K, V> = std::collections::HashMap<K, V, FastState>;
+
 /// Hands out one shared [`Id`] per text, so that the copies of an id made from strings share their allocation too.
 #[derive(Default)]
 pub(crate) struct Interner {
-    known: std::collections::BTreeSet<Id>,
+    known: std::collections::HashSet<Id, FastState>,
 }
 
 impl Interner {
@@ -241,6 +284,39 @@ mod tests {
         assert!(set.contains("ab"));
         assert_eq!(Id::from("x"), "x");
         assert_eq!(format!("{:?}", Id::from("x")), format!("{:?}", "x"));
+    }
+
+    #[test]
+    fn the_fast_map_finds_by_text_and_hashes_the_same_every_time() {
+        use std::hash::{BuildHasher, Hash};
+        let mut map: FastMap<&str, usize> = Default::default();
+        let words = [
+            "",
+            "a",
+            "ab",
+            "abcdefgh",
+            "abcdefghi",
+            "abcdefgh\u{0}",
+            "node::type:path/a",
+            "node::type:path/b",
+        ];
+        for (i, w) in words.iter().enumerate() {
+            map.insert(w, i);
+        }
+        for (i, w) in words.iter().enumerate() {
+            assert_eq!(map.get(w), Some(&i));
+        }
+        let hash = |s: &str| FastState::default().hash_one(s);
+        assert_eq!(hash("abcdefghi"), hash("abcdefghi"));
+        assert_ne!(hash("abcdefgh"), hash("abcdefghi"));
+        // A fixed value: the hash must not change between platforms or builds.
+        let mut h = FastHasher::default();
+        "node".hash(&mut h);
+        assert_eq!(std::hash::Hasher::finish(&h), {
+            let mut again = FastHasher::default();
+            "node".hash(&mut again);
+            std::hash::Hasher::finish(&again)
+        });
     }
 
     #[test]

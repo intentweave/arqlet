@@ -176,17 +176,23 @@ impl Session {
                 .map(|&(a, b)| [a.to_bits(), b.to_bits()])
                 .collect(),
         };
+        if !self.entries.contains_key(prepared.edge_id.as_str()) {
+            self.entries.insert(
+                prepared.edge_id.clone(),
+                Entry {
+                    key: key.clone(),
+                    points: Vec::new(),
+                    segments: Vec::new(),
+                    route: Route::new(&prepared.edge_id, Vec::new()),
+                    obstacles: Vec::new(),
+                    clear: false,
+                },
+            );
+        }
         let entry = self
             .entries
-            .entry(prepared.edge_id.clone())
-            .or_insert_with(|| Entry {
-                key: key.clone(),
-                points: Vec::new(),
-                segments: Vec::new(),
-                route: Route::new(&prepared.edge_id, Vec::new()),
-                obstacles: Vec::new(),
-                clear: false,
-            });
+            .get_mut(prepared.edge_id.as_str())
+            .expect("the entry was just made");
         let geometry_reused = entry.key == key && !entry.points.is_empty();
         if geometry_reused {
             self.work.geometries_reused += 1;
@@ -201,24 +207,35 @@ impl Session {
             self.work.geometries_computed += 1;
         }
         let relevant = obstacles.relevant(&entry.points, skip);
-        let obstacle_key: Vec<_> = relevant
-            .iter()
-            .map(|&i| {
-                let (id, r) = &obstacles.boxes[i];
-                (
-                    id.clone(),
-                    [
-                        r.x.to_bits(),
-                        r.y.to_bits(),
-                        r.width.to_bits(),
-                        r.height.to_bits(),
-                    ],
-                )
-            })
-            .collect();
-        if geometry_reused && entry.obstacles == obstacle_key {
+        let bits_of = |r: &Rect| {
+            [
+                r.x.to_bits(),
+                r.y.to_bits(),
+                r.width.to_bits(),
+                r.height.to_bits(),
+            ]
+        };
+        // The same obstacles as the entry's, compared in place: the key (with a copy of each id) is made only when they differ.
+        let unchanged = geometry_reused
+            && entry.obstacles.len() == relevant.len()
+            && entry
+                .obstacles
+                .iter()
+                .zip(&relevant)
+                .all(|((id, bits), &i)| {
+                    let (other, r) = &obstacles.boxes[i];
+                    id == other && *bits == bits_of(r)
+                });
+        if unchanged {
             self.work.obstacle_decisions_reused += 1;
         } else {
+            let obstacle_key: ObstacleKey = relevant
+                .iter()
+                .map(|&i| {
+                    let (id, r) = &obstacles.boxes[i];
+                    (id.clone(), bits_of(r))
+                })
+                .collect();
             self.work.obstacle_decisions_computed += 1;
             entry.clear = entry.points.windows(2).all(|w| {
                 !relevant.iter().any(|&i| {
