@@ -599,8 +599,14 @@ fn improve_raw(
     stop: &dyn Fn() -> bool,
     counters: &mut channel::SearchCounters,
 ) -> Result<Vec<Route>, channel::Stopped> {
-    let first = improve_pass(graph, rects, routes, fixed, false, params, stop, counters)?;
-    let second = improve_pass(graph, rects, &first, fixed, true, params, stop, counters)?;
+    let parents = parent_map(graph);
+    let cache = PassObstacles::new(rects, &parents, params);
+    let first = improve_pass(
+        graph, rects, &parents, &cache, routes, fixed, false, params, stop, counters,
+    )?;
+    let second = improve_pass(
+        graph, rects, &parents, &cache, &first, fixed, true, params, stop, counters,
+    )?;
     if stop() {
         return Err(channel::Stopped);
     }
@@ -1826,33 +1832,160 @@ pub fn spread_tracks(
     }
     result
 }
+/// The obstacles of one routing pass, built once (the rects and the routing parameters do not change within a pass; only the
+/// excluded nodes and the edge's own ends differ per edge). `body` is a node's true outline (an end of the edge), `grown` the
+/// outline with the clearance (any other node). The rail positions and the box boundaries of the nodes are kept sorted, so
+/// that an edge needs a merge with its own few values instead of a sort of all of them.
+struct PassObstacles<'a> {
+    index: BTreeMap<&'a str, usize>,
+    body: Vec<Outline>,
+    grown: Vec<Outline>,
+    body_box: Vec<Bounds>,
+    grown_box: Vec<Bounds>,
+    /// Per axis (0: horizontal rails, 1: vertical rails): the track positions of every node as a non-end, sorted by
+    /// `total_cmp`, with the node's index.
+    tracks: [Vec<(f64, usize)>; 2],
+    /// Per axis: the box boundaries of every node as a non-end, sorted, with the node's index.
+    bounds: [Vec<(f64, usize)>; 2],
+}
+
+/// The candidate track positions beside an obstacle (`own`: an end of the edge, whose rails lie beyond the own clearance).
+fn obstacle_tracks(o: &Outline, own: bool, vertical: bool, params: Params, out: &mut Vec<f64>) {
+    let mut r = o.bounds();
+    if own && params.own_clearance > 0. {
+        r = Rect {
+            x: r.x - params.own_clearance,
+            y: r.y - params.own_clearance,
+            width: r.width + 2. * params.own_clearance,
+            height: r.height + 2. * params.own_clearance,
+        };
+    }
+    out.extend(if vertical {
+        [r.x - params.rail_offset, r.x + r.width + params.rail_offset]
+    } else {
+        [
+            r.y - params.rail_offset,
+            r.y + r.height + params.rail_offset,
+        ]
+    });
+    // A disc has free corners inside its box: tracks just inside the box reach them.
+    if matches!(o, Outline::Disc { .. }) {
+        out.extend(if vertical {
+            [r.x + params.rail_offset, r.x + r.width - params.rail_offset]
+        } else {
+            [
+                r.y + params.rail_offset,
+                r.y + r.height - params.rail_offset,
+            ]
+        });
+        // The box edges themselves touch the disc at one point: a track there is free and shorter than one beyond the box.
+        out.extend(if vertical {
+            [r.x, r.x + r.width]
+        } else {
+            [r.y, r.y + r.height]
+        });
+    }
+}
+
+/// The box boundaries of an outline on one axis.
+fn obstacle_boundaries(o: &Outline, vertical: bool) -> [f64; 2] {
+    let r = o.bounds();
+    if vertical {
+        [r.x, r.x + r.width]
+    } else {
+        [r.y, r.y + r.height]
+    }
+}
+
+/// The sorted merge of `base` (without the nodes marked in `gone`) and the sorted `small`. Values equal by `total_cmp` are
+/// the same bits, so the result is the sequence a sort of all values gives.
+fn merge_without(base: &[(f64, usize)], gone: &[bool], small: &[f64]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(base.len() + small.len());
+    let mut k = 0;
+    for &(value, node) in base {
+        if gone[node] {
+            continue;
+        }
+        while k < small.len() && small[k].total_cmp(&value).is_lt() {
+            out.push(small[k]);
+            k += 1;
+        }
+        out.push(value);
+    }
+    out.extend_from_slice(&small[k..]);
+    out
+}
+
+impl<'a> PassObstacles<'a> {
+    fn new(rects: &'a BTreeMap<String, Rect>, info: &NodeInfo<'_>, params: Params) -> Self {
+        let mut cache = PassObstacles {
+            index: BTreeMap::new(),
+            body: Vec::with_capacity(rects.len()),
+            grown: Vec::with_capacity(rects.len()),
+            body_box: Vec::with_capacity(rects.len()),
+            grown_box: Vec::with_capacity(rects.len()),
+            tracks: [Vec::new(), Vec::new()],
+            bounds: [Vec::new(), Vec::new()],
+        };
+        let mut scratch: Vec<f64> = Vec::new();
+        for (i, (id, r)) in rects.iter().enumerate() {
+            let shape = shape_in(info, id);
+            let grown = obstacle_with(false, r, shape, params);
+            cache.index.insert(id.as_str(), i);
+            cache.grown_box.push(rect_bounds(&grown.bounds()));
+            let body = obstacle_with(true, r, shape, params);
+            cache.body_box.push(rect_bounds(&body.bounds()));
+            for (axis, vertical) in [false, true].into_iter().enumerate() {
+                scratch.clear();
+                obstacle_tracks(&grown, false, vertical, params, &mut scratch);
+                cache.tracks[axis].extend(scratch.iter().map(|v| (*v, i)));
+                cache.bounds[axis].extend(
+                    obstacle_boundaries(&grown, vertical)
+                        .into_iter()
+                        .map(|v| (v, i)),
+                );
+            }
+            cache.grown.push(grown);
+            cache.body.push(body);
+        }
+        for list in cache.tracks.iter_mut().chain(cache.bounds.iter_mut()) {
+            list.sort_by(|x, y| x.0.total_cmp(&y.0));
+        }
+        cache
+    }
+}
+
 /// Best route for one edge among candidate tracks, scored against the obstacles and the occupied routes.
+#[allow(clippy::too_many_arguments)]
 fn best_route(
     original: &Route,
     edge: &Edge,
     rects: &BTreeMap<String, Rect>,
     parents: &NodeInfo<'_>,
+    cache: &PassObstacles<'_>,
     occupied: &[Probe],
     params: Params,
     counters: &mut channel::SearchCounters,
 ) -> Route {
     let excluded = excluded_with(parents, edge);
-    let owned: Vec<Outline> = rects
-        .iter()
-        .filter(|(id, _)| {
-            !excluded.contains(*id) || *id == &edge.source || edge.target.as_ref() == Some(*id)
-        })
-        .map(|(id, r)| obstacle(id, r, shape_in(parents, id), edge, params))
-        .collect();
-    let obstacles: Vec<&Outline> = owned.iter().collect();
-    // Own nodes keep the true body for the hit test; their rails lie beyond the own clearance.
-    let own: Vec<bool> = rects
-        .keys()
-        .filter(|id| {
-            !excluded.contains(*id) || *id == &edge.source || edge.target.as_ref() == Some(*id)
-        })
-        .map(|id| id == &edge.source || edge.target.as_ref() == Some(id))
-        .collect();
+    // Every node is an obstacle except the endpoints' ancestors; the endpoints themselves keep their true body.
+    let mut gone = vec![false; cache.body.len()];
+    for id in &excluded {
+        if let Some(&i) = cache.index.get(id.as_str()) {
+            gone[i] = true;
+        }
+    }
+    let mut ends: Vec<usize> = Vec::new();
+    for id in [Some(edge.source.as_str()), edge.target.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(&i) = cache.index.get(id) {
+            if !ends.contains(&i) {
+                ends.push(i);
+            }
+        }
+    }
     let start = original.points.first().unwrap();
     let end = original.points.last().unwrap();
     let mut options = vec![original.clone()];
@@ -1878,95 +2011,60 @@ fn best_route(
     // Both axes get independent tracks, including offsets from already occupied
     // tracks. Bound the search for the small-view refinement budget.
     let rails = |vertical: bool| {
+        let axis = usize::from(vertical);
         let coord = |p: &Point| if vertical { p.x } else { p.y };
         let a = coord(start);
         let b = coord(end);
-        let mut values: Vec<f64> = obstacles
-            .iter()
-            .zip(&own)
-            .flat_map(|(o, own)| {
-                let mut r = o.bounds();
-                if *own && params.own_clearance > 0. {
-                    r = Rect {
-                        x: r.x - params.own_clearance,
-                        y: r.y - params.own_clearance,
-                        width: r.width + 2. * params.own_clearance,
-                        height: r.height + 2. * params.own_clearance,
-                    };
-                }
-                let mut tracks = if vertical {
-                    vec![r.x - params.rail_offset, r.x + r.width + params.rail_offset]
-                } else {
-                    vec![
-                        r.y - params.rail_offset,
-                        r.y + r.height + params.rail_offset,
-                    ]
-                };
-                // A disc has free corners inside its box: tracks just inside the box reach them.
-                if matches!(o, Outline::Disc { .. }) {
-                    tracks.extend(if vertical {
-                        [r.x + params.rail_offset, r.x + r.width - params.rail_offset]
-                    } else {
-                        [
-                            r.y + params.rail_offset,
-                            r.y + r.height - params.rail_offset,
-                        ]
-                    });
-                    // The box edges themselves touch the disc at one point: a track there is free and shorter than one
-                    // beyond the box.
-                    tracks.extend(if vertical {
-                        [r.x, r.x + r.width]
-                    } else {
-                        [r.y, r.y + r.height]
-                    });
-                }
-                tracks
-            })
-            .collect();
-        values.extend([a.min(b) - 24., a.max(b) + 24., (a + b) / 2.]);
+        // The values of this edge alone (its own ends, the extras, the occupied tracks); the others come sorted from the cache.
+        let mut small: Vec<f64> = Vec::new();
+        for &i in &ends {
+            obstacle_tracks(&cache.body[i], true, vertical, params, &mut small);
+        }
+        small.extend([a.min(b) - 24., a.max(b) + 24., (a + b) / 2.]);
         for route in occupied {
             for w in route.points.windows(2) {
                 if (vertical && (w[0].x - w[1].x).abs() < EPS)
                     || (!vertical && (w[0].y - w[1].y).abs() < EPS)
                 {
                     let c = coord(&w[0]);
-                    values.extend([c - params.track, c + params.track]);
+                    small.extend([c - params.track, c + params.track]);
                 }
             }
         }
-        values.sort_by(|x, y| x.total_cmp(y));
+        small.sort_by(|x, y| x.total_cmp(y));
+        let mut values = merge_without(&cache.tracks[axis], &gone, &small);
         values.dedup_by(|x, y| (*x - *y).abs() < EPS);
         // Corridor centres: the middle of each free gap between obstacle boundaries, so a route can
         // run in the middle of a corridor instead of hugging a boundary.
         if params.corridors {
-            let mut boundaries: Vec<f64> = obstacles
+            let mut own_bounds: Vec<f64> = ends
                 .iter()
-                .flat_map(|o| {
-                    let r = o.bounds();
-                    if vertical {
-                        [r.x, r.x + r.width]
-                    } else {
-                        [r.y, r.y + r.height]
-                    }
-                })
+                .flat_map(|&i| obstacle_boundaries(&cache.body[i], vertical))
                 .collect();
-            boundaries.sort_by(|x, y| x.total_cmp(y));
+            own_bounds.sort_by(|x, y| x.total_cmp(y));
+            let mut boundaries = merge_without(&cache.bounds[axis], &gone, &own_bounds);
             boundaries.dedup_by(|x, y| (*x - *y).abs() < EPS);
             for pair in boundaries.windows(2) {
                 if pair[1] - pair[0] > 2. * params.track {
                     values.push((pair[0] + pair[1]) / 2.);
                 }
             }
+            values.sort_by(|x, y| x.total_cmp(y));
+            values.dedup_by(|x, y| (*x - *y).abs() < EPS);
         }
-        values.sort_by(|x, y| x.total_cmp(y));
-        values.dedup_by(|x, y| (*x - *y).abs() < EPS);
-        values.sort_by(|x, y| {
+        // The 48 nearest to the ends. The order is total (the values are distinct), so selecting the 48 before sorting them
+        // gives the first 48 of a full sort.
+        let order = |x: &f64, y: &f64| {
             ((x - a).abs() + (x - b).abs())
                 .total_cmp(&((y - a).abs() + (y - b).abs()))
                 .then_with(|| ((x - (a + b) / 2.).abs()).total_cmp(&(y - (a + b) / 2.).abs()))
                 .then_with(|| x.total_cmp(y))
-        });
-        values.truncate(48);
+        };
+        if values.len() > 48 {
+            values.select_nth_unstable_by(47, order);
+            values.truncate(48);
+        }
+        values.sort_by(order);
         values
     };
     let xs = rails(true);
@@ -2060,10 +2158,15 @@ fn best_route(
                 u[3].max(b[3]),
             ]
         });
-    let obstacles: Vec<&Outline> = obstacles
-        .into_iter()
-        .filter(|o| !apart(&reach, &rect_bounds(&o.bounds())))
+    let mut obstacles: Vec<&Outline> = (0..cache.grown.len())
+        .filter(|i| !gone[*i] && !apart(&reach, &cache.grown_box[*i]))
+        .map(|i| &cache.grown[i])
         .collect();
+    obstacles.extend(
+        ends.iter()
+            .filter(|i| !apart(&reach, &cache.body_box[**i]))
+            .map(|i| &cache.body[*i]),
+    );
     let near: Vec<Probe> = occupied
         .iter()
         .filter(|p| !apart(&reach, &p.bounds))
@@ -2094,9 +2197,12 @@ fn best_route(
     best
 }
 
+#[allow(clippy::too_many_arguments)]
 fn improve_pass(
     graph: &Graph,
     rects: &BTreeMap<String, Rect>,
+    parents: &NodeInfo<'_>,
+    cache: &PassObstacles<'_>,
     routes: &[Route],
     fixed: &[Route],
     reserve_later: bool,
@@ -2105,28 +2211,53 @@ fn improve_pass(
     counters: &mut channel::SearchCounters,
 ) -> Result<Vec<Route>, channel::Stopped> {
     let edges: BTreeMap<_, _> = graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
-    let parents = parent_map(graph);
     let fixed_probes: Vec<Probe> = fixed.iter().map(probe).collect();
+    // The boxes of the routes are computed once, not for every edge.
+    let later_bounds: Vec<Bounds> = if reserve_later {
+        routes.iter().map(route_bounds).collect()
+    } else {
+        Vec::new()
+    };
     let mut result: Vec<Route> = Vec::new();
+    let mut result_bounds: Vec<Bounds> = Vec::new();
     for (index, original) in routes.iter().enumerate() {
         if stop() {
             return Err(channel::Stopped);
         }
         // References only: copying whole routes for every candidate dominated the search cost.
-        let mut occupied: Vec<Probe> = result.iter().map(probe).collect();
+        let mut occupied: Vec<Probe> = result
+            .iter()
+            .zip(&result_bounds)
+            .map(|(route, bounds)| Probe {
+                route,
+                bounds: *bounds,
+            })
+            .collect();
         occupied.extend(fixed_probes.iter().map(|p| Probe {
             route: p.route,
             bounds: p.bounds,
         }));
         if reserve_later {
-            occupied.extend(routes[index + 1..].iter().map(probe));
+            occupied.extend(
+                routes[index + 1..]
+                    .iter()
+                    .zip(&later_bounds[index + 1..])
+                    .map(|(route, bounds)| Probe {
+                        route,
+                        bounds: *bounds,
+                    }),
+            );
         }
         let edge = edges[original.id.as_str()];
         if original.points.len() < 2 {
+            result_bounds.push(route_bounds(original));
             result.push(original.clone());
             continue;
         }
-        let best = best_route(original, edge, rects, &parents, &occupied, params, counters);
+        let best = best_route(
+            original, edge, rects, parents, cache, &occupied, params, counters,
+        );
+        result_bounds.push(route_bounds(&best));
         result.push(best);
     }
     Ok(result)
@@ -4141,6 +4272,7 @@ pub fn improve_subset_counted(
 ) -> Vec<Route> {
     let edges: BTreeMap<_, _> = graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
     let parents = parent_map(graph);
+    let cache = PassObstacles::new(rects, &parents, params);
     let mut result = routes.to_vec();
     for index in 0..result.len() {
         let original = result[index].clone();
@@ -4157,7 +4289,7 @@ pub fn improve_subset_counted(
             .map(|(_, r)| probe(r))
             .collect();
         let best = best_route(
-            &original, edge, rects, &parents, &occupied, params, counters,
+            &original, edge, rects, &parents, &cache, &occupied, params, counters,
         );
         result[index] = best;
     }
