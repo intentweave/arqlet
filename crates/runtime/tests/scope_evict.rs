@@ -985,7 +985,7 @@ fn the_text_path_and_the_value_path_agree() {
 #[test]
 fn the_open_ends_follow_an_eviction() {
     let g = chain();
-    let options = json!({"appearance": {"openEnds": true}});
+    let options = json!({"appearance": {"openEnds": "unresolved"}});
     let (mut s, _) = open(&g, &near(&["a"], 1), json!({"options": options}));
     expand(&mut s, &g, json!({"moreHops": 2}));
     let r = evict(&mut s, json!({"drop": ["c", "d"]}));

@@ -75,6 +75,7 @@ export * from './NodeSize';
 export * from './Objective';
 export * from './OpenEndDirection';
 export * from './OpenEndKind';
+export * from './OpenEnds';
 export * from './OptimizationReport';
 export * from './OrderHint';
 export * from './Orientation';

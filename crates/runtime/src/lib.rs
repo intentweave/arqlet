@@ -1494,21 +1494,52 @@ fn select_visible(
 }
 
 pub fn import_graph_counted(
-    graph: Graph,
+    mut graph: Graph,
     limit: usize,
     options: &LayoutOptions,
 ) -> Result<(Snapshot, arqlet_layout::SearchCounters), String> {
-    layout_prepared(prepare_import(graph, limit, options)?)
+    let open = take_open_edges(&mut graph, options);
+    let (mut snapshot, counters) = layout_prepared(prepare_import(graph, limit, options)?)?;
+    snapshot.open_edges = open;
+    Ok((snapshot, counters))
+}
+
+/// Provisional (#447): with `appearance.openEnds` other than `hidden`, the edges that have no target or a target the graph does
+/// not have, for the scene. An edge to an id the graph lacks is taken out of the graph (an import refuses it otherwise); an edge
+/// without a target stays, and is left out of the layout as always. Without the option: nothing is looked at.
+pub(crate) fn take_open_edges(
+    graph: &mut Graph,
+    options: &LayoutOptions,
+) -> Vec<arqlet_model::Edge> {
+    if options.appearance.open_ends == arqlet_model::OpenEnds::Hidden {
+        return Vec::new();
+    }
+    let ids: BTreeSet<String> = graph.nodes.iter().map(|n| n.id.clone()).collect();
+    // The option relaxes a missing target only: an edge whose source is missing stays, and the import refuses it as ever.
+    let dangling = |e: &arqlet_model::Edge| {
+        ids.contains(&e.source) && e.target.as_deref().is_some_and(|t| !ids.contains(t))
+    };
+    let open: Vec<arqlet_model::Edge> = graph
+        .edges
+        .iter()
+        .filter(|e| ids.contains(&e.source) && (e.target.is_none() || dangling(e)))
+        .cloned()
+        .collect();
+    graph.edges.retain(|e| !dangling(e));
+    open
 }
 
 /// Provisional (#350): the import up to its layout, for a session that makes the layout later: the placeholder snapshot
 /// (`PreparedImport::placeholder`) and what the layout needs besides it.
 pub(crate) fn defer_import(
-    graph: Graph,
+    mut graph: Graph,
     limit: usize,
     options: &LayoutOptions,
 ) -> Result<(Snapshot, deferred::Initial), String> {
-    Ok(defer_prepared(prepare_import(graph, limit, options)?))
+    let open = take_open_edges(&mut graph, options);
+    let (mut snapshot, initial) = defer_prepared(prepare_import(graph, limit, options)?);
+    snapshot.open_edges = open;
+    Ok((snapshot, initial))
 }
 
 /// `defer_import` of a prepared import (a view over a shared source that opens without laying out, ADR 0033 step 2).
@@ -6823,6 +6854,7 @@ mod tests {
             recomputed_containers: Vec::new(),
             optimization: None,
             omitted_unresolved_edges,
+            open_edges: Vec::new(),
             source_bounded: None,
             full_graph: None,
             view_limit: None,
