@@ -15,6 +15,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `sessionRunFramed`, `session.framed(request, bytes)` in `@arqlet/node` and `@arqlet/engine-client`. The same bytes natively and in
   WASM (`tools/platform-parity.mjs`). Measurements: `benchmarks/results/binary-snapshot-20261213.md`. Not yet: the framed mode of
   `layout-command` and `server.py`, graph import in binary (stage 2).
+### Fixed
+
+- **`filter` refuses a key of `hide` it does not know (#710).** `hide: {edgeKinds: [], where: {...}}` or a misspelt `edgeKind` was
+  answered `ok: true` with the unknown key ignored. It is now refused (`ok: false`, nothing applied, the revision unchanged) with
+  the key named and the accepted ones listed (`nodeKinds`, `nodes`, `edgeKinds`, `compact`). The accepted keys answer as before.
+  Top-level keys of the request are not checked: they are shared by every operation (`scene`, `snapshot`, the expected revisions).
+
 - **Overlays without the whole model: `openOverlay` (#650, ADR 0049 section 5a, provisional).** A new stateless operation answers the
   scene of an overlay (a layout of the whole model that the host made earlier: the grouping tree with a box per node, and the edges
   lifted to the outermost differing containers with counts) from its top-level groups, at the overlay's places. The first demand
