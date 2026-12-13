@@ -31,6 +31,21 @@ export interface DragHandle {
   cancel(): Promise<SessionResult>;
 }
 
+/** Provisional (#727): `carry` of a `toggle`: `true` continues the drawing, `'required'` refuses where it cannot, `{tolerance}` sets what counts as kept. */
+export interface ToggleOptions {
+  carry?: true | 'required' | {tolerance: number};
+}
+
+/** Provisional (#727): the answer of a `toggle` with `carry`; `kept` lists ids here (an import's `kept` of `SessionResult` counts). */
+export interface ToggleResult extends Omit<SessionResult, 'kept' | 'dropped'> {
+  kept?: string[];
+  moved?: {id: string; dx: number; dy: number}[];
+  added?: string[];
+  removed?: string[];
+  /** Why the toggle was laid out whole instead of continuing the drawing. */
+  declined?: string;
+}
+
 export interface SessionResult {
   ok: boolean;
   snapshot?: SessionSnapshot;
@@ -915,8 +930,16 @@ export interface Session {
   reset(): void;
   /** Whether container `id` is collapsed in the current snapshot. */
   isCollapsed(id: string): boolean;
-  /** Collapses or expands container `id`. */
-  toggle(id: string): Promise<SessionResult>;
+  /**
+   * Collapses or expands container `id`. Provisional (#727): with `carry` the drawing is continued (the local toggle) and the
+   * answer says what kept its place (`kept`, `moved`, `added`, `removed`, `declined`); `'required'` refuses where it cannot.
+   */
+  toggle(id: string, options?: ToggleOptions): Promise<ToggleResult>;
+  /**
+   * Provisional (#727): collapses or expands many containers in one layout (`'all'`, the containers at a depth counted from 0 at
+   * the top level, or a list of ids). The view is that of the same toggles one by one. A lane (`as: lanes`) is refused by name.
+   */
+  toggleContainers(containers: 'all' | {depth: number} | string[], to: 'collapsed' | 'expanded', options?: ToggleOptions): Promise<ToggleResult>;
   /** Expands container `id` unless it is open. */
   expand(id: string): Promise<SessionResult>;
   /** Collapses container `id` unless it is collapsed. */

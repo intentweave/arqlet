@@ -350,7 +350,13 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
   }
   requests.push(['localToggle expand', toggleOf(first.snapshot, 'p0')],
     ['localToggle expand deep', toggleOf(opened.snapshot, 'p0f0')],
-    ['localToggle collapse', toggleOf(deeper.snapshot, 'p0f0')]);
+    ['localToggle collapse', toggleOf(deeper.snapshot, 'p0f0')],
+    // #727: the same toggle that keeps the places (the answer says kept and moved), and a set of containers in one request.
+    ['toggle carry', {...toggleOf(first.snapshot, 'p1'), start: {carry: true}}],
+    ['toggle carry required', {...toggleOf(opened.snapshot, 'p2'), start: {carry: 'required'}}],
+    ['toggle set expanded', {...toggleOf(first.snapshot, 'p0'), nodeId: undefined, containers: ['p0', 'p3'], to: 'expanded'}],
+    ['toggle set with carry', {...toggleOf(first.snapshot, 'p0'), nodeId: undefined, containers: {depth: 0}, to: 'expanded', start: {carry: true}}],
+    ['toggle set all collapsed', {...toggleOf(opened.snapshot, 'p0'), nodeId: undefined, containers: 'all', to: 'collapsed'}]);
 }
 // `localPatch` in a plain layered view (ADR 0040 step 4): a chain of patches (an edge across packages, a self-loop, a removed
 // edge, a weight, a removed node) is laid out in place; native and WASM must answer the same, each on the snapshot before it.
@@ -593,6 +599,10 @@ if (node) {
     {op: 'toggle', nodeId: mixed.nodes.find(n => mixed.nodes.some(m => m.parentId === n.id)).id},
     {op: 'scene'},
     {op: 'columns'},
+    // #727: a toggle that keeps the places, a set of containers in one request, and the same refused as stale.
+    {op: 'toggle', containers: 'all', to: 'collapsed'},
+    {op: 'toggle', containers: {depth: 0}, to: 'expanded', start: {carry: true}},
+    refusal({op: 'toggle', containers: 'all', to: 'collapsed', expectedLayoutVersion: 9999}),
     // #726: the lens view of the session's graph (groups by kind), and a toggle of one of its groups that keeps the places.
     {op: 'lens', lens: {grouping: [{by: 'kind'}], render: {strategy: 'layered', as: 'containers'}}},
     {op: 'lens', toggle: `kind:${mixed.nodes[0].kind}`, start: {carry: true}},

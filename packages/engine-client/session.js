@@ -690,6 +690,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     }, init);
   };
   const change = request => enqueue(() => send(request));
+  // Provisional (#727): `{carry}` of a toggle is the request's `start.carry` (`true`, `'required'` or `{tolerance}`).
+  const startOf = options => (options?.carry === undefined ? {} : {start: {carry: options.carry}});
 
   const collapsed = id => (snapshot?.collapsedIds ?? []).includes(id);
   // Toggles `id` only when it is not yet in the wanted state, decided and sent in one step.
@@ -871,7 +873,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     isCollapsed: collapsed,
 
     /** Collapses or expands container `id`. */
-    toggle(id) { return change({op: 'toggle', nodeId: id}); },
+    toggle(id, options) { return change({op: 'toggle', nodeId: id, ...startOf(options)}); },
+
+    /** Provisional (#727): collapses or expands many containers in one layout: `containers` is `'all'`, `{depth}` or a list of ids. */
+    toggleContainers(containers, to, options) { return change({op: 'toggle', containers, to, ...startOf(options)}); },
 
     /** Expands container `id`; `{ok: true, unchanged: true}` when it is open already. */
     expand(id) { return ensure(id, false); },
