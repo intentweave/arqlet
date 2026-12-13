@@ -5,6 +5,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Fixed: route ends lay off their boxes with `defaultDirection: "auto"` (#720).** A free area (`auto`, strategy `compact` or `shortest`) arranges both orientations and keeps one; the state the layered plan is built from (port and lane offsets, border orders, capacity seeds) was left by the arrangement made last (top to bottom), also when left to right was chosen. The routes then followed the offsets of a drawing that was not the one shown (in a flat star, 63 units below the boxes). The state of the first arrangement is now set aside and restored when it is chosen. Fixed directions (the default `lr`, `tb`) do not take this path: their output is unchanged. The output of free areas changes: those that choose left to right (they were drawn with the other arrangement's routes), and with `abstractRouting` also those that choose top to bottom (their capacity seeds held both arrangements' seeds, now only the chosen one's). Test: `crates/runtime/tests/scene_route_ends.rs`.
 - **Behaviour change: a large scope is drawn coarse by default (#693, ADR 0051 section 6, provisional).** `openScope` with
   `open: true` over a scope of 1,000 members or more now gets `liftEdges: true` and `levelOfDetail: {nodes: 1500}` unless the
   request names those options (a present key wins: `liftEdges: false`, `levelOfDetail: null`, a budget of its own). The first scene of
