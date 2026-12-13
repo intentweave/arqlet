@@ -2643,7 +2643,11 @@ struct BoxIndex {
 }
 
 impl BoxIndex {
-    const TARGET_CELLS: f64 = 48.;
+    /// Cells along the longer side: 48 for up to 256 boxes, then 3 per square root of their number, to 192. A fixed 48 left
+    /// about 140 boxes in a cell for a view of 3,000 nodes, and almost none of them met the query. Any size gives the same answers.
+    fn target_cells(boxes: usize) -> f64 {
+        (3. * (boxes as f64).sqrt()).ceil().clamp(48., 192.)
+    }
 
     fn new(boxes: &[Bounds]) -> Self {
         let (mut x0, mut y0, mut x1, mut y1) = (
@@ -2667,7 +2671,7 @@ impl BoxIndex {
                 cells: Vec::new(),
             };
         }
-        let cell = ((x1 - x0).max(y1 - y0) / Self::TARGET_CELLS).max(1.);
+        let cell = ((x1 - x0).max(y1 - y0) / Self::target_cells(boxes.len())).max(1.);
         let columns = ((x1 - x0) / cell) as usize + 1;
         let rows = ((y1 - y0) / cell) as usize + 1;
         let mut index = Self {
@@ -5128,6 +5132,50 @@ mod route_grid_tests {
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         *state >> 33
+    }
+
+    /// `BoxIndex::any_near` lists every box that meets the query, whatever the cell size (it follows the number of boxes).
+    #[test]
+    fn the_box_index_finds_every_box_that_meets_a_query_for_any_count() {
+        let mut state = 7u64;
+        for count in [1usize, 40, 300, 700, 5000] {
+            let boxes: Vec<Bounds> = (0..count)
+                .map(|_| {
+                    // Mostly small boxes in a cluster, some large ones and a far outlier.
+                    let (x, y) = (
+                        (next(&mut state) % 400) as f64,
+                        (next(&mut state) % 400) as f64,
+                    );
+                    let size = if next(&mut state) % 10 == 0 { 150. } else { 6. };
+                    [x, y, x + size, y + size]
+                })
+                .chain([[5000., 5000., 5010., 5010.]])
+                .collect();
+            let index = BoxIndex::new(&boxes);
+            for _ in 0..200 {
+                let (x, y) = (
+                    (next(&mut state) % 600) as f64 - 50.,
+                    (next(&mut state) % 600) as f64 - 50.,
+                );
+                let query = [
+                    x,
+                    y,
+                    x + (next(&mut state) % 60) as f64,
+                    y + (next(&mut state) % 60) as f64,
+                ];
+                let expect: Vec<usize> = (0..boxes.len())
+                    .filter(|&i| !apart(&query, &boxes[i]))
+                    .collect();
+                let mut seen = Vec::new();
+                index.any_near(&boxes, &query, |i| {
+                    seen.push(i);
+                    false
+                });
+                seen.sort_unstable();
+                seen.dedup();
+                assert_eq!(seen, expect, "{count} boxes, query {query:?}");
+            }
+        }
     }
 
     fn random_route(id: usize, state: &mut u64) -> Route {
