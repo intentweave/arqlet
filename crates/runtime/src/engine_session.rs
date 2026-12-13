@@ -3168,10 +3168,11 @@ impl EngineSession {
             json!(self.columns.as_ref().map_or(0, memory::columns)),
         );
         parts.insert("overview".into(), json!(self.overview.heap_estimate()));
-        // The kept query index (built by the first `find` or `neighbourhood`; #583): counted by `heap_estimate`, now named here too.
-        // Without what a view shares with its source (`heap_bytes_unshared`, as `heap_estimate` counts it): `structureIndex`
-        // above counts the structure's index already, so the whole figure would count it twice.
-        let query = self.query_cache.heap_bytes_unshared();
+        // The kept query index (built by the first `find` or `neighbourhood`; #583), whole: what this session's store holds, also
+        // when its published revision holds the same index (readers build into the revision, the writer takes it over, and the
+        // `Arc` counts then say "shared", which the unshared figure read as "not ours": the part was missing, +55 B per element).
+        // The structure's own index (`structureIndex`) is another object, counted apart.
+        let query = self.query_cache.heap_bytes();
         if query > 0 {
             parts.insert("queryCache".into(), json!(query));
         }
