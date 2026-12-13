@@ -6978,6 +6978,7 @@ fn placed_snapshot(
             changed
         },
         omitted_unresolved_edges: previous.map_or(0, |s| s.omitted_unresolved_edges),
+        open_edges: previous.map_or_else(Vec::new, |s| s.open_edges.clone()),
         source_bounded: previous.and_then(|s| s.source_bounded),
         full_graph: previous.and_then(|s| s.full_graph.clone()),
         view_limit: previous.and_then(|s| s.view_limit),

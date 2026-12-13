@@ -954,6 +954,11 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimization: Option<OptimizationReport>,
     pub omitted_unresolved_edges: usize,
+    /// Provisional (#447): with `appearance.openEnds` other than `hidden`, the edges of the imported graph that have no target or
+    /// a target the graph does not have, kept for the scene (the import leaves them out of the layout as it always does). Omitted
+    /// when empty, so snapshots without the option are unchanged. An edit does not add to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_edges: Vec<Edge>,
     /// Provisional (#277): set when the import's selection dropped nodes (a `limit` or a budget below the graph's size): the
     /// number of nodes the imported graph had. The source graph is then only the selection, so a revision of the whole
     /// graph cannot be compared with it (`diff`). Omitted from serialized snapshots when the source graph is whole.
@@ -4559,18 +4564,40 @@ pub struct AppearanceConfig {
     /// half circle; drawn by every renderer from the scene's points. Off by default (omitted).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bridges: bool,
-    /// Provisional (#447, ADR 0043 step 3): in a session over a scope of a larger graph, the edges across the cut are drawn as open
-    /// ends (`Scene::open_ends`): a short segment at the member, with a count. A drawing option only: no box or route moves for
-    /// them. Off by default (omitted), so every scene without a scope is unchanged.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub open_ends: bool,
+    /// Provisional (#447, ADR 0032 addendum A1): which open ends the scene draws. `hidden` (the default, omitted) is the scene
+    /// of any graph: edges with an end the graph does not know are not drawn.
+    #[serde(default, skip_serializing_if = "OpenEnds::is_hidden")]
+    pub open_ends: OpenEnds,
+}
+
+/// Provisional (#447): the levels of `appearance.openEnds`. A drawing option only: the canonical graph keeps every edge at every
+/// level, and the layout of the nodes that are loaded is never read from it.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum OpenEnds {
+    /// Exactly the scene without the option.
+    #[default]
+    Hidden,
+    /// Edges to an id the graph does not have, and edges without a target, as a short segment from a port of the known end
+    /// (`Scene::open_ends`), with a count and the missing ids.
+    Unresolved,
+    /// Additionally the ends that exist in the store but are not loaded (the stubs of a scope session) as greyed nodes at their
+    /// place in the hierarchy, listed in `Scene::stubs`, with their edges drawn as ordinary edges.
+    All,
+}
+
+impl OpenEnds {
+    pub fn is_hidden(&self) -> bool {
+        *self == OpenEnds::Hidden
+    }
 }
 impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             show_ports: true,
             bridges: false,
-            open_ends: false,
+            open_ends: OpenEnds::Hidden,
         }
     }
 }
