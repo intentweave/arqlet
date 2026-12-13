@@ -20,6 +20,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   answer reads more payload than the budget keeps is answered and then evicted at once, so the next identical query demands it
   again; reads through a range or ordered filter are stamped like any other (an on-demand session does not use property indexes).
 
+- **The open batch counts in the session's weight, and a batch can be limited** (#509; provisional, opt-in). The overlay of a
+  batch (touched entities, payloads, net change) is part of `heap_estimate`, so the session store's and the shared book's byte limit
+  and eviction see a long batch; it is updated per write from the entries that write changed (no recount), and `memory` names it
+  `batch` while one is open. `begin` takes `maxWrites` and `maxBytes`; a `write` over one is refused with `{ok: false, error:
+  "batchTooLarge", limit, max, wanted, writes, bytes}` and the batch stays as it was. Without them nothing changes, and no answer
+  has a new field. `session.batch.begin({maxWrites, maxBytes})` in `@arqlet/engine-client`.
 - **`GraphRead` returns its nodes and edges through associated types** (ADR 0048 stage 2, step 1; provisional). `node(at)` and
   `edge(at)` return `Self::NodeRef<'_>` and `Self::EdgeRef<'_>` (`Deref` to `Node` and `Edge`), so a compact graph can later answer
   by value. The flat types and the wrappers return `&Node` and `&Edge` as before. `LendingRead` (new, provisional) lends a borrowed
@@ -29,6 +35,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `arqlet-query-json` (`run`, `run_partial`, `run_stoppable`, the `write` and `run_indexed` functions) and `ModelStore` as a
   `GraphStore` (with `node_id` and `edge_id`) now require `LendingRead`: such an implementer also implements it (`node_lent` and
   `edge_lent`, returning `&self.nodes[at]` and `&self.edges[at]` or the equivalent).
+- **`GraphRead`: the iterators yield the associated types; `CompactGraph` is a `GraphRead`** (ADR 0048 stage 2, PR 2; provisional).
+  `node_iter`, `edge_iter` and their `_from` forms yield `Self::NodeRef<'_>` and `Self::EdgeRef<'_>` instead of `&Node` and
+  `&Edge`: for every flat or chunked type that is the same type, so callers and implementers that name `&Node` keep compiling.
+  `CompactGraph` implements `GraphRead` with owned `CompactNode` and `CompactEdge` (decoded, `Deref`); it does not implement
+  `LendingRead`. Nothing is wired into a session: no answer changes.
 
 ## 0.16.0 — 2026-12-12
 
