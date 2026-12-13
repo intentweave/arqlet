@@ -29,7 +29,8 @@ pub use explain::explain;
 pub use functions::MAX_VALUE_BYTES;
 pub use plan::Plan;
 pub use store::{
-    Direction, EdgeRef, EdgeSeek, GraphStore, OrderedPage, PropertyRange, PropertySeek, SeekProbe,
+    Direction, EdgeRef, EdgeRow, EdgeSeek, GraphStore, OrderedPage, PropertyRange, PropertySeek,
+    SeekProbe,
 };
 pub use value::{EdgeId, NodeId, Value};
 
