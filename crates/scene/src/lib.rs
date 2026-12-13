@@ -9,8 +9,8 @@ pub mod quality;
 pub mod realize;
 mod scene;
 pub use scene::{
-    build_corner_scene, build_scene, Scene, SceneBusLine, SceneConflict, SceneHubRef, SceneHull,
-    SceneMark, SceneMembershipReport, SceneNode, SceneRoute, SceneRow, SceneTap,
+    build_corner_scene, build_scene, Scene, SceneBusLine, SceneConflict, SceneFields, SceneHubRef,
+    SceneHull, SceneMark, SceneMembershipReport, SceneNode, SceneRoute, SceneRow, SceneTap,
     MARKS_ABOVE_PIECES,
 };
 

@@ -137,6 +137,7 @@ export * from './RowPortOrder';
 export * from './Scene';
 export * from './SceneBusLine';
 export * from './SceneConflict';
+export * from './SceneFields';
 export * from './SceneHubRef';
 export * from './SceneHull';
 export * from './SceneLane';

@@ -1712,6 +1712,38 @@ Measurements behind these (machine, build and revision are recorded in each file
 [`index-carry-range-20261201.md`](../benchmarks/results/index-carry-range-20261201.md). What may change in a release, and
 what a host can store, is in the [stability policy](stability.md).
 
+### Display fields of a lens (provisional, ADR 0049 section 3)
+
+A lens shows more than ids and kinds: a status, a description, a colour, a date. A request that answers a scene can name those
+fields per kind, for nodes and for edges, and the scene carries them:
+
+```js
+const fields = {nodes: {service: ['owner', 'status']}, edges: {calls: ['since']}};
+// A scope session with a payload budget loads its properties on demand.
+let answer = session.run({op: 'scene', fields});          // or openScope / expandScope with `fields`
+while (answer.demand) {                                   // the same demand as a query's, in an answer that is ok
+  const {columns, rows} = answer.demand;                  // columns: [{on: 'nodes', key: 'owner', ids: [...]}]
+  await loadFromStore(columns, rows);                     // then send `payload` with `set` and `loaded`, as for a query
+  answer = session.run({op: 'scene', fields, round: answer.demand.round});
+}
+// answer.scene.nodes[i].fields = {values: {owner: 'alpha', status: null}, missing: []}
+```
+
+- A node or route whose kind the list names has `fields: {values, missing}`. `values` holds each loaded key (null where the store
+  has none: that is known, not missing); `missing` holds each key not loaded yet, and the answer demands them. Nothing is shown from a
+  field that is not loaded without saying so.
+- The first answer of a lens already has its scene, with the fields missing; a host draws it and fills the fields as they arrive.
+- Loading counts against `payloadBudget`: an answer with all its fields makes those elements the most recently read and then evicts
+  the oldest until the payload is within the budget, so a lens larger than the budget is answered whole and demands again later.
+- A demand over `maxDemand` is not made (`demandSize` and `maxDemand` are in the answer) and the fields stay missing.
+- Keep the budget above the fields of one view: with a smaller `payloadBudget` every scene request demands again (the values are in
+  the answer that carries them, then evicted).
+- This is the first `ok: true` answer with a `demand`: a host looks for `demand` in ok answers too, not only in `error: "demand"`.
+- A request with `scene: false`, or an op that answers no scene, ignores `fields`.
+- The list belongs to the request: the engine keeps nothing, and without `fields` every answer is as before. A route that stands
+  for a bundle carries the fields of its leader edge; a container or collapsed box carries none. Not yet: default fields declared
+  per kind by the host, and the key in a lens request (`subgraph`). Tests: `lens_fields::` and `tools/platform-parity.mjs`.
+
 ## 12. Checklist
 
 - Every result you apply carries the revision it was computed for; you compare before applying.

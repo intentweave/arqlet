@@ -116,6 +116,8 @@ mod lanes;
 mod layered_construction;
 #[path = "lens_expression.rs"]
 mod lens_expression;
+#[path = "lens_fields.rs"]
+mod lens_fields;
 #[path = "lens_views.rs"]
 mod lens_views;
 #[path = "level_budget.rs"]

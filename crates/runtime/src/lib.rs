@@ -20,6 +20,7 @@ pub mod diff;
 pub mod engine_session;
 pub mod estimate;
 pub mod execution;
+mod fields;
 pub mod filter;
 pub mod find;
 pub mod guard;
