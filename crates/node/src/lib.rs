@@ -258,6 +258,26 @@ impl NativeEngine {
         })
     }
 
+    /// Provisional (ADR 0046, stage 1): `sessionRun` with bytes beside the request and beside the answer, on the thread pool.
+    /// `{"op": "export", "format": "binary"}` resolves with the snapshot file in `bytes`; `{"op": "load", "bytes": true}` reads
+    /// the `Buffer` given here (read in the pool's thread without a copy; the host must not modify it until the promise
+    /// settles). Another request with a buffer is refused (`unexpectedBytes`). The file is never turned into a string, so it
+    /// is not bound by V8's string limit.
+    #[napi(ts_return_type = "Promise<FramedAnswer>")]
+    pub fn session_run_framed(
+        &self,
+        id: u32,
+        request: String,
+        bytes: Option<Buffer>,
+    ) -> AsyncTask<FramedTask> {
+        AsyncTask::new(FramedTask {
+            store: Arc::clone(&self.store),
+            id: u64::from(id),
+            request,
+            bytes,
+        })
+    }
+
     /// Provisional (#553): a read (`query`, `neighbourhood`, `details`, `find`, `trace`) of session `id` on the engine's own
     /// read threads instead of libuv's pool; `callback(answer)` is called on the main thread with the answer text.
     ///
@@ -669,6 +689,44 @@ impl Task for RunBytesTask {
 pub struct ColumnsAnswer {
     pub answer: String,
     pub columns: Vec<Buffer>,
+}
+
+/// The answer to a framed request: the JSON text and the bytes beside it (a snapshot file), when there are any.
+#[napi(object)]
+pub struct FramedAnswer {
+    pub json: String,
+    pub bytes: Option<Buffer>,
+}
+
+pub struct FramedTask {
+    store: Arc<SharedSessionStore>,
+    id: u64,
+    request: String,
+    bytes: Option<Buffer>,
+}
+
+impl Task for FramedTask {
+    type Output = (String, Option<Vec<u8>>);
+    type JsValue = FramedAnswer;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        let request = std::mem::take(&mut self.request);
+        let bytes: &[u8] = self.bytes.as_deref().unwrap_or_default();
+        let mut file = None;
+        let answer = guarded(|| {
+            let (answer, out) = self.store.run_framed(self.id, &request, bytes);
+            file = out;
+            with_heap(&request, answer)
+        });
+        Ok((answer, file))
+    }
+
+    fn resolve(&mut self, _env: Env, (answer, file): Self::Output) -> napi::Result<FramedAnswer> {
+        Ok(FramedAnswer {
+            json: fit(answer),
+            bytes: file.map(Buffer::from),
+        })
+    }
 }
 
 pub struct ColumnsTask {

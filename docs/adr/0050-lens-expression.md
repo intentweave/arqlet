@@ -134,6 +134,7 @@ it now refuses other keys, `overview.rs:906`). Order of evaluation: **subgraph, 
   session). Switching grouping or rendering keeps `subgraph` and needs no store request while the members are resident (ADR 0049
   acceptance 2). Switching `subgraph` re-evaluates (section 5), reuses what is resident, and may grow or evict the scope.
 - The parts stay independently switchable, which is why the expression is **a key of the lens** and not a new request kind.
+- **Rendering and grouping (addendum, proposed).** [ADR 0049](0049-lenses-over-partial-graphs.md), addendum "A lens rendered with any layout" (#726), adds `grouping`, `filter` and `render` as keys of the lens beside `subgraph` and fixes the order subgraph, filter, grouping, rendering. The lens references the session's one scope, as decision log 5 says; this ADR's form is unchanged.
 
 ### 5. Evaluation on a partial graph
 
@@ -327,6 +328,28 @@ to the model, the layout or the three modes.
 5. **Step 2: the scope owns the subgraph definition; the lens (ADR 0034) references the scope.** The expression is not copied into
    the lens as a second source of truth: a lens names the scope whose definition it shows, and switching grouping or rendering keeps
    that reference (this refines section 4 and decision C, where the lens carried the expression as a value).
+
+## Built (step 1b, #657, 2026-12-13)
+
+The lens key `subgraph` is built for a resident graph (`crates/runtime/src/subgraph.rs`; tests `crates/runtime/tests/lens_subgraph.rs`).
+Readings taken where this ADR is ambiguous, all conservative:
+
+- **Where it is accepted.** In a lens definition (`lenses: {name: {subgraph, ...}}`, checked when the lens is registered) and as a key of
+  an `overview` request; given by both, the request is refused (as `configSet` and `intent` are). It is a value of the lens, as section 4
+  says; decision 5 of the log (the scope owns the definition, the lens references it) is step 2 and is not built.
+- **Evaluation.** The scope resolver of `openScope` (one resolver for the three scope kinds and the expression) runs in rounds, each
+  demand answered by the reference adapter from the graph the overview lays out; the members and the induced edges become the graph of
+  the overview (a member whose parent is not a member becomes a root, as in a scope). Nothing of the whole graph's derived data is used
+  for it, and the hierarchy key carries the hash of the expression.
+- **`nodeKinds`** is the rule's key as written in section 1: the kinds an expansion may enter. Seeds are members whatever their kind, so
+  a lens over persons only is a query seed over the kind with `hops: 0`, and institutions plus persons is institutions as seeds with
+  `nodeKinds: ["person"]`. A `nodeKinds` that also filtered the seeds was not taken, to keep the rewrite of `labels {kinds, anchors, hops}`
+  of section 3 exact.
+- **Query seeds in a lens** read the kind, label, id and parent of the overview's nodes (an overview holds no properties).
+- **The answer** names the evaluation as `overview.subgraph: {q, members, edges, bound?}`; `bound` is apart from completeness (log 1).
+- **Refused with the step named:** `community` and `search` seeds, `union`, `intersect`, `minus`, `within`, a graph with buses or memberships.
+- **Not built:** the evaluation on a scope session with paged levels and a token that carries `q` (the answer carries it, nothing
+  consumes it yet), a query seed on a scope session, `order` by a node property, and the `labels` rewrite (log 4).
 
 ## Open questions
 

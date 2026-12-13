@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Node and WASM twin of `crates/runtime/examples/warm_start.rs` (#591, ADR 0046 stage 0). One process runs one step, cold.
 //
-//   node benchmarks/warm-start.mjs node|wasm import|export|load|baseline DIR [props]
+//   node benchmarks/warm-start.mjs node|wasm import|export|load|baseline|export-binary|load-binary DIR [props]
 //
 // `node` is the native addon (`node packages/node/build.mjs --profile release`), `wasm` the engine module in this process
 // (`cargo build -p arqlet-wasm --target wasm32-unknown-unknown --release --locked`). DIR holds `graph.json`, `payload.json`
@@ -11,7 +11,7 @@
 // step then prints `{"error": "stringTooLong"}` and exits 0 (a finding, not a failure). `baseline` reads the files and
 // instantiates the engine without a call, for the process-level instruction count of `/usr/bin/time -l`.
 // MiB = 2^20 bytes throughout.
-import {readFileSync} from 'node:fs';
+import {readFileSync, writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {loadavg} from 'node:os';
 import {join} from 'node:path';
@@ -58,6 +58,12 @@ async function engine() {
         const answer = await session.text(text);
         return {ms: performance.now() - t, answer: Buffer.from(answer)};
       },
+      // ADR 0046 stage 1: a request with a file beside it; answers the JSON text and the file.
+      framed: async (json, bytes) => {
+        const t = performance.now();
+        const r = await session.framed(JSON.parse(json), bytes);
+        return {ms: performance.now() - t, answer: Buffer.from(JSON.stringify(r.answer)), bytes: r.bytes};
+      },
     };
   }
   const wasm = readFileSync(process.env.WARM_START_WASM ?? join(root, 'target/wasm32-unknown-unknown/release/arqlet_wasm.wasm'));
@@ -88,6 +94,31 @@ async function engine() {
       const t3 = performance.now();
       return {ms: t2 - t1, copyInMs: t1 - t0, copyOutMs: t3 - t2, answer};
     },
+    // ADR 0046 stage 1: the same through `lw_session_run_framed` (a frame each way); the file comes back as a copy.
+    framed: async (json, bytes) => {
+      const j = Buffer.from(json);
+      const at = Math.ceil((4 + j.length) / 8) * 8;
+      const total = at + (bytes ? bytes.length : 0);
+      const t0 = performance.now();
+      const ptr = api.lw_alloc(total);
+      const view = new Uint8Array(api.memory.buffer, ptr, total);
+      new DataView(api.memory.buffer, ptr, 4).setUint32(0, j.length, true);
+      view.set(j, 4);
+      if (bytes) view.set(bytes, at);
+      const t1 = performance.now();
+      const result = api.lw_session_run_framed(id, ptr, total);
+      const t2 = performance.now();
+      const out = Number(result & 0xffffffffn);
+      const len = Number(result >> 32n);
+      const frame = new Uint8Array(api.memory.buffer, out, len);
+      const jl = new DataView(api.memory.buffer, out, 4).getUint32(0, true);
+      const answer = Buffer.from(frame.subarray(4, 4 + jl));
+      const from = Math.ceil((4 + jl) / 8) * 8;
+      const file = len > from ? Buffer.from(frame.subarray(from)) : undefined;
+      api.lw_free(ptr, total);
+      api.lw_free(out, len);
+      return {ms: t2 - t1, copyInMs: t1 - t0, copyOutMs: performance.now() - t2, answer, bytes: file};
+    },
   };
 }
 
@@ -106,6 +137,19 @@ async function timed(name, e, request, extra = {}) {
   emit({what: name, ms: round(r.ms), copyInMs: r.copyInMs && round(r.copyInMs), copyOutMs: r.copyOutMs && round(r.copyOutMs),
     cpuMs: round((cpu.user + cpu.system) / 1000), answerMiB: mib(r.answer.length), answerSha256: createHash('sha256').update(r.answer).digest('hex').slice(0, 16), requestMiB: mib(request.length),
     wasmMemoryMiB: e.memory && mib(e.memory()), grow: e.grow?.(), maxRssMiB: mib(process.resourceUsage().maxRSS * 1024), ...extra});
+  return r;
+}
+
+// A framed step: the answer's JSON and the file beside it.
+async function framedStep(name, e, json, bytes, extra = {}) {
+  const cpu0 = process.cpuUsage();
+  const r = await e.framed(json, bytes);
+  ok(r);
+  const cpu = process.cpuUsage(cpu0);
+  emit({what: name, ms: round(r.ms), copyInMs: r.copyInMs && round(r.copyInMs), copyOutMs: r.copyOutMs && round(r.copyOutMs),
+    cpuMs: round((cpu.user + cpu.system) / 1000), fileMiB: r.bytes && mib(r.bytes.length),
+    fileSha256: r.bytes && createHash('sha256').update(r.bytes).digest('hex').slice(0, 16),
+    wasmMemoryMiB: e.memory && mib(e.memory()), maxRssMiB: mib(process.resourceUsage().maxRSS * 1024), ...extra});
   return r;
 }
 
@@ -128,6 +172,13 @@ try {
       const c = await timed('content', e, Buffer.from('{"op":"content"}'));
       if (c) emit({what: 'contentAnswer', bytes: c.answer.length, sha256: createHash('sha256').update(c.answer).digest('hex').slice(0, 16)});
     }
+  } else if (step === 'export-binary') {
+    await timed('import', e, importRequest());
+    if (props) await timed('payload', e, payloadRequest());
+    const r = await framedStep('export-binary', e, JSON.stringify({op: 'export', format: 'binary', ...(props ? {content: true} : {})}));
+    writeFileSync(join(dir, `snapshot${suffix}.arqb`), r.bytes);
+  } else if (step === 'load-binary') {
+    await framedStep('load-binary', e, '{"op":"load","bytes":true}', read(`snapshot${suffix}.arqb`));
   } else if (step === 'load') {
     await timed('load', e, loadRequest());
   } else {

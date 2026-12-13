@@ -1,4 +1,5 @@
 //! Portable graph and resumable scene contract for the first prototype.
+pub mod binary;
 pub mod chunked;
 #[doc(hidden)]
 pub mod compact;
@@ -4833,6 +4834,39 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub hint: Option<OverviewHint>,
+    /// Provisional (ADR 0050, step 1, #657), when the request's lens has a `subgraph`: what its evaluation selected. The overview
+    /// holds the members and the edges among them only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub subgraph: Option<OverviewSubgraph>,
+}
+
+/// Provisional (ADR 0050, step 1, #657): the report of a lens's `subgraph` (`Overview::subgraph`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewSubgraph {
+    /// The hash of the expression in its canonical form: what the continuation token of a paged evaluation names.
+    pub q: String,
+    /// The members of the subgraph, and the edges among them, as the overview holds them (before any grouping).
+    pub members: u32,
+    pub edges: u32,
+    /// The `limit` of the rule, when it has one, apart from anything unloaded: a rule that cut leaves the members exact for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub bound: Option<OverviewSubgraphBound>,
+}
+
+/// Provisional (ADR 0050 section 5): `{limit, reached, left}` of a rule's `limit`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewSubgraphBound {
+    pub limit: u32,
+    /// Whether the expansion took `limit` members.
+    pub reached: bool,
+    /// The candidates of the level that the limit cut, which are not members.
+    pub left: u32,
 }
 
 /// Overviews with at least this many nodes (and no `nodeBudget`) carry an `OverviewHint` (#555, provisional).
@@ -5835,6 +5869,18 @@ pub struct LensDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub depth: Option<u32>,
+    /// Provisional (ADR 0050, step 1, #657): the subgraph the lens shows, a seed set and an expansion rule. Evaluated first; the
+    /// grouping and the rendering then see the members and the edges among them only. Read by the engine from the request's JSON
+    /// (`Overview::subgraph` reports it); `community` and `search` seeds and set operations are later steps and refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "ts",
+        ts(
+            optional,
+            type = "{ seeds: { subtree: string, depth?: number } | { query: string, params?: { [key in string]: unknown }, column?: string }, expand?: { hops?: number, direction?: \"out\" | \"in\" | \"both\", edgeTypes?: Array<string>, nodeKinds?: Array<string>, order?: { by: \"degree\" | { edgeProperty: \"weight\" }, dir: \"asc\" | \"desc\" }, limit?: number } }"
+        )
+    )]
+    pub subgraph: Option<serde_json::Value>,
 }
 
 /// Provisional (ADR 0034, #376): where a node is in the overview option `groups`: one path of steps (as before), or, for

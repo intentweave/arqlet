@@ -13,6 +13,7 @@ import type { OverviewPurity } from "./OverviewPurity";
 import type { OverviewReferences } from "./OverviewReferences";
 import type { OverviewRepresentation } from "./OverviewRepresentation";
 import type { OverviewStats } from "./OverviewStats";
+import type { OverviewSubgraph } from "./OverviewSubgraph";
 import type { OverviewVersion } from "./OverviewVersion";
 import type { OverviewWork } from "./OverviewWork";
 
@@ -173,4 +174,9 @@ version?: OverviewVersion,
  * that a budget would give a first picture much sooner (the time of an overview grows with its node count). The answer itself is
  * the same as without the hint; no default changes.
  */
-hint?: OverviewHint, };
+hint?: OverviewHint,
+/**
+ * Provisional (ADR 0050, step 1, #657), when the request's lens has a `subgraph`: what its evaluation selected. The overview
+ * holds the members and the edges among them only.
+ */
+subgraph?: OverviewSubgraph, };

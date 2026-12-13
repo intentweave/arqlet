@@ -353,6 +353,42 @@ fn main() {
                 json!({"platform": "native", "step": "sizes", "extra": extra})
             );
         }
+        // ADR 0046 stage 1: `export` as a snapshot file (written to `snapshot[-props].arqb`) and `load` of it, through the framed call.
+        Some("export-binary") => {
+            let request = import_request(dir);
+            let payload = props.then(|| payload_request(dir));
+            let mut s = EngineSession::new();
+            ok(&s.run(&request));
+            drop(request);
+            if let Some(p) = payload {
+                ok(&s.run(&p));
+            }
+            let export = if props {
+                "{\"op\":\"export\",\"format\":\"binary\",\"content\":true}"
+            } else {
+                "{\"op\":\"export\",\"format\":\"binary\"}"
+            };
+            let (answer, file) = measure("export-binary", json!({"props": props}), || {
+                s.run_framed(export, &[])
+            });
+            ok(&answer);
+            let file = file.expect("the file");
+            println!(
+                "{}",
+                json!({"platform": "native", "step": "sizes-binary", "extra": {"fileMiB": mib(file.len())}})
+            );
+            std::fs::write(format!("{dir}/snapshot{variant}.arqb"), &file).unwrap();
+        }
+        Some("load-binary") => {
+            let file = std::fs::read(format!("{dir}/snapshot{variant}.arqb")).unwrap();
+            let mut s = EngineSession::new();
+            let (answer, _) = measure(
+                "load-binary",
+                json!({"props": props, "fileMiB": mib(file.len())}),
+                || s.run_framed("{\"op\":\"load\",\"bytes\":true}", &file),
+            );
+            ok(&answer);
+        }
         Some("load") | Some("breakdown") => {
             let answer = read(&format!("{dir}/snapshot{variant}.json"));
             // The answer of `export` on the text path carries the view's own fields (`laidOut`, `layoutState`, ...) before
@@ -417,6 +453,6 @@ fn main() {
             let mut s = EngineSession::new();
             ok(&measure("load_whole", json!({}), || s.run(&request)));
         }
-        _ => eprintln!("usage: warm_start gen|import|export|load|breakdown DIR [props]"),
+        _ => eprintln!("usage: warm_start gen|import|export|load|breakdown|export-binary|load-binary DIR [props]"),
     }
 }

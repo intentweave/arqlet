@@ -15,6 +15,16 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   bound and never exact; no times). Requests without `continuation: true` are answered byte for byte as before (a test compares them). New: `arqlet_query_cypher::reach`,
   `arqlet_query_json::progress`, the key `continued` of `session.query` and the types `ContinueStep`, `ContinuedRows`, `QueryProgress` in `session.d.ts`; the e2e harness gets
   the host loop `queryContinued`. No performance is claimed: nothing was measured. **Upgrading:** nothing without the opt-in.
+- **A binary snapshot, `export` and `load` without JSON** (ADR 0046 stage 1, #600; provisional, opt-in). `export` with `format: "binary"`
+  (and `content: true` for the session's content) answers the snapshot as an `ARQB` file beside the JSON answer, `load` with
+  `bytes: true` reads it; the default stays JSON and every JSON answer is unchanged. The file has a header, a section table, CRC-32C
+  per section, one string table, nodes and edges as little-endian columns, and the rest (constraints, options, the layout state,
+  the scope record, the content) as canonical JSON written once through the serde types. A damaged, cut, wrong-version, over-cap or
+  foreign file is refused (`badBinary`, `unsupportedFormat`, `engineMismatch`, `tooLarge`) before anything is built, and the session
+  stays as it was. Entry points: `EngineSession::run_framed`, the WASM export `lw_session_run_framed`, the Node addon's
+  `sessionRunFramed`, `session.framed(request, bytes)` in `@arqlet/node` and `@arqlet/engine-client`. The same bytes natively and in
+  WASM (`tools/platform-parity.mjs`). Measurements: `benchmarks/results/binary-snapshot-20261213.md`. Not yet: the framed mode of
+  `layout-command` and `server.py`, graph import in binary (stage 2).
 ### Fixed
 
 - **`filter` refuses a key of `hide` it does not know (#710).** `hide: {edgeKinds: [], where: {...}}` or a misspelt `edgeKind` was
@@ -106,12 +116,22 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `toggle d0, toggle d1, toggle d0` and `toggle d1`, or `toggle d0, toggle d1` and `toggle d1, toggle d0`, give one `viewKey` and
   one cached view instead of two. Toggles of nested containers, a toggle and a direction, and every other edit keep their order. No answer changes except the
   `viewKey` (and the `descriptor`'s `edits`) of a view with more than one toggle or direction. **Compatibility:** a `viewKey` that a host stored from an earlier version for such a view is no longer the key the same edits reach now: `openView({viewKey})` finds no view (a miss, as for any unknown key), and `openView({descriptor, viewKey})` with the stored pair is refused (`The viewKey … is not that of the descriptor`); the stored descriptor without the key opens the view and gives the new key. Keys of views with at most one edit, or only edits of one kind already in the sorted order, are unchanged.
+- **Lens expression, step 1: the lens key `subgraph`** (#657, ADR 0050 sections 1 and 4, proposed; provisional). A lens (or an
+  `overview` request) may carry `subgraph: {seeds, expand?}`, the form of the expression scope: seeds `{subtree, depth?}` or
+  `{query, params?, column?}` and the closed rule `expand {hops, direction, edgeTypes, nodeKinds, order, limit}`. It is evaluated
+  first, over the graph the overview lays out (the scope resolver runs in rounds against that graph), then the grouping and the
+  rendering see the members and the edges among them only: a lens with `{seeds: {query: "MATCH (n) WHERE n.kind = 'person' RETURN
+  n"}, expand: {hops: 0}}` answers an overview with persons only. The answer adds `overview.subgraph: {q, members, edges, bound?}`
+  (`q` the hash of the expression, `bound` the rule's `limit` apart from anything incomplete). A request without `subgraph`, and every
+  lens without one, answers byte for byte as before. A query seed reads the kind, label, id and parent of the nodes (an overview
+  holds no properties) and needs the cargo feature `query`; `community` and `search` seeds, set operations, a graph with buses or
+  memberships, and the evaluation on a scope session with a token that names the expression are refused or left (see ADR 0050).
 - **Lens expression, step 1** (#657, ADR 0050 sections 1 to 5, proposed; provisional). `openScope` accepts
   `scope: {kind: "expression", seeds, expand?}`: seeds `{subtree, depth?}` or `{query, params?, column?}` (a query is read over the graph
   of the session, needs the cargo feature `query`), and the closed rule `expand {hops, direction, edgeTypes, nodeKinds, order,
   limit}` (breadth first by level, ties by id, induced edges). The answer adds `q` (hash of the expression) and, with a `limit`,
   `bound` apart from `completeness`. The `neighbourhood` and `subtree` kinds go through the same resolver; their answers are
-  unchanged. Not yet: `community` and `search` seeds, set operations, `order` by a node property, the lens key `subgraph`, a query
+  unchanged. Not yet: `community` and `search` seeds, set operations, `order` by a node property, a query
   seed on a scope session, and `expandScope`, `evictScope` and `refreshScope` of an expression scope (refused).
 - **Display fields of a lens** (ADR 0049 section 3; provisional, optional). A request that answers a scene (`openScope` with `open`,
   `expandScope`, `refreshScope`, `scene`, any edit) may carry `fields: {nodes?: {kind: [key]}, edges?: {kind: [key]}}`. Each scene node
