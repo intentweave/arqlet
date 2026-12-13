@@ -504,6 +504,11 @@ impl GraphStore for Watching<'_> {
         self.inner.edges_into(node, direction, out);
     }
 
+    // The prebuilt rows are the inner store's (#314): structure, no payload is read.
+    fn edge_row(&self, node: NodeId, direction: Direction) -> Option<crate::store::EdgeRow<'_>> {
+        self.inner.edge_row(node, direction)
+    }
+
     // The open end of a partial graph is the inner store's (ADR 0044, 8a).
     fn open_end(&self, node: NodeId, direction: Direction) -> bool {
         self.inner.open_end(node, direction)
