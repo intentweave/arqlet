@@ -2,6 +2,7 @@
 #[cfg(test)]
 use arqlet_model::math::PortableMath;
 pub(crate) mod batch;
+pub(crate) mod binary;
 pub mod bookmark;
 pub mod budget;
 pub mod cap;
@@ -23,6 +24,7 @@ pub mod execution;
 mod fields;
 pub mod filter;
 pub mod find;
+pub mod frame;
 pub mod guard;
 pub mod hierarchy;
 pub mod history;
