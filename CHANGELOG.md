@@ -15,6 +15,21 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   bound and never exact; no times). Requests without `continuation: true` are answered byte for byte as before (a test compares them). New: `arqlet_query_cypher::reach`,
   `arqlet_query_json::progress`, the key `continued` of `session.query` and the types `ContinueStep`, `ContinuedRows`, `QueryProgress` in `session.d.ts`; the e2e harness gets
   the host loop `queryContinued`. No performance is claimed: nothing was measured. **Upgrading:** nothing without the opt-in.
+### Fixed
+
+- **`filter` refuses a key of `hide` it does not know (#710).** `hide: {edgeKinds: [], where: {...}}` or a misspelt `edgeKind` was
+  answered `ok: true` with the unknown key ignored. It is now refused (`ok: false`, nothing applied, the revision unchanged) with
+  the key named and the accepted ones listed (`nodeKinds`, `nodes`, `edgeKinds`, `compact`). The accepted keys answer as before.
+  Top-level keys of the request are not checked: they are shared by every operation (`scene`, `snapshot`, the expected revisions).
+
+- **Overlays without the whole model: `openOverlay` (#650, ADR 0049 section 5a, provisional).** A new stateless operation answers the
+  scene of an overlay (a layout of the whole model that the host made earlier: the grouping tree with a box per node, and the edges
+  lifted to the outermost differing containers with counts) from its top-level groups, at the overlay's places. The first demand
+  (`openScope`'s shape, answered by `referenceBlocks`) names the top-level ids only; `expand: [ids]` opens groups and demands their
+  children only. With `graph` in the request the content is the resident model and the answer is the same. A request or block of
+  another revision than the overlay's is `stale`; a block that contradicts the overlay is `blockMismatch`. Added fields and a new
+  operation only: every other answer is unchanged. Tests: `overlay_scene::` and "openOverlay" lines in `tools/platform-parity.mjs`.
+- **Fixed: route ends lay off their boxes with `defaultDirection: "auto"` (#720).** A free area (`auto`, strategy `compact` or `shortest`) arranges both orientations and keeps one; the state the layered plan is built from (port and lane offsets, border orders, capacity seeds) was left by the arrangement made last (top to bottom), also when left to right was chosen. The routes then followed the offsets of a drawing that was not the one shown (in a flat star, 63 units below the boxes). The state of the first arrangement is now set aside and restored when it is chosen. Fixed directions (the default `lr`, `tb`) do not take this path: their output is unchanged. The output of free areas changes: those that choose left to right (they were drawn with the other arrangement's routes), and with `abstractRouting` also those that choose top to bottom (their capacity seeds held both arrangements' seeds, now only the chosen one's). Test: `crates/runtime/tests/scene_route_ends.rs`.
 - **Behaviour change: a large scope is drawn coarse by default (#693, ADR 0051 section 6, provisional).** `openScope` with
   `open: true` over a scope of 1,000 members or more now gets `liftEdges: true` and `levelOfDetail: {nodes: 1500}` unless the
   request names those options (a present key wins: `liftEdges: false`, `levelOfDetail: null`, a budget of its own). The first scene of

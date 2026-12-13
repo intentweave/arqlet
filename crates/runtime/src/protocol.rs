@@ -220,6 +220,12 @@ pub enum Request {
         #[serde(flatten)]
         body: Map<String, Value>,
     },
+    /// Provisional (#650, ADR 0049 section 5a): the scene of an overlay (a layout of the whole model) from its top-level groups,
+    /// with the content of the cut by blocks or from a resident `graph` (read only, no snapshot).
+    OpenOverlay {
+        #[serde(flatten)]
+        body: Map<String, Value>,
+    },
     /// Provisional (#448, step 4): `expandScope` grows the scope of a scope session; it needs the session, so the stateless
     /// operation refuses.
     ExpandScope {
@@ -968,6 +974,7 @@ impl Request {
             Some("find") => return Ok(Request::Find { body: body() }),
             Some("digest") => return Ok(Request::Digest { body: body() }),
             Some("openScope") => return Ok(Request::OpenScope { body: body() }),
+            Some("openOverlay") => return Ok(Request::OpenOverlay { body: body() }),
             Some("expandScope") => return Ok(Request::ExpandScope { body: body() }),
             Some("refreshScope") => return Ok(Request::RefreshScope { body: body() }),
             Some("evictScope") => return Ok(Request::EvictScope { body: body() }),
@@ -1133,8 +1140,19 @@ impl Request {
                 hide: if v["hide"].is_null() {
                     arqlet_model::Hidden::default()
                 } else {
+                    // Nothing is applied silently (#710): a key the filter does not know is refused, not left out.
+                    if let Some(key) = v["hide"].as_object().and_then(|m| {
+                        m.keys()
+                            .find(|k| !["nodeKinds", "nodes", "edgeKinds", "compact"].contains(&k.as_str()))
+                    }) {
+                        return Err(format!(
+                            "filter: hide has no key {key:?} (nodeKinds, nodes, edgeKinds, compact)"
+                        ));
+                    }
                     serde_json::from_value(v["hide"].clone()).map_err(|e| {
-                        format!("filter: hide must be {{nodeKinds?, nodes?, edgeKinds?}}: {e}")
+                        format!(
+                            "filter: hide must be {{nodeKinds?, nodes?, edgeKinds?, compact?}}: {e}"
+                        )
                     })?
                 },
             },
@@ -1571,6 +1589,10 @@ fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) ->
         }
         Request::OpenScope { body } => Response::Encoded(
             crate::scope::open_scope_response(&with_op("openScope", body)).to_string(),
+        ),
+        Request::OpenOverlay { body } => Response::Encoded(
+            crate::scope::lens_overlay::open_overlay_response(&with_op("openOverlay", body))
+                .to_string(),
         ),
         Request::ExpandScope { .. } => Response::Encoded(
             serde_json::json!({"ok": false, "error": "session", "message": "expandScope grows the scope of a scope session (openScope with open: true); the stateless operation has none"}).to_string(),

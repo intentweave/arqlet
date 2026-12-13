@@ -156,6 +156,8 @@ mod option_defaults;
 mod organic_forces;
 #[path = "overlaps.rs"]
 mod overlaps;
+#[path = "overlay_scene.rs"]
+mod overlay_scene;
 #[path = "overview.rs"]
 mod overview;
 #[path = "overview_355.rs"]
@@ -242,6 +244,8 @@ mod reproduce;
 mod route_crossings;
 #[path = "rows.rs"]
 mod rows;
+#[path = "scene_route_ends.rs"]
+mod scene_route_ends;
 #[path = "scope.rs"]
 mod scope;
 #[path = "scope_autopage.rs"]
