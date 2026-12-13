@@ -101,6 +101,14 @@ pub trait GraphRead {
     fn edge_kind_str(&self, at: usize) -> Cow<'_, str> {
         Cow::Owned(self.edge(at).kind.clone())
     }
+
+    /// Whether the column methods (`parent_of`, `ends`, `node_id_str`, `edge_id_str`, `node_kind_str`) answer in O(1) without
+    /// decoding a `Node` or `Edge`. `false` by default and for the flat types, whose `parent_of` and `ends` scan (O(nodes) a call):
+    /// a reader that follows many references (`ModelIndex::new`) builds a table once instead and uses the columns only when this
+    /// is `true`. A wrapper forwards it. Provisional (ADR 0048, stage 2, PR 3 part b).
+    fn indexed(&self) -> bool {
+        false
+    }
 }
 
 /// The id of a node or edge held through its reference (`GraphRead::NodeRef`), as something that derefs to the `str`: what
@@ -327,6 +335,9 @@ impl<T: GraphRead + ?Sized> GraphRead for &T {
     fn edge_kind_str(&self, at: usize) -> Cow<'_, str> {
         (**self).edge_kind_str(at)
     }
+    fn indexed(&self) -> bool {
+        (**self).indexed()
+    }
 }
 
 impl<T: GraphRead + ?Sized> GraphRead for Arc<T> {
@@ -389,6 +400,9 @@ impl<T: GraphRead + ?Sized> GraphRead for Arc<T> {
     fn edge_kind_str(&self, at: usize) -> Cow<'_, str> {
         (**self).edge_kind_str(at)
     }
+    fn indexed(&self) -> bool {
+        (**self).indexed()
+    }
 }
 
 impl<T: GraphRead + ?Sized> GraphRead for Box<T> {
@@ -450,6 +464,9 @@ impl<T: GraphRead + ?Sized> GraphRead for Box<T> {
     }
     fn edge_kind_str(&self, at: usize) -> Cow<'_, str> {
         (**self).edge_kind_str(at)
+    }
+    fn indexed(&self) -> bool {
+        (**self).indexed()
     }
 }
 
@@ -1048,6 +1065,9 @@ pub(crate) mod tests {
             self.calls.set(self.calls.get() + 1);
             f("sentinel edge")
         }
+        fn indexed(&self) -> bool {
+            true
+        }
     }
 
     fn reaches_the_override(g: &impl GraphRead, calls: impl Fn() -> usize, name: &str) {
@@ -1065,6 +1085,7 @@ pub(crate) mod tests {
             "{name}"
         );
         assert_eq!(calls() - before, 4, "{name}");
+        assert!(g.indexed(), "{name}: indexed()");
     }
 
     #[test]
@@ -1082,6 +1103,18 @@ pub(crate) mod tests {
         reaches_the_override(&b, || b.calls.get(), "Box");
         let d: Box<Sentinel> = Box::new(make());
         reaches_the_override(&&Arc::new(&*d), || d.calls.get(), "Arc of &T");
+    }
+
+    #[test]
+    fn the_flat_types_are_not_indexed() {
+        let flat = awkward();
+        let chunked = SourceGraph::from_graph(flat.clone());
+        assert!(!flat.indexed() && !chunked.indexed());
+        assert!(!GraphRef::Flat(&flat).indexed() && !GraphRef::Chunked(&chunked).indexed());
+        assert!(!Whole::Flat(Arc::new(flat.clone())).indexed());
+        assert!(
+            !(&flat).indexed() && !Arc::new(flat.clone()).indexed() && !Box::new(flat).indexed()
+        );
     }
 
     #[test]

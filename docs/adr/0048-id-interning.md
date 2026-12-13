@@ -162,7 +162,7 @@ later minor version of the format may add a front-coded section; until then the 
       unicode, 256 kinds, empty), also through `&T`, `Arc` and `Box`; `crates/query-model/tests/compact.rs` builds `ModelIndex` over both
       forms and compares the structure (`equivalent`, both ways), every lookup, the unresolved list, the rows, `ignored_payload`, and
       `apply_appended` and `apply_patch`. No session, answer, snapshot or fingerprint changes; nothing is wired into the runtime.
-   3. **(a built, b open)**
+   3. **(a built, b built)**
       (a) `GraphStore` lends through `Cow<'_, str>`, not a closure (decision: the trait is used as `&dyn GraphStore`, which a generic
       closure method would break, and `Cow` keeps the callers' shape: `Borrowed` for a store that holds the string, `Owned` for one that
       decodes it). `GraphStore::node_label` and `edge_type` and `ModelStore::node_id` and `edge_id` return `Cow<'_, str>`; `GraphRead`
@@ -173,13 +173,22 @@ later minor version of the format may add a front-coded section; until then the 
       runs over a `ModelStore` of the flat graph and of `CompactGraph::build` of it, with identical results and rows. The upgrade
       note is in the CHANGELOG (about 30 test stores in the workspace changed their two method signatures). No answer, snapshot or
       fingerprint changes; no runtime reader changed.
-      (b) Open, as the next PR: `ModelIndex`, `GraphIds` and `Positions`. Findings: `GraphIds` and `Positions` serve flat and chunked
-      sessions only (`Arc<Graph>`, `SourceGraph`) and can move to `node_id_str` and `edge_id_str` (an `ids::Table` reads through
-      `Deref<Target = str>`, so a `Cow` fits) with no compact consumer yet, so they wait for PR 5. `ModelIndex::new` resolves ends by
-      id through an index it builds; moving it to `ends` and `parent_of` is right for a compact graph (no decode of a `Node` per
-      element) but would make a flat graph quadratic, because the flat types keep the scanning defaults (decision 2026-12-12): it
-      needs a switch on the implementer (an `indexed()` flag) or two build paths. It touches the runtime readers, so it brings the
-      fingerprint and parity gates with it.
+      (b) Built. Owner decision 2026-12-13: `GraphRead` gets the capability method `indexed(&self) -> bool`, default `false`;
+      `CompactGraph` returns `true`, the wrappers `&T`, `Arc` and `Box` forward it, and the flat types and `GraphRef`/`Whole` (which
+      hold flat lists) keep the default, so the scanning column defaults stay the oracle. `ModelIndex::new` and its patch paths
+      (`apply_patch`, `apply_appended`) read ends, kinds and ids through the column API (`ends`, `node_kind_str`, `node_id_str`,
+      `edge_id_str`) when `indexed()` is true, and decode nothing; when it is false they keep the table-building path, so a flat graph
+      is not quadratic. One case reads through the edge on both: a graph that repeats a node id (`ends` names the first node of an id,
+      the index the last). Nothing in the index depends on the form. Tests: `tests/compact.rs` wraps a `CompactGraph` in a type that counts
+      every `node`, `edge` and iterator call (`tests/common`) and asserts zero for `ModelIndex::new`, `apply_patch` (changed nodes
+      and edges, removals, additions) and `apply_appended`, with the same data at `indexed() == false` as the control that does decode;
+      the differential oracle test asserts the index was built from columns in every case without a repeated id; flat types report
+      `false` and `CompactGraph` and the wrappers `true`. `GraphIds` and `Positions` (runtime) read through `node_id_str` and
+      `edge_id_str` (borrowed for the flat and chunked lists, so no allocation); they still have no compact consumer until PR 5.
+      Measured on an Apple M3 (loaded; whole-process instructions, which include building the graph; 100,000 nodes and 300,000 edges
+      of 25-byte ids, best of 5): `ModelIndex::new` over a compact graph 1.5 to 2.9 s and 60.4 G instructions on main, 65 to 226 ms and
+      4.9 G now; over the flat graph 2.43 G instructions on main and 2.44 to 2.47 G now (a branch on `indexed()` per read, within 1.5 %).
+      `ModelStore` reading a compact graph at query time still decodes a node per read (not part of this change).
    4. Make `scope/expand.rs`, `evict.rs` and `overlay.rs` generic over `GraphRead` (or columns plus a payload accessor).
    5. The option `graphForm: "flat" | "compact"` (default `flat`, omitted from serialized output), the environment switch for the
       default form of a test run, and the compact base in the structure-only session; the session tests once per form, and the
