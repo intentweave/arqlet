@@ -32,10 +32,20 @@ export function membershipsOf(graph, relation) {
 }
 
 /** The network with its people grouped by a relation, as containers or as swimlanes (`as`: `containers` or `lanes`): the whole extract, one import. */
-export function groupedImport(graph, relation, as) {
+export function groupedImport(graph, relation, as, edgeLabels) {
   const dimension = membershipsOf(graph, relation);
-  return importRequest({...graph, memberships: {dimensions: [dimension]}}, {options: {groupingPriority: [{by: dimension.id, as}, {by: 'parent'}]}});
+  return importRequest({...graph, memberships: {dimensions: [dimension]}}, {options: {groupingPriority: [{by: dimension.id, as}, {by: 'parent'}], ...(edgeLabels ? {edgeLabels} : {})}});
 }
+
+/** The labels of the edges for the engine's `edgeLabels` option: per edge id `{text, width, height}`, the text the relation's name, the
+ *  width from `measure(text)` (the page measures it in its font, so the engine reserves room for what the viewer draws). */
+export const edgeLabelSpecs = (graph, measure) => {
+  const spec = new Map();
+  return Object.fromEntries(graph.edges.map(e => {
+    if (!spec.has(e.kind)) spec.set(e.kind, {text: e.kind, width: Math.ceil(measure(e.kind)) + 8, height: 22});
+    return [e.id, spec.get(e.kind)];
+  }));
+};
 
 // WORKAROUND (GAPS.md, "The organic drawing of the whole extract is slow"): an organic import of all 200 nodes took about 19 seconds
 // in Node, and a `filter` afterwards does not lay it out again. The page sends the nodes and edges of the aspects that are on, which
@@ -48,9 +58,10 @@ export function aspectGraph(graph, aspects, on) {
     edges: graph.edges.filter(e => edgeKinds.has(e.kind) && nodeKinds.has(kind.get(e.source)) && nodeKinds.has(kind.get(e.target)))};
 }
 /** The organic (force) drawing of the aspects that are on. */
-export const organicImport = (graph, aspects, on) => {
+export const organicImport = (graph, aspects, on, edgeLabels) => {
   const sub = aspectGraph(graph, aspects, on);
-  return {op: 'import', graph: {...sub, defaultStrategy: 'organic', defaultDirection: 'auto'}, limit: sub.nodes.length};
+  const labels = edgeLabels && Object.fromEntries(sub.edges.map(e => [e.id, edgeLabels[e.id]]));
+  return {op: 'import', graph: {...sub, defaultStrategy: 'organic', defaultDirection: 'auto'}, limit: sub.nodes.length, ...(labels ? {options: {edgeLabels: labels}} : {})};
 };
 
 /** The lineage view: the metro style, the advisor edges as lines (the buses of the extract), everything else hidden. */

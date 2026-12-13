@@ -94,10 +94,23 @@ What the explorer ran into:
   Not worked around: the page does not rewrite the renderer's output.
 - **Issue.** None found.
 
-## 8. Edges have no label
+## 8. Edge labels: what the engine gives, and where it stops
 
-Edges carry a kind and no label, so the kind of a relation is told by colour and dash and the legend, not on the edge. #303 (multiple
-labels per node and per edge) is open and is about sets of labels; a single drawn edge label is not an engine feature today.
+- **Wanted.** The relation's name on each edge, placed so that it does not collide.
+- **Engine today.** The option `edgeLabels` (an import option; per edge id `{text?, width, height}`, `portLabels` the same for ports) makes the
+  layout reserve room, and the scene's `labels` list the placed boxes (`id` is the edge id, `text`, `bounds`); `@arqlet/viewer` draws them.
+  Checked on the extract: in a layered drawing, grouped as containers, and organic, 41 of 45 routes get a label (the rest are omitted when
+  the bounded search finds no clear place, with no message in the scene; the page counts them), and the metro (octilinear) import accepts the
+  option too (45 of 45). A collapsed group's aggregated edge gets a label as well (25 of 34 with every group collapsed). The width is the
+  host's measure: the page measures in the font the viewer draws (12 px, the page's font) on a canvas.
+- **Not there.** (a) The `overview` operation (lenses) refuses `edgeLabels` ("Unknown overview option"), and draws no routes anyway; the
+  partial graph (`openScope`) answered the first request with a demand, and the page did not try labels there. (b) The label is a
+  box with a text: no label on an aggregated edge that says how many edges it stands for (the route has `weight`; the page lists it in
+  "Result as text" only). (c) A label is placed per edge, so a hundred parallel edges would carry a hundred labels; there is no
+  "label once per bundle". (d) Switching the labels on is a new import (the sizes shape the layout), so nothing keeps its place.
+  (e) The metro view is not wired to the option (its lines have the buses' names in the data, not labels per edge). #303 (several labels
+  per edge) is still open.
+- **On the page.** Network, "Labels: Show relation labels" (layered, grouped as containers or lanes, organic). The text is the relation's name.
 
 ## 9. Time on edges
 
@@ -198,6 +211,29 @@ route one edge kind apart from another. The `octilinear` strategy on the same gr
   (`wikidata-physicists-years.json`: P569 and P570, year only, 51 births and 36 deaths for the 51 people; a living person has no death
   year), are counted by the page and are shown in an accessible popup (hover and focus, Escape hides it) and in the panel. Nothing is drawn inside a box.
 - **Issue.** None found for a multi-line label or a box by content; #303 (several labels per node) is near it.
+
+## 17. Groups can be collapsed (containers), lanes cannot
+
+- **Wanted.** Collapse and expand each group box of "Grouping", a collapsed box says how many it holds, the edges between collapsed
+  boxes are routed, and "collapse all" and "expand all".
+- **Engine today.** In a worker session, `toggle {nodeId}` collapses or expands a membership container (`filter` and `toggle` mix: the
+  collapsed state survives a `filter`). The answer carries `revision`, `layoutVersion`, `collapsedIds` and the scene; a collapsed group is a
+  scene node with `collapsed: true`, `container: false`, `kind: "membership"` and `hiddenCount` (7 for a group of 7 people). The
+  edges between collapsed boxes come back as routes between the boxes, aggregated (`weight` is the number of edges they stand for), ending
+  on the boxes. A toggle that names an old layout version is refused as stale (tested). Not there: (a) **no position is kept**: every
+  toggle lays the view out again, and of 44 boxes on screen 0 kept their place (observed; the same for the first collapse and for the
+  last expand), so the picture jumps; (b) **no collapse-all or expand-all request**: `configure` with `levelOfDetail: {depth: 0}`
+  collapsed none of the membership containers, so the page sends one `toggle` per group (15 groups, about 0.3 s in Node, one run, not a
+  measurement), and a group inside a collapsed one is refused ("Container is not visible"), which the page ignores; (c) **swimlanes cannot be
+  collapsed**: a lane is not a node of the scene (`membershipLanes` only), and `toggle` on its id, on the group id and on the
+  membership id is refused with "Container is not visible"; (d) the viewer draws a collapsed group as a plain box with a "▸" and
+  its label (cut at 23 characters, see 7), and no count and no control roles.
+- **On the page.** Containers only. The header and a collapsed box are buttons (click, Enter, Space, `aria-expanded`, a label that says
+  what it will do); the page adds the roles, the keys and the "N hidden" text from `hiddenCount` to the viewer's output (labelled in
+  the code, WORKAROUND), keeps the focus on the box after the toggle, and says in the status how many boxes kept their place. For lanes the buttons
+  are disabled and the note says why. Answers that arrive after a newer request are dropped (`token`), and the session's requests run one
+  after the other, each naming the revision and layout version of the last answer.
+- **Issue.** None found.
 
 ## What worked as wanted (for the record)
 

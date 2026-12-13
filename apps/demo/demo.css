@@ -120,3 +120,8 @@ h3 { margin: 16px 0 6px; font-size: 16px; }
 #x-tip[hidden] { display: none; }
 #x-detail .facts { margin: .2rem 0 .5rem 1rem; padding: 0; }
 #x-canvas .lw-lane { pointer-events: none; }
+
+#x-canvas .x-count { font-size: 11px; fill: var(--muted); }
+#x-canvas g.x-collapsed > rect { stroke-dasharray: 5 3; }
+#x-canvas [aria-expanded]:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.row { display: flex; gap: 6px; margin-top: 6px; }

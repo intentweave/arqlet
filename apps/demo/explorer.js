@@ -6,7 +6,7 @@
 // Where the engine cannot do what a view needs, GAPS.md says so and the page labels the workaround. Provisional.
 import {renderSvg} from './vendor/viewer/svg.js';
 import {run, openSession} from './engine-host.js';
-import {hideSet, importRequest, filterRequest, lineageImport, lensRequest, aroundRequest, groupedImport, organicImport} from './explorer-model.js';
+import {hideSet, importRequest, filterRequest, lineageImport, lensRequest, aroundRequest, groupedImport, organicImport, edgeLabelSpecs} from './explorer-model.js';
 import {networkSheet, metroSheet, nodeFill, nodeStroke, edgeStroke, NODE_KINDS} from './explorer-style.js';
 
 const $ = id => document.getElementById(id);
@@ -67,6 +67,7 @@ const state = {
   draw: 'layered',      // network: `layered` or `organic` (the engine's force-directed strategy)
   group: '',            // network: the relation (a lens relation) that groups the people, '' for none
   groupAs: 'containers', // network: `containers` or `lanes` (swimlanes)
+  labels: false,         // network: the relation's name on every edge (the engine's `edgeLabels`)
   keep: false,           // network: keep the positions (what is hidden keeps its room) or close the gaps (the layout runs again)
   lens: 0,               // lenses: the index in config.lenses
   hold: 'q40904',        // lenses: the person that keeps its place when the lens changes ('' for none)
@@ -82,7 +83,41 @@ let drawn = null;        // what the canvas shows, to mark it again after a sele
 let basePromise;
 const base = () => basePromise ??= run(importRequest(graph));
 const groupedBases = new Map();   // one import of the whole extract per grouping (the memberships are part of the graph)
-const groupedBase = (relation, as) => { const key = `${relation}|${as}`; if (!groupedBases.has(key)) groupedBases.set(key, run(groupedImport(graph, relation, as))); return groupedBases.get(key); };
+const groupedBase = (relation, as, labels) => { const key = `${relation}|${as}|${labels}`; if (!groupedBases.has(key)) groupedBases.set(key, run(groupedImport(graph, relation, as, labels && edgeLabels()))); return groupedBases.get(key); };
+// The sizes of the edge labels: the engine reserves room for them in the layout, so they are measured in the font the viewer draws them in.
+const measureContext = document.createElement('canvas').getContext('2d');
+let labelSpecs = null;
+function edgeLabels() {
+  measureContext.font = `12px ${getComputedStyle($('x-canvas')).fontFamily}`;
+  return labelSpecs ??= edgeLabelSpecs(graph, text => measureContext.measureText(text).width);
+}
+let labelledBase;
+const baseFor = labels => labels ? (labelledBase ??= run(importRequest(graph, {options: {edgeLabels: edgeLabels()}}))) : base();
+// The group boxes' own session in the worker: its snapshot stays in the engine, and `toggle` is asked of it (ADR 0019). A session per
+// grouping (one at a time); requests go one after the other, each naming the revision and layout version of the last answer.
+let groupSessionOpen = null;   // {key, promise} of the session that is open
+function openGroupSession(key, request) {
+  if (groupSessionOpen?.key === key) return groupSessionOpen.promise;
+  groupSessionOpen?.promise.then(g => g.ok && g.session.close());
+  const promise = (async () => {
+    const opened = await openSession();
+    if (!opened.ok) return {ok: false, error: `the engine could not open a session: ${opened.error}`};
+    const answer = await opened.run(request);
+    if (!answer.ok) { opened.close(); return {ok: false, error: answer.error ?? answer.message}; }
+    return {ok: true, session: opened, revision: answer.revision, layoutVersion: answer.layoutVersion, chain: Promise.resolve()};
+  })();
+  groupSessionOpen = {key, promise};
+  return promise;
+}
+function groupRun(g, request) {
+  const next = g.chain.then(async () => {
+    const answer = await g.session.run({...request, expectedRevision: g.revision, expectedLayoutVersion: g.layoutVersion});
+    if (answer.ok) { g.revision = answer.revision; g.layoutVersion = answer.layoutVersion; }
+    return answer;
+  });
+  g.chain = next.catch(() => {});
+  return next;
+}
 
 // --- Shared drawing helpers --------------------------------------------------------------------------------------------------
 const canvas = $('x-canvas');
@@ -209,21 +244,31 @@ async function showNetwork() {
   const mine = ++token;
   const organic = state.draw === 'organic';
   const grouped = !organic && state.group !== '';
-  const key = organic ? 'organic' : grouped ? `${state.group}|${state.groupAs}` : 'layered';
+  const labels = state.labels;
+  const asSession = grouped && state.groupAs === 'containers';
+  const key = `${organic ? 'organic' : grouped ? `${state.group}|${state.groupAs}` : 'layered'}|${labels}`;
   setBusy(true, organic ? 'The engine is drawing the aspects that are on as a force-directed (organic) layout.' : 'The engine is laying out the aspects that are on.');
   const compact = !state.keep || organic;
   const hide = hideSet(config.aspects, state.on, compact);
-  let snapshot;
-  if (organic) {
+  let snapshot, sessionScene, session = null;
+  if (asSession) {
+    session = await openGroupSession(key, groupedImport(graph, state.group, state.groupAs, labels && edgeLabels()));
+    if (mine !== token) return;
+    if (!session.ok) { setBusy(false, `The engine refused: ${session.error}`); return; }
+    const answer = await groupRun(session, {op: 'filter', hide});
+    if (mine !== token) return;
+    if (!answer.ok) { setBusy(false, `The engine refused: ${answer.error}`); return; }
+    sessionScene = answer.scene;
+  } else if (organic) {
     // WORKAROUND: the aspects that are on are sent as a graph (explorer-model.js, `aspectGraph`); a new import for every change.
     const t = performance.now();
-    const imported = await run(organicImport(graph, config.aspects, state.on));
+    const imported = await run(organicImport(graph, config.aspects, state.on, labels && edgeLabels()));
     if (mine !== token) return;
     if (!imported.ok) { setBusy(false, `The engine refused: ${imported.error}`); return; }
     snapshot = imported.snapshot;
     net.organicMs = Math.round(performance.now() - t);
   } else {
-    const root = grouped ? (await groupedBase(state.group, state.groupAs)) : (await base());
+    const root = grouped ? (await groupedBase(state.group, state.groupAs, labels)) : (await baseFor(labels));
     if (mine !== token) return;
     if (!root.ok) { setBusy(false, `The engine refused: ${root.error}`); return; }
     const answer = await run(filterRequest(net.key === key && net.snapshot ? net.snapshot : root.snapshot, hide));
@@ -231,26 +276,91 @@ async function showNetwork() {
     if (!answer.ok) { setBusy(false, `The engine refused: ${answer.error}`); return; }
     snapshot = answer.snapshot;
   }
-  const scene = (await run({op: 'scene', snapshot}));
+  const scene = sessionScene ? {ok: true, scene: sessionScene} : (await run({op: 'scene', snapshot}));
   if (mine !== token) return;
   if (!scene.ok) { setBusy(false, `The engine refused: ${scene.error}`); return; }
   const before = net.key === key ? net.scene : null;
-  net = {snapshot, key, scene: scene.scene, organicMs: net.organicMs};
-  drawScene(scene.scene, networkSheet(), {tight: !compact});
-  const nodes = scene.scene.nodes.filter(n => !n.container), routes = scene.scene.routes;
+  net = {snapshot, key, scene: scene.scene, organicMs: net.organicMs, session};
+  presentNetwork(scene.scene, {before, organic, grouped, compact});
+  if (state.query) await runQuery(state.query);
+}
+// What the engine answered for the network (a scene from `filter`, `scene` or, in a group session, `toggle`), drawn and described.
+const isGroup = n => n.container || n.kind === 'membership';   // a collapsed group box is a leaf of kind `membership`
+function presentNetwork(scene, {before, organic, grouped, compact, toggled}) {
+  drawScene(scene, networkSheet(), {tight: !compact});
+  decorateGroups(scene);
+  const nodes = scene.nodes.filter(n => !isGroup(n)), routes = scene.routes;
+  const name = new Map(scene.nodes.map(n => [n.id, n.label]));
   const kinds = [...nodes.reduce((m, n) => m.set(n.kind, (m.get(n.kind) ?? 0) + 1), new Map())].map(([k, c]) => `${c} ${k}`).join(', ');
   let stability = '';
   if (before) {
     const was = new Map(before.nodes.map(n => [n.id, n.bounds]));
     const both = nodes.filter(n => was.has(n.id));
     const same = both.filter(n => { const b = was.get(n.id), c = n.bounds; return b.x === c.x && b.y === c.y && b.width === c.width && b.height === c.height; }).length;
-    stability = ` Of ${both.length} boxes that were on screen before and still are, ${same} kept their place${organic ? ' (a new organic drawing of what is on)' : compact ? ' (the layout ran again without what is hidden)' : ' (what is hidden keeps its room, so nothing moves)'}.`;
+    stability = ` Of ${both.length} boxes that were on screen before and still are, ${same} kept their place${organic ? ' (a new organic drawing of what is on)' : toggled ? ' (the engine laid the view out again after the toggle)' : compact ? ' (the layout ran again without what is hidden)' : ' (what is hidden keeps its room, so nothing moves)'}.`;
   }
-  const groups = scene.scene.nodes.length - nodes.length, lanes = scene.scene.membershipLanes?.length ?? 0;
-  const how = organic ? ` Organic drawing, ${net.organicMs} ms in this browser (one run, not a measurement).` : grouped ? ` People grouped by ${state.group} as ${state.groupAs === 'lanes' ? `${lanes} swimlanes` : `${groups} containers`}; a person in several groups sits in the first.` : '';
-  setBusy(false, `Showing ${nodes.length} of ${record.nodes} nodes and ${routes.length} of ${record.edges} edges (${kinds}).${how}${stability}`);
+  const groupBoxes = scene.nodes.filter(isGroup), shut = groupBoxes.filter(n => n.collapsed), lanes = scene.membershipLanes?.length ?? 0;
+  const how = organic ? ` Organic drawing, ${net.organicMs} ms in this browser (one run, not a measurement).` : grouped ? ` People grouped by ${state.group} as ${state.groupAs === 'lanes' ? `${lanes} swimlanes` : `${groupBoxes.length} containers, ${shut.length} collapsed`}; a person in several groups sits in the first.` : '';
+  const aggregated = shut.length ? ` A collapsed box stands for the people it holds; an edge between boxes stands for the edges between their people.` : '';
+  const shown = state.labels ? ` ${scene.labels?.length ?? 0} relation labels placed by the engine${(scene.labels?.length ?? 0) < routes.length ? `, ${routes.length - (scene.labels?.length ?? 0)} without one (the engine found no clear place)` : ''}.` : '';
+  setBusy(false, `Showing ${nodes.length} of ${record.nodes} nodes and ${routes.length} of ${record.edges} edges (${kinds}).${how}${aggregated}${shown}${stability}`);
   textList(el('p', {text: `Boxes (${nodes.length}): ${nodes.map(n => n.label).join(', ')}.`}),
-    el('p', {text: `Edges (${routes.length}, direction as in the data): ${routes.map(r => `${labelOf(r.source)} to ${labelOf(r.target)} (${r.kind})`).slice(0, 80).join('; ')}${routes.length > 80 ? '; ...' : ''}.`}));
+    ...(shut.length ? [el('p', {text: `Collapsed groups (${shut.length}): ${shut.map(n => `${n.label} (${n.hiddenCount ?? n.childCount ?? '?'} hidden)`).join(', ')}.`})] : []),
+    el('p', {text: `Edges (${routes.length}, direction as in the data): ${routes.map(r => `${name.get(r.source) ?? labelOf(r.source)} to ${name.get(r.target) ?? labelOf(r.target)} (${r.kind}${r.weight > 1 ? `, ${r.weight} edges` : ''})`).slice(0, 80).join('; ')}${routes.length > 80 ? '; ...' : ''}.`}));
+}
+// The group boxes as controls (a `toggle` of the engine's, asked of the group session): the header and a collapsed box are buttons with
+// `aria-expanded`, on click and on Enter or Space; the viewer's own control stays. WORKAROUND (GAPS.md, "Groups can be collapsed"): the
+// page adds the roles, the keys and the count of a collapsed box to what the viewer drew, which draws none of them.
+function decorateGroups(scene) {
+  if (!net.session && !(state.group && state.groupAs === 'containers' && state.draw === 'layered')) return;
+  const label = new Map(scene.nodes.map(n => [n.id, n.label]));
+  for (const h of canvas.querySelectorAll('text[data-container-id]')) {
+    const id = h.getAttribute('data-container-id');
+    h.setAttribute('aria-expanded', 'true');
+    h.setAttribute('aria-label', `${label.get(id)}, group, expanded. Press Enter or Space to collapse.`);
+    bindToggle(h, id);
+  }
+  for (const n of scene.nodes.filter(n => n.collapsed)) {
+    const g = canvas.querySelector(`g[data-node-id="${CSS.escape(n.id)}"]`);
+    if (!g) continue;
+    g.setAttribute('role', 'button'); g.setAttribute('tabindex', '0'); g.setAttribute('aria-expanded', 'false');
+    g.setAttribute('aria-label', `${n.label}, group, collapsed, ${n.hiddenCount ?? n.childCount ?? 'some'} hidden. Press Enter or Space to expand.`);
+    g.classList.add('x-collapsed');
+    g.append(svgEl('text', {x: n.bounds.x + n.bounds.width - 8, y: n.bounds.y + n.bounds.height - 8, 'text-anchor': 'end', class: 'x-count', 'pointer-events': 'none'}, `${n.hiddenCount ?? n.childCount ?? '?'} hidden`));
+    bindToggle(g, n.id);
+  }
+}
+function bindToggle(node, id) {
+  node.onclick = e => { e.stopPropagation(); toggleGroups([id], id); };
+  node.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggleGroups([id], id); } };
+}
+// `toggle` for these ids (one request each, in order), then the last scene is drawn; `ids` of 'collapse' and 'expand' mean every group.
+// A newer request of the page overtakes it (`token`): its answer is dropped, never drawn. The engine refuses a change to an older
+// revision or layout version, and the page says so.
+async function toggleGroups(what, focusId) {
+  const g = net.session;
+  if (!g) return;
+  const mine = ++token;
+  const all = typeof what === 'string';
+  setBusy(true, all ? `The engine is ${what === 'collapse' ? 'collapsing' : 'expanding'} every group.` : 'The engine is toggling a group.');
+  const before = net.scene;
+  let answer = null;
+  let ids = !all ? what : what === 'collapse' ? before.nodes.filter(n => n.container).map(n => n.id) : before.nodes.filter(n => n.collapsed).map(n => n.id);
+  // Expanding a group can show a collapsed one inside it, so "expand all" goes on until the engine lists none.
+  for (let round = 0; round < 6 && ids.length; round++) {
+    for (const id of ids) {
+      const next = await groupRun(g, {op: 'toggle', nodeId: id});
+      if (next.ok) { answer = next; continue; }
+      if (/stale/i.test(next.error ?? '')) { if (mine === token) setBusy(false, `The engine refused the change as stale (${next.error}); nothing more was applied.`); return; }
+      // A group inside a collapsed one is not visible, and the engine refuses it ("Container is not visible"): it needs no toggle.
+    }
+    ids = what === 'expand' ? (answer?.collapsedIds ?? []) : [];
+  }
+  if (mine !== token) return;
+  if (!answer) { setBusy(false, 'Nothing changed.'); return; }
+  net.scene = answer.scene;
+  presentNetwork(answer.scene, {before, organic: false, grouped: true, compact: !state.keep, toggled: true});
+  if (focusId) (canvas.querySelector(`text[data-container-id="${CSS.escape(focusId)}"]`) ?? canvas.querySelector(`g[data-node-id="${CSS.escape(focusId)}"]`))?.focus();
   if (state.query) await runQuery(state.query);
 }
 function controlsNetwork(host) {
@@ -265,6 +375,9 @@ function controlsNetwork(host) {
     const organic = state.draw === 'organic';
     keep.disabled = organic; $('x-group').disabled = organic; $('x-group-as').disabled = organic || state.group === '';
     $('x-organic-note').hidden = !organic;
+    const containers = !organic && state.group !== '' && state.groupAs === 'containers';
+    $('x-collapse-all').disabled = $('x-expand-all').disabled = !containers;
+    $('x-lanes-note').hidden = organic || state.group === '' || state.groupAs !== 'lanes';
   };
   const draw = el('fieldset', {}, el('legend', {text: 'Drawing'}));
   for (const [value, text] of [['layered', 'Layered'], ['organic', 'Organic (force-directed)']]) {
@@ -279,17 +392,29 @@ function controlsNetwork(host) {
   by.value = state.group;
   const as = el('select', {id: 'x-group-as', 'aria-label': 'Show a grouping as'}, el('option', {value: 'containers', text: 'Containers (nested boxes)'}), el('option', {value: 'lanes', text: 'Swimlanes (bands)'}));
   as.value = state.groupAs; as.disabled = state.group === '';
-  by.addEventListener('change', () => { state.group = by.value; as.disabled = state.group === ''; showNetwork(); });
-  as.addEventListener('change', () => { state.groupAs = as.value; showNetwork(); });
+  by.addEventListener('change', () => { state.group = by.value; as.disabled = state.group === ''; syncDisabled(); showNetwork(); });
+  as.addEventListener('change', () => { state.groupAs = as.value; syncDisabled(); showNetwork(); });
+  const collapseAll = el('button', {type: 'button', id: 'x-collapse-all', text: 'Collapse all'});
+  const expandAll = el('button', {type: 'button', id: 'x-expand-all', text: 'Expand all'});
+  collapseAll.addEventListener('click', () => toggleGroups('collapse'));
+  expandAll.addEventListener('click', () => toggleGroups('expand'));
+  const lanesNote = el('p', {id: 'x-lanes-note', class: 'note', hidden: '', text: 'Swimlanes cannot be collapsed: the engine refuses a toggle of a lane ("Container is not visible"). Use containers to collapse (see GAPS.md).'});
+  const labelBox = el('input', {type: 'checkbox', id: 'x-labels'});
+  labelBox.checked = state.labels;
+  labelBox.addEventListener('change', () => { state.labels = labelBox.checked; showNetwork(); });
   host.append(aspectBoxes(showNetwork), draw,
-    el('fieldset', {}, el('legend', {text: 'Grouping (an aspect as containers or lanes)'}), by, as),
+    el('fieldset', {}, el('legend', {text: 'Grouping (an aspect as containers or lanes)'}), by, as,
+      el('div', {class: 'row'}, collapseAll, expandAll), lanesNote,
+      el('p', {class: 'note', text: 'Containers: click a group header, or press Enter or Space on it, to collapse or expand it.'})),
+    el('fieldset', {}, el('legend', {text: 'Labels'}), el('label', {}, labelBox, el('span', {text: 'Show relation labels'})),
+      el('p', {class: 'note', text: 'The engine places a label with the relation\'s name on each edge and makes room for it; a new layout when switched.'})),
     el('fieldset', {}, el('legend', {text: 'When an aspect changes'}), el('label', {}, keep, el('span', {text: 'Keep every position (leave the gaps)'}))),
     el('fieldset', {}, el('legend', {text: 'Ask a question (Cypher, read-only)'}), select, el('p', {id: 'x-query-text', class: 'note'})));
 }
 function clearQuery() { hits = new Set(); const t = $('x-query-text'); if (t) t.textContent = ''; mark(); }
 async function runQuery(id) {
   const q = config.queries.find(x => x.id === id);
-  const answer = await run({op: 'query', snapshot: (net.snapshot ?? (await base()).snapshot), query: q.query, view: true});
+  const answer = net.session ? await net.session.session.run({op: 'query', query: q.query, view: true}) : await run({op: 'query', snapshot: (net.snapshot ?? (await base()).snapshot), query: q.query, view: true});
   if (!answer.ok) { $('x-status').textContent = `The query was refused: ${answer.error ?? answer.message}`; return; }
   hits = new Set(answer.nodes);
   const visible = new Set((net.scene?.nodes ?? []).map(n => n.id));

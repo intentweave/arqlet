@@ -82,6 +82,45 @@ export async function explorerSmoke({dist, run}) {
   assert.equal(noneScene.routes.length, 0);
   assert.equal(noneScene.nodes.length, persons.length);
 
+  // --- Relation labels (`edgeLabels`) and collapsing groups (`toggle` in a session): the engine's answers, not the page's.
+  const labelHide = model.hideSet(config.aspects, new Set(['advisor', 'influence']), true);
+  const specs = model.edgeLabelSpecs(graph, text => text.length * 7);
+  assert.equal(Object.keys(specs).length, graph.edges.length, 'one label spec per edge');
+  const labelled = await run(model.importRequest(graph, {options: {edgeLabels: specs}}));
+  assert.ok(labelled.ok, `labelled import: ${labelled.error}`);
+  const labelledScene = (await run({op: 'scene', snapshot: (await run(model.filterRequest(labelled.snapshot, labelHide))).snapshot})).scene;
+  assert.ok(labelledScene.labels.length >= labelledScene.routes.length * 0.8, `labels: ${labelledScene.labels.length} for ${labelledScene.routes.length} routes`);
+  const byEdge = new Map(graph.edges.map(e => [e.id, e]));
+  for (const l of labelledScene.labels) { assert.equal(l.text, byEdge.get(l.id).kind, 'a label says its relation'); assert.equal(l.bounds.width, specs[l.id].width); }
+  assert.deepEqual(looseEnds(labelledScene), [], 'labels: a route ends off its box');
+  const grp = await run.openSession();
+  const grpOpened = await grp.run(model.groupedImport(graph, 'employer', 'containers', specs));
+  assert.ok(grpOpened.ok, `grp import: ${grpOpened.error}`);
+  const grpShown = await grp.run({op: 'filter', hide: labelHide});
+  const grpGroups = grpShown.scene.nodes.filter(n => n.container);
+  assert.ok(grpGroups.length > 5);
+  const grpOne = await grp.run({op: 'toggle', nodeId: grpGroups[0].id});
+  assert.ok(grpOne.ok, `toggle: ${grpOne.error}`);
+  const box = grpOne.scene.nodes.find(n => n.id === grpGroups[0].id);
+  assert.equal(box.collapsed, true);
+  assert.equal(box.hiddenCount, grpGroups[0].childCount, 'a collapsed box says how many it holds');
+  assert.deepEqual(looseEnds(grpOne.scene), [], 'one group collapsed: a route ends off its box');
+  let lastAnswer = grpOne;
+  for (const g of grpGroups.slice(1)) { lastAnswer = await grp.run({op: 'toggle', nodeId: g.id}); assert.ok(lastAnswer.ok); }
+  assert.equal(lastAnswer.scene.nodes.filter(n => n.collapsed).length, grpGroups.length);
+  assert.ok(lastAnswer.scene.routes.some(r => r.weight > 1), 'edges between collapsed boxes are aggregated');
+  assert.deepEqual(looseEnds(lastAnswer.scene), [], 'every group collapsed: a route ends off its box');
+  const staleToggle = await grp.run({op: 'toggle', nodeId: grpGroups[0].id, expectedLayoutVersion: 0});
+  assert.equal(staleToggle.ok, false); assert.match(staleToggle.error, /stale/i);
+  for (const g of grpGroups) lastAnswer = await grp.run({op: 'toggle', nodeId: g.id});
+  assert.equal(lastAnswer.collapsedIds.length, 0);
+  assert.equal(lastAnswer.scene.nodes.filter(n => n.container).length, grpGroups.length, 'expanded again');
+  // Swimlanes cannot be collapsed: the engine refuses (the page offers no control for it).
+  const lanes = await run.openSession();
+  await lanes.run(model.groupedImport(graph, 'employer', 'lanes'));
+  const refused = await lanes.run({op: 'toggle', nodeId: `membership:employer/${model.membershipsOf(graph, 'employer').groups[0].id}`});
+  assert.equal(refused.ok, false, 'a lane toggle is refused');
+
   const incident = (id, k) => graph.edges.filter(e => e.kind === k && e.source === id).map(e => e.target);
   // --- Groupings: the people grouped by each relation, as containers and as swimlanes; every person is still one box, routes meet boxes.
   const advisorInfluence = model.hideSet(config.aspects, new Set(['advisor', 'influence']), true);
