@@ -15,6 +15,7 @@ import type { OverviewRepresentation } from "./OverviewRepresentation";
 import type { OverviewStats } from "./OverviewStats";
 import type { OverviewVersion } from "./OverviewVersion";
 import type { OverviewWork } from "./OverviewWork";
+import type { PlacedLabel } from "./PlacedLabel";
 
 /**
  * Provisional (ADR 0018): the answer of the `overview` operation, `{ok, overview}`. Arrays are indexed by node: the
@@ -173,4 +174,13 @@ version?: OverviewVersion,
  * that a budget would give a first picture much sooner (the time of an overview grows with its node count). The answer itself is
  * the same as without the hint; no default changes.
  */
-hint?: OverviewHint, };
+hint?: OverviewHint,
+/**
+ * Provisional (#714), for a request with `options.edgeLabels`: a box per labelled edge that is drawn (edge id, text, absolute
+ * bounds; kind `edge`), in the order of the edges. Omitted without the option.
+ */
+placedLabels?: Array<PlacedLabel>,
+/**
+ * Provisional (#714): the ids of the labelled edges that are drawn and found no free place, ascending. Omitted when none.
+ */
+labelsOmitted?: Array<string>, };

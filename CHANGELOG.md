@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Edge labels beyond the layered import (#714, provisional).** `scene.labelsOmitted` names the labels that were asked for
+  (`edgeLabels`, bus and port labels) for an element in the drawing and found no place (ascending; absent when none, so every
+  answer without the problem is unchanged). Scope sessions keep `options.edgeLabels` through `openScope`, `expandScope`,
+  `evictScope` and `refreshScope`: the labels of edges that are not resident yet wait and are placed when the edge arrives
+  (`crates/runtime/tests/edge_labels.rs`). `overview` accepts `options.edgeLabels` (it refused it as an unknown option) and answers
+  `placedLabels` (`{id, kind, text, bounds}`, a box per labelled drawn edge on the middle of its visible segment, beside the line
+  where that is taken) and `labelsOmitted`; a request without `edgeLabels` is byte-identical. Not yet: labels of aggregated edges
+  or of the count they stand for, and `labelsOmitted` in the columnar scene. Types: `Scene.labelsOmitted`, `Overview.placedLabels`,
+  `Overview.labelsOmitted` in `@arqlet/contracts`. See `docs/configuration.md`.
 - **The query executor reads the index's CSR rows in place** (#314, provisional). A defaulted method on `GraphStore`,
   `edge_row(node, direction) -> Option<EdgeRow>` (a borrowed slice of edge ids plus the edge table), lets a store that
   keeps prebuilt rows for `Out` and `In` say so; `ModelStore` does (the CSR of `ModelIndex`, which a patch already carries over), and

@@ -756,6 +756,7 @@ mod tests {
                 port("p1", "e0", "target", PortSide::Top, false),
                 port("p2", "e2", "source", PortSide::Bottom, false),
             ],
+            labels_omitted: Vec::new(),
             labels: vec![
                 label("e0", "edge", "calls", rect(60., 30., 30., 10.)),
                 label("p0", "port", "out", rect(52., 38., 10., 8.)),
