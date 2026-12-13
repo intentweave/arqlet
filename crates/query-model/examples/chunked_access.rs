@@ -114,6 +114,11 @@ fn main() {
     let graph: Graph = serde_json::from_str(&chunked::graph_text(n)).unwrap();
     let (probes, names) = probes_of(&graph);
     run(n, "flat", &graph, &probes, &names, reps);
+    // The handle the runtime reads through (#550): `Whole::Chunked` over a `SourceGraph` (K = 1024).
+    let whole = arqlet_model::Whole::Chunked(std::sync::Arc::new(
+        arqlet_model::SourceGraph::from_graph(graph.clone()),
+    ));
+    run(n, "whole", &whole, &probes, &names, reps);
     run(n, "k256", &Chunks::<256>::of(&graph), &probes, &names, reps);
     run(
         n,

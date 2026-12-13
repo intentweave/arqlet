@@ -118,7 +118,7 @@ impl<const K: usize> GraphRead for Chunks<K> {
 
 /// The measures, by number: name and how many operations one run does (`probes`, `names` and the store give the counts).
 #[allow(dead_code)]
-pub const OPS: [&str; 7] = [
+pub const OPS: [&str; 9] = [
     "index_build",
     "scan_nodes",
     "scan_edges",
@@ -126,14 +126,16 @@ pub const OPS: [&str; 7] = [
     "probe_label",
     "probe_property",
     "expand",
+    "iter_nodes",
+    "iter_edges",
 ];
 
 #[allow(dead_code)]
 pub fn ops_of(op: usize, nodes: usize, edges: usize, probes: usize, names: usize) -> usize {
     match op {
         0 => 1,
-        1 => nodes,
-        2 => edges,
+        1 | 7 => nodes,
+        2 | 8 => edges,
         3 => names,
         _ => probes,
     }
@@ -178,8 +180,11 @@ pub fn run_op<G: GraphRead>(
                 _ => 0,
             })
             .sum(),
+        // Whole-list passes through the iterators (#550): every node's kind, every edge's kind, in storage order.
+        7 => graph.node_iter().map(|n| n.kind.len()).sum(),
+        8 => graph.edge_iter().map(|e| e.kind.len()).sum(),
         // Expansions: the edges of a random node, both ways, and the type of each.
-        _ => probes
+        6 => probes
             .iter()
             .map(|&p| {
                 store
@@ -189,6 +194,7 @@ pub fn run_op<G: GraphRead>(
                     .sum::<usize>()
             })
             .sum(),
+        _ => unreachable!(),
     }
 }
 
