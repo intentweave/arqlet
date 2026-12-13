@@ -1640,6 +1640,17 @@ impl EngineSession {
                 return json!({"ok": false, "error": "stale", "message": error, "storeRevision": partial.store_revision});
             }
         }
+        // Provisional (ADR 0049 section 3): the display fields of a lens, checked before anything is changed.
+        let fields = match crate::fields::FieldList::parse(v) {
+            Ok(fields) => fields,
+            Err(error) => return json!({"ok": false, "error": error}),
+        };
+        // The demand's limits are read by the answer of what is missing: a malformed `maxDemand` or `round` is refused up front.
+        if fields.is_some() {
+            if let Err(error) = crate::demand::limits(v) {
+                return json!({"ok": false, "error": error});
+            }
+        }
         let mut answer = match self.answer(v) {
             Ok(answer) => answer,
             Err(error) => match self.refused.clone() {
@@ -1650,7 +1661,45 @@ impl EngineSession {
         if let Some(partial) = &self.partial {
             crate::scope::annotate(partial, v, &mut answer);
         }
+        if let Some(fields) = fields {
+            if let Err(error) = self.show_fields(v, &fields, &mut answer) {
+                return json!({"ok": false, "error": error});
+            }
+        }
         answer
+    }
+
+    /// Provisional (ADR 0049 section 3): puts the display fields on the scene of an answer. What is not loaded is marked missing in
+    /// the scene and demanded (`demand`, as the payload's, or `demandSize` and `maxDemand` when it is more than the request allows;
+    /// the answer is `ok` either way). When nothing is missing the elements read are the most recently read and the payload is
+    /// brought within its budget, as after a query.
+    fn show_fields(
+        &mut self,
+        v: &Value,
+        fields: &crate::fields::FieldList,
+        answer: &mut Value,
+    ) -> Result<(), String> {
+        if answer["ok"] != true || !answer["scene"].is_object() {
+            return Ok(());
+        }
+        let filled = fields.fill(&mut answer["scene"], &self.content);
+        if !filled.missing.is_empty() {
+            let (columns, cells) = filled.columns();
+            let asked = crate::demand::answer("scene", columns, vec![], vec![], cells, v)?;
+            for key in ["demand", "demandSize", "maxDemand"] {
+                if let Some(value) = asked.get(key) {
+                    answer[key] = value.clone();
+                }
+            }
+        } else if self.content.payload_budget().is_some() {
+            self.content
+                .touch_payload(&filled.read_nodes, &filled.read_edges);
+            while let Some(change) = self.content.payload_evictions() {
+                self.content.apply(&change, None, None)?;
+                self.log.push(json!({"payload": change}))?;
+            }
+        }
+        Ok(())
     }
 
     /// Provisional (#448, step 4): `expandScope` grows the scope of a scope session. Request: `at` (ids of stubs or members; by

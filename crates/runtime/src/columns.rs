@@ -670,6 +670,7 @@ mod tests {
             rows: vec![],
             child_count: None,
             hidden_count: None,
+            fields: None,
         };
         let b = SceneNode {
             node: node("b", Some("a"), "service", NodeShape::Circle),
@@ -684,6 +685,7 @@ mod tests {
             ],
             child_count: None,
             hidden_count: None,
+            fields: None,
         };
         let c = SceneNode {
             node: node("c", Some("a"), "service", NodeShape::Square),
@@ -695,6 +697,7 @@ mod tests {
             rows: vec![row("r2", "only", rect(101., 21., 38., 10.))],
             child_count: None,
             hidden_count: None,
+            fields: None,
         };
         let route = |id: &str, target: &str, n: usize| SceneRoute {
             id: id.into(),
@@ -720,6 +723,7 @@ mod tests {
             } else {
                 vec![]
             },
+            fields: None,
         };
         let port =
             |id: &str, edge: &str, endpoint: &str, side: PortSide, explicit: bool| ResolvedPort {

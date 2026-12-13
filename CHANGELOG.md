@@ -14,6 +14,9 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   view's under-count (23.7 against 31.6 MB live) has no missing part: no field of the snapshot beyond the counted ones holds more than a few bytes, the
   difference is in the JSON-length stand-ins of `layeredPlans` and `snapshotRest`. Also: the first view's peak and where it comes from
   (`benchmarks/results/first-view-rss-20261213.md`; measured, not changed).
+- **`session.openScope` passes `payloadBudget` on** (#662 follow-up). The engine-client declared `payloadBudget` in
+  `session.d.ts` but did not send it; a scope opened through the client was unbounded. Now forwarded as given.
+
 - **A view's descriptor normalizes commuting edits** (#425; provisional). A run of `direction`s of a view is reduced to the last one per
   container, a run of `toggle`s of containers that do not contain one another to the nodes toggled an odd number of times (only
   where a toggle draws from the state alone: no `visibleNodeBudget` or `localToggle`, and with `localToggleAuto` (the default) only in a
@@ -30,6 +33,22 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `bound` apart from `completeness`. The `neighbourhood` and `subtree` kinds go through the same resolver; their answers are
   unchanged. Not yet: `community` and `search` seeds, set operations, `order` by a node property, the lens key `subgraph`, a query
   seed on a scope session, and `expandScope`, `evictScope` and `refreshScope` of an expression scope (refused).
+- **Display fields of a lens** (ADR 0049 section 3; provisional, optional). A request that answers a scene (`openScope` with `open`,
+  `expandScope`, `refreshScope`, `scene`, any edit) may carry `fields: {nodes?: {kind: [key]}, edges?: {kind: [key]}}`. Each scene node
+  and route of a named kind then has `fields: {values, missing}`: a loaded key in `values` (null where the store has no value), a key
+  not loaded yet in `missing`, never an empty value. What is missing is demanded in the same answer (`demand: {columns, rows, round}`,
+  `demandSize`, the shape of the payload's demand; the answer stays `ok`), the host loads it with `payload` and `loaded`, and the next
+  answer carries the values. A demand over `maxDemand` is not made (`demandSize` and `maxDemand` say so) and the fields stay missing.
+  Loading respects `payloadBudget`: an answer that carries all its fields makes those elements the most recently read and then evicts
+  the oldest until the payload is within the budget. The list belongs to the request, not to the session; without it every answer is
+  unchanged, and a malformed list is refused before anything changes. A container or collapsed box (`aggregate`) has no fields.
+  `SceneNode` and `SceneRoute` of `@arqlet/contracts` gain `fields?: SceneFields`.
+  A payload budget smaller than the fields of one scene makes every scene request demand again (the values are in the loading
+  answer, then evicted): keep the budget above one view's fields. This is the first `ok: true` answer with a `demand`: a host looks
+  for `demand` in ok answers too. A request with `scene: false`, or an op that answers no scene, ignores `fields`.
+  Not yet: default fields declared by the host per
+  kind, the key in the lens (`subgraph`), the members of a bundled route, and the engine-client (`session.openScope` does not forward
+  `fields`, as it does not forward `payloadBudget`).
 - **A byte budget for the payload of a scope session** (ADR 0049 section 3, first slice; provisional). `openScope` with `open: true`
   takes `payloadBudget` (portable bytes of the properties of nodes and edges, as `Side::model_bytes`; absent: unbounded, nothing
   changes). The session then loads its payload on demand, and a `payload` request that says what it loaded (`loaded`) is accepted on a

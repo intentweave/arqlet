@@ -118,3 +118,16 @@ test('httpRun passes the signal to fetch and answers cancelled when fetch is abo
   assert.deepEqual(await handle.run({op: 'find'}, {signal: AbortSignal.abort()}), CANCELLED);
   assert.equal(signals.length, 1, 'an aborted signal sends nothing');
 });
+
+test('openScope passes the payload budget on', async () => {
+  const {run, seen, release} = stub();
+  release();
+  const session = createSession(run);
+  await session.import({nodes: [], edges: []});
+  await session.openScope({kind: 'subtree', root: 'a'}, {payloadBudget: 4096, budget: {nodes: 10}});
+  const open = seen.find(r => r.request.op === 'openScope').request;
+  assert.equal(open.payloadBudget, 4096);
+  assert.deepEqual(open.budget, {nodes: 10});
+  await session.openScope({kind: 'subtree', root: 'a'});
+  assert.equal(seen.filter(r => r.request.op === 'openScope')[1].request.payloadBudget, undefined);
+});
