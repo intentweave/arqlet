@@ -19,7 +19,7 @@ const graph = {
 };
 const revision = 3;
 const scope = {kind: 'neighbourhood', anchors: ['c'], hops: 1};
-const options = {appearance: {openEnds: true}};
+const options = {appearance: {openEnds: 'all'}};
 
 // The host's adapter: the demand answered from the whole graph, counting what was asked.
 function host(engine) {
@@ -48,9 +48,9 @@ test('openScopeWith drives the demand loop and opens the scope as the session', 
   assert.equal(answer.boundary.length, 2);
   assert.ok(answer.snapshot);
   const scene = await session.scene();
-  assert.deepEqual(sorted(scene.nodes.map(n => n.id)), ['b', 'c', 'd']);
-  assert.equal(scene.openEnds.length, 2);
-  assert.equal(scene.openEnds.reduce((sum, end) => sum + end.count, 0), answer.boundary.length);
+  // At the level "all" the stubs are nodes of the scene, listed in `stubs`; their edges are no open-end segments.
+  assert.deepEqual(sorted(scene.nodes.map(n => n.id)), ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(scene.stubs, ['a', 'e']);
 });
 
 test('the reads of a scope session say whether they are complete', {skip}, async () => {
@@ -126,7 +126,8 @@ test('expandScopeWith grows the frontier by one hop, as a scope opened at once',
   assert.deepEqual(grown.added, {nodes: 2, edges: 2});
   assert.deepEqual(asked[0].demand.blocks[0].ids, ['a', 'e']);
   assert.ok(session.snapshot.revision > before);
-  assert.deepEqual(sorted((await session.scene()).nodes.map(n => n.id)), ['a', 'b', 'c', 'd', 'e']);
+  // The stub f beyond the frontier is drawn as a node at the level "all".
+  assert.deepEqual(sorted((await session.scene()).nodes.map(n => n.id)), ['a', 'b', 'c', 'd', 'e', 'f']);
 
   // Equal to the scope of two hops opened at once: members, stubs, boundary and completeness.
   const at2 = createSession(engine);
@@ -134,7 +135,7 @@ test('expandScopeWith grows the frontier by one hop, as a scope opened at once',
   assert.deepEqual(grown.stubs, direct.stubs);
   assert.deepEqual(grown.boundary, direct.boundary);
   assert.deepEqual(grown.completeness, direct.completeness);
-  assert.deepEqual((await session.scene()).openEnds.map(e => [e.node, e.count]), (await at2.scene()).openEnds.map(e => [e.node, e.count]));
+  assert.deepEqual((await session.scene()).stubs, (await at2.scene()).stubs);
 
   // The frontier reaches the rest of the graph; nothing left is complete, and a further expansion reaches nothing.
   const last = await session.expandScopeWith({moreHops: 3}, loadBlocks, {revision});

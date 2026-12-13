@@ -677,7 +677,7 @@ export interface ScopeLoopInit extends Omit<ScopeInit, 'blocks' | 'round'> {
 
 /** Provisional (#448): the request of `openScope`. */
 export interface OpenScopeInit extends ScopeInit {
-  /** Layout options of the import; `appearance: {openEnds: true}` draws the open ends (`scene.openEnds`). */
+  /** Layout options of the import; `appearance: {openEnds: 'unresolved' | 'all'}` draws the open ends (`scene.openEnds`; at `'all'` the stubs of the scope as nodes, listed in `scene.stubs`); `'hidden'` is the default. */
   options?: Record<string, unknown>;
   layout?: 'defer';
   scene?: false;

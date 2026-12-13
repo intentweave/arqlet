@@ -4,6 +4,7 @@ import type { BusLine } from "./BusLine";
 import type { BusTapLayout } from "./BusTapLayout";
 import type { CorridorGap } from "./CorridorGap";
 import type { DetailReport } from "./DetailReport";
+import type { Edge } from "./Edge";
 import type { EditReport } from "./EditReport";
 import type { GeometryIssue } from "./GeometryIssue";
 import type { Gesture } from "./Gesture";
@@ -75,6 +76,12 @@ sourceGraph: Graph | null,
  * that graph (`source_digest`). A request on such a snapshot brings the graph as `source`, and it must match.
  */
 sourceDigest?: string | null, collapsedIds: Array<string>, boxes: { [key in string]: Rect }, routes: Array<Route>, recomputedContainers: Array<string>, optimization?: OptimizationReport | null, omittedUnresolvedEdges: number,
+/**
+ * Provisional (#447): with `appearance.openEnds` other than `hidden`, the edges of the imported graph that have no target or
+ * a target the graph does not have, kept for the scene (the import leaves them out of the layout as it always does). Omitted
+ * when empty, so snapshots without the option are unchanged. An edit does not add to it.
+ */
+openEdges?: Array<Edge>,
 /**
  * Provisional (#277): set when the import's selection dropped nodes (a `limit` or a budget below the graph's size): the
  * number of nodes the imported graph had. The source graph is then only the selection, so a revision of the whole

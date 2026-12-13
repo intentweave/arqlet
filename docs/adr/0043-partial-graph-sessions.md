@@ -503,6 +503,47 @@ results file.
   `packages/viewer/open-ends.test.mjs`. Native = WASM = Node module: the line `scope open ends` of `tools/platform-parity.mjs`.
 - **API status:** provisional; the field names, the grouping and the option may change.
 
+### Step 3, levels of `appearance.openEnds` (#447, 2026-12-13, provisional)
+
+The boolean of the first level is replaced (the engine is provisional; `true`, `false` and `null` are refused, with an error that names `openEnds` and the three levels) by three levels, as decided by the owner:
+
+| Level | What the scene draws |
+|---|---|
+| `"hidden"` (default, omitted from options and snapshots) | Nothing new: the scene of any graph. Default answers, snapshots and fingerprints are byte-identical to before. |
+| `"unresolved"` | `openEnds[]`, as in "Step 3 as built", for the edges that have no target and the edges whose target id the graph or the store does not have. The stubs of a scope (ends that exist in the store) are neither nodes nor segments. |
+| `"all"` | The same segments, and the stubs of a scope session as **greyed nodes at their place in the store's hierarchy** (ancestor stubs are greyed containers; a member that the scope had reparented to the root stands in its original parent again). `scene.stubs` lists their ids, sorted: the marker a host uses to load them (`expandScope` with `at: [id]`; once loaded a node is a member and leaves the list). The boundary edges to a stub are ordinary edges of the drawing, with routes, in their logical direction. |
+
+- **Where the option lives.** `LayoutOptions.appearance` (as before): it travels with the snapshot, so a replica, `export`/`load` and
+  the stateless `scene` draw the same, and the default is omitted. It is not part of the layout key of anything else.
+- **Plain imports.** The import keeps, with a level other than `hidden`, the edges without a target and the edges to an id the
+  graph lacks in `Snapshot::open_edges` (omitted when empty; an edge to a missing id is taken out of the graph, which the import
+  refuses at the default level with `Missing target`; an edge without a target stays and is left out of the layout as always,
+  `omittedUnresolvedEdges` unchanged). The graph the snapshot keeps (`sourceGraph`, `graph`) is the import's without the
+  option: it does not contain the edges to a missing id, which live in `openEdges` (`export` and `load` carry it, and so does every
+  operation that makes a snapshot from another: `inherit_bounds`). An edge whose source is missing is refused (`Missing source`) at every
+  level: the option relaxes a missing target only. **Edits (chosen: refuse, not apply).** A `patch` (and `change`, `queryWrite`,
+  `diff`, a deferred patch) on a snapshot with `openEdges` is refused, naming the reason, when it touches them: it removes an open
+  edge or its source node (or a container above it), adds a node of the id an open edge lacks as its target, or adds or changes an
+  edge of the id of an open edge (`patch::refuse_open_edges`). Any other patch applies and the open edges stay as they were.
+  Applying such a patch to the open edges (moving an edge into the graph when its target arrives) is a follow-up. Risk: a stub whose
+  parent chain the scope record lacks would make the second layout of `"all"` fail; the opening refuses such blocks (`blockMismatch`:
+  a node names a parent the block does not carry), so a record has the chain, and the scene is not degraded. Limits: an edit (`patch`, `diff`) does not add to `open_edges`; a view over a shared source (ADR 0033) does not carry it
+  yet; in a bounded import an open end whose source is not selected is not drawn.
+- **Scope sessions.** The segments come from the boundary entries of kind `unresolved` and `noTarget` (as before); the entries of
+  kind `stub` are drawn as nodes and edges at `"all"` and not at all at `"unresolved"`.
+- **How the stubs are laid out.** At `"all"` the scene is built from a second layout: the session's graph with the reparenting undone, the
+  stubs and the boundary edges to them, laid out with the session's options and collapsed containers, as a fresh import of that
+  graph (so the members' positions come from that layout and may differ from the layout of the members alone; the placement
+  guarantee of "Step 3 as built" holds for the segments of the unresolved ends on that scene). The session's own graph, its
+  snapshot and its layout are not changed, and no read sees the stubs as members. The cost is one more layout per scene of such a
+  session (not cached). Aggregation: parallel edges to stubs are drawn as the parallel edges they are; the aggregation of many
+  stubs inside one outside container into one edge (ADR 0032 A1, `liftEdges`) is **not built**, and neither are quality gates
+  against the lifted edges (open).
+- **Tests.** `open_end_levels::` (`crates/runtime/tests/open_end_levels.rs`): import to scene at each level with a cycle, a self-loop,
+  parallel edges, an edge to a missing id and one without a target, in a container and not; direction; default bytes; refusal of
+  `true`; the stubs of a scope at each level, their hierarchy and their edges; the loaded stub that becomes a member; replica and
+  stateless scene; `packages/viewer/open-ends.test.mjs` (greyed stub); native = WASM = Node module: the line `open end levels`
+  of `tools/platform-parity.mjs`.
 
 ### Step 4 as built (#448, provisional)
 

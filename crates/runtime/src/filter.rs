@@ -2,7 +2,8 @@
 //! hides (`LayoutOptions::hidden`), and the scene leaves it out. The layout keeps the room of what is hidden, so what
 //! stays keeps its place: no new import, no lost mental map. An edge that stands for collapsed content counts only the
 //! edges still shown, and goes when none is left.
-use arqlet_model::{Hidden, PartialScope, Snapshot};
+use arqlet_model::{Hidden, OpenEnds, PartialScope, Snapshot};
+use arqlet_scene::open_ends::{BoundaryEnd, OpenEndDirection, OpenEndKind};
 use arqlet_scene::Scene;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,23 +63,137 @@ pub fn scene_of(snapshot: &Snapshot) -> Result<Scene, String> {
     scene_with(snapshot, snapshot.partial.as_deref())
 }
 
-/// The scene of a snapshot, with the open ends of the scope it was read from (`partial`: a session's own, or the snapshot's
-/// when it carries one), when the appearance asks for them (`openEnds`, #447). Without a scope or without the option the scene is
-/// the one of any snapshot.
+/// The scene of a snapshot, with the open ends the appearance asks for (`openEnds`, #447): `unresolved` draws the edges to an id the
+/// graph lacks and the edges without a target (in a scope session: its boundary entries of those kinds), `all` also draws the
+/// stubs of the scope the snapshot was read from (`partial`: a session's own, or the snapshot's when it carries one) as nodes.
+/// Without the option the scene is the one of any snapshot.
 pub fn scene_with(snapshot: &Snapshot, partial: Option<&PartialScope>) -> Result<Scene, String> {
+    let level = snapshot.options.appearance.open_ends;
+    if level == OpenEnds::Hidden {
+        return base_scene(snapshot);
+    }
+    let ends = match partial {
+        // The stubs are nodes at `all` and not drawn at `unresolved`; their edges are not open-end segments either way.
+        Some(p) => crate::scope::boundary_ends(p)
+            .into_iter()
+            .filter(|e| e.end != OpenEndKind::Stub)
+            .collect(),
+        None => unresolved_ends(snapshot),
+    };
+    match partial {
+        Some(p) if level == OpenEnds::All && !p.stubs.is_empty() => {
+            let with_stubs = with_stubs(snapshot, p)?;
+            let mut scene = base_scene(&with_stubs)?;
+            let drawn: BTreeSet<&str> = scene.nodes.iter().map(|n| n.node.id.as_str()).collect();
+            let mut stubs: Vec<String> = p
+                .stubs
+                .iter()
+                .filter_map(|s| s["id"].as_str())
+                .filter(|id| drawn.contains(id))
+                .map(str::to_string)
+                .collect();
+            stubs.sort();
+            stubs.dedup();
+            scene.stubs = stubs;
+            arqlet_scene::open_ends::attach(&mut scene, &with_stubs, &ends);
+            Ok(scene)
+        }
+        _ => {
+            let mut scene = base_scene(snapshot)?;
+            arqlet_scene::open_ends::attach(&mut scene, snapshot, &ends);
+            Ok(scene)
+        }
+    }
+}
+
+fn base_scene(snapshot: &Snapshot) -> Result<Scene, String> {
     let mut scene = arqlet_scene::build_scene(snapshot)?;
     count_children(snapshot, &mut scene)?;
     if !snapshot.options.hidden.is_empty() {
         hide(snapshot, &mut scene)?;
     }
-    if let (Some(partial), true) = (partial, snapshot.options.appearance.open_ends) {
-        arqlet_scene::open_ends::attach(
-            &mut scene,
-            snapshot,
-            &crate::scope::boundary_ends(partial),
-        );
-    }
     Ok(scene)
+}
+
+/// The edges the import kept for the scene (`Snapshot::open_edges`: no target, or a target the graph lacks) as open ends of
+/// their source (`openEnds` of a session that is not on a scope).
+fn unresolved_ends(snapshot: &Snapshot) -> Vec<BoundaryEnd> {
+    snapshot
+        .open_edges
+        .iter()
+        .map(|e| BoundaryEnd {
+            edge: e.id.clone(),
+            kind: e.kind.clone(),
+            member: e.source.clone(),
+            direction: OpenEndDirection::Out,
+            end: if e.target.is_some() {
+                OpenEndKind::Unresolved
+            } else {
+                OpenEndKind::NoTarget
+            },
+            other: e.target.clone(),
+        })
+        .collect()
+}
+
+/// The snapshot of the members of a scope together with its stubs (`openEnds: "all"`): the members in their place in the
+/// store's hierarchy (their reparenting undone), the stubs with their ancestors, and the edges of the cut to a stub, laid out
+/// again with the session's options and its collapsed containers. A drawing only: the session's graph is not changed.
+fn with_stubs(snapshot: &Snapshot, p: &PartialScope) -> Result<Snapshot, String> {
+    let mut graph = snapshot
+        .source_graph
+        .as_deref()
+        .unwrap_or(&snapshot.graph)
+        .clone();
+    let parents: BTreeMap<&str, &str> = p
+        .reparented
+        .iter()
+        .filter_map(|r| Some((r["id"].as_str()?, r["parentId"].as_str()?)))
+        .collect();
+    for n in graph.nodes.iter_mut() {
+        if let Some(parent) = parents.get(n.id.as_str()) {
+            n.parent_id = Some(parent.to_string());
+        }
+    }
+    let known: BTreeSet<String> = graph.nodes.iter().map(|n| n.id.clone()).collect();
+    for s in &p.stubs {
+        let text = |k: &str| s[k].as_str().map(str::to_string);
+        let Some(id) = text("id").filter(|id| !known.contains(id)) else {
+            continue;
+        };
+        graph.nodes.push(arqlet_model::Node {
+            id,
+            kind: text("kind").unwrap_or_default(),
+            label: text("label").unwrap_or_default(),
+            parent_id: text("parentId"),
+            shape: Default::default(),
+        });
+    }
+    for b in &p.boundary {
+        if b["end"] != "stub" {
+            continue;
+        }
+        let text = |k: &str| b[k].as_str().map(str::to_string);
+        let (Some(id), Some(source), Some(target)) = (text("edge"), text("source"), text("target"))
+        else {
+            continue;
+        };
+        graph.edges.push(arqlet_model::Edge {
+            id,
+            kind: text("kind").unwrap_or_default(),
+            source,
+            target: Some(target),
+            weight: b["weight"].as_u64().map(|w| w as u32),
+        });
+    }
+    let limit = graph.nodes.len().max(1);
+    let mut options = snapshot.options.clone();
+    options.appearance.open_ends = OpenEnds::Hidden;
+    let mut drawn = crate::import_graph_with(graph, limit, &options)?;
+    for id in &snapshot.collapsed_ids {
+        drawn = crate::toggle_container(&drawn, drawn.revision, drawn.layout_version, id)?;
+    }
+    Ok(drawn)
 }
 
 /// Sets every container's `child_count` and `hidden_count` from the view (`structured`, as the snapshot keeps it).
