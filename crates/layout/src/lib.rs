@@ -7352,20 +7352,31 @@ fn known_reversals(
     Some(out)
 }
 
-/// The child of an area that holds a node (the node itself or an ancestor), by position among the area's children.
-fn owner_among(
-    child_position: &[Option<usize>],
-    index: &GraphIndex<'_>,
-    id: usize,
-) -> Option<usize> {
-    let mut current = Some(id);
-    while let Some(node) = current {
-        if let Some(position) = child_position[node] {
-            return Some(position);
-        }
-        current = index.parents[node];
+/// The subtrees of an area's children as ranges of the depth-first order (sorted), with the child's position among the children.
+/// Sized by the area, not by the graph (a vector over every node of the view, once per area, was 600 MB of churn on a large import).
+struct ChildOwners(Vec<(usize, usize, usize)>);
+
+impl ChildOwners {
+    fn new(children: &[&Node], index: &GraphIndex<'_>) -> Self {
+        let mut ranges: Vec<(usize, usize, usize)> = children
+            .iter()
+            .enumerate()
+            .map(|(position, child)| {
+                let node = index.index_of(&child.id).expect("indexed graph child");
+                (index.order_pos[node], index.order_end[node], position)
+            })
+            .collect();
+        ranges.sort_unstable();
+        Self(ranges)
     }
-    None
+}
+
+/// The child of an area that holds a node (the node itself or an ancestor), by position among the area's children.
+fn owner_among(owners: &ChildOwners, index: &GraphIndex<'_>, id: usize) -> Option<usize> {
+    let at = index.order_pos[id];
+    let after = owners.0.partition_point(|&(start, _, _)| start <= at);
+    let &(_, end, position) = owners.0.get(after.checked_sub(1)?)?;
+    (at < end).then_some(position)
 }
 
 /// The links between an area's children and their ranks (the cycle break, and network simplex when chosen). The ranks depend
@@ -7460,15 +7471,12 @@ fn area_ranks(
     pins: &pinned::Places,
     phase: &BTreeMap<String, usize>,
 ) -> (
-    Vec<Option<usize>>,
+    ChildOwners,
     BTreeSet<(String, String)>,
     BTreeMap<String, usize>,
 ) {
     let child_ids: BTreeSet<_> = children.iter().map(|n| n.id.clone()).collect();
-    let mut child_position = vec![None; index.nodes.len()];
-    for (position, child) in children.iter().enumerate() {
-        child_position[index.index_of(&child.id).expect("indexed graph child")] = Some(position);
-    }
+    let child_position = ChildOwners::new(children, index);
     let owner = |id: usize| owner_among(&child_position, index, id);
     let mut links = BTreeSet::new();
     // Only a node inside a child has an owner, so the walk covers the children's subtrees (the links form a set).

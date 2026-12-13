@@ -1587,9 +1587,12 @@ impl Bounds {
     /// Sets what a snapshot of a bounded import records.
     pub(crate) fn record(self, snapshot: &mut Snapshot) {
         snapshot.source_bounded = Some(self.whole);
-        snapshot.full_graph = Some(std::sync::Arc::new(arqlet_model::SourceGraph::from_shared(
-            self.full,
-        )));
+        // A released whole graph is a shell: the placeholder's chunks stay the snapshot's (`lay_out_first`).
+        if !self.released {
+            snapshot.full_graph = Some(std::sync::Arc::new(
+                arqlet_model::SourceGraph::from_shared(self.full),
+            ));
+        }
         snapshot.view_limit = Some(self.limit);
     }
 }
@@ -1629,19 +1632,10 @@ impl PreparedImport {
         }
     }
 
-    /// (#583) Takes the whole graph back from the placeholder (`release_whole`), for the first layout, which records it in the
-    /// snapshot it makes (moved into chunks there: the flat copy is gone again when the layout is made).
-    pub(crate) fn restore_whole(&mut self, whole: Option<&arqlet_model::SourceGraph>) {
-        if let Some(bounds) = self.bounds_mut().filter(|b| b.released) {
-            debug_assert!(
-                whole.is_some(),
-                "a bounded placeholder holds the whole graph"
-            );
-            if let Some(whole) = whole {
-                bounds.full = std::sync::Arc::new(whole.to_graph());
-                bounds.released = false;
-            }
-        }
+    /// (#583) Whether the whole graph was let go (`release_whole`): the layout does not read it, and the snapshot it makes keeps
+    /// the placeholder's chunks (`lay_out_first`) instead of a flat copy of the graph made for the layout and chunked again.
+    pub(crate) fn whole_released(&mut self) -> bool {
+        self.bounds_mut().is_some_and(|b| b.released)
     }
 
     /// (#583) The whole graph a bounded import holds flat (`release_whole` lets it go); `None` for an import without a bound.

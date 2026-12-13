@@ -1530,9 +1530,8 @@ impl EngineSession {
         let mut prepared = initial.prepared;
         let shell = placeholder.graph.shell();
         prepared.put_laid_out(std::mem::replace(&mut placeholder.graph, shell));
-        // (#583) The whole graph comes back from the placeholder (it let it go). With patches pending it is the patched graph,
-        // not the import's: that is harmless, as `lay_out_pending` puts the snapshot's own `full_graph` back after this layout.
-        prepared.restore_whole(placeholder.full_graph.as_deref());
+        // (#583) The layout does not read the whole graph: it stays in the placeholder's chunks, and the snapshot takes them over.
+        let whole_kept = prepared.whole_released();
         #[cfg(test)]
         let laid = if std::mem::take(&mut self.refuse_layout) {
             Err(("refused first layout (a test)".to_string(), prepared))
@@ -1545,6 +1544,9 @@ impl EngineSession {
             Ok((mut snapshot, _)) => {
                 snapshot.revision = placeholder.revision;
                 snapshot.base_revision = placeholder.base_revision;
+                if whole_kept {
+                    snapshot.full_graph = placeholder.full_graph.clone();
+                }
                 // (#387) The source graph the placeholder shares stays the snapshot's (a `revisionKey` recorded before the
                 // layout binds to it). Not after patches: they replace it (`lay_out_pending`).
                 if pending.patches == 0 {
