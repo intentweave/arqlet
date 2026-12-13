@@ -39,6 +39,9 @@ struct Tree {
     parent: Vec<Option<usize>>,
     children: Vec<Vec<usize>>,
     below: Vec<usize>,
+    /// Levels below the roots (a root has 0), and the node indices ordered by depth, roots first.
+    depth: Vec<usize>,
+    by_depth: Vec<usize>,
     links: Option<Vec<Link>>,
 }
 
@@ -66,6 +69,9 @@ fn parse_tree(overlay: &Value) -> Result<Tree, Value> {
     }
     let raw: Raw = serde_json::from_value(overlay.clone())
         .map_err(|e| bad(format!("the overlay is malformed: {e}")))?;
+    if raw.revision.is_null() {
+        return Err(bad("the overlay needs a revision".into()));
+    }
     let mut index = BTreeMap::new();
     for (i, n) in raw.nodes.iter().enumerate() {
         if index.insert(n.id.clone(), i).is_some() {
@@ -92,20 +98,36 @@ fn parse_tree(overlay: &Value) -> Result<Tree, Value> {
         }
         parent.push(up);
     }
-    // Every walk up ends at a root within `len` steps, or there is a cycle.
-    let mut below = vec![0usize; raw.nodes.len()];
-    for i in 0..raw.nodes.len() {
-        let (mut at, mut steps) = (parent[i], 0usize);
-        while let Some(a) = at {
-            steps += 1;
-            if steps > raw.nodes.len() {
+    // Depth once for every node (a walk up stops at the first node with a depth; a node met again on the walk is a cycle), then
+    // the descendants counted from the deepest level up: linear in the nodes.
+    let n = raw.nodes.len();
+    let mut depth = vec![usize::MAX; n];
+    let mut on_walk = vec![false; n];
+    for i in 0..n {
+        let mut walk = Vec::new();
+        let mut at = Some(i);
+        while let Some(a) = at.filter(|a| depth[*a] == usize::MAX) {
+            if std::mem::replace(&mut on_walk[a], true) {
                 return Err(bad(format!(
                     "node {} is in a cycle of parents",
-                    raw.nodes[i].id
+                    raw.nodes[a].id
                 )));
             }
-            below[a] += 1;
+            walk.push(a);
             at = parent[a];
+        }
+        let mut d = at.map_or(0, |u| depth[u] + 1);
+        for a in walk.into_iter().rev() {
+            depth[a] = d;
+            d += 1;
+        }
+    }
+    let mut by_depth: Vec<usize> = (0..n).collect();
+    by_depth.sort_by_key(|i| depth[*i]);
+    let mut below = vec![0usize; n];
+    for i in by_depth.iter().rev() {
+        if let Some(u) = parent[*i] {
+            below[u] += below[*i] + 1;
         }
     }
     for list in &mut children {
@@ -133,30 +155,39 @@ fn parse_tree(overlay: &Value) -> Result<Tree, Value> {
         parent,
         children,
         below,
+        depth,
+        by_depth,
         links: raw.links,
     })
 }
 
 impl Tree {
-    /// The path from the root to `i`, `i` last.
-    fn path(&self, i: usize) -> Vec<usize> {
-        let mut out = vec![i];
-        while let Some(u) = self.parent[*out.last().unwrap()] {
-            out.push(u);
-        }
-        out.reverse();
-        out
-    }
-
     /// The ends an edge between `s` and `t` attaches to: the outermost differing containers (a container and its own descendant:
-    /// the container and the child on the path; a self-loop: the node twice).
+    /// the container and the child on the path; a self-loop: the node twice). Climbs by depth: no path is built.
     fn attach(&self, s: usize, t: usize) -> (usize, usize) {
-        let (a, b) = (self.path(s), self.path(t));
-        let k = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-        if k == a.len() && k == b.len() {
+        if s == t {
             return (s, s);
         }
-        (a[k.min(a.len() - 1)], b[k.min(b.len() - 1)])
+        let up = |i: usize| self.parent[i].expect("a node below the root has a parent");
+        let (mut a, mut b) = (s, t);
+        let (mut last_a, mut last_b) = (None, None);
+        while self.depth[a] > self.depth[b] {
+            last_a = Some(a);
+            a = up(a);
+        }
+        while self.depth[b] > self.depth[a] {
+            last_b = Some(b);
+            b = up(b);
+        }
+        if a == b {
+            // One end is an ancestor of the other: it stays, and the other is the child on the path.
+            return (last_a.unwrap_or(a), last_b.unwrap_or(b));
+        }
+        while self.parent[a] != self.parent[b] {
+            a = up(a);
+            b = up(b);
+        }
+        (a, b)
     }
 }
 
@@ -172,6 +203,19 @@ fn run(v: &Value) -> Result<Value, Value> {
         if *r != tree.revision {
             return Err(stale(&tree.revision, r, "request"));
         }
+    }
+    let resident = match v.get("graph").filter(|g| !g.is_null()) {
+        Some(g) => Some(
+            serde_json::from_value::<Graph>(g.clone())
+                .map_err(|e| refusal("graph", e.to_string()))?,
+        ),
+        None => None,
+    };
+    // Without links the whole model must be there to lift them: said before any demand.
+    if tree.links.is_none() && resident.is_none() {
+        return Err(bad(
+            "an overlay needs `links` unless the request carries the whole model".into(),
+        ));
     }
     // The groups to open: with their ancestors; a node without children is named and ignored; an unknown id is refused.
     let mut open = vec![false; tree.nodes.len()];
@@ -192,8 +236,11 @@ fn run(v: &Value) -> Result<Value, Value> {
             ignored.push(id);
             continue;
         }
-        for a in tree.path(i) {
+        // Up to the first ancestor that is open already: every node is marked once.
+        let mut at = Some(i);
+        while let Some(a) = at.filter(|a| !open[*a]) {
             open[a] = true;
+            at = tree.parent[a];
         }
     }
     ignored.sort_unstable();
@@ -205,19 +252,20 @@ fn run(v: &Value) -> Result<Value, Value> {
 
     // The content of the visible nodes: the resident model, or the blocks, or the demand for what the blocks lack.
     let wanted: Vec<usize> = (0..tree.nodes.len()).filter(|i| visible[*i]).collect();
-    let resident = match v.get("graph").filter(|g| !g.is_null()) {
-        Some(g) => Some(
-            serde_json::from_value::<Graph>(g.clone())
-                .map_err(|e| refusal("graph", e.to_string()))?,
-        ),
-        None => None,
-    };
     let mut loaded_counts = None;
     let (content, edges): (BTreeMap<String, Node>, Vec<Edge>) = match resident {
-        Some(g) => (
-            g.nodes.into_iter().map(|n| (n.id.clone(), n)).collect(),
-            g.edges.to_vec(),
-        ),
+        Some(g) => {
+            let mut nodes = BTreeMap::new();
+            for n in g.nodes.into_iter() {
+                if let Some(twice) = nodes.insert(n.id.clone(), n) {
+                    return Err(refusal(
+                        "graph",
+                        format!("node {} is twice in the graph", twice.id),
+                    ));
+                }
+            }
+            (nodes, g.edges.to_vec())
+        }
         None => {
             let blocks = parse_blocks(v)?;
             let mut revision = Some(tree.revision.clone());
@@ -274,7 +322,7 @@ fn run(v: &Value) -> Result<Value, Value> {
             .iter()
             .map(|l| (tree.index[&l.source], tree.index[&l.target], l.count))
             .collect(),
-        None if loaded_counts.is_none() => {
+        None => {
             let mut count: BTreeMap<(usize, usize), u64> = BTreeMap::new();
             for e in &edges {
                 let (Some(s), Some(t)) = (
@@ -290,20 +338,19 @@ fn run(v: &Value) -> Result<Value, Value> {
             lifted = count.into_iter().map(|((s, t), c)| (s, t, c)).collect();
             lifted
         }
-        None => {
-            return Err(bad(
-                "an overlay needs `links` unless the request carries the whole model".into(),
-            ))
-        }
     };
 
     // The scene: a link between visible nodes is an edge; inside one closed visible node it is counted there.
-    let rep = |mut i: usize| {
-        while !visible[i] {
-            i = tree.parent[i].unwrap_or(i);
-        }
-        i
-    };
+    // The visible node each node shows as, once for all: roots first, so the parent's is known.
+    let mut shown = vec![0usize; tree.nodes.len()];
+    for i in &tree.by_depth {
+        shown[*i] = if visible[*i] {
+            *i
+        } else {
+            shown[tree.parent[*i].expect("a hidden node has a parent")]
+        };
+    }
+    let rep = |i: usize| shown[i];
     let mut scene_edges: BTreeMap<(&str, &str), u64> = BTreeMap::new();
     let mut inside = vec![0u64; tree.nodes.len()];
     for (s, t, c) in links {
@@ -348,7 +395,7 @@ fn run(v: &Value) -> Result<Value, Value> {
         "ok": true, "op": "openOverlay",
         "overlay": {"revision": tree.revision, "nodes": tree.nodes.len()},
         "nodes": nodes,
-        "edges": scene_edges.iter().map(|((s, t), c)| json!({"id": format!("{s}>{t}"), "source": s, "target": t, "count": c})).collect::<Vec<_>>(),
+        "edges": scene_edges.iter().map(|((s, t), c)| json!({"id": format!("{}:{s}>{t}", s.len()), "source": s, "target": t, "count": c})).collect::<Vec<_>>(),
         "detail": {"tier": "overlay", "nodesDrawn": wanted.len(), "total": tree.nodes.len(),
             "membersHidden": tree.nodes.len() - wanted.len(), "groupsClosed": closed},
     });

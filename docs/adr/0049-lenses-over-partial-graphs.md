@@ -190,7 +190,7 @@ open point above and uses ADR 0051's accepted rule (a coarse lens may stop at th
   are not stored: a group's `below` is read from the tree. `links` are the **aggregated edges** with their counts: every edge of the model
   lifted to the outermost differing containers of its two ends (the rule of `liftEdges`; an edge between a container and one of its
   descendants goes to that container and the child on the path; a self-loop stays at its node), direction kept, one entry per ordered
-  pair. `revision` is the store revision it was made at.
+  pair. `revision` is the store revision it was made at; it is required, and revisions compare as JSON values (`5` and `5.0` differ). The engine does not cross-check `links` against the adjacency blocks or the graph's edges in this step: the counts are the overlay's word (only with a resident `graph` and no `links` does it lift them itself). An edge with an end outside the overlay, or without a target, is left out of that lift.
 - **The scene is a cut through the tree.** The top-level groups are always visible; `expand: [ids]` (the overview's name) opens groups
   (with their ancestors), whose children become visible inside them. A link is an edge of the scene when its two ends are visible;
   when both lie inside one closed visible node it is counted in that node's `edgesInside`. Cross-level edges stay at the container
@@ -205,7 +205,7 @@ open point above and uses ADR 0051's accepted rule (a coarse lens may stop at th
   nothing is applied. An overlay is never mixed with blocks of another store revision.
 - **Resident model, same answer.** With `graph` in the request the content comes from it and no demand is made; links are those of the
   overlay, or lifted from the graph when the overlay has none. The answer equals the demanded one (the acceptance test compares them
-  and an independent lift of the graph's edges).
+  and an evaluator in the test that attaches each edge by a different rule, plus hand-written expected links).
 - **Left (not built).** Real edges of an opened group's children to nodes outside it (needs the children's adjacency, which the demand
   already loads and certifies, but the answer does not draw it); payload (`loadProperties`) of the members; opening below a group
   without its ancestors being open; a session form (state across requests, eviction); an overlay delivered in pieces (links per

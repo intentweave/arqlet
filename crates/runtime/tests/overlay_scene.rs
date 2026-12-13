@@ -60,18 +60,54 @@ fn path(p: &BTreeMap<String, Option<String>>, id: &str) -> Vec<String> {
     out
 }
 
-/// The ends an edge attaches to: the outermost differing containers of its ends (a container and its own descendant: the container
-/// and the child on the path; a self-loop: the node twice).
+/// The ends an edge attaches to, by a rule stated apart from the engine's: the outermost ancestor-or-self of each end that is not an
+/// ancestor-or-self of the other end; an end with none (a container whose descendant is the other end, or a self-loop) stays itself.
 fn attach(p: &BTreeMap<String, Option<String>>, s: &str, t: &str) -> (String, String) {
     let (cs, ct) = (path(p, s), path(p, t));
-    let k = cs.iter().zip(&ct).take_while(|(a, b)| a == b).count();
-    if k == cs.len() && k == ct.len() {
-        return (s.to_string(), s.to_string());
-    }
-    (
-        cs[k.min(cs.len() - 1)].clone(),
-        ct[k.min(ct.len() - 1)].clone(),
-    )
+    let outermost = |mine: &[String], other: &[String], me: &str| {
+        mine.iter()
+            .find(|a| !other.contains(a))
+            .cloned()
+            .unwrap_or_else(|| me.to_string())
+    };
+    (outermost(&cs, &ct, s), outermost(&ct, &cs, t))
+}
+
+/// The lifted links of `graph()` written out by hand, one line per edge's kind of case: (source, target, count).
+fn hand_links() -> BTreeSet<(String, String, u64)> {
+    [
+        ("A", "B", 2),     // e1, e2: a11 to b1, parallel
+        ("B", "A", 2),     // e3 b1 to a11, e8 b21 to a11
+        ("a12", "a12", 1), // e4: a self-loop stays at its node
+        ("a11", "a12", 1), // e5: siblings
+        ("A1", "a11", 1),  // e6: a container to its own child
+        ("A", "C", 1),     // e7: a12 to C
+        ("A", "D", 1),     // e9: A2 to D
+        ("b1", "b2", 1),   // e10: b1 to b21
+        ("C", "D", 1),     // e11
+        ("A2", "A2", 1),   // e12
+    ]
+    .iter()
+    .map(|(s, t, c)| (s.to_string(), t.to_string(), *c))
+    .collect()
+}
+
+#[test]
+fn the_lifted_links_are_the_hand_written_ones() {
+    let o = overlay(&graph(), 7, true);
+    let links: BTreeSet<_> = o["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            (
+                l["source"].as_str().unwrap().to_string(),
+                l["target"].as_str().unwrap().to_string(),
+                l["count"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(links, hand_links());
 }
 
 fn overlay(g: &Value, revision: u64, with_links: bool) -> Value {
@@ -414,4 +450,141 @@ fn what_contradicts_the_overlay_is_refused() {
     let answer = call(json!({"op": "openOverlay", "overlay": o, "graph": g, "expand": ["C"]}));
     assert_eq!(answer["ok"], true, "{answer}");
     assert_eq!(answer["expandIgnored"], json!(["C"]));
+}
+
+#[test]
+fn an_overlay_that_is_not_a_tree_is_refused() {
+    let g = graph();
+    let b = |id: &str, parent: Option<&str>| {
+        let mut n = json!({"id": id, "x": 0, "y": 0, "width": 1, "height": 1});
+        if let Some(p) = parent {
+            n["parentId"] = json!(p);
+        }
+        n
+    };
+    let with = |extra: Vec<Value>, edit: &dyn Fn(&mut Value)| {
+        let mut o = overlay(&g, 7, true);
+        o["nodes"].as_array_mut().unwrap().extend(extra);
+        edit(&mut o);
+        call(json!({"op": "openOverlay", "overlay": o, "graph": g}))
+    };
+    let none: &dyn Fn(&mut Value) = &|_| {};
+    // A parent cycle, a self-parent, a duplicate id, a negative size, a link or a count that cannot be.
+    for extra in [
+        vec![b("p", Some("q")), b("q", Some("p"))],
+        vec![b("p", Some("p"))],
+        vec![b("A", None)],
+        vec![json!({"id": "n", "x": 0, "y": 0, "width": -1, "height": 1})],
+    ] {
+        let answer = with(extra.clone(), none);
+        assert_eq!(answer["error"], "overlay", "{extra:?}: {answer}");
+    }
+    let answer = with(vec![], &|o| {
+        o["links"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"source": "A", "target": "ghost", "count": 1}));
+    });
+    assert_eq!(answer["error"], "overlay", "{answer}");
+    let answer = with(vec![], &|o| {
+        o["links"].as_array_mut().unwrap()[0]["count"] = json!(0);
+    });
+    assert_eq!(answer["error"], "overlay", "{answer}");
+    // The revision is required.
+    let answer = with(vec![], &|o| {
+        o.as_object_mut().unwrap().remove("revision");
+    });
+    assert_eq!(answer["error"], "overlay", "{answer}");
+    // Without links and without the whole model the overlay says so before any demand.
+    let answer = call(json!({"op": "openOverlay", "overlay": overlay(&g, 7, false)}));
+    assert_eq!(answer["error"], "overlay", "{answer}");
+}
+
+#[test]
+fn a_stale_block_in_a_later_round_is_refused() {
+    let g = graph();
+    let o = overlay(&g, 7, true);
+    let (_, _, held) = serve(json!({"op": "openOverlay", "overlay": o}), &g, 7, vec![]);
+    let request = json!({"op": "openOverlay", "overlay": o, "expand": ["A"]});
+    let demand = call({
+        let mut r = request.clone();
+        r["blocks"] = json!(held);
+        r
+    });
+    assert_eq!(demand["error"], "demand");
+    let late = call(
+        json!({"op": "referenceBlocks", "graph": g, "revision": 8, "demands": demand["demand"]["blocks"]}),
+    );
+    let mut r = request.clone();
+    r["blocks"] = json!([held.clone(), late["blocks"].as_array().unwrap().clone()].concat());
+    r["round"] = json!(1);
+    let answer = call(r);
+    assert_eq!(answer["error"], "stale", "{answer}");
+    assert_eq!(answer["storeRevision"], 7);
+}
+
+#[test]
+fn edges_with_an_end_outside_the_overlay_are_left_out_and_duplicates_are_refused() {
+    let g = graph();
+    let o = overlay(&g, 7, false);
+    let plain = call(json!({"op": "openOverlay", "overlay": o, "graph": g}));
+    let mut more = g.clone();
+    more["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(edge("x1", "a11", "ghost"));
+    more["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "x2", "kind": "calls", "source": "a11"}));
+    assert_eq!(
+        call(json!({"op": "openOverlay", "overlay": o, "graph": more})),
+        plain
+    );
+    // A resident model with one id twice is refused, not read last-wins.
+    let mut twice = g.clone();
+    twice["nodes"].as_array_mut().unwrap().push(node("A", None));
+    let answer = call(json!({"op": "openOverlay", "overlay": o, "graph": twice}));
+    assert_eq!(answer["error"], "graph", "{answer}");
+}
+
+#[test]
+fn scene_edge_ids_do_not_collide() {
+    let nodes = ["a>b", "c", "a", "b>c"];
+    let g = json!({
+        "nodes": nodes.iter().map(|i| node(i, None)).collect::<Vec<_>>(),
+        "edges": [edge("e1", "a>b", "c"), edge("e2", "a", "b>c")],
+    });
+    let answer = call(json!({"op": "openOverlay", "overlay": overlay(&g, 1, true), "graph": g}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let ids = ids_of(&answer["edges"]);
+    assert_eq!(answer["edges"].as_array().unwrap().len(), 2);
+    assert_eq!(ids.len(), 2, "{ids:?}");
+}
+
+#[test]
+fn a_very_deep_chain_is_answered() {
+    // One group inside the next, 100,000 deep: depth, sizes and the walk to the visible node are linear, not quadratic.
+    let n = 100_000usize;
+    let id = |i: usize| format!("n{i}");
+    let nodes: Vec<Value> = (0..n)
+        .map(|i| {
+            let up = id(i.saturating_sub(1));
+            node(&id(i), (i > 0).then_some(up.as_str()))
+        })
+        .collect();
+    let edges: Vec<Value> = (1..n)
+        .map(|i| edge(&format!("e{i}"), &id(i - 1), &id(i)))
+        .collect();
+    let g = json!({"nodes": nodes, "edges": edges});
+    let o = overlay(&g, 1, false);
+    let top = call(json!({"op": "openOverlay", "overlay": o, "graph": g}));
+    assert_eq!(top["ok"], true);
+    assert_eq!(top["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(top["nodes"][0]["below"], n - 1);
+    assert_eq!(top["nodes"][0]["edgesInside"], n - 1);
+    let deep = call(json!({"op": "openOverlay", "overlay": o, "graph": g, "expand": [id(n - 2)]}));
+    assert_eq!(deep["ok"], true);
+    assert_eq!(deep["nodes"].as_array().unwrap().len(), n);
+    assert_eq!(deep["edges"].as_array().unwrap().len(), n - 1);
 }
