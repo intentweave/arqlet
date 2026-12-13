@@ -1736,6 +1736,10 @@ while (answer.demand) {                                   // the same demand as 
 - Loading counts against `payloadBudget`: an answer with all its fields makes those elements the most recently read and then evicts
   the oldest until the payload is within the budget, so a lens larger than the budget is answered whole and demands again later.
 - A demand over `maxDemand` is not made (`demandSize` and `maxDemand` are in the answer) and the fields stay missing.
+- Keep the budget above the fields of one view: with a smaller `payloadBudget` every scene request demands again (the values are in
+  the answer that carries them, then evicted).
+- This is the first `ok: true` answer with a `demand`: a host looks for `demand` in ok answers too, not only in `error: "demand"`.
+- A request with `scene: false`, or an op that answers no scene, ignores `fields`.
 - The list belongs to the request: the engine keeps nothing, and without `fields` every answer is as before. A route that stands
   for a bundle carries the fields of its leader edge; a container or collapsed box carries none. Not yet: default fields declared
   per kind by the host, and the key in a lens request (`subgraph`). Tests: `lens_fields::` and `tools/platform-parity.mjs`.

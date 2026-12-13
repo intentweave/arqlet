@@ -30,7 +30,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   Loading respects `payloadBudget`: an answer that carries all its fields makes those elements the most recently read and then evicts
   the oldest until the payload is within the budget. The list belongs to the request, not to the session; without it every answer is
   unchanged, and a malformed list is refused before anything changes. A container or collapsed box (`aggregate`) has no fields.
-  `SceneNode` and `SceneRoute` of `@arqlet/contracts` gain `fields?: SceneFields`. Not yet: default fields declared by the host per
+  `SceneNode` and `SceneRoute` of `@arqlet/contracts` gain `fields?: SceneFields`.
+  A payload budget smaller than the fields of one scene makes every scene request demand again (the values are in the loading
+  answer, then evicted): keep the budget above one view's fields. This is the first `ok: true` answer with a `demand`: a host looks
+  for `demand` in ok answers too. A request with `scene: false`, or an op that answers no scene, ignores `fields`.
+  Not yet: default fields declared by the host per
   kind, the key in the lens (`subgraph`), the members of a bundled route, and the engine-client (`session.openScope` does not forward
   `fields`, as it does not forward `payloadBudget`).
 - **A byte budget for the payload of a scope session** (ADR 0049 section 3, first slice; provisional). `openScope` with `open: true`

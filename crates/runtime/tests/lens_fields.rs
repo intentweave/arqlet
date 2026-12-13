@@ -278,3 +278,22 @@ fn a_malformed_field_list_is_refused_before_anything_changes() {
         assert_eq!(s.run_value(&json!({"op": "scene"}))["ok"], false);
     }
 }
+
+#[test]
+fn a_malformed_demand_limit_is_refused_before_anything_changes() {
+    for extra in [json!({"maxDemand": "x"}), json!({"round": -1})] {
+        let mut s = EngineSession::default();
+        let mut request =
+            json!({"op": "import", "graph": graph(), "limit": 100, "fields": fields()});
+        for (k, v) in extra.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        let a = s.run_value(&request);
+        assert_eq!(a["ok"], false, "{extra}: {a}");
+        assert_eq!(
+            s.run_value(&json!({"op": "scene"}))["ok"],
+            false,
+            "nothing was imported"
+        );
+    }
+}
