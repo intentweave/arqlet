@@ -42,8 +42,8 @@ impl GraphStore for Random {
     fn node_count(&self) -> usize {
         self.nodes as usize
     }
-    fn node_label(&self, _: NodeId) -> &str {
-        "K"
+    fn node_label(&self, _: NodeId) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::from("K")
     }
     fn node_property(&self, node: NodeId, key: &str) -> Value {
         if key == "id" {
@@ -55,8 +55,8 @@ impl GraphStore for Random {
     fn edge_count(&self) -> usize {
         self.edges.len()
     }
-    fn edge_type(&self, _: EdgeId) -> &str {
-        "R"
+    fn edge_type(&self, _: EdgeId) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::from("R")
     }
     fn edge_property(&self, _: EdgeId, _: &str) -> Value {
         Value::Null

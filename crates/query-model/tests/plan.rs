@@ -273,7 +273,7 @@ fn the_text_is_the_same_every_time_and_a_store_without_seeks_scans() {
         fn node_count(&self) -> usize {
             self.0.node_count()
         }
-        fn node_label(&self, n: arqlet_query::NodeId) -> &str {
+        fn node_label(&self, n: arqlet_query::NodeId) -> std::borrow::Cow<'_, str> {
             self.0.node_label(n)
         }
         fn node_property(&self, n: arqlet_query::NodeId, k: &str) -> Value {
@@ -282,7 +282,7 @@ fn the_text_is_the_same_every_time_and_a_store_without_seeks_scans() {
         fn edge_count(&self) -> usize {
             self.0.edge_count()
         }
-        fn edge_type(&self, e: arqlet_query::EdgeId) -> &str {
+        fn edge_type(&self, e: arqlet_query::EdgeId) -> std::borrow::Cow<'_, str> {
             self.0.edge_type(e)
         }
         fn edge_property(&self, e: arqlet_query::EdgeId, k: &str) -> Value {
