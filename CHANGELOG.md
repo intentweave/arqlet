@@ -5,6 +5,48 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+## 0.17.0 — 2026-12-14
+
+A release about lenses and their latency. **Lenses:** a lens is drawn as a layered view (the operation `lens`, #726), with groups as
+containers or as lanes, grouping by a relation, a primary place and references for multiple membership, and a switch that carries the
+places both drawings share; the lens key `subgraph` restricts a scope by an expression (#657) and an overview session caches the
+restriction (#740); a large scope is drawn coarse by default (#693), with the progressive first lens (ADR 0051), open ends of a scope
+that count only the edges it follows (#716), and the loading of a reachable context (#447, #448). **Toggle:** `toggle` keeps the places
+and collapses or expands a set of containers in one request (#727). **Binary formats:** the snapshot (`export` and `load`, #600 stage 1)
+and the graph (`import` and `export`, stage 2) without JSON, opt-in. **Query:** continuation of a walk in the store with a `progress`
+record (ADR 0052, #651), a query executor that reads the index in place (#314), and interning of compact graphs
+(`GraphRead::indexed()`, ADR 0048). **Overview and filter:** edge labels in the overview and `labelsOmitted` (#714), merged lines that
+name their edges (#731), `filter` with `dropOrphans` (#709), and the refusal of unknown keys (#710). `openOverlay` answers an overlay from
+its top-level groups (#650), and changelog entries are now fragments in `changes/unreleased/` (`tools/changelog.mjs`). Default
+layouts are unchanged: the 15 default views give the same geometry as 0.15.0 and 0.16.0 (`fingerprint_compare.py`: metadata only;
+`layerweave-code` is regenerated from the source and is not comparable). Figures in the entries below were measured on loaded shared
+machines and are indicative; each names its results file.
+
+### Upgrading from 0.16
+
+- **The engine version is `0.17.0`**: a snapshot from an earlier engine is refused by every operation that edits it (the rule of
+  every release since 0.5), so import the graph again or lay it out again.
+- **Requests that passed before are refused now (#710):** `filter` with a key in `hide` that the filter does not know (the accepted
+  ones are `nodeKinds`, `nodes`, `edgeKinds`, `compact`, and `dropOrphans` since #709), and `options.hidden` of an import or
+  `configure` with such a key. The refusal is `ok: false`, names the key and lists the accepted ones; nothing is applied. Snapshots
+  and bookmarks that hold a hidden set load as before.
+- **A `toggle` of a lane** (a container of a lens drawn with `as: "lanes"`) is refused naming it a lane, instead of "Container is not
+  visible". Collapsible lanes are not built (0.18).
+- **A large scope is drawn coarse by default (#693):** `openScope` with `open: true` over 1,000 members or more gets
+  `liftEdges: true` and `levelOfDetail: {nodes: 1500}` unless the request names those options. To keep the old drawing send
+  `options: {liftEdges: false, levelOfDetail: null}`. Scopes below 1,000 members and whole-graph imports are unchanged.
+- **Open ends of a scope (#716):** an edge of a kind the scope's `edgeTypes` do not follow is no longer an open end (`boundary`,
+  `boundaryCounts`, stubs, the scene's open ends); scopes without `edgeTypes` answer as before.
+- **Free areas with `defaultDirection: "auto"` (#720):** route ends that lay off their boxes now lie on them, so such a drawing's
+  routes can differ.
+- **Answers that gain fields only when the problem or option is present:** `scene.labelsOmitted` (an answer with `portLabels` or a bus
+  label may now carry it when a label is not placed), `mergedEdges` of an overview with `leafShape: "box"` and merged lines, and the
+  `page`/`progress`/`scopeDefault` records of the entries below. Requests without the new options are otherwise byte-identical.
+- **New options, operations and fields, all provisional:** the operations `lens` and `openOverlay`, `containers` and `start.carry` of
+  `toggle`, `format: "binary"` and `bytes: true` (and the framed entry points), `demand.continuation`, the lens key `subgraph`,
+  `hide.dropOrphans`, `options.edgeLabels` of `overview`.
+
+
 - **Edge labels beyond the layered import (#714, provisional).** `scene.labelsOmitted` names the labels that were asked for
   (`edgeLabels`, bus and port labels) for an element in the drawing and found no place (ascending; absent when none, so every
   answer without the problem is unchanged). Scope sessions keep `options.edgeLabels` through `openScope`, `expandScope`,
@@ -249,6 +291,46 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `Cow::from(the_str)` (or `.into()`); a caller that needs a `&str` takes `&*store.node_label(n)`; a comparison with a `String`
   compares with `.as_str()`. Code that bounded a generic reader by `LendingRead` (the entry points of `arqlet-query-json`, `ModelStore`)
   bounds it by `GraphRead`. A `GraphRead` implementer needs nothing (the defaults clone) and may override the four methods to borrow.
+- **Added: the graph as a binary file, `import` and `export` without JSON (ADR 0046 stage 2, #600; provisional).** `import` with
+  `bytes: true` reads an `ARQB` graph file (`kind` 1: string table, node and edge columns, the graph's constraints, ports and buses as
+  one JSON value) that comes beside the request instead of `graph`, and `export` with `format: "binary"` and `graph` writes one
+  (`graph` as an object: that graph as it is, unresolved edges included; `graph: true`: the session's source graph). The session
+  answers, exports and lays out as after the JSON import; the same bytes natively and in WASM; every refusal of stage 1 applies
+  (`badBinary`, `unsupportedFormat`, `tooLarge`, a snapshot file given as a graph is refused naming its kind) and leaves the session
+  as it was. Through the framed call of stage 1 (`lw_session_run_framed`, `sessionRunFramed`, `session.framed`); JSON stays the
+  default and the reference. Measured: `benchmarks/results/binary-graph-20261213.md`.
+  Refused with `badRequest`: `maxFileBytes` or `verifyCrc` of the wrong type (also for `load`), `graph` with `bytes: true`; with an
+  `error` naming the form: `export` `graph` that is neither an object nor `true`; `partialSession`: `graph: true` of a scope session.
+- **`filter` hides the nodes a hide leaves without an edge (#709, provisional).** `hide: {dropOrphans: true}` also hides a node that had an edge and lost its last visible one through the hide (a hidden edge kind, or a hidden node at the other end), so "awards off" leaves no award boxes; nodes that never had an edge stay, and one pass only. Off by default and omitted from snapshots when off, so answers without it are unchanged; a value that is not a boolean is refused.
+- **Fixed: `renderSvg` shows the whole label of a leaf that fits its box (#713).** A leaf label was cut at 23 characters whatever the
+  box width. It is now cut by the box width: the whole label when it fits, else a prefix with an ellipsis, with the full label in a
+  `<title>` (the node's `aria-label` already had it). The option `labelWidth(text, fontSize)` gives a font metric (provisional);
+  the default is 7 units per character, so a default box of 180 cuts where it did (the golden SVGs are unchanged).
+- **The operation `lens` draws a lens as a layered view (#726, provisional, ADR 0049 addendum step 1).** A lens `{grouping?, filter?,
+  render: {strategy: "layered", as: "containers"}}` makes containers of its groups: `grouping` is an ordered list (later steps nest),
+  `{by: "kind"}` or `{by: {relation, container}}`, where the node at the far end of the relation is the group (one box with its own
+  label, id `parentId/id` when nested) and a member without a value is in `none:<step>` ("No group"). A node in several groups has a
+  primary place and a reference in each other group (`ref:<group>:<node>`); `filter` drops members and edges. `toggle` of a group
+  with `start: {carry: true}` continues the drawing (ADR 0037) and the answer lists `kept` and `moved` (`declined` where it could
+  not); `carry: "required"` refuses instead. Without a session the operation answers from `graph` (or a lens `snapshot` with
+  `toggle`) and `dispatch` stays stateless; a session keeps the lens view, follows its source (`patch`) and counts a `lensVersion`.
+  `revision`, `layoutVersion` and `lensVersion` of an older value are refused naming both. Every other strategy, `as: "lanes"`,
+  `by: "containment"` and explicit `groups` are refused naming them, as are a lens that would draw over 200000 boxes (references
+  multiply) and a group id that is a member's id. The answer's `dropped` counts by reason what the lens left out (filtered nodes, group
+  nodes whose own places in other steps are not drawn, unresolved edges, edges of the grouping relation, of a filtered kind, or with
+  an end that is not a member); a lifted route stands for all the edges of its pair of boxes (`weight`, `backWeight`, the first
+  edge's id). A session's lens view ends with every `import`, `load`, `recall` and `restore`, and a re-asked lens notices a changed
+  label or kind, not only structure. The fixture and its independent oracle are in `examples/lens/`.
+- **Added: a lens as lanes, collapse in one request, switching a lens with carry (ADR 0049 addendum, step 2, #726; provisional).**
+  `render: {strategy: "layered", as: "lanes"}` draws one lane per group of the lens (one grouping step; members in their lane, a
+  reference box in each further lane; the lanes come from a transient memberships dimension of the lens view, never of the source).
+  The `lens` operation also takes `containers: "all" | {depth: n} | [ids]` with `to: "collapsed" | "expanded"` (the shape of the general `toggle`), answered as one scene
+  equal to the toggles one by one. Provisional: a `lens` request with `start: {carry}` over an open lens view (or over `snapshot`, `graph` and
+  `lens` statelessly) switches the grouping or filter, pins the boxes both drawings have and answers `kept`, `moved`, `added`,
+  `removed`, `declined`. Collapsing a lane is refused naming #727. Measured: the carry does not keep the places at 300 to 1000
+  persons and costs about twice a fresh request, so no guarantee or speedup is claimed (`benchmarks/results/lens-switch-20261213.md`).
+- **`toggle` keeps the places, collapses or expands a set of containers in one request, and names lanes (#727, provisional, ADR 0049 addendum A5).** `start: {carry: true | "required" | {tolerance}}` continues the drawing (the local toggle, ADR 0037, for this request only) and the answer adds `kept`, `moved` (`id`, `dx`, `dy`), `added`, `removed` and `declined` (the reason, where the view was laid out whole); `"required"` refuses instead; the shape is that of `lens`. `containers: "all" | {depth: n} | [ids]` with `to: "collapsed" | "expanded"` replaces `nodeId` and answers one layout, equal to the same toggles one by one. Without these keys the answer is `{ok, snapshot}` as before; a stale request is still refused. A toggle of a lane (`as: lanes`) is refused naming it a lane; collapsible lanes are not built.
+- **Fixed: an overview session keeps the restriction of a subgraph lens (#740).** `OverviewSession` evaluated the lens's `subgraph` on every request and built new derived data, so the result cache never hit. It now keeps the last restriction (the members, their derived data and the report) keyed by the expression's hash `q` and the graph it was restricted from; the same lens again, or only another grouping, reuses it, and another expression or a new graph evaluates anew. Answers are unchanged. On `code-100000` (17 193 members) the second request of the same lens takes 2.6 ms instead of 3.4 s (`benchmarks/results/subgraph-cache-20261213.md`). A query seed with no hit stays refused (ADR 0050).
 
 ## 0.16.0 — 2026-12-12
 

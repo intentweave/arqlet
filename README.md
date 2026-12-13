@@ -18,7 +18,7 @@ the engine independently, connect your own renderer, or build on Arqlet's viewer
 > and [crates.io](https://crates.io/crates/arqlet). APIs, the JSON protocol and
 > snapshots are provisional. This README describes `main`; entries under
 > [Unreleased in the changelog](CHANGELOG.md#unreleased) are not in the published
-> packages yet. New in 0.16: partial-graph scope sessions (open without a layout, evict and expand under a budget, hub paging that is automatic by default, `refreshScope`, queries that demand their frontier), lower memory (a Node `Buffer` path above V8's string limit, WASM growth, an opt-in byte cap), lenses with containment as the explicit default and drill-down boxes and ports, and query fixes. See [the changelog](CHANGELOG.md#0160--2026-12-12) for the upgrade notes and [Status and limits](#status-and-limits) before integrating.
+> packages yet. New in 0.17: lenses drawn as layered views (groups as containers or lanes, grouping by a relation, a switch that keeps places), the `subgraph` lens key, `toggle` that keeps places and collapses a set in one request, a binary snapshot and graph format (opt-in), query continuation in the store, edge labels in the overview, and `filter` with `dropOrphans`. See [the changelog](CHANGELOG.md#0170--2026-12-14) for the upgrade notes and [Status and limits](#status-and-limits) before integrating.
 
 ## See it in action
 

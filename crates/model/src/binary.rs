@@ -1285,7 +1285,7 @@ mod tests {
 
     fn snapshot() -> Snapshot {
         serde_json::from_str(
-            r#"{"schemaVersion":1,"engineVersion":"0.16.0","revision":3,"layoutVersion":2,"baseRevision":0,
+            r#"{"schemaVersion":1,"engineVersion":"0.17.0","revision":3,"layoutVersion":2,"baseRevision":0,
             "graph":{"nodes":[{"id":"a","kind":"k","label":"-0.0 ä","parentId":null,"shape":"circle"},
                 {"id":"b","kind":"k","label":"","parentId":"a"}],
               "edges":[{"id":"e0","kind":"c","source":"a","target":"b","weight":0},
