@@ -1,4 +1,5 @@
 //! Portable graph and resumable scene contract for the first prototype.
+pub mod binary;
 pub mod chunked;
 #[doc(hidden)]
 pub mod compact;

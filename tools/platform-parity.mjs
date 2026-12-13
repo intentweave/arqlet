@@ -1754,5 +1754,41 @@ let fieldsDiffer = 0;
   const hash = createHash('sha256').update(texts.map((t, i) => script[i].op === 'memory' ? JSON.stringify(JSON.parse(t).payload) : t).join('\n')).digest('hex').slice(0, 16);
   console.log(`${fieldsDiffer ? 'DIFFERENT' : 'same     '} display fields (${script.length} requests, ${missingFirst} fields missing at first)${digest ? `  ${hash}` : ''}`);
 }
+// The binary snapshot (ADR 0046, stage 1, provisional): the file `export` writes is the same bytes in the WASM engine and in the native
+// Node module (with --node), and loading it gives the JSON export it came from. The native `layout-command` has no framed mode yet.
+let binaryDiffer = 0;
+{
+  for (const [name, file, extra] of [['small', 'examples/fixtures/small.json', {}], ['cloud', 'benchmarks/datasets/cloud-architecture.json', {content: true}]]) {
+    const base = graph(file);
+    const importRequest = {op: 'import', graph: base, limit: 400, scene: false};
+    const wasmSession = run.openSession();
+    wasmSession.run(importRequest);
+    if (extra.content) wasmSession.run({op: 'payload', set: {nodes: {[base.nodes[0].id]: {loc: 3, note: 'ä'}}, edges: {}}});
+    const json = JSON.stringify(wasmSession.run({op: 'export'}));
+    const exported = wasmSession.runFramed({op: 'export', format: 'binary', ...extra});
+    const wasmBytes = Buffer.from(exported.bytes);
+    const again = run.openSession();
+    const loaded = again.runFramed({op: 'load', bytes: true, scene: false}, exported.bytes);
+    const restored = JSON.stringify(again.run({op: 'export'}));
+    let verdict = loaded.answer.ok && restored === json ? '' : ' (WASM: the loaded file does not export the same JSON)';
+    if (node) {
+      const session = await node.openSession();
+      await session.run(importRequest);
+      if (extra.content) await session.run({op: 'payload', set: {nodes: {[base.nodes[0].id]: {loc: 3, note: 'ä'}}, edges: {}}});
+      const viaNode = await session.framed({op: 'export', format: 'binary', ...extra});
+      if (!viaNode.bytes || !wasmBytes.equals(Buffer.from(viaNode.bytes))) verdict += ' (native Node module and WASM write different bytes)';
+      const other = await node.openSession();
+      const nodeLoaded = await other.framed({op: 'load', bytes: true, scene: false}, wasmBytes);
+      if (!nodeLoaded.answer.ok || JSON.stringify(await other.run({op: 'export'})) !== json) verdict += ' (native Node module: the WASM file does not load to the same JSON)';
+      await session.close();
+      await other.close();
+    }
+    if (verdict) { binaryDiffer++; console.error(`binary snapshot ${name}:${verdict}`); }
+    const hash = createHash('sha256').update(wasmBytes).digest('hex').slice(0, 16);
+    console.log(`${verdict ? 'DIFFERENT' : 'same     '} binary snapshot ${name} (${wasmBytes.length} bytes)${digest ? `  ${hash}` : ''}`);
+    wasmSession.close();
+    again.close();
+  }
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer ? 1 : 0);
