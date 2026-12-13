@@ -6,3 +6,5 @@
   (`badBinary`, `unsupportedFormat`, `tooLarge`, a snapshot file given as a graph is refused naming its kind) and leaves the session
   as it was. Through the framed call of stage 1 (`lw_session_run_framed`, `sessionRunFramed`, `session.framed`); JSON stays the
   default and the reference. Measured: `benchmarks/results/binary-graph-20261213.md`.
+  Refused with `badRequest`: `maxFileBytes` or `verifyCrc` of the wrong type (also for `load`), `graph` with `bytes: true`; with an
+  `error` naming the form: `export` `graph` that is neither an object nor `true`; `partialSession`: `graph: true` of a scope session.

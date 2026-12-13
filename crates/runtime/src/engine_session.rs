@@ -1019,8 +1019,9 @@ impl EngineSession {
             }
             if head.get("graph").is_some() {
                 return (
-                    json!({"ok": false, "error": "import takes `graph` or `bytes: true`, not both"})
-                        .to_string(),
+                    json!({"ok": false, "error": "badRequest",
+                        "reason": "import takes `graph` or `bytes: true`, not both"})
+                    .to_string(),
                     None,
                 );
             }
@@ -1074,10 +1075,19 @@ impl EngineSession {
         ) -> Result<T, arqlet_model::binary::BinaryError>,
     ) -> Result<T, Value> {
         let mut limits = arqlet_model::binary::DecodeLimits::default();
-        if let Some(max) = head["maxFileBytes"].as_u64() {
-            limits.max_bytes = limits.max_bytes.min(max);
+        let bad = |reason: &str| json!({"ok": false, "error": "badRequest", "reason": reason});
+        match head.get("maxFileBytes") {
+            None => {}
+            Some(m) => match m.as_u64() {
+                Some(max) => limits.max_bytes = limits.max_bytes.min(max),
+                None => return Err(bad("maxFileBytes must be a whole number of bytes")),
+            },
         }
-        limits.verify_crc = head["verifyCrc"] != false;
+        match head.get("verifyCrc") {
+            None => {}
+            Some(Value::Bool(b)) => limits.verify_crc = *b,
+            Some(_) => return Err(bad("verifyCrc must be true or false")),
+        }
         // Without a cap of the session, a 32-bit build (WASM) still refuses a file whose counts claim more than its memory can hold.
         let default_cap = cfg!(target_pointer_width = "32").then_some(1u64 << 31);
         if let Some(cap) = self.max_bytes.or(default_cap) {
@@ -4700,6 +4710,12 @@ impl EngineSession {
             );
         }
         let graph_file = v["graph"].as_bool() == Some(true) || v["graph"].is_object();
+        if v.get("graph").is_some() && !graph_file {
+            return Err(
+                "export `graph` must be an object (a graph to write as it is) or true (the session's source graph)"
+                    .into(),
+            );
+        }
         if !binary && graph_file {
             return Err("export with `graph` writes the graph file: it needs format binary".into());
         }
@@ -4728,6 +4744,14 @@ impl EngineSession {
             None => self.current()?,
         };
         if v["graph"].as_bool() == Some(true) {
+            // A scope session's source graph is the subset it holds: never written as if it were the graph.
+            if self.partial.is_some() {
+                return Ok((
+                    json!({"ok": false, "error": "partialSession",
+                        "reason": "a partial (scope) session holds a subset of the graph: export `graph` as an object, or the snapshot"}),
+                    None,
+                ));
+            }
             // Provisional (ADR 0046, stage 2): the source graph the session holds (the whole import of a bounded view; the
             // unresolved edges that the import left out are not in it, `omittedUnresolvedEdges` counts them), as a graph file
             // (kind 1). `omitSource` and `content` do not apply to it.

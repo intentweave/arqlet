@@ -469,3 +469,150 @@ fn a_buffer_is_for_import_and_load_only_and_the_graph_comes_from_one_place() {
         1
     );
 }
+
+// ---- Review follow-ups ----
+
+#[test]
+fn graph_of_another_form_and_options_of_the_wrong_type_are_refused() {
+    let (mut s, bytes) = target();
+    for bad in [json!(false), json!("x"), json!(1), json!(null)] {
+        let (answer, out) = framed(
+            &mut s,
+            json!({"op": "export", "format": "binary", "graph": bad}),
+            &[],
+        );
+        assert_eq!(answer["ok"], false, "{bad}");
+        assert!(out.is_none(), "{bad}");
+        assert!(
+            answer["error"].as_str().unwrap().contains("graph"),
+            "{answer}"
+        );
+    }
+    // `graph: null` beside `bytes: true` is refused with an error code.
+    let (answer, _) = framed(
+        &mut s,
+        json!({"op": "import", "bytes": true, "limit": 5, "graph": null}),
+        &bytes,
+    );
+    assert_eq!(answer["error"], "badRequest", "{answer}");
+    // Options of the wrong type are refused, for `import` and for `load`.
+    for extra in [
+        json!({"maxFileBytes": "x"}),
+        json!({"maxFileBytes": -1}),
+        json!({"verifyCrc": "no"}),
+        json!({"verifyCrc": 0}),
+    ] {
+        assert_eq!(
+            refused(&mut s, &bytes, extra.clone())["error"],
+            "badRequest"
+        );
+        let mut request = json!({"op": "load", "bytes": true});
+        for (k, v) in extra.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        let (answer, _) = framed(&mut s, request, &bytes);
+        assert_eq!(answer["error"], "badRequest", "{answer}");
+    }
+}
+
+#[test]
+fn a_partial_session_does_not_write_a_subset_as_its_graph() {
+    let g = json!({
+        "nodes": [node("a", None, "a"), node("b", None, "b"), node("c", None, "c"), node("d", None, "d")],
+        "edges": [{"id": "ab", "kind": "k", "source": "a", "target": "b"}, {"id": "bc", "kind": "k", "source": "b", "target": "c"},
+                  {"id": "cd", "kind": "k", "source": "c", "target": "d"}]
+    });
+    let scope = json!({"kind": "neighbourhood", "anchors": ["a"], "hops": 1});
+    let mut s = EngineSession::default();
+    let mut blocks: Vec<Value> = Vec::new();
+    for round in 0..20 {
+        let answer = s.run_value(
+            &json!({"op": "openScope", "open": true, "scope": scope, "revision": 7,
+            "blocks": blocks, "round": round}),
+        );
+        if answer["error"] != "demand" {
+            ok(answer);
+            break;
+        }
+        let loaded: Value = serde_json::from_str(&arqlet_runtime::dispatch(
+            &json!({"op": "referenceBlocks", "graph": g, "revision": 7, "demands": answer["demand"]["blocks"]}).to_string(),
+        ))
+        .unwrap();
+        blocks.extend(loaded["blocks"].as_array().unwrap().iter().cloned());
+    }
+    let (answer, out) = framed(
+        &mut s,
+        json!({"op": "export", "format": "binary", "graph": true}),
+        &[],
+    );
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"], "partialSession");
+    assert!(out.is_none());
+}
+
+/// Seeded mutations of a valid file with every checksum put right again (so the structure checks and the typed parse are what
+/// refuse it), and every truncation: no panic, and a refused file changes nothing.
+#[test]
+fn seeded_mutations_never_panic() {
+    let (mut s, bytes) = target();
+    let before = json_of(&mut s, json!({"op": "export"}));
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let reseal_all = |b: &mut Vec<u8>| {
+        // Section CRCs as far as the table can be trusted, then the table, header and trailer.
+        let count = u32::from_le_bytes(b[28..32].try_into().unwrap()) as usize;
+        for i in 0..count.min(64) {
+            let e = 64 + 40 * i;
+            if e + 40 > b.len() {
+                break;
+            }
+            let (o, l) = (u64_at(b, e + 8) as usize, u64_at(b, e + 16) as usize);
+            if let Some(data) = o.checked_add(l).and_then(|end| b.get(o..end)) {
+                let crc = crc32c(data);
+                b[e + 32..e + 36].copy_from_slice(&crc.to_le_bytes());
+            }
+        }
+        reseal(b);
+    };
+    for _ in 0..2000 {
+        let mut bad = bytes.clone();
+        for _ in 0..(1 + next() % 4) {
+            let at = (next() % bad.len() as u64) as usize;
+            match next() % 3 {
+                0 => bad[at] = next() as u8,
+                1 => bad[at] ^= 1 << (next() % 8),
+                _ => {
+                    let run = (next() % 16) as usize;
+                    let byte = next() as u8;
+                    for x in bad.iter_mut().skip(at).take(run) {
+                        *x = byte;
+                    }
+                }
+            }
+        }
+        reseal_all(&mut bad);
+        let (answer, _) = framed(
+            &mut s,
+            json!({"op": "import", "bytes": true, "limit": 5, "scene": false}),
+            &bad,
+        );
+        if answer["ok"] == false {
+            assert_eq!(json_of(&mut s, json!({"op": "export"})), before);
+        } else {
+            s = target().0;
+        }
+    }
+    for cut in 0..bytes.len() {
+        let (answer, _) = framed(
+            &mut s,
+            json!({"op": "import", "bytes": true, "limit": 5}),
+            &bytes[..cut],
+        );
+        assert_eq!(answer["ok"], false, "cut {cut}");
+    }
+}
