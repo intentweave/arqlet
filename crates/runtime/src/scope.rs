@@ -128,8 +128,8 @@ struct Expression {
 
 #[derive(Clone)]
 enum Seeds {
-    /// Node ids: the anchors of a neighbourhood, or the rows of a query seed (made known by the session before the resolver
-    /// runs). Never spelled in a request (ADR 0050 section 2: an id list is a query).
+    /// The anchors of a neighbourhood scope, as the rewrite of it (ADR 0050 section 3). Never the seeds of an `Expression` scope and
+    /// never spelled in a request (section 2: an id list is a query); the ids of a query seed reach the resolver as `seed_ids`.
     Ids(Vec<String>),
     Subtree(Subtree),
     /// The nodes of a query over the session's graph (`column` when the query returns several columns).
@@ -159,7 +159,9 @@ struct Order {
 
 #[derive(Clone)]
 enum OrderBy {
-    /// The number of edges in the candidate's adjacency.
+    /// Provisional: the number of distinct edges in the candidate's adjacency, of every kind and direction (a self-loop once; an
+    /// edge without a target or to a missing id counts). `edgeTypes` and `direction` of the rule do not narrow it. The ADR's
+    /// certified `counts` may replace this definition.
     Degree,
     /// The `weight` (1 when left out) of the edges that lead to the candidate: the best of them in the order's direction.
     EdgeWeight,
@@ -437,8 +439,8 @@ fn canonical_expression(x: &Expression) -> Value {
             }
             s
         }
-        // Not spelled in a request: a rewrite is resolved, never stored in this form.
-        Seeds::Ids(ids) => json!({"ids": ids}),
+        // The rewrite of a neighbourhood keeps its own canonical form; it is never an `Expression` scope.
+        Seeds::Ids(_) => unreachable!("an expression scope is never seeded by ids"),
     };
     let mut v = json!({"kind": "expression", "seeds": seeds});
     if let Some(e) = &x.expand {

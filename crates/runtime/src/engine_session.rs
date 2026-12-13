@@ -2211,12 +2211,27 @@ impl EngineSession {
                 ))
             }
         };
-        let ids: std::collections::BTreeSet<String> = answer["rows"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|row| row[at]["node"].as_str().map(str::to_string))
-            .collect();
+        // Every cell of the column is a node (or null, which seeds nothing): a column of values or of a mix is not a seed set.
+        let name = columns[at].as_str().unwrap_or_default();
+        let mut ids = std::collections::BTreeSet::new();
+        let mut others = 0usize;
+        for row in answer["rows"].as_array().into_iter().flatten() {
+            match (row[at]["node"].as_str(), row[at].is_null()) {
+                (Some(id), _) => {
+                    ids.insert(id.to_string());
+                }
+                (None, true) => {}
+                (None, false) => others += 1,
+            }
+        }
+        if others > 0 {
+            let what = if ids.is_empty() {
+                format!("the column {name:?} of the query holds no nodes")
+            } else {
+                format!("the column {name:?} of the query holds {others} cells that are not nodes among {} nodes", ids.len())
+            };
+            return Err(refuse("scope", what));
+        }
         Ok(ids.into_iter().collect())
     }
 

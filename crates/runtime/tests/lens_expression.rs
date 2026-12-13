@@ -697,6 +697,28 @@ fn a_query_seed_that_cannot_seed_is_refused() {
     assert_eq!(shape(&answer).0, set(&["n4"]));
 }
 
+// A column that is not a set of nodes is not an empty one: the refusal says so.
+#[cfg(feature = "query")]
+#[test]
+fn a_column_that_holds_no_nodes_or_a_mix_is_refused() {
+    let g = graph();
+    let refused = |query: &str, needle: &str| {
+        let (_, answer, _) = open_expression(&g, &expression(json!({"query": query}), None));
+        assert_eq!(answer["ok"], false, "{query}: {answer}");
+        assert_eq!(answer["error"], "scope", "{query}: {answer}");
+        assert!(
+            answer["message"].as_str().unwrap().contains(needle),
+            "{query}: {answer}"
+        );
+    };
+    refused("MATCH (n:svc) RETURN n.id", "holds no nodes");
+    refused("MATCH (n:svc) RETURN n.kind", "holds no nodes");
+    refused(
+        "MATCH (n) WHERE n.id IN ['hub', 'n1'] RETURN CASE n.id WHEN 'hub' THEN n ELSE n.id END",
+        "not nodes",
+    );
+}
+
 #[cfg(feature = "query")]
 #[test]
 fn a_scope_session_does_not_read_a_query_seed_yet() {
