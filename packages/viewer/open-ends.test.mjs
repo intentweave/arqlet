@@ -81,3 +81,15 @@ test('a pressable open end is focusable and answers Enter and Space, not other k
   group.onkeydown({key: 'a'});
   assert.equal(pressed.length, 2);
 });
+
+test('a stub of a scope (openEnds "all") is drawn greyed with a tooltip, and only the nodes listed in `stubs`', () => {
+  const svg = new Element('svg');
+  const scene = {...sceneWith(undefined), nodes: [node('a', {x: 10, y: 10, width: 80, height: 40}), node('s', {x: 150, y: 10, width: 80, height: 40})], stubs: ['s']};
+  renderSvg(svg, scene, {document});
+  const groups = svg.find('g').filter(g => g.attrs['data-node-id']);
+  const stub = groups.find(g => g.attrs['data-node-id'] === 's');
+  assert.equal(stub.attrs['data-stub'], 'true');
+  assert.equal(stub.attrs.opacity, '.45');
+  assert.match(stub.find('title')[0].text, /not loaded/);
+  assert.equal(groups.find(g => g.attrs['data-node-id'] === 'a').attrs['data-stub'], undefined);
+});

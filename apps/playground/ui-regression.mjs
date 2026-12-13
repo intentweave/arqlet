@@ -259,7 +259,10 @@ const scopeFlow=async mode=>{
  assert.match(get('scope-badge').textContent,new RegExp(`^partial: ${ends} open ends?$`),`${mode}: the badge counts the open ends`);
  assert.ok(!get('scope-badge').hidden,`${mode}: the badge shows`);
  const drawn=read('sceneOf(sceneRun,snapshot).openEnds??[]');
- assert.equal(drawn.reduce((n,e)=>n+e.count,0),ends,`${mode}: the scene's open ends stand for the boundary`);
+ assert.equal(drawn.reduce((n,e)=>n+e.count,0),read('snapshot.partial.boundary.filter(b=>b.end!=="stub").length'),`${mode}: the scene's open ends stand for the boundary entries that have no stub`);
+ // At the level "all" (the control's) the stubs are nodes of the scene, listed in `stubs`, each with the edges of its boundary entries.
+ const stubIds=read('sceneOf(sceneRun,snapshot).stubs??[]');
+ assert.deepEqual([...stubIds].sort(),read('snapshot.partial.stubs.map(s=>s.id)').sort(),`${mode}: the stubs are nodes of the scene`);
  // Expand the frontier (the boundary is not empty, asserted above), then at a clicked open end (what the viewer's `onOpenEnd` reports).
  assert.equal(get('scope-expand').disabled,false,`${mode}: the frontier can be expanded`);
  get('scope-expand').click();
@@ -267,10 +270,11 @@ const scopeFlow=async mode=>{
  const grown=read('snapshot.graph.nodes.length');
  assert.ok(grown>members,`${mode}: expanding the frontier adds nodes (${members} -> ${grown})`);
  assert.match(get('scope-badge').textContent,/^(partial: \d+ open ends?|complete)$/);
- const boundary=read('snapshot.partial.boundary.length');
- assert.equal(read('sceneOf(sceneRun,snapshot).openEnds?.length??0')>0,boundary>0,`${mode}: the open ends follow the boundary`);
- const end=read('sceneOf(sceneRun,snapshot).openEnds??[]').find(e=>e.end==='stub');
- if(end){
+ // A stub can be an ancestor of the members with no boundary edge, so the stubs follow the record's stubs, not the boundary.
+ assert.equal(read('sceneOf(sceneRun,snapshot).stubs?.length??0')>0,read('snapshot.partial.stubs.length')>0,`${mode}: the stubs follow the boundary`);
+ const stub=read('sceneOf(sceneRun,snapshot).stubs??[]')[0];
+ if(stub){
+  const end={end:'stub',farEnds:[stub],farEndCount:1};
   await read(`expandScope(${JSON.stringify(end)})`);
   await until('the expansion at an open end',()=>read('snapshot.partial.expansions?.length??0')===2&&read('pending')===null);
   assert.ok(read('snapshot.graph.nodes.length')>grown,`${mode}: expanding at an open end adds nodes`);

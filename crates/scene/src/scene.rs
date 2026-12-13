@@ -47,6 +47,10 @@ pub struct Scene {
     /// node, direction and kind of end, with a count. Placed after the layout; no box or route moves for them. Omitted when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_ends: Vec<crate::open_ends::SceneOpenEnd>,
+    /// Provisional (#447, `appearance.openEnds: "all"`): the ids of the nodes of this scene that are stubs of a scope session: they
+    /// exist in the store and are not loaded (greyed; a host loads them with `expandScope` at their id). Sorted; omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stubs: Vec<String>,
     /// Provisional (ADR 0022, the soft criteria of `groupingPriority`): a hull per membership group, to be drawn behind the
     /// nodes. In the declared order of the dimensions and of their groups. Omitted when there is none, so every drawing
     /// without the option is unchanged.
@@ -763,6 +767,7 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
         bus_lines,
         hub_refs,
         open_ends: Vec::new(),
+        stubs: Vec::new(),
         membership_hulls,
         membership_report,
         membership_marks,

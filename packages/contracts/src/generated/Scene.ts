@@ -46,6 +46,11 @@ hubRefs?: Array<SceneHubRef>,
  */
 openEnds?: Array<SceneOpenEnd>,
 /**
+ * Provisional (#447, `appearance.openEnds: "all"`): the ids of the nodes of this scene that are stubs of a scope session: they
+ * exist in the store and are not loaded (greyed; a host loads them with `expandScope` at their id). Sorted; omitted when none.
+ */
+stubs?: Array<string>,
+/**
  * Provisional (ADR 0022, the soft criteria of `groupingPriority`): a hull per membership group, to be drawn behind the
  * nodes. In the declared order of the dimensions and of their groups. Omitted when there is none, so every drawing
  * without the option is unchanged.

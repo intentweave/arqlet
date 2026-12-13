@@ -157,7 +157,7 @@ from round 0. The proposed order of preference:
    walked part, and each round repeats the work of the earlier ones.
 
 For 1 the token must name what the store needs to continue (revision, frontier, step plan), so it stays bound to the **query** as well
-as the revision, as the query token already is (its `q`). The adapter capability (an optional method next to `loadBlocks`, ADR 0042) and the token's content are open. The
+as the revision, as the query token already is (its `q`). The adapter capability (an optional method next to `loadBlocks`, ADR 0042) and the token's content are proposed in [ADR 0052](0052-query-continuation-in-the-store.md) (a bounded step plan; proposed, not built). The
 core stays pure and the engine still never calls the adapter: the host does, as in ADR 0042, and a host whose adapter lacks the
 capability falls back to 2 and 3. Answers keep saying what they did not cover (ADR 0043 section 5, ADR 0044 section 6).
 
