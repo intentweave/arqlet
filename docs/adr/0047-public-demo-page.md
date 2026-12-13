@@ -1,7 +1,7 @@
 # ADR 0047: A public demo page for communication
 
 Date: 2026-12-12.
-Status: proposed. A design for review before anything is built; nothing here is built. Provisional throughout. Issue
+Status: accepted (owner decisions 2026-12-13, section 8). Version 1 is built in `apps/demo/`. Provisional throughout. Issue
 [#608](https://github.com/intentweave/arqlet/issues/608) (milestone 0.17).
 
 ## Why
@@ -49,7 +49,15 @@ may be skipped; after the tour the page offers free use of the same controls. Ev
 | 6. Partial graph | Open a scope around an anchor, see the open ends, expand by hops. | `openScope` and `expandScope`, open ends in the scene (#447, #448, ADR 0043), the memory budget and eviction. In browser-only mode the blocks come from `referenceBlocks` over the whole dataset that the page holds (as in the playground: `scopeStore`, `apps/playground/app.js`), so "partial" applies to the engine's session state and scene, not to what the page loads. Building blocks is a host cost, and this is not storage-backed loading. Provisional, opt-in. |
 
 If a step's capability is not in a release when the page is built, the step is left out; the page does not mock it. The tour is data (a
-list of steps, each with a dataset, a request and a caption), not code, so a step can change without touching the page's logic.
+list of steps, each with a dataset, a request, a caption and a link to the document that defines the capability), not code, so a step
+can change without touching the page's logic.
+
+**Lenses, not one layout (decision of 2026-12-13, [ADR 0049](0049-lenses-over-partial-graphs.md)).** The tour shows one graph through
+several lenses rather than one layout: the containment lens (the hierarchy as canonical containment, `options.containment`), a lens
+expression with query seeds and an expansion rule ([ADR 0050](0050-lens-expression.md)), and the overview with drill-down. Each is shown
+only if it is built on `main` when the page is built. Version 1 shows the containment lens and the overview with drill-down; the lens
+expression of ADR 0050 is proposed and not built, so its step is left out (a seed by a Cypher query, which is built, stands in its
+place as step 5). The table above is the first design; the steps of the built tour are the data in `apps/demo/tour.json`.
 
 ## 3. Datasets
 
@@ -152,25 +160,41 @@ layout are provisional too. Dispatch stays the only way to run an operation (CLA
   links are checked in a separate, non-blocking job so an outside outage does not fail a build.
 - **No isolation:** a test fails if the built page needs cross-origin isolation headers or `SharedArrayBuffer`.
 - **Size budget of the WASM bundle: to be measured, not set here.** `benchmarks/results/wasm-size-20261111.md` records the engine's size
-  at an earlier version (profiles, raw and gzip). The demo repeats that measurement with the modules it ships (the query-enabled engine is larger), records it in `benchmarks/results/`, and the budget is set from that result and checked in CI.
+  at an earlier version (profiles, raw and gzip). The demo repeats that measurement with the modules it ships (the query-enabled engine is larger), records it in `benchmarks/results/`, and the budget is set from that result and checked in CI. Version 1: `benchmarks/results/demo-wasm-size-20261213.md` (13.1 MB raw, 3.4 MB gzip, engine 0.16.0); the budget in `apps/demo/figures.json` is set from it.
 - CI builds the demo on a pull request that touches `apps/demo/`, the WASM crates or the packages it uses, in the manner of the
   playground's build in `ci.yml`.
 
-## 8. Open questions
+### Status of sections 4 and 7 in version 1
 
-1. **Which large public graph** (the dependency graph of which project, at which revision, under which licence) carries steps 4 and 6, and
-   whether a generated graph is enough for a first version.
-2. **One WASM module or two:** the default engine plus `@arqlet/query`, or the single query-enabled engine (`arqlet-engine-query.wasm`): size against load time.
-3. **Languages.** Parts of the playground are German, and the shared UI parts that carry German labels need an English pass; the demo is English first. Whether a second language is wanted is open.
-4. **How much of the playground's UI moves into packages** before the demo can start, against copying a small part first.
-5. **Visitor-supplied graphs** that stay in the browser: wanted or not, under which size limit and with which wording about privacy.
-6. **A stopwatch in the page** (section 5, rule 2): useful to a developer, risky if a reader takes it for a benchmark.
-7. **Mobile** layout for a first version (the accessibility minimum is set in section 4).
-8. **Versioning:** whether the page is pinned to a release of the engine or follows `main`; pinning makes every cited figure checkable
-   against one version.
-9. **Comparison view:** settled as links only (section 5, rule 3); open only if a measured view is wanted on the page.
+Built (`apps/demo/smoke.mjs`, run by `apps/demo/build.sh` and the CI job `demo`): every tour step's requests through the shipped
+module with the step's checks and identical output on a second run; step 2 compares the boxes the edit did not touch before and
+after and asserts the stale refusal; step 6 checks that every edge across the frontier has its member end among the members and its
+other end among the stubs; no `SharedArrayBuffer` and no isolation headers in the folder; notices and licences next to the module;
+the size budget; internal links, links into `docs/` and `benchmarks/results/`, and the dataset hashes (at build); the figures
+allowlist (rule 7). The page carries a Content Security Policy as a `<meta>` tag, written to need only its own origin.
+
+Not built, follow-ups: a browser walk of the tour that fails on any console error (version 1 was walked by hand in Chrome); a test
+that the page is served with `.wasm` as `application/wasm` and that the Content Security Policy holds under a real server (only the
+local `serve.mjs` serves it, and nothing tests it); the non-blocking check of external links; a contrast check; a lens-expression
+step (ADR 0050 step 1 is built, but a query seed needs a resident session holding the graph, and version 1 runs stateless requests).
+
+## 8. Decisions on the open questions (owner, 2026-12-13)
+
+1. **Large graph:** version 1 uses a **generated** graph (generator and seed in `benchmarks/`, deterministic) for the large steps; a
+   real public graph comes later, with the record of section 3.
+2. **One WASM module:** the query-enabled engine (`arqlet-engine-query.wasm`) only, built with the `wasm-size` profile. Its size is
+   measured and stated on the page and in a results file (section 7).
+3. **Language:** English only.
+4. **UI code:** a small part of the playground's UI is copied (the copy names its origin); packages are extracted only once both the
+   playground and the demo need the same code.
+5. **Visitor-supplied graphs:** none in version 1.
+6. **Stopwatch:** none on the page.
+7. **Mobile:** desktop only, with a note on small screens.
+8. **Versioning:** the page is **pinned to an engine release**. The build takes the version from the workspace (`Cargo.toml`) and the
+   page shows it; the page is rebuilt for a new release.
+9. **Comparison:** links only (section 5, rule 3).
 
 ## Consequences
 
 A new directory `apps/demo/` with its own build and tests; some shared playground code moves into packages; datasets get recorded sources
-and licences; a check ties the page's figures to results files. Nothing in the engine changes, and the playground is unaffected.
+and licences; a check ties the page's figures to results files. Nothing in the engine changes, and the playground is unaffected. Version 1 keeps the playground's code as it is: the parts the demo needs are copied (decision 4).

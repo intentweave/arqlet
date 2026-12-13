@@ -15,6 +15,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `sessionRunFramed`, `session.framed(request, bytes)` in `@arqlet/node` and `@arqlet/engine-client`. The same bytes natively and in
   WASM (`tools/platform-parity.mjs`). Measurements: `benchmarks/results/binary-snapshot-20261213.md`. Not yet: the framed mode of
   `layout-command` and `server.py`, graph import in binary (stage 2).
+- **Lens expression: `order: degree` leaves unresolved edges out; `sceneWithDemand` (ADR 0050, provisional).** The degree of a
+  candidate counts the edges as stored (parallel edges each, a self-loop once) and no longer counts an edge without a target or to an
+  id the store lacks, so an expression that orders by degree can take its members in another order than before (an expression without
+  `order: degree` is answered as before; `scope_golden` is unchanged). The `bound` of a cut stays its own key, never a `completeness`
+  reason (pinned by a test). The engine client's `session.sceneWithDemand({fields, round?})` gives `{scene, demand?, demandSize?}`
+  from one answer; `scene()` is unchanged. Docs: rule for structural against content demands (integration guide, ADR 0049), the
+  reserved key `weight`, and the decision log of ADR 0050 (`q` not normalised, `labels` on its own path, the scope owns the subgraph).
 
 - **`memory` counts the query index of a session in the shared store (#583, provisional).** `parts.queryCache` was missing from the
   `memory` answer of a session run by `SharedSessionStore` after its first read: readers build the index into the published revision,

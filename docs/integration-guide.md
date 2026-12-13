@@ -1739,6 +1739,13 @@ while (answer.demand) {                                   // the same demand as 
 - Keep the budget above the fields of one view: with a smaller `payloadBudget` every scene request demands again (the values are in
   the answer that carries them, then evicted).
 - This is the first `ok: true` answer with a `demand`: a host looks for `demand` in ok answers too, not only in `error: "demand"`.
+  The rule: a **structural** demand (the blocks a query or an expression needs to run) stays `ok: false, error: "demand"`, as the
+  answer cannot be given without it; a **content** demand for optional display (the fields a scene marks `missing`) comes in an `ok`
+  answer, which is complete and usable without it.
+- The engine client's `session.sceneWithDemand({fields, round?})` gives `{scene, demand?, demandSize?}` from that one answer (`scene()`
+  gives the scene alone and is unchanged).
+- The key `weight` is reserved (with `id`, `kind`, `label`, `parentId`): it cannot be a payload property, so it cannot be named as a
+  display field either. Read an edge's weight from the model (`edgeData`, `details`), not from `fields`.
 - A request with `scene: false`, or an op that answers no scene, ignores `fields`.
 - The list belongs to the request: the engine keeps nothing, and without `fields` every answer is as before. A route that stands
   for a bundle carries the fields of its leader edge; a container or collapsed box carries none. Not yet: default fields declared
