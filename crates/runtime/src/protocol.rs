@@ -1133,8 +1133,19 @@ impl Request {
                 hide: if v["hide"].is_null() {
                     arqlet_model::Hidden::default()
                 } else {
+                    // Nothing is applied silently (#710): a key the filter does not know is refused, not left out.
+                    if let Some(key) = v["hide"].as_object().and_then(|m| {
+                        m.keys()
+                            .find(|k| !["nodeKinds", "nodes", "edgeKinds", "compact"].contains(&k.as_str()))
+                    }) {
+                        return Err(format!(
+                            "filter: hide has no key {key:?} (nodeKinds, nodes, edgeKinds, compact)"
+                        ));
+                    }
                     serde_json::from_value(v["hide"].clone()).map_err(|e| {
-                        format!("filter: hide must be {{nodeKinds?, nodes?, edgeKinds?}}: {e}")
+                        format!(
+                            "filter: hide must be {{nodeKinds?, nodes?, edgeKinds?, compact?}}: {e}"
+                        )
                     })?
                 },
             },

@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+### Fixed
+
+- **`filter` refuses a key of `hide` it does not know (#710).** `hide: {edgeKinds: [], where: {...}}` or a misspelt `edgeKind` was
+  answered `ok: true` with the unknown key ignored. It is now refused (`ok: false`, nothing applied, the revision unchanged) with
+  the key named and the accepted ones listed (`nodeKinds`, `nodes`, `edgeKinds`, `compact`). The accepted keys answer as before.
+  Top-level keys of the request are not checked: they are shared by every operation (`scene`, `snapshot`, the expected revisions).
+
 - **Behaviour change: a large scope is drawn coarse by default (#693, ADR 0051 section 6, provisional).** `openScope` with
   `open: true` over a scope of 1,000 members or more now gets `liftEdges: true` and `levelOfDetail: {nodes: 1500}` unless the
   request names those options (a present key wins: `liftEdges: false`, `levelOfDetail: null`, a budget of its own). The first scene of
