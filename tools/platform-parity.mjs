@@ -241,6 +241,21 @@ const marked = {op: 'compactBookmark', snapshot: abstract, selection: {nodeId: a
 const bookmarked = JSON.parse(execFileSync(native, {input: JSON.stringify(marked), maxBuffer: 1 << 30}).toString());
 if (!bookmarked.ok) { console.error(`compactBookmark: ${bookmarked.error}`); process.exit(1); }
 requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark', snapshot: abstract, text: bookmarked.text}]);
+// Hiding that drops the nodes it left without an edge (#709, provisional `dropOrphans`), by edge kind and by node, with and
+// without compacting, and a value that is not a boolean refused; natively and in WASM the same.
+{
+  const node = (id, kind) => ({id, kind, label: id});
+  const edge = (id, kind, source, target) => ({id, kind, source, target});
+  const people = {nodes: [node('p0', 'P'), node('p1', 'P'), node('p2', 'P'), node('p3', 'P'), node('a0', 'A'), node('a1', 'A')],
+    edges: [edge('adv', 'advisor', 'p0', 'p1'), edge('w0', 'award', 'p0', 'a0'), edge('w1', 'award', 'p1', 'a0'), edge('w2', 'award', 'p2', 'a1')]};
+  const opened = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: people, limit: 100}), maxBuffer: 1 << 30}).toString()).snapshot;
+  const hide = h => ({op: 'filter', snapshot: opened, expectedRevision: opened.revision, expectedLayoutVersion: opened.layoutVersion, hide: h});
+  requests.push(['filter drop orphans by edge kind', hide({edgeKinds: ['award'], dropOrphans: true})],
+    ['filter drop orphans by edge kind, compact', hide({edgeKinds: ['award'], dropOrphans: true, compact: true})],
+    ['filter drop orphans by node', hide({nodes: ['a0'], dropOrphans: true})],
+    ['filter edge kind without drop orphans', hide({edgeKinds: ['award']})],
+    ['filter drop orphans refused value', hide({edgeKinds: ['award'], dropOrphans: 'yes'})]);
+}
 // A lens rendered layered (ADR 0049 addendum, #726, provisional): the people lens with groups by workplace (a group is a node, a
 // person with two employers has a reference), then nested by award, and a toggle that keeps the places; natively and in WASM the same.
 {
