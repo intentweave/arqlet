@@ -5,6 +5,9 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **`session.openScope` passes `payloadBudget` on** (#662 follow-up). The engine-client declared `payloadBudget` in
+  `session.d.ts` but did not send it; a scope opened through the client was unbounded. Now forwarded as given.
+
 - **A view's descriptor normalizes commuting edits** (#425; provisional). A run of `direction`s of a view is reduced to the last one per
   container, a run of `toggle`s of containers that do not contain one another to the nodes toggled an odd number of times (only
   where a toggle draws from the state alone: no `visibleNodeBudget` or `localToggle`, and with `localToggleAuto` (the default) only in a
