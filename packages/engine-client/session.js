@@ -209,8 +209,8 @@ const SOURCE_CHANGES = new Set(['patch', 'change', 'diff', 'add', 'import', 'loa
 // Provisional (#448): the fields of a scope answer that the session result carries besides `snapshot`.
 const SCOPE_FIELDS = ['scope', 'scopeKey', 'storeRevision', 'completeness', 'stubs', 'boundary', 'boundaryCounts', 'reparented',
   'rounds', 'expanded', 'added', 'page', 'refreshed', 'changed', 'previousStoreRevision', 'diff', 'released',
-  // The budget a scope was opened with and what an eviction under it did (#618): kept in every answer that has them.
-  'budget', 'scopeSize', 'evicted', 'absent',
+  // The budgets a scope was opened with and what an eviction under it did (#618, #662): kept in every answer that has them.
+  'budget', 'payloadBudget', 'scopeSize', 'evicted', 'absent',
   // Display fields (ADR 0049 section 3): what the scene marks missing, demanded in the same ok answer.
   'demand', 'demandSize'];
 const scopeFieldsOf = answer => Object.fromEntries(SCOPE_FIELDS.filter(key => answer[key] !== undefined).map(key => [key, answer[key]]));

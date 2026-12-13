@@ -167,3 +167,20 @@ test('scene passes the display fields on, is not cached with them, and sends non
   assert.deepEqual(scenes[1].fields, fields);
   assert.ok(!('fields' in scenes[2]));
 });
+
+test('a scope answer keeps the payload budget it was opened with', async () => {
+  const seen = [];
+  const run = () => { throw Error('plain run is not used by a resident session'); };
+  run.openSession = async () => ({
+    run: async request => {
+      seen.push(request);
+      if (request.op === 'import') return {ok: true, ...state};
+      return {ok: true, ...state, scopeKey: 'k', payloadBudget: request.payloadBudget};
+    },
+    close: async () => ({ok: true}),
+  });
+  const session = createSession(run);
+  await session.import({nodes: [], edges: []});
+  const answer = await session.openScope({kind: 'subtree', root: 'a'}, {payloadBudget: 4096});
+  assert.equal(answer.payloadBudget, 4096);
+});
