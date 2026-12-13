@@ -223,6 +223,8 @@ struct CompactHidden {
     e: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     c: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    d: bool,
 }
 
 /// Every field of [`Intent`] but the collapsed containers, as its difference from the defaults.
@@ -457,6 +459,7 @@ fn changes<'a>(table: &mut Table<'a>, now: &'a Intent, base: &'a Intent) -> Chan
             n: table.list(&hidden.nodes),
             e: hidden.edge_kinds.clone(),
             c: hidden.compact,
+            d: hidden.drop_orphans,
         }),
     }
 }
@@ -844,6 +847,7 @@ fn apply(
             nodes: ids.list(&h.n)?,
             edge_kinds: h.e,
             compact: h.c,
+            drop_orphans: h.d,
         };
     }
     Ok(())

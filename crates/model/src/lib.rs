@@ -2835,6 +2835,11 @@ pub struct Hidden {
     #[serde(skip_serializing_if = "is_false")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
     pub compact: bool,
+    /// Provisional (#709): a node that had an edge and lost its last visible one through what is hidden (an edge kind, or the
+    /// node at the other end) goes with it. Nodes that never had an edge stay; one pass, not repeated. Omitted when off.
+    #[serde(skip_serializing_if = "is_false")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub drop_orphans: bool,
 }
 
 impl Hidden {

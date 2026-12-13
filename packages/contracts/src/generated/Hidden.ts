@@ -10,4 +10,9 @@ export type Hidden = { nodeKinds?: Array<string>, nodes?: Array<string>, edgeKin
  * Lay the view out again without what is hidden, so that the rest closes up (positions change); off: the hidden keep
  * their room and nothing else moves. Omitted when off.
  */
-compact?: boolean, };
+compact?: boolean,
+/**
+ * Provisional (#709): a node that had an edge and lost its last visible one through what is hidden (an edge kind, or the
+ * node at the other end) goes with it. Nodes that never had an edge stay; one pass, not repeated. Omitted when off.
+ */
+dropOrphans?: boolean, };

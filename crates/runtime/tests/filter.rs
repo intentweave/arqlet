@@ -397,3 +397,96 @@ fn a_key_of_hide_the_filter_does_not_know_is_refused() {
     ));
     assert_eq!(all["options"]["hidden"]["compact"], true, "{all}");
 }
+
+/// People (P) and awards (A): `p0` and `p1` have an advisor edge and awards, `p2` and `p4` only an award, `p3` no edge.
+fn people_and_awards() -> Value {
+    let node = |id: &str, kind: &str| json!({"id": id, "kind": kind, "label": id});
+    let edge = |id: &str, kind: &str, s: &str, t: &str| json!({"id": id, "kind": kind, "source": s, "target": t});
+    json!({
+        "nodes": [node("p0", "P"), node("p1", "P"), node("p2", "P"), node("p3", "P"), node("p4", "P"),
+            node("a0", "A"), node("a1", "A")],
+        "edges": [edge("adv", "advisor", "p0", "p1"), edge("w0", "award", "p0", "a0"),
+            edge("w1", "award", "p1", "a0"), edge("w2", "award", "p2", "a1"), edge("w4", "award", "p4", "a0")],
+    })
+}
+
+fn node_ids(scene: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = bounds(scene).into_keys().collect();
+    ids.sort();
+    ids
+}
+
+/// #709 (provisional `dropOrphans`): a node that lost its last visible edge through the hide goes with it. Without the option
+/// the answer is as before; a node with a visible edge stays; a node that had no edge before is not dropped.
+#[test]
+fn drop_orphans_takes_the_nodes_whose_last_visible_edge_was_hidden() {
+    let snapshot = ok(call(
+        json!({"op": "import", "graph": people_and_awards(), "limit": 100}),
+    ));
+    let all = ["a0", "a1", "p0", "p1", "p2", "p3", "p4"];
+    // 2. Without the option: the awards go, the nodes stay, and nothing is serialized for the option.
+    let plain = ok(filter(&snapshot, json!({"edgeKinds": ["award"]})));
+    assert_eq!(plain["options"]["hidden"], json!({"edgeKinds": ["award"]}));
+    assert_eq!(node_ids(&scene(&plain)), all);
+    let off = ok(filter(
+        &snapshot,
+        json!({"edgeKinds": ["award"], "dropOrphans": false}),
+    ));
+    assert_eq!(off["options"], plain["options"]);
+    // 1, 3, 4: with it, A and the P with only awards go; p0, p1 (an advisor edge) stay; p3 (no edge before) stays.
+    for compact in [false, true] {
+        let hide = json!({"edgeKinds": ["award"], "dropOrphans": true, "compact": compact});
+        let dropped = ok(filter(&snapshot, hide));
+        assert_eq!(
+            dropped["options"]["hidden"]["dropOrphans"], true,
+            "{dropped}"
+        );
+        let s = scene(&dropped);
+        assert_eq!(node_ids(&s), ["p0", "p1", "p3"], "compact {compact}");
+        assert_eq!(route_ids(&s), ["adv"]);
+    }
+    // The other direction: a hidden node takes the edges of its neighbours; `p4` had only that edge.
+    let without_a0 = ok(filter(&snapshot, json!({"nodes": ["a0"]})));
+    assert_eq!(
+        node_ids(&scene(&without_a0)),
+        ["a1", "p0", "p1", "p2", "p3", "p4"]
+    );
+    for compact in [false, true] {
+        let hide = json!({"nodes": ["a0"], "dropOrphans": true, "compact": compact});
+        let s = scene(&ok(filter(&snapshot, hide)));
+        assert_eq!(
+            node_ids(&s),
+            ["a1", "p0", "p1", "p2", "p3"],
+            "compact {compact}"
+        );
+    }
+    // Hiding nothing drops nothing, also the nodes without an edge.
+    let nothing = ok(filter(&snapshot, json!({"dropOrphans": true})));
+    assert_eq!(node_ids(&scene(&nothing)), all);
+}
+
+/// #709: a value that is not a boolean is refused; the filter works in a session, which keeps it in its snapshot.
+#[test]
+fn drop_orphans_is_a_boolean_and_works_in_a_session() {
+    let snapshot = ok(call(
+        json!({"op": "import", "graph": people_and_awards(), "limit": 100}),
+    ));
+    let refused = filter(
+        &snapshot,
+        json!({"edgeKinds": ["award"], "dropOrphans": "yes"}),
+    );
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused.get("snapshot").is_none(), "{refused}");
+    let message = refused["error"].as_str().unwrap();
+    assert!(message.contains("dropOrphans"), "{message}");
+
+    let mut session = arqlet_runtime::engine_session::EngineSession::new();
+    let opened =
+        session.run_value(&json!({"op": "import", "graph": people_and_awards(), "limit": 100}));
+    assert_eq!(opened["ok"], true, "{opened}");
+    let answer = session
+        .run_value(&json!({"op": "filter", "hide": {"edgeKinds": ["award"], "dropOrphans": true}}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let s = session.run_value(&json!({"op": "scene"}));
+    assert_eq!(node_ids(&s["scene"]), ["p0", "p1", "p3"], "{s}");
+}
