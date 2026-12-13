@@ -241,6 +241,19 @@ const marked = {op: 'compactBookmark', snapshot: abstract, selection: {nodeId: a
 const bookmarked = JSON.parse(execFileSync(native, {input: JSON.stringify(marked), maxBuffer: 1 << 30}).toString());
 if (!bookmarked.ok) { console.error(`compactBookmark: ${bookmarked.error}`); process.exit(1); }
 requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark', snapshot: abstract, text: bookmarked.text}]);
+// A lens rendered layered (ADR 0049 addendum, #726, provisional): the people lens with groups by workplace (a group is a node, a
+// person with two employers has a reference), then nested by award, and a toggle that keeps the places; natively and in WASM the same.
+{
+  const people = graph('examples/lens/people.json');
+  const byInstitution = {grouping: [{by: {relation: 'worksAt', container: 'target'}}], filter: {nodeKinds: ['award']}, render: {strategy: 'layered', as: 'containers'}};
+  const nested = {grouping: [{by: {relation: 'worksAt', container: 'target'}}, {by: {relation: 'award', container: 'target'}}], render: {strategy: 'layered', as: 'containers'}};
+  const opened = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'lens', graph: people, lens: byInstitution}), maxBuffer: 1 << 30}).toString());
+  if (!opened.ok) { console.error(`lens: ${opened.error}`); process.exit(1); }
+  requests.push(['lens by institution', {op: 'lens', graph: people, lens: byInstitution}],
+    ['lens nested by institution and award', {op: 'lens', graph: people, lens: nested}],
+    ['lens toggle with carry', {op: 'lens', snapshot: opened.snapshot, toggle: 'i1', revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
+    ['lens refused strategy', {op: 'lens', graph: people, lens: {...byInstitution, render: {strategy: 'organic', as: 'containers'}}}]);
+}
 // Partial graphs (#448, provisional): the demand of `openScope`, the blocks of the in-memory reference adapter, and the scope
 // resolved from them (members, stubs, boundary edges), on a hierarchical graph with cycles; natively and in WASM the same.
 {
@@ -571,12 +584,21 @@ if (node) {
   const handle = wasmText.open();
   const organic = graph('benchmarks/datasets/organic-100.json');
   const mixed = graph('benchmarks/datasets/mixed-layouts.json');
+  // A request that the engine must refuse (the same bytes everywhere, and `ok: false`).
+  const refused = new Set();
+  const refusal = request => { refused.add(request); return request; };
   const script = [
     {op: 'import', graph: mixed, limit: 200},
     {op: 'direction', direction: 'lr'},
     {op: 'toggle', nodeId: mixed.nodes.find(n => mixed.nodes.some(m => m.parentId === n.id)).id},
     {op: 'scene'},
     {op: 'columns'},
+    // #726: the lens view of the session's graph (groups by kind), and a toggle of one of its groups that keeps the places.
+    {op: 'lens', lens: {grouping: [{by: 'kind'}], render: {strategy: 'layered', as: 'containers'}}},
+    {op: 'lens', toggle: `kind:${mixed.nodes[0].kind}`, start: {carry: true}},
+    // An import ends the lens view although it starts the revision again at 0: the toggle of the old view is refused.
+    {op: 'import', graph: mixed, limit: 200},
+    refusal({op: 'lens', toggle: `kind:${mixed.nodes[0].kind}`, revision: 0, lensVersion: 1}),
     {op: 'payload', set: {nodes: {[mixed.nodes[0].id]: {tag: 'x'}}}},
     {op: 'details', nodeId: mixed.nodes[0].id},
     // #277: a new revision of the session's graph (one node added, one edge) with new properties, applied as one change.
@@ -601,7 +623,7 @@ if (node) {
   for (const request of script) {
     const body = JSON.stringify(request);
     const mine = await session.text(body);
-    if (JSON.parse(mine).ok !== true) { sessionDiffer++; console.error(`session request failed: ${request.op}: ${mine.slice(0, 200)}`); }
+    if ((JSON.parse(mine).ok === true) === refused.has(request)) { sessionDiffer++; console.error(`session request failed: ${request.op}: ${mine.slice(0, 200)}`); }
     if (mine !== wasmText.session(handle, body)) {
       sessionDiffer++;
       console.error(`native Node module and WASM differ in a session: ${request.op}`);

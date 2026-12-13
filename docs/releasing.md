@@ -27,7 +27,9 @@ Not published: `arqlet-wasm` (its output ships in `@arqlet/engine-client`), `arq
    `packages/node-<platform>/package.json` (`node tools/node-platforms.mjs --write` writes the latter from
    `packages/node/package.json`). Internal npm dependencies use `workspace:^` (the platform packages `workspace:*`);
    pnpm replaces them with the released version.
-3. In `CHANGELOG.md`, move the entries under *Unreleased* to a section `## x.y.z — <date>` with a short summary and,
+3. Run `node tools/changelog.mjs`: it moves the fragments in `changes/unreleased/` (one file per change, see
+   `changes/README.md`) to the end of *Unreleased* in `CHANGELOG.md` and deletes them. Then, in `CHANGELOG.md`, move the entries
+   under *Unreleased* to a section `## x.y.z — <date>` with a short summary and,
    when anything breaks, an *Upgrading from* section; keep an empty *Unreleased* above it. Update the version in
    `README.md` (status line and the `arqlet = "x.y"` dependency) and the packaging row of `docs/specification.md`.
 4. Run the checks in `CLAUDE.md` and `sh apps/playground/build.sh examples/fixtures/small.json`.
