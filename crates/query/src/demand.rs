@@ -505,12 +505,8 @@ impl GraphStore for Watching<'_> {
     }
 
     // The prebuilt rows are the inner store's (#314): structure, no payload is read.
-    fn edge_row_len(&self, node: NodeId, direction: Direction) -> Option<usize> {
-        self.inner.edge_row_len(node, direction)
-    }
-
-    fn edge_at(&self, node: NodeId, direction: Direction, position: usize) -> Option<EdgeRef> {
-        self.inner.edge_at(node, direction, position)
+    fn edge_row(&self, node: NodeId, direction: Direction) -> Option<crate::store::EdgeRow<'_>> {
+        self.inner.edge_row(node, direction)
     }
 
     // The open end of a partial graph is the inner store's (ADR 0044, 8a).

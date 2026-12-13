@@ -5,15 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
-- **The query executor reads the index's CSR rows in place** (#314, provisional). Two defaulted methods on `GraphStore`,
-  `edge_row_len(node, direction) -> Option<usize>` and `edge_at(node, direction, position) -> Option<EdgeRef>`, let a store that
+- **The query executor reads the index's CSR rows in place** (#314, provisional). A defaulted method on `GraphStore`,
+  `edge_row(node, direction) -> Option<EdgeRow>` (a borrowed slice of edge ids plus the edge table), lets a store that
   keeps prebuilt rows for `Out` and `In` say so; `ModelStore` does (the CSR of `ModelIndex`, which a patch already carries over), and
   the executor then neither allocates its per-run cache for those directions nor copies the edges of each node it meets. `Both`
   stays on the per-run cache (the merged row is made per run), and so does every other store (the defaults answer `None`). Rows,
   their order, errors and the steps counted are unchanged (`crates/query-model/tests/csr.rs`: random graphs with parallel edges,
   self-loops, cycles and unresolved edges, and after random patches, against the per-run cache and a fresh index). Measurements:
-  `benchmarks/results/query-csr-20261213.md` (anchored typed walks 20 to 30 % fewer instructions and about 40 % faster, whole-graph two-hop counts neutral in time and 8 to 9 % more instructions; storing the far end in the rows was tried and dropped).
-  **Upgrading:** nothing for an implementer of `GraphStore`; a wrapper that forwards the seeks should forward these two as well.
+  `benchmarks/results/query-csr-20261213.md` (instructions retired against main: anchored typed walks 17 to 31 % fewer, hub expansions 4 to 9 % fewer, the two-hop over all nodes 4 % fewer).
+  **Upgrading:** nothing for an implementer of `GraphStore`; a wrapper that forwards the seeks should forward `edge_row` as well.
 - **`GraphRead::indexed()`; the query index reads the columns of a compact graph** (ADR 0048 stage 2, PR 3 part b; provisional). A new
   defaulted method `fn indexed(&self) -> bool { false }` says that the column methods (`ends`, `parent_of`, `node_id_str`, ...) answer in
   O(1); `CompactGraph` returns `true` and `&T`, `Arc` and `Box` forward it. `ModelIndex::new`, `apply_patch` and `apply_appended` use the

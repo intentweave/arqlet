@@ -22,6 +22,42 @@ pub struct EdgeRef {
     pub other: NodeId,
 }
 
+/// A prebuilt row of edges (provisional, #314), borrowed from the store: the ids of the edges of a node in one direction, and the
+/// table of the store's edges `(position in the graph, source, target)` by edge id, from which the far end of each is read.
+#[derive(Clone, Copy, Debug)]
+pub struct EdgeRow<'a> {
+    /// The edge ids of the row, ascending.
+    pub ids: &'a [u32],
+    /// The store's edges by id: `(_, source, target)`.
+    pub ends: &'a [(u32, u32, u32)],
+    /// Whether the row is the node's outgoing edges (the far end is the target) or its incoming ones (the source).
+    pub outgoing: bool,
+}
+
+impl EdgeRow<'_> {
+    /// The number of edges in the row.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// Whether the row is empty.
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// The edge at `position` with the node at its other end.
+    #[inline]
+    pub fn get(&self, position: usize) -> EdgeRef {
+        let id = self.ids[position];
+        let (_, source, target) = self.ends[id as usize];
+        EdgeRef {
+            edge: EdgeId(id),
+            other: NodeId(if self.outgoing { target } else { source }),
+        }
+    }
+}
+
 /// What the executor reads of a graph. Everything is read in place and returned in a fixed order, never in hash order.
 ///
 /// Nodes are `0..node_count()` and edges `0..edge_count()`, in orders the store defines (for an Arqlet graph, the order of
@@ -61,17 +97,11 @@ pub trait GraphStore {
         out.extend(self.edges_of(node, direction));
     }
 
-    /// Provisional (#314): the length of the prebuilt row of `node` for `Out` or `In`: the edges `edges_of` lists, kept by the
-    /// store in place (ascending edge ids, a self-loop in the row of both directions). `None` when the store keeps no such row
-    /// (the default, and always for `Both`): the executor then reads the edges with `edges_into` once per run. A store that
-    /// answers `Some` for a direction answers it for every node, and answers [`edge_at`](Self::edge_at) for the positions.
-    fn edge_row_len(&self, _node: NodeId, _direction: Direction) -> Option<usize> {
-        None
-    }
-
-    /// Provisional (#314): the edge at `position` of the row [`edge_row_len`](Self::edge_row_len) measured, with the node at
-    /// its other end. `None` where the store has no row.
-    fn edge_at(&self, _node: NodeId, _direction: Direction, _position: usize) -> Option<EdgeRef> {
+    /// Provisional (#314): the prebuilt row of `node` for `Out` or `In`: the edges `edges_of` lists, kept by the store in place
+    /// (ascending edge ids, a self-loop in the row of both directions), as a borrowed [`EdgeRow`]. `None` when the store keeps no
+    /// such row (the default, and always for `Both`): the executor then reads the edges with `edges_into` once per run. A store
+    /// that answers `Some` for a direction answers it for every node.
+    fn edge_row(&self, _node: NodeId, _direction: Direction) -> Option<EdgeRow<'_>> {
         None
     }
 

@@ -2,7 +2,7 @@
 //! a direction ([`GraphStore::edge_row`], #314) is read in place; for the others the edges are read from the store once
 //! per run into one flat array, so that a traversal does not allocate a `Vec` per step.
 
-use crate::store::{Direction, EdgeRef, GraphStore};
+use crate::store::{Direction, EdgeRef, EdgeRow, GraphStore};
 use crate::value::NodeId;
 use std::collections::BTreeSet;
 
@@ -52,20 +52,19 @@ impl Adjacency {
     /// The range of `node`'s edges in `direction`, loading it when it is the first read. The edges are read with
     /// [`Adjacency::edge`], by position, so that a caller can go on using the adjacency (and load more) meanwhile.
     ///
-    /// For a direction the store keeps rows for, nothing is loaded or copied: the range is `(0, row length)` and the edge at
-    /// position `k` is the row's `k`th.
-    pub(crate) fn range(
+    /// For a direction the store keeps rows for, nothing is loaded or copied: the row is the store's slice.
+    pub(crate) fn range<'s>(
         &mut self,
-        store: &dyn GraphStore,
+        store: &'s dyn GraphStore,
         node: NodeId,
         direction: Direction,
-    ) -> (usize, usize) {
-        if let Some(len) = store.edge_row_len(node, direction) {
+    ) -> AdjRow<'s> {
+        if let Some(row) = store.edge_row(node, direction) {
             // The open end is asked on every read here (the store answers from a table); the lazy path asks once.
             if store.open_end(node, direction) {
                 self.frontier.insert(node);
             }
-            return (0, len);
+            return AdjRow::Direct(row);
         }
         let list = &mut self.lists[slot(direction)];
         if list.index.is_empty() {
@@ -85,7 +84,12 @@ impl Adjacency {
         if !list.open.is_empty() && list.open.contains(&node.0) {
             self.frontier.insert(node);
         }
-        list.index[at]
+        let (start, len) = list.index[at];
+        AdjRow::Lazy {
+            start,
+            len,
+            direction,
+        }
     }
 
     /// The nodes whose edges were read through an open end, ascending.
@@ -93,17 +97,29 @@ impl Adjacency {
         &self.frontier
     }
 
-    /// The edge at `position` of the range [`Adjacency::range`] gave for `node` in `direction`.
-    pub(crate) fn edge(
-        &self,
-        store: &dyn GraphStore,
-        node: NodeId,
+    /// The edge at `position` of a lazily loaded row.
+    pub(crate) fn edge(&self, direction: Direction, position: usize) -> EdgeRef {
+        self.lists[slot(direction)].data[position]
+    }
+}
+
+/// The edges of one node in one direction, as [`Adjacency::range`] found them: the store's own row, or a place in the
+/// per-run cache.
+pub(crate) enum AdjRow<'s> {
+    Direct(EdgeRow<'s>),
+    Lazy {
+        start: usize,
+        len: usize,
         direction: Direction,
-        position: usize,
-    ) -> EdgeRef {
-        match store.edge_at(node, direction, position) {
-            Some(found) => found,
-            None => self.lists[slot(direction)].data[position],
+    },
+}
+
+impl AdjRow<'_> {
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            AdjRow::Direct(r) => r.len(),
+            AdjRow::Lazy { len, .. } => *len,
         }
     }
 }

@@ -65,11 +65,8 @@ impl GraphStore for InPlace<'_> {
     fn edges_of(&self, node: NodeId, direction: Direction) -> Vec<EdgeRef> {
         self.0.edges_of(node, direction)
     }
-    fn edge_row_len(&self, node: NodeId, direction: Direction) -> Option<usize> {
-        self.0.edge_row_len(node, direction)
-    }
-    fn edge_at(&self, node: NodeId, direction: Direction, position: usize) -> Option<EdgeRef> {
-        self.0.edge_at(node, direction, position)
+    fn edge_row(&self, node: NodeId, direction: Direction) -> Option<arqlet_query::EdgeRow<'_>> {
+        self.0.edge_row(node, direction)
     }
 }
 
@@ -309,9 +306,8 @@ fn a_self_loop_and_parallel_edges_are_in_the_rows_of_both_directions_once() {
     let payload = Payload::default();
     let store = ModelStore::new(&graph, &payload);
     let row = |d| {
-        (0..store.edge_row_len(NodeId(0), d).unwrap())
-            .map(|k| store.edge_at(NodeId(0), d, k).unwrap())
-            .collect::<Vec<_>>()
+        let r = store.edge_row(NodeId(0), d).unwrap();
+        (0..r.len()).map(|k| r.get(k)).collect::<Vec<_>>()
     };
     assert_eq!(
         row(Direction::Out),
@@ -324,5 +320,5 @@ fn a_self_loop_and_parallel_edges_are_in_the_rows_of_both_directions_once() {
         "the unresolved edge is not in the store"
     );
     assert_eq!(row(Direction::In).len(), 1);
-    assert!(store.edge_row_len(NodeId(0), Direction::Both).is_none());
+    assert!(store.edge_row(NodeId(0), Direction::Both).is_none());
 }
