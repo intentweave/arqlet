@@ -27,6 +27,12 @@
 //! the edges of that pair of boxes: it carries the first edge's id, `weight` (edges one way) and `backWeight` (edges the other way);
 //! the ids of the other edges are not listed. Ids of the answer are those of the nodes and groups of the lens, not of its source.
 //!
+//! Step 2 (#726): `render.as: "lanes"` draws one lane per group of a one-step grouping (the pipeline's memberships lanes over the
+//! transient dimension `lens` of the derived graph; a reference is a box in each further lane); `toggle` takes `{all}`, `{depth}`
+//! and `{ids}` as well as one id, toggled one by one and answered as one scene; a lane is not collapsed (#727); a request with
+//! `start.carry` over an open view switches grouping or filter with the shared boxes pinned (`carried`). Measured: it does not keep
+//! the places at scale and costs about twice a fresh layout (`benchmarks/results/lens-switch-20261213.md`).
+//!
 //! "Lens view" here is the layered drawing of the operation `lens` (`LensView`); it is not an overview lens view of the shared store
 //! (`views/lens.rs`, ADR 0034), which draws the overview's disc packing and is unchanged.
 //!
@@ -34,9 +40,12 @@
 //! `EngineSession` keeps the lens view (`LensView`) and answers `lens` from its source graph, with the versions of ADR 0049 A7.
 use crate::protocol::{handle, Edit, Request, Response};
 use arqlet_layout::communities::{
-    parse_reference, with_group_references, GroupStep, REFERENCE_KIND,
+    parse_reference, reference_id, with_group_references, GroupStep, REFERENCE_KIND,
+    REFERENCE_PREFIX,
 };
-use arqlet_model::{Edge, Graph, Node, Snapshot};
+use arqlet_model::{
+    Edge, Graph, MembershipDimension, MembershipGroup, Memberships, Node, Snapshot,
+};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -61,7 +70,12 @@ struct Filter {
 struct Definition {
     steps: Vec<Step>,
     filter: Filter,
+    /// `render.as: "lanes"`: the groups are bands across the flow (a transient memberships dimension), not containers.
+    lanes: bool,
 }
+
+/// The id of the transient memberships dimension a lanes lens draws (ADR 0022); the lens view's graph has it, the source never.
+pub const LANE_DIMENSION: &str = "lens";
 
 fn strings(value: &Value, what: &str) -> Result<BTreeSet<String>, String> {
     value
@@ -121,11 +135,6 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
             "The lens render.strategy {strategy} is not built yet; built: {}",
             BUILT_STRATEGIES.join(", ")
         ));
-    }
-    if form == "lanes" {
-        return Err(
-            "The lens render.as lanes is not built yet (the next step); built: containers".into(),
-        );
     }
     let mut steps = Vec::new();
     for (i, step) in map
@@ -205,7 +214,28 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
             }
         }
     }
-    Ok(Definition { steps, filter })
+    let lanes = form == "lanes";
+    if lanes {
+        match steps.len() {
+            0 => {
+                return Err(
+                    "The lens render.as lanes needs a grouping step: a lane is a group of the lens (one step, for example by kind)"
+                        .into(),
+                )
+            }
+            1 => {}
+            n => {
+                return Err(format!(
+                    "The lens render.as lanes takes one grouping step and the lens has {n}: ADR 0022 draws lanes across the flow (a second dimension as phases along it); a nested grouping is drawn as containers, with render.as containers"
+                ))
+            }
+        }
+    }
+    Ok(Definition {
+        steps,
+        filter,
+        lanes,
+    })
 }
 
 /// What a lens makes of a graph: the derived graph, the groups as the answer lists them, and a signature of both (a lens view
@@ -216,6 +246,8 @@ pub(crate) struct Resolved {
     /// What the lens left out, by reason (`dropped_of`).
     pub dropped: Value,
     pub signature: u64,
+    /// Drawn as lanes (`render.as: "lanes"`).
+    pub lanes: bool,
 }
 
 /// The pure evaluation (ADR 0049 A4): the same graph and lens give the same result on every platform and for every thread count.
@@ -390,23 +422,99 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         })
         .map(|e| (*e).clone())
         .collect();
-    let (derived, _) = with_group_references(&base, &steps_of, &others, false, false)
-        .map_err(|e| format!("The lens cannot be drawn: {e}"))?;
+    let derived = if definition.lanes {
+        lane_graph(base, &steps_of, &others, &tree)?
+    } else {
+        with_group_references(&base, &steps_of, &others, false, false)
+            .map_err(|e| format!("The lens cannot be drawn: {e}"))?
+            .0
+    };
     let groups: Vec<Value> = tree.into_values().collect();
     // The signature covers everything that is drawn (ids, kinds, labels, shapes, parents, edges with their weights), so a renamed
     // node is a changed lens.
     let text = format!(
-        "{}{:?}{:?}{dropped}",
+        "{}{:?}{:?}{dropped}{}{:?}",
         serde_json::to_string(&groups).unwrap_or_default(),
         derived.nodes,
-        derived.edges
+        derived.edges,
+        definition.lanes,
+        derived.memberships
     );
     Ok(Resolved {
         derived,
         groups,
         dropped,
         signature: arqlet_model::ids::hash_id(&text),
+        lanes: definition.lanes,
     })
+}
+
+/// The derived graph of a lanes lens (ADR 0049 A4): the members flat, a reference box (kind `reference`, no edge) for every further
+/// place, and one transient memberships dimension with a group, a lane, for every group of the lens; the lane's members are its
+/// primary members and its references. The lane order is the order of the group ids.
+fn lane_graph(
+    mut graph: Graph,
+    steps_of: &BTreeMap<String, Vec<GroupStep>>,
+    others: &BTreeMap<String, Vec<Vec<GroupStep>>>,
+    tree: &BTreeMap<String, Value>,
+) -> Result<Graph, String> {
+    if let Some(n) = graph
+        .nodes
+        .iter()
+        .find(|n| !others.is_empty() && n.id.starts_with(REFERENCE_PREFIX))
+    {
+        return Err(format!(
+            "The lens cannot be drawn: a node has an id that starts with {REFERENCE_PREFIX}, which references use: {}",
+            n.id
+        ));
+    }
+    let last = |path: &[GroupStep]| {
+        path.last()
+            .and_then(|(id, _)| id.clone())
+            .unwrap_or_default()
+    };
+    let mut lanes: BTreeMap<String, Vec<String>> =
+        tree.keys().map(|g| (g.clone(), Vec::new())).collect();
+    for n in &graph.nodes {
+        if let Some(path) = steps_of.get(&n.id) {
+            lanes.entry(last(path)).or_default().push(n.id.clone());
+        }
+    }
+    let labels: BTreeMap<String, String> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.clone(), n.label.clone()))
+        .collect();
+    for (member, paths) in others {
+        for path in paths {
+            let group = last(path);
+            let id = reference_id(&group, member);
+            graph.nodes.push(Node {
+                id: id.clone(),
+                kind: REFERENCE_KIND.into(),
+                label: labels.get(member).cloned().unwrap_or_default(),
+                parent_id: None,
+                shape: Default::default(),
+            });
+            lanes.entry(group).or_default().push(id);
+        }
+    }
+    graph.memberships = Memberships {
+        dimensions: vec![MembershipDimension {
+            id: LANE_DIMENSION.into(),
+            label: "Lens".into(),
+            groups: lanes
+                .into_iter()
+                .map(|(id, members)| MembershipGroup {
+                    label: tree[&id]["label"].as_str().unwrap_or_default().to_string(),
+                    id,
+                    parent: None,
+                    members,
+                })
+                .collect(),
+        }],
+    };
+    Ok(graph)
 }
 
 /// The most boxes (members, groups and references) a lens view draws; a lens that would draw more is refused.
@@ -488,17 +596,42 @@ impl LensView {
     }
 }
 
-fn import_options() -> Value {
-    json!({"liftEdges": true, "liftEdgesFrom": 0, "levelOfDetail": {}})
+fn import_options(lanes: bool) -> Value {
+    let mut options = json!({"liftEdges": true, "liftEdgesFrom": 0, "levelOfDetail": {}});
+    if lanes {
+        // The lanes are the first criterion, across the flow; the parent hierarchy (flat here) comes second.
+        options["groupingPriority"] =
+            json!([{"by": LANE_DIMENSION, "as": "lanes"}, {"by": "parent"}]);
+    }
+    options
+}
+
+/// Whether a lens snapshot draws its groups as lanes.
+fn is_lanes(snapshot: &Snapshot) -> bool {
+    snapshot
+        .options
+        .grouping_priority
+        .first()
+        .is_some_and(|c| c.by == LANE_DIMENSION)
 }
 
 /// Lays the derived graph out: a layered snapshot with every group open.
 fn lay_out(resolved: &Resolved) -> Result<Snapshot, String> {
+    lay_out_with(resolved, None)
+}
+
+/// `lay_out` with pins (box id to its place relative to its parent) held by the arrangement.
+fn lay_out_with(resolved: &Resolved, pins: Option<Map<String, Value>>) -> Result<Snapshot, String> {
     let limit = resolved.derived.nodes.len() as u64;
+    let mut options = import_options(resolved.lanes);
+    if let Some(pins) = pins.filter(|p| !p.is_empty()) {
+        options["pins"] = Value::Object(pins);
+        options["pinsInSinglePass"] = json!(true);
+    }
     match handle(Request::Import {
         graph: Box::new(resolved.derived.clone()),
         limit: limit.max(1),
-        options: Some(import_options()),
+        options: Some(options),
     }) {
         Response::Snapshot(s) => Ok(*s),
         Response::Error(e) => Err(e),
@@ -585,42 +718,139 @@ fn places(snapshot: &Snapshot) -> Result<BTreeMap<String, (f64, f64)>, String> {
         .collect())
 }
 
-/// The toggle of one group of the lens view. Refusals name both values of a stale version, and the id of what is not a group.
-pub(crate) fn toggle(
-    view: &LensView,
-    id: &str,
-    carry: Carry,
-    tolerance: f64,
-) -> Result<(Snapshot, Report), String> {
-    let is_group = view
-        .snapshot
-        .whole_graph()
-        .nodes
-        .iter()
-        .any(|n| n.id == id && n.kind == "group");
-    if !is_group {
+/// What one `toggle` of a lens request asks for (ADR 0049 A5): one group, every top-level group (`all: true`) or none
+/// (`all: false`), the groups at one level (`depth: n`) or a list. A request with several groups is toggled one by one, in a fixed
+/// order, and is answered as one scene: the one after the same toggles, one at a time.
+pub(crate) enum Collapse {
+    Ids(Vec<String>),
+    /// `true`: collapse the top-level groups; `false`: expand every collapsed group.
+    All(bool),
+    /// The groups at this level (0 is the top level) are collapsed and the shallower ones are open.
+    Depth(usize),
+}
+
+pub(crate) fn collapse_of(v: &Value) -> Result<Collapse, String> {
+    let map = match v {
+        Value::String(id) => return Ok(Collapse::Ids(vec![id.clone()])),
+        Value::Object(map) => map,
+        _ => return Err("toggle must be the id of a group, or {all}, {depth} or {ids}".into()),
+    };
+    if let Some(key) = map
+        .keys()
+        .find(|k| !["all", "depth", "ids"].contains(&k.as_str()))
+    {
         return Err(format!(
-            "{id} is not a group of the lens: only a group can be toggled"
+            "toggle has the key {key}; it is one of all, depth or ids"
         ));
     }
-    let mut from = view.snapshot.clone();
+    if map.len() != 1 {
+        return Err("toggle takes one of all, depth or ids".into());
+    }
+    if let Some(all) = map.get("all") {
+        return all.as_bool().map(Collapse::All).ok_or_else(|| {
+            "toggle.all must be true (collapse every group) or false (expand every group)".into()
+        });
+    }
+    if let Some(depth) = map.get("depth") {
+        return depth
+            .as_u64()
+            .map(|d| Collapse::Depth(d as usize))
+            .ok_or_else(|| {
+                "toggle.depth must be a whole number from 0: the level of the groups to collapse"
+                    .into()
+            });
+    }
+    let ids: Vec<String> = map["ids"]
+        .as_array()
+        .and_then(|a| a.iter().map(|s| s.as_str().map(String::from)).collect())
+        .ok_or("toggle.ids must be a list of group ids")?;
+    if ids.is_empty() {
+        return Err("toggle.ids is empty: name at least one group".into());
+    }
+    let mut seen = BTreeSet::new();
+    if let Some(twice) = ids.iter().find(|id| !seen.insert(id.as_str())) {
+        return Err(format!(
+            "toggle.ids names {twice} twice: a group is toggled once per request"
+        ));
+    }
+    Ok(Collapse::Ids(ids))
+}
+
+/// The groups to toggle, in the order they are toggled (shallow before deep, then by id; a list as given).
+fn plan(snapshot: &Snapshot, how: &Collapse) -> Result<Vec<String>, String> {
+    let graph = snapshot.whole_graph();
+    let groups: BTreeMap<&str, Option<&str>> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == "group")
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    let level = |id: &str| {
+        let (mut n, mut at) = (0usize, groups.get(id).copied().flatten());
+        while let Some(parent) = at {
+            n += 1;
+            at = groups.get(parent).copied().flatten();
+        }
+        n
+    };
+    let shut = |id: &str| snapshot.collapsed_ids.iter().any(|c| c == id);
+    let mut ordered: Vec<(usize, &str)> = groups.keys().map(|g| (level(g), *g)).collect();
+    ordered.sort();
+    match how {
+        Collapse::Ids(ids) => {
+            if let Some(id) = ids.iter().find(|id| !groups.contains_key(id.as_str())) {
+                return Err(format!(
+                    "{id} is not a group of the lens: only a group can be toggled"
+                ));
+            }
+            Ok(ids.clone())
+        }
+        Collapse::All(true) => Ok(ordered
+            .into_iter()
+            .filter(|(l, g)| *l == 0 && !shut(g))
+            .map(|(_, g)| g.to_string())
+            .collect()),
+        Collapse::All(false) => Ok(ordered
+            .into_iter()
+            .filter(|(_, g)| shut(g))
+            .map(|(_, g)| g.to_string())
+            .collect()),
+        Collapse::Depth(n) => {
+            let deepest = ordered.last().map_or(0, |(l, _)| *l);
+            if *n > deepest {
+                return Err(format!(
+                    "toggle.depth {n} is deeper than the lens: its groups have levels 0 to {deepest}"
+                ));
+            }
+            Ok(ordered
+                .into_iter()
+                .filter(|(l, g)| (*l < *n && shut(g)) || (*l == *n && !shut(g)))
+                .map(|(_, g)| g.to_string())
+                .collect())
+        }
+    }
+}
+
+/// One toggle of the snapshot's group `id`: the new snapshot, and the reason the local toggle declined (when carry was asked).
+fn step(from: &Snapshot, id: &str, carry: Carry) -> Result<(Snapshot, Option<String>), String> {
+    let mut start = from.clone();
     let (local, widen, auto) = (
-        from.options.local_toggle,
-        from.options.local_toggle_widen,
-        from.options.local_toggle_auto,
+        start.options.local_toggle,
+        start.options.local_toggle_widen,
+        start.options.local_toggle_auto,
     );
     if carry != Carry::Off {
-        from.options.local_toggle = true;
-        from.options.local_toggle_widen = true;
+        start.options.local_toggle = true;
+        start.options.local_toggle_widen = true;
     } else {
-        from.options.local_toggle = false;
-        from.options.local_toggle_auto = false;
+        start.options.local_toggle = false;
+        start.options.local_toggle_auto = false;
     }
-    let revision = from.revision;
-    let layout = from.layout_version;
+    let revision = start.revision;
+    let layout = start.layout_version;
     let mut after = match handle(Request::Toggle {
         on: Edit {
-            snapshot: Box::new(from),
+            snapshot: Box::new(start),
             expected_revision: revision,
             expected_layout_version: layout,
         },
@@ -646,7 +876,17 @@ pub(crate) fn toggle(
             ));
         }
     }
-    let (was, now) = (places(&view.snapshot)?, places(&after)?);
+    Ok((after, declined))
+}
+
+/// The report of a change of a lens view: what kept its place (within `tolerance`), what moved, what appeared and what went.
+pub(crate) fn report_of(
+    before: &Snapshot,
+    after: &Snapshot,
+    tolerance: f64,
+    declined: Option<String>,
+) -> Result<Report, String> {
+    let (was, now) = (places(before)?, places(after)?);
     let mut report = Report {
         kept: Vec::new(),
         moved: Vec::new(),
@@ -660,7 +900,7 @@ pub(crate) fn toggle(
             .filter(|k| !now.contains_key(*k))
             .cloned()
             .collect(),
-        declined: if carry == Carry::Off { None } else { declined },
+        declined,
     };
     for (key, (x, y)) in &now {
         let Some((px, py)) = was.get(key) else {
@@ -675,11 +915,127 @@ pub(crate) fn toggle(
                 .push(json!({"id": key, "dx": round(dx), "dy": round(dy)}));
         }
     }
+    Ok(report)
+}
+
+/// The toggle of the lens view: one group, or several in one request (`how`). Refusals name both values of a stale version, and the
+/// id of what is not a group. A lane is not collapsed: that needs collapsible lanes in the layered pipeline (#727).
+pub(crate) fn toggle(
+    view: &LensView,
+    how: &Collapse,
+    carry: Carry,
+    tolerance: f64,
+) -> Result<(Snapshot, Report), String> {
+    if is_lanes(&view.snapshot) {
+        return Err(
+            "A lane cannot be collapsed yet: collapsing a lane needs collapsible lanes in the layered pipeline (#727). This lens draws its groups as lanes; draw it as containers to collapse a group"
+                .into(),
+        );
+    }
+    let ids = plan(&view.snapshot, how)?;
+    let mut current: Option<Snapshot> = None;
+    let mut declined: Vec<String> = Vec::new();
+    for id in &ids {
+        let (next, why) = step(current.as_ref().unwrap_or(&view.snapshot), id, carry)?;
+        if let Some(why) = why.filter(|w| !declined.contains(w)) {
+            declined.push(why);
+        }
+        current = Some(next);
+    }
+    let mut after = current.unwrap_or_else(|| view.snapshot.clone());
+    // One request is one layout step, however many groups it toggled.
+    if ids.len() > 1 {
+        after.layout_version = view.snapshot.layout_version + 1;
+    }
+    let declined = (carry != Carry::Off && !declined.is_empty()).then(|| declined.join("; "));
+    let report = report_of(&view.snapshot, &after, tolerance, declined)?;
     Ok((after, report))
 }
 
 fn round(x: f64) -> f64 {
     (x * 1000.).round() / 1000.
+}
+
+/// The lens view's new drawing with the places of the old one held (ADR 0049 A5, switching a lens): the new derived graph is laid
+/// out with a pin on every box both drawings have under the same parent, at its place relative to that parent, as a constraint of
+/// the single-pass arrangement (`pinsInSinglePass`, ADR 0016). The pins are a means of this layout only: they are not kept in the
+/// snapshot, which is an ordinary lens snapshot afterwards. Boxes that change their group, and the boxes of groups that are new,
+/// are placed by the arrangement around the pinned ones.
+fn carried(prev: &Snapshot, resolved: &Resolved) -> Result<Snapshot, String> {
+    if is_lanes(prev) != resolved.lanes {
+        return Err(
+            "the lens changes its form between containers and lanes: places do not carry across forms, so a new layout was made"
+                .into(),
+        );
+    }
+    let at = places(prev)?;
+    let old: BTreeMap<&str, &Node> = prev
+        .whole_graph()
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n))
+        .collect();
+    let mut pins = Map::new();
+    for n in &resolved.derived.nodes {
+        let Some(was) = old
+            .get(n.id.as_str())
+            .filter(|w| w.parent_id == n.parent_id)
+        else {
+            continue;
+        };
+        let (Some(&(x, y)), Some(&(px, py))) = (
+            at.get(&n.id),
+            was.parent_id
+                .as_ref()
+                .map_or(Some(&(0., 0.)), |p| at.get(p)),
+        ) else {
+            continue;
+        };
+        pins.insert(n.id.clone(), json!({"x": x - px, "y": y - py}));
+    }
+    let mut snapshot = lay_out_with(resolved, Some(pins))?;
+    snapshot.options.pins.clear();
+    snapshot.options.pins_in_single_pass = false;
+    Ok(snapshot)
+}
+
+/// Switches a lens view to another resolved lens (ADR 0049 A5, criterion 7). Without `start.carry` it is a new layout. With it the
+/// difference between the two drawings is patched into the view, so that the boxes both drawings have keep their places where
+/// the engine's incremental layout can keep them; the report says which did (within `tolerance`) and which moved. Where the
+/// patch is not possible (another form, containers and lanes) a new layout is made and the report says `declined` and why; with
+/// `carry: "required"` the request is refused instead.
+pub(crate) fn switch(
+    prev: &LensView,
+    resolved: Resolved,
+    lens_version: u64,
+    source_revision: u64,
+    carry: Carry,
+    tolerance: f64,
+) -> Result<(LensView, Option<Report>), String> {
+    if carry == Carry::Off {
+        return Ok((view_of(resolved, lens_version, source_revision)?, None));
+    }
+    let (snapshot, declined) = match carried(&prev.snapshot, &resolved) {
+        Ok(s) => (s, None),
+        Err(reason) if carry == Carry::Required => {
+            return Err(format!(
+                "carry was required and the switch did not keep the places: {reason}"
+            ))
+        }
+        Err(reason) => (lay_out(&resolved)?, Some(reason)),
+    };
+    let report = report_of(&prev.snapshot, &snapshot, tolerance, declined)?;
+    Ok((
+        LensView {
+            snapshot,
+            groups: resolved.groups,
+            dropped: resolved.dropped,
+            signature: resolved.signature,
+            lens_version,
+            source_revision,
+        },
+        Some(report),
+    ))
 }
 
 /// The references of a lens snapshot, as the answer lists them (by id).
@@ -691,10 +1047,18 @@ fn references_of(snapshot: &Snapshot) -> Vec<Value> {
         .filter(|n| n.kind == REFERENCE_KIND)
         .filter_map(|n| {
             let (_, of) = parse_reference(&n.id)?;
-            Some((
-                n.id.clone(),
-                json!({"id": n.id, "of": of, "group": n.parent_id}),
-            ))
+            // A reference in a container is its child; a reference in a lane is a member of the lane's group.
+            let group = n.parent_id.clone().or_else(|| {
+                snapshot
+                    .whole_graph()
+                    .memberships
+                    .dimension(LANE_DIMENSION)?
+                    .groups
+                    .iter()
+                    .find(|g| g.members.contains(&n.id))
+                    .map(|g| g.id.clone())
+            });
+            Some((n.id.clone(), json!({"id": n.id, "of": of, "group": group})))
         })
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -719,7 +1083,7 @@ pub(crate) fn answer(
     out.insert("layoutVersion".into(), json!(snapshot.layout_version));
     out.insert(
         "render".into(),
-        json!({"strategy": "layered", "as": "containers", "form": "layered"}),
+        json!({"strategy": "layered", "as": if is_lanes(snapshot) { "lanes" } else { "containers" }, "form": "layered"}),
     );
     out.insert("collapsedIds".into(), json!(snapshot.collapsed_ids));
     if let Some((groups, dropped)) = parts {
@@ -784,10 +1148,13 @@ pub(crate) fn lens_response(v: &Value) -> Value {
         if let Some(raw) = v.get("snapshot").filter(|s| !s.is_null()) {
             let snapshot: Snapshot =
                 serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
-            let id = v
-                .get("toggle")
-                .and_then(Value::as_str)
-                .ok_or("A lens snapshot is changed with toggle: the id of a group")?;
+            let asked = v.get("toggle").filter(|t| !t.is_null());
+            if asked.is_none() && v.get("lens").is_none() {
+                return Err(
+                    "A lens snapshot is changed with toggle (the id of a group, or {all}, {depth} or {ids}), or with graph and lens (a switch of the lens)"
+                        .into(),
+                );
+            }
             if let Some(r) = named(v, "revision").filter(|r| *r != snapshot.revision) {
                 return Err(format!(
                     "Stale lens request: revision {r}, the lens is at revision {}",
@@ -821,8 +1188,23 @@ pub(crate) fn lens_response(v: &Value) -> Value {
                 dropped: Value::Null,
                 snapshot,
             };
-            let (after, report) = toggle(&view, id, carry, tolerance)?;
-            return answer(&after, None, after.revision, 1, Some(report), true);
+            if let Some(toggle_of) = asked {
+                let (after, report) = toggle(&view, &collapse_of(toggle_of)?, carry, tolerance)?;
+                return answer(&after, None, after.revision, 1, Some(report), true);
+            }
+            // A switch: the lens of the request over the graph of the request, the places of the snapshot carried.
+            let graph = crate::overview::graph_of(v)?;
+            let resolved = resolve(&graph, &lens_of(v, None)?)?;
+            let (next, report) =
+                switch(&view, resolved, 1, view.source_revision, carry, tolerance)?;
+            return answer(
+                &next.snapshot,
+                Some((&next.groups, &next.dropped)),
+                next.snapshot.revision,
+                1,
+                report,
+                true,
+            );
         }
         let graph = crate::overview::graph_of(v)?;
         let def = lens_of(v, None)?;

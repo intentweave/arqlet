@@ -3,8 +3,9 @@
 //! session (the lens view lives in the session, versions and stale checks as A7). The expected answers are those of the
 //! independent oracle (`examples/lens/oracle.py` computes `examples/lens/expected.json` from `people.json`; the engine's code takes
 //! no part in it). Criteria of A11 covered: 1, 2, 5 (toggle keeps places, within a first tolerance), 8 (the refusals of the
-//! operation itself), 9 (stale), 12 (the other operations unchanged). The patch refusal of a lens view, collapse all, lanes,
-//! switching renderings and partial graphs are later steps.
+//! operation itself), 9 (stale), 12 (the other operations unchanged). Step 2 (#726): 3 (lanes), 6 (collapse all, by depth, a
+//! list, equal to the toggles one by one) and 7 (switching the grouping or the filter keeps the places, within a stated
+//! tolerance). The patch refusal of a lens view, switching renderings and partial graphs are later steps.
 use arqlet_runtime::dispatch;
 use arqlet_runtime::engine_session::EngineSession;
 use serde_json::{json, Value};
@@ -99,12 +100,87 @@ fn oracle_counts(side: &Value) -> BTreeMap<(String, String), usize> {
 /// What the oracle says of members, groups, places and references, checked on an answer's scene and lists.
 fn assert_resolved_like_the_oracle(answer: &Value, name: &str) {
     let want = expected(name);
+    let lanes = want["lens"]["render"]["as"] == json!("lanes");
     let scene_nodes = nodes(answer);
     let by_id: BTreeMap<&str, &Value> = scene_nodes
         .iter()
         .map(|n| (n["id"].as_str().unwrap(), n))
         .collect();
     assert_eq!(by_id.len(), scene_nodes.len(), "every id once: {name}");
+    let group_ids = ids(want["groups"].as_array().unwrap(), "id");
+    if lanes {
+        assert_lanes_like_the_oracle(answer, name, &want);
+    } else {
+        assert_containers_like_the_oracle(answer, name, &want, &by_id);
+    }
+    assert_lists_like_the_oracle(answer, name, &want, &group_ids);
+}
+
+/// Lanes: no container, every leaf (a member or a reference) is a scene node of no parent, and the bands are the oracle's lanes
+/// in their order, each with its leaves inside it across the flow.
+fn assert_lanes_like_the_oracle(answer: &Value, name: &str, want: &Value) {
+    let scene_nodes = nodes(answer);
+    assert!(
+        scene_nodes.iter().all(|n| n["container"] == json!(false)),
+        "{name}: a lane is no container"
+    );
+    assert!(scene_nodes.iter().all(|n| n["parentId"].is_null()));
+    let leaves: BTreeSet<String> = scene_nodes
+        .iter()
+        .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect();
+    let mut want_leaves: BTreeSet<String> = want["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_str().unwrap().to_string())
+        .collect();
+    want_leaves.extend(ids(want["references"].as_array().unwrap(), "id"));
+    assert_eq!(leaves, want_leaves, "{name}: leaves");
+    let bands = answer["scene"]["membershipLanes"].as_array().unwrap();
+    let want_lanes = want["lanes"].as_array().unwrap();
+    assert_eq!(bands.len(), want_lanes.len(), "{name}: one band per lane");
+    let at = bounds(answer);
+    for (band, lane) in bands.iter().zip(want_lanes) {
+        assert_eq!(band["group"], lane["id"], "{name}: lane order");
+        assert_eq!(band["label"], lane["label"], "{name}: lane label");
+        assert_eq!(band["dimension"], json!("lens"));
+        let (lo, hi) = {
+            let r = &band["rect"];
+            let f = |k: &str| r[k].as_f64().unwrap();
+            if band["vertical"] == json!(true) {
+                (f("x"), f("x") + f("width"))
+            } else {
+                (f("y"), f("y") + f("height"))
+            }
+        };
+        for leaf in lane["leaves"].as_array().unwrap() {
+            let b = at[leaf.as_str().unwrap()];
+            let (from, to) = if band["vertical"] == json!(true) {
+                (b.0, b.0 + b.2)
+            } else {
+                (b.1, b.1 + b.3)
+            };
+            assert!(
+                from >= lo - 1e-6 && to <= hi + 1e-6,
+                "{name}: {leaf} lies in the lane {}",
+                lane["id"]
+            );
+        }
+    }
+    for r in want["references"].as_array().unwrap() {
+        let node = scene_nodes.iter().find(|n| n["id"] == r["id"]).unwrap();
+        assert_eq!(node["kind"], json!("reference"));
+    }
+}
+
+fn assert_containers_like_the_oracle(
+    answer: &Value,
+    name: &str,
+    want: &Value,
+    by_id: &BTreeMap<&str, &Value>,
+) {
+    let scene_nodes = nodes(answer);
     // Containers are exactly the oracle's groups; leaves are its members and references.
     let group_ids = ids(want["groups"].as_array().unwrap(), "id");
     let containers: BTreeSet<String> = scene_nodes
@@ -146,6 +222,14 @@ fn assert_resolved_like_the_oracle(answer: &Value, name: &str) {
         assert_eq!(node["parentId"], r["group"]);
         assert_eq!(node["label"], by_id[r["of"].as_str().unwrap()]["label"]);
     }
+}
+
+fn assert_lists_like_the_oracle(
+    answer: &Value,
+    name: &str,
+    want: &Value,
+    group_ids: &BTreeSet<String>,
+) {
     // What the lens leaves out is counted by reason.
     // (A session's graph holds no edge without a target: they are open ends beside it, so it cannot count them.)
     let mut counted = answer["dropped"].clone();
@@ -165,7 +249,7 @@ fn assert_resolved_like_the_oracle(answer: &Value, name: &str) {
         .map(|g| (g["id"].as_str().unwrap().to_string(), g.clone()))
         .collect();
     assert_eq!(
-        groups.keys().cloned().collect::<BTreeSet<_>>(),
+        &groups.keys().cloned().collect::<BTreeSet<_>>(),
         group_ids,
         "{name}: group list"
     );
@@ -426,9 +510,7 @@ fn the_refusals_name_what_is_wrong() {
         });
         assert!(e.contains(strategy) && e.contains("layered"), "{e}");
     }
-    // Lanes are the next step; with another strategy both are named.
-    let e = refused(base.clone(), |r| r["lens"]["render"]["as"] = json!("lanes"));
-    assert!(e.contains("lanes"), "{e}");
+    // Lanes are bands of the layered rendering only: with another strategy both are named.
     let e = refused(base.clone(), |r| {
         r["lens"]["render"] = json!({"strategy": "organic", "as": "lanes"})
     });
@@ -789,4 +871,430 @@ fn requests_without_the_lens_operation_are_answered_as_before() {
         .cloned()
         .unwrap_or_default();
     assert!(!options.contains_key("liftEdges") && !options.contains_key("localToggle"));
+}
+
+// ---- step 2 (#726): lanes, collapse in one request, switching with carry ----
+
+#[test]
+fn lanes_draw_one_band_per_group_with_a_reference_in_each_further_lane() {
+    // Criterion 3: the lens as lanes. One band per group of the oracle, in the oracle's order; each member in its lane; p1's
+    // reference is a box in the second lane.
+    for name in ["lanesByInstitution", "lanesByInstitutionAll", "lanesByKind"] {
+        let answer = open(name);
+        assert_resolved_like_the_oracle(&answer, name);
+        assert_eq!(
+            answer["render"],
+            json!({"strategy": "layered", "as": "lanes", "form": "layered"}),
+            "{name}"
+        );
+        assert!(answer["collapsedIds"].as_array().unwrap().is_empty());
+        assert_eq!(
+            answer["snapshot"]["geometryIssues"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0,
+            "{name}"
+        );
+        assert_eq!(
+            answer,
+            open(name),
+            "{name}: the same request, the same answer"
+        );
+    }
+    let answer = open("lanesByInstitution");
+    assert_eq!(answer["references"][0]["id"], json!("ref:i2:p1"));
+    assert_eq!(answer["references"][0]["group"], json!("i2"));
+    // The transient dimension is the lens's own: the graph the host sent has none, and the lens view's graph is not the source.
+    assert!(people().get("memberships").is_none());
+}
+
+#[test]
+fn lanes_are_refused_where_they_cannot_be_drawn_and_a_lane_is_not_collapsed_yet() {
+    let base = open_request("lanesByInstitution");
+    // Two grouping steps: lanes take one (ADR 0022 has two lane dimensions, across and along the flow).
+    let e = refused(base.clone(), |r| {
+        r["lens"]["grouping"] = expected("byInstitutionAndAward")["lens"]["grouping"].clone()
+    });
+    assert!(
+        e.contains("lanes") && e.contains("one grouping step") && e.contains("ADR 0022"),
+        "{e}"
+    );
+    // Lanes of nothing.
+    let e = refused(base.clone(), |r| {
+        r["lens"].as_object_mut().unwrap().remove("grouping");
+    });
+    assert!(e.contains("lanes") && e.contains("grouping"), "{e}");
+    // A lane is not collapsed until the layered pipeline can collapse one (#727).
+    let lanes = open("lanesByInstitution");
+    for how in [json!("i1"), json!({"all": true}), json!({"depth": 0})] {
+        let e = refused(
+            toggle_request(&lanes, "i1", json!({"toggle": how.clone()})),
+            |_| {},
+        );
+        assert!(e.contains("#727") && e.contains("lane"), "{how}: {e}");
+    }
+}
+
+fn top_level(name: &str) -> Vec<String> {
+    let mut top: Vec<String> = expected(name)["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|g| g["parent"].is_null())
+        .map(|g| g["id"].as_str().unwrap().to_string())
+        .collect();
+    top.sort();
+    top
+}
+
+fn one_by_one(before: &Value, ids: &[String]) -> Value {
+    let mut at = before.clone();
+    for id in ids {
+        at = call(toggle_request(&at, id, json!({})));
+        assert_eq!(at["ok"], json!(true), "{id}: {at}");
+    }
+    at
+}
+
+fn assert_collapsed_like(answer: &Value, want: &Value, what: &str) {
+    let closed: Vec<String> = want["closed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    let mut got: Vec<String> = answer["collapsedIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    got.sort();
+    assert_eq!(got, closed, "{what}: collapsedIds");
+    for g in &closed {
+        let node = nodes(answer).iter().find(|n| n["id"] == json!(g)).unwrap();
+        assert_eq!(node["collapsed"], json!(true), "{what}: {g}");
+        assert_eq!(
+            node["hiddenCount"], want["hiddenCount"][g],
+            "{what}: hiddenCount of {g}"
+        );
+    }
+    assert_eq!(
+        route_counts(answer),
+        oracle_counts(want),
+        "{what}: edges between the visible boxes"
+    );
+}
+
+/// The answer of a toggle request in one piece equals the toggles one by one: the same scene, the same collapsed set.
+fn assert_same_as_one_by_one(batch: &Value, before: &Value, ids: &[String], what: &str) {
+    let slow = one_by_one(before, ids);
+    // The scene carries the layout version: one request is one step, the toggles one by one are several.
+    let (mut a, mut b) = (batch["scene"].clone(), slow["scene"].clone());
+    a["layoutVersion"] = json!(0);
+    b["layoutVersion"] = json!(0);
+    assert_eq!(a, b, "{what}: scene");
+    assert_eq!(
+        batch["collapsedIds"], slow["collapsedIds"],
+        "{what}: collapsedIds"
+    );
+    assert_eq!(batch["revision"], before["revision"], "{what}: revision");
+    // One answer, one layout step.
+    assert_eq!(
+        batch["layoutVersion"].as_u64().unwrap(),
+        before["layoutVersion"].as_u64().unwrap() + 1,
+        "{what}: layoutVersion"
+    );
+}
+
+#[test]
+fn collapse_all_by_depth_and_a_list_equal_the_toggles_one_by_one() {
+    // Criterion 6 (A5): `toggle: {all: true}`, `{depth: n}` and `{ids: [...]}`.
+    for name in ["byInstitution", "byInstitutionAndAward", "threeLevels"] {
+        let before = open(name);
+        let want = expected(name);
+        let top = top_level(name);
+        let all = call(toggle_request(
+            &before,
+            "all",
+            json!({"toggle": {"all": true}}),
+        ));
+        assert_eq!(all["ok"], json!(true), "{name}: {all}");
+        assert_collapsed_like(&all, &want["collapseAll"], name);
+        assert_same_as_one_by_one(&all, &before, &top, name);
+        // The same request gives the same answer.
+        assert_eq!(
+            all,
+            call(toggle_request(
+                &before,
+                "all",
+                json!({"toggle": {"all": true}})
+            ))
+        );
+        // Expand all: nothing is collapsed any more.
+        let open_again = call(toggle_request(
+            &all,
+            "all",
+            json!({"toggle": {"all": false}}),
+        ));
+        assert_eq!(open_again["ok"], json!(true), "{name}: {open_again}");
+        assert!(open_again["collapsedIds"].as_array().unwrap().is_empty());
+        assert!(nodes(&open_again)
+            .iter()
+            .all(|n| n["collapsed"] != json!(true)));
+        // By depth: the groups at level n are collapsed, the shallower ones are open.
+        for (depth, want_depth) in want["collapseDepth"].as_object().unwrap() {
+            let n: usize = depth.parse().unwrap();
+            let answer = call(toggle_request(
+                &before,
+                "depth",
+                json!({"toggle": {"depth": n}}),
+            ));
+            assert_eq!(answer["ok"], json!(true), "{name} depth {n}: {answer}");
+            assert_collapsed_like(&answer, want_depth, &format!("{name} depth {n}"));
+            let level: Vec<String> = want_depth["closed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect();
+            assert_same_as_one_by_one(&answer, &before, &level, &format!("{name} depth {n}"));
+        }
+        // A list, in the order given.
+        if let Some(list) = want.get("collapseList") {
+            let ids: Vec<String> = list["ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect();
+            let answer = call(toggle_request(
+                &before,
+                "ids",
+                json!({"toggle": {"ids": ids}}),
+            ));
+            assert_eq!(answer["ok"], json!(true), "{name} list: {answer}");
+            assert_collapsed_like(&answer, list, &format!("{name} list"));
+            assert_same_as_one_by_one(&answer, &before, &ids, &format!("{name} list"));
+        }
+    }
+}
+
+#[test]
+fn a_collapse_request_that_names_no_group_or_too_much_is_refused_and_changes_nothing() {
+    let before = open("byInstitutionAndAward");
+    let cases = [
+        (json!({"ids": ["i1", "p1"]}), "p1"),
+        (json!({"ids": ["i1", "i1"]}), "i1"),
+        (json!({"ids": []}), "ids"),
+        (json!({"all": true, "depth": 1}), "one of"),
+        (json!({}), "all"),
+        (json!({"depth": -1}), "depth"),
+        (json!({"depth": 9}), "depth"),
+        (json!({"every": true}), "every"),
+    ];
+    for (how, needle) in cases {
+        let e = refused(
+            toggle_request(&before, "x", json!({"toggle": how.clone()})),
+            |_| {},
+        );
+        assert!(e.contains(needle), "{how}: {e}");
+    }
+}
+
+#[test]
+fn collapse_all_in_a_session_is_the_same_scene() {
+    let mut session = session_with_people();
+    let lens = expected("byInstitutionAndAward")["lens"].clone();
+    let opened = run(&mut session, json!({"op": "lens", "lens": lens}));
+    assert_eq!(opened["ok"], json!(true), "{opened}");
+    let all = run(
+        &mut session,
+        json!({"op": "lens", "toggle": {"all": true}, "start": {"carry": true},
+               "lensVersion": opened["lensVersion"], "layoutVersion": opened["layoutVersion"]}),
+    );
+    assert_eq!(all["ok"], json!(true), "{all}");
+    assert_collapsed_like(
+        &all,
+        &expected("byInstitutionAndAward")["collapseAll"],
+        "session",
+    );
+    let stateless = call(toggle_request(
+        &open("byInstitutionAndAward"),
+        "all",
+        json!({"toggle": {"all": true}}),
+    ));
+    assert_eq!(all["scene"], stateless["scene"]);
+}
+
+const TOLERANCE: f64 = 1.0;
+
+fn switch_request(from: &Value, to: &str) -> Value {
+    json!({"op": "lens", "graph": people(), "lens": expected(to)["lens"].clone(),
+        "snapshot": from["snapshot"].clone(), "revision": from["revision"],
+        "layoutVersion": from["layoutVersion"],
+        "start": {"carry": {"tolerance": TOLERANCE}}})
+}
+
+fn sorted_strings(v: &Value) -> Vec<String> {
+    let mut out: Vec<String> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap().to_string())
+        .collect();
+    out.sort();
+    out
+}
+
+/// What a switch says of the boxes: the oracle's shared, added and removed ids; `kept` and `moved` are exactly the shared boxes
+/// split by the tolerance, measured on the two scenes.
+fn assert_switch_like_the_oracle(before: &Value, after: &Value, key: &str) {
+    let sw = &expected("switch")[key];
+    assert_eq!(after["ok"], json!(true), "{key}: {after}");
+    assert_resolved_like_the_oracle(after, sw["to"].as_str().unwrap());
+    assert_eq!(
+        sorted_strings(&after["added"]),
+        sorted_strings(&sw["added"]),
+        "{key}: added"
+    );
+    assert_eq!(
+        sorted_strings(&after["removed"]),
+        sorted_strings(&sw["removed"]),
+        "{key}: removed"
+    );
+    let mut listed = sorted_strings(&after["kept"]);
+    listed.extend(ids(after["moved"].as_array().unwrap(), "id"));
+    listed.sort();
+    assert_eq!(
+        listed,
+        sorted_strings(&sw["shared"]),
+        "{key}: kept and moved are the shared boxes"
+    );
+    let (b, a) = (bounds(before), bounds(after));
+    for id in sorted_strings(&after["kept"]) {
+        assert!(
+            (a[&id].0 - b[&id].0).abs() <= TOLERANCE && (a[&id].1 - b[&id].1).abs() <= TOLERANCE,
+            "{key}: {id} is listed as kept but moved"
+        );
+    }
+    for m in after["moved"].as_array().unwrap() {
+        let id = m["id"].as_str().unwrap();
+        let (dx, dy) = (a[id].0 - b[id].0, a[id].1 - b[id].1);
+        assert!(
+            dx.abs() > TOLERANCE || dy.abs() > TOLERANCE,
+            "{key}: {id} is listed as moved but did not"
+        );
+        assert!(
+            (m["dx"].as_f64().unwrap() - dx).abs() < 1e-2
+                && (m["dy"].as_f64().unwrap() - dy).abs() < 1e-2
+        );
+    }
+}
+
+#[test]
+fn switching_the_grouping_or_the_filter_keeps_the_places_it_reports() {
+    // Criterion 7: only `grouping` or only `filter` changed, `start: {carry: true}`: every box in both drawings keeps its place
+    // within the tolerance or is listed as moved; what is in one only is added or removed (the oracle's sets).
+    let mut table = Vec::new();
+    for key in expected("switch").as_object().unwrap().keys() {
+        let sw = &expected("switch")[key];
+        let before = open(sw["from"].as_str().unwrap());
+        let after = call(switch_request(&before, sw["to"].as_str().unwrap()));
+        assert_switch_like_the_oracle(&before, &after, key);
+        assert!(after["declined"].is_null(), "{key}: {}", after["declined"]);
+        let (k, m) = (
+            after["kept"].as_array().unwrap().len(),
+            after["moved"].as_array().unwrap().len(),
+        );
+        table.push(format!("{key}: kept {k} of {}", k + m));
+        // The same request gives the same answer.
+        assert_eq!(
+            after,
+            call(switch_request(&before, sw["to"].as_str().unwrap()))
+        );
+    }
+    eprintln!("{}", table.join("\n"));
+    // A filter that only adds members leaves every box where it was (the pins hold them; the added boxes are placed around them).
+    let before = open("byInstitution");
+    let after = call(switch_request(&before, "byInstitutionAll"));
+    assert!(
+        after["moved"].as_array().unwrap().is_empty(),
+        "{}",
+        after["moved"]
+    );
+    // Without `start.carry` the switch is a new layout: no kept, no moved.
+    let mut plain = switch_request(&before, "byInstitutionNoKnows");
+    plain.as_object_mut().unwrap().remove("start");
+    let plain = call(plain);
+    assert_eq!(plain["ok"], json!(true), "{plain}");
+    assert!(plain["kept"].is_null() && plain["moved"].is_null());
+    assert_resolved_like_the_oracle(&plain, "byInstitutionNoKnows");
+    // A different form (containers to lanes) cannot keep places by the local path: the answer says so, or the request is refused
+    // when the carry was required.
+    let lanes = call(switch_request(&before, "lanesByInstitution"));
+    assert_eq!(lanes["ok"], json!(true), "{lanes}");
+    assert!(
+        lanes["declined"].as_str().unwrap().contains("lanes"),
+        "{lanes}"
+    );
+    assert_resolved_like_the_oracle(&lanes, "lanesByInstitution");
+    let mut required = switch_request(&before, "lanesByInstitution");
+    required["start"] = json!({"carry": "required"});
+    let e = refused(required, |_| {});
+    assert!(e.contains("carry") && e.contains("lanes"), "{e}");
+}
+
+#[test]
+fn a_session_switches_its_lens_view_and_reports_what_it_kept() {
+    let mut session = session_with_people();
+    let first = run(
+        &mut session,
+        json!({"op": "lens", "lens": expected("byInstitution")["lens"].clone()}),
+    );
+    assert_eq!(first["ok"], json!(true), "{first}");
+    assert_eq!(first["lensVersion"], json!(1));
+    let second = run(
+        &mut session,
+        json!({"op": "lens", "lens": expected("byInstitutionAll")["lens"].clone(),
+               "start": {"carry": {"tolerance": TOLERANCE}}}),
+    );
+    assert_eq!(second["ok"], json!(true), "{second}");
+    assert_eq!(second["lensVersion"], json!(2));
+    assert_resolved_like_the_oracle(&second, "byInstitutionAll");
+    assert!(
+        second["moved"].as_array().unwrap().is_empty(),
+        "{}",
+        second["moved"]
+    );
+    assert_eq!(
+        second["kept"].as_array().unwrap().len(),
+        nodes(&first).len()
+    );
+    // A lens with a grouping switched, lanes to lanes.
+    let lanes = run(
+        &mut session,
+        json!({"op": "lens", "lens": expected("lanesByInstitution")["lens"].clone(),
+               "start": {"carry": true}}),
+    );
+    assert_eq!(lanes["ok"], json!(true), "{lanes}");
+    assert_resolved_like_the_oracle(&lanes, "lanesByInstitution");
+    let switched = run(
+        &mut session,
+        json!({"op": "lens", "lens": expected("lanesByKind")["lens"].clone(),
+               "start": {"carry": true}}),
+    );
+    assert_eq!(switched["ok"], json!(true), "{switched}");
+    assert_eq!(switched["lensVersion"], json!(4));
+    assert_resolved_like_the_oracle(&switched, "lanesByKind");
+    assert!(switched["kept"].is_array() && switched["moved"].is_array());
+    // Asking for the lens that is open again changes nothing (and, with carry, says every box was kept).
+    let again = run(
+        &mut session,
+        json!({"op": "lens", "lens": expected("lanesByKind")["lens"].clone(),
+               "start": {"carry": true}}),
+    );
+    assert_eq!(again["lensVersion"], json!(4));
+    assert!(again["moved"].as_array().unwrap().is_empty());
 }

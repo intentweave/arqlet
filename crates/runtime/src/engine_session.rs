@@ -4853,7 +4853,7 @@ impl EngineSession {
             ));
         }
         if let Some(toggle) = v.get("toggle").filter(|t| !t.is_null()) {
-            let id = toggle.as_str().ok_or("toggle must be the id of a group")?;
+            let how = crate::lens_render::collapse_of(toggle)?;
             let view = self
                 .lens_view
                 .as_mut()
@@ -4877,7 +4877,7 @@ impl EngineSession {
                 ));
             }
             let (carry, tolerance) = crate::lens_render::carry_of(v)?;
-            let (after, report) = crate::lens_render::toggle(view, id, carry, tolerance)?;
+            let (after, report) = crate::lens_render::toggle(view, &how, carry, tolerance)?;
             view.snapshot = after;
             return crate::lens_render::answer(
                 &view.snapshot,
@@ -4890,20 +4890,45 @@ impl EngineSession {
         }
         let def = crate::lens_render::lens_of(v, None)?;
         let resolved = crate::lens_render::resolve(self.current()?.whole_graph(), &def)?;
+        let (carry, tolerance) = crate::lens_render::carry_of(v)?;
         let unchanged = self
             .lens_view
             .as_ref()
             .is_some_and(|view| view.signature == resolved.signature);
+        let mut report = None;
         if unchanged {
             if let Some(view) = self.lens_view.as_mut() {
                 view.source_revision = revision;
+                // The same lens again: every box is where it was.
+                if carry != crate::lens_render::Carry::Off {
+                    report = Some(crate::lens_render::report_of(
+                        &view.snapshot,
+                        &view.snapshot,
+                        tolerance,
+                        None,
+                    )?);
+                }
             }
         } else {
             let version = self
                 .lens_view
                 .as_ref()
                 .map_or(1, |view| view.lens_version + 1);
-            self.lens_view = Some(crate::lens_render::view_of(resolved, version, revision)?);
+            let (view, made) = match self.lens_view.as_ref() {
+                // A switch of the open view: its places are carried where `start.carry` asks for it.
+                Some(prev) => {
+                    crate::lens_render::switch(prev, resolved, version, revision, carry, tolerance)?
+                }
+                None if carry != crate::lens_render::Carry::Off => {
+                    return Err(
+                        "start.carry names places to keep, and no lens view is open: ask for the lens without it first"
+                            .into(),
+                    )
+                }
+                None => (crate::lens_render::view_of(resolved, version, revision)?, None),
+            };
+            self.lens_view = Some(view);
+            report = made;
         }
         let view = self.lens_view.as_ref().ok_or("No lens view")?;
         crate::lens_render::answer(
@@ -4911,7 +4936,7 @@ impl EngineSession {
             Some((&view.groups, &view.dropped)),
             revision,
             view.lens_version,
-            None,
+            report,
             false,
         )
     }

@@ -614,6 +614,38 @@ was built, and where it differs from the sketches above:
   refusal of `patch` and the `behind` states), explicit `groups` with a layered lens, `ungrouped: "root"`, the opening budget (A14 item
   6), the memory cap's accounting of the lens view, the engine client's method.
 
+#### Built (step 2, 2026-12-13, provisional)
+
+Lanes, collapse in one request and switching with carry are built in part (`lens_render.rs`, tests `lens_render::`, oracle cases
+`lanes*`, `collapse*` and `switch` in `examples/lens/expected.json`, measurement `benchmarks/results/lens-switch-20261213.md`).
+
+- **Lanes:** `render: {strategy: "layered", as: "lanes"}` draws the resolved lens as a layered view with a transient memberships
+  dimension `lens` (ADR 0022, `groupingPriority: [{by: "lens", as: "lanes"}, {by: "parent"}]`) in the lens view's own graph; the
+  source graph and its snapshot are untouched. One lane per group, in the order of the group ids; the lane holds the primary members
+  and a reference box (`ref:<lane>:<node>`, kind `reference`, no edge) of every member with a further place. A nested grouping
+  inside lanes is not built (A4 does not ask for it): lanes take one grouping step, more is refused naming ADR 0022's limit, and
+  none is refused too. The answer's `render.as` is `lanes`; the bands are in `scene.membershipLanes`; edges are drawn between the
+  boxes as they are.
+- **Collapse in one request:** `toggle: {all: true}` collapses the top-level groups, `{all: false}` expands every collapsed group,
+  `{depth: n}` collapses the groups at level n and opens the shallower collapsed ones (n beyond the deepest level is refused),
+  `{ids: [...]}` toggles the list in the order given (a duplicate or a non-group is refused naming it). The toggles run one by one
+  in a fixed order (shallow before deep, then by id) and the answer is one scene equal to theirs, with one `layoutVersion` step and
+  the report (`kept`, `moved`, ...) of the whole request. `toggle: "<id>"` is unchanged.
+- **Lanes are not collapsed:** a `toggle` of any shape on a lanes lens is refused naming #727 (collapsible lanes need the pipeline
+  change of that issue).
+- **Switching with carry:** `start: {carry: true | "required" | {tolerance}}` with a different `grouping`/`filter`: in a session
+  the open view is switched (`lensVersion` advances; the same lens again answers every box kept); statelessly with `graph`, `lens`
+  and the previous answer's `snapshot`. The new derived graph is laid out with every box both drawings have under the same parent
+  pinned at its place (single-pass pins, ADR 0016; the pins are not kept in the snapshot). The answer reports `kept`, `moved`
+  (`dx`, `dy`), `added`, `removed` as for a toggle. A change of form (containers to lanes) cannot carry: the answer says
+  `declined` and why, and `"required"` refuses. **Measured: the guarantee is not met.** The 12-box fixture keeps all its boxes when
+  members are only added, but at 300 and 1000 persons the pins hold across the flow only and 0 to 25 of 376 to 1247 boxes keep
+  their place, and the switch costs about twice a fresh request. A patch of the difference into the lens snapshot (tried first)
+  lays the whole view out again and kept fewer. No cost below a new import is claimed (criterion 7 stays open); a layout that keeps
+  ranks, or the local path for a change of members, is the next lever.
+- **Not built:** restoring the places before a collapse when a group is expanded again (a re-expansion keeps the places of the
+  collapsed drawing, as in step 1); carry across forms; the rest of step 2's list is as in step 1's "Not built".
+
 ### A13. Open questions (decided 2026-12-13)
 
 All nine were decided as recommended; see A14.
