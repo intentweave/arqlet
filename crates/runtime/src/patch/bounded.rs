@@ -162,11 +162,11 @@ impl<'a> Src<'a> {
 }
 
 impl crate::content::Positions for Src<'_> {
-    fn node_id(&self, at: usize) -> &str {
-        self.node(at).id.as_str()
+    fn node_id(&self, at: usize) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(self.node(at).id.as_str())
     }
-    fn edge_id(&self, at: usize) -> &str {
-        self.edge(at).id.as_str()
+    fn edge_id(&self, at: usize) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Borrowed(self.edge(at).id.as_str())
     }
 }
 
