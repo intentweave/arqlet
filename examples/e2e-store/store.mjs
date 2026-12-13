@@ -28,6 +28,8 @@ CREATE INDEX entities_by_parent ON entities (parent, id);
 CREATE INDEX entities_by_kind ON entities (kind, id);
 CREATE INDEX relationships_by_source ON relationships (source, id);
 CREATE INDEX relationships_by_target ON relationships (target, id);
+-- The edges of a kind: the columns of the payload demand (a key of the edges of some kinds).
+CREATE INDEX relationships_by_kind ON relationships (kind, id);
 
 -- Every write to either table moves the revision by one: a cursor or a block of an older revision can be told from a current one.
 CREATE TRIGGER entities_insert AFTER INSERT ON entities BEGIN UPDATE meta SET value = value + 1 WHERE key = 'revision'; END;

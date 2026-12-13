@@ -110,3 +110,20 @@ export function assertScope(expected, {graph, boundary, boundaryCounts, stubs}, 
     assert.deepEqual(far, expected.stubs, `${label}: far ends of the cut are stubs`);
   }
 }
+
+/**
+ * The display fields (ADR 0049 section 3) a scene must carry once everything is loaded, from the graph the store was loaded from: per node and route
+ * of a kind the lens names, the keys with the element's value, `null` where it has none, and nothing missing. Elements of other kinds have no `fields`.
+ * Returns `{id: fields | undefined}` per side for the elements of `scene`.
+ */
+export function expectedFields(graph, fields, scene) {
+  const side = (elements, on, list) => {
+    const byId = new Map(graph[list].map(e => [e.id, e]));
+    return Object.fromEntries(elements.map(e => {
+      const keys = fields[on]?.[e.kind];
+      const element = byId.get(e.id);
+      return [e.id, keys && {values: Object.fromEntries(keys.map(key => [key, element[key] ?? null])), missing: []}];
+    }));
+  };
+  return {nodes: side(scene.nodes, 'nodes', 'nodes'), routes: side(scene.routes, 'edges', 'edges')};
+}

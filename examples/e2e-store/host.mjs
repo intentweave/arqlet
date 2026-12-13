@@ -4,13 +4,30 @@
 // `@arqlet/engine-client`, once over the store's adapter and once over `referenceBlocks` on the whole graph.
 import assert from 'node:assert/strict';
 import {createSession} from '../../packages/engine-client/session.js';
+import {queryWasmUrl} from '../../packages/engine-client/engine.js';
 import {generateGraph} from './generate.mjs';
 import {GraphStore} from './store.mjs';
-import {createAdapter} from './adapter.mjs';
+import {createAdapter, RESERVED} from './adapter.mjs';
 
-export async function openEngine() {
+/**
+ * The engine in hand. `query: true` asks for one with the operation `query` (a cargo feature, off by default): with
+ * `ARQLET_ENGINE=native` the native module as it is (it has the operation only when built with the feature), else the WASM module
+ * built with it (`arqlet-engine-query.wasm`, which `sh apps/playground/build.sh` builds). `queryCapable` says whether it runs queries.
+ */
+export async function openEngine({query = false} = {}) {
   const {loadEngine} = await import('../../packages/node/index.js');
-  return loadEngine({engine: process.env.ARQLET_ENGINE ?? 'auto'});
+  const engine = process.env.ARQLET_ENGINE ?? 'auto';
+  if (!query || engine === 'native') return loadEngine({engine});
+  return loadEngine({engine: 'wasm', wasmUrl: queryWasmUrl});
+}
+
+/** Whether `engine` answers the operation `query` on a session (it was built with the cargo feature `query`). */
+export async function queryCapable(engine) {
+  const session = createSession(engine);
+  try {
+    await session.import({nodes: [{id: 'a', kind: 'k', label: 'a'}], edges: []});
+    return (await session.query('MATCH (n) RETURN n.id')).ok === true;
+  } catch { return false; } finally { await session.close(); }
 }
 
 /** The store, the adapter and the graph the store was loaded from (what a scenario compares against, never read back from the store). */
@@ -23,6 +40,7 @@ export class World {
     this.adapter = createAdapter(this.store);
     this.demands = [];
     this.answers = [];
+    this.payloadDemands = [];
   }
 
   revision() { return this.store.revision(); }
@@ -45,6 +63,39 @@ export class World {
       if (answer.ok) this.answers.push(...answer.blocks);
       return tamper && answer.ok ? (tamper(answer, demand) ?? answer) : answer;
     };
+  }
+
+  /**
+   * What the host answers a payload demand with, from the store (`answerPayload`, under one transaction): `{ok, revision, set, loaded}`.
+   * Every demand is kept in `payloadDemands`.
+   */
+  servePayload(demand, {revision} = {}) {
+    this.payloadDemands.push(demand);
+    return this.adapter.answerPayload(demand, {revision});
+  }
+
+  /**
+   * The same answer from the graph the store was loaded from, without SQL: what `servePayload` must equal. A column is a key of the
+   * elements of its kinds or ids (an element without the key has no value and the key is not set); a row is every property that is
+   * not the model's own.
+   */
+  referencePayload(demand) {
+    const set = {nodes: {}, edges: {}};
+    for (const {on, key, kinds, ids} of demand.columns ?? []) {
+      for (const e of this.graph[on]) {
+        if (!(ids ? ids.includes(e.id) : kinds.includes(e.kind)) || e[key] === undefined) continue;
+        (set[on][e.id] ??= {})[key] = e[key];
+      }
+    }
+    const own = [...RESERVED, 'source', 'target'];
+    for (const on of ['nodes', 'edges']) {
+      for (const e of this.graph[on]) {
+        if (!(demand.rows?.[on] ?? []).includes(e.id)) continue;
+        const properties = Object.fromEntries(Object.entries(e).filter(([key]) => !own.includes(key)));
+        if (Object.keys(properties).length) set[on][e.id] = properties;
+      }
+    }
+    return {ok: true, revision: this.revision(), set, loaded: {columns: demand.columns ?? [], rows: {nodes: demand.rows?.nodes ?? [], edges: demand.rows?.edges ?? []}}};
   }
 
   /** `loadBlocks` over `referenceBlocks` of the whole graph at the store's revision. */
@@ -142,6 +193,24 @@ export async function capabilities(engine) {
     await session.openScopeWith({kind: 'neighbourhood', anchors: ['a'], hops: 0}, load, {revision: 1});
     return {earlyRefusal: (await session.expandScopeWith({at: ['a'], hops: 1, layout: 'defer'}, load, {storeRevision: 1})).ok === true};
   } finally { await session.close(); }
+}
+
+/**
+ * What the scene marks missing, as the engine's demand for it (`{columns, rows, round}`): per side and key, the elements that lack the
+ * key. The typed `session.scene({fields})` returns the scene only, so a host that asks the scene again after an eviction asks
+ * this way; the scope answers carry the engine's own demand (the scenarios check that the two agree).
+ */
+export function demandOfScene(scene, round = 0) {
+  const columns = new Map();
+  for (const [part, on] of [['nodes', 'nodes'], ['routes', 'edges']]) {
+    for (const e of scene[part]) for (const key of e.fields?.missing ?? []) {
+      const column = columns.get(`${on}\0${key}`) ?? {on, key, ids: []};
+      column.ids.push(e.id);
+      columns.set(`${on}\0${key}`, column);
+    }
+  }
+  const sorted = [...columns.values()].map(c => ({...c, ids: [...new Set(c.ids)].sort()})).sort((a, b) => (a.on + a.key < b.on + b.key ? -1 : 1));
+  return sorted.length ? {columns: sorted, rows: {nodes: [], edges: []}, round} : null;
 }
 
 /** The ids of the members and of the edges of a session, from an observation. */
