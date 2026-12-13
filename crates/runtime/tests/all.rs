@@ -6,6 +6,8 @@
 mod abstract_pipeline;
 #[path = "batch.rs"]
 mod batch;
+#[path = "binary_graph.rs"]
+mod binary_graph;
 #[path = "binary_snapshot.rs"]
 mod binary_snapshot;
 #[path = "bookmark.rs"]
