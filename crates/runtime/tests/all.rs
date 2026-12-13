@@ -238,6 +238,8 @@ mod scope_autopage;
 mod scope_evict;
 #[path = "scope_expand.rs"]
 mod scope_expand;
+#[path = "scope_golden.rs"]
+mod scope_golden;
 #[path = "scope_labels.rs"]
 mod scope_labels;
 #[path = "scope_lazy.rs"]
