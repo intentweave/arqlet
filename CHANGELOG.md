@@ -5,6 +5,19 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Behaviour change: a large scope is drawn coarse by default (#693, ADR 0051 section 6, provisional).** `openScope` with
+  `open: true` over a scope of 1,000 members or more now gets `liftEdges: true` and `levelOfDetail: {nodes: 1500}` unless the
+  request names those options (a present key wins: `liftEdges: false`, `levelOfDetail: null`, a budget of its own). The first scene of
+  such a lens has collapsed containers and weighted routes instead of every box and every edge; the answer carries
+  `scopeDefault: {members, threshold, liftEdges?, nodes?}` so a host can show "coarse" and offer the detail. To keep the old
+  drawing send `options: {liftEdges: false, levelOfDetail: null}`. `expandScope` and `refreshScope` follow the rule: a scope that grows
+  across the threshold (no `layout` named, no such option in the request or the session) is drawn again fresh with the default, and
+  a coarse scope's patches stay coarse; the applied defaults persist in the session's options. Fix: a fresh re-import of a scope
+  (`expandScope` or `refreshScope` with `layout: "fresh"`, or a refresh that is not a patch) used to start from the default options
+  and so dropped the session's other options (for example `selfLoopClearance`); it now starts from the session's options, the
+  request's `options` over them key by key. Scopes below 1,000 members and whole-graph imports are unchanged
+  (the default fingerprints are identical). The threshold and the budget are provisional and to be checked against real data.
+
 - **The query executor reads the index's CSR rows in place** (#314, provisional). A defaulted method on `GraphStore`,
   `edge_row(node, direction) -> Option<EdgeRow>` (a borrowed slice of edge ids plus the edge table), lets a store that
   keeps prebuilt rows for `Out` and `In` say so; `ModelStore` does (the CSR of `ModelIndex`, which a patch already carries over), and
