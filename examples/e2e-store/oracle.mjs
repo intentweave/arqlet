@@ -1,6 +1,6 @@
 // An independent oracle for the scope semantics of ADR 0043 (steps 1, 5a and 5b): a plain walk over the canonical graph the
 // store was loaded from, written without the engine and without the adapter. It computes the members of a scope, the edges among
-// them, and the cut (every edge with exactly one member end, once, with the member's side and the kind of end).
+// them, and the cut (every edge of a followed kind with exactly one member end, once, with the member's side and the kind of end).
 //
 //   const expected = expectedScope(world.graph, {kind: 'neighbourhood', anchors: ['a'], hops: 2});
 //   assertScope(expected, answer)   // answer: {graph: {nodes, edges}, boundary, boundaryCounts} of an open or expand
@@ -73,11 +73,15 @@ export function expectedScope(graph, scope) {
   const nodes = [...members].sort();
   const edges = [];
   const boundary = [];
+  // The cut holds the edges of the kinds the scope follows (#716): with `edgeTypes`, an edge of another kind across the cut is no
+  // open end; edges among members keep every kind.
+  const followed = scope.edgeTypes ?? scope.expand?.edgeTypes ?? null;
   for (const e of graph.edges) {
     const source = members.has(e.source);
     const target = e.target !== null && members.has(e.target);
     if (source && target) { edges.push(e.id); continue; }
     if (!source && !target) continue;
+    if (followed && !followed.includes(e.kind)) continue;
     const member = source ? e.source : e.target;
     const other = source ? e.target : e.source;
     const end = other === null ? 'noTarget' : ids.has(other) ? 'stub' : 'unresolved';

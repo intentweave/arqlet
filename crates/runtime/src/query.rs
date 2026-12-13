@@ -2350,6 +2350,10 @@ fn scoped_run(
         c["reasons"] = json!(["demandSize", "properties"]);
     }
     c["storeRevision"] = partial.store_revision.clone();
+    // A scope that follows some edge kinds only holds the edges of those kinds across its cut (#716): the rest were not read.
+    if let Some(kinds) = crate::scope::followed_kinds(&partial.scope) {
+        c["edgeTypes"] = json!(kinds);
+    }
     if c["page"]["next"].is_object() {
         c["page"]["next"]["storeRevision"] = partial.store_revision.clone();
     }

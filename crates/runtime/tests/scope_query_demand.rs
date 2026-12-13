@@ -308,6 +308,34 @@ fn the_demand_names_the_open_ends_the_run_read() {
     assert_eq!(got["completeness"]["complete"], true);
 }
 
+/// #716: a scope that follows only some edge kinds holds no boundary entry of the others, so a block that lists such an edge
+/// (every adjacency lists all kinds) is not a contradiction. The query reads the followed kinds only, and its completeness says
+/// which kinds those are.
+#[test]
+fn a_block_may_list_edges_of_kinds_the_scope_does_not_follow() {
+    let mut s = open_with(
+        json!({"kind": "neighbourhood", "anchors": ["b"], "hops": 0, "edgeTypes": ["calls"]}),
+    );
+    // `bc2` (owns, b to c) crosses the cut and is not followed; the blocks of b and c list it.
+    let (got, _) = demanding(
+        &mut s,
+        "MATCH (n {id: 'c'})-[r]-(m) RETURN r.id, m.id",
+        json!({}),
+        Host::default(),
+    );
+    assert_eq!(got["ok"], true, "{got}");
+    let ids: Vec<&str> = got["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[0].as_str().unwrap())
+        .collect();
+    assert!(!ids.contains(&"bc2"), "{got}");
+    assert!(ids.contains(&"bc1"), "{got}");
+    // The answer says the kinds outside `edgeTypes` were not read.
+    assert_eq!(got["completeness"]["edgeTypes"], json!(["calls"]), "{got}");
+}
+
 #[test]
 fn a_query_that_scans_says_the_rows_are_a_subset() {
     let mut full = full_session();

@@ -1443,26 +1443,6 @@
       {
         "boundary": [
           {
-            "direction": "in",
-            "edge": "ahub",
-            "end": "stub",
-            "kind": "owns",
-            "member": "hub",
-            "other": "a",
-            "source": "a",
-            "target": "hub"
-          },
-          {
-            "direction": "out",
-            "edge": "h4",
-            "end": "stub",
-            "kind": "uses",
-            "member": "hub",
-            "other": "n4",
-            "source": "hub",
-            "target": "n4"
-          },
-          {
             "direction": "out",
             "edge": "z3far",
             "end": "stub",
@@ -1476,28 +1456,16 @@
         "boundaryCounts": [
           {
             "count": 1,
-            "direction": "in",
-            "end": "stub",
-            "node": "hub"
-          },
-          {
-            "count": 1,
-            "direction": "out",
-            "end": "stub",
-            "node": "hub"
-          },
-          {
-            "count": 1,
             "direction": "out",
             "end": "stub",
             "node": "z3"
           }
         ],
         "completeness": {
-          "boundary": 3,
+          "boundary": 1,
           "complete": false,
           "reason": "frontier",
-          "stubs": 4
+          "stubs": 1
         },
         "graph": {
           "edges": [
@@ -1664,48 +1632,9 @@
               "in": "notLoaded",
               "out": "notLoaded"
             },
-            "id": "a",
-            "kind": "fn",
-            "label": "a",
-            "parentId": "m",
-            "reasons": [
-              "boundary"
-            ]
-          },
-          {
-            "adjacency": {
-              "in": "notLoaded",
-              "out": "notLoaded"
-            },
             "id": "far",
             "kind": "fn",
             "label": "far",
-            "parentId": null,
-            "reasons": [
-              "boundary"
-            ]
-          },
-          {
-            "adjacency": {
-              "in": "notLoaded",
-              "out": "notLoaded"
-            },
-            "id": "m",
-            "kind": "mod",
-            "label": "m",
-            "parentId": null,
-            "reasons": [
-              "ancestor"
-            ]
-          },
-          {
-            "adjacency": {
-              "in": "notLoaded",
-              "out": "notLoaded"
-            },
-            "id": "n4",
-            "kind": "fn",
-            "label": "n4",
             "parentId": null,
             "reasons": [
               "boundary"
