@@ -2643,7 +2643,7 @@ impl Run<'_> {
         row: &Row,
     ) -> Result<bool, QueryError> {
         if let Some(label) = label {
-            if self.store.node_label(node) != label {
+            if self.store.node_label(node) != label.as_str() {
                 return Ok(false);
             }
         }
@@ -2699,7 +2699,7 @@ impl Run<'_> {
         row: &Row,
         path: &[EdgeId],
     ) -> Result<bool, QueryError> {
-        if !x.types.is_empty() && !x.types.iter().any(|t| t == self.store.edge_type(edge)) {
+        if !x.types.is_empty() && !x.types.iter().any(|t| *self.store.edge_type(edge) == **t) {
             return Ok(false);
         }
         // A relationship is used once within the pattern of one MATCH, and once within a path.
@@ -3391,7 +3391,7 @@ impl Run<'_> {
             }
             Expr::HasLabel(x, label) => match self.eval(x, row)? {
                 Value::Null => Value::Null,
-                Value::Node(node) => Value::Bool(self.store.node_label(node) == label),
+                Value::Node(node) => Value::Bool(*self.store.node_label(node) == **label),
                 other => {
                     return Err(QueryError::runtime(format!(
                         "a {} has no label",
@@ -5272,8 +5272,8 @@ mod tests {
         fn node_count(&self) -> usize {
             3
         }
-        fn node_label(&self, node: NodeId) -> &str {
-            ["K", "K", "L"][node.0 as usize]
+        fn node_label(&self, node: NodeId) -> std::borrow::Cow<'_, str> {
+            std::borrow::Cow::from(["K", "K", "L"][node.0 as usize])
         }
         fn node_property(&self, node: NodeId, key: &str) -> Value {
             match (node.0, key) {
@@ -5286,8 +5286,8 @@ mod tests {
         fn edge_count(&self) -> usize {
             EDGES.len()
         }
-        fn edge_type(&self, edge: EdgeId) -> &str {
-            EDGES[edge.0 as usize].2
+        fn edge_type(&self, edge: EdgeId) -> std::borrow::Cow<'_, str> {
+            std::borrow::Cow::from(EDGES[edge.0 as usize].2)
         }
         fn edge_property(&self, edge: EdgeId, key: &str) -> Value {
             match key {
@@ -5979,8 +5979,8 @@ mod tests {
         fn node_count(&self) -> usize {
             self.nodes as usize
         }
-        fn node_label(&self, node: NodeId) -> &str {
-            ["K", "L"][node.0 as usize % 2]
+        fn node_label(&self, node: NodeId) -> std::borrow::Cow<'_, str> {
+            std::borrow::Cow::from(["K", "L"][node.0 as usize % 2])
         }
         fn node_property(&self, node: NodeId, key: &str) -> Value {
             match key {
@@ -6002,8 +6002,8 @@ mod tests {
         fn edge_count(&self) -> usize {
             self.edges.len()
         }
-        fn edge_type(&self, edge: EdgeId) -> &str {
-            ["R", "S"][edge.0 as usize % 2]
+        fn edge_type(&self, edge: EdgeId) -> std::borrow::Cow<'_, str> {
+            std::borrow::Cow::from(["R", "S"][edge.0 as usize % 2])
         }
         fn edge_property(&self, edge: EdgeId, key: &str) -> Value {
             match key {

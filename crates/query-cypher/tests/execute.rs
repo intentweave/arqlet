@@ -106,8 +106,8 @@ impl GraphStore for JsonStore {
     fn node_count(&self) -> usize {
         self.labels.len()
     }
-    fn node_label(&self, node: NodeId) -> &str {
-        &self.labels[node.0 as usize]
+    fn node_label(&self, node: NodeId) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::from(&self.labels[node.0 as usize])
     }
     fn node_property(&self, node: NodeId, key: &str) -> Value {
         self.props[node.0 as usize]
@@ -118,8 +118,8 @@ impl GraphStore for JsonStore {
     fn edge_count(&self) -> usize {
         self.edges.len()
     }
-    fn edge_type(&self, edge: EdgeId) -> &str {
-        &self.edges[edge.0 as usize].2
+    fn edge_type(&self, edge: EdgeId) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::from(&self.edges[edge.0 as usize].2)
     }
     fn edge_property(&self, edge: EdgeId, key: &str) -> Value {
         self.edges[edge.0 as usize]

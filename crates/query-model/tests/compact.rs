@@ -1,6 +1,6 @@
 //! (ADR 0048, stage 2, PR 2) The index of the query layer is generic over `GraphRead`; built over a `CompactGraph` it must be the
-//! one built over the flat lists, and answer every read alike. The flat form is the oracle. `ModelStore` (the `GraphStore`) needs
-//! `LendingRead`, which a compact list cannot give until PR 3, so it is not run here.
+//! one built over the flat lists, and answer every read alike. The flat form is the oracle. `ModelStore` (the `GraphStore`) over a
+//! compact graph runs the oracle cases in `fixtures.rs` (PR 3).
 use arqlet_model::compact::CompactGraph;
 use arqlet_model::{Graph, GraphPatch};
 use arqlet_query_model::{ModelIndex, Payload};
