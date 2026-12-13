@@ -127,3 +127,39 @@ export function expectedFields(graph, fields, scene) {
   };
   return {nodes: side(scene.nodes, 'nodes', 'nodes'), routes: side(scene.routes, 'edges', 'edges')};
 }
+
+/**
+ * The expected rows of a "reach" step plan (ADR 0052, proposed): a level-by-level walk over the graph the store was loaded from, written
+ * without SQL and without the adapter. A hop follows an edge of an allowed kind in the plan's direction to a node that exists (an unresolved
+ * or target-less edge is not walked). A node is a row at the least level a hop reaches it (a `from` node only if a hop reaches it); a node
+ * is walked from at its least level, `from` level included. Rows come in (level, id by UTF-8 bytes) order, filtered by `endKinds`.
+ * Returns `{rows: [{id, level, kind}], levels}`, `levels` being the deepest level before `endKinds` beyond the least `from` level.
+ */
+export function reachOracle(graph, plan) {
+  const kindOf = new Map(graph.nodes.map(n => [n.id, n.kind]));
+  const next = new Map();
+  for (const e of graph.edges) {
+    if (e.target === null || !kindOf.has(e.source) || !kindOf.has(e.target)) continue;
+    if (plan.types && !plan.types.includes(e.kind)) continue;
+    const [from, to] = plan.direction === 'out' ? [e.source, e.target] : [e.target, e.source];
+    next.set(from, [...next.get(from) ?? [], to]);
+  }
+  const walkedAt = new Map();   // id -> the least level it is walked from
+  for (const {id, level} of plan.from) if (kindOf.has(id)) walkedAt.set(id, Math.min(level, walkedAt.get(id) ?? level));
+  const reached = new Map();    // id -> the least level a hop reaches it
+  for (let level = 0; level < plan.hops; level++) {
+    const here = [...walkedAt].filter(([, at]) => at === level).map(([id]) => id);
+    for (const id of here) {
+      for (const to of next.get(id) ?? []) {
+        if (reached.has(to)) continue;           // reached at a level not above this one: levels go up
+        reached.set(to, level + 1);
+        if (!walkedAt.has(to) || walkedAt.get(to) > level + 1) walkedAt.set(to, level + 1);
+      }
+    }
+  }
+  const least = Math.min(...plan.from.map(f => f.level));
+  const all = [...reached].map(([id, level]) => ({id, level, kind: kindOf.get(id)}))
+    .sort((a, b) => a.level - b.level || Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
+  const rows = plan.endKinds ? all.filter(r => plan.endKinds.includes(r.kind)) : all;
+  return {rows, levels: all.length ? all[all.length - 1].level - least : 0};
+}
