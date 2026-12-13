@@ -8003,8 +8003,15 @@ fn place(
     );
     let reversals = ordering.reversals.clone();
     let pins = ordering.pins.clone();
-    let mut structural_input = placement_structure::Input::new(
-        parent, &children, graph, index, options, plans, &reversals,
+    let mut structural_input = placement_structure::Input::shared(
+        parent,
+        &children,
+        graph,
+        index,
+        options,
+        plans,
+        &reversals,
+        &mut ordering.structure.sets,
     );
     // Experimental (`isolatedGrid`): how far apart two ranks stand against two neighbours in a rank, from the children's
     // mean size and the spacings, so that the grid of unconnected children comes out about square.

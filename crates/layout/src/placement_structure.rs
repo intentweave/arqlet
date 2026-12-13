@@ -1,7 +1,8 @@
 //! Region structure is independent of node sizes, coordinates and channel gaps.
 use crate::{direction_for, layered_plan, GraphIndex};
 use arqlet_model::{Graph, LayoutOptions, Mode, Node};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::rc::Rc;
 
 type Links = BTreeSet<(crate::id::Id, crate::id::Id)>;
 
@@ -32,13 +33,31 @@ pub(crate) struct Input {
     track: u64,
     grid: u64,
     /// Only ancestor reversal decisions can change which border a crossing edge uses.
-    ancestors: Vec<BTreeSet<(String, String)>>,
+    /// Shared (`Sets`): a set is the same for all the areas below its ancestor, and an input is kept per area.
+    ancestors: Vec<Rc<BTreeSet<(String, String)>>>,
     /// Single pass (ADR 0017, amendment A3): what decides which edges cross the parent beside this area (`through_edges`):
     /// whether this area stands first or last in its rank in the parent's plan, and the parent's side nodes.
     through: Option<(bool, bool, Vec<String>)>,
 }
 
+/// The reversed-link sets that inputs share: equal sets are kept once, so that the inputs of the areas below an ancestor do not
+/// each hold a copy of it (a deep tree kept one copy per area and ancestor).
+#[derive(Default)]
+pub(crate) struct Sets(HashSet<Rc<BTreeSet<(String, String)>>>);
+
+impl Sets {
+    fn intern(&mut self, set: &BTreeSet<(String, String)>) -> Rc<BTreeSet<(String, String)>> {
+        if let Some(shared) = self.0.get(set) {
+            return shared.clone();
+        }
+        let shared = Rc::new(set.clone());
+        self.0.insert(shared.clone());
+        shared
+    }
+}
+
 impl Input {
+    #[cfg(test)]
     pub fn new(
         parent: Option<&str>,
         children: &[&Node],
@@ -47,6 +66,29 @@ impl Input {
         options: &LayoutOptions,
         plans: &layered_plan::LayeredPlans,
         reversals: &BTreeMap<String, BTreeSet<(String, String)>>,
+    ) -> Self {
+        Self::shared(
+            parent,
+            children,
+            graph,
+            index,
+            options,
+            plans,
+            reversals,
+            &mut Sets::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn shared(
+        parent: Option<&str>,
+        children: &[&Node],
+        graph: &Graph,
+        index: &GraphIndex<'_>,
+        options: &LayoutOptions,
+        plans: &layered_plan::LayeredPlans,
+        reversals: &BTreeMap<String, BTreeSet<(String, String)>>,
+        sets: &mut Sets,
     ) -> Self {
         let layered = options.layered_construction
             && matches!(
@@ -69,9 +111,10 @@ impl Input {
                 .and_then(|n| n.parent_id.as_deref());
             loop {
                 ancestors.push(
-                    layered_plan::reversed_links(plans, reversals, up.unwrap_or("<root>"))
-                        .cloned()
-                        .unwrap_or_default(),
+                    sets.intern(
+                        layered_plan::reversed_links(plans, reversals, up.unwrap_or("<root>"))
+                            .unwrap_or(&BTreeSet::new()),
+                    ),
                 );
                 up = match up {
                     Some(id) => index.node(id).and_then(|n| n.parent_id.as_deref()),
@@ -128,6 +171,7 @@ impl Input {
 #[derive(Default)]
 pub(crate) struct Memo {
     areas: BTreeMap<String, (Input, Plan)>,
+    pub sets: Sets,
     #[cfg(test)]
     pub disabled: bool,
 }
@@ -137,6 +181,7 @@ impl Memo {
     /// `placement_order::Memo::release_caches`.
     pub fn clear(&mut self) {
         self.areas = BTreeMap::new();
+        self.sets = Sets::default();
     }
 
     pub fn plan(
