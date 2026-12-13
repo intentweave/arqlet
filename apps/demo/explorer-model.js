@@ -31,10 +31,40 @@ export function membershipsOf(graph, relation) {
   return {id: relation.replace(/ /g, '-'), label: relation, groups};
 }
 
-/** The network with its people grouped by a relation, as containers or as swimlanes (`as`: `containers` or `lanes`): the whole extract, one import. */
-export function groupedImport(graph, relation, as, edgeLabels) {
-  const dimension = membershipsOf(graph, relation);
-  return importRequest({...graph, memberships: {dimensions: [dimension]}}, {options: {groupingPriority: [{by: dimension.id, as}, {by: 'parent'}], ...(edgeLabels ? {edgeLabels} : {})}});
+/** The network with its people grouped by a relation, as containers or as swimlanes (`as`: `containers` or `lanes`): the whole extract, one import.
+ *  `second` = {relation, mode} adds a second grouping (ADR 0022): `nested` makes its groups containers inside the first's (one dimension with
+ *  parent groups), `hulls` is a second dimension of lower priority (its groups held softly, drawn as outlines), `lanes` is a second dimension
+ *  as swimlanes (at most two lane criteria). */
+export function groupedImport(graph, relation, as, edgeLabels, second) {
+  const labels = edgeLabels ? {edgeLabels} : {};
+  if (!second?.relation) {
+    const dimension = membershipsOf(graph, relation);
+    return importRequest({...graph, memberships: {dimensions: [dimension]}}, {options: {groupingPriority: [{by: dimension.id, as}, {by: 'parent'}], ...labels}});
+  }
+  if (second.mode === 'nested') {
+    const dimension = nestedMemberships(graph, relation, second.relation);
+    return importRequest({...graph, memberships: {dimensions: [dimension]}}, {options: {groupingPriority: [{by: dimension.id, as: 'containers'}, {by: 'parent'}], ...labels}});
+  }
+  const first = membershipsOf(graph, relation), other = membershipsOf(graph, second.relation);
+  return importRequest({...graph, memberships: {dimensions: [first, other]}},
+    {options: {groupingPriority: [{by: first.id, as}, {by: other.id, as: second.mode === 'lanes' ? 'lanes' : 'containers'}, {by: 'parent'}], ...labels}});
+}
+
+// One dimension with parent groups: the groups of the first relation, and inside each the groups of the second relation among its members.
+// A person without a second-relation group stays in the first group itself; one without a first-relation group is not grouped.
+export function nestedMemberships(graph, relation, inner) {
+  const label = new Map(graph.nodes.map(n => [n.id, n.label]));
+  const innerOf = new Map();
+  for (const e of graph.edges.filter(x => x.kind === inner)) innerOf.set(e.source, [...new Set([...(innerOf.get(e.source) ?? []), e.target])]);
+  const outer = membershipsOf(graph, relation);
+  const groups = [];
+  for (const g of outer.groups) {
+    groups.push({id: g.id, label: g.label, members: g.members.filter(p => !innerOf.get(p)?.length)});
+    const children = new Map();
+    for (const p of g.members) for (const f of innerOf.get(p) ?? []) children.set(f, [...(children.get(f) ?? []), p]);
+    for (const [f, members] of [...children].sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1))) groups.push({id: `${g.id}/${f}`, label: label.get(f), parent: g.id, members: members.sort()});
+  }
+  return {id: `${relation}-then-${inner}`.replace(/ /g, '-'), label: `${relation}, then ${inner}`, groups};
 }
 
 /** The labels of the edges for the engine's `edgeLabels` option: per edge id `{text, width, height}`, the text the relation's name, the
@@ -121,16 +151,38 @@ export const aroundRequest = (anchor, hops, edgeTypes) => ({op: 'openScope', ope
 // relation are paths the host sends (`lensGroups`); `nodeBudget` is the number of roots (one per group and one per person without a group)
 // and `expand` names the groups that are open, so every other group is one shut disc with the count of the people it holds and the edges
 // lifted onto it. The aspects that are on decide the edge kinds of the people graph (the overview draws people and the edges among them).
-export function organicGroupIds(graph, lens) {
-  const groups = lensGroups(graph, lens);
-  const ids = [...new Set(Object.values(groups).flat().map(path => path[0].id))].sort();
-  const withoutGroup = graph.nodes.filter(n => n.kind === 'person' && !groups[n.id]).length;
-  return {ids, roots: ids.length + withoutGroup};
+// `inner` (optional) is a second lens: its groups become paths inside the first's (the overview nests groups by path).
+export function nestedPaths(graph, lens, inner) {
+  const base = lensGroups(graph, lens);
+  if (!inner) return base;
+  const label = new Map(graph.nodes.map(n => [n.id, n.label]));
+  const innerOf = new Map();
+  for (const e of graph.edges.filter(x => x.kind === inner.relation)) innerOf.set(e.source, [...new Set([...(innerOf.get(e.source) ?? []), e.target])].sort());
+  const groups = {};
+  for (const [person, paths] of Object.entries(base)) {
+    const fields = innerOf.get(person) ?? [];
+    groups[person] = fields.length ? paths.flatMap(([top]) => fields.map(f => [top, {id: `${top.id}/${f}`, label: label.get(f)}])) : paths;
+  }
+  return groups;
 }
-export function organicGroupRequest(graph, lens, aspects, on, {open, roots, carry}) {
+// The overview's graph: the people and the nodes of the other aspects that are on (award, field, work, discovery, institution), with the
+// edges of the aspects that are on. The nodes that are not in a group are roots beside the groups.
+export function overviewGraph(graph, aspects, on) {
   const hidden = new Set(hideSet(aspects, on, true).edgeKinds);
-  const people = peopleGraph({...graph, edges: graph.edges.filter(e => !hidden.has(e.kind))});
-  return {op: 'overview', graph: people, nodeBudget: roots, expand: [...open].sort(), edgeData: true, leafShape: 'box',
-    options: {communities: 0, groups: lensGroups(graph, lens), referenceEdges: 'attributed', boxWidth: 130, boxHeight: 24},
+  const kinds = new Set(['person', ...aspects.filter(a => on.has(a.id)).flatMap(a => a.nodeKinds)]);
+  const nodes = graph.nodes.filter(n => kinds.has(n.kind));
+  const ids = new Set(nodes.map(n => n.id));
+  return {defaultDirection: graph.defaultDirection, containerDirections: {}, nodes, edges: graph.edges.filter(e => !hidden.has(e.kind) && ids.has(e.source) && ids.has(e.target))};
+}
+export function organicGroupIds(graph, lens, aspects, on, inner) {
+  const groups = nestedPaths(graph, lens, inner);
+  const ids = [...new Set(Object.values(groups).flat().flat().map(step => step.id))].sort();
+  const tops = new Set(Object.values(groups).flat().map(path => path[0].id));
+  const shown = overviewGraph(graph, aspects, on).nodes;
+  return {ids, roots: tops.size + shown.filter(n => !groups[n.id]).length};
+}
+export function organicGroupRequest(graph, lens, aspects, on, {open, roots, carry, inner}) {
+  return {op: 'overview', graph: overviewGraph(graph, aspects, on), nodeBudget: roots, expand: [...open].sort(), edgeData: true, leafShape: 'box',
+    options: {communities: 0, groups: nestedPaths(graph, lens, inner), referenceEdges: 'attributed', boxWidth: 130, boxHeight: 24},
     ...(carry ? {start: {carry: true}} : {})};
 }

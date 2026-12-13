@@ -182,8 +182,9 @@ route one edge kind apart from another. The `octilinear` strategy on the same gr
   institution shows twice, as a box and as a container); a grouping is a property of the import, so switching one is a new layout
   (no box keeps its place) and each grouping costs one more import of the whole extract; the 15 employer lanes are 3,700 units
   tall; people without a group sit at the root outside every lane or container.
-- **On the page.** Network, "Grouping": by workplace, education, field or award, as containers or swimlanes. Not available with
-  the organic drawing.
+- **On the page.** Network, "Grouping": by workplace, education, field or award, as containers or swimlanes; the nodes of the other aspects (awards, fields,
+  works, discoveries) stand beside the containers and lanes, outside every group (30 award boxes with awards on, tested layered and organic); a second
+  grouping (GAPS 19). With the organic drawing see GAPS 18.
 - **Issue.** ADR 0022; #464 (multiple membership in lenses).
 
 ## 15. The organic drawing of the network
@@ -244,18 +245,45 @@ route one edge kind apart from another. The `octilinear` strategy on the same gr
 
 - **Wanted.** The organic drawing with the people grouped by workplace, field or award, as in the Lenses view, with the same aspects,
   popup and details, and groups that collapse.
-- **Engine today.** `overview` with the groups the host sends (`options.groups`, ADR 0034), `leafShape: "box"`, `nodeBudget` and `expand`: with
-  the budget set to the number of roots (one per group, one per person without a group) every group not named in `expand` is one shut disc,
-  and `cut.collapsed` and `cut.hidden` say which and how many people each holds; the edges are lifted onto shut discs and `edgeWeight`
-  is the count of the edges one stands for. With `start: {carry: true}` in a session the places of what stays are kept (opening one group:
-  47 of 47 other places identical, tested). A person in several groups is drawn once and as a reference in each other group.
-- **Not there.** No routes (straight lines between centres, through discs); no relation labels (`edgeLabels` is refused); only people and
-  the edges among them (the employer, award and field nodes are the groups, not drawn); the groups are the host's data, and collapse
-  is a budget trick (`nodeBudget` + `expand`), not a toggle: the page names the open groups in every request, and a budget smaller than the roots would gather
-  groups into an aggregate. The aspects' hide set does not apply: the page filters the edge kinds of the people graph itself.
+- **Engine today.** `overview` with the groups the host sends (`options.groups`, ADR 0034, a person's groups as paths, so a second grouping nests
+  by path), `leafShape: "box"`, `nodeBudget` and `expand`: with the budget set to the number of roots (one per top group, one per node without a
+  group) every group not named in `expand` is one shut disc, and `cut.collapsed` and `cut.hidden` say which and how many people each holds; the edges
+  are lifted onto shut discs and `edgeWeight` is the count of the edges one stands for. With `start: {carry: true}` in a session the places of what
+  stays are kept (opening one group: 47 of 47 other places identical, tested). A person in several groups is drawn once and as a reference in each
+  other group. Nodes that are in no group (the award, field, work and discovery nodes of the aspects that are on) are roots beside the groups, with
+  the edges to the people inside the groups (checked: awards on adds 30 boxes and 219 of 219 edges; all aspects 478 of 506 lines).
+- **Edges "missing" (owner report, checked on the live page and in Node).** With advisor and influence on, 45 of 45 edges are drawn (11 end on a
+  reference box in the other end's group). What looked missing was: (a) before this fix, every edge of another aspect, because the page sent the
+  overview a people-only graph (a page filter, GAPS 4); (b) **edges inside a shut group** are not drawn (`cut.edgesInside`; the status now says how
+  many); (c) **parallel edges are merged**: the overview keeps one edge per ordered pair of nodes, so an `employer` and an `educated at` edge between a
+  person and the same institution, or a `notable work` and a `field of work` edge to the same work, are drawn once (28 of 506 edges with all aspects
+  on, 20 employer and 8 notable work; one of 407 without the discoveries aspect: e500 beside e451). The layered scene draws every one (506 of
+  506). The page says "N not drawn because the overview keeps one edge per pair" in the status. Not worked around.
+- **Not there.** No routes (straight lines between centres, through discs); no relation labels (`edgeLabels` is refused); a node of the grouping
+  relation is both a group and, with "where they worked" on, a loose node beside it (GAPS 4); collapse is a budget trick (`nodeBudget` + `expand`),
+  not a toggle: the page names the open groups in every request, and a budget smaller than the roots would gather groups into an aggregate. The
+  hide set of the aspects does not apply to the overview: the page builds the graph of the aspects that are on itself.
 - **On the page.** Network, Drawing organic, a grouping chosen: the status and the controls say "Organic grouping via the overview". Group headers and shut
   discs are buttons (Enter, Space, `aria-expanded`); collapse all and expand all; labels are disabled. Provisional, like the overview.
-- **Issue.** #724 (organic in containers).
+- **Issue.** #724 (organic in containers). A real organic-in-containers layout would also give routes, labels and one drawing for both strategies.
+
+## 19. A second grouping (what the engine supports)
+
+- **Wanted.** Two groupings at once, for example workplace and field: nested (workplace, then field inside), or two dimensions with a priority.
+- **Engine today (layered, ADR 0022).** `memberships.dimensions` takes several dimensions and `groupingPriority` ranks them: the first criterion that
+  assigns a person owns it; later criteria hold it softly. Tried on the extract (employer, then field of work), all with 0 route ends off a box:
+  (a) **nested**: one dimension whose groups have a `parent` (host data): 15 workplace containers with 24 field containers inside them; a person
+  in several fields is in several children (soft, only the first holds the box); (b) **outlines**: employer as containers and field of work as a second dimension
+  `as: containers` gives `membershipHulls` outlines in pieces (18 outlines on 51 people), drawn by the viewer without fill; (c) **lanes**:
+  field of work as lanes next to employer containers (26 lanes), or two lane dimensions (a grid; at most two lane criteria); lanes first with
+  containers second also works (12 lanes, 5 containers). `holdMemberships: true` gave the same counts in one trial (not examined further).
+- **Not there.** (a) Nested containers are not a priority of two dimensions: the first dimension's containers do not contain the second's;
+  the page makes one dimension with parent groups (a person without a field stays in the workplace group, one without a workplace is not
+  grouped). (b) Lanes cannot be collapsed (GAPS 17), and nested groups collapse one by one. (c) Organic: the overview nests groups by path, so only
+  "nested" is offered there; no outlines and no lanes. (d) A person in several groups is owned by the first only (#464, multiple membership, open
+  for the layered drawing). (e) The groups themselves are host data (#711, group by relation: the engine does not group by a relation), and
+  an organic-in-containers layout is #724. The page offers nested, outlines and lanes for the second grouping in the layered drawing, nested in the organic one.
+- **Issue.** ADR 0022; #464, #711, #724. (#721 and #726 are named by the owner; I did not read them, so no claim is made about them.)
 
 ## What worked as wanted (for the record)
 

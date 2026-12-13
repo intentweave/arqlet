@@ -124,9 +124,9 @@ export async function explorerSmoke({dist, run}) {
   // --- Organic with groups = the engine's overview: groups open or shut, aggregated edges with counts, every edge end on a box or disc.
   for (const relation of ['employer', 'field of work']) {
     const lens = config.lenses.find(l => l.relation === relation);
-    const {ids: groupIds, roots} = model.organicGroupIds(graph, lens);
-    const sess = await run.openSession();
     const orgOn = new Set(['advisor', 'influence']);
+    const {ids: groupIds, roots} = model.organicGroupIds(graph, lens, config.aspects, orgOn);
+    const sess = await run.openSession();
     const all = await sess.run(model.organicGroupRequest(graph, lens, config.aspects, orgOn, {open: groupIds, roots, carry: false}));
     assert.ok(all.ok, `organic grouping ${relation}: ${all.error}`);
     const o = all.overview, kindOf = i => o.kinds[o.kind[i]];
@@ -155,6 +155,42 @@ export async function explorerSmoke({dist, run}) {
     // Same request again: identical places.
     const again = await sess.run(model.organicGroupRequest(graph, lens, config.aspects, orgOn, {open: [one], roots, carry: true}));
     assert.deepEqual([...again.overview.x], [...q.x], `${relation}: second run differs`);
+  }
+
+  // --- Other aspects' nodes beside groups, and second groupings.
+  {
+    const lens = config.lenses.find(l => l.relation === 'employer'), inner = config.lenses.find(l => l.relation === 'field of work');
+    const kindsOf = o => { const k = {}; o.ids.forEach((_, i) => { const n = o.kinds[o.kind[i]]; k[n] = (k[n] ?? 0) + 1; }); return k; };
+    for (const [name, aspectIds, innerLens] of [['awards', ['advisor', 'influence', 'awards'], null], ['all aspects', config.aspects.map(a => a.id), null], ['nested field, awards', ['advisor', 'influence', 'awards'], inner]]) {
+      const on = new Set(aspectIds);
+      const {ids, roots} = model.organicGroupIds(graph, lens, config.aspects, on, innerLens);
+      const sess = await run.openSession();
+      const req = model.organicGroupRequest(graph, lens, config.aspects, on, {open: ids, roots, carry: false, inner: innerLens});
+      const o = (await sess.run(req)).overview, k = kindsOf(o);
+      for (const kind of config.aspects.filter(a => on.has(a.id)).flatMap(a => a.nodeKinds)) assert.equal(k[kind], graph.nodes.filter(n => n.kind === kind).length, `${name}: ${kind} nodes beside the groups`);
+      assert.equal(k.person, persons.length, `${name}: every person once`);
+      const drawn = o.edges.length / 2;
+      // The overview keeps one edge per ordered pair of nodes: edges of different kinds between the same two nodes (an employer that is also where
+      // the person studied; a work that is also the field) are drawn once. The expected count is read from the data (GAPS 18).
+      const pairs = new Set(req.graph.edges.map(x => `${x.source}>${x.target}`));
+      assert.equal(drawn, pairs.size, `${name}: edges wanted ${req.graph.edges.length}, distinct pairs ${pairs.size}, drawn ${drawn}`);
+      const shut = await sess.run(model.organicGroupRequest(graph, lens, config.aspects, on, {open: [], roots, carry: true, inner: innerLens}));
+      assert.equal(kindsOf(shut.overview).award ?? 0, k.award ?? 0, `${name}: shut: awards still beside the groups`);
+      assert.ok(shut.overview.cut.collapsed.length > 10, `${name}: groups shut`);
+    }
+    // Layered second groupings: nested containers, outlines (soft second dimension), lanes; award nodes beside; every route end on a box.
+    const onAwards = model.hideSet(config.aspects, new Set(['advisor', 'influence', 'awards']), true);
+    for (const mode of ['nested', 'hulls', 'lanes']) {
+      const g = await run(model.groupedImport(graph, 'employer', 'containers', undefined, {relation: 'field of work', mode}));
+      assert.ok(g.ok, `second grouping ${mode}: ${g.error ?? g.message}`);
+      const f = await run(model.filterRequest(g.snapshot, onAwards));
+      const sc = (await run({op: 'scene', snapshot: f.snapshot})).scene;
+      assert.equal(sc.nodes.filter(n => n.kind === 'award').length, 30, `${mode}: award nodes beside the groups`);
+      assert.deepEqual(looseEnds(sc), [], `${mode}: a route ends off its box`);
+      if (mode === 'nested') assert.ok(sc.nodes.filter(n => n.container).length > 15, 'nested: containers inside containers');
+      if (mode === 'hulls') assert.ok((sc.membershipHulls ?? []).length > 5, 'hulls: outlines of the second dimension');
+      if (mode === 'lanes') assert.ok((sc.membershipLanes ?? []).length > 5, 'lanes: lanes of the second dimension');
+    }
   }
 
   const incident = (id, k) => graph.edges.filter(e => e.kind === k && e.source === id).map(e => e.target);
