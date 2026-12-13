@@ -119,6 +119,9 @@ pub struct EngineSession {
     /// Provisional (#318): the query store's index, kept while the source graph and the content stay as they are; see
     /// `crate::query::QueryCache`. Dropped by every request that is not known to leave both alone.
     query_cache: crate::query::QueryCache,
+    /// Provisional (ADR 0049 addendum, #726): the lens view of the operation `lens` (a layered drawing of a lens over the session's
+    /// graph), beside the snapshot and never in it. An import or a load drops it.
+    lens_view: Option<crate::lens_render::LensView>,
     /// Provisional (#693): whether the session's scope was opened with a choice of `liftEdges` (or `crossingEdges`) and of
     /// `levelOfDetail` (or `visibleNodeBudget`) named, `null` and `false` included, which the snapshot's options cannot say. A
     /// fresh re-import of the scope applies the default of a large scope only to what was never named.
@@ -1616,6 +1619,10 @@ impl EngineSession {
         if moves_revision(v["op"].as_str(), || v["action"].as_str().map(str::to_owned)) {
             self.overview.drop_results();
         }
+        // (#726) A session that starts again has no lens view; one that is written keeps it, behind its source.
+        if matches!(v["op"].as_str(), Some("import" | "load")) {
+            self.lens_view = None;
+        }
         if !keeps_weight(v["op"].as_str(), || v["action"].as_str().map(str::to_owned))
             || self.pending.is_some()
         {
@@ -3015,6 +3022,7 @@ impl EngineSession {
                 }
                 answer
             }
+            Some("lens") if v.get("graph").is_none() => self.lens_op(v),
             Some("digest") => Ok(crate::find::digest_on(self.current()?)),
             Some("compactBookmark") => crate::bookmark::compact_on(self.current()?, v),
             Some("readBookmark") => crate::bookmark::read_on(self.current()?, v),
@@ -3043,10 +3051,16 @@ impl EngineSession {
                 rest
             }
         };
-        rest + self.query_cache.heap_bytes() + self.batch_heap()
+        rest + self.query_cache.heap_bytes() + self.batch_heap() + self.lens_heap()
     }
 
     /// Provisional (#509): the open batch's overlay, outside the kept weight of the parts (a batch write changes it, not them).
+    fn lens_heap(&self) -> usize {
+        self.lens_view
+            .as_ref()
+            .map_or(0, crate::lens_render::LensView::heap_estimate)
+    }
+
     fn batch_heap(&self) -> usize {
         self.batch
             .as_ref()
@@ -3056,7 +3070,10 @@ impl EngineSession {
     /// `heap_estimate` made again from the session's parts, whatever was kept (tests).
     #[doc(hidden)]
     pub fn heap_estimate_fresh(&self) -> usize {
-        self.heap_estimate_rest() + self.query_cache.heap_bytes() + self.batch_heap()
+        self.heap_estimate_rest()
+            + self.query_cache.heap_bytes()
+            + self.batch_heap()
+            + self.lens_heap()
     }
 
     /// The parts of `heap_estimate` that only a request that is not `reads_only` changes.
@@ -4589,6 +4606,82 @@ impl EngineSession {
         lean.source_graph = None;
         lean.source_digest = Some(digest.clone());
         Ok(json!({"ok": true, "snapshot": lean, "lean": true, "sourceDigest": digest}))
+    }
+
+    /// Provisional (ADR 0049 addendum, #726): the operation `lens` of a session. Without `toggle` it draws the lens over the
+    /// session's graph (a view that is the same as before in structure keeps its places, its collapsed groups and its version;
+    /// otherwise the lens view is laid out again and its `lensVersion` advances); with `toggle` it collapses or expands a group of
+    /// the open view. `revision`, `lensVersion` and `layoutVersion` name what the host saw: another value is refused naming both.
+    fn lens_op(&mut self, v: &Value) -> Result<Value, String> {
+        let revision = self.current()?.revision;
+        let named = |key: &str| v.get(key).and_then(Value::as_u64);
+        if let Some(r) = named("revision").filter(|r| *r != revision) {
+            return Err(format!(
+                "Stale lens request: revision {r}, the source is at revision {revision}"
+            ));
+        }
+        if let Some(toggle) = v.get("toggle").filter(|t| !t.is_null()) {
+            let id = toggle.as_str().ok_or("toggle must be the id of a group")?;
+            let view = self
+                .lens_view
+                .as_mut()
+                .ok_or("No lens view is open: ask for the lens first")?;
+            if let Some(l) = named("lensVersion").filter(|l| *l != view.lens_version) {
+                return Err(format!(
+                    "Stale lens request: lensVersion {l}, the lens is at lensVersion {}",
+                    view.lens_version
+                ));
+            }
+            if let Some(l) = named("layoutVersion").filter(|l| *l != view.snapshot.layout_version) {
+                return Err(format!(
+                    "Stale lens request: layoutVersion {l}, the lens is at layoutVersion {}",
+                    view.snapshot.layout_version
+                ));
+            }
+            if view.source_revision != revision {
+                return Err(format!(
+                    "The lens view was drawn at revision {} and the source is at revision {revision}: ask for the lens again",
+                    view.source_revision
+                ));
+            }
+            let (carry, tolerance) = crate::lens_render::carry_of(v)?;
+            let (after, report) = crate::lens_render::toggle(view, id, carry, tolerance)?;
+            view.snapshot = after;
+            return crate::lens_render::answer(
+                &view.snapshot,
+                Some(&view.groups),
+                revision,
+                view.lens_version,
+                Some(report),
+                false,
+            );
+        }
+        let def = crate::lens_render::lens_of(v, None)?;
+        let resolved = crate::lens_render::resolve(self.current()?.whole_graph(), &def)?;
+        let unchanged = self
+            .lens_view
+            .as_ref()
+            .is_some_and(|view| view.signature == resolved.signature);
+        if unchanged {
+            if let Some(view) = self.lens_view.as_mut() {
+                view.source_revision = revision;
+            }
+        } else {
+            let version = self
+                .lens_view
+                .as_ref()
+                .map_or(1, |view| view.lens_version + 1);
+            self.lens_view = Some(crate::lens_render::view_of(resolved, version, revision)?);
+        }
+        let view = self.lens_view.as_ref().ok_or("No lens view")?;
+        crate::lens_render::answer(
+            &view.snapshot,
+            Some(&view.groups),
+            revision,
+            view.lens_version,
+            None,
+            false,
+        )
     }
 
     fn current(&self) -> Result<&Snapshot, String> {

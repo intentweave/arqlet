@@ -1,0 +1,706 @@
+//! Provisional (ADR 0049 addendum "a lens rendered with any layout", #726, step 1): the operation `lens`, with
+//! `render: {strategy: "layered", as: "containers"}`.
+//!
+//! A lens here is `{grouping?, filter?, render}`. It is evaluated in the order of the ADR: the filter drops nodes and edges, the
+//! grouping makes the group tree, and the rendering draws it. The result is one **resolved lens**: members, groups (ids, labels, the
+//! node a group stands for), the places of every member (a primary place and references) and the edges between members.
+//!
+//! The layered rendering reads the resolved lens as a graph of its own, the *derived graph*: the members as leaves, the groups as
+//! containers of kind `group`, a reference as a leaf of kind `reference` (`ref:<group id>:<node id>`, no edges), and the edges between
+//! members. It is laid out by the engine's ordinary import with `liftEdges` (so every edge joins two siblings and the local toggle
+//! of ADR 0037 can continue the drawing). The canonical graph is not touched, and a lens view is an ordinary layered snapshot of the
+//! derived graph.
+//!
+//! * `grouping` is an ordered list of steps, outermost first (later steps nest). `{by: "kind"}`: one group per node kind (id
+//!   `kind:<k>`, label the kind). `{by: {relation: <edge kind>, container: "source" | "target"}}`: the node at the `container` end of
+//!   the member's edges of that kind is the group, drawn once as a box with its own label, never also a leaf (id = node id, nested
+//!   `parentId/id`). A member without a value in a step is in the group `none:<step>`, labelled "No group". A member with several
+//!   values has one place per combination: the first (the step's order, then the id) is primary and owns the edges, the others are
+//!   references (ADR 0034 section 15).
+//! * `filter` is `{nodeKinds?, nodes?, edgeKinds?}`: it drops members and edges from the lens. A node that is the group of a step is
+//!   never dropped by it (to drop a group, drop its members or the relation).
+//!
+//! Hosts: `dispatch` answers the operation statelessly (`graph` or `snapshot` in the request, the lens snapshot in the answer); an
+//! `EngineSession` keeps the lens view (`LensView`) and answers `lens` from its source graph, with the versions of ADR 0049 A7.
+use crate::protocol::{handle, Edit, Request, Response};
+use arqlet_layout::communities::{
+    parse_reference, with_group_references, GroupStep, REFERENCE_KIND,
+};
+use arqlet_model::{Edge, Graph, Node, Snapshot};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The rendering strategies that are built. Any other is refused naming it (ADR 0049 A2 decision 4).
+pub const BUILT_STRATEGIES: [&str; 1] = ["layered"];
+
+const LENS_KEYS: [&str; 4] = ["grouping", "filter", "render", "groups"];
+
+enum Step {
+    Kind,
+    /// An edge kind and whether the group is the target end (else the source end).
+    Relation(String, bool),
+}
+
+#[derive(Default)]
+struct Filter {
+    node_kinds: BTreeSet<String>,
+    nodes: BTreeSet<String>,
+    edge_kinds: BTreeSet<String>,
+}
+
+struct Definition {
+    steps: Vec<Step>,
+    filter: Filter,
+}
+
+fn strings(value: &Value, what: &str) -> Result<BTreeSet<String>, String> {
+    value
+        .as_array()
+        .and_then(|a| a.iter().map(|s| s.as_str().map(String::from)).collect())
+        .ok_or_else(|| format!("Lens {what} must be a list of text"))
+}
+
+/// Reads and checks a lens definition against the graph. Every refusal names what is wrong.
+fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
+    let map = def
+        .as_object()
+        .ok_or("A lens must be an object {grouping?, filter?, render}")?;
+    if let Some(key) = map.keys().find(|k| !LENS_KEYS.contains(&k.as_str())) {
+        return Err(format!(
+            "The lens has the key {key}; the lens operation reads {{grouping?, filter?, render}}"
+        ));
+    }
+    if map.contains_key("groups") && map.contains_key("grouping") {
+        return Err("The lens gives both groups and grouping; give it in one place".into());
+    }
+    if map.contains_key("groups") {
+        return Err(
+            "The lens key groups is not built for the layered rendering yet; give grouping".into(),
+        );
+    }
+    let render = map.get("render").and_then(Value::as_object).ok_or(
+        "The lens has no render: the lens operation draws a lens with render {strategy, as}",
+    )?;
+    if let Some(key) = render
+        .keys()
+        .find(|k| !["strategy", "as"].contains(&k.as_str()))
+    {
+        return Err(format!(
+            "The lens render has the key {key}; it is {{strategy, as}}"
+        ));
+    }
+    let strategy = render
+        .get("strategy")
+        .and_then(Value::as_str)
+        .ok_or("The lens render needs a strategy")?;
+    let form = render.get("as").map_or(Ok("containers"), |a| {
+        a.as_str().ok_or("The lens render.as must be text")
+    })?;
+    if !["containers", "lanes"].contains(&form) {
+        return Err(format!(
+            "The lens render.as {form} is not containers or lanes"
+        ));
+    }
+    if form == "lanes" && strategy != "layered" {
+        return Err(format!(
+            "The lens render has strategy {strategy} with as lanes; lanes are bands of the layered rendering only"
+        ));
+    }
+    if !BUILT_STRATEGIES.contains(&strategy) {
+        return Err(format!(
+            "The lens render.strategy {strategy} is not built yet; built: {}",
+            BUILT_STRATEGIES.join(", ")
+        ));
+    }
+    if form == "lanes" {
+        return Err(
+            "The lens render.as lanes is not built yet (the next step); built: containers".into(),
+        );
+    }
+    let mut steps = Vec::new();
+    for (i, step) in map
+        .get("grouping")
+        .map_or(Ok(&Vec::new()), |g| {
+            g.as_array()
+                .ok_or("The lens grouping must be a list of steps")
+        })?
+        .iter()
+        .enumerate()
+    {
+        let step = step
+            .as_object()
+            .filter(|s| s.len() == 1 && s.contains_key("by"))
+            .ok_or_else(|| format!("Grouping step {i} must be {{by: ...}}"))?;
+        match &step["by"] {
+            Value::String(by) if by == "kind" => steps.push(Step::Kind),
+            Value::String(by) if by == "containment" => {
+                return Err(format!(
+                    "Grouping step {i}: by containment is not built yet; built: kind, relation"
+                ))
+            }
+            Value::Object(by) => {
+                if let Some(key) = by
+                    .keys()
+                    .find(|k| !["relation", "container"].contains(&k.as_str()))
+                {
+                    return Err(format!(
+                        "Grouping step {i}: by has the key {key}; it is {{relation, container}}"
+                    ));
+                }
+                let kind = by.get("relation").and_then(Value::as_str).ok_or_else(|| {
+                    format!("Grouping step {i}: by.relation must be an edge kind")
+                })?;
+                let target = match by.get("container").and_then(Value::as_str) {
+                    None | Some("target") => true,
+                    Some("source") => false,
+                    Some(other) => {
+                        return Err(format!(
+                            "Grouping step {i}: container {other} is not source or target"
+                        ))
+                    }
+                };
+                if !graph.edges.iter().any(|e| e.kind == kind) {
+                    return Err(format!(
+                        "Grouping step {i}: the graph has no edge of the relation kind {kind}"
+                    ));
+                }
+                steps.push(Step::Relation(kind.into(), target));
+            }
+            other => {
+                return Err(format!(
+                "Grouping step {i}: by {other} is not kind, containment or {{relation, container}}"
+            ))
+            }
+        }
+    }
+    let mut filter = Filter::default();
+    if let Some(f) = map.get("filter") {
+        let f = f.as_object().ok_or("The lens filter must be an object")?;
+        for (key, value) in f {
+            match key.as_str() {
+                "nodeKinds" => filter.node_kinds = strings(value, "filter.nodeKinds")?,
+                "nodes" => filter.nodes = strings(value, "filter.nodes")?,
+                "edgeKinds" => filter.edge_kinds = strings(value, "filter.edgeKinds")?,
+                "compact" => {
+                    return Err(
+                        "The lens filter has the key compact: a lens filter drops members and keeps no room, so compact is refused"
+                            .into(),
+                    )
+                }
+                other => {
+                    return Err(format!(
+                        "The lens filter has the key {other}; it is {{nodeKinds, nodes, edgeKinds}}"
+                    ))
+                }
+            }
+        }
+    }
+    Ok(Definition { steps, filter })
+}
+
+/// What a lens makes of a graph: the derived graph, the groups as the answer lists them, and a signature of both (a lens view
+/// changes its version when the signature does).
+pub(crate) struct Resolved {
+    pub derived: Graph,
+    pub groups: Vec<Value>,
+    pub signature: u64,
+}
+
+/// The pure evaluation (ADR 0049 A4): the same graph and lens give the same result on every platform and for every thread count.
+pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
+    let definition = parse(def, graph)?;
+    let by_id: BTreeMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    // Unresolved edges (no target, or an end the graph lacks) are left out before anything else.
+    let resolved: Vec<&Edge> = graph
+        .edges
+        .iter()
+        .filter(|e| {
+            by_id.contains_key(e.source.as_str())
+                && e.target.as_deref().is_some_and(|t| by_id.contains_key(t))
+        })
+        .collect();
+    let kept = |n: &Node| {
+        !definition.filter.node_kinds.contains(&n.kind) && !definition.filter.nodes.contains(&n.id)
+    };
+    // The group nodes of the relation steps, and each node's values per step (sorted by id, once each).
+    let mut values: Vec<BTreeMap<&str, BTreeSet<&str>>> = Vec::new();
+    let mut group_nodes: BTreeSet<&str> = BTreeSet::new();
+    for step in &definition.steps {
+        let mut per_node: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        if let Step::Relation(kind, target) = step {
+            for e in resolved.iter().filter(|e| &e.kind == kind) {
+                let (near, far) = match (target, e.target.as_deref()) {
+                    (true, Some(t)) => (e.source.as_str(), t),
+                    (false, Some(t)) => (t, e.source.as_str()),
+                    _ => continue,
+                };
+                if by_id.get(near).is_some_and(|n| kept(n)) {
+                    per_node.entry(near).or_default().insert(far);
+                    group_nodes.insert(far);
+                }
+            }
+        }
+        values.push(per_node);
+    }
+    let members: Vec<&Node> = graph
+        .nodes
+        .iter()
+        .filter(|n| kept(n) && !group_nodes.contains(n.id.as_str()))
+        .collect();
+    let member_ids: BTreeSet<&str> = members.iter().map(|n| n.id.as_str()).collect();
+
+    // The places of every member: the product of its values per step, the first step varying slowest.
+    let mut steps_of: BTreeMap<String, Vec<GroupStep>> = BTreeMap::new();
+    let mut others: BTreeMap<String, Vec<Vec<GroupStep>>> = BTreeMap::new();
+    let mut tree: BTreeMap<String, Value> = BTreeMap::new();
+    for member in &members {
+        let per_step: Vec<Vec<(String, String, Option<&str>)>> = definition
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(s, step)| match step {
+                Step::Kind => vec![(format!("kind:{}", member.kind), member.kind.clone(), None)],
+                Step::Relation(..) => match values[s].get(member.id.as_str()) {
+                    Some(far) => far
+                        .iter()
+                        .map(|f| (f.to_string(), by_id[f].label.clone(), Some(*f)))
+                        .collect(),
+                    None => vec![(format!("none:{s}"), "No group".to_string(), None)],
+                },
+            })
+            .collect();
+        if per_step.is_empty() {
+            continue;
+        }
+        let mut paths: Vec<Vec<GroupStep>> = Vec::new();
+        let mut index = vec![0usize; per_step.len()];
+        'combinations: loop {
+            let mut path: Vec<GroupStep> = Vec::new();
+            let mut parent: Option<String> = None;
+            for (s, &i) in index.iter().enumerate() {
+                let (id, label, of) = &per_step[s][i];
+                let full = match &parent {
+                    None => id.clone(),
+                    Some(p) => format!("{p}/{id}"),
+                };
+                tree.entry(full.clone()).or_insert_with(
+                    || json!({"id": full, "label": label, "parent": parent, "of": of}),
+                );
+                path.push((Some(full.clone()), label.clone()));
+                parent = Some(full);
+            }
+            paths.push(path);
+            // The next combination: the last step varies fastest.
+            let mut at = index.len();
+            loop {
+                if at == 0 {
+                    break 'combinations;
+                }
+                at -= 1;
+                index[at] += 1;
+                if index[at] < per_step[at].len() {
+                    break;
+                }
+                index[at] = 0;
+            }
+        }
+        let mut paths = paths.into_iter();
+        let first = paths.next().unwrap_or_default();
+        steps_of.insert(member.id.clone(), first);
+        let rest: Vec<Vec<GroupStep>> = paths.collect();
+        if !rest.is_empty() {
+            others.insert(member.id.clone(), rest);
+        }
+    }
+
+    // The derived graph: the members and the edges between them, then the groups and references.
+    let mut base = graph.shell();
+    // The lens's groups are the only containment of its drawing: a member's own container is not kept (`by: "containment"`, which
+    // would keep it as a step, is not built yet), so groups of one id are one box wherever their members came from.
+    base.nodes = members
+        .iter()
+        .map(|n| Node {
+            parent_id: None,
+            ..(*n).clone()
+        })
+        .collect();
+    base.edges = resolved
+        .iter()
+        .filter(|e| {
+            !definition.filter.edge_kinds.contains(&e.kind)
+                && member_ids.contains(e.source.as_str())
+                && e.target.as_deref().is_some_and(|t| member_ids.contains(t))
+        })
+        .map(|e| (*e).clone())
+        .collect();
+    let (derived, _) = with_group_references(&base, &steps_of, &others, false, false)?;
+    let groups: Vec<Value> = tree.into_values().collect();
+    let text = format!(
+        "{}{}{}",
+        serde_json::to_string(&groups).unwrap_or_default(),
+        derived
+            .nodes
+            .iter()
+            .map(|n| format!("{}>{:?}", n.id, n.parent_id))
+            .collect::<Vec<_>>()
+            .join(","),
+        derived
+            .edges
+            .iter()
+            .map(|e| format!("{}:{}>{:?}", e.id, e.source, e.target))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    Ok(Resolved {
+        derived,
+        groups,
+        signature: arqlet_model::ids::hash_id(&text),
+    })
+}
+
+/// A lens view: the layered snapshot of the derived graph, with what the answer lists besides the scene.
+pub struct LensView {
+    pub(crate) snapshot: Snapshot,
+    pub(crate) groups: Vec<Value>,
+    pub(crate) signature: u64,
+    pub(crate) lens_version: u64,
+    /// The source revision this view was derived at (a session's).
+    pub(crate) source_revision: u64,
+}
+
+impl LensView {
+    pub(crate) fn heap_estimate(&self) -> usize {
+        let s = &self.snapshot;
+        crate::memory::graph(&s.graph)
+            + crate::memory::boxes(&s.boxes)
+            + crate::memory::routes(&s.routes, s.routes.capacity())
+    }
+}
+
+fn import_options() -> Value {
+    json!({"liftEdges": true, "liftEdgesFrom": 0, "levelOfDetail": {}})
+}
+
+/// Lays the derived graph out: a layered snapshot with every group open.
+fn lay_out(resolved: &Resolved) -> Result<Snapshot, String> {
+    let limit = resolved.derived.nodes.len() as u64;
+    match handle(Request::Import {
+        graph: Box::new(resolved.derived.clone()),
+        limit: limit.max(1),
+        options: Some(import_options()),
+    }) {
+        Response::Snapshot(s) => Ok(*s),
+        Response::Error(e) => Err(e),
+        _ => Err("The layout of the lens gave no snapshot".into()),
+    }
+}
+
+/// Opens a lens view of `graph`. `lens_version` and `source_revision` are the caller's (a session counts them).
+pub(crate) fn open(
+    graph: &Graph,
+    def: &Value,
+    lens_version: u64,
+    source_revision: u64,
+) -> Result<LensView, String> {
+    view_of(resolve(graph, def)?, lens_version, source_revision)
+}
+
+/// The lens view of a resolved lens.
+pub(crate) fn view_of(
+    resolved: Resolved,
+    lens_version: u64,
+    source_revision: u64,
+) -> Result<LensView, String> {
+    Ok(LensView {
+        snapshot: lay_out(&resolved)?,
+        groups: resolved.groups,
+        signature: resolved.signature,
+        lens_version,
+        source_revision,
+    })
+}
+
+/// How a toggle treats the earlier places.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Carry {
+    /// No `start.carry`: the toggle is what the engine's own rule makes of it.
+    Off,
+    /// `carry: true`: the local toggle is tried; where it declines, the answer says so.
+    On,
+    /// `carry: "required"`: where the local toggle declines, the request is refused.
+    Required,
+}
+
+pub(crate) fn carry_of(v: &Value) -> Result<(Carry, f64), String> {
+    let start = match v.get("start") {
+        None | Some(Value::Null) => return Ok((Carry::Off, 0.)),
+        Some(Value::Object(s)) => s,
+        Some(_) => return Err("start must be an object".into()),
+    };
+    let (carry, own) = match start.get("carry") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => (Carry::Off, None),
+        Some(Value::Bool(true)) => (Carry::On, None),
+        Some(Value::String(s)) if s == "required" => (Carry::Required, None),
+        Some(Value::Object(o)) => (
+            Carry::On,
+            Some(
+                o.get("tolerance")
+                    .and_then(Value::as_f64)
+                    .ok_or("start.carry.tolerance must be a number")?,
+            ),
+        ),
+        Some(_) => return Err("start.carry must be true, \"required\" or {tolerance}".into()),
+    };
+    Ok((carry, own.unwrap_or(0.).max(0.)))
+}
+
+/// What a toggle did to the places: ids that kept their position (within the tolerance), ids that moved, and those that appeared
+/// or went.
+pub(crate) struct Report {
+    kept: Vec<String>,
+    moved: Vec<Value>,
+    added: Vec<String>,
+    removed: Vec<String>,
+    declined: Option<String>,
+}
+
+fn places(snapshot: &Snapshot) -> Result<BTreeMap<String, (f64, f64)>, String> {
+    let scene = crate::filter::scene_of(snapshot)?;
+    Ok(scene
+        .nodes
+        .iter()
+        .map(|n| (n.node.id.clone(), (n.bounds.x, n.bounds.y)))
+        .collect())
+}
+
+/// The toggle of one group of the lens view. Refusals name both values of a stale version, and the id of what is not a group.
+pub(crate) fn toggle(
+    view: &LensView,
+    id: &str,
+    carry: Carry,
+    tolerance: f64,
+) -> Result<(Snapshot, Report), String> {
+    let is_group = view
+        .snapshot
+        .whole_graph()
+        .nodes
+        .iter()
+        .any(|n| n.id == id && n.kind == "group");
+    if !is_group {
+        return Err(format!(
+            "{id} is not a group of the lens: only a group can be toggled"
+        ));
+    }
+    let mut from = view.snapshot.clone();
+    let (local, widen, auto) = (
+        from.options.local_toggle,
+        from.options.local_toggle_widen,
+        from.options.local_toggle_auto,
+    );
+    if carry != Carry::Off {
+        from.options.local_toggle = true;
+        from.options.local_toggle_widen = true;
+    } else {
+        from.options.local_toggle = false;
+        from.options.local_toggle_auto = false;
+    }
+    let revision = from.revision;
+    let layout = from.layout_version;
+    let mut after = match handle(Request::Toggle {
+        on: Edit {
+            snapshot: Box::new(from),
+            expected_revision: revision,
+            expected_layout_version: layout,
+        },
+        node_id: id.into(),
+    }) {
+        Response::Snapshot(s) => *s,
+        Response::Error(e) => return Err(e),
+        _ => return Err("The toggle gave no snapshot".into()),
+    };
+    // The options of the view are those it had; only this request changed them.
+    after.options.local_toggle = local;
+    after.options.local_toggle_widen = widen;
+    after.options.local_toggle_auto = auto;
+    let declined = after
+        .layout_diagnostics
+        .iter()
+        .find(|d| d.starts_with("Local toggle declined"))
+        .cloned();
+    if carry == Carry::Required {
+        if let Some(reason) = &declined {
+            return Err(format!(
+                "carry was required and the toggle of {id} did not keep the places: {reason}"
+            ));
+        }
+    }
+    let (was, now) = (places(&view.snapshot)?, places(&after)?);
+    let mut report = Report {
+        kept: Vec::new(),
+        moved: Vec::new(),
+        added: now
+            .keys()
+            .filter(|k| !was.contains_key(*k))
+            .cloned()
+            .collect(),
+        removed: was
+            .keys()
+            .filter(|k| !now.contains_key(*k))
+            .cloned()
+            .collect(),
+        declined: if carry == Carry::Off { None } else { declined },
+    };
+    for (key, (x, y)) in &now {
+        let Some((px, py)) = was.get(key) else {
+            continue;
+        };
+        let (dx, dy) = (x - px, y - py);
+        if dx.abs() <= tolerance && dy.abs() <= tolerance {
+            report.kept.push(key.clone());
+        } else {
+            report
+                .moved
+                .push(json!({"id": key, "dx": round(dx), "dy": round(dy)}));
+        }
+    }
+    Ok((after, report))
+}
+
+fn round(x: f64) -> f64 {
+    (x * 1000.).round() / 1000.
+}
+
+/// The references of a lens snapshot, as the answer lists them (by id).
+fn references_of(snapshot: &Snapshot) -> Vec<Value> {
+    let mut out: Vec<(String, Value)> = snapshot
+        .whole_graph()
+        .nodes
+        .iter()
+        .filter(|n| n.kind == REFERENCE_KIND)
+        .filter_map(|n| {
+            let (_, of) = parse_reference(&n.id)?;
+            Some((
+                n.id.clone(),
+                json!({"id": n.id, "of": of, "group": n.parent_id}),
+            ))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.into_iter().map(|(_, v)| v).collect()
+}
+
+/// The answer of the operation: versions, the form drawn, the collapsed groups, groups and references, the scene, and what a toggle
+/// kept. `groups` is the view's own list (a stateless toggle has none to give).
+pub(crate) fn answer(
+    snapshot: &Snapshot,
+    groups: Option<&[Value]>,
+    revision: u64,
+    lens_version: u64,
+    report: Option<Report>,
+    with_snapshot: bool,
+) -> Result<Value, String> {
+    let scene = crate::filter::scene_of(snapshot)?;
+    let mut out = Map::new();
+    out.insert("ok".into(), json!(true));
+    out.insert("revision".into(), json!(revision));
+    out.insert("lensVersion".into(), json!(lens_version));
+    out.insert("layoutVersion".into(), json!(snapshot.layout_version));
+    out.insert(
+        "render".into(),
+        json!({"strategy": "layered", "as": "containers", "form": "layered"}),
+    );
+    out.insert("collapsedIds".into(), json!(snapshot.collapsed_ids));
+    if let Some(groups) = groups {
+        out.insert("groups".into(), json!(groups));
+    }
+    out.insert("references".into(), json!(references_of(snapshot)));
+    if let Some(r) = report {
+        out.insert("kept".into(), json!(r.kept));
+        out.insert("moved".into(), json!(r.moved));
+        out.insert("added".into(), json!(r.added));
+        out.insert("removed".into(), json!(r.removed));
+        if let Some(d) = r.declined {
+            out.insert("declined".into(), json!(d));
+        }
+    }
+    out.insert(
+        "scene".into(),
+        serde_json::to_value(scene).map_err(|e| e.to_string())?,
+    );
+    if with_snapshot {
+        out.insert(
+            "snapshot".into(),
+            serde_json::to_value(snapshot).map_err(|e| e.to_string())?,
+        );
+    }
+    Ok(Value::Object(out))
+}
+
+fn named(v: &Value, key: &str) -> Option<u64> {
+    v.get(key).and_then(Value::as_u64)
+}
+
+/// The lens a request names or gives: an object, or the name of one of the request's `lenses`.
+pub(crate) fn lens_of(v: &Value, known: Option<&BTreeMap<String, Value>>) -> Result<Value, String> {
+    match v.get("lens") {
+        Some(def @ Value::Object(_)) => Ok(def.clone()),
+        Some(Value::String(name)) => v
+            .get("lenses")
+            .and_then(|l| l.get(name))
+            .or_else(|| known.and_then(|k| k.get(name)))
+            .cloned()
+            .ok_or_else(|| format!("The lens {name} is not among the lenses")),
+        _ => Err(
+            "The lens operation needs a lens (an object, or the name of one of the lenses)".into(),
+        ),
+    }
+}
+
+/// The stateless operation: `{op: "lens", graph, lens}` opens a lens view of the graph and answers with its snapshot;
+/// `{op: "lens", snapshot, toggle}` toggles a group of such a snapshot. Stale `revision` or `layoutVersion` is refused naming both.
+pub(crate) fn lens_response(v: &Value) -> Value {
+    let result = (|| -> Result<Value, String> {
+        if let Some(raw) = v.get("snapshot").filter(|s| !s.is_null()) {
+            let snapshot: Snapshot =
+                serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+            let id = v
+                .get("toggle")
+                .and_then(Value::as_str)
+                .ok_or("A lens snapshot is changed with toggle: the id of a group")?;
+            if let Some(r) = named(v, "revision").filter(|r| *r != snapshot.revision) {
+                return Err(format!(
+                    "Stale lens request: revision {r}, the lens is at revision {}",
+                    snapshot.revision
+                ));
+            }
+            if let Some(l) = named(v, "layoutVersion").filter(|l| *l != snapshot.layout_version) {
+                return Err(format!(
+                    "Stale lens request: layoutVersion {l}, the lens is at layoutVersion {}",
+                    snapshot.layout_version
+                ));
+            }
+            let (carry, tolerance) = carry_of(v)?;
+            let view = LensView {
+                lens_version: 1,
+                source_revision: snapshot.revision,
+                signature: 0,
+                groups: Vec::new(),
+                snapshot,
+            };
+            let (after, report) = toggle(&view, id, carry, tolerance)?;
+            return answer(&after, None, after.revision, 1, Some(report), true);
+        }
+        let graph = crate::overview::graph_of(v)?;
+        let def = lens_of(v, None)?;
+        let view = open(&graph, &def, 1, 1)?;
+        answer(
+            &view.snapshot,
+            Some(&view.groups),
+            view.snapshot.revision,
+            1,
+            None,
+            true,
+        )
+    })();
+    result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
+}

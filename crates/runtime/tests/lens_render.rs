@@ -1,0 +1,615 @@
+//! ADR 0049 addendum (#726), step 1, provisional: the operation `lens` with `render: {strategy: "layered", as: "containers"}`.
+//! Requests and answers through `dispatch` (stateless: the graph in the request, the lens snapshot in the answer) and through a
+//! session (the lens view lives in the session, versions and stale checks as A7). The expected answers are those of the
+//! independent oracle (`examples/lens/oracle.py` computes `examples/lens/expected.json` from `people.json`; the engine's code takes
+//! no part in it). Criteria of A11 covered: 1, 2, 5 (toggle keeps places, within a first tolerance), 8 (the refusals of the
+//! operation itself), 9 (stale), 12 (the other operations unchanged). The patch refusal of a lens view, collapse all, lanes,
+//! switching renderings and partial graphs are later steps.
+use arqlet_runtime::dispatch;
+use arqlet_runtime::engine_session::EngineSession;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+const PEOPLE: &str = include_str!("../../../examples/lens/people.json");
+const EXPECTED: &str = include_str!("../../../examples/lens/expected.json");
+
+fn people() -> Value {
+    serde_json::from_str(PEOPLE).unwrap()
+}
+
+fn expected(name: &str) -> Value {
+    let all: Value = serde_json::from_str(EXPECTED).unwrap();
+    all[name].clone()
+}
+
+fn call(request: Value) -> Value {
+    serde_json::from_str(&dispatch(&request.to_string())).unwrap()
+}
+
+fn open_request(name: &str) -> Value {
+    json!({"op": "lens", "graph": people(), "lens": expected(name)["lens"].clone()})
+}
+
+fn open(name: &str) -> Value {
+    let answer = call(open_request(name));
+    assert_eq!(answer["ok"], json!(true), "{name}: {answer}");
+    answer
+}
+
+fn ids(values: &[Value], key: &str) -> BTreeSet<String> {
+    values
+        .iter()
+        .map(|v| v[key].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn nodes(answer: &Value) -> &Vec<Value> {
+    answer["scene"]["nodes"].as_array().unwrap()
+}
+
+/// The scene's boxes in absolute coordinates, by id.
+fn bounds(answer: &Value) -> BTreeMap<String, (f64, f64, f64, f64)> {
+    nodes(answer)
+        .iter()
+        .map(|n| {
+            let b = &n["bounds"];
+            let f = |k: &str| b[k].as_f64().unwrap();
+            (
+                n["id"].as_str().unwrap().to_string(),
+                (f("x"), f("y"), f("width"), f("height")),
+            )
+        })
+        .collect()
+}
+
+/// The routes as the oracle states edges: (source, target) with the number of edges they stand for.
+fn route_counts(answer: &Value) -> BTreeMap<(String, String), usize> {
+    let mut out = BTreeMap::new();
+    for r in answer["scene"]["routes"].as_array().unwrap() {
+        let key = (
+            r["source"].as_str().unwrap().to_string(),
+            r["target"].as_str().unwrap().to_string(),
+        );
+        *out.entry(key.clone()).or_insert(0) += r["weight"].as_u64().unwrap_or(1) as usize;
+        // A route of lifted edges that also stands for edges the other way says how many (`backWeight`).
+        if let Some(back) = r["backWeight"].as_u64().filter(|b| *b > 0) {
+            *out.entry((key.1, key.0)).or_insert(0) += back as usize;
+        }
+    }
+    out
+}
+
+fn oracle_counts(side: &Value) -> BTreeMap<(String, String), usize> {
+    side["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                (
+                    e["source"].as_str().unwrap().to_string(),
+                    e["target"].as_str().unwrap().to_string(),
+                ),
+                e["weight"].as_u64().unwrap() as usize,
+            )
+        })
+        .collect()
+}
+
+/// What the oracle says of members, groups, places and references, checked on an answer's scene and lists.
+fn assert_resolved_like_the_oracle(answer: &Value, name: &str) {
+    let want = expected(name);
+    let scene_nodes = nodes(answer);
+    let by_id: BTreeMap<&str, &Value> = scene_nodes
+        .iter()
+        .map(|n| (n["id"].as_str().unwrap(), n))
+        .collect();
+    assert_eq!(by_id.len(), scene_nodes.len(), "every id once: {name}");
+    // Containers are exactly the oracle's groups; leaves are its members and references.
+    let group_ids = ids(want["groups"].as_array().unwrap(), "id");
+    let containers: BTreeSet<String> = scene_nodes
+        .iter()
+        .filter(|n| n["container"] == json!(true))
+        .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(containers, group_ids, "{name}: containers");
+    let leaves: BTreeSet<String> = scene_nodes
+        .iter()
+        .filter(|n| n["container"] == json!(false))
+        .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect();
+    let mut want_leaves: BTreeSet<String> = want["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_str().unwrap().to_string())
+        .collect();
+    want_leaves.extend(ids(want["references"].as_array().unwrap(), "id"));
+    assert_eq!(leaves, want_leaves, "{name}: leaves");
+    // Labels and nesting of the groups; a group is one box with its node's label, never also a leaf.
+    for g in want["groups"].as_array().unwrap() {
+        let node = by_id[g["id"].as_str().unwrap()];
+        assert_eq!(node["label"], g["label"], "{name}: label of {g}");
+        assert_eq!(node["parentId"], g["parent"], "{name}: parent of {g}");
+    }
+    // Every member sits in its primary place; every reference in its group, with the label of the member.
+    for (member, places) in want["places"].as_object().unwrap() {
+        assert_eq!(
+            by_id[member.as_str()]["parentId"],
+            places[0],
+            "{name}: place of {member}"
+        );
+    }
+    for r in want["references"].as_array().unwrap() {
+        let node = by_id[r["id"].as_str().unwrap()];
+        assert_eq!(node["kind"], json!("reference"));
+        assert_eq!(node["parentId"], r["group"]);
+        assert_eq!(node["label"], by_id[r["of"].as_str().unwrap()]["label"]);
+    }
+    // The answer names the references (`of` the member) and the groups with the node each stands for.
+    assert_eq!(
+        answer["references"], want["references"],
+        "{name}: references"
+    );
+    let groups: BTreeMap<String, Value> = answer["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| (g["id"].as_str().unwrap().to_string(), g.clone()))
+        .collect();
+    assert_eq!(
+        groups.keys().cloned().collect::<BTreeSet<_>>(),
+        group_ids,
+        "{name}: group list"
+    );
+    for g in want["groups"].as_array().unwrap() {
+        let got = &groups[g["id"].as_str().unwrap()];
+        assert_eq!(got["of"], g["of"], "{name}: of {g}");
+        assert_eq!(got["parent"], g["parent"], "{name}: parent {g}");
+    }
+    // The edges as drawn between boxes (lifted to the outermost containers they differ in), against the oracle.
+    assert_eq!(
+        route_counts(answer),
+        oracle_counts(&want["open"]),
+        "{name}: edges"
+    );
+    assert_eq!(
+        answer["scene"]["conflicts"]
+            .as_array()
+            .map_or(0, |c| c.len()),
+        0,
+        "{name}: no conflicts"
+    );
+}
+
+#[test]
+fn by_relation_draws_the_oracles_members_groups_and_references() {
+    // Criterion 1: grouping by the workplace, the awards filtered out.
+    let answer = open("byInstitution");
+    assert_resolved_like_the_oracle(&answer, "byInstitution");
+    assert_eq!(
+        answer["render"],
+        json!({"strategy": "layered", "as": "containers", "form": "layered"})
+    );
+    assert!(answer["collapsedIds"].as_array().unwrap().is_empty());
+    assert!(nodes(&answer).iter().all(|n| n["kind"] != json!("award")));
+    // i1 once, with the label of the node i1, as a container (no leaf i1); p1 has a place in i2 as a reference.
+    let i1: Vec<&Value> = nodes(&answer).iter().filter(|n| n["id"] == "i1").collect();
+    assert_eq!(i1.len(), 1);
+    assert_eq!(i1[0]["label"], json!("Acme Lab"));
+    assert_eq!(i1[0]["container"], json!(true));
+    assert_eq!(answer["references"].as_array().unwrap().len(), 1);
+    assert_eq!(answer["references"][0]["of"], json!("p1"));
+    // The group with no member of the relation is named, labelled "No group".
+    let none = nodes(&answer).iter().find(|n| n["id"] == "none:0").unwrap();
+    assert_eq!(none["label"], json!("No group"));
+    // The scene is a valid drawing: no node of the snapshot has an issue, every route runs between its ends' boxes.
+    assert_eq!(
+        answer["snapshot"]["geometryIssues"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn nested_groupings_give_the_oracles_tree_without_a_priority() {
+    // Criterion 2: workplace, then award, as nested containers.
+    let answer = open("byInstitutionAndAward");
+    assert_resolved_like_the_oracle(&answer, "byInstitutionAndAward");
+    let want_ids: Vec<&str> = vec![
+        "i1",
+        "i1/a1",
+        "i1/a2",
+        "i2",
+        "i2/a1",
+        "i2/none:1",
+        "none:0",
+        "none:0/none:1",
+    ];
+    let got: BTreeSet<String> = answer["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(got, want_ids.iter().map(|s| s.to_string()).collect());
+    // p1 is primary in i1/a1 and has its reference in i2/a1; the reference id escapes ":" and keeps "/".
+    let p1 = nodes(&answer).iter().find(|n| n["id"] == "p1").unwrap();
+    assert_eq!(p1["parentId"], json!("i1/a1"));
+    assert_eq!(answer["references"][0]["id"], json!("ref:i2/a1:p1"));
+    assert_eq!(answer["references"][0]["group"], json!("i2/a1"));
+}
+
+#[test]
+fn grouping_by_kind_and_then_by_relation() {
+    assert_resolved_like_the_oracle(&open("byKind"), "byKind");
+    let answer = open("byKindThenInstitution");
+    assert_resolved_like_the_oracle(&answer, "byKindThenInstitution");
+    // The id of a reference escapes the colon of the group id.
+    assert_eq!(
+        answer["references"][0]["id"],
+        json!("ref:kind\\:person/i2:p1")
+    );
+    // Dropping an edge kind leaves no route of it.
+    let plain = open("byInstitutionNoKnows");
+    assert_resolved_like_the_oracle(&plain, "byInstitutionNoKnows");
+    assert!(plain["scene"]["routes"].as_array().unwrap().is_empty());
+}
+
+fn toggle_request(lens: &Value, id: &str, extra: Value) -> Value {
+    let mut request = json!({"op": "lens", "snapshot": lens["snapshot"].clone(), "toggle": id,
+        "revision": lens["revision"], "layoutVersion": lens["layoutVersion"],
+        "start": {"carry": true}});
+    for (k, v) in extra.as_object().unwrap() {
+        request[k] = v.clone();
+    }
+    request
+}
+
+fn assert_collapse_like_the_oracle(before: &Value, after: &Value, name: &str, group: &str) {
+    let want = &expected(name)["collapse"][group];
+    assert_eq!(after["collapsedIds"], json!([group]), "{name} {group}");
+    let node = nodes(after).iter().find(|n| n["id"] == group).unwrap();
+    assert_eq!(node["collapsed"], json!(true));
+    assert_eq!(
+        node["hiddenCount"], want["hiddenCount"][group],
+        "{name} {group}: hiddenCount"
+    );
+    assert_eq!(
+        route_counts(after),
+        oracle_counts(want),
+        "{name} {group}: edges between the visible boxes"
+    );
+    let kept = assert_partition(before, after);
+    assert!(!kept.is_empty(), "something is kept");
+    // What the group's own children were is gone from the scene, and none of them is listed as kept.
+    let inside: BTreeSet<String> = nodes(before)
+        .iter()
+        .filter(|n| n["parentId"] == json!(group))
+        .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect();
+    let a = bounds(after);
+    assert!(inside.iter().all(|id| !a.contains_key(id)));
+    assert!(inside.iter().all(|id| !kept.contains(id)));
+}
+
+/// `kept` and `moved` tell exactly what the scenes show: a box present in both is kept when it did not move, moved when it did.
+fn assert_partition(before: &Value, after: &Value) -> BTreeSet<String> {
+    let (b, a) = (bounds(before), bounds(after));
+    let moved: BTreeSet<String> = ids(after["moved"].as_array().unwrap(), "id");
+    let kept: BTreeSet<String> = after["kept"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        after["declined"].is_null(),
+        "declined: {}",
+        after["declined"]
+    );
+    for (id, at) in &a {
+        let Some(was) = b.get(id) else { continue };
+        let same = (at.0 - was.0).abs() < 1e-6 && (at.1 - was.1).abs() < 1e-6;
+        assert_eq!(
+            same,
+            kept.contains(id),
+            "{id}: kept is exactly what did not move"
+        );
+        assert_eq!(same, !moved.contains(id), "{id}: moved is what moved");
+    }
+    kept
+}
+
+#[test]
+fn toggle_collapses_a_group_and_keeps_the_places() {
+    // Criterion 5, on the people lens.
+    let before = open("byInstitution");
+    let after = call(toggle_request(&before, "i1", json!({})));
+    assert_eq!(after["ok"], json!(true), "{after}");
+    assert_collapse_like_the_oracle(&before, &after, "byInstitution", "i1");
+    // The places were kept by the local toggle (ADR 0037), not by chance.
+    assert!(
+        after["snapshot"]["layoutDiagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d.as_str().unwrap().starts_with("Local toggle:")),
+        "{}",
+        after["snapshot"]["layoutDiagnostics"]
+    );
+    // Versions: the revision stays, the layout version goes up, the lens version stays.
+    assert_eq!(after["revision"], before["revision"]);
+    assert_eq!(
+        after["layoutVersion"].as_u64().unwrap(),
+        before["layoutVersion"].as_u64().unwrap() + 1
+    );
+    assert_eq!(after["lensVersion"], before["lensVersion"]);
+    // The same request gives the same answer.
+    assert_eq!(after, call(toggle_request(&before, "i1", json!({}))));
+    // A second toggle opens the group again. Either it says it declined and why, or it kept the places of the collapsed drawing
+    // (and says what moved). It does not promise the scene before the collapse: the neighbours that closed up stay closed up
+    // (A5 allows `declined`; a restore is measured in step 2, with the tolerance).
+    let again = call(toggle_request(&after, "i1", json!({})));
+    assert_eq!(again["ok"], json!(true), "{again}");
+    assert!(again["collapsedIds"].as_array().unwrap().is_empty());
+    if again["declined"].is_null() {
+        assert_partition(&after, &again);
+    } else {
+        assert!(again["declined"].as_str().unwrap().len() > 3);
+    }
+    // Without `start.carry` the toggle is the engine's own: no kept, moved or declined in the answer's claim.
+    let plain = call(toggle_request(&before, "i1", json!({"start": null})));
+    assert_eq!(plain["ok"], json!(true), "{plain}");
+    assert_eq!(plain["collapsedIds"], json!(["i1"]));
+    assert!(plain["declined"].is_null());
+    // The nested lens collapses a top-level group the same way.
+    let nested = open("byInstitutionAndAward");
+    let shut = call(toggle_request(&nested, "i2", json!({})));
+    assert_eq!(shut["ok"], json!(true), "{shut}");
+    assert_collapse_like_the_oracle(&nested, &shut, "byInstitutionAndAward", "i2");
+}
+
+#[test]
+fn a_toggle_that_must_carry_is_refused_when_it_cannot() {
+    let before = open("byInstitution");
+    // "required" never answers a new layout in place of a carried one: here the local path is taken, so it answers.
+    let answer = call(toggle_request(
+        &before,
+        "i1",
+        json!({"start": {"carry": "required"}}),
+    ));
+    assert!(
+        answer["ok"] == json!(true) || answer["error"].as_str().unwrap().contains("carry"),
+        "{answer}"
+    );
+    // An id that is not a group of the lens is refused naming it.
+    let bad = call(toggle_request(&before, "p1", json!({})));
+    assert_eq!(bad["ok"], json!(false));
+    assert!(bad["error"].as_str().unwrap().contains("p1"), "{bad}");
+    let nope = call(toggle_request(&before, "zz", json!({})));
+    assert!(nope["error"].as_str().unwrap().contains("zz"), "{nope}");
+}
+
+fn refused(mut request: Value, edit: impl FnOnce(&mut Value)) -> String {
+    edit(&mut request);
+    let answer = call(request);
+    assert_eq!(answer["ok"], json!(false), "{answer}");
+    answer["error"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn the_refusals_name_what_is_wrong() {
+    let base = open_request("byInstitution");
+    // A strategy that is not built is named, with the built ones.
+    for strategy in ["organic", "pack", "overview", "radial"] {
+        let e = refused(base.clone(), |r| {
+            r["lens"]["render"]["strategy"] = json!(strategy)
+        });
+        assert!(e.contains(strategy) && e.contains("layered"), "{e}");
+    }
+    // Lanes are the next step; with another strategy both are named.
+    let e = refused(base.clone(), |r| r["lens"]["render"]["as"] = json!("lanes"));
+    assert!(e.contains("lanes"), "{e}");
+    let e = refused(base.clone(), |r| {
+        r["lens"]["render"] = json!({"strategy": "organic", "as": "lanes"})
+    });
+    assert!(e.contains("organic") && e.contains("lanes"), "{e}");
+    // `groups` and `grouping` together: give it in one place, naming both.
+    let e = refused(base.clone(), |r| r["lens"]["groups"] = json!({"p1": ["x"]}));
+    assert!(
+        e.contains("groups") && e.contains("grouping") && e.contains("one place"),
+        "{e}"
+    );
+    // A key the lens does not have, a relation the graph lacks, a filter that compacts.
+    let e = refused(base.clone(), |r| r["lens"]["subgrph"] = json!({}));
+    assert!(e.contains("subgrph"), "{e}");
+    let e = refused(base.clone(), |r| {
+        r["lens"]["grouping"] = json!([{"by": {"relation": "memberOf", "container": "target"}}])
+    });
+    assert!(e.contains("memberOf"), "{e}");
+    let e = refused(base.clone(), |r| {
+        r["lens"]["filter"]["compact"] = json!(true)
+    });
+    assert!(e.contains("compact"), "{e}");
+    let e = refused(base.clone(), |r| r["lens"]["filter"]["bogus"] = json!(1));
+    assert!(e.contains("bogus"), "{e}");
+    // A grouping step that is not built yet, and one that is nonsense.
+    let e = refused(base.clone(), |r| {
+        r["lens"]["grouping"] = json!([{"by": "containment"}])
+    });
+    assert!(e.contains("containment"), "{e}");
+    let e = refused(base.clone(), |r| {
+        r["lens"]["grouping"] = json!([{"by": {"relation": "worksAt", "container": "middle"}}])
+    });
+    assert!(e.contains("middle"), "{e}");
+    // A lens named but not given.
+    let e = refused(base, |r| r["lens"] = json!("nowhere"));
+    assert!(e.contains("nowhere"), "{e}");
+    // Without a lens or a graph there is nothing to render.
+    let e = refused(json!({"op": "lens"}), |_| {});
+    assert!(!e.is_empty());
+}
+
+#[test]
+fn a_named_lens_is_the_same_as_the_lens_given() {
+    let by_value = open("byInstitution");
+    let mut request = open_request("byInstitution");
+    let def = request["lens"].take();
+    request["lens"] = json!("byInstitution");
+    request["lenses"] = json!({"byInstitution": def});
+    assert_eq!(call(request), by_value);
+}
+
+#[test]
+fn stale_requests_are_refused_naming_both_values() {
+    // Criterion 9, on a snapshot: an older revision or layout version is refused, nothing applied.
+    let before = open("byInstitution");
+    let revision = before["revision"].as_u64().unwrap();
+    let layout = before["layoutVersion"].as_u64().unwrap();
+    let e = refused(toggle_request(&before, "i1", json!({})), |r| {
+        r["revision"] = json!(revision + 5)
+    });
+    assert!(
+        e.contains(&revision.to_string()) && e.contains(&(revision + 5).to_string()),
+        "{e}"
+    );
+    let e = refused(toggle_request(&before, "i1", json!({})), |r| {
+        r["layoutVersion"] = json!(layout + 2)
+    });
+    assert!(
+        e.contains(&layout.to_string()) && e.contains(&(layout + 2).to_string()),
+        "{e}"
+    );
+}
+
+fn session_with_people() -> EngineSession {
+    let mut session = EngineSession::new();
+    let answer: Value = serde_json::from_str(&session.run(
+        &json!({"op": "import", "graph": people(), "limit": 100, "layout": "defer"}).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    session
+}
+
+fn run(session: &mut EngineSession, request: Value) -> Value {
+    serde_json::from_str(&session.run(&request.to_string())).unwrap()
+}
+
+#[test]
+fn a_session_holds_the_lens_view_and_follows_its_source() {
+    let mut session = session_with_people();
+    let lens = expected("byInstitution")["lens"].clone();
+    let first = run(
+        &mut session,
+        json!({"op": "lens", "lens": lens.clone(), "revision": 0}),
+    );
+    assert_eq!(first["ok"], json!(true), "{first}");
+    assert_resolved_like_the_oracle(&first, "byInstitution");
+    assert!(
+        first.get("snapshot").is_none(),
+        "a session keeps the view itself"
+    );
+    // The same answer as the stateless one for the same graph.
+    let alone = open("byInstitution");
+    assert_eq!(first["scene"], alone["scene"]);
+    // Toggle in the session: the view's own layout version, the source's revision.
+    let version = first["lensVersion"].as_u64().unwrap();
+    let shut = run(
+        &mut session,
+        json!({"op": "lens", "toggle": "i1", "revision": first["revision"],
+               "lensVersion": version, "layoutVersion": first["layoutVersion"], "start": {"carry": true}}),
+    );
+    assert_eq!(shut["ok"], json!(true), "{shut}");
+    assert_collapse_like_the_oracle(&first, &shut, "byInstitution", "i1");
+    // A stale lens version or layout version is refused, naming both.
+    let e = run(
+        &mut session,
+        json!({"op": "lens", "toggle": "i2", "lensVersion": version + 3}),
+    );
+    assert_eq!(e["ok"], json!(false));
+    assert!(e["error"]
+        .as_str()
+        .unwrap()
+        .contains(&format!("{}", version + 3)));
+    let e = run(
+        &mut session,
+        json!({"op": "lens", "toggle": "i2", "layoutVersion": 99}),
+    );
+    assert!(e["error"].as_str().unwrap().contains("99"), "{e}");
+    // A request for another source revision is refused, naming both.
+    let e = run(
+        &mut session,
+        json!({"op": "lens", "lens": lens.clone(), "revision": 6}),
+    );
+    assert_eq!(e["ok"], json!(false));
+    assert!(e["error"].as_str().unwrap().contains('6'), "{e}");
+    // The source changes: p4 now works at i2. The next `lens` shows p4 in i2 and the lens version has advanced.
+    let patched = run(
+        &mut session,
+        json!({"op": "patch", "patch": {"edges": [{"id": "w5", "kind": "worksAt", "source": "p4", "target": "i2"}]}}),
+    );
+    assert_eq!(patched["ok"], json!(true), "{patched}");
+    let after = run(&mut session, json!({"op": "lens", "lens": lens}));
+    assert_eq!(after["ok"], json!(true), "{after}");
+    let p4 = nodes(&after).iter().find(|n| n["id"] == "p4").unwrap();
+    assert_eq!(p4["parentId"], json!("i2"));
+    assert!(after["lensVersion"].as_u64().unwrap() > version);
+    assert!(after["revision"].as_u64().unwrap() > first["revision"].as_u64().unwrap());
+    // The toggle of a view behind its source is refused until the lens is asked again.
+    let e = run(
+        &mut session,
+        json!({"op": "lens", "toggle": "i1", "revision": first["revision"]}),
+    );
+    assert_eq!(e["ok"], json!(false), "{e}");
+}
+
+#[test]
+fn a_session_without_a_source_has_nothing_to_render() {
+    let mut session = EngineSession::new();
+    let e = run(
+        &mut session,
+        json!({"op": "lens", "lens": expected("byKind")["lens"].clone()}),
+    );
+    assert_eq!(e["ok"], json!(false));
+    let e = run(&mut session, json!({"op": "lens", "toggle": "i1"}));
+    assert_eq!(e["ok"], json!(false));
+}
+
+#[test]
+fn a_lens_over_a_graph_with_containers_draws_its_own_groups_only() {
+    // The members' own containers are not kept (by containment is a later step): groups of one id are one box.
+    let graph = json!({"nodes": [
+        {"id": "m1", "kind": "mod", "label": "m1"}, {"id": "m2", "kind": "mod", "label": "m2"},
+        {"id": "a", "kind": "fn", "label": "a", "parentId": "m1"},
+        {"id": "b", "kind": "fn", "label": "b", "parentId": "m2"}],
+        "edges": [{"id": "e", "kind": "calls", "source": "a", "target": "b"}]});
+    let lens = json!({"grouping": [{"by": "kind"}], "render": {"strategy": "layered", "as": "containers"}});
+    let answer = call(json!({"op": "lens", "graph": graph, "lens": lens}));
+    assert_eq!(answer["ok"], json!(true), "{answer}");
+    let parents: BTreeMap<String, Value> = nodes(&answer)
+        .iter()
+        .map(|n| (n["id"].as_str().unwrap().to_string(), n["parentId"].clone()))
+        .collect();
+    assert_eq!(parents["a"], json!("kind:fn"));
+    assert_eq!(parents["b"], json!("kind:fn"));
+    assert_eq!(parents["m1"], json!("kind:mod"));
+    assert_eq!(parents["kind:fn"], Value::Null);
+}
+
+#[test]
+fn requests_without_the_lens_operation_are_answered_as_before() {
+    // Criterion 12: the operations of the session do not know the lens view; an import of the same graph answers the same.
+    let plain = call(json!({"op": "import", "graph": people(), "limit": 100}));
+    assert_eq!(plain["ok"], json!(true));
+    assert!(plain["snapshot"].get("lens").is_none());
+    // Defaults are omitted: the lens's options (liftEdges, local toggle) are not in a plain import.
+    let options = plain["snapshot"]["options"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    assert!(!options.contains_key("liftEdges") && !options.contains_key("localToggle"));
+}

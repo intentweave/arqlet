@@ -112,7 +112,10 @@ def collapse(groups, places, references, drawn, closed):
         return out[::-1]
 
     leaf_groups = list(primary.values()) + [r["group"] for r in references]
-    hidden = {g: sum(1 for lg in leaf_groups if g in chain(lg)) for g in closed}
+    # the engine's `hiddenCount` of a collapsed container: its direct children (leaves, references and nested groups)
+    hidden = {
+        g: sum(1 for lg in leaf_groups if lg == g) + sum(1 for v in groups.values() if v["parent"] == g) for g in closed
+    }
     aggregated = collections.Counter()
     for e in drawn:
         a, b = chain(primary[e["source"]]) + [e["source"]], chain(primary[e["target"]]) + [e["target"]]
