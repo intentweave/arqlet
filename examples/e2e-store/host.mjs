@@ -213,6 +213,45 @@ export function demandOfScene(scene, round = 0) {
   return sorted.length ? {columns: sorted, rows: {nodes: [], edges: []}, round} : null;
 }
 
+/**
+ * The host's loop for a query with `demand: {structure: true, continuation: true}` (ADR 0052, provisional): the engine answers a demand;
+ * a host with the capability (`capability`) runs `demand.continue` in the store (`world.adapter.continue`, page by page when the engine
+ * names a `limit`: each page is sent back with `more`, and the engine asks for the next one) and repeats the query with `continued`;
+ * every other demand is answered by loading its blocks from the store, as before. An `unsupported` or a stale answer of the store sends
+ * the host to the blocks (a stale one is returned as it is: the host starts again at the new revision).
+ * Returns the final answer (or the first answer that is neither a demand nor...), and what the host saw: `answers`, the plans it ran
+ * (`ran`, with the store's answers) and the block demands it served after the rows were given (`blocksAfterRows`, the ids).
+ */
+export async function queryContinued(session, world, text, {params, capability = true, demand = {}, revision = world.revision(), maxRounds = 40} = {}) {
+  const log = {answers: [], ran: [], blocksAfterRows: []};
+  const loadBlocks = world.storeLoader();
+  const blocks = [];
+  let round = 0;
+  let continued;
+  for (let i = 0; i < maxRounds; i++) {
+    const answer = await session.query(text, {params, demand: {structure: true, continuation: true, ...demand}, blocks, round, storeRevision: revision, ...(continued ? {continued} : {})});
+    log.answers.push(answer);
+    if (answer.error !== 'demand') return {answer, log};
+    round = answer.demand.round;
+    const step = answer.demand.continue;
+    if (capability && step && (!continued || continued.more)) {
+      const page = world.adapter.continue(step.plan, {revision: step.token.storeRevision, limit: step.limit, after: step.after});
+      log.ran.push({plan: step.plan, after: step.after, answer: page});
+      if (page.ok) {
+        continued = {token: step.token, rows: [...(continued?.rows ?? []), ...page.rows], ran: page.ran, ...(page.more ? {more: page.more} : {})};
+        continue;
+      }
+      if (page.error === 'stale') return {answer: page, log};
+      // `unsupported`: the blocks below.
+    }
+    const loaded = loadBlocks(answer.demand, {revision});
+    assert.equal(loaded.ok, true, JSON.stringify(loaded).slice(0, 200));
+    if (continued && !continued.more) log.blocksAfterRows.push(...answer.demand.blocks.flatMap(b => b.ids));
+    blocks.push(...loaded.blocks);
+  }
+  assert.fail('the query never answered');
+}
+
 /** The ids of the members and of the edges of a session, from an observation. */
 export function membersOf({exported}) {
   const graph = exported.graph;

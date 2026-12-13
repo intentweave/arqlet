@@ -45,7 +45,7 @@ export function renderSvg(host,scene,options={}){
 }
 // Draws the scene's elements into `svg` (the host, or a stage that is compared with it afterwards); the host carries the view box
 // and the arrow marker's identity.
-function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,scale=1,document=host.ownerDocument,style}){
+function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH}){
  if(scene.schemaVersion!==1)throw Error('Unsupported scene schema');
  const T=style.theme,HOVER_STROKE=T.hover,looks=style.bind(scene);
  // A corner radius from the style: a number, or 'pill' (half the shorter side).
@@ -325,7 +325,13 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  // A tick's or a pill's name beyond its tip or end.
  if(glyph?.kind==='tick'||glyph?.kind==='pill')g.append(element('text',{x:glyph.labelX,y:glyph.labelY,'text-anchor':glyph.align==='left'?'start':glyph.align==='right'?'end':'middle','dominant-baseline':glyph.baseline==='middle'?'middle':glyph.baseline==='top'?'text-before-edge':'text-after-edge',fill:own.text??T.text,'font-size':12,'pointer-events':'none'},n.label.slice(0,32)));
  else if(glyph)g.append(element('text',{x:glyph.labelX,y:glyph.labelY,fill:own.text??T.text,'font-size':12,'pointer-events':'none'},n.label.slice(0,32)));
- else if(!n.rows?.length)g.append(element('text',round?{x:cx,y:n.propertyLines?.length?cy-Math.min(r.height,50+n.propertyLines.length*16)/2+26:cy+5,'text-anchor':'middle',fill:own.text??T.text,'font-size':13,'pointer-events':'none'}:{x:toggled?r.x+8+size:r.x+10,y:n.kind==='attribute'?r.y+r.height/2+5:r.y+(n.propertyLines?.length?26:32),fill:own.text??T.text,'font-size':13},(collapsed.has(n.id)&&!onToggle?'▸ ':'')+n.label.slice(0,23)));
+ else if(!n.rows?.length){
+  // The label is cut by the room the box leaves (6 to 10 units of padding each side, a toggle's width), measured with the caller's metric.
+  const full=(collapsed.has(n.id)&&!onToggle?'▸ ':'')+n.label,room=(round?2*rad:r.width)-16-(toggled&&!round?size-2:0),shown=fitLabel(full,room,13,labelWidth);
+  const lt=element('text',round?{x:cx,y:n.propertyLines?.length?cy-Math.min(r.height,50+n.propertyLines.length*16)/2+26:cy+5,'text-anchor':'middle',fill:own.text??T.text,'font-size':13,'pointer-events':'none'}:{x:toggled?r.x+8+size:r.x+10,y:n.kind==='attribute'?r.y+r.height/2+5:r.y+(n.propertyLines?.length?26:32),fill:own.text??T.text,'font-size':13},shown);
+  if(shown!==full)lt.append(element('title',{},full));
+  g.append(lt);
+ }
  propertyLines(g,n,own.text??T.row);
  if(toggled)g.append(toggleControl(n,r.x+4,r.y+(r.height-size)/2,size));
  // Rows of a node (ADR 0011): the engine gives each row its rectangle; the viewer draws the text inside it. The first row
@@ -358,6 +364,15 @@ if(onPin&&n.kind!=='attribute')g.append(glyph?pinControl(n,glyph.cx+glyph.r,glyp
 
 // Provisional (bus lines): where along a bar its name goes: the middle of the widest stretch between the taps that reach
 // the bar from the name's side (above a flat bar, right of a standing one), the bar's middle when none does.
+// Provisional (#713): without a metric from the caller a character is 7 units wide (13 px text), so a default box (180) fits 23.
+const DEFAULT_LABEL_WIDTH=text=>7*Array.from(text).length;
+/** `text` if `measure(text,fontSize)` fits `room`, else its longest prefix that fits with an ellipsis (`…` alone when none does). */
+function fitLabel(text,room,fontSize,measure){
+ if(measure(text,fontSize)<=room)return text;
+ const letters=Array.from(text);let n=letters.length-1;
+ while(n>0&&measure(letters.slice(0,n).join('')+'…',fontSize)>room)n--;
+ return letters.slice(0,n).join('')+'…';
+}
 function busLabelAt(bus,flat){
  const r=bus.bounds,lo=flat?r.x:r.y,hi=flat?r.x+r.width:r.y+r.height;
  const cuts=[];

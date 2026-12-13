@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod lower;
+pub mod reach;
 
 pub use lower::{lower, lower_write, run_write};
 

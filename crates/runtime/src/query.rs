@@ -2214,9 +2214,31 @@ fn answer_on(
     Ok(answer)
 }
 
-/// The answer of `query_scoped` (stage 8a).
+/// The answer of `query_scoped` (stage 8a). With `demand.continuation: true` (ADR 0052, provisional) every answer, a refusal as well,
+/// carries the `progress` record.
 #[cfg(feature = "query")]
 fn scoped_answer(
+    snapshot: &Snapshot,
+    partial: &arqlet_model::PartialScope,
+    inner: &dyn arqlet_query_model::PayloadSource,
+    skipped: &std::cell::Cell<usize>,
+    v: &Value,
+) -> Result<Value, String> {
+    let mut answer = scoped_run(snapshot, partial, inner, skipped, v)?;
+    // Not a refusal (`stale`, `blockMismatch`, `continuationMismatch`...): a demand, the stop answers of a demand, and an answer.
+    let shows = answer["ok"] == true
+        || matches!(
+            answer["error"].as_str(),
+            Some("demand" | "demandTooLarge" | "leftOutTooLarge")
+        );
+    if v["demand"]["continuation"] == true && shows {
+        answer["progress"] = arqlet_query_json::progress(v, &answer);
+    }
+    Ok(answer)
+}
+
+#[cfg(feature = "query")]
+fn scoped_run(
     snapshot: &Snapshot,
     partial: &arqlet_model::PartialScope,
     inner: &dyn arqlet_query_model::PayloadSource,
@@ -2300,6 +2322,10 @@ fn scoped_answer(
         // The left-out set of a page is of this store revision (the host sends it back, and a changed store makes it `stale`).
         if answer["demand"]["leftOut"].is_object() {
             answer["demand"]["leftOut"]["storeRevision"] = partial.store_revision.clone();
+        }
+        // The token of the store's walk is of this revision too (ADR 0052).
+        if answer["demand"]["continue"]["token"].is_object() {
+            answer["demand"]["continue"]["token"]["storeRevision"] = partial.store_revision.clone();
         }
         return Ok(answer);
     }
