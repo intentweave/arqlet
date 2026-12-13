@@ -348,6 +348,12 @@ Readings taken where this ADR is ambiguous, all conservative:
 - **Query seeds in a lens** read the kind, label, id and parent of the overview's nodes (an overview holds no properties).
 - **The answer** names the evaluation as `overview.subgraph: {q, members, edges, bound?}`; `bound` is apart from completeness (log 1).
 - **Refused with the step named:** `community` and `search` seeds, `union`, `intersect`, `minus`, `within`, a graph with buses or memberships.
+- **A session keeps the restriction (#740).** `OverviewSession` keeps the last one (members, their derived data, the report) keyed by the
+  hash `q` and the identity of the graph it was restricted from, so the same lens or another grouping does not evaluate again and the
+  result cache (#513) hits; another expression or a new graph evaluates anew. Measured in `benchmarks/results/subgraph-cache-20261213.md`.
+- **A query seed with no hit stays refused** ("the query of the seeds failed ... returned no node"), decided 2026-12-13. The ADR asks for an
+  empty view nowhere, and a refusal tells a host that its filter matched nothing, where an empty overview looks like an answer; a host
+  that wants an empty view can say so itself. Revisit if a host needs the empty view (it would be an answer with `members: 0`).
 - **Not built:** the evaluation on a scope session with paged levels and a token that carries `q` (the answer carries it, nothing
   consumes it yet), a query seed on a scope session, `order` by a node property, and the `labels` rewrite (log 4).
 
