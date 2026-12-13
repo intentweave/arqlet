@@ -59,8 +59,8 @@ CASES = {
     "lanesByKind": {"grouping": [{"by": "kind"}], "render": LANES},
 }
 
-# step 2, collapse in one request: the groups a list names (toggled in this order), and by depth (the groups at level n are
-# collapsed, the shallower ones are open; level 0 is the top level)
+# step 2, collapse in one request (`containers` and `to`, as the general toggle of #727): all groups, the groups a list names, and the groups at level n
+# (level 0 is the top level; the groups collapsed are those shown)
 LISTS = {"byInstitution": ["i2", "i1"], "byInstitutionAndAward": ["i1/a1", "i2"]}
 DEPTHS = {"byInstitutionAndAward": [0, 1], "threeLevels": [0, 1, 2]}
 
@@ -244,7 +244,7 @@ def expected():
             out[name].update(lane_view(groups, places, references, drawn))
             out[name]["collapse"] = {}
         else:
-            out[name]["collapseAll"] = collapse(groups, places, references, drawn, set(top))
+            out[name]["collapseAll"] = collapse(groups, places, references, drawn, set(groups))
             if name in LISTS:
                 out[name]["collapseList"] = {"ids": LISTS[name], **collapse(groups, places, references, drawn, set(LISTS[name]))}
             out[name]["collapseDepth"] = {

@@ -258,15 +258,17 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
   const lanes = {...byInstitution, render: {strategy: 'layered', as: 'lanes'}};
   const lanesOpened = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'lens', graph: people, lens: lanes}), maxBuffer: 1 << 30}).toString());
   if (!lanesOpened.ok) { console.error(`lens lanes: ${lanesOpened.error}`); process.exit(1); }
+  const batch = (opened, containers, to) => ({op: 'lens', snapshot: opened.snapshot, containers, to, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}});
   const edit = (opened, toggle) => ({op: 'lens', snapshot: opened.snapshot, toggle, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}});
   requests.push(['lens lanes by institution', {op: 'lens', graph: people, lens: lanes}],
     ['lens lanes by kind', {op: 'lens', graph: people, lens: {grouping: [{by: 'kind'}], render: {strategy: 'layered', as: 'lanes'}}}],
     ['lens lanes with two grouping steps refused', {op: 'lens', graph: people, lens: {...nested, render: {strategy: 'layered', as: 'lanes'}}}],
     ['lens lane collapse refused', edit(lanesOpened, 'i1')],
-    ['lens collapse all', edit(opened, {all: true})],
-    ['lens collapse by depth', edit(opened, {depth: 0})],
-    ['lens collapse a list', edit(opened, {ids: ['i2', 'i1']})],
-    ['lens collapse refused list', edit(opened, {ids: ['i1', 'p1']})],
+    ['lens collapse all', batch(opened, 'all', 'collapsed')],
+    ['lens expand all', batch(opened, 'all', 'expanded')],
+    ['lens collapse by depth', batch(opened, {depth: 0}, 'collapsed')],
+    ['lens collapse a list', batch(opened, ['i2', 'i1'], 'collapsed')],
+    ['lens collapse refused list', batch(opened, ['i1', 'p1'], 'collapsed')],
     ['lens switch the filter with carry', {op: 'lens', graph: people, lens: {...byInstitution, filter: {}}, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: {tolerance: 1}}}],
     ['lens switch the grouping with carry', {op: 'lens', graph: people, lens: nested, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
     ['lens switch to lanes declined', {op: 'lens', graph: people, lens: lanes, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
@@ -614,7 +616,7 @@ if (node) {
     // #726: the lens view of the session's graph (groups by kind), and a toggle of one of its groups that keeps the places.
     {op: 'lens', lens: {grouping: [{by: 'kind'}], render: {strategy: 'layered', as: 'containers'}}},
     {op: 'lens', toggle: `kind:${mixed.nodes[0].kind}`, start: {carry: true}},
-    {op: 'lens', toggle: {all: false}, start: {carry: true}},
+    {op: 'lens', containers: 'all', to: 'expanded', start: {carry: true}},
     {op: 'lens', lens: {grouping: [{by: 'kind'}], render: {strategy: 'layered', as: 'lanes'}}, start: {carry: true}},
     // An import ends the lens view although it starts the revision again at 0: the toggle of the old view is refused.
     {op: 'import', graph: mixed, limit: 200},

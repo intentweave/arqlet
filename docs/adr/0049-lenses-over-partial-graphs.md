@@ -435,7 +435,7 @@ after `subgraph` and `grouping` after `filter`). It is deterministic for any blo
 - **Per rendering.** Layered: today's container toggle; a collapsed group is a scene node with `collapsed: true`, `hiddenCount` and
   aggregated edges (`weight`). Pack and organic: the shut group is a disc, and `toggle` sets the overview's `expand` from the set.
   A group switched in one rendering is switched in the others (criterion 4).
-- **Collapse all, expand all, by depth, a list** in one request (`toggle: {all: true}`, `{depth: n}` or `{ids: [...]}`; #727 part 2).
+- **Collapse all, expand all, by depth, a list** in one request (`containers: "all" | {depth: n} | [ids]` with `to`, as the general `toggle` of #727 part 2).
   The answer equals the answer after the same toggles one by one.
 - **Places kept on toggle** (#727 part 1, `start: {carry: true}` as the overview has it): boxes outside the toggled group keep their
   place within the stated tolerance (`start.carry.tolerance`; the number comes from the first measurement, not from this ADR), except
@@ -527,7 +527,7 @@ a1 and p2 to a2.
    the tolerance of its place before; route ends lie on their boxes; edges between `i1` and `i2` are aggregated with `weight`. A second
    `toggle` restores the scene before, or says `declined` and why. In the pack rendering the same `toggle` shuts disc `i1` and
    `cut.collapsed` names it.
-6. **Collapse all in one request.** `toggle: {all: true}` equals the toggles of every group one by one: one answer, one revision step.
+6. **Collapse all in one request.** `containers: "all", to: "collapsed"` equals the toggles of every group one by one: one answer, one revision step.
 7. **Switch grouping or filter.** The request with only `grouping` (or only `filter`) changed and `start: {carry: true}`: every node and
    reference present in both keeps its place within the tolerance or is listed as moved; a group in only one is dropped or placed
    around its carried members; the cost is below that of a new import of the graph, recorded in `benchmarks/results/` with machine,
@@ -626,19 +626,21 @@ Lanes, collapse in one request and switching with carry are built in part (`lens
   inside lanes is not built (A4 does not ask for it): lanes take one grouping step, more is refused naming ADR 0022's limit, and
   none is refused too. The answer's `render.as` is `lanes`; the bands are in `scene.membershipLanes`; edges are drawn between the
   boxes as they are.
-- **Collapse in one request:** `toggle: {all: true}` collapses the top-level groups, `{all: false}` expands every collapsed group,
-  `{depth: n}` collapses the groups at level n and opens the shallower collapsed ones (n beyond the deepest level is refused),
-  `{ids: [...]}` toggles the list in the order given (a duplicate or a non-group is refused naming it). The toggles run one by one
-  in a fixed order (shallow before deep, then by id) and the answer is one scene equal to theirs, with one `layoutVersion` step and
-  the report (`kept`, `moved`, ...) of the whole request. `toggle: "<id>"` is unchanged.
+- **Collapse in one request:** the shape of the general `toggle` (#727), so a host learns one: `containers: "all" | {depth: n} |
+  [ids]` with `to: "collapsed" | "expanded"` (the top level is depth 0; `expanded` of `all` opens every collapsed group, also those
+  a closed one hides). A group already in the state asked for is left; the named groups are those the view shows (an id in a
+  collapsed group is refused: "Container <id> is not visible"; a non-group: "<id> is not a container"). Nothing to do answers the
+  view as it was. The toggles run one by one (the deepest first to collapse, the outermost first to expand) and the answer is one
+  scene equal to theirs, with one `layoutVersion` step and the report (`kept`, `moved`, ...) of the whole request. `toggle:
+  "<id>"` is unchanged; `toggle` with `containers` is refused ("not both").
 - **Lanes are not collapsed:** a `toggle` of any shape on a lanes lens is refused naming #727 (collapsible lanes need the pipeline
   change of that issue).
-- **Switching with carry:** `start: {carry: true | "required" | {tolerance}}` with a different `grouping`/`filter`: in a session
+- **Switching with carry (provisional):** `start: {carry: true | "required" | {tolerance}}` with a different `grouping`/`filter`: in a session
   the open view is switched (`lensVersion` advances; the same lens again answers every box kept); statelessly with `graph`, `lens`
   and the previous answer's `snapshot`. The new derived graph is laid out with every box both drawings have under the same parent
   pinned at its place (single-pass pins, ADR 0016; the pins are not kept in the snapshot). The answer reports `kept`, `moved`
   (`dx`, `dy`), `added`, `removed` as for a toggle. A change of form (containers to lanes) cannot carry: the answer says
-  `declined` and why, and `"required"` refuses. **Measured: the guarantee is not met.** The 12-box fixture keeps all its boxes when
+  `declined` and why, and `"required"` refuses. **Provisional, and measured: the guarantee is not met.** Today it keeps few places on real views and costs about twice a fresh request ([results](../../benchmarks/results/lens-switch-20261213.md)). The 12-box fixture keeps all its boxes when
   members are only added, but at 300 and 1000 persons the pins hold across the flow only and 0 to 25 of 376 to 1247 boxes keep
   their place, and the switch costs about twice a fresh request. A patch of the difference into the lens snapshot (tried first)
   lays the whole view out again and kept fewer. No cost below a new import is claimed (criterion 7 stays open); a layout that keeps

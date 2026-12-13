@@ -1251,9 +1251,16 @@
   "collapseAll": {
    "closed": [
     "i1",
+    "i1/a1",
+    "i1/a2",
+    "i1/none:1",
     "i2",
+    "i2/a1",
+    "i2/none:1",
     "inst/3:b\\c",
-    "none:0"
+    "inst/3:b\\c/none:1",
+    "none:0",
+    "none:0/none:1"
    ],
    "edges": [
     {
@@ -1274,9 +1281,16 @@
    ],
    "hiddenCount": {
     "i1": 3,
+    "i1/a1": 1,
+    "i1/a2": 1,
+    "i1/none:1": 1,
     "i2": 2,
+    "i2/a1": 1,
+    "i2/none:1": 1,
     "inst/3:b\\c": 1,
-    "none:0": 1
+    "inst/3:b\\c/none:1": 1,
+    "none:0": 1,
+    "none:0/none:1": 2
    }
   },
   "collapseDepth": {
@@ -2361,12 +2375,22 @@
   "collapseAll": {
    "closed": [
     "kind:city",
-    "kind:person"
+    "kind:city/none:1",
+    "kind:person",
+    "kind:person/i1",
+    "kind:person/i2",
+    "kind:person/inst/3:b\\c",
+    "kind:person/none:1"
    ],
    "edges": [],
    "hiddenCount": {
     "kind:city": 1,
-    "kind:person": 4
+    "kind:city/none:1": 1,
+    "kind:person": 4,
+    "kind:person/i1": 3,
+    "kind:person/i2": 2,
+    "kind:person/inst/3:b\\c": 1,
+    "kind:person/none:1": 1
    }
   },
   "collapseDepth": {},
@@ -2758,9 +2782,13 @@
   "collapseAll": {
    "closed": [
     "i1",
+    "i1/none:1",
     "i2",
+    "i2/none:1",
     "inst/3:b\\c",
-    "none:0"
+    "inst/3:b\\c/none:1",
+    "none:0",
+    "none:0/none:1"
    ],
    "edges": [
     {
@@ -2786,9 +2814,13 @@
    ],
    "hiddenCount": {
     "i1": 1,
+    "i1/none:1": 3,
     "i2": 1,
+    "i2/none:1": 2,
     "inst/3:b\\c": 1,
-    "none:0": 1
+    "inst/3:b\\c/none:1": 1,
+    "none:0": 1,
+    "none:0/none:1": 3
    }
   },
   "collapseDepth": {},
@@ -4225,11 +4257,33 @@
   },
   "collapseAll": {
    "closed": [
-    "kind:person"
+    "kind:person",
+    "kind:person/i1",
+    "kind:person/i1/a1",
+    "kind:person/i1/a2",
+    "kind:person/i1/none:2",
+    "kind:person/i2",
+    "kind:person/i2/a1",
+    "kind:person/i2/none:2",
+    "kind:person/inst/3:b\\c",
+    "kind:person/inst/3:b\\c/none:2",
+    "kind:person/none:1",
+    "kind:person/none:1/none:2"
    ],
    "edges": [],
    "hiddenCount": {
-    "kind:person": 4
+    "kind:person": 4,
+    "kind:person/i1": 3,
+    "kind:person/i1/a1": 1,
+    "kind:person/i1/a2": 1,
+    "kind:person/i1/none:2": 1,
+    "kind:person/i2": 2,
+    "kind:person/i2/a1": 1,
+    "kind:person/i2/none:2": 1,
+    "kind:person/inst/3:b\\c": 1,
+    "kind:person/inst/3:b\\c/none:2": 1,
+    "kind:person/none:1": 1,
+    "kind:person/none:1/none:2": 1
    }
   },
   "collapseDepth": {

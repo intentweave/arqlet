@@ -28,8 +28,8 @@
 //! the ids of the other edges are not listed. Ids of the answer are those of the nodes and groups of the lens, not of its source.
 //!
 //! Step 2 (#726): `render.as: "lanes"` draws one lane per group of a one-step grouping (the pipeline's memberships lanes over the
-//! transient dimension `lens` of the derived graph; a reference is a box in each further lane); `toggle` takes `{all}`, `{depth}`
-//! and `{ids}` as well as one id, toggled one by one and answered as one scene; a lane is not collapsed (#727); a request with
+//! transient dimension `lens` of the derived graph; a reference is a box in each further lane); `toggle` takes one id, or
+//! `containers: "all" | {depth} | [ids]` with `to` as the general toggle does, toggled one by one and answered as one scene; a lane is not collapsed (#727); a request with
 //! `start.carry` over an open view switches grouping or filter with the shared boxes pinned (`carried`). Measured: it does not keep
 //! the places at scale and costs about twice a fresh layout (`benchmarks/results/lens-switch-20261213.md`).
 //!
@@ -718,65 +718,64 @@ fn places(snapshot: &Snapshot) -> Result<BTreeMap<String, (f64, f64)>, String> {
         .collect())
 }
 
-/// What one `toggle` of a lens request asks for (ADR 0049 A5): one group, every top-level group (`all: true`) or none
-/// (`all: false`), the groups at one level (`depth: n`) or a list. A request with several groups is toggled one by one, in a fixed
-/// order, and is answered as one scene: the one after the same toggles, one at a time.
+/// What one toggle request of a lens asks for (ADR 0049 A5; the shape of the general `toggle`, #727): one group (`toggle: "<id>"`),
+/// or `containers: "all" | {depth: n} | [ids]` with `to: "collapsed" | "expanded"`. A request with several groups sets each to the
+/// state asked for (one already in it is left), one by one, the deepest first to collapse and the outermost first to expand, and is
+/// answered as one scene: the one after the same toggles, one at a time.
 pub(crate) enum Collapse {
-    Ids(Vec<String>),
-    /// `true`: collapse the top-level groups; `false`: expand every collapsed group.
-    All(bool),
-    /// The groups at this level (0 is the top level) are collapsed and the shallower ones are open.
+    One(String),
+    Set(Set, bool),
+}
+
+/// Which groups a batch names.
+pub(crate) enum Set {
+    /// Every group the view shows.
+    All,
+    /// The groups shown at one level (the top level is 0).
     Depth(usize),
+    Ids(Vec<String>),
 }
 
-pub(crate) fn collapse_of(v: &Value) -> Result<Collapse, String> {
-    let map = match v {
-        Value::String(id) => return Ok(Collapse::Ids(vec![id.clone()])),
-        Value::Object(map) => map,
-        _ => return Err("toggle must be the id of a group, or {all}, {depth} or {ids}".into()),
+/// The toggle the request asks for, if it asks for one (`toggle` or `containers`).
+pub(crate) fn collapse_of(v: &Value) -> Result<Option<Collapse>, String> {
+    let one = v.get("toggle").filter(|t| !t.is_null());
+    let Some(containers) = v.get("containers").filter(|c| !c.is_null()) else {
+        return one
+            .map(|t| {
+                t.as_str()
+                    .map(|id| Collapse::One(id.into()))
+                    .ok_or_else(|| "toggle must be the id of a group".to_string())
+            })
+            .transpose();
     };
-    if let Some(key) = map
-        .keys()
-        .find(|k| !["all", "depth", "ids"].contains(&k.as_str()))
-    {
-        return Err(format!(
-            "toggle has the key {key}; it is one of all, depth or ids"
-        ));
+    if one.is_some() {
+        return Err("A lens takes toggle or containers, not both".into());
     }
-    if map.len() != 1 {
-        return Err("toggle takes one of all, depth or ids".into());
-    }
-    if let Some(all) = map.get("all") {
-        return all.as_bool().map(Collapse::All).ok_or_else(|| {
-            "toggle.all must be true (collapse every group) or false (expand every group)".into()
-        });
-    }
-    if let Some(depth) = map.get("depth") {
-        return depth
-            .as_u64()
-            .map(|d| Collapse::Depth(d as usize))
-            .ok_or_else(|| {
-                "toggle.depth must be a whole number from 0: the level of the groups to collapse"
-                    .into()
-            });
-    }
-    let ids: Vec<String> = map["ids"]
-        .as_array()
-        .and_then(|a| a.iter().map(|s| s.as_str().map(String::from)).collect())
-        .ok_or("toggle.ids must be a list of group ids")?;
-    if ids.is_empty() {
-        return Err("toggle.ids is empty: name at least one group".into());
-    }
-    let mut seen = BTreeSet::new();
-    if let Some(twice) = ids.iter().find(|id| !seen.insert(id.as_str())) {
-        return Err(format!(
-            "toggle.ids names {twice} twice: a group is toggled once per request"
-        ));
-    }
-    Ok(Collapse::Ids(ids))
+    let set = match containers {
+        Value::String(s) if s == "all" => Set::All,
+        Value::Object(o) => Set::Depth(
+            o.get("depth")
+                .and_then(Value::as_u64)
+                .and_then(|d| usize::try_from(d).ok())
+                .ok_or("containers {depth} must be a whole number that fits the engine's index")?,
+        ),
+        Value::Array(ids) => Set::Ids(
+            ids.iter()
+                .map(|i| i.as_str().map(String::from))
+                .collect::<Option<_>>()
+                .ok_or("containers must be a list of ids")?,
+        ),
+        _ => return Err("containers must be \"all\", {depth: n} or a list of ids".into()),
+    };
+    let collapse = match v.get("to").and_then(Value::as_str) {
+        Some("collapsed") => true,
+        Some("expanded") => false,
+        _ => return Err("toggle of containers needs to: \"collapsed\" or \"expanded\"".into()),
+    };
+    Ok(Some(Collapse::Set(set, collapse)))
 }
 
-/// The groups to toggle, in the order they are toggled (shallow before deep, then by id; a list as given).
+/// The groups to toggle, in the order they are toggled.
 fn plan(snapshot: &Snapshot, how: &Collapse) -> Result<Vec<String>, String> {
     let graph = snapshot.whole_graph();
     let groups: BTreeMap<&str, Option<&str>> = graph
@@ -785,6 +784,7 @@ fn plan(snapshot: &Snapshot, how: &Collapse) -> Result<Vec<String>, String> {
         .filter(|n| n.kind == "group")
         .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
         .collect();
+    let shut = |id: &str| snapshot.collapsed_ids.iter().any(|c| c == id);
     let level = |id: &str| {
         let (mut n, mut at) = (0usize, groups.get(id).copied().flatten());
         while let Some(parent) = at {
@@ -793,42 +793,55 @@ fn plan(snapshot: &Snapshot, how: &Collapse) -> Result<Vec<String>, String> {
         }
         n
     };
-    let shut = |id: &str| snapshot.collapsed_ids.iter().any(|c| c == id);
-    let mut ordered: Vec<(usize, &str)> = groups.keys().map(|g| (level(g), *g)).collect();
-    ordered.sort();
-    match how {
-        Collapse::Ids(ids) => {
-            if let Some(id) = ids.iter().find(|id| !groups.contains_key(id.as_str())) {
-                return Err(format!(
-                    "{id} is not a group of the lens: only a group can be toggled"
-                ));
+    // Shown: no group above it is collapsed.
+    let shown = |id: &str| {
+        let mut at = groups.get(id).copied().flatten();
+        while let Some(parent) = at {
+            if shut(parent) {
+                return false;
             }
-            Ok(ids.clone())
+            at = groups.get(parent).copied().flatten();
         }
-        Collapse::All(true) => Ok(ordered
-            .into_iter()
-            .filter(|(l, g)| *l == 0 && !shut(g))
-            .map(|(_, g)| g.to_string())
-            .collect()),
-        Collapse::All(false) => Ok(ordered
-            .into_iter()
-            .filter(|(_, g)| shut(g))
-            .map(|(_, g)| g.to_string())
-            .collect()),
-        Collapse::Depth(n) => {
-            let deepest = ordered.last().map_or(0, |(l, _)| *l);
-            if *n > deepest {
-                return Err(format!(
-                    "toggle.depth {n} is deeper than the lens: its groups have levels 0 to {deepest}"
-                ));
+        true
+    };
+    let (set, collapse) = match how {
+        Collapse::One(id) => {
+            if !groups.contains_key(id.as_str()) {
+                return Err(format!("{id} is not a container of the lens"));
             }
-            Ok(ordered
-                .into_iter()
-                .filter(|(l, g)| (*l < *n && shut(g)) || (*l == *n && !shut(g)))
-                .map(|(_, g)| g.to_string())
-                .collect())
+            return Ok(vec![id.clone()]);
         }
-    }
+        Collapse::Set(set, collapse) => (set, *collapse),
+    };
+    let mut chosen: Vec<&str> = match set {
+        Set::Ids(ids) => {
+            for id in ids {
+                if !groups.contains_key(id.as_str()) {
+                    return Err(format!("{id} is not a container"));
+                }
+                if !shown(id) {
+                    return Err(format!("Container {id} is not visible"));
+                }
+            }
+            ids.iter().map(String::as_str).collect()
+        }
+        Set::All if !collapse => groups.keys().copied().collect(),
+        Set::All => groups.keys().copied().filter(|g| shown(g)).collect(),
+        Set::Depth(d) => groups
+            .keys()
+            .copied()
+            .filter(|g| level(g) == *d && shown(g))
+            .collect(),
+    };
+    let mut seen = BTreeSet::new();
+    chosen.retain(|id| seen.insert(*id));
+    // Only what is not in the state asked for; collapsing the deepest first, expanding the outermost first.
+    chosen.retain(|id| shut(id) != collapse);
+    chosen.sort_by_key(|id| {
+        let l = level(id);
+        (if collapse { usize::MAX - l } else { l }, id.to_string())
+    });
+    Ok(chosen.into_iter().map(String::from).collect())
 }
 
 /// One toggle of the snapshot's group `id`: the new snapshot, and the reason the local toggle declined (when carry was asked).
@@ -1148,10 +1161,10 @@ pub(crate) fn lens_response(v: &Value) -> Value {
         if let Some(raw) = v.get("snapshot").filter(|s| !s.is_null()) {
             let snapshot: Snapshot =
                 serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
-            let asked = v.get("toggle").filter(|t| !t.is_null());
+            let asked = collapse_of(v)?;
             if asked.is_none() && v.get("lens").is_none() {
                 return Err(
-                    "A lens snapshot is changed with toggle (the id of a group, or {all}, {depth} or {ids}), or with graph and lens (a switch of the lens)"
+                    "A lens snapshot is changed with toggle (the id of a group) or containers and to, or with graph and lens (a switch of the lens)"
                         .into(),
                 );
             }
@@ -1188,8 +1201,8 @@ pub(crate) fn lens_response(v: &Value) -> Value {
                 dropped: Value::Null,
                 snapshot,
             };
-            if let Some(toggle_of) = asked {
-                let (after, report) = toggle(&view, &collapse_of(toggle_of)?, carry, tolerance)?;
+            if let Some(how) = asked {
+                let (after, report) = toggle(&view, &how, carry, tolerance)?;
                 return answer(&after, None, after.revision, 1, Some(report), true);
             }
             // A switch: the lens of the request over the graph of the request, the places of the snapshot carried.

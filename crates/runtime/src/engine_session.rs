@@ -4852,8 +4852,7 @@ impl EngineSession {
                 "Stale lens request: revision {r}, the source is at revision {revision}"
             ));
         }
-        if let Some(toggle) = v.get("toggle").filter(|t| !t.is_null()) {
-            let how = crate::lens_render::collapse_of(toggle)?;
+        if let Some(how) = crate::lens_render::collapse_of(v)? {
             let view = self
                 .lens_view
                 .as_mut()

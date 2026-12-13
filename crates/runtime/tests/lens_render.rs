@@ -927,13 +927,53 @@ fn lanes_are_refused_where_they_cannot_be_drawn_and_a_lane_is_not_collapsed_yet(
     assert!(e.contains("lanes") && e.contains("grouping"), "{e}");
     // A lane is not collapsed until the layered pipeline can collapse one (#727).
     let lanes = open("lanesByInstitution");
-    for how in [json!("i1"), json!({"all": true}), json!({"depth": 0})] {
-        let e = refused(
-            toggle_request(&lanes, "i1", json!({"toggle": how.clone()})),
-            |_| {},
-        );
-        assert!(e.contains("#727") && e.contains("lane"), "{how}: {e}");
+    for extra in [
+        json!({}),
+        batch(json!("all"), "collapsed"),
+        batch(json!({"depth": 0}), "collapsed"),
+        batch(json!(["i1"]), "expanded"),
+    ] {
+        let e = refused(toggle_request(&lanes, "i1", extra.clone()), |_| {});
+        assert!(e.contains("#727") && e.contains("lane"), "{extra}: {e}");
     }
+}
+
+/// The keys of a batch toggle (the shape of the general `toggle`, #727): `containers` and `to`, without `toggle`.
+fn batch(containers: Value, to: &str) -> Value {
+    json!({"toggle": null, "containers": containers, "to": to})
+}
+
+/// `ids` of the groups of a lens as they are toggled one by one: the deepest first to collapse, the outermost first to expand.
+fn in_order(name: &str, ids: &[String], collapse: bool) -> Vec<String> {
+    let groups = expected(name)["groups"].clone();
+    let level = |id: &str| {
+        let (mut n, mut at) = (0usize, id.to_string());
+        while let Some(parent) = groups
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == json!(at))
+            .and_then(|g| g["parent"].as_str())
+        {
+            n += 1;
+            at = parent.to_string();
+        }
+        n
+    };
+    let mut out = ids.to_vec();
+    out.sort_by_key(|id| {
+        let l = level(id);
+        (if collapse { usize::MAX - l } else { l }, id.clone())
+    });
+    out
+}
+
+fn strings_of(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect()
 }
 
 fn top_level(name: &str) -> Vec<String> {
@@ -973,7 +1013,10 @@ fn assert_collapsed_like(answer: &Value, want: &Value, what: &str) {
     got.sort();
     assert_eq!(got, closed, "{what}: collapsedIds");
     for g in &closed {
-        let node = nodes(answer).iter().find(|n| n["id"] == json!(g)).unwrap();
+        // A group inside a collapsed one is collapsed too, and not in the scene.
+        let Some(node) = nodes(answer).iter().find(|n| n["id"] == json!(g)) else {
+            continue;
+        };
         assert_eq!(node["collapsed"], json!(true), "{what}: {g}");
         assert_eq!(
             node["hiddenCount"], want["hiddenCount"][g],
@@ -1010,70 +1053,67 @@ fn assert_same_as_one_by_one(batch: &Value, before: &Value, ids: &[String], what
 
 #[test]
 fn collapse_all_by_depth_and_a_list_equal_the_toggles_one_by_one() {
-    // Criterion 6 (A5): `toggle: {all: true}`, `{depth: n}` and `{ids: [...]}`.
+    // Criterion 6 (A5), in the shape of the general toggle (#727): `containers: "all" | {depth: n} | [ids]` with `to`.
     for name in ["byInstitution", "byInstitutionAndAward", "threeLevels"] {
         let before = open(name);
         let want = expected(name);
-        let top = top_level(name);
+        let every = strings_of(&want["collapseAll"]["closed"]);
         let all = call(toggle_request(
             &before,
             "all",
-            json!({"toggle": {"all": true}}),
+            batch(json!("all"), "collapsed"),
         ));
         assert_eq!(all["ok"], json!(true), "{name}: {all}");
         assert_collapsed_like(&all, &want["collapseAll"], name);
-        assert_same_as_one_by_one(&all, &before, &top, name);
+        assert_same_as_one_by_one(&all, &before, &in_order(name, &every, true), name);
+        // What is in the state asked for already is left: the same request again changes nothing.
+        let twice = call(toggle_request(
+            &all,
+            "all",
+            batch(json!("all"), "collapsed"),
+        ));
+        assert_eq!(twice["ok"], json!(true), "{name}: {twice}");
+        assert_eq!(twice["layoutVersion"], all["layoutVersion"]);
+        assert_eq!(twice["scene"], all["scene"]);
+        assert!(twice["moved"].as_array().unwrap().is_empty());
         // The same request gives the same answer.
         assert_eq!(
             all,
             call(toggle_request(
                 &before,
                 "all",
-                json!({"toggle": {"all": true}})
+                batch(json!("all"), "collapsed")
             ))
         );
         // Expand all: nothing is collapsed any more.
-        let open_again = call(toggle_request(
-            &all,
-            "all",
-            json!({"toggle": {"all": false}}),
-        ));
+        let open_again = call(toggle_request(&all, "all", batch(json!("all"), "expanded")));
         assert_eq!(open_again["ok"], json!(true), "{name}: {open_again}");
         assert!(open_again["collapsedIds"].as_array().unwrap().is_empty());
         assert!(nodes(&open_again)
             .iter()
             .all(|n| n["collapsed"] != json!(true)));
-        // By depth: the groups at level n are collapsed, the shallower ones are open.
+        // By depth: the groups shown at level n are collapsed (the top level is 0).
         for (depth, want_depth) in want["collapseDepth"].as_object().unwrap() {
             let n: usize = depth.parse().unwrap();
             let answer = call(toggle_request(
                 &before,
                 "depth",
-                json!({"toggle": {"depth": n}}),
+                batch(json!({"depth": n}), "collapsed"),
             ));
             assert_eq!(answer["ok"], json!(true), "{name} depth {n}: {answer}");
             assert_collapsed_like(&answer, want_depth, &format!("{name} depth {n}"));
-            let level: Vec<String> = want_depth["closed"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_str().unwrap().to_string())
-                .collect();
+            let level = in_order(name, &strings_of(&want_depth["closed"]), true);
             assert_same_as_one_by_one(&answer, &before, &level, &format!("{name} depth {n}"));
         }
-        // A list, in the order given.
+        // A list.
         if let Some(list) = want.get("collapseList") {
-            let ids: Vec<String> = list["ids"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_str().unwrap().to_string())
-                .collect();
+            let ids = strings_of(&list["ids"]);
             let answer = call(toggle_request(
                 &before,
                 "ids",
-                json!({"toggle": {"ids": ids}}),
+                batch(json!(ids.clone()), "collapsed"),
             ));
+            let ids = in_order(name, &ids, true);
             assert_eq!(answer["ok"], json!(true), "{name} list: {answer}");
             assert_collapsed_like(&answer, list, &format!("{name} list"));
             assert_same_as_one_by_one(&answer, &before, &ids, &format!("{name} list"));
@@ -1085,21 +1125,45 @@ fn collapse_all_by_depth_and_a_list_equal_the_toggles_one_by_one() {
 fn a_collapse_request_that_names_no_group_or_too_much_is_refused_and_changes_nothing() {
     let before = open("byInstitutionAndAward");
     let cases = [
-        (json!({"ids": ["i1", "p1"]}), "p1"),
-        (json!({"ids": ["i1", "i1"]}), "i1"),
-        (json!({"ids": []}), "ids"),
-        (json!({"all": true, "depth": 1}), "one of"),
-        (json!({}), "all"),
-        (json!({"depth": -1}), "depth"),
-        (json!({"depth": 9}), "depth"),
-        (json!({"every": true}), "every"),
+        (
+            batch(json!(["i1", "p1"]), "collapsed"),
+            "p1 is not a container",
+        ),
+        (batch(json!("every"), "collapsed"), "containers must be"),
+        (batch(json!({"depth": -1}), "collapsed"), "whole number"),
+        (batch(json!([1]), "collapsed"), "list of ids"),
+        (batch(json!("all"), "folded"), "needs to"),
+        (json!({"toggle": null, "containers": "all"}), "needs to"),
+        (
+            {
+                let mut both = batch(json!("all"), "collapsed");
+                both["toggle"] = json!("i1");
+                both
+            },
+            "not both",
+        ),
     ];
-    for (how, needle) in cases {
-        let e = refused(
-            toggle_request(&before, "x", json!({"toggle": how.clone()})),
-            |_| {},
-        );
-        assert!(e.contains(needle), "{how}: {e}");
+    for (extra, needle) in cases {
+        let e = refused(toggle_request(&before, "x", extra.clone()), |_| {});
+        assert!(e.contains(needle), "{extra}: {e}");
+    }
+    // A group inside a collapsed one is not visible.
+    let shut = call(toggle_request(&before, "i1", json!({})));
+    let e = refused(
+        toggle_request(&shut, "x", batch(json!(["i1/a1"]), "collapsed")),
+        |_| {},
+    );
+    assert!(e.contains("i1/a1") && e.contains("not visible"), "{e}");
+    // Nothing named, or only what is in the state asked for: the answer is the view as it was.
+    for extra in [
+        batch(json!([]), "collapsed"),
+        batch(json!(["i1", "i1"]), "expanded"),
+        batch(json!({"depth": 9}), "collapsed"),
+    ] {
+        let same = call(toggle_request(&before, "x", extra.clone()));
+        assert_eq!(same["ok"], json!(true), "{extra}: {same}");
+        assert_eq!(same["layoutVersion"], before["layoutVersion"], "{extra}");
+        assert_eq!(same["scene"], before["scene"], "{extra}");
     }
 }
 
@@ -1111,7 +1175,7 @@ fn collapse_all_in_a_session_is_the_same_scene() {
     assert_eq!(opened["ok"], json!(true), "{opened}");
     let all = run(
         &mut session,
-        json!({"op": "lens", "toggle": {"all": true}, "start": {"carry": true},
+        json!({"op": "lens", "containers": "all", "to": "collapsed", "start": {"carry": true},
                "lensVersion": opened["lensVersion"], "layoutVersion": opened["layoutVersion"]}),
     );
     assert_eq!(all["ok"], json!(true), "{all}");
@@ -1123,7 +1187,7 @@ fn collapse_all_in_a_session_is_the_same_scene() {
     let stateless = call(toggle_request(
         &open("byInstitutionAndAward"),
         "all",
-        json!({"toggle": {"all": true}}),
+        batch(json!("all"), "collapsed"),
     ));
     assert_eq!(all["scene"], stateless["scene"]);
 }
