@@ -94,16 +94,17 @@ scenario('neighbourhood: open, expand the frontier, and the result equals the la
   assert.equal((await pair.expand({at: [world.landmarks.triangle[2]], hops: 1})).store.ok, true);
 });
 
-scenario('neighbourhood: direction and edge kinds filter the walk, never the cut', async (world, pair) => {
+scenario('neighbourhood: direction and edge kinds filter the walk; the cut holds the followed kinds only (#716)', async (world, pair) => {
   const scope = {kind: 'neighbourhood', anchors: [world.landmarks.triangle[1]], hops: 2, direction: 'out', edgeTypes: ['calls']};
   const {store: opened} = await pair.open(scope);
   await assertOracle(world, pair, scope, opened, 'direction out, kind calls');
   assert.ok(opened.boundary.length > 0);
   const grown = (await pair.expand({at: [world.landmarks.ring[0]], hops: 1, direction: 'in'})).store;
-  // The expansion's walk is one hop from the ring node, against the edges coming in; the session is the union with the first scope.
+  // The expansion's walk is one hop from the ring node, against the edges coming in; the session is the union with the first scope,
+  // and its cut keeps following the declared scope's edge kinds (an expansion does not extend them, #716).
   const union = expectedScope(world.graph, {kind: 'neighbourhood', anchors: [world.landmarks.ring[0]], hops: 1, direction: 'in'});
   const first = expectedScope(world.graph, scope);
-  await assertOracle(world, pair, {kind: 'neighbourhood', anchors: [...new Set([...first.members, ...union.members])].sort(), hops: 0}, grown, 'direction, expanded');
+  await assertOracle(world, pair, {kind: 'neighbourhood', anchors: [...new Set([...first.members, ...union.members])].sort(), hops: 0, edgeTypes: scope.edgeTypes}, grown, 'direction, expanded');
 
 });
 
