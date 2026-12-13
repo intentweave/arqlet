@@ -172,6 +172,8 @@ mod overview_digest;
 mod overview_fill;
 #[path = "overview_index.rs"]
 mod overview_index;
+#[path = "overview_index_carry.rs"]
+mod overview_index_carry;
 #[path = "overview_leftovers.rs"]
 mod overview_leftovers;
 #[path = "overview_lenses.rs"]
