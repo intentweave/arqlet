@@ -7,10 +7,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 - **Open ends in layout and scene: the levels of `appearance.openEnds` (#447, ADR 0032 addendum A1, provisional).** The boolean
   becomes `"hidden"` (default, omitted: every default scene, snapshot and fingerprint is unchanged), `"unresolved"` and `"all"`
-  (`true` is refused). `"unresolved"` draws the edges without a target and the edges to an id the graph does not have as a short
+  (`true`, `false` and `null` are refused, with an error that names the three levels). `"unresolved"` draws the edges without a target and the edges to an id the graph does not have as a short
   segment from the known end, in the flow direction, with a thick end point, a count and the missing ids (`scene.openEnds`), now
   also for a graph imported whole: with the option, an import keeps those edges in the new `Snapshot.openEdges` (an edge to a
-  missing id is no longer refused at that level; `sourceGraph` and `graph` are those of the import without the option). `"all"`
+  missing id is no longer refused at that level; `sourceGraph` and `graph` do not contain those edges: they are those of the import
+  without the option, and the edges live in `openEdges`, which `export`, `load` and every operation that makes a snapshot carry;
+  an edge whose source is missing is refused as ever, and a patch that touches an open edge is refused with the reason). `"all"`
   also draws the stubs of a scope session as greyed nodes at their place in the store's hierarchy, with their edges, listed in the
   new `Scene.stubs` (the marker a host loads them by); the stubs are no longer segments. New: `OpenEnds`, `Scene.stubs`,
   `Snapshot.openEdges` (contracts regenerated), the SVG viewer greys the stubs. Not built: aggregation of stubs inside one outside
