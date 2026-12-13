@@ -156,6 +156,8 @@ mod objectives;
 mod open_end_levels;
 #[path = "open_ends.rs"]
 mod open_ends;
+#[path = "open_ends_edge_types.rs"]
+mod open_ends_edge_types;
 #[path = "option_defaults.rs"]
 mod option_defaults;
 #[path = "organic_forces.rs"]

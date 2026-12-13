@@ -257,6 +257,8 @@ fn derive(
     }
 
     let mut inner: Vec<Edge> = Vec::new();
+    // An edge to an evicted member is an open end only when the scope follows its kind (#716).
+    let followed = followed_kinds(&p.scope);
     // The boundary by edge id: what the edges make (new) and what the scope held for members that stay (kept as it is).
     let mut boundary: BTreeMap<&str, Cow<Value>> = BTreeMap::new();
     for e in edges {
@@ -264,7 +266,7 @@ fn derive(
         let target_in = e.target.as_deref().is_some_and(is_member);
         if source_in && target_in {
             inner.push(e.clone());
-        } else if source_in || target_in {
+        } else if (source_in || target_in) && follows(&followed, &e.kind) {
             let (member, direction, other) = if source_in {
                 (e.source.as_str(), "out", e.target.as_deref())
             } else {

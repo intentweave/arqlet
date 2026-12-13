@@ -16,6 +16,20 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   The columnar scene describes `labelsOmitted` (when non-empty) and the scene filter narrows it to what is drawn. The list holds
   ids only (an edge, a bus and a port with one id show as one). Not yet: labels of aggregated edges or of the count they stand for. Types: `Scene.labelsOmitted`, `Overview.placedLabels`,
   `Overview.labelsOmitted` in `@arqlet/contracts`. See `docs/configuration.md`.
+### Fixed
+
+- **The open ends of a scope count only the edges it follows (#716, provisional).** A scope with `edgeTypes` (a neighbourhood,
+  or the rule of an expression) used to list every edge across its cut in `boundary`, `boundaryCounts`, the stubs and the scene's
+  open ends, whatever the kind, so an end saying 14 edges out could open one box. Now an edge of a kind the scope does not follow
+  is not an open end of it, at `unresolved` and at `all` alike (it is not a stub reason either); the edges among the members keep
+  every kind. `expandScope` and `evictScope` keep the rule (the declared `edgeTypes`), and an edge of another kind between a new
+  member and an old one is an ordinary edge, not a `blockMismatch`. An `expandScope` with `edgeTypes` of its own follows those
+  kinds for that step only: it does not extend the scope's followed kinds, so the open ends of the new members stay those of
+  the declared `edgeTypes`. A query (`demand: {structure: true}`) and the other reads on such a scope do not read edges of the
+  other kinds (a block may list them without a `blockMismatch`), and their `completeness` carries `edgeTypes`, the kinds that
+  were read. Scopes without `edgeTypes` answer as before. A scope whose
+  `edgeTypes` name a kind the graph lacks is not refused: the blocks of a store do not list its edge kinds.
+
 - **Query continuation in the store and the `progress` record (ADR 0052, #651, provisional; opt-in).** With `demand: {structure: true, continuation: true}` a query on a
   scope session whose walk meets open ends and is of the form `MATCH (a {id: $a})-[:T*1..n]->(b) RETURN DISTINCT b...` (or `<-[..]-`, with an optional end label, and a
   deduplication before any `SKIP`/`LIMIT`) is lowered to a `reach` step plan: the demand answer carries `demand.continue: {token, plan, limit?}` beside `blocks`. A host
