@@ -78,7 +78,14 @@ pub(crate) fn align_borders(
         } else {
             crate::header_of(Some(container.as_str()))
         };
+        // Where the frames of the two areas lie: the same for every border node of the container.
+        let outer_origin = if area == "<root>" {
+            0.
+        } else {
+            absolute(area, boxes, &parent, vertical)
+        };
         let mut targets: Vec<(String, f64)> = Vec::new();
+        let mut scratch = Scratch::default();
         for (edge, border) in &inner.borders {
             let Some(rect) = inner.dummies.get(border) else {
                 continue;
@@ -86,13 +93,22 @@ pub(crate) fn align_borders(
             let (start, size) = across(rect, vertical);
             let here = origin + start + size / 2.;
             let entering = inner.ranks.first().is_some_and(|r| r.contains(border));
-            let lane = |plan: &AreaPlan, area: &str, element: &str| {
+            let lane = |plan: &AreaPlan, origin: f64, element: &str, scratch: &mut Scratch| {
                 lane_at(
-                    plan, area, element, edge, boxes, plans, &parent, &ends, vertical,
+                    plan, origin, element, edge, boxes, plans, &ends, vertical, scratch,
                 )
             };
-            let inside_lane = neighbour(inner, border, edge, !entering, &parent, &ends, &container)
-                .and_then(|n| lane(inner, &container, &n));
+            let inside_lane = neighbour(
+                inner,
+                border,
+                edge,
+                !entering,
+                &parent,
+                &ends,
+                &container,
+                &mut scratch,
+            )
+            .and_then(|n| lane(inner, origin, &n, &mut scratch));
             if inside_only {
                 // The outside is a stand-in (`separateContainers`): follow the inside neighbour.
                 if let Some(inside) = inside_lane {
@@ -102,11 +118,18 @@ pub(crate) fn align_borders(
                 }
                 continue;
             }
-            let (Some(outside), Some(inside)) = (
-                neighbour(outer, &container, edge, entering, &parent, &ends, area)
-                    .and_then(|n| lane(outer, area, &n)),
-                inside_lane,
-            ) else {
+            let outside = neighbour(
+                outer,
+                &container,
+                edge,
+                entering,
+                &parent,
+                &ends,
+                area,
+                &mut scratch,
+            )
+            .and_then(|n| lane(outer, outer_origin, &n, &mut scratch));
+            let (Some(outside), Some(inside)) = (outside, inside_lane) else {
                 continue;
             };
             if (outside - here).abs() <= SAME_LANE || (inside - here).abs() <= SAME_LANE {
@@ -192,7 +215,25 @@ fn child_of<'a>(node: &'a str, area: &str, parent: &BTreeMap<&'a str, &'a str>) 
     }
 }
 
+/// Keys of the plan's maps, kept between lookups so that a lookup does not allocate.
+#[derive(Default)]
+struct Scratch {
+    pair: (String, String),
+    port: (String, bool),
+}
+
+impl Scratch {
+    fn pair(&mut self, a: &str, b: &str) -> &(String, String) {
+        self.pair.0.clear();
+        self.pair.0.push_str(a);
+        self.pair.1.clear();
+        self.pair.1.push_str(b);
+        &self.pair
+    }
+}
+
 /// The neighbour of `element` on the chain of `edge` in `plan` (the plan of `area`): upstream (`before`) or downstream.
+#[allow(clippy::too_many_arguments)]
 fn neighbour<'a>(
     plan: &AreaPlan,
     element: &str,
@@ -201,63 +242,59 @@ fn neighbour<'a>(
     parent: &BTreeMap<&'a str, &'a str>,
     ends: &BTreeMap<&'a str, (&'a str, Option<&'a str>)>,
     area: &str,
+    scratch: &mut Scratch,
 ) -> Option<String> {
     let &(source, target) = ends.get(edge)?;
     let target = target?;
     // The other element of the edge in this area: the child holding the end that is not `element`'s, or the area's own
     // border node for the edge.
-    let mut others: Vec<String> = [source, target]
+    let mut others: Vec<&str> = [source, target]
         .iter()
         .filter_map(|end| child_of(end, area, parent))
         .filter(|c| *c != element)
-        .map(str::to_string)
         .collect();
     if let Some(b) = plan.borders.get(edge) {
         if b != element {
-            others.push(b.clone());
+            others.push(b.as_str());
         }
     }
     for other in others {
-        let (key, upstream) = if before {
-            ((other.clone(), element.to_string()), true)
+        let key = if before {
+            scratch.pair(other, element)
         } else {
-            ((element.to_string(), other.clone()), false)
+            scratch.pair(element, other)
         };
-        if let Some(dummies) = plan.chains.get(&key) {
-            let next = if upstream {
+        if let Some(dummies) = plan.chains.get(key) {
+            let next = if before {
                 dummies.last()
             } else {
                 dummies.first()
             };
-            return Some(next.cloned().unwrap_or(other));
+            return Some(next.cloned().unwrap_or_else(|| other.to_string()));
         }
     }
     None
 }
 
-/// The absolute lane across the flow at which `edge` crosses `element` of `plan` (the plan of `area`).
+/// The absolute lane across the flow at which `edge` crosses `element` of `plan`, the plan of the area whose frame starts
+/// at `origin` (`absolute`; 0 for the root).
 #[allow(clippy::too_many_arguments)]
 fn lane_at(
     plan: &AreaPlan,
-    area: &str,
+    origin: f64,
     element: &str,
     edge: &str,
     boxes: &BTreeMap<String, Rect>,
     plans: &LayeredPlans,
-    parent: &BTreeMap<&str, &str>,
     ends: &BTreeMap<&str, (&str, Option<&str>)>,
     vertical: bool,
+    scratch: &mut Scratch,
 ) -> Option<f64> {
-    let origin = if area == "<root>" {
-        0.
-    } else {
-        absolute(area, boxes, parent, vertical)
-    };
     if let Some(d) = plan.dummies.get(element) {
         let (start, size) = across(d, vertical);
         let offset = plan
             .lane_offsets
-            .get(&(element.to_string(), edge.to_string()))
+            .get(scratch.pair(element, edge))
             .copied()
             .unwrap_or(size / 2.);
         return Some(origin + start + offset);
@@ -275,9 +312,12 @@ fn lane_at(
         return Some(base + s + w / 2.);
     }
     let &(source, _) = ends.get(edge)?;
+    scratch.port.0.clear();
+    scratch.port.0.push_str(edge);
+    scratch.port.1 = source == element;
     let offset = plan
         .port_offsets
-        .get(&(edge.to_string(), source == element))
+        .get(&scratch.port)
         .copied()
         .unwrap_or(size / 2.);
     Some(base + offset)
