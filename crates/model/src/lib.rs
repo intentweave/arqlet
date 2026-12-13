@@ -4548,7 +4548,7 @@ pub struct CorridorGap {
     pub after: String,
     pub extra: f64,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlacedLabel {
     pub id: String,
@@ -4875,6 +4875,15 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub hint: Option<OverviewHint>,
+    /// Provisional (#714), for a request with `options.edgeLabels`: a box per labelled edge that is drawn (edge id, text, absolute
+    /// bounds; kind `edge`), in the order of the edges. Omitted without the option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub placed_labels: Option<Vec<PlacedLabel>>,
+    /// Provisional (#714): the ids of the labelled edges that are drawn and found no free place, ascending. Omitted when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub labels_omitted: Option<Vec<String>>,
     /// Provisional (ADR 0050, step 1, #657), when the request's lens has a `subgraph`: what its evaluation selected. The overview
     /// holds the members and the edges among them only.
     #[serde(default, skip_serializing_if = "Option::is_none")]

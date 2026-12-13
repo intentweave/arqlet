@@ -22,6 +22,11 @@ pub struct Scene {
     pub routes: Vec<SceneRoute>,
     pub ports: Vec<ResolvedPort>,
     pub labels: Vec<PlacedLabel>,
+    /// Provisional (#714): the ids of the labels the options ask for (`edgeLabels` of edges that are drawn, `edgeLabels["bus:<id>"]`
+    /// of buses with a label, `portLabels` of ports that exist) that found no free place and are not in `labels`. Sorted; omitted
+    /// when none, so a drawing without the problem is unchanged. A label of an edge that is not resident is not asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels_omitted: Vec<String>,
     pub crossings: Vec<BoundaryCrossing>,
     pub show_ports: bool,
     /// What does not hold in the drawing, with every party of it: overlaps and children that do not fit a container, authored
@@ -599,6 +604,7 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
     }
 
     let labels = snapshot.labels.clone();
+    let labels_omitted = omitted_labels(snapshot);
     let mut left: f64 = 0.;
     let mut top: f64 = 0.;
     let mut right: f64 = 1.;
@@ -754,6 +760,7 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
         routes,
         ports: snapshot.resolved_ports.clone(),
         labels,
+        labels_omitted,
         crossings,
         show_ports: snapshot.options.appearance.show_ports,
         conflicts: conflicts_of(snapshot),
@@ -779,6 +786,51 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
             height: bottom - top + 60.,
         },
     })
+}
+
+/// Provisional (#714): the labels the options ask for whose element is in the drawing and that were not placed (see
+/// `Scene::labels_omitted`).
+fn omitted_labels(snapshot: &Snapshot) -> Vec<String> {
+    let options = &snapshot.options;
+    if options.edge_labels.is_empty() && options.port_labels.is_empty() {
+        return Vec::new();
+    }
+    // A label is told apart by its kind and id: an edge, a bus and a port may share an id (the answer lists ids only).
+    let placed: BTreeSet<(&str, &str)> = snapshot
+        .labels
+        .iter()
+        .map(|l| (l.kind.as_str(), l.id.as_str()))
+        .collect();
+    let routes: BTreeSet<&str> = snapshot.routes.iter().map(|r| r.id.as_str()).collect();
+    let ports: BTreeSet<&str> = snapshot
+        .resolved_ports
+        .iter()
+        .map(|p| p.id.as_str())
+        .collect();
+    let mut asked: Vec<(&str, &str)> = Vec::new();
+    for id in options.edge_labels.keys() {
+        if routes.contains(id.as_str()) {
+            asked.push(("edge", id));
+        }
+    }
+    for bus in &snapshot.graph.buses {
+        if bus.label.is_some() && options.edge_labels.contains_key(&format!("bus:{}", bus.id)) {
+            asked.push(("bus", &bus.id));
+        }
+    }
+    for id in options.port_labels.keys() {
+        if ports.contains(id.as_str()) {
+            asked.push(("port", id));
+        }
+    }
+    let mut omitted: Vec<String> = asked
+        .into_iter()
+        .filter(|label| !placed.contains(label))
+        .map(|(_, id)| id.to_string())
+        .collect();
+    omitted.sort();
+    omitted.dedup();
+    omitted
 }
 
 /// Provisional (ADR 0022 M4a, M4b): how far each band of the criterion at `rank` reaches, in the declared order of its groups (a

@@ -15,7 +15,13 @@ import type { SceneNode } from "./SceneNode";
 import type { SceneOpenEnd } from "./SceneOpenEnd";
 import type { SceneRoute } from "./SceneRoute";
 
-export type Scene = { schemaVersion: number, revision: number, layoutVersion: number, nodes: Array<SceneNode>, routes: Array<SceneRoute>, ports: Array<ResolvedPort>, labels: Array<PlacedLabel>, crossings: Array<BoundaryCrossing>, showPorts: boolean,
+export type Scene = { schemaVersion: number, revision: number, layoutVersion: number, nodes: Array<SceneNode>, routes: Array<SceneRoute>, ports: Array<ResolvedPort>, labels: Array<PlacedLabel>,
+/**
+ * Provisional (#714): the ids of the labels the options ask for (`edgeLabels` of edges that are drawn, `edgeLabels["bus:<id>"]`
+ * of buses with a label, `portLabels` of ports that exist) that found no free place and are not in `labels`. Sorted; omitted
+ * when none, so a drawing without the problem is unchanged. A label of an edge that is not resident is not asked for.
+ */
+labelsOmitted?: Array<string>, crossings: Array<BoundaryCrossing>, showPorts: boolean,
 /**
  * What does not hold in the drawing, with every party of it: overlaps and children that do not fit a container, authored
  * sizes below their content, routes through nodes. Omitted when there is none, so a clean drawing is unchanged.

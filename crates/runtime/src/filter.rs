@@ -448,6 +448,16 @@ fn hide(snapshot: &Snapshot, scene: &mut Scene) -> Result<(), String> {
     scene
         .labels
         .retain(|l| !is_hidden(&l.id) && !dropped.contains(&l.id));
+    // Provisional (#714): the omitted labels are narrowed to what is drawn (an edge, a bus or a port that is not hidden).
+    let hidden_ports: BTreeSet<&str> = scene
+        .ports
+        .iter()
+        .filter(|p| is_hidden(&p.node_id) || dropped.contains(&p.edge_id))
+        .map(|p| p.id.as_str())
+        .collect();
+    scene.labels_omitted.retain(|id| {
+        !is_hidden(id) && !dropped.contains(id) && !hidden_ports.contains(id.as_str())
+    });
     scene
         .ports
         .retain(|p| !is_hidden(&p.node_id) && !dropped.contains(&p.edge_id));

@@ -5,6 +5,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Edge labels beyond the layered import (#714, provisional).** `scene.labelsOmitted` names the labels that were asked for
+  (`edgeLabels`, bus and port labels) for an element in the drawing and found no place (ascending; absent when none, so every
+  answer without the problem is unchanged). Scope sessions keep `options.edgeLabels` through `openScope`, `expandScope`,
+  `evictScope` and `refreshScope`: the labels of edges that are not resident yet wait and are placed when the edge arrives
+  (`crates/runtime/tests/edge_labels.rs`). `overview` accepts `options.edgeLabels` (it refused it as an unknown option) and answers
+  `placedLabels` (`{id, kind, text, bounds}`, a box per labelled drawn edge on the middle of its visible segment, beside the line
+  where that is taken) and `labelsOmitted`; a request without `edgeLabels` is byte-identical. "Unchanged" holds for answers with no
+  label option set: with `portLabels` or a bus label, a default answer may now carry `labelsOmitted` when one of them is not placed.
+  The columnar scene describes `labelsOmitted` (when non-empty) and the scene filter narrows it to what is drawn. The list holds
+  ids only (an edge, a bus and a port with one id show as one). Not yet: labels of aggregated edges or of the count they stand for. Types: `Scene.labelsOmitted`, `Overview.placedLabels`,
+  `Overview.labelsOmitted` in `@arqlet/contracts`. See `docs/configuration.md`.
 ### Fixed
 
 - **The open ends of a scope count only the edges it follows (#716, provisional).** A scope with `edgeTypes` (a neighbourhood,

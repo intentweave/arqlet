@@ -107,6 +107,11 @@ async function rawWasm(bytes) {
 }
 const wasmText = await rawWasm(readFileSync(wasm));
 const graph = f => JSON.parse(readFileSync(join(ROOT, f), 'utf8'));
+// A 5 by 5 complete bipartite graph with big labels on every edge: some of them find no place.
+const labelledIds = side => Array.from({length: 5}, (_, i) => `${side}${i}`);
+const labelled = {nodes: [...labelledIds('l'), ...labelledIds('r')].map(id => ({id, kind: 'k', label: id})),
+  edges: labelledIds('l').flatMap(l => labelledIds('r').map(r => ({id: `${l}-${r}`, kind: 'calls', source: l, target: r})))};
+const labelledSpecs = Object.fromEntries(labelled.edges.map(e => [e.id, {text: e.id, width: 120, height: 50}]));
 const elk = {id: 'root', layoutOptions: {'elk.direction': 'RIGHT'},
   children: Array.from({length: 60}, (_, i) => ({id: `n${i}`, width: 40, height: 30})),
   edges: Array.from({length: 80}, (_, i) => ({id: `e${i}`, sources: [`n${i % 60}`], targets: [`n${(i * 7 + 3) % 60}`]}))};
@@ -124,6 +129,9 @@ const requests = [
   // as an octilinear area, and the vehicle's buses as metro lines.
   ['import metro-map octilinear refined', {op: 'import', graph: {...graph('benchmarks/datasets/metro-map.json'), defaultDirection: 'auto', defaultStrategy: 'octilinear', defaultRouting: 'straight'}, limit: 100, options: {octilinearRefine: true}}],
   ['import vehicle-metro refined', {op: 'import', graph: graph('benchmarks/datasets/vehicle-metro.json'), limit: 100, options: {octilinearRefine: true}}],
+  // Edge labels beyond the layered import (#714): the scene's omitted labels, and the overview's label boxes.
+  ['import edgeLabels dense', {op: 'import', graph: labelled, limit: 200, options: {edgeLabels: labelledSpecs}}],
+  ['overview edgeLabels', {op: 'overview', graph: labelled, options: {communities: 0, gap: 80, edgeLabels: labelledSpecs}}],
   ['elkLayout', {op: 'elkLayout', graph: elk}],
   ['elkLayout refined', {op: 'elkLayout', graph: elk, refine: true}],
   ['overview 10 000', {op: 'overview', graph: graph('benchmarks/datasets/overview-10000.json')}],
