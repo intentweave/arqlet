@@ -1751,6 +1751,32 @@ while (answer.demand) {                                   // the same demand as 
   for a bundle carries the fields of its leader edge; a container or collapsed box carries none. Not yet: default fields declared
   per kind by the host, and the key in a lens request (`subgraph`). Tests: `lens_fields::` and `tools/platform-parity.mjs`.
 
+### A large scope is drawn coarse by default (provisional, ADR 0051 section 6, #693)
+
+`openScope` with `open: true` over a scope of 1,000 members or more draws the lens with `liftEdges: true` and a node budget
+(`levelOfDetail: {nodes: 1500}`), so the first scene is a coarse drawing: containers beyond the budget start collapsed (a
+collapsed box says how many children it holds, `hiddenCount`), and the edges between them are weighted routes. Nothing is dropped;
+open a container with `toggle` (`localToggle`) to see inside. The answer carries `scopeDefault: {members, threshold, liftEdges?, nodes?}`
+and only when the default applied, so a host can show "coarse" and offer the detail. The threshold and the budget are provisional
+(`LARGE_SCOPE_MEMBERS`, `LARGE_SCOPE_NODE_BUDGET` in `crates/runtime/src/scope.rs`).
+
+- A key the request sets wins, whatever its value: `options.liftEdges: false` keeps the edges unlifted, `options.levelOfDetail`
+  (a budget of its own, or `null`) replaces the budget. Name both (`{liftEdges: false, levelOfDetail: null}`) for today's full drawing;
+  then no `scopeDefault` is reported. `visibleNodeBudget` and `crossingEdges` count as the request's own choice.
+- Below the threshold, and for an import of a whole graph, nothing changes.
+- `expandScope` and `refreshScope` follow the same rule. A scope opened coarse stays coarse: a patch keeps the options of the
+  session. A scope that grows across the threshold (below 1,000 members to 1,000 or more) with no `layout` named and none of
+  the options above in the request or the session is drawn again with the default (a fresh layout, `scopeDefault` in the
+  answer). A request with `layout: "fresh"` (or a refresh that cannot be said as a patch) applies the rule by the resulting member count.
+  A `layout` named in the request (`patch`, `defer`) is respected and no default is applied by crossing; an explicit option wins
+  as at the opening.
+- The options of the session persist: the defaults that applied are in the snapshot's options (`export` carries `liftEdges` and
+  `levelOfDetail`), so a coarse scope stays coarse through patches, `export` and `load`. A fresh re-import (`layout: "fresh"`, a
+  crossing, a refresh that is not a patch) starts from the session's current options, the request's `options` over them key by key,
+  and applies the default only to what neither the request nor the session named. A choice named at the opening (`null` and `false`
+  included) is remembered by the live session; after `load` of an export only what the snapshot's options hold remains, so name the
+  options again if you restore a session that opted out of the budget.
+
 ### Showing where a query stands (provisional, ADR 0052 section 6, not yet built)
 
 A query on a partial graph may need more data before it answers: blocks to load, or a walk the store can run. Every demand answer, stop
