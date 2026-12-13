@@ -491,7 +491,15 @@ This is decided in its own ADR, to be written (#446). Its contract grows from `G
 
 ## Open questions of this addendum
 
-1. The option name and its levels, for example one level for open ends only and one that also draws stubs.
+1. ~~The option name and its levels~~ **Answered (2026-12-13, #447, provisional).** `appearance.openEnds`, with three levels, in
+   `LayoutOptions` (so it travels with the snapshot and is omitted when default): `"hidden"` (the default: exactly the scene
+   without the option, byte-identical answers and fingerprints), `"unresolved"` (edges whose target id the graph does not have,
+   and edges without a target, as one short segment per node, direction and kind of end, with a count, from the known end in the
+   flow direction and ending in a thick end point; the missing ids are `farEnds`, none for a target-less edge) and `"all"`
+   (additionally the stubs of a scope session, the ends that exist in the store and are not loaded, as greyed nodes at their
+   place in the store's hierarchy, listed in `scene.stubs`, with their boundary edges drawn as ordinary edges in their logical
+   direction). The option is a drawing option: the canonical graph is unchanged and keeps every edge. Built details and limits:
+   ADR 0043, "Step 3 as built", and its addendum of 2026-12-13.
 2. How open ends are placed in the layout: always on the side of the flow direction, or on the side facing the outside
    container of the missing id when the id's parent is known.
 3. The order of work: the adapter ADR first, then open ends in layout and scene, then expansion. Or open ends first, because

@@ -825,8 +825,8 @@ let scopeDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${scopeDiffer ? 'DIFFERENT' : 'same     '} scope session (${all.length} requests)${digest ? `  ${hash}` : ''}`);
 }
-// Open ends in the scene of a scope session (#447 step 3, provisional): the scene with `appearance.openEnds` (their points, labels
-// and the grown bounds, from the layout of the members) after the opening, after a collapse, after a restore, and the stateless
+// Open ends in the scene of a scope session (#447 step 3, provisional): the scene with `appearance.openEnds` (at the level `all`: the stubs as nodes, `scene.stubs`
+// and their bounds, from the layout of the members and the stubs) after the opening, after a collapse, after a restore, and the stateless
 // `scene` of the exported snapshot. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions`
 // and, with --node, in the native Node module.
 let openEndsDiffer = 0;
@@ -841,7 +841,7 @@ let openEndsDiffer = 0;
     if (answer.ok) break;
     blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
   }
-  const options = {appearance: {openEnds: true}};
+  const options = {appearance: {openEnds: 'all'}};
   const script = [
     {op: 'openScope', open: true, scope, revision: 1, blocks, round: 3, options},
     {op: 'scene'},
@@ -865,10 +865,10 @@ let openEndsDiffer = 0;
     for (const request of all) viaNode.push(await session.text(JSON.stringify(request)));
     await session.close();
   }
-  const ends = answer => JSON.parse(answer).scene?.openEnds ?? [];
+  const ends = answer => { const scene = JSON.parse(answer).scene; return (scene?.stubs ?? []).map(id => [id, scene.nodes.find(n => n.id === id)?.bounds]); };
   const opened = JSON.parse(wasmAnswers[0]);
-  const cut = opened.boundary?.length ?? 0;
-  if (opened.ok !== true || !cut || ends(wasmAnswers[0]).reduce((n, e) => n + e.count, 0) !== cut) { openEndsDiffer++; console.error(`open ends: the opening does not draw its ${cut} cut edges: ${wasmAnswers[0].slice(0, 200)}`); }
+  const cut = (opened.stubs ?? []).length;
+  if (opened.ok !== true || !cut || ends(wasmAnswers[0]).length !== cut) { openEndsDiffer++; console.error(`open ends: the opening does not draw its ${cut} stubs: ${wasmAnswers[0].slice(0, 200)}`); }
   if (JSON.stringify(ends(wasmAnswers[1])) !== JSON.stringify(ends(wasmAnswers[0]))) { openEndsDiffer++; console.error('open ends: the scene differs from the opening'); }
   if (JSON.stringify(ends(wasmAnswers[3])) === JSON.stringify(ends(wasmAnswers[1]))) { openEndsDiffer++; console.error('open ends: turning the flow did not move the ends'); }
   if (JSON.stringify(ends(wasmAnswers[7])) !== JSON.stringify(ends(wasmAnswers[3])) || JSON.stringify(ends(wasmAnswers[6])) !== JSON.stringify(ends(wasmAnswers[3]))) { openEndsDiffer++; console.error('open ends: the replica draws other ends'); }
@@ -879,6 +879,75 @@ let openEndsDiffer = 0;
   });
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${openEndsDiffer ? 'DIFFERENT' : 'same     '} scope open ends (${all.length} requests)${digest ? `  ${hash}` : ''}`);
+}
+// The levels of `appearance.openEnds` (#447, ADR 0032 A1, provisional): one graph with a cycle, a self-loop, parallel edges, an edge to
+// an id it lacks and an edge without a target, imported at `unresolved`, `all` and `hidden` (segments, no stubs, none), then a scope
+// session at `all` (the stubs as greyed nodes at their place in the hierarchy, `scene.stubs`), turned, exported and restored. Every
+// answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.
+let levelsDiffer = 0;
+{
+  const mkNode = (id, parentId) => ({id, kind: 'k', label: id, ...(parentId ? {parentId} : {})});
+  const mkEdge = (id, kind, source, target) => ({id, kind, source, ...(target ? {target} : {})});
+  const resolved = [mkEdge('ab', 'calls', 'a', 'b'), mkEdge('ba', 'calls', 'b', 'a'), mkEdge('bb', 'calls', 'b', 'b'), mkEdge('bc1', 'calls', 'b', 'c'),
+    mkEdge('bc2', 'owns', 'b', 'c'), mkEdge('cb', 'calls', 'c', 'b'), mkEdge('cc', 'calls', 'c', 'c'), mkEdge('cd', 'calls', 'c', 'd'), mkEdge('loose', 'uses', 'c')];
+  const world = {
+    nodes: [mkNode('pkg'), mkNode('a', 'pkg'), mkNode('b', 'pkg'), mkNode('c'), mkNode('d')],
+    edges: [...resolved, mkEdge('ghost', 'calls', 'c', 'nowhere'), mkEdge('pghost', 'calls', 'a', 'gone')],
+  };
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const scope = {kind: 'neighbourhood', anchors: ['c'], hops: 0};
+  let blocks = [];
+  let round = 0;
+  for (; round < 8; round++) {
+    const answer = nativeCall({op: 'openScope', scope, revision: 1, blocks, round});
+    if (answer.ok) break;
+    blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: world, revision: 1, demands: answer.demand.blocks}).blocks];
+  }
+  const level = openEnds => ({appearance: {openEnds}});
+  const script = [
+    {op: 'import', graph: world, limit: 100, options: level('unresolved')},
+    {op: 'scene'},
+    {op: 'import', graph: world, limit: 100, options: level('all')},
+    {op: 'scene'},
+    {op: 'import', graph: {...world, edges: resolved}, limit: 100},
+    {op: 'scene'},
+    {op: 'openScope', open: true, scope, revision: 1, blocks, round, options: level('all')},
+    {op: 'scene'},
+    {op: 'direction', direction: 'tb'},
+    {op: 'scene'},
+    {op: 'export'},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  const exported = JSON.parse(wasmAnswers[wasmAnswers.length - 1]);
+  const restore = [{op: 'load', snapshot: exported.snapshot, scene: false}, {op: 'scene'}, {op: 'scene', snapshot: exported.snapshot}];
+  restore.forEach(request => wasmAnswers.push(wasmText.session(handle, JSON.stringify(request))));
+  wasmText.close(handle);
+  const all = [...script, ...restore];
+  const lines = [{session: 'open'}, ...all.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of all) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const scene = i => JSON.parse(wasmAnswers[i]).scene ?? {};
+  const kinds = i => (scene(i).openEnds ?? []).map(e => e.end).sort().join();
+  if (kinds(1) !== 'noTarget,unresolved,unresolved' || kinds(3) !== kinds(1) || scene(1).stubs || scene(5).openEnds) { levelsDiffer++; console.error('open end levels: the plain imports draw other ends than expected'); }
+  const stubs = (scene(7).stubs ?? []).join();
+  if (stubs !== 'b,d,pkg' || (scene(7).openEnds ?? []).some(e => e.end === 'stub') || kinds(7) !== 'noTarget,unresolved') { levelsDiffer++; console.error(`open end levels: the scope at "all" draws stubs [${stubs}]`); }
+  if (JSON.stringify(scene(9).stubs) !== JSON.stringify(scene(7).stubs) || JSON.stringify(scene(9).nodes) === JSON.stringify(scene(7).nodes)) { levelsDiffer++; console.error('open end levels: turning the flow did not move the stubs'); }
+  const last = wasmAnswers.length - 1;
+  if (JSON.stringify(scene(last).stubs) !== JSON.stringify(scene(9).stubs) || JSON.stringify(scene(last - 1).stubs) !== JSON.stringify(scene(9).stubs)) { levelsDiffer++; console.error('open end levels: the replica draws other stubs'); }
+  all.forEach((request, i) => {
+    const tag = `${request.op} #${i}`;
+    if (binary[i] !== wasmAnswers[i]) { levelsDiffer++; console.error(`open end levels: native command and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { levelsDiffer++; console.error(`open end levels: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${levelsDiffer ? 'DIFFERENT' : 'same     '} open end levels (${all.length} requests)${digest ? `  ${hash}` : ''}`);
 }
 // Expansion of a scope session (#448 step 4, provisional): the demand, the merge through the patch path and through a fresh layout,
 // a block of another store revision, a restore of the expanded scope and the writes that stay refused. Every answer text must
@@ -899,7 +968,7 @@ let expandDiffer = 0;
     throw new Error('the demand never ended');
   };
   const opening = resolve({op: 'openScope', scope, revision: 1}, nativeCall);
-  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, options: {appearance: {openEnds: true}}};
+  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, options: {appearance: {openEnds: 'unresolved'}}};
   const all = [];
   const answers = [];
   for (const layout of ['patch', 'fresh']) {
@@ -975,11 +1044,11 @@ let refreshDiffer = 0;
     throw new Error('the demand never ended');
   };
   const opening = resolve({op: 'openScope', scope, revision: 1}, nativeCall, base, 1);
-  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, options: {appearance: {openEnds: true}}};
+  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, options: {appearance: {openEnds: 'unresolved'}}};
   const all = [];
   const answers = [];
   for (const layout of ['patch', 'fresh']) {
-    const request = {op: 'refreshScope', storeRevision: 2, layout, options: {appearance: {openEnds: true}}};
+    const request = {op: 'refreshScope', storeRevision: 2, layout, options: {appearance: {openEnds: 'unresolved'}}};
     // A probe session finds the blocks the host would load at revision 2.
     const probe = wasmText.open();
     wasmText.session(probe, JSON.stringify(open));
@@ -1173,7 +1242,7 @@ let subtreeDiffer = 0;
   const first = nativeCall({op: 'openScope', scope, revision: 1});
   if (first.error !== 'demand' || first.demand?.blocks?.[0]?.children !== true) { subtreeDiffer++; console.error(`scope subtree: the first demand does not ask for children: ${JSON.stringify(first).slice(0, 200)}`); }
   const opening = resolve({op: 'openScope', scope, revision: 1}, nativeCall);
-  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, options: {appearance: {openEnds: true}}};
+  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, options: {appearance: {openEnds: 'unresolved'}}};
   const all = [];
   const answers = [];
   for (const layout of ['patch', 'fresh']) {
@@ -1248,7 +1317,7 @@ let evictDiffer = 0;
   const sized = send({op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, budget: {nodes: 1000000}, scene: false});
   const members = sized.scopeSize.nodes;
   const stubs = sized.stubs.filter(x => x.reasons.includes('boundary')).map(x => x.id);
-  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, budget: {nodes: members + 1}, options: {appearance: {openEnds: true}}};
+  const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, budget: {nodes: members + 1}, options: {appearance: {openEnds: 'unresolved'}}};
   const script = [open];
   send(open);
   const [s1, s2, s3] = [stubs[0], stubs[1] ?? stubs[0], stubs[2] ?? stubs[0]];
@@ -1330,7 +1399,7 @@ let labelsDiffer = 0;
     const wantFirst = index === 0 ? 'kind' : 'adjacency';
     if (first.error !== 'demand' || first.demand?.blocks?.[0]?.on !== wantFirst) { labelsDiffer++; console.error(`scope labels: the first demand is not on ${wantFirst}: ${JSON.stringify(first).slice(0, 200)}`); }
     const opening = resolve({op: 'openScope', scope, revision: 1}, nativeCall);
-    const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, options: {appearance: {openEnds: true}}};
+    const open = {op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, options: {appearance: {openEnds: 'unresolved'}}};
     for (const layout of ['patch', 'fresh']) {
       const probe = wasmText.open();
       wasmText.session(probe, JSON.stringify(open));
@@ -1553,4 +1622,4 @@ let fieldsDiffer = 0;
   console.log(`${fieldsDiffer ? 'DIFFERENT' : 'same     '} display fields (${script.length} requests, ${missingFirst} fields missing at first)${digest ? `  ${hash}` : ''}`);
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || openEndsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer ? 1 : 0);
