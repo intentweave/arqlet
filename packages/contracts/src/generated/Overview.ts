@@ -13,6 +13,7 @@ import type { OverviewPurity } from "./OverviewPurity";
 import type { OverviewReferences } from "./OverviewReferences";
 import type { OverviewRepresentation } from "./OverviewRepresentation";
 import type { OverviewStats } from "./OverviewStats";
+import type { OverviewSubgraph } from "./OverviewSubgraph";
 import type { OverviewVersion } from "./OverviewVersion";
 import type { OverviewWork } from "./OverviewWork";
 import type { PlacedLabel } from "./PlacedLabel";
@@ -183,4 +184,9 @@ placedLabels?: Array<PlacedLabel>,
 /**
  * Provisional (#714): the ids of the labelled edges that are drawn and found no free place, ascending. Omitted when none.
  */
-labelsOmitted?: Array<string>, };
+labelsOmitted?: Array<string>,
+/**
+ * Provisional (ADR 0050, step 1, #657), when the request's lens has a `subgraph`: what its evaluation selected. The overview
+ * holds the members and the edges among them only.
+ */
+subgraph?: OverviewSubgraph, };

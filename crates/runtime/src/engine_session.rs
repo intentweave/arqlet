@@ -2306,42 +2306,7 @@ impl EngineSession {
         if answer["ok"].as_bool() != Some(true) {
             return Err(answer);
         }
-        let columns = answer["columns"].as_array().cloned().unwrap_or_default();
-        let at = match column {
-            Some(c) => columns
-                .iter()
-                .position(|x| x.as_str() == Some(c))
-                .ok_or_else(|| refuse("scope", format!("the query has no column {c:?}")))?,
-            None if columns.len() == 1 => 0,
-            None => {
-                return Err(refuse(
-                    "scope",
-                    "the query returns several columns: name one with `column`".into(),
-                ))
-            }
-        };
-        // Every cell of the column is a node (or null, which seeds nothing): a column of values or of a mix is not a seed set.
-        let name = columns[at].as_str().unwrap_or_default();
-        let mut ids = std::collections::BTreeSet::new();
-        let mut others = 0usize;
-        for row in answer["rows"].as_array().into_iter().flatten() {
-            match (row[at]["node"].as_str(), row[at].is_null()) {
-                (Some(id), _) => {
-                    ids.insert(id.to_string());
-                }
-                (None, true) => {}
-                (None, false) => others += 1,
-            }
-        }
-        if others > 0 {
-            let what = if ids.is_empty() {
-                format!("the column {name:?} of the query holds no nodes")
-            } else {
-                format!("the column {name:?} of the query holds {others} cells that are not nodes among {} nodes", ids.len())
-            };
-            return Err(refuse("scope", what));
-        }
-        Ok(ids.into_iter().collect())
+        crate::scope::seed_ids_of_answer(&answer, column)
     }
 
     /// Provisional (#344, item 7): builds the property indexes the session was configured with (`index`), now. Nothing

@@ -497,6 +497,15 @@ requests.push(
   ['overview switching a lens with a focus', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified: {groups: identified}, chained: {groups: chained, options: {compressGroups: true}}}, lens: 'chained',
     start: {nodes: fromA, carry: true}, focus: leaves[0].id}],
 );
+// A lens with a subgraph (ADR 0050 step 1, #657, provisional): the members of a subtree seed and an ordered, bounded expansion
+// (the degree and the id order decide, so every platform takes the same members), then the same lens with a node-kind filter.
+const subgraphRoot = [...containers].find(c => typeof c === 'string');
+requests.push(
+  ['overview with a lens over a subgraph', {op: 'overview', graph: large, options: {communities: 0}, lens: 'sub',
+    lenses: {sub: {subgraph: {seeds: {subtree: subgraphRoot}, expand: {hops: 2, order: {by: 'degree', dir: 'desc'}, limit: 40}}}}}],
+  ['overview with a lens over a subgraph by node kind', {op: 'overview', graph: large, options: {communities: 0}, lens: 'sub',
+    lenses: {sub: {subgraph: {seeds: {subtree: subgraphRoot, depth: 1}, expand: {hops: 1, nodeKinds: [leaves[0].kind]}}}}}],
+);
 // Multiple membership (#376): every third leaf is also in a second group, drawn as a reference.
 const shared = Object.fromEntries(leaves.map((n, i) => [n.id, i % 3 === 0 ? [[`s${i % 2}`], [`s${(i + 1) % 2}`, 'x']] : [`s${i % 2}`]]));
 requests.push(

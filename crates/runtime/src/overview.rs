@@ -808,6 +808,14 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
     }
     let work = work_of(v)?;
     let mut budget = budget_of(work);
+    // Provisional (ADR 0050): a lens with a subgraph lays out its members (and the edges among them) only.
+    let (graph, report) = match v.get("subgraph").filter(|s| !s.is_null()) {
+        Some(subgraph) => {
+            let (members, report) = crate::subgraph::restrict(&graph, subgraph)?;
+            (members, Some(report))
+        }
+        None => (graph, None),
+    };
     // A one-off request keeps nothing: its own derived data is dropped with it.
     let source = std::sync::Arc::new(graph);
     let key = hierarchy_key(v, &options);
@@ -831,6 +839,7 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
     )
     .map(|(mut overview, _)| {
         hint_large(v, &mut overview);
+        overview.subgraph = report;
         overview
     })
 }
@@ -906,15 +915,26 @@ fn resolve_lens(
         .or_else(|| given.as_ref().or(known).and_then(|l| l.get(name)))
         .ok_or_else(|| format!("Overview lens {name} is not among the lenses"))?;
     let definition = definition.as_object().ok_or_else(|| {
-        format!("Overview lens {name} must be an object {{groups?, options?, configSet?, intent?, depth?}}")
+        format!("Overview lens {name} must be an object {{subgraph?, groups?, options?, configSet?, intent?, depth?}}")
     })?;
-    if let Some(key) = definition
-        .keys()
-        .find(|k| !["groups", "options", "configSet", "intent", "depth"].contains(&k.as_str()))
-    {
+    if let Some(key) = definition.keys().find(|k| {
+        ![
+            "subgraph",
+            "groups",
+            "options",
+            "configSet",
+            "intent",
+            "depth",
+        ]
+        .contains(&k.as_str())
+    }) {
         return Err(format!(
-            "Overview lens {name} has the key {key}; a lens is {{groups?, options?, configSet?, intent?, depth?}} (groups alone are not a lens)"
+            "Overview lens {name} has the key {key}; a lens is {{subgraph?, groups?, options?, configSet?, intent?, depth?}} (groups alone are not a lens)"
         ));
+    }
+    // Provisional (ADR 0050, step 1): the subgraph the lens selects, checked here and evaluated over the graph the request lays out.
+    if let Some(subgraph) = definition.get("subgraph").filter(|s| !s.is_null()) {
+        crate::subgraph::check(subgraph).map_err(|e| format!("Overview lens {name}: {e}"))?;
     }
     let mut resolved = without_graph(v);
     // The lenses of the request were read; nothing after this looks at them (they hold the groups once more).
@@ -982,7 +1002,7 @@ fn resolve_lens(
         }
         resolved["options"][key] = value;
     }
-    for key in ["configSet", "intent"] {
+    for key in ["configSet", "intent", "subgraph"] {
         let Some(value) = definition.get(key) else {
             continue;
         };
@@ -1207,6 +1227,12 @@ fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
     // Provisional (#464): only a lens with attributed reference edges has this key.
     if reference_edges_of(v) {
         key["referenceEdges"] = json!("attributed");
+    }
+    // Provisional (ADR 0050): only a lens with a subgraph has this key (the hash of the expression), as the hierarchy is of the members.
+    if let Some(subgraph) = v.get("subgraph").filter(|s| !s.is_null()) {
+        if let Ok(hash) = crate::subgraph::hash(subgraph) {
+            key["subgraph"] = json!(hash);
+        }
     }
     key
 }
@@ -1898,6 +1924,7 @@ fn lay_out(
         hint: None,
         placed_labels: None,
         labels_omitted: None,
+        subgraph: None,
     };
     // Provisional (#714): the boxes of the labelled edges, before the cut folds edges (a folded edge is not drawn).
     if let Some(specs) = labels::of(v)? {
@@ -2621,6 +2648,22 @@ impl OverviewSession {
         };
         // Also the groups a lens gives: checked before the session's hierarchy key is computed from them.
         refuse_string_groups(v)?;
+        // Provisional (ADR 0050): a lens with a subgraph lays out its members only. They are computed from the graph the session
+        // holds, which stays as it is; the hierarchy key names the expression, and nothing derived from the whole graph is used.
+        let (restricted, subgraph_report) = match v.get("subgraph").filter(|s| !s.is_null()) {
+            Some(subgraph) => {
+                let (members, report) = crate::subgraph::restrict(graph, subgraph)?;
+                (Some(std::sync::Arc::new(members)), Some(report))
+            }
+            None => (None, None),
+        };
+        let members_derived = restricted
+            .as_ref()
+            .map(|_| std::sync::Arc::new(derived::RevisionDerived::default()));
+        let (layout_graph, layout_derived) = match (&restricted, &members_derived) {
+            (Some(g), Some(d)) => (g, d),
+            _ => (graph, &derived),
+        };
         // A focus continues from the last overview by id, as `start: {carry: true}` (ADR 0034).
         let focused;
         let v = if focus_of(v)?.is_some() && v.get("start").is_none() {
@@ -2666,7 +2709,7 @@ impl OverviewSession {
             None
         } else {
             let t = arqlet_model::clock::now();
-            let built = hierarchy_of(graph, &derived, &key, v, &options, &mut budget)?;
+            let built = hierarchy_of(layout_graph, layout_derived, &key, v, &options, &mut budget)?;
             arqlet_model::clock::mark("hierarchy", t);
             Some(built)
         };
@@ -2739,12 +2782,14 @@ impl OverviewSession {
         let t_get = arqlet_model::clock::now();
         // A kept picture comes from a snapshot that may be crafted (#513): its places must cover every node of this hierarchy (a cut answer's
         // places do, an uncut answer has one node per hierarchy node), else it is a miss and the layout is computed.
-        let served = cache_key.and_then(|k| derived.result(k)).filter(|(o, p)| {
-            p.as_ref()
-                .as_ref()
-                .map_or(o.ids.len(), |p| p.r.len().min(p.x.len()).min(p.y.len()))
-                == h.ids.len()
-        });
+        let served = cache_key
+            .and_then(|k| layout_derived.result(k))
+            .filter(|(o, p)| {
+                p.as_ref()
+                    .as_ref()
+                    .map_or(o.ids.len(), |p| p.r.len().min(p.x.len()).min(p.y.len()))
+                    == h.ids.len()
+            });
         if cache_key.is_some() {
             if served.is_some() {
                 self.cache_hits += 1;
@@ -2762,7 +2807,7 @@ impl OverviewSession {
             None => {
                 let t = arqlet_model::clock::now();
                 let laid = lay_out(
-                    graph,
+                    layout_graph,
                     grouped,
                     h,
                     from_places,
@@ -2777,7 +2822,7 @@ impl OverviewSession {
                     let bytes = cache::overview_bytes(&laid.0)
                         + laid.1.as_ref().map_or(0, Places::heap_bytes);
                     if cache::Cache::<Option<Places>>::admits(bytes) {
-                        derived.put_result(k, laid.0.clone(), laid.1.clone(), bytes);
+                        layout_derived.put_result(k, laid.0.clone(), laid.1.clone(), bytes);
                     }
                     arqlet_model::clock::mark("cacheStore", t);
                 }
@@ -2845,6 +2890,7 @@ impl OverviewSession {
             });
         }
         hint_large(v, &mut overview);
+        overview.subgraph = subgraph_report;
         Ok((overview, same_clusters))
     }
 }

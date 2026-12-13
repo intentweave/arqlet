@@ -14,4 +14,10 @@ export type LensDefinition = { groups?: { [key in string]: GroupPaths }, options
 /**
  * Groups deeper than this many levels fold into their ancestor: a path is cut to its first `depth` steps (0: none).
  */
-depth?: number, };
+depth?: number,
+/**
+ * Provisional (ADR 0050, step 1, #657): the subgraph the lens shows, a seed set and an expansion rule. Evaluated first; the
+ * grouping and the rendering then see the members and the edges among them only. Read by the engine from the request's JSON
+ * (`Overview::subgraph` reports it); `community` and `search` seeds and set operations are later steps and refused.
+ */
+subgraph?: { seeds: { subtree: string, depth?: number } | { query: string, params?: { [key in string]: unknown }, column?: string }, expand?: { hops?: number, direction?: "out" | "in" | "both", edgeTypes?: Array<string>, nodeKinds?: Array<string>, order?: { by: "degree" | { edgeProperty: "weight" }, dir: "asc" | "desc" }, limit?: number } }, };
