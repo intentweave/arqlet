@@ -219,7 +219,7 @@ fn open_at(graph: &Value, scope: &Value, extra: &Value, revision: u64) -> (Engin
 
 /// The options that make the scene draw the open ends, so that a scene comparison covers them.
 fn drawn() -> Value {
-    json!({"options": {"appearance": {"openEnds": true}}})
+    json!({"options": {"appearance": {"openEnds": "unresolved"}}})
 }
 
 fn refresh(s: &mut EngineSession, g: &Value, extra: Value) -> Value {

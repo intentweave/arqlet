@@ -14,7 +14,7 @@ import {expectedScope, assertScope} from './oracle.mjs';
 const engine = await openEngine();
 const {earlyRefusal} = await capabilities(engine);
 const requireViewLimit = process.env.E2E_REQUIRE_VIEW_LIMIT === '1';
-const openEnds = {options: {appearance: {openEnds: true}}};
+const openEnds = {options: {appearance: {openEnds: 'unresolved'}}};
 
 // Runs `body(world, pair)` on a fresh world, and closes what it opened.
 const scenario = (name, body, options, skip = false) => test(name, {skip}, async () => {

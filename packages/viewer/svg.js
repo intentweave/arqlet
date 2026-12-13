@@ -154,13 +154,15 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  }
  };
  drawBands(lanes);
+ // Provisional (#447, `openEnds: "all"`): the nodes of the scene that exist in the store and are not loaded (`scene.stubs`).
+ const stubs=new Set(scene.stubs??[]);
  const rings=[],top=[];
  for(const n of [...nodes.values()].filter(n=>parents.has(n.id)).sort((a,b)=>depth(a)-depth(b))){const r=absolute.get(n.id);
   // A circle container is a disc inscribed in its square box, like a circle leaf; its controls sit on the disc.
   const round=n.shape==='circle',mx=r.x+r.width/2,my=r.y+r.height/2,rad=Math.min(r.width,r.height)/2,on45=rad*.62,look=looks.node(n);
   const frameStroke=invalid.has(n.id)?T.invalid:look.stroke??T.frameStroke,extra={...(look.strokeWidth!==undefined?{'stroke-width':look.strokeWidth}:{}),...(look.dash?{'stroke-dasharray':look.dash}:{})};
   const frame=round?element('circle',{cx:mx,cy:my,r:rad,fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})})
-   :element('rect',{...r,rx:radiusOf(look,r,10),fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})});if(pinned.has(n.id))frame.setAttribute('data-pinned-id',n.id);{const why=hint(n.id);if(why)frame.append(why);}svg.append(frame);if(n.kind==='entity')svg.append(element('line',{x1:r.x,y1:r.y+34,x2:r.x+r.width,y2:r.y+34,stroke:T.frameStroke,'pointer-events':'none'}));
+   :element('rect',{...r,rx:radiusOf(look,r,10),fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})});if(stubs.has(n.id)){frame.setAttribute('stroke-dasharray','6 4');frame.setAttribute('opacity','.45');frame.setAttribute('data-stub','true');}if(pinned.has(n.id))frame.setAttribute('data-pinned-id',n.id);{const why=hint(n.id);if(why)frame.append(why);}svg.append(frame);if(n.kind==='entity')svg.append(element('line',{x1:r.x,y1:r.y+34,x2:r.x+r.width,y2:r.y+34,stroke:T.frameStroke,'pointer-events':'none'}));
   const size=controlSize(Math.min(24,r.width/4));
   // The inside of the frame, 18 screen pixels wide, is the handle of a container: a press there starts a move, as a press on
   // a leaf does (ADR 0009, section 4). Top-level containers move the same way; their pins are in the view's frame. Hovering
@@ -296,6 +298,8 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   // not take the press meant for the border; the routes stay selectable everywhere else.
   for(const el of [...rings,...top])svg.append(el);
  for(const n of [...nodes.values()].filter(n=>!parents.has(n.id))){const r=absolute.get(n.id),g=element('g',{class:'node',tabindex:0,role:'button','aria-label':n.label,'data-node-id':n.id});
+ // Provisional (#447, `openEnds: "all"`): a stub exists in the store and is not loaded; greyed, and the title says so.
+ if(stubs.has(n.id)){g.setAttribute('class','node lw-stub');g.setAttribute('data-stub','true');g.setAttribute('opacity','.45');g.append(element('title',{},`${n.label} (not loaded)`));}
  {const why=hint(n.id);if(why)g.append(why);}
  // The outline is the engine's: a circle is the disc inscribed in its box, a rectangle is its box.
  const own=looks.node(n);

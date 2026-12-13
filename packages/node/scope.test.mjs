@@ -22,7 +22,7 @@ const graph = {
 };
 const revision = 3;
 const scope = {kind: 'neighbourhood', anchors: ['c'], hops: 1};
-const options = {appearance: {openEnds: true}};
+const options = {appearance: {openEnds: 'all'}};
 
 // Opens the scope, reads it, expands it twice; everything the host sees, for comparison across engines.
 async function flow(engine) {
@@ -30,7 +30,7 @@ async function flow(engine) {
   try {
     const loadBlocks = demand => engine({op: 'referenceBlocks', graph, revision, demands: demand.blocks});
     const opened = await session.openScopeWith(scope, loadBlocks, {revision, options});
-    const out = {opened: {...opened, snapshot: undefined}, scene: (await session.scene()).openEnds, find: (await session.find('b')).completeness};
+    const out = {opened: {...opened, snapshot: undefined}, scene: (await session.scene()).stubs, find: (await session.find('b')).completeness};
     const grown = await session.expandScopeWith({}, loadBlocks, {revision});
     out.grown = {...grown, snapshot: undefined};
     out.nodes = (await session.scene()).nodes.map(n => n.id).sort();
@@ -49,7 +49,7 @@ test('scope methods on the WASM fallback open, read and expand', {skip: skipWasm
   assert.equal(out.opened.completeness.complete, false);
   assert.equal(out.scene.length, 2);
   assert.equal(out.find.complete, false);
-  assert.deepEqual(out.nodes, ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(out.nodes, ['a', 'b', 'c', 'd', 'e', 'f']);
   assert.equal(out.last.complete, true);
 });
 

@@ -229,7 +229,7 @@ async function openScope(){
  if(!snapshot.partial)scopeStore=snapshot.sourceGraph??snapshot.graph;
  const hops=Math.min(16,Math.max(0,Math.round(Number($('scope-hops').value))||0));
  const base=snapshot.partial?{}:snapshot.options??{};
- const options={...base,appearance:{...(base.appearance??{}),openEnds:$('scope-open-ends').checked}};
+ const options={...base,appearance:{...(base.appearance??{}),openEnds:$('scope-open-ends').checked?'all':'hidden'}};
  closeScopeSession();
  const session=scopeSession=createLayoutSession(scopeRun(),{resident:true});
  const {mine,current}=scopeGuard();

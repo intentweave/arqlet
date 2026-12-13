@@ -1,5 +1,6 @@
-//! Open ends in the scene of a scope session (#447, ADR 0043 step 3, provisional): the edges across the cut as short segments
-//! with a count, behind `appearance.openEnds`. They are placed after the layout, so the members stand where the same members
+//! Open ends in the scene of a scope session (#447, ADR 0043 step 3, provisional): the edges across the cut to an id the store
+//! lacks, and the edges without a target, as short segments with a count, behind `appearance.openEnds: "unresolved"` (the stubs
+//! are nodes at `"all"`: `open_end_levels.rs`). They are placed after the layout, so the members stand where the same members
 //! stand without them.
 use arqlet_runtime::dispatch;
 use arqlet_runtime::engine_session::EngineSession;
@@ -74,7 +75,7 @@ fn open_with(graph: &Value, scope: &Value, extra: Value, reverse: bool) -> (Engi
 }
 
 fn on() -> Value {
-    json!({"options": {"appearance": {"openEnds": true}}})
+    json!({"options": {"appearance": {"openEnds": "unresolved"}}})
 }
 
 fn open(anchors: &[&str], hops: u64, extra: Value) -> (EngineSession, Value) {
@@ -109,6 +110,9 @@ fn point(p: &Value) -> (f64, f64) {
 fn expected(answer: &Value) -> BTreeMap<(String, String, String), u64> {
     let mut m = BTreeMap::new();
     for c in answer["boundaryCounts"].as_array().unwrap() {
+        if c["end"] == "stub" {
+            continue; // the stubs are not segments at this level
+        }
         *m.entry((
             c["node"].as_str().unwrap().to_string(),
             c["direction"].as_str().unwrap().to_string(),
@@ -171,7 +175,13 @@ fn open_ends_appear_exactly_for_the_boundary_entries() {
         assert_eq!(drawn(&sc), expected(&answer), "{anchors:?} {hops}");
         // Every entry is counted once: the counts sum to the boundary list.
         let total: u64 = drawn(&sc).values().sum();
-        assert_eq!(total as usize, answer["boundary"].as_array().unwrap().len());
+        let open = answer["boundary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["end"] != "stub")
+            .count();
+        assert_eq!(total as usize, open);
         // The answer of the import carries the scene as well.
         let imported = &answer["scene"];
         assert_eq!(drawn(imported), expected(&answer));
@@ -192,7 +202,7 @@ fn nothing_is_drawn_without_the_option_or_without_a_cut() {
     assert!(whole.run_value(&json!({"op": "scene"}))["ok"] == true);
     let mut full = EngineSession::default();
     let g = json!({"nodes": [node("x", None), node("y", None)], "edges": [edge("xy", "k", "x", Some("y"))]});
-    full.run_value(&json!({"op": "import", "graph": g, "limit": 10, "options": {"appearance": {"openEnds": true}}}));
+    full.run_value(&json!({"op": "import", "graph": g, "limit": 10, "options": {"appearance": {"openEnds": "unresolved"}}}));
     assert!(scene(&mut full).get("openEnds").is_none());
 }
 
@@ -207,18 +217,6 @@ fn direction_kinds_and_far_ends_are_kept_across_cycles_self_loops_and_parallel_e
             .find(|o| o["direction"] == direction && o["end"] == end)
             .unwrap_or_else(|| panic!("no {direction} {end} in {ends:?}"))
     };
-    // c -> b (cb) and c -> d (cd): two outgoing ends to stubs; the self-loop cc is no open end.
-    let out = find("out", "stub");
-    assert_eq!(out["count"], 2);
-    assert_eq!(out["kinds"], json!(["calls"]));
-    assert_eq!(out["farEnds"], json!(["b", "d"]));
-    assert_eq!(out["farEndCount"], 2);
-    // b -> c twice (calls, owns): one incoming segment with a count of two and both kinds.
-    let inn = find("in", "stub");
-    assert_eq!(inn["count"], 2);
-    assert_eq!(inn["kinds"], json!(["calls", "owns"]));
-    assert_eq!(inn["farEnds"], json!(["b"]));
-    assert_eq!(inn["farEndCount"], 1);
     // An edge to an id the store lacks, and one without a target: both leave c, with no far-end node.
     let ghost = find("out", "unresolved");
     assert_eq!(ghost["count"], 1);
@@ -228,7 +226,8 @@ fn direction_kinds_and_far_ends_are_kept_across_cycles_self_loops_and_parallel_e
     assert_eq!(loose["farEnds"], json!([]));
     assert_eq!(loose["farEndCount"], 0);
     assert_eq!(loose["kinds"], json!(["uses"]));
-    assert_eq!(ends.len(), 4);
+    // The stubs are not segments at this level: only the two edges of c that have no known end.
+    assert_eq!(ends.len(), 2);
     assert_eq!(answer["boundary"].as_array().unwrap().len(), 6);
     // Logical direction: an outgoing segment starts at the border and ends outside; an incoming one starts outside and ends at
     // the border.
@@ -244,12 +243,9 @@ fn direction_kinds_and_far_ends_are_kept_across_cycles_self_loops_and_parallel_e
         assert!(on_border(b, at_border), "{o}");
         assert!(!on_border(b, free) && !strictly_inside(b, free), "{o}");
     }
-    // In the default left-to-right flow an outgoing end leaves on the right and an incoming one arrives from the left, where
-    // there is room.
-    let p = out["points"].as_array().unwrap();
+    // In the default left-to-right flow an outgoing end leaves on the right.
+    let p = ghost["points"].as_array().unwrap();
     assert!(point(&p[1]).0 > point(&p[0]).0);
-    let q = inn["points"].as_array().unwrap();
-    assert!(point(&q[0]).0 < point(&q[1]).0);
 }
 
 #[test]
@@ -263,7 +259,15 @@ fn members_stand_where_the_same_members_stand_without_open_ends() {
         let (mut with, answer) = open(&anchors, hops, on());
         let (mut without, _) = open(&anchors, hops, json!({}));
         let (a, b) = (scene(&mut with), scene(&mut without));
-        assert!(a.get("openEnds").is_some(), "{anchors:?}");
+        assert_eq!(
+            a.get("openEnds").is_some(),
+            answer["boundary"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["end"] != "stub"),
+            "{anchors:?}"
+        );
         // Guarantee: every node box, route, port, label and crossing equals that of the same members without open ends; the
         // bounds only grow (to hold the segments) and the conflicts only gain `open-end-through-node`.
         for key in ["nodes", "routes", "ports", "labels", "crossings"] {
@@ -279,7 +283,7 @@ fn members_stand_where_the_same_members_stand_without_open_ends() {
         let mut plain = EngineSession::default();
         plain.run_value(
             &json!({"op": "import", "graph": answer["graph"], "limit": 1000,
-            "options": {"appearance": {"openEnds": true}}}),
+            "options": {"appearance": {"openEnds": "unresolved"}}}),
         );
         let _ = plain;
         let mut a_without = a.clone();
@@ -311,7 +315,7 @@ fn no_open_end_meets_a_box_and_the_members_are_valid() {
             .iter()
             .map(|n| (n["id"].as_str().unwrap(), n))
             .collect();
-        for o in sc["openEnds"].as_array().unwrap() {
+        for o in sc["openEnds"].as_array().map_or(&[][..], |l| l.as_slice()) {
             let me = o["node"].as_str().unwrap();
             let mut above = BTreeSet::new();
             let mut at = by_id[me]["parentId"].as_str();
@@ -414,7 +418,7 @@ fn a_collapsed_container_carries_the_open_ends_of_its_members() {
     let g = json!({
         "nodes": [node("pkg", None), node("x", Some("pkg")), node("y", Some("pkg")), node("z", None)],
         "edges": [edge("xy", "k", "x", Some("y")), edge("xz", "k", "x", Some("z")), edge("zy", "k", "z", Some("y")),
-                  edge("yz", "m", "y", Some("z"))],
+                  edge("xg", "k", "x", Some("g1")), edge("yg", "m", "y", Some("g2")), edge("yn", "k", "y", None)],
     });
     let (mut s, answer) = open_with(&g, &scope(&["pkg", "x", "y"], 0), on(), false);
     assert_eq!(answer["ok"], true, "{answer}");
@@ -430,11 +434,14 @@ fn a_collapsed_container_carries_the_open_ends_of_its_members() {
     assert_eq!(collapsed["ok"], true, "{collapsed}");
     let sc = collapsed["scene"].clone();
     let ends = sc["openEnds"].as_array().unwrap();
-    // Out of pkg: x -> z. Into pkg: z -> y. Out of pkg again: y -> z (another kind), so out has two edges.
+    // Out of pkg: x to g1, y to g2 (another kind) and y without a target (two kinds of end, so two segments).
     assert!(ends.iter().all(|o| o["node"] == "pkg"));
     let total: u64 = ends.iter().map(|o| o["count"].as_u64().unwrap()).sum();
     assert_eq!(total, 3);
-    let out = ends.iter().find(|o| o["direction"] == "out").unwrap();
+    let out = ends
+        .iter()
+        .find(|o| o["direction"] == "out" && o["end"] == "unresolved")
+        .unwrap();
     assert_eq!(out["count"], 2);
     assert_eq!(out["kinds"], json!(["k", "m"]));
     assert_eq!(out["members"], json!(["x", "y"]));
@@ -482,7 +489,7 @@ fn the_flow_decides_the_side_and_a_crowded_node_still_gets_all_its_ends() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|o| o["direction"] == "out" && o["end"] == "stub")
+            .find(|o| o["direction"] == "out" && o["end"] == "unresolved")
             .unwrap()
             .clone();
         let p = out["points"].as_array().unwrap();
@@ -508,7 +515,7 @@ fn the_flow_decides_the_side_and_a_crowded_node_still_gets_all_its_ends() {
     let sc = scene(&mut s);
     assert_eq!(drawn(&sc), expected(&answer));
     let ends = sc["openEnds"].as_array().unwrap();
-    assert!(ends.len() >= 4, "{ends:?}");
+    assert!(ends.len() >= 3, "{ends:?}");
     assert!(sc["conflicts"].as_array().map_or(true, |c| c
         .iter()
         .all(|c| c["kind"] != "open-end-through-node")));
