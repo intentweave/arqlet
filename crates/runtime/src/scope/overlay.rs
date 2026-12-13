@@ -95,6 +95,7 @@ pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Over
         .filter_map(|r| Some((text(r, "id")?, text(r, "parentId")?)))
         .collect();
 
+    let followed = followed_kinds(&p.scope);
     // The edges of each member as the session holds them (complete): its internal edges and every boundary entry.
     let mut session_edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for e in members.edges.iter() {
@@ -133,7 +134,13 @@ pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Over
         let block = loaded.node_block.get(id).copied().unwrap_or(0);
         if let Some(member) = member_nodes.get(id.as_str()) {
             let mine = session_edges.get(id).cloned().unwrap_or_default();
-            if mine != *listed {
+            // The session holds no edge across its cut of a kind it does not follow (#716), and a block lists every kind.
+            let listed: BTreeSet<String> = listed
+                .iter()
+                .filter(|e| mine.contains(*e) || follows(&followed, &loaded.edges[*e].kind))
+                .cloned()
+                .collect();
+            if mine != listed {
                 return Err(mismatch(
                     block,
                     format!("the block's edges of member {id} differ from the session's: the store changed under one revision"),
@@ -165,6 +172,9 @@ pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Over
         }
         for eid in listed {
             let e = &loaded.edges[eid];
+            if !follows(&followed, &e.kind) {
+                continue;
+            }
             let far = if e.source == *id {
                 e.target.as_deref()
             } else {
@@ -240,6 +250,10 @@ pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Over
                     format!("the block's edge {id} differs from the session's"),
                 ));
             }
+            continue;
+        }
+        // An edge of a kind the scope does not follow is not read (#716); the completeness record names the kinds that were.
+        if !follows(&followed, &e.kind) {
             continue;
         }
         let ends_exist = nodes.contains_key(&e.source)

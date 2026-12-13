@@ -12,7 +12,11 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   open ends, whatever the kind, so an end saying 14 edges out could open one box. Now an edge of a kind the scope does not follow
   is not an open end of it, at `unresolved` and at `all` alike (it is not a stub reason either); the edges among the members keep
   every kind. `expandScope` and `evictScope` keep the rule (the declared `edgeTypes`), and an edge of another kind between a new
-  member and an old one is an ordinary edge, not a `blockMismatch`. Scopes without `edgeTypes` answer as before. A scope whose
+  member and an old one is an ordinary edge, not a `blockMismatch`. An `expandScope` with `edgeTypes` of its own follows those
+  kinds for that step only: it does not extend the scope's followed kinds, so the open ends of the new members stay those of
+  the declared `edgeTypes`. A query (`demand: {structure: true}`) and the other reads on such a scope do not read edges of the
+  other kinds (a block may list them without a `blockMismatch`), and their `completeness` carries `edgeTypes`, the kinds that
+  were read. Scopes without `edgeTypes` answer as before. A scope whose
   `edgeTypes` name a kind the graph lacks is not refused: the blocks of a store do not list its edge kinds.
 
 - **Fixed: route ends lay off their boxes with `defaultDirection: "auto"` (#720).** A free area (`auto`, strategy `compact` or `shortest`) arranges both orientations and keeps one; the state the layered plan is built from (port and lane offsets, border orders, capacity seeds) was left by the arrangement made last (top to bottom), also when left to right was chosen. The routes then followed the offsets of a drawing that was not the one shown (in a flat star, 63 units below the boxes). The state of the first arrangement is now set aside and restored when it is chosen. Fixed directions (the default `lr`, `tb`) do not take this path: their output is unchanged. The output of free areas changes: those that choose left to right (they were drawn with the other arrangement's routes), and with `abstractRouting` also those that choose top to bottom (their capacity seeds held both arrangements' seeds, now only the chosen one's). Test: `crates/runtime/tests/scene_route_ends.rs`.

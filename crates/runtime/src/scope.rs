@@ -2338,6 +2338,10 @@ pub(crate) fn annotate(p: &PartialScope, request: &Value, answer: &mut Value) {
     if !complete {
         c["reason"] = json!(reason);
     }
+    // A scope that follows some edge kinds only holds the edges of those kinds across its cut (#716): the rest were not read.
+    if let Some(kinds) = followed_kinds(&p.scope) {
+        c["edgeTypes"] = json!(kinds);
+    }
     if !entries.is_empty() {
         c["openEnds"] = json!(entries.len());
         if list_entries {
