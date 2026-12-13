@@ -741,6 +741,8 @@ export interface ScopeResult extends SessionResult {
   boundaryCounts?: Array<{node: string; direction: 'out' | 'in'; end: string; count: number}>;
   reparented?: Array<{id: string; parentId: string}>;
   rounds?: number;
+  /** Provisional (#693, ADR 0051): `openScope` with `open` over 1,000 members or more drew the lens by default with lifted edges and a node budget (the scene may be coarse); present only when a default applied. */
+  scopeDefault?: {members: number; threshold: number; liftEdges?: true; nodes?: number};
   /** `expandScope`: false when it reached nothing new (nothing changed); such an answer carries no `snapshot`: read `session.snapshot` or `exportSnapshot()`. */
   expanded?: boolean;
   added?: {nodes: number; edges: number};
