@@ -3,6 +3,6 @@
 /**
  * Provisional (#731): a line of the overview that stands for more than one edge: `edge` is its index (entry `k` of `edges`),
  * `edgeIds` the ids of the edges it stands for (in the graph's order) and `kinds` their kinds, each once, in order of first
- * use; `count` is `edgeIds.len()` (what `edgeWeight` adds up, when the answer has it).
+ * use; `count` is `edgeIds.len()`, the number of edges (`edgeWeight` of the line adds up what those edges stand for, so it differs when an edge itself has a weight).
  */
 export type OverviewMergedEdge = { edge: number, edgeIds: Array<string>, kinds: Array<string>, count: number, };
