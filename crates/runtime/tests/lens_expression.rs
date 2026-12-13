@@ -205,6 +205,7 @@ fn evaluate(g: &Value, seeds: &[&str], rule: &Rule) -> (BTreeSet<String>, usize)
         edges
             .iter()
             .filter(|e| e["source"] == id || e["target"] == id)
+            .filter(|e| e["target"].as_str().is_some_and(|t| kind.contains_key(t)))
             .count()
     };
     let mut members: BTreeSet<String> = seeds.iter().map(|s| s.to_string()).collect();
@@ -584,6 +585,48 @@ fn a_bound_is_reported_apart_from_completeness() {
     assert_eq!(shape(&loose), shape(&unbounded));
     assert_eq!(bounded["completeness"]["complete"], false);
     assert_eq!(bounded["completeness"]["reason"], "frontier");
+    // A bound is never a reason of `completeness` (decision of 2026-12-13).
+    for a in [&bounded, &loose, &unbounded] {
+        assert_ne!(a["completeness"]["reason"], "bound", "{a}");
+    }
+}
+
+// 5, the degree: edges as stored (parallel edges each), a self-loop once, an unresolved edge (no target, or a target the store
+// lacks) not at all. Counted by hand from the graph below, with the edge to the hub included.
+#[cfg(feature = "query")]
+#[test]
+fn the_degree_counts_stored_edges_a_self_loop_once_and_no_unresolved_edge() {
+    let nodes = ["hub", "p", "q", "r", "s", "x"].map(|id| node(id, "fn", None));
+    let g = json!({
+        "nodes": nodes,
+        "edges": [
+            edge("hp", "calls", "hub", Some("p"), None), edge("hq", "calls", "hub", Some("q"), None),
+            edge("hr", "calls", "hub", Some("r"), None), edge("hs", "calls", "hub", Some("s"), None),
+            // p: hub edge and two parallel edges to x: 3.
+            edge("px1", "calls", "p", Some("x"), None), edge("px2", "calls", "p", Some("x"), None),
+            // q: hub edge and a self-loop: 2.
+            edge("qq", "calls", "q", Some("q"), None),
+            // r: hub edge; an edge without a target and an edge to an id the store lacks do not count: 1.
+            edge("ropen", "calls", "r", None, None), edge("rghost", "calls", "r", Some("nowhere"), None),
+            // s: hub edge and one edge to x: 2.
+            edge("sx", "calls", "s", Some("x"), None),
+        ]
+    });
+    let seed = json!({"query": "MATCH (n) WHERE n.id = 'hub' RETURN n"});
+    for (dir, limit, want) in [
+        ("desc", 2, set(&["hub", "p", "q"])),
+        ("desc", 3, set(&["hub", "p", "q", "s"])),
+        ("asc", 1, set(&["hub", "r"])),
+        ("asc", 2, set(&["hub", "r", "q"])),
+    ] {
+        let scope = expression(
+            seed.clone(),
+            Some(json!({"order": {"by": "degree", "dir": dir}, "limit": limit})),
+        );
+        let (_, answer, _) = open_expression(&g, &scope);
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(shape(&answer).0, want, "{dir} {limit}");
+    }
 }
 
 // Refusals: what the form does not take yet says so, and nothing is guessed.

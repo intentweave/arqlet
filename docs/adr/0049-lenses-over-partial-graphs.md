@@ -103,6 +103,9 @@ If the structure is large, lens latency is the load time of the structure. It mu
   a symbol, temporal information (valid from, changed at) and similar fields, for rendering and for reading the view. A lens names
   the fields it displays; they are demanded with its members and loaded progressively, like the rest of the payload, and fall
   under the same budget. Nothing is displayed from a field that is not loaded without saying so.
+  **Rule for demands (decided 2026-12-13):** a structural demand (the blocks a query needs to run) stays `ok: false, error:
+  "demand"`; a content demand for optional display (the fields a scene marks `missing`) comes in an `ok: true` answer, because the
+  answer is complete and usable without it.
 - **Access control and provenance are content for now.** Nodes and edges may carry an access list, provenance (where an element
   comes from, how it was produced or transformed) and variant and version metadata. They are content: in the payload lists, under
   the same cache. Access control is the candidate to move into the structure later, because it decides what a view may show at all.
