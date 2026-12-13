@@ -14,6 +14,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `toggle d0, toggle d1, toggle d0` and `toggle d1`, or `toggle d0, toggle d1` and `toggle d1, toggle d0`, give one `viewKey` and
   one cached view instead of two. Toggles of nested containers, a toggle and a direction, and every other edit keep their order. No answer changes except the
   `viewKey` (and the `descriptor`'s `edits`) of a view with more than one toggle or direction. **Compatibility:** a `viewKey` that a host stored from an earlier version for such a view is no longer the key the same edits reach now: `openView({viewKey})` finds no view (a miss, as for any unknown key), and `openView({descriptor, viewKey})` with the stored pair is refused (`The viewKey … is not that of the descriptor`); the stored descriptor without the key opens the view and gives the new key. Keys of views with at most one edit, or only edits of one kind already in the sorted order, are unchanged.
+- **A carried switch into clusters made now arranges those clusters anew** (#255). With `start.carry`, the nodes inside a cluster
+  made by this layout are no longer carried from their scattered old places (the cluster's disc still starts at its members' old
+  centre), and a container holding such clusters settles at full temperature. On a regrouped switch to `communities: 40` the largest
+  move at 10,000 nodes drops from 255 % to 216 % of the old root radius (a fresh layout: 235 %), the root disc from ×2.24 to ×1.68.
+  `continuation.carried` counts only the groups still carried then (e.g. 1 instead of 161; `anew` unchanged). Layouts without
+  `carry`, and carried switches without new clusters, are unchanged.
 
 - **A session without an engine session reuses clusters only when the detection options are the same** (#265). `createOverviewSession`
   (non-resident) took `communityAlgorithm` and `communityResolution` out of its decision to continue on the last clusters, which the
