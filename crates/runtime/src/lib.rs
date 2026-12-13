@@ -28,6 +28,7 @@ pub mod frame;
 pub mod guard;
 pub mod hierarchy;
 pub mod history;
+mod lens_render;
 pub mod memory;
 pub mod overview;
 pub mod patch;
@@ -6373,6 +6374,13 @@ pub fn timed(run: impl FnOnce() -> String) -> String {
 }
 
 fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
+    // Provisional (ADR 0049 addendum, #726): the operation `lens`, answered without a session (the lens snapshot is the state).
+    if protocol::peek_op_early(input).as_deref() == Some("lens") {
+        return match serde_json::from_str::<serde_json::Value>(input) {
+            Ok(v) => lens_render::lens_response(&v).to_string(),
+            Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
+        };
+    }
     // Provisional (ADR 0024, C3): the estimate reads the request it estimates in one pass, beside the protocol.
     if estimate::is_estimate(input) {
         if strip_timings {
