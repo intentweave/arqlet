@@ -767,3 +767,120 @@ fn commit_replay_is_one_change_with_the_same_result() {
     let plain = ok(commit(&mut a));
     assert!(plain["batch"].get("replay").is_none(), "{plain}");
 }
+
+// ---- #509: the open batch counts in the session's weight; an optional limit per batch ----
+
+fn node_write(name: &str) -> Value {
+    json!({"patch": {"nodes": [{"id": name, "kind": "fn", "label": name, "parentId": "pkg"}],
+        "edges": [{"id": format!("e-{name}"), "kind": "calls", "source": "n1", "target": name}]},
+        "payload": {"nodes": {name: {"note": "x".repeat(200)}}}})
+}
+
+fn batch_part(s: &mut EngineSession) -> Option<u64> {
+    ok(s.run_value(&json!({"op": "memory"})))["parts"]["batch"].as_u64()
+}
+
+#[test]
+fn an_open_batch_is_part_of_the_weight_and_leaves_with_commit_and_abort() {
+    let mut s = session();
+    let none = s.heap_estimate();
+    assert_eq!(batch_part(&mut s), None);
+    begin(&mut s);
+    let begun = s.heap_estimate();
+    assert_eq!(batch_part(&mut s), Some(0));
+    let mut last = begun;
+    for i in 0..5 {
+        ok(write(&mut s, node_write(&format!("w{i}"))));
+        let now = s.heap_estimate();
+        assert!(now > last + 200, "write {i}: {now} after {last}");
+        assert_eq!(now, s.heap_estimate_fresh());
+        last = now;
+    }
+    assert_eq!(batch_part(&mut s), Some((last - begun) as u64));
+    // Writing the same entity again replaces its entry: it does not count twice.
+    ok(write(
+        &mut s,
+        json!({"payload": {"nodes": {"w0": {"note": "y".repeat(200)}}}}),
+    ));
+    assert!(
+        s.heap_estimate() < last + 64,
+        "{} after {last}",
+        s.heap_estimate()
+    );
+    // A refused write changes nothing.
+    let held = s.heap_estimate();
+    refused(write(&mut s, json!({"patch": {"removeNodes": ["nope"]}})));
+    assert_eq!(s.heap_estimate(), held);
+    // Abort drops back to what `begin` left.
+    ok(s.run_value(&json!({"op": "batch", "action": "abort"})));
+    assert_eq!(s.heap_estimate(), begun);
+    assert_eq!(batch_part(&mut s), None);
+    // Commit drops it too: the part is gone, the session holds the entities instead.
+    begin(&mut s);
+    ok(write(&mut s, node_write("c0")));
+    assert!(batch_part(&mut s).unwrap() > 200);
+    ok(commit(&mut s));
+    assert_eq!(batch_part(&mut s), None);
+    assert!(s.heap_estimate() > none);
+    assert_eq!(s.heap_estimate(), s.heap_estimate_fresh());
+}
+
+#[test]
+fn a_batch_limit_refuses_and_leaves_the_batch_as_it_was() {
+    let mut s = session();
+    // Absent: no field in the answer, no limit.
+    let plain = begin(&mut s);
+    assert!(plain["batch"].get("maxWrites").is_none() && plain["batch"].get("maxBytes").is_none());
+    ok(s.run_value(&json!({"op": "batch", "action": "abort"})));
+
+    let begun = ok(s.run_value(&json!({"op": "batch", "action": "begin", "maxWrites": 2})));
+    assert_eq!(begun["batch"]["maxWrites"], 2);
+    ok(write(&mut s, node_write("a")));
+    ok(write(&mut s, node_write("b")));
+    let (heap, before) = (s.heap_estimate(), exported(&mut s));
+    let answer = write(&mut s, node_write("c"));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"], "batchTooLarge");
+    assert_eq!(answer["limit"], "maxWrites");
+    assert_eq!(
+        (answer["max"].clone(), answer["writes"].clone()),
+        (json!(2), json!(2))
+    );
+    assert_eq!(s.heap_estimate(), heap);
+    assert_eq!(exported(&mut s), before);
+    // The batch is still open, and its net change is that of the two writes.
+    let done = ok(commit(&mut s));
+    assert_eq!(done["batch"]["writes"], 2);
+    assert_eq!(done["batch"]["net"]["counts"]["nodesCreated"], 2);
+
+    // Bytes: a first write fits, a large one does not, a small one fits afterwards.
+    ok(s.run_value(&json!({"op": "batch", "action": "begin", "maxBytes": 3000})));
+    ok(write(&mut s, node_write("d")));
+    let heap = s.heap_estimate();
+    let answer = write(
+        &mut s,
+        json!({"payload": {"nodes": {"n3": {"blob": "z".repeat(5000)}}}}),
+    );
+    assert_eq!(
+        (
+            answer["ok"].clone(),
+            answer["error"].clone(),
+            answer["limit"].clone()
+        ),
+        (json!(false), json!("batchTooLarge"), json!("maxBytes"))
+    );
+    assert_eq!(answer["max"], 3000);
+    assert!(answer["wanted"].as_u64().unwrap() > 3000);
+    assert_eq!(s.heap_estimate(), heap);
+    ok(write(
+        &mut s,
+        json!({"payload": {"nodes": {"n3": {"k": 1}}}}),
+    ));
+    let done = ok(commit(&mut s));
+    assert_eq!(done["batch"]["net"]["counts"]["payloadNodes"], 2);
+
+    // Not a number: refused, and no batch is opened.
+    let e = refused(s.run_value(&json!({"op": "batch", "action": "begin", "maxBytes": "big"})));
+    assert!(e.contains("maxBytes"), "{e}");
+    begin(&mut s);
+}
