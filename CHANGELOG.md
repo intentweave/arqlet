@@ -46,7 +46,6 @@ machines and are indicative; each names its results file.
   `toggle`, `format: "binary"` and `bytes: true` (and the framed entry points), `demand.continuation`, the lens key `subgraph`,
   `hide.dropOrphans`, `options.edgeLabels` of `overview`.
 
-
 - **Edge labels beyond the layered import (#714, provisional).** `scene.labelsOmitted` names the labels that were asked for
   (`edgeLabels`, bus and port labels) for an element in the drawing and found no place (ascending; absent when none, so every
   answer without the problem is unchanged). Scope sessions keep `options.edgeLabels` through `openScope`, `expandScope`,
@@ -58,7 +57,6 @@ machines and are indicative; each names its results file.
   The columnar scene describes `labelsOmitted` (when non-empty) and the scene filter narrows it to what is drawn. The list holds
   ids only (an edge, a bus and a port with one id show as one). Not yet: labels of aggregated edges or of the count they stand for. Types: `Scene.labelsOmitted`, `Overview.placedLabels`,
   `Overview.labelsOmitted` in `@arqlet/contracts`. See `docs/configuration.md`.
-### Fixed
 
 - **The open ends of a scope count only the edges it follows (#716, provisional).** A scope with `edgeTypes` (a neighbourhood,
   or the rule of an expression) used to list every edge across its cut in `boundary`, `boundaryCounts`, the stubs and the scene's
@@ -92,7 +90,6 @@ machines and are indicative; each names its results file.
   `sessionRunFramed`, `session.framed(request, bytes)` in `@arqlet/node` and `@arqlet/engine-client`. The same bytes natively and in
   WASM (`tools/platform-parity.mjs`). Measurements: `benchmarks/results/binary-snapshot-20261213.md`. Not yet: the framed mode of
   `layout-command` and `server.py`, graph import in binary (stage 2).
-### Fixed
 
 - **`options.hidden` of an import or `configure` refuses a key the filter does not know (#710).** As `filter` does for `hide`
   (`ok: false`, the key named, the accepted ones listed: `nodeKinds`, `nodes`, `edgeKinds`, `compact`), instead of ignoring it.
