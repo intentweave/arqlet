@@ -2225,7 +2225,13 @@ fn scoped_answer(
     v: &Value,
 ) -> Result<Value, String> {
     let mut answer = scoped_run(snapshot, partial, inner, skipped, v)?;
-    if v["demand"]["continuation"] == true && answer.get("ok").is_some() {
+    // Not a refusal (`stale`, `blockMismatch`, `continuationMismatch`...): a demand, the stop answers of a demand, and an answer.
+    let shows = answer["ok"] == true
+        || matches!(
+            answer["error"].as_str(),
+            Some("demand" | "demandTooLarge" | "leftOutTooLarge")
+        );
+    if v["demand"]["continuation"] == true && shows {
         answer["progress"] = arqlet_query_json::progress(v, &answer);
     }
     Ok(answer)

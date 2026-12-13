@@ -241,7 +241,7 @@ fn liftable() -> Vec<(&'static str, &'static str)> {
             "out",
         ),
         (
-            "MATCH (n {id: 'a'})-[*]->(m) RETURN DISTINCT m.id, m.kind ORDER BY m.id",
+            "MATCH (n {id: 'a'})-[*1..6]->(m) RETURN DISTINCT m.id, m.kind ORDER BY m.id",
             "out",
         ),
         (
@@ -620,4 +620,63 @@ fn requests_without_the_opt_in_are_unchanged() {
             blocks.extend(load(&a["demand"]));
         }
     }
+}
+
+/// SKIP and LIMIT are lifted only after a total ORDER BY; an unbounded `*` is not lifted (the executor's own limit applies); both are
+/// answered as the full graph answers them.
+#[test]
+fn what_the_store_cannot_reproduce_is_not_lifted() {
+    let mut full = full_session();
+    for (query, max_hops) in [
+        ("MATCH (n {id: 'a'})-[:calls*1..4]->(m) RETURN DISTINCT m.id LIMIT 3", None),
+        ("MATCH (n {id: 'a'})-[:calls*1..4]->(m) RETURN DISTINCT m.id SKIP 2", None),
+        ("MATCH (n {id: 'a'})-[:calls*1..4]->(m) RETURN DISTINCT m.id, m.kind ORDER BY m.kind LIMIT 3", None),
+        ("MATCH (n {id: 'a'})-[*]->(m) RETURN DISTINCT m.id ORDER BY m.id", Some(2)),
+    ] {
+        let mut want = json!({"op": "query", "query": query});
+        let mut s = open_scope(&["a"], 0);
+        let mut demand = opt_in();
+        let _ = &mut demand;
+        if let Some(h) = max_hops {
+            want["maxHops"] = json!(h);
+        }
+        let want = full.run_value(&want);
+        let mut blocks: Vec<Value> = Vec::new();
+        let mut round = 0;
+        let got = loop {
+            let mut r = json!({"op": "query", "query": query, "demand": demand, "blocks": blocks,
+                "round": round, "storeRevision": 7});
+            if let Some(h) = max_hops {
+                r["maxHops"] = json!(h);
+            }
+            let a = s.run_value(&r);
+            assert!(a["demand"]["continue"].is_null(), "{query}: {a}");
+            if a["error"] != "demand" {
+                break a;
+            }
+            round = a["demand"]["round"].as_u64().unwrap();
+            blocks.extend(load(&a["demand"]));
+        };
+        assert_eq!(got["ok"], want["ok"], "{query}: {got} / {want}");
+        if want["ok"] == true {
+            assert_eq!(got["rows"], want["rows"], "{query}");
+        }
+        assert_eq!(got["continuation"]["reason"], "notLifted", "{query}");
+    }
+}
+
+/// Refusals carry no progress; `continuation: false` is no opt-in.
+#[test]
+fn refusals_have_no_progress_and_false_is_absent() {
+    let mut s = open_scope(&["a"], 0);
+    let stale = s.run_value(&json!({"op": "query", "query": LIFTED, "demand": opt_in(),
+        "round": 0, "storeRevision": 6}));
+    assert_eq!(stale["error"], "stale");
+    assert!(stale["progress"].is_null(), "{stale}");
+    let off = json!({"structure": true, "continuation": false});
+    let a = s.run_value(
+        &json!({"op": "query", "query": LIFTED, "demand": off, "round": 0, "storeRevision": 7}),
+    );
+    let b = s.run_value(&json!({"op": "query", "query": LIFTED, "demand": {"structure": true}, "round": 0, "storeRevision": 7}));
+    assert_eq!(a, b);
 }

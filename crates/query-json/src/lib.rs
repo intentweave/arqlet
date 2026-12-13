@@ -383,7 +383,7 @@ fn run_with(
     };
     if structure.is_none()
         && (v.get("continued").is_some_and(|c| !c.is_null())
-            || v["demand"]["continuation"].as_bool().is_some())
+            || v["demand"]["continuation"].as_bool() == Some(true))
     {
         return Err(
             "query demand.continuation and `continued` need a scope session with demand.structure"
@@ -961,8 +961,8 @@ fn structure_request(v: &Value) -> Result<StructureRequest, String> {
     }
     let continuation = match present("continuation") {
         None => false,
-        Some(Value::Bool(true)) => true,
-        Some(_) => return Err("query demand.continuation must be true".into()),
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("query demand.continuation must be true or false".into()),
     };
     let continue_limit = match demand.get("maxDemand") {
         None | Some(Value::Null) => DEFAULT_PAGE_DEMAND,

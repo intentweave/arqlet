@@ -34,8 +34,8 @@ level at most `hops`, each once with its least level, of the kinds `endKinds` wh
 order)**. A `from` node is a row only if some hop reaches it (a cycle or a self-loop brings it back); that is how
 `MATCH (a)-[:T*1..n]->(b)` treats the anchor.
 
-The subset is what the engine can lower from: a variable-length expansion `-[:T1|T2*1..n]->` or `<-[..]-` with a minimum of 1 (an unbounded
-`*` is read as `maxHops`), whose far end is used only as a set: `RETURN DISTINCT b...`, or a pattern whose rows do not depend on the path
+The subset is what the engine can lower from: a variable-length expansion `-[:T1|T2*1..n]->` or `<-[..]-` with a minimum of 1 and a bound not above
+`maxHops` (an unbounded `*` is not lifted: the executor stops at its own limit, which the store would not), whose far end is used only as a set: `RETURN DISTINCT b...`, or a pattern whose rows do not depend on the path
 (a semi-join, `count(DISTINCT b)`), with an optional label on `b` (`endKinds`). The engine lowers nothing else; for everything else it keeps
 demanding blocks (the fallback is always available, and an unliftable query is not an error).
 
@@ -192,7 +192,7 @@ progress: {
 1. **Subset or pushdown:** the reach plan first; pushing the query down is a later `op` of the same capability.
 2. **Property filters:** none in version 1.
 3. **`both` direction:** later.
-4. **Trust:** the engine trusts the store's rows as it trusts blocks (certified for consistency, not for truth); the revision check protects.
+4. **Trust:** the engine trusts the store's rows as it trusts blocks (certified for consistency, not for truth); the revision check protects. Rows the engine can check (order, levels, kinds, duplicates) are checked; forged rows that pass are accepted as the store's claim, and the answer's `continuation: {used: true}` is the only trace of it.
 5. **Opt-in:** `demand.continuation: true` first; the default may change later.
 6. **Several traversals in one query:** one `continue` at a time, so the order of rounds stays deterministic.
 7. **Row nodes:** blocks for the row ids (no new block kind), as proposed.
@@ -203,9 +203,9 @@ progress: {
 What the implementation settled where the text above left room. Nothing here changes a decision.
 
 - **Lowering** is `arqlet_query_cypher::reach::lift` over the lowered plan: one scan of a node by id (literal or string parameter, no label), one variable-length
-  expansion `*1..n` (`out` or `in`, no properties, optional end label, an unbounded `*` is the request's `maxHops`, at most 64), then only
+  expansion `*1..n` (`out` or `in`, no properties, optional end label, an unbounded `*` or a bound above the request's `maxHops` is not lifted, at most 64 hops), then only
   operations that read the far end and what they computed, and a deduplication (`DISTINCT`, or `count(DISTINCT x)`) before any `SKIP`, `LIMIT`
-  or `ORDER BY`. Any other plan, including one with a second traversal, is not lifted: blocks, no `continue`, `continuation: {used: false, reason: "notLifted"}`.
+  or `ORDER BY`; `SKIP` and `LIMIT` only after an `ORDER BY` whose key is the far end or its id (a total order), since the store's set has no order of its own. Any other plan, including one with a second traversal, is not lifted: blocks, no `continue`, `continuation: {used: false, reason: "notLifted"}`.
 - **`demand.continue`** is offered by the demand of round 0 (`demand.round` 1) only, beside `blocks`; once the host repeats without `continued` it chose blocks and the engine
   offers nothing more. `limit` is `demand.maxDemand` (default 1,000). The token's `n` is the round of the demand; `q` is the query hash of the pages' tokens (ADR 0044).
 - **`continued`** is sent with every later round of the query. Checks, in order: `q` (an error: "demand.continued is of another query"), the store revision (`stale`, with the current

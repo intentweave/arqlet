@@ -48,16 +48,19 @@ impl Reach {
             Direction::In => "in",
             Direction::Both => "both",
         };
+        // Every string is written as its length in bytes, a colon and its bytes, so no escaping is needed and the text does not depend on
+        // the Debug format of Rust: `reach|<from>|<direction>|<hops>|<types>|<end kind>`, a list as `[` items `]`, an absent one as `-`.
+        let text = |t: &str| format!("{}:{t}", t.len());
         let list = |l: &Option<Vec<String>>| match l {
-            None => "null".to_string(),
-            Some(items) => format!("{items:?}"),
+            None => "-".to_string(),
+            Some(items) => format!("[{}]", items.iter().map(|i| text(i)).collect::<String>()),
         };
         format!(
-            "reach|{:?}:0|{direction}|{}|{}|{:?}",
-            self.from,
+            "reach|{}|{direction}|{}|{}|{}",
+            text(&self.from),
             self.hops,
             list(&self.types),
-            self.end_kind
+            self.end_kind.as_deref().map_or("-".to_string(), text)
         )
     }
 }
@@ -98,7 +101,7 @@ pub fn lift(plan: &Plan, params: &BTreeMap<String, Value>, max_hops: u32) -> Opt
         to_label,
         to_props,
         distinct_from,
-        hops: Some((1, max)),
+        hops: Some((1, Some(max))),
     } = x
     else {
         return None;
@@ -111,13 +114,24 @@ pub fn lift(plan: &Plan, params: &BTreeMap<String, Value>, max_hops: u32) -> Opt
     {
         return None;
     }
-    let hops = max.map_or(max_hops, |m| m.min(max_hops));
-    if !(1..=MAX_HOPS).contains(&hops) {
+    // An unbounded `*`, or a bound above the executor's `maxHops`, is not lifted: the executor stops at its own limit (cap or error) and
+    // the store would not.
+    let hops = *max;
+    if hops > max_hops || !(1..=MAX_HOPS).contains(&hops) {
         return None;
     }
     // What the rest of the plan may read: the far end, and the slots its operations write.
     let mut readable: BTreeSet<usize> = BTreeSet::from([*to]);
     let mut deduped = false;
+    // The slots that hold the far end or its id (one node, one value), and whether the order of the rows is total: only then do
+    // `SKIP` and `LIMIT` pick the same rows from the store's set as from the walk.
+    let mut unique: BTreeSet<usize> = BTreeSet::new();
+    let is_end = |e: &Expr, unique: &BTreeSet<usize>| match e {
+        Expr::Slot(s) => s == to || unique.contains(s),
+        Expr::Property(b, k) => k == "id" && matches!(**b, Expr::Slot(s) if s == *to),
+        _ => false,
+    };
+    let mut total = false;
     for op in rest {
         match op {
             Op::Filter(e) => {
@@ -130,6 +144,11 @@ pub fn lift(plan: &Plan, params: &BTreeMap<String, Value>, max_hops: u32) -> Opt
                     return None;
                 }
                 readable.extend(items.iter().map(|(_, s)| *s));
+                for (e, s) in items {
+                    if is_end(e, &unique) {
+                        unique.insert(*s);
+                    }
+                }
                 deduped |= *distinct;
             }
             Op::Distinct(slots) => {
@@ -147,14 +166,17 @@ pub fn lift(plan: &Plan, params: &BTreeMap<String, Value>, max_hops: u32) -> Opt
                 readable.extend(keys.iter().map(|(_, s)| *s));
                 readable.extend(aggregates.iter().map(|a| a.slot));
                 deduped = true;
+                // Without keys: one row.
+                total = keys.is_empty();
             }
             // Row order and counts: only on rows that no longer show the paths.
             Op::Sort(keys) if deduped => {
                 if !keys.iter().all(|k| reads_only(&k.expr, &readable)) {
                     return None;
                 }
+                total = keys.iter().any(|k| is_end(&k.expr, &unique));
             }
-            Op::Skip(e) | Op::Limit(e) if deduped => {
+            Op::Skip(e) | Op::Limit(e) if deduped && total => {
                 if !reads_only(e, &BTreeSet::new()) {
                     return None;
                 }
