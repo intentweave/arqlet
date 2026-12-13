@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {gzipSync} from 'node:zlib';
 
 const root = join(import.meta.dirname, '..', '..');
@@ -17,17 +18,18 @@ rmSync(out, {recursive: true, force: true});
 mkdirSync(join(out, 'data'), {recursive: true});
 
 // The page's own files.
-for (const file of ['index.html', 'notices.html', 'demo.js', 'demo.css', 'tour.js', 'tour.json', 'datasets.json', 'figures.json']) cpSync(join(demo, file), join(out, file));
+for (const file of ['index.html', 'notices.html', 'demo.js', 'demo.css', 'theme.js', 'tour.js', 'tour.json', 'datasets.json', 'figures.json']) cpSync(join(demo, file), join(out, file));
 
 // Datasets: each is made by its generator (deterministic) and must match the recorded SHA-256 and counts.
 const scratch = join(root, 'target', `tmp-demo-build-${process.pid}`);
 mkdirSync(scratch, {recursive: true});
 const datasets = JSON.parse(readFileSync(join(demo, 'datasets.json'), 'utf8'));
-const demoSet = datasets.find(d => d.generator.includes('--demo-out'));
+const demoSet = datasets.find(d => d.generator?.includes('--demo-out'));
 if (demoSet) execFileSync('python3', [...demoSet.generator.slice(0, 1), '--demo-out', scratch, '--no-manifest'], {cwd: root, stdio: 'ignore'});
 for (const d of datasets) {
-  const made = join(scratch, d.generated ?? d.file);
-  if (!d.generator.includes('--demo-out')) {
+  // A committed extract of public data (the hero image's) is read as it is; the others are made by their generators.
+  const made = d.committed ? join(root, d.committed) : join(scratch, d.generated ?? d.file);
+  if (!d.committed && !d.generator.includes('--demo-out')) {
     execFileSync('python3', d.generator.map(a => a === '{file}' ? made : a), {cwd: root, stdio: 'ignore'});
   }
   const bytes = readFileSync(made);
@@ -35,7 +37,7 @@ for (const d of datasets) {
   if (sha !== d.sha256) throw Error(`dataset ${d.id}: SHA-256 is ${sha}, the record says ${d.sha256}`);
   const graph = JSON.parse(bytes);
   if (graph.nodes.length !== d.nodes || graph.edges.length !== d.edges) throw Error(`dataset ${d.id}: counts differ from the record`);
-  writeFileSync(join(out, 'data', d.file), bytes);
+  if (!d.committed) writeFileSync(join(out, 'data', d.file), bytes);
 }
 rmSync(scratch, {recursive: true, force: true});
 
@@ -51,6 +53,17 @@ const vendor = (pkg) => {
 vendor('viewer');
 const engineDir = vendor('engine-client');
 cpSync(wasmSource, join(engineDir, 'arqlet-engine-query.wasm'));
+
+// The hero image: the committed knowledge-graph extract, laid out by the engine module just copied and drawn by the viewer into
+// static SVG, which goes into index.html in place of its placeholder (inline, so that the page's CSS variables style it).
+const {loadEngine} = await import(pathToFileURL(join(engineDir, 'engine.js')));
+const {heroSvg} = await import(pathToFileURL(join(demo, 'hero.mjs')));
+const hero = await heroSvg({root, graphFile: join(root, datasets.find(d => d.id === 'wikidata-physicists').committed), run: await loadEngine({query: true}),
+  label: 'A metro-style map of doctoral-advisor relations among physicists in the academic family of Arnold Sommerfeld, from Wikidata, laid out by Arqlet'});
+const indexFile = join(out, 'index.html');
+const indexHtml = readFileSync(indexFile, 'utf8');
+if (!indexHtml.includes('<!--hero-->')) throw Error('index.html has no <!--hero--> placeholder');
+writeFileSync(indexFile, indexHtml.replace('<!--hero-->', hero.markup));
 
 // The notices of the crates linked into the module (MIT and Apache-2.0 ask for them with every distribution).
 const notices = execFileSync('node', [join(root, 'tools', 'third-party-notices.mjs'), '--package', 'arqlet-wasm',
