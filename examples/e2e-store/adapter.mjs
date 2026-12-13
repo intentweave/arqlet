@@ -14,6 +14,8 @@
 // Not here: refresh by diff (#585), writes through the engine, ingest. Sessions of the engine hold
 // no connection to this store; every call reads under one transaction, so the blocks of a call are of one revision.
 
+import {createContinuation} from './continuation.mjs';
+
 /** The statements of the adapter, by the demand they serve; the harness checks that each is answered from an index. */
 export const SQL = {
   nodes: 'SELECT id, kind, label, parent, properties FROM entities WHERE id IN (SELECT value FROM json_each(?))',
@@ -166,6 +168,12 @@ export function createAdapter(store) {
   }
 
   return {
+    /**
+     * The optional capability of ADR 0052 (proposed): runs a "reach" step plan in the store and answers its rows (`continuation.mjs`).
+     * A host whose adapter lacks the method loads blocks instead.
+     */
+    continue: createContinuation(store),
+
     /**
      * The payload for a demand of the engine (`demand` of a scope or scene answer, `{columns, rows, round}`): `{ok, revision, set, loaded}`,
      * to be given to `session.payload`. A stale `revision` is refused as for blocks.
