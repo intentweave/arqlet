@@ -117,6 +117,58 @@ try {
       const needEnds = async what => { const e = await looseEnds(); if (e.total === 0 || e.bad > 0) fail(`${label}, explorer ${what}: ${e.bad} of ${e.total} route ends touch no box`); else pass(`${label}, explorer ${what}: all ${e.total} route ends touch a box`); };
       const setValue = (id, value) => evaluate(`(() => { const s = document.getElementById(${JSON.stringify(id)}); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change')); })()`);
       const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+      const rectOf = sel => evaluate(`JSON.stringify(document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect())`).then(JSON.parse);
+      const mouse = (type, x, y, extra = {}) => send('Input.dispatchMouseEvent', {type, x, y, ...extra});
+      const navigationChecks = async (frame, drawing, what) => {
+        await evaluate(`document.querySelector(${JSON.stringify(frame)}).scrollIntoView({block: 'center'})`);
+        const state = () => evaluate(`(() => { const f = document.querySelector(${JSON.stringify(frame)}), c = document.querySelector(${JSON.stringify(drawing)}), b = c.getBoundingClientRect(), vb = c.viewBox.baseVal, w = vb && vb.height ? Math.min(b.width, b.height * vb.width / vb.height) : b.width, h = vb && vb.height ? w * vb.height / vb.width : b.height; return JSON.stringify({left: f.scrollLeft, top: f.scrollTop, width: w, height: h, cx: b.left + (b.width - w) / 2, cy: b.top + (b.height - h) / 2, page: window.scrollY}); })()`).then(JSON.parse);
+        const r = await rectOf(frame);
+        const at = {x: Math.round(r.left + r.width * 0.3), y: Math.round(r.top + Math.min(r.height * 0.3, 150))};
+        const before = await state();
+        await mouse('mouseMoved', at.x, at.y);
+        // Ctrl with the wheel: zoom in at the cursor. The point of the drawing under the cursor stays under it.
+        const worldBefore = {x: (at.x - before.cx) / before.width, y: (at.y - before.cy) / before.height};
+        await mouse('mouseWheel', at.x, at.y, {deltaX: 0, deltaY: -120, modifiers: 2});
+        await until(async () => (await state()).width > before.width * 1.2, `${label}, ${what}: ctrl+wheel zooms`);
+        const zoomed = await state();
+        const worldAfter = {x: (at.x - zoomed.cx) / zoomed.width, y: (at.y - zoomed.cy) / zoomed.height};
+        // The point can only stay where the content is long enough to scroll to it (a short drawing in a taller frame cannot).
+        const frameNow = await rectOf(frame);
+        const needed = worldBefore.y * zoomed.height - (at.y - frameNow.top), room = zoomed.height - frameNow.height + 2;
+        const yMatters = needed >= 0 && needed <= room;
+        if (Math.abs(worldAfter.x - worldBefore.x) > 0.02 || (yMatters && Math.abs(worldAfter.y - worldBefore.y) > 0.02)) fail(`${label}, ${what}: the zoom did not keep the point under the cursor (${JSON.stringify(worldBefore)} to ${JSON.stringify(worldAfter)})`);
+        else pass(`${label}, ${what}: ctrl+wheel zooms ${(zoomed.width / before.width).toFixed(2)}x around the cursor`);
+        if (zoomed.page !== before.page) fail(`${label}, ${what}: the page scrolled while zooming over the drawing`); else pass(`${label}, ${what}: the page did not scroll while zooming`);
+        // A drag on empty drawing pans (the scroll offsets move opposite to the drag).
+        const p = await state();
+        const from = {x: Math.round(r.left + 6), y: Math.round(r.top + 6)};
+        await mouse('mouseMoved', from.x, from.y);
+        await mouse('mousePressed', from.x, from.y, {button: 'left', buttons: 1, clickCount: 1});
+        for (let k = 1; k <= 8; k++) await mouse('mouseMoved', from.x + k * 10, from.y + k * 8, {button: 'left', buttons: 1});
+        await mouse('mouseReleased', from.x + 80, from.y + 64, {button: 'left', buttons: 0, clickCount: 1});
+        const panned = await state();
+        if (panned.left >= p.left && panned.top >= p.top) fail(`${label}, ${what}: a drag did not pan (${JSON.stringify(p)} to ${JSON.stringify(panned)})`); else pass(`${label}, ${what}: a drag pans`);
+        // A plain wheel over the drawing scrolls it (pans) and does not zoom.
+        await mouse('mouseWheel', at.x, at.y, {deltaX: 0, deltaY: 100, modifiers: 0});
+        await until(async () => (await state()).top > panned.top || (await state()).page > panned.page, `${label}, ${what}: a plain wheel scrolls`);
+        if (Math.abs((await state()).width - panned.width) > 1) fail(`${label}, ${what}: a plain wheel zoomed`);
+        // Safari's pinch events, and the keys with the focus on the drawing.
+        const w1 = (await state()).width;
+        await evaluate(`(() => { const f = document.querySelector(${JSON.stringify(frame)}); const s = new Event('gesturestart', {cancelable: true}); f.dispatchEvent(s); const c = new Event('gesturechange', {cancelable: true}); c.scale = 1.5; c.clientX = ${at.x}; c.clientY = ${at.y}; f.dispatchEvent(c); })()`);
+        const w2 = (await state()).width;
+        if (w2 < w1 * 1.3) fail(`${label}, ${what}: gesturechange did not zoom (${w1} to ${w2})`); else pass(`${label}, ${what}: Safari gesture events zoom`);
+        await evaluate(`document.querySelector(${JSON.stringify(frame)}).focus()`);
+        const key = async k => { await send('Input.dispatchKeyEvent', {type: 'keyDown', key: k, text: k}); await send('Input.dispatchKeyEvent', {type: 'keyUp', key: k}); };
+        await key('-');
+        const w3 = (await state()).width;
+        if (w3 >= w2) fail(`${label}, ${what}: the minus key did not zoom out`); else pass(`${label}, ${what}: the minus key zooms out`);
+        const s0 = await state();
+        await send('Input.dispatchKeyEvent', {type: 'rawKeyDown', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39});
+        await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight', windowsVirtualKeyCode: 39});
+        if ((await state()).left <= s0.left) fail(`${label}, ${what}: the arrow key did not pan`); else pass(`${label}, ${what}: arrow keys pan`);
+        await key('0');
+        if (Math.abs((await state()).width - before.width) > 2) fail(`${label}, ${what}: the 0 key did not return to the fitted drawing`);
+      };
       for (const view of ['network', 'lineages', 'lenses', 'around']) {
         try {
           await click(`#x-views button[data-view=${view}]`);
@@ -168,7 +220,10 @@ try {
             await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
             if (!(await evaluate(`document.getElementById('x-tip').hidden`))) fail(`${label}, explorer network: Escape does not hide the popup`);
             else pass(`${label}, explorer network: a popup on focus, hidden by Escape`);
-                        // Groupings (containers, swimlanes) and the organic drawing: each draws, and its routes meet its boxes.
+                        // Pan and zoom (the viewer's navigation): ctrl+wheel (a touchpad pinch) zooms at the cursor and the page does not scroll, a drag
+            // on empty drawing pans, a plain wheel scrolls the drawing, Safari's gesture events and the keys work.
+            await navigationChecks('#x-view', '#x-canvas', 'explorer network');
+            // Groupings (containers, swimlanes) and the organic drawing: each draws, and its routes meet its boxes.
             await setValue('x-group', 'employer'); await xReady('grouping as containers');
             if (!(await evaluate(`document.querySelectorAll('#x-canvas rect[data-container-id]').length > 1`))) fail(`${label}, explorer network: no containers drawn`);
             await needEnds('network, grouped as containers');
@@ -281,6 +336,7 @@ try {
           else if (!(await evaluate(`document.getElementById('text').textContent.length > 0`))) fail(`${label}, step ${name}: the text view is empty`);
           else pass(`${label}, step ${name}: ${await drawn()} shapes, "${summary.slice(0, 70)}..."`);
           await shot(`walk-${server.name.split(' ')[0].replace('.mjs', '')}-${theme}-step${i + 1}-${step.id}`);
+          if (i === 0) await navigationChecks('#view', '#canvas', 'tour drawing');
           // The controls of the step: every lens button, and the drill-down when the step has one.
           if (step.view.type === 'overview') {
             const count = await evaluate(`document.querySelectorAll('#controls button').length`);

@@ -2,6 +2,7 @@
 // Rendering uses @arqlet/viewer's SVG renderer (copied beside this file by build.mjs); the small UI below is written for this page
 // and, where it takes a pattern from apps/playground, says so. Provisional.
 import {renderSvg} from './vendor/viewer/svg.js';
+import {bindNavigation} from './vendor/viewer/navigation.js';
 import {STYLE_PRESETS} from './vendor/viewer/style.js';
 import {overviewModel, nameOf, clusterColour} from './vendor/viewer/overview.js';
 import {runRequests, checkStep} from './tour.js';
@@ -99,6 +100,7 @@ async function show(i) {
 
 // A step that failed, or one still computing, shows no drawing of an earlier step.
 function clearView() {
+  resetZoom();
   drawn = null;
   $('canvas').replaceChildren();
   $('canvas').removeAttribute('viewBox');
@@ -119,12 +121,22 @@ function showDataset(record) {
 }
 
 async function draw(step, record) {
+  if (drawn?.step !== step) resetZoom();
   drawn = {step, record};
   const view = step.view;
   const controls = $('controls');
   controls.replaceChildren();
   if (view.type === 'scene') drawScene(step, view, record);
   else await drawOverview(step, view, record);
+  fitCanvas();
+}
+// The fitted drawing gets the width its content has (the page's max-height may letterbox it in a wider box), so that a zoom around the cursor is exact.
+function fitCanvas() {
+  const c = $('canvas');
+  if (zoom !== 1 || !c.viewBox.baseVal?.height) return;
+  c.style.removeProperty('width');
+  const b = c.getBoundingClientRect(), vb = c.viewBox.baseVal;
+  c.style.width = `${Math.round(Math.min(b.width, b.height * vb.width / vb.height))}px`;
 }
 
 // --- A scene (import, edit) ----------------------------------------------------------------------------------------
@@ -225,6 +237,26 @@ function openCluster(step, view, record, id) {
 }
 
 document.addEventListener('themechange', () => { if (drawn) draw(drawn.step, drawn.record); });
+
+// --- Pan and zoom of the drawing: the viewer's `bindNavigation` on the scrolling frame (drag pans off a focusable box, ctrl or meta with the
+// wheel or a pinch zooms at the cursor, a plain wheel scrolls, Safari gestures, keys +, -, 0 and arrows). The drawing's width is its fitted
+// width times the zoom; a new drawing starts fitted.
+let zoom = 1, fitted = 0;
+function resetZoom() {
+  zoom = 1;
+  const c = $('canvas');
+  c.style.removeProperty('width'); c.style.removeProperty('max-width'); c.style.removeProperty('max-height');
+  $('view').style.removeProperty('height');
+}
+bindNavigation($('view'), () => zoom, value => {
+  const c = $('canvas');
+  const frame = $('view');
+  // A frame that grows with the drawing cannot scroll to keep a point in place: a zoomed drawing gets a frame of fixed height.
+  if (zoom === 1) { fitted = c.getBoundingClientRect().width; frame.style.height = `${Math.round(Math.max(frame.offsetHeight, Math.min(innerHeight * 0.55, 480)))}px`; }
+  zoom = value;
+  if (zoom === 1) { resetZoom(); fitCanvas(); frame.style.removeProperty('height'); return; }
+  c.style.maxWidth = 'none'; c.style.maxHeight = 'none'; c.style.width = `${Math.round(fitted * zoom)}px`;
+}, {wheel: 'modifier', limits: [1, 6], keys: true, gestures: true, skip: t => { const f = t.closest?.('[tabindex], [role=button], a, button'); return !!f && f !== $('view'); }});
 
 // --- Navigation: buttons and arrow keys ----------------------------------------------------------------------------------
 $('prev').addEventListener('click', () => show(current - 1));

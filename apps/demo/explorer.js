@@ -6,6 +6,7 @@
 // Where the engine cannot do what a view needs, GAPS.md says so and the page labels the workaround. Provisional.
 import {renderSvg} from './vendor/viewer/svg.js';
 import {run, openSession} from './engine-host.js';
+import {bindNavigation} from './vendor/viewer/navigation.js';
 import {hideSet, importRequest, filterRequest, lineageImport, lensRequest, aroundRequest, groupedImport, organicImport, edgeLabelSpecs, organicGroupIds, organicGroupRequest} from './explorer-model.js';
 import {networkSheet, metroSheet, nodeFill, nodeStroke, edgeStroke, NODE_KINDS} from './explorer-style.js';
 
@@ -752,6 +753,11 @@ function rezoom() {
   const wide = Math.max(1, $('x-view').clientWidth - 4);
   canvas.style.width = `${Math.round(wide * state.zoom)}px`;
 }
+// Pan and zoom of the drawing: the viewer's `bindNavigation` (shared with the playground) on the scrolling frame. Drag pans unless the press is on
+// a focusable box, header or button; ctrl or meta with the wheel (a touchpad pinch) zooms at the cursor, a plain wheel scrolls (pans); Safari's
+// gesture events and the keys (+, -, 0, arrows) work too. The scale is `state.zoom`, as for the buttons.
+bindNavigation($('x-view'), () => state.zoom, value => { state.zoom = value; rezoom(); },
+  {wheel: 'modifier', limits: [1, 6], keys: true, gestures: true, skip: t => { const f = t.closest?.('[tabindex], [role=button], a, button'); return !!f && f !== $('x-view'); }});
 $('x-record').replaceChildren(el('a', {href: GITHUB + 'apps/demo/datasets.json', text: 'the record'}),
   ` (source, query texts, licence CC0, SHA-256): retrieved ${record.retrieved}, ${record.nodes} nodes and ${record.edges} edges in the file, node and edge kinds from the Wikidata properties.`);
 legend();

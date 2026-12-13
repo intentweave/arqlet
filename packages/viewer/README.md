@@ -6,7 +6,7 @@ Rendering helpers for Arqlet scenes. The engine computes all geometry; these mod
 - `react-flow.js`: `toReactFlow(scene, {overlayNode?})`, nodes and edges for React Flow (no React dependency); bus bars
   and taps, junction dots and hub-reference stubs come back as overlays in flow coordinates (`busLines`, `junctions`,
   `hubRefs`), or, with `overlayNode`, as one inert node of type `arqletOverlay` that a host's node type draws;
-- `navigation.js`: wheel zoom at the pointer and drag panning;
+- `navigation.js`: wheel zoom at the pointer and drag panning; options for a touchpad pinch (`wheel: 'modifier'`), Safari gestures, keys and presses that must not pan;
 - `scene.js`, `routes.js`: schema check, path data and route details;
 - `scene-view.js`: a scene for large views (provisional, ADR 0025): `await openSceneView(element, scene, options)` draws
   it on the GPU from afar (WebGPU, else WebGL 2: `scene-gpu.js`, `scene-gl.js`) and with `renderSvg` up close, switching

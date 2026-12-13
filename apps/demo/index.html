@@ -38,7 +38,7 @@
         <button id="x-zoom-fit" type="button">Fit</button>
         <button id="x-zoom-in" type="button" aria-label="Zoom in">+</button>
       </div>
-      <div id="x-view" aria-busy="false">
+      <div id="x-view" aria-busy="false" tabindex="0" role="region" aria-label="Drawing. Drag to pan, scroll to pan, pinch or Control and wheel to zoom; with the focus here, plus and minus zoom, arrow keys pan.">
         <svg id="x-canvas" role="img" aria-label="Drawing of the current view" focusable="false"></svg>
       </div>
       <p id="x-status" role="status" aria-live="polite"></p>
@@ -84,7 +84,7 @@
     <p id="caption"></p>
     <p id="limits" class="note"></p>
     <div id="controls" role="group" aria-label="Views of this step"></div>
-    <div id="view" aria-busy="false">
+    <div id="view" aria-busy="false" tabindex="0" role="region" aria-label="Drawing. Drag to pan, scroll to pan, pinch or Control and wheel to zoom; with the focus here, plus and minus zoom, arrow keys pan.">
       <svg id="canvas" role="img" aria-labelledby="step-title" focusable="false"></svg>
     </div>
     <p id="summary" role="status" aria-live="polite"></p>
