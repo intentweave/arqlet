@@ -1,5 +1,6 @@
-//! The adjacency the executor walks (provisional): the edges of a node in a direction, read from the store once per run
-//! into one flat array, so that a traversal does not allocate a `Vec` per step.
+//! The adjacency the executor walks (provisional): the edges of a node in a direction. A store that keeps prebuilt rows for
+//! a direction ([`GraphStore::edge_row`], #314) is read in place; for the others the edges are read from the store once
+//! per run into one flat array, so that a traversal does not allocate a `Vec` per step.
 
 use crate::store::{Direction, EdgeRef, GraphStore};
 use crate::value::NodeId;
@@ -50,12 +51,22 @@ impl Adjacency {
 
     /// The range of `node`'s edges in `direction`, loading it when it is the first read. The edges are read with
     /// [`Adjacency::edge`], by position, so that a caller can go on using the adjacency (and load more) meanwhile.
+    ///
+    /// For a direction the store keeps rows for, nothing is loaded or copied: the range is `(0, row length)` and the edge at
+    /// position `k` is the row's `k`th.
     pub(crate) fn range(
         &mut self,
         store: &dyn GraphStore,
         node: NodeId,
         direction: Direction,
     ) -> (usize, usize) {
+        if let Some(len) = store.edge_row_len(node, direction) {
+            // The open end is asked on every read here (the store answers from a table); the lazy path asks once.
+            if store.open_end(node, direction) {
+                self.frontier.insert(node);
+            }
+            return (0, len);
+        }
         let list = &mut self.lists[slot(direction)];
         if list.index.is_empty() {
             // Allocated on the first read in this direction, not before.
@@ -82,7 +93,17 @@ impl Adjacency {
         &self.frontier
     }
 
-    pub(crate) fn edge(&self, direction: Direction, position: usize) -> EdgeRef {
-        self.lists[slot(direction)].data[position]
+    /// The edge at `position` of the range [`Adjacency::range`] gave for `node` in `direction`.
+    pub(crate) fn edge(
+        &self,
+        store: &dyn GraphStore,
+        node: NodeId,
+        direction: Direction,
+        position: usize,
+    ) -> EdgeRef {
+        match store.edge_at(node, direction, position) {
+            Some(found) => found,
+            None => self.lists[slot(direction)].data[position],
+        }
     }
 }

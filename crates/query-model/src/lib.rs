@@ -1454,6 +1454,28 @@ impl<G: arqlet_model::read::GraphRead> GraphStore for ModelStore<'_, G> {
         Some(self.index.label_counts())
     }
 
+    fn edge_row_len(&self, node: NodeId, direction: Direction) -> Option<usize> {
+        match direction {
+            Direction::Out => Some(self.index.out.get(node.0).len()),
+            Direction::In => Some(self.index.incoming.get(node.0).len()),
+            Direction::Both => None,
+        }
+    }
+
+    fn edge_at(&self, node: NodeId, direction: Direction, position: usize) -> Option<EdgeRef> {
+        let (row, outgoing) = match direction {
+            Direction::Out => (self.index.out.get(node.0), true),
+            Direction::In => (self.index.incoming.get(node.0), false),
+            Direction::Both => return None,
+        };
+        let e = row[position];
+        let (_, source, target) = self.index.edges[e as usize];
+        Some(EdgeRef {
+            edge: EdgeId(e),
+            other: NodeId(if outgoing { target } else { source }),
+        })
+    }
+
     fn edges_into(&self, node: NodeId, direction: Direction, out: &mut Vec<EdgeRef>) {
         let at = |e: u32, outgoing: bool| {
             let (_, source, target) = self.index.edges[e as usize];

@@ -1653,8 +1653,10 @@ impl Run<'_> {
         self.adj.borrow_mut().range(self.store, node, direction)
     }
 
-    fn adj_edge(&self, direction: Direction, position: usize) -> EdgeRef {
-        self.adj.borrow().edge(direction, position)
+    fn adj_edge(&self, node: NodeId, direction: Direction, position: usize) -> EdgeRef {
+        self.adj
+            .borrow()
+            .edge(self.store, node, direction, position)
     }
 
     /// `EXISTS`: whether the sub-plan gives a row for `outer`. Depth first, one row at a time, so that it stops at the
@@ -1762,7 +1764,7 @@ impl Run<'_> {
             }
             let (start, len) = self.adj_range(node, reverse);
             for position in start..start + len {
-                let found = self.adj_edge(reverse, position);
+                let found = self.adj_edge(node, reverse, position);
                 self.tick(1)?;
                 if !self.edge_fits(x, found.edge, &row, &[])? {
                     continue;
@@ -1820,7 +1822,7 @@ impl Run<'_> {
                 };
                 let (start, len) = self.adj_range(*from, x.direction);
                 for position in start..start + len {
-                    let found = self.adj_edge(x.direction, position);
+                    let found = self.adj_edge(*from, x.direction, position);
                     self.tick(1)?;
                     if !self.edge_fits(x, found.edge, &row, &[])? {
                         continue;
@@ -2040,7 +2042,7 @@ impl Run<'_> {
                 None => {
                     let (start, len) = self.adj_range(from, x.direction);
                     for position in start..start + len {
-                        let found = self.adj_edge(x.direction, position);
+                        let found = self.adj_edge(from, x.direction, position);
                         self.tick(1)?;
                         if !self.edge_fits(x, found.edge, row, &[])? {
                             continue;
@@ -2330,7 +2332,7 @@ impl Run<'_> {
         'level: for &node in &side.frontier {
             let (start, len) = self.adj_range(node, side.direction);
             for position in start..start + len {
-                let edge = self.adj_edge(side.direction, position);
+                let edge = self.adj_edge(node, side.direction, position);
                 self.tick(1)?;
                 match side.dist.get(&edge.other) {
                     Some(&d) if d < depth => continue,
@@ -2405,7 +2407,7 @@ impl Run<'_> {
             'level: for &node in &frontier {
                 let (start, len) = self.adj_range(node, direction);
                 for position in start..start + len {
-                    let found = self.adj_edge(direction, position);
+                    let found = self.adj_edge(node, direction, position);
                     self.tick(1)?;
                     match dist.get(&found.other) {
                         Some(&d) if d < depth => continue,
@@ -2776,7 +2778,7 @@ impl Run<'_> {
         let cap = u64::from(self.limits.max_hops);
         let (start, len) = self.adj_range(node, x.direction);
         for position in start..start + len {
-            let found = self.adj_edge(x.direction, position);
+            let found = self.adj_edge(node, x.direction, position);
             self.tick(1)?;
             if !self.edge_fits(x, found.edge, row, path)? {
                 continue;
@@ -2904,7 +2906,7 @@ impl Run<'_> {
             }
             let (start, len) = self.adj_range(node, x.direction);
             for position in start..start + len {
-                let found = self.adj_edge(x.direction, position);
+                let found = self.adj_edge(node, x.direction, position);
                 self.tick(1)?;
                 if !self.edge_fits(x, found.edge, row, &[])? || !seen.insert(found.other.0) {
                     continue;
@@ -2995,7 +2997,7 @@ impl Run<'_> {
             }
             let (start, len) = self.adj_range(node, x.direction);
             for position in start..start + len {
-                let found = self.adj_edge(x.direction, position);
+                let found = self.adj_edge(node, x.direction, position);
                 self.tick(1)?;
                 if !self.edge_fits(x, found.edge, row, &[])? {
                     continue;
@@ -3070,7 +3072,7 @@ impl Run<'_> {
             }
             let (start, len) = self.adj_range(node, x.direction);
             for position in start..start + len {
-                let found = self.adj_edge(x.direction, position);
+                let found = self.adj_edge(node, x.direction, position);
                 self.tick(1)?;
                 if !self.edge_fits(x, found.edge, row, &[])? {
                     continue;
@@ -3107,7 +3109,7 @@ impl Run<'_> {
         let (start, len) = self.adj_range(from, Direction::Both);
         let mut best: Option<u64> = None;
         for position in start..start + len {
-            let first = self.adj_edge(Direction::Both, position);
+            let first = self.adj_edge(from, Direction::Both, position);
             self.tick(1)?;
             if !self.edge_fits(x, first.edge, row, &[])? {
                 continue;
@@ -3130,7 +3132,7 @@ impl Run<'_> {
                 }
                 let (s, n) = self.adj_range(node, Direction::Both);
                 for p in s..s + n {
-                    let found = self.adj_edge(Direction::Both, p);
+                    let found = self.adj_edge(node, Direction::Both, p);
                     self.tick(1)?;
                     if found.edge == first.edge || !self.edge_fits(x, found.edge, row, &[])? {
                         continue;
@@ -3719,7 +3721,7 @@ impl Run<'_> {
             let mut found = None;
             for p in first..first + len {
                 self.tick(1)?;
-                let f = self.adj_edge(Direction::Both, p);
+                let f = self.adj_edge(here, Direction::Both, p);
                 if f.edge == edge {
                     found = Some(f);
                     break;

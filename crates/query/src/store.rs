@@ -61,6 +61,20 @@ pub trait GraphStore {
         out.extend(self.edges_of(node, direction));
     }
 
+    /// Provisional (#314): the length of the prebuilt row of `node` for `Out` or `In`: the edges `edges_of` lists, kept by the
+    /// store in place (ascending edge ids, a self-loop in the row of both directions). `None` when the store keeps no such row
+    /// (the default, and always for `Both`): the executor then reads the edges with `edges_into` once per run. A store that
+    /// answers `Some` for a direction answers it for every node, and answers [`edge_at`](Self::edge_at) for the positions.
+    fn edge_row_len(&self, _node: NodeId, _direction: Direction) -> Option<usize> {
+        None
+    }
+
+    /// Provisional (#314): the edge at `position` of the row [`edge_row_len`](Self::edge_row_len) measured, with the node at
+    /// its other end. `None` where the store has no row.
+    fn edge_at(&self, _node: NodeId, _direction: Direction, _position: usize) -> Option<EdgeRef> {
+        None
+    }
+
     /// Seek (provisional, #322): every node whose property `id` equals `id`, ascending, or `None` when the store cannot say
     /// (the executor then scans). A store that answers must answer completely: all nodes with that id, none missed, and it
     /// answers the same for every call. The default knows nothing.
