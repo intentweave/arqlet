@@ -1332,34 +1332,32 @@ fn a_progressive_refinement_of_a_bus_view_answers_as_a_plain_one() {
 
 /// A view with backbone buses was never routed again by both engines to resolve a conflict (its options kept `singlePass`
 /// through a fallback); saying that it fell back does not change that, at an import or at an edit.
-// The conflict of this fixture (route e1 through node n17) came from the plan of the free area `g1`, which described the
-// other orientation than the drawing (#720); with the plan fixed the view has none. It needs a fixture that fell back and
-// still has a route conflict.
+// The fixture of the first version had its conflict from the bug of #720 (a free area planned the other orientation than it drew).
+// This one is found by a search over seeded random graphs with a bus and pins: with `n4` pinned out at the right, a route of the
+// view passes through a node although every direction is fixed, and the view fell back from single pass (the pin).
 #[test]
-#[ignore = "the fixture's conflict was the bug of #720; needs a new fixture (#730)"]
 fn a_backbone_view_that_fell_back_reports_its_route_conflicts() {
-    let node = |id: &str, parent: Option<&str>| json!({"id": id, "kind": "u", "label": id, "parentId": parent});
+    let node = |id: &str| json!({"id": id, "kind": "u", "label": id});
     let edge =
         |id: &str, s: &str, t: &str| json!({"id": id, "kind": "m", "source": s, "target": t});
     let graph: Graph = serde_json::from_value(json!({
-        "nodes": [
-            {"id": "g0", "kind": "area", "label": "g0"}, {"id": "g1", "kind": "area", "label": "g1"},
-            {"id": "g2", "kind": "area", "label": "g2"},
-            node("n6", Some("g1")), node("n13", Some("g2")), node("n14", Some("g1")), node("n17", None),
-            node("n18", Some("g0")), node("n26", Some("g1"))],
-        "edges": [edge("e0", "n13", "n17"), edge("e1", "n6", "n14"), edge("e12", "n17", "n26")],
+        "nodes": [node("n0"), node("n1"), node("n2"), node("n3"), node("n4")],
+        "edges": [edge("e0", "n0", "n2"), edge("e1", "n4", "n1"), edge("e2", "n1", "n4"),
+            edge("e3", "n2", "n3"), edge("e4", "n0", "n2"), edge("e5", "n2", "n0")],
         "buses": [{"id": "bus0", "edges": ["e0", "e1"]}],
-        "defaultDirection": "lr", "containerDirections": {"g0": "rl", "g1": "auto"}}))
+        "defaultDirection": "lr"}))
     .unwrap();
-    let first = imported(&graph, json!({}));
+    let first = imported(&graph, json!({"pins": {"n4": {"x": 681, "y": 54}}}));
     assert!(fell_back(&first));
     assert_eq!(first["options"]["singlePass"], false);
     let conflicts = |s: &serde_json::Value| s["routeConflicts"].as_array().map_or(0, Vec::len);
-    assert!(conflicts(&first) > 0);
+    assert!(conflicts(&first) > 0, "{}", first["routes"]);
+    // An edit that leaves the reason for the fallback keeps the view there, and its conflicts with it.
     let edited = on(
         &first,
-        json!({"op": "direction", "nodeId": null, "direction": "lr"}),
+        json!({"op": "configure", "options": {"nodeSpacing": 60}}),
     );
+    assert!(fell_back(&edited));
     assert!(conflicts(&edited) > 0);
 }
 
