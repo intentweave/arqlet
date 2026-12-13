@@ -352,7 +352,9 @@ answer alone.
 
 `bundle: true` draws the leaving edges of one inner node to one stand-in, of one kind and direction, as one edge whose
 `weight` is the sum of theirs, for a cluster with many leaving edges: fewer routes, each weighted. The graph then differs
-from `structuredExcerpt`'s. Provisional, as the overview.
+from `structuredExcerpt`'s. With `edgeIds` the bundled edge keeps only the first input edge's id, so `overviewTrace` and
+`overviewNeighbourhood` paths cannot be mapped onto the other edges of the bundle (do not bundle where they are mapped).
+Provisional, as the overview.
 
 ### Overview into scene into SVG, one view (provisional)
 
