@@ -150,7 +150,7 @@ sessions) are Proposed and open for feedback. Milestones are on GitHub (`gh api 
   Whole-graph layout work (#249, #635) is kept green, not pushed, and sits in the Layout backlog; the demo page (#608, ADR 0047, proposed) and the graphology adapter (#286) are independent of the focus and planned when capacity allows. Incremental clustering after a patch (#531 part 2) is #690 in the Layout backlog.
 - **0.18:** the write path and storage, moved from 0.17 on 2026-12-13 so that 0.17 stays on lens latency: the session as an ingest build buffer (#588, ADR 0045) and the row diff with paged export (#592), with stage 3 of the binary format (#600, ADR 0046);
   writes on the unbounded path (in-place patch #528, copy-on-write #580, structural sharing #521, full passes over a chunked graph #550); the session as a source plus one view (#401);
-  the ADR on semantic search (#455) and the relational store example (#282).
+  the ADR on semantic search (#455).
 - **Layout backlog (no date):** the topics paused after 0.15, planned back in by feedback (#529, #523, #480, #461, #398, #315,
   #310 and the bus topics).
 
