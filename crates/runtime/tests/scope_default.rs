@@ -261,3 +261,184 @@ fn a_stale_store_revision_is_refused_as_before() {
     let fresh = s.run_value(&json!({"op": "scene", "storeRevision": 7}));
     assert_eq!(fresh["ok"], true, "{fresh}");
 }
+
+// ---- expandScope and refreshScope (the same rule by the resulting member count) ----
+
+fn serve_at(session: &mut EngineSession, request: Value, graph: &Value, revision: u64) -> Value {
+    let mut blocks: Vec<Value> = Vec::new();
+    for round in 0..40 {
+        let mut r = request.clone();
+        r["blocks"] = json!(blocks);
+        r["round"] = json!(round);
+        let answer = session.run_value(&r);
+        if answer["error"] != "demand" {
+            return answer;
+        }
+        let loaded = call(
+            json!({"op": "referenceBlocks", "graph": graph, "revision": revision,
+            "demands": answer["demand"]["blocks"]}),
+        );
+        blocks.extend(loaded["blocks"].as_array().unwrap().clone());
+    }
+    panic!("the demand never ended");
+}
+
+fn open_depth(graph: &Value, depth: u64, extra: Value) -> (EngineSession, Value) {
+    let mut session = EngineSession::default();
+    let mut request = json!({"op": "openScope", "open": true, "revision": 7, "layout": "defer", "scene": false,
+        "scope": {"kind": "subtree", "root": "root", "depth": depth}});
+    for (k, v) in extra.as_object().unwrap() {
+        request[k] = v.clone();
+    }
+    let answer = serve_at(&mut session, request, graph, 7);
+    assert_eq!(answer["ok"], true, "{answer}");
+    (session, answer)
+}
+
+fn expand(s: &mut EngineSession, g: &Value, extra: Value) -> Value {
+    let mut r = json!({"op": "expandScope", "moreDepth": 1, "scene": false});
+    for (k, v) in extra.as_object().unwrap() {
+        r[k] = v.clone();
+    }
+    let answer = serve_at(s, r, g, 7);
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer
+}
+
+fn refresh(s: &mut EngineSession, g: &Value, extra: Value) -> Value {
+    let mut r = json!({"op": "refreshScope", "storeRevision": 8, "scene": false});
+    for (k, v) in extra.as_object().unwrap() {
+        r[k] = v.clone();
+    }
+    let answer = serve_at(s, r, g, 8);
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer
+}
+
+/// `graph(modules, 40)` with `extra` grandchildren under `m0l0` (depth 3), so that a depth-2 scope can be expanded by one level.
+fn with_grandchildren(modules: usize, extra: usize) -> Value {
+    let mut g = graph(modules, 40);
+    for i in 0..extra {
+        g["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": format!("g{i}"), "kind": "k", "label": "g", "parentId": "m0l0"}));
+    }
+    g
+}
+
+#[test]
+fn an_expansion_across_the_threshold_gets_the_default() {
+    let g = graph(40, 40);
+    let (mut s, opened) = open_depth(&g, 1, json!({}));
+    assert!(opened.get("scopeDefault").is_none());
+    let answer = expand(&mut s, &g, json!({}));
+    assert_eq!(
+        answer["scopeDefault"],
+        json!({"members": 1641, "threshold": 1000, "liftEdges": true, "nodes": 1500}),
+        "{answer}"
+    );
+    let drawn = scene(&mut s);
+    assert!(any_collapsed(&drawn));
+    let (nodes, inside) = reachable(&g, &drawn);
+    assert_eq!(nodes + inside, 1641);
+}
+
+#[test]
+fn an_expansion_that_stays_below_the_threshold_is_as_before() {
+    let g = graph(10, 40);
+    let (mut s, _) = open_depth(&g, 1, json!({}));
+    let answer = expand(&mut s, &g, json!({}));
+    assert!(answer.get("scopeDefault").is_none(), "{answer}");
+    assert!(!any_collapsed(&scene(&mut s)));
+}
+
+#[test]
+fn an_explicit_choice_at_the_expansion_wins() {
+    let g = graph(40, 40);
+    let (mut s, _) = open_depth(&g, 1, json!({}));
+    let answer = expand(
+        &mut s,
+        &g,
+        json!({"options": {"liftEdges": false, "levelOfDetail": null}}),
+    );
+    assert!(answer.get("scopeDefault").is_none(), "{answer}");
+    assert!(!any_collapsed(&scene(&mut s)));
+    let (mut s, _) = open_depth(&g, 1, json!({}));
+    let answer = expand(
+        &mut s,
+        &g,
+        json!({"options": {"levelOfDetail": {"nodes": 300}}}),
+    );
+    assert_eq!(
+        answer["scopeDefault"],
+        json!({"members": 1641, "threshold": 1000, "liftEdges": true}),
+        "{answer}"
+    );
+    assert!(reachable(&g, &scene(&mut s)).0 <= 300);
+}
+
+#[test]
+fn an_expansion_of_a_coarse_scope_stays_coarse() {
+    let g = with_grandchildren(40, 5);
+    let (mut s, opened) = open_depth(&g, 2, json!({}));
+    assert_eq!(opened["scopeDefault"]["members"], json!(1641));
+    assert!(any_collapsed(&scene(&mut s)));
+    let answer = expand(&mut s, &g, json!({}));
+    assert!(answer.get("scopeDefault").is_none(), "{answer}");
+    let drawn = scene(&mut s);
+    assert!(any_collapsed(&drawn));
+    let (nodes, inside) = reachable(&g, &drawn);
+    assert_eq!(nodes + inside, 1646);
+}
+
+#[test]
+fn a_refresh_across_the_threshold_gets_the_default() {
+    let (old, new) = (graph(10, 40), graph(40, 40));
+    let (mut s, _) = open_depth(&old, 99, json!({}));
+    let answer = refresh(&mut s, &new, json!({}));
+    assert_eq!(
+        answer["scopeDefault"],
+        json!({"members": 1641, "threshold": 1000, "liftEdges": true, "nodes": 1500}),
+        "{answer}"
+    );
+    let drawn = scene(&mut s);
+    assert!(any_collapsed(&drawn));
+    let (nodes, inside) = reachable(&new, &drawn);
+    assert_eq!(nodes + inside, 1641);
+}
+
+#[test]
+fn a_refresh_with_an_explicit_choice_or_below_the_threshold_is_as_before() {
+    let (old, new) = (graph(10, 40), graph(40, 40));
+    let (mut s, _) = open_depth(&old, 99, json!({}));
+    let answer = refresh(
+        &mut s,
+        &new,
+        json!({"options": {"liftEdges": false, "levelOfDetail": null}}),
+    );
+    assert!(answer.get("scopeDefault").is_none(), "{answer}");
+    assert!(!any_collapsed(&scene(&mut s)));
+    let (mut s, _) = open_depth(&old, 99, json!({}));
+    let answer = refresh(&mut s, &graph(12, 40), json!({}));
+    assert!(answer.get("scopeDefault").is_none(), "{answer}");
+    assert!(!any_collapsed(&scene(&mut s)));
+}
+
+#[test]
+fn a_refresh_of_a_coarse_scope_stays_coarse() {
+    let old = graph(40, 40);
+    let mut new = graph(40, 40);
+    new["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "extra", "kind": "k", "label": "x", "parentId": "m3"}));
+    let (mut s, opened) = open_depth(&old, 99, json!({}));
+    assert!(opened.get("scopeDefault").is_some());
+    let answer = refresh(&mut s, &new, json!({}));
+    assert!(answer.get("scopeDefault").is_none(), "{answer}");
+    let drawn = scene(&mut s);
+    assert!(any_collapsed(&drawn));
+    let (nodes, inside) = reachable(&new, &drawn);
+    assert_eq!(nodes + inside, 1642);
+}

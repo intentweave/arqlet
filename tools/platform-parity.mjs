@@ -848,23 +848,30 @@ let scopeDefaultDiffer = 0;
     return {nodes, edges};
   };
   const scope = {kind: 'subtree', root: 'root'};
-  const blocksFor = base => {
+  const blocksFor = (base, revision = 1) => {
     let blocks = [];
     for (let round = 0; round < 40; round++) {
-      const answer = nativeCall({op: 'openScope', scope, revision: 1, blocks, round});
+      const answer = nativeCall({op: 'openScope', scope, revision, blocks, round});
       if (answer.ok) return {blocks, round};
-      blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
+      blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision, demands: answer.demand.blocks}).blocks];
     }
     throw new Error('the demand never ended');
   };
   const large = blocksFor(tree(40, 40));
   const small = blocksFor(tree(10, 40));
+  const large2 = blocksFor(tree(40, 40), 2);
+  const expand = (extra = {}) => ({op: 'expandScope', moreDepth: 1, scene: false, blocks: large.blocks, round: large.round, ...extra});
+  const refresh = (extra = {}) => ({op: 'refreshScope', storeRevision: 2, scene: false, blocks: large2.blocks, round: large2.round, ...extra});
   const open = (b, extra = {}) => ({op: 'openScope', open: true, scope, revision: 1, blocks: b.blocks, round: b.round, layout: 'defer', scene: false, ...extra});
   const script = [
     open(large), {op: 'scene'},
     open(large, {options: {levelOfDetail: {nodes: 300}}}), {op: 'scene'},
     open(large, {options: {liftEdges: false, levelOfDetail: null}}), {op: 'scene'},
     open(small), {op: 'scene'},
+    // expandScope and refreshScope across the threshold: the default by the resulting member count, and an explicit choice that wins.
+    open(large, {scope: {...scope, depth: 1}}), expand(), {op: 'scene'},
+    open(large, {scope: {...scope, depth: 1}}), expand({options: {liftEdges: false, levelOfDetail: null}}), {op: 'scene'},
+    open(small), refresh(), {op: 'scene'},
   ];
   const handle = wasmText.open();
   const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
@@ -878,10 +885,12 @@ let scopeDefaultDiffer = 0;
     for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
     await session.close();
   }
-  const [first, firstScene, own, , off, offScene, below] = wasmAnswers.map(text => JSON.parse(text));
+  const [first, firstScene, own, , off, offScene, below, , , expanded, expandedScene, , expandedOff, , , refreshed] = wasmAnswers.slice(0, 16).map(text => JSON.parse(text));
   const closed = scene => scene.scene.nodes.filter(n => n.collapsed).length;
   if (first.scopeDefault?.liftEdges !== true || first.scopeDefault?.nodes !== 1500 || closed(firstScene) < 1
-    || own.scopeDefault?.nodes !== undefined || off.scopeDefault !== undefined || closed(offScene) !== 0 || below.scopeDefault !== undefined) {
+    || own.scopeDefault?.nodes !== undefined || off.scopeDefault !== undefined || closed(offScene) !== 0 || below.scopeDefault !== undefined
+    || expanded.scopeDefault?.members !== 1641 || closed(expandedScene) < 1 || expandedOff.ok !== true || expandedOff.scopeDefault !== undefined
+    || refreshed.scopeDefault?.members !== 1641) {
     scopeDefaultDiffer++; console.error(`scope default: not as expected: ${JSON.stringify(first.scopeDefault)} ${closed(firstScene)}`);
   }
   script.forEach((request, i) => {

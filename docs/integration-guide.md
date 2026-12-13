@@ -1764,8 +1764,14 @@ and only when the default applied, so a host can show "coarse" and offer the det
   (a budget of its own, or `null`) replaces the budget. Name both (`{liftEdges: false, levelOfDetail: null}`) for today's full drawing;
   then no `scopeDefault` is reported. `visibleNodeBudget` and `crossingEdges` count as the request's own choice.
 - Below the threshold, and for an import of a whole graph, nothing changes.
-- `expandScope` and `refreshScope` use the `options` of their own request, as before: repeat the options you want (the default is
-  applied when the scope is opened).
+- `expandScope` and `refreshScope` follow the same rule. A scope opened coarse stays coarse: a patch keeps the options of the
+  session. A scope that grows across the threshold (below 1,000 members to 1,000 or more) with no `layout` named and none of
+  the options above in the request or the session is drawn again with the default (a fresh layout, `scopeDefault` in the
+  answer). A request with `layout: "fresh"` (or a refresh that cannot be said as a patch) applies the rule by the resulting member count.
+  A `layout` named in the request (`patch`, `defer`) is respected and no default is applied by crossing; an explicit option wins
+  as at the opening. A session that was opened below the threshold with `levelOfDetail: null` or `liftEdges: false` named is
+  not told apart from one that named nothing (the options are the plain ones), so a crossing applies the default there: name the
+  options again in the expansion.
 
 ## 12. Checklist
 

@@ -10,7 +10,9 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   request names those options (a present key wins: `liftEdges: false`, `levelOfDetail: null`, a budget of its own). The first scene of
   such a lens has collapsed containers and weighted routes instead of every box and every edge; the answer carries
   `scopeDefault: {members, threshold, liftEdges?, nodes?}` so a host can show "coarse" and offer the detail. To keep the old
-  drawing send `options: {liftEdges: false, levelOfDetail: null}`. Scopes below 1,000 members and whole-graph imports are unchanged
+  drawing send `options: {liftEdges: false, levelOfDetail: null}`. `expandScope` and `refreshScope` follow the rule: a scope that grows
+  across the threshold (no `layout` named, no such option in the request or the session) is drawn again fresh with the default, and
+  a coarse scope's patches stay coarse. Scopes below 1,000 members and whole-graph imports are unchanged
   (the default fingerprints are identical). The threshold and the budget are provisional and to be checked against real data.
 
 - **Lens expression: `order: degree` leaves unresolved edges out; `sceneWithDemand` (ADR 0050, provisional).** The degree of a

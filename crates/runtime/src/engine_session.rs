@@ -1836,6 +1836,18 @@ impl EngineSession {
         };
         let gone: std::collections::BTreeSet<&str> =
             expanded.remove.iter().map(String::as_str).collect();
+        // ADR 0051 section 6 (#693): a scope that grows across the threshold is drawn again with the default of a large scope.
+        let held_nodes = {
+            let current = self.current()?;
+            current
+                .source_graph
+                .as_deref()
+                .unwrap_or(&current.graph)
+                .nodes
+                .len()
+        };
+        let after = held_nodes.saturating_sub(expanded.remove.len()) + expanded.nodes.len();
+        let fresh = fresh || self.crosses_into_large_default(v, after);
         // The union a fresh layout imports (a copy, taken before the session is touched).
         let union = if fresh {
             let current = self.current()?;
@@ -1874,6 +1886,7 @@ impl EngineSession {
         // The new record is moved out of the change (one copy of its lists, not three) and shared with the session.
         let new_partial = std::sync::Arc::new(std::mem::take(&mut expanded.partial));
         let before = self.partial.replace(std::sync::Arc::clone(&new_partial));
+        let mut large_default = None;
         let result = if let Some((nodes, edges)) = union {
             let members = nodes.len().max(1);
             let mut import = json!({"op": "import", "graph": {"nodes": nodes, "edges": edges}, "limit": members});
@@ -1882,6 +1895,7 @@ impl EngineSession {
                     import[key] = value.clone();
                 }
             }
+            large_default = crate::scope::apply_large_scope_default(&mut import, members);
             self.answer(&import).map(|answer| {
                 // `import` makes the session ordinary again: the new scope goes back in.
                 self.partial = Some(std::sync::Arc::clone(&new_partial));
@@ -1931,6 +1945,9 @@ impl EngineSession {
                 return Err(error);
             }
         };
+        if let Some(report) = large_default {
+            answer["scopeDefault"] = report;
+        }
         let p = &*new_partial;
         answer["scope"] = p.scope.clone();
         answer["scopeKey"] = json!(p.scope_key);
@@ -2010,6 +2027,8 @@ impl EngineSession {
             Err(refusal) => return Ok(refusal),
         };
         let (members, _) = crate::diff::revision_of(&refreshed.graph)?;
+        // ADR 0051 section 6 (#693): a scope refreshed across the threshold is drawn again with the default of a large scope.
+        let fresh = fresh || self.crosses_into_large_default(v, members.nodes.len());
         let current = self.current()?;
         let diff = crate::diff::compare(current, &members, 0);
         let (revision, layout_version) = (current.revision, current.layout_version);
@@ -2039,6 +2058,7 @@ impl EngineSession {
                 "edges": {"added": diff.edges_added, "removed": diff.edges_removed, "changed": diff.edges_changed}});
             let released = (!released.is_empty()).then(|| json!(released));
             let before = self.partial.replace(std::sync::Arc::new(new.clone()));
+            let mut large_default = None;
             let applied = if fresh || !diff.expressible() {
                 let mut import = json!({"op": "import", "graph": refreshed.graph, "limit": members.nodes.len().max(1)});
                 for key in ["options", "scene", "nextMark"] {
@@ -2046,6 +2066,8 @@ impl EngineSession {
                         import[key] = value.clone();
                     }
                 }
+                large_default =
+                    crate::scope::apply_large_scope_default(&mut import, members.nodes.len());
                 if defer {
                     import["layout"] = json!("defer");
                 }
@@ -2081,6 +2103,9 @@ impl EngineSession {
             answer["changed"] = json!(true);
             answer["refreshed"] = json!(true);
             answer["diff"] = counts;
+            if let Some(report) = large_default {
+                answer["scopeDefault"] = report;
+            }
             if let Some(released) = released {
                 answer["released"] = released;
             }
@@ -4557,6 +4582,29 @@ impl EngineSession {
         self.snapshot
             .as_ref()
             .ok_or_else(|| "The session has no view yet: import or load one first.".to_string())
+    }
+
+    /// Provisional (ADR 0051 section 6, #693): whether a change that takes the scope's members from what the session holds to
+    /// `after` crosses into the default of a large scope and should therefore be drawn again with it (a fresh layout): the
+    /// request names no layout and none of the view options, and neither did the session (a scope that began below the threshold
+    /// has the plain options). A scope that was opened coarse is not crossing: its patches keep its options.
+    fn crosses_into_large_default(&self, v: &Value, after: usize) -> bool {
+        if v.get("layout").is_some_and(|l| !l.is_null()) {
+            return false;
+        }
+        let Some(current) = self.snapshot.as_ref() else {
+            return false;
+        };
+        let held = current.source_graph.as_deref().unwrap_or(&current.graph);
+        let o = &current.options;
+        let session_named = o.lift_edges.is_some()
+            || o.crossing_edges.is_some()
+            || o.level_of_detail.is_some()
+            || o.visible_node_budget != 0;
+        let mut dry = json!({"options": v.get("options").cloned().unwrap_or(Value::Null)});
+        held.nodes.len() < crate::scope::LARGE_SCOPE_MEMBERS
+            && !session_named
+            && crate::scope::apply_large_scope_default(&mut dry, after).is_some()
     }
 
     /// Keeps a new snapshot (the old one stays when the operation was refused) and answers with what a host draws.
