@@ -782,6 +782,9 @@ fn plan(snapshot: &Snapshot, how: &Collapse) -> Result<Vec<String>, String> {
             if !groups.contains_key(id.as_str()) {
                 return Err(format!("{id} is not a container"));
             }
+            if !shown(id) {
+                return Err(format!("Container {id} is not visible"));
+            }
             return Ok(vec![id.clone()]);
         }
         Collapse::Set(set, collapse) => (set, *collapse),
@@ -976,6 +979,10 @@ fn carried(prev: &Snapshot, resolved: &Resolved) -> Result<Snapshot, String> {
         .collect();
     let mut pins = Map::new();
     for n in &resolved.derived.nodes {
+        // A group that was collapsed opens in the new drawing: its place and size were those of the closed box, no pin.
+        if prev.collapsed_ids.iter().any(|c| c == &n.id) {
+            continue;
+        }
         let Some(was) = old
             .get(n.id.as_str())
             .filter(|w| w.parent_id == n.parent_id)
@@ -1023,7 +1030,16 @@ pub(crate) fn switch(
         }
         Err(reason) => (lay_out(&resolved)?, Some(reason)),
     };
-    let report = report_of(&prev.snapshot, &snapshot, tolerance, declined)?;
+    let mut report = report_of(&prev.snapshot, &snapshot, tolerance, declined)?;
+    // A group that was collapsed is open now, a different box whatever its corner: it moved, it was not kept.
+    for id in &prev.snapshot.collapsed_ids {
+        if let Some(at) = report.kept.iter().position(|k| k == id) {
+            report.kept.remove(at);
+            report
+                .moved
+                .push(json!({"id": id, "dx": 0.0, "dy": 0.0, "opened": true}));
+        }
+    }
     Ok((
         LensView {
             snapshot,
@@ -1132,7 +1148,8 @@ pub(crate) fn lens_of(v: &Value, known: Option<&BTreeMap<String, Value>>) -> Res
     }
 }
 
-/// Whether a snapshot is one this operation made: it has the options the lens sets (`import_options`). A host's own snapshot is not.
+/// Whether a snapshot is one this operation made: it has the options the lens sets (`import_options`). A host's own snapshot is not, unless it
+/// has the same options: this is a heuristic on purpose (no stamp is kept in a snapshot), left as it is.
 fn is_lens_snapshot(snapshot: &Snapshot) -> bool {
     let options = serde_json::to_value(&snapshot.options).unwrap_or_default();
     options["liftEdges"] == json!(true)
@@ -1148,6 +1165,16 @@ pub(crate) fn lens_response(v: &Value) -> Value {
             let snapshot: Snapshot =
                 serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
             let asked = collapse_of(v)?;
+            if asked.is_some()
+                && ["lens", "graph"]
+                    .iter()
+                    .any(|k| v.get(*k).is_some_and(|x| !x.is_null()))
+            {
+                return Err(
+                    "A lens snapshot is toggled (toggle or containers) or switched (graph and lens), not both: the request has a toggle and a lens or graph"
+                        .into(),
+                );
+            }
             if asked.is_none() && v.get("lens").is_none() {
                 return Err(
                     "A lens snapshot is changed with toggle (the id of a group) or containers and to, or with graph and lens (a switch of the lens)"

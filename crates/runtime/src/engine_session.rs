@@ -4920,6 +4920,22 @@ impl EngineSession {
                 false,
             );
         }
+        // A request that names the versions it saw is checked against the open view before anything is resolved, as a toggle is: a
+        // switch built on an older view is refused, not diffed against a newer one.
+        if let Some(view) = self.lens_view.as_ref() {
+            if let Some(l) = named("lensVersion").filter(|l| *l != view.lens_version) {
+                return Err(format!(
+                    "Stale lens request: lensVersion {l}, the lens is at lensVersion {}",
+                    view.lens_version
+                ));
+            }
+            if let Some(l) = named("layoutVersion").filter(|l| *l != view.snapshot.layout_version) {
+                return Err(format!(
+                    "Stale lens request: layoutVersion {l}, the lens is at layoutVersion {}",
+                    view.snapshot.layout_version
+                ));
+            }
+        }
         let def = crate::lens_render::lens_of(v, None)?;
         let resolved = crate::lens_render::resolve(self.current()?.whole_graph(), &def)?;
         let (carry, tolerance) = crate::lens_render::carry_of(v)?;
@@ -4930,8 +4946,11 @@ impl EngineSession {
         let mut report = None;
         if unchanged {
             if let Some(view) = self.lens_view.as_mut() {
+                // A request naming another source revision was refused above. The lens was resolved on the source as it is now
+                // and drew the same boxes, so the open view is the drawing of this revision: it is not revived, it is current.
                 view.source_revision = revision;
-                // The same lens again: every box is where it was.
+                // The same lens again: every box is where it was (also with `carry: "required"`: nothing was laid out, so
+                // nothing was declined).
                 if carry != crate::lens_render::Carry::Off {
                     report = Some(crate::lens_render::report_of(
                         &view.snapshot,

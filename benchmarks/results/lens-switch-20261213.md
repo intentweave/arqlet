@@ -2,7 +2,7 @@
 
 Machine: Apple M3 (arm64), macOS (Darwin 27.2), other builds and agents running beside it (a loaded machine: read the numbers as
 orders of magnitude). Build: `cargo run --release -p arqlet-runtime --example lens_switch -- <persons> <institutions> <seed>`
-(release profile, thin LTO). Revision: 3eefca0b plus the step-2 change (this commit). Seed 1 (`lcg`, in the example).
+(release profile, thin LTO). Revision: 572acf73 (the step-2 commit; the measured carry path is unchanged since). Seed 1 (`lcg`, in the example).
 Data: synthetic, one `worksAt` edge per person (a second for one in five), an award for one in eight, two `knows` edges per
 person; institutions as given, a quarter as many awards. Median of 5 runs of each request.
 

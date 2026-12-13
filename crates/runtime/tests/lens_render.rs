@@ -1362,3 +1362,97 @@ fn a_session_switches_its_lens_view_and_reports_what_it_kept() {
     assert_eq!(again["lensVersion"], json!(4));
     assert!(again["moved"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn a_switch_built_on_an_older_view_is_refused_naming_both_versions() {
+    let mut session = session_with_people();
+    let lens = |name: &str| expected(name)["lens"].clone();
+    let first = run(
+        &mut session,
+        json!({"op": "lens", "lens": lens("byInstitution")}),
+    );
+    assert_eq!(first["lensVersion"], json!(1));
+    for name in ["byInstitutionAll", "byInstitutionNoKnows"] {
+        let next = run(
+            &mut session,
+            json!({"op": "lens", "lens": lens(name), "start": {"carry": true}}),
+        );
+        assert_eq!(next["ok"], json!(true), "{next}");
+    }
+    // The view is at lensVersion 3: a request that saw 2 is refused, nothing applied.
+    let stale = run(
+        &mut session,
+        json!({"op": "lens", "lens": lens("byInstitutionAndAward"), "lensVersion": 2, "start": {"carry": true}}),
+    );
+    assert_eq!(stale["ok"], json!(false), "{stale}");
+    let e = stale["error"].as_str().unwrap();
+    assert!(
+        e.contains('2') && e.contains('3') && e.contains("lensVersion"),
+        "{e}"
+    );
+    let stale = run(
+        &mut session,
+        json!({"op": "lens", "lens": lens("byInstitutionAndAward"), "layoutVersion": 999}),
+    );
+    assert!(
+        stale["error"]
+            .as_str()
+            .unwrap()
+            .contains("layoutVersion 999"),
+        "{stale}"
+    );
+    let still = run(
+        &mut session,
+        json!({"op": "lens", "lens": lens("byInstitutionNoKnows")}),
+    );
+    assert_eq!(still["lensVersion"], json!(3));
+    // A stale source revision is refused also when the lens is the open one.
+    let e = run(
+        &mut session,
+        json!({"op": "lens", "lens": lens("byInstitutionNoKnows"), "revision": 99}),
+    );
+    assert!(e["error"].as_str().unwrap().contains("99"), "{e}");
+}
+
+#[test]
+fn the_same_lens_again_keeps_every_box_even_when_carry_is_required() {
+    let mut session = session_with_people();
+    let lens = expected("byInstitution")["lens"].clone();
+    let first = run(&mut session, json!({"op": "lens", "lens": lens}));
+    let again = run(
+        &mut session,
+        json!({"op": "lens", "lens": lens, "start": {"carry": "required"}}),
+    );
+    assert_eq!(again["ok"], json!(true), "{again}");
+    assert_eq!(again["lensVersion"], first["lensVersion"]);
+    assert!(again["moved"].as_array().unwrap().is_empty());
+    assert!(again["declined"].is_null());
+    assert_eq!(again["kept"].as_array().unwrap().len(), nodes(&first).len());
+}
+
+#[test]
+fn a_group_that_was_collapsed_is_reported_moved_not_kept_when_the_switch_opens_it() {
+    let before = open("byInstitution");
+    let shut = call(toggle_request(&before, "i1", json!({})));
+    assert_eq!(shut["collapsedIds"], json!(["i1"]));
+    let after = call(switch_request(&shut, "byInstitutionAll"));
+    assert_eq!(after["ok"], json!(true), "{after}");
+    assert!(after["collapsedIds"].as_array().unwrap().is_empty());
+    assert!(!sorted_strings(&after["kept"]).contains(&"i1".to_string()));
+    assert!(ids(after["moved"].as_array().unwrap(), "id").contains("i1"));
+    // Its children were not drawn before: they are added, with no pin from the closed box.
+    assert!(sorted_strings(&after["added"]).contains(&"p1".to_string()));
+}
+
+#[test]
+fn a_single_id_inside_a_collapsed_group_is_not_visible_and_a_toggle_is_not_a_switch() {
+    let nested = open("byInstitutionAndAward");
+    let shut = call(toggle_request(&nested, "i1", json!({})));
+    let e = refused(toggle_request(&shut, "i1/a1", json!({})), |_| {});
+    assert!(e.contains("Container i1/a1 is not visible"), "{e}");
+    // A snapshot toggled and switched in one request is refused.
+    let mut both = toggle_request(&nested, "i1", json!({}));
+    both["lens"] = expected("byInstitution")["lens"].clone();
+    let e = refused(both, |_| {});
+    assert!(e.contains("not both"), "{e}");
+}
