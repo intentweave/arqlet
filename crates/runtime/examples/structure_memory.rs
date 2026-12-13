@@ -7,6 +7,9 @@
 //! $E gen graph180k target/tmp-x/graph180k.json
 //! $E components target/tmp-x/graph180k.json     # typed graph by part, id index, CompactGraph (one process)
 //! $E session target/tmp-x/graph180k.json        # a session: structure only, after the first view, after reads
+//! $E first-view target/tmp-x/graph180k.json     # the peak of the first view; ARQLET_SITES=1 adds the live bytes by allocation site
+//!                                               # at the peak (`live-at-peak-site`; small blocks sampled, slow: minutes; build with
+//!                                               # CARGO_PROFILE_FAST_DEBUG=line-tables-only for source lines)
 //! $E compact-only target/tmp-x/graph180k.json   # the interned columns alone (typed graph dropped), live heap and RSS
 //! ```
 //!
@@ -41,6 +44,109 @@ static LAST_HIGH: AtomicUsize = AtomicUsize::new(0);
 static MID_LOG: std::sync::Mutex<Vec<(String, usize, usize)>> = std::sync::Mutex::new(Vec::new());
 static BIG_LOG: std::sync::Mutex<Vec<(String, usize, usize, String)>> =
     std::sync::Mutex::new(Vec::new());
+/// Live bytes by allocation site (`first-view`): blocks are registered (small ones sampled) with the engine frames of their
+/// backtrace, and the table is copied at every new high of the live heap (the last copy is the one nearest the peak).
+const SITE_SMALL: usize = 2 << 10;
+/// One allocation in `SITE_EVERY` is registered (with its size times `SITE_EVERY`): most of the live heap is in small blocks.
+const SITE_EVERY: usize = 32;
+static SITE_TICK: AtomicUsize = AtomicUsize::new(0);
+/// Only with `ARQLET_SITES=1`: the table itself is on the heap and would move the figures it measures.
+static SITES_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SITE_OF: std::sync::Mutex<Option<std::collections::HashMap<usize, (usize, usize)>>> =
+    std::sync::Mutex::new(None);
+static SITE_NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static SITE_LIVE: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+static SITE_AT_PEAK: std::sync::Mutex<(usize, Vec<i64>)> = std::sync::Mutex::new((0, Vec::new()));
+/// A pseudo-random choice (splitmix64 of a counter): a fixed stride would meet the same call sites again and again.
+fn sampled_out() -> bool {
+    let mut z = (SITE_TICK.fetch_add(1, Relaxed) as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) % SITE_EVERY as u64 != 0
+}
+fn site_add(p: *mut u8, size: usize) {
+    // Small blocks are sampled (one in `SITE_EVERY`, counted that many times); large ones are all registered, as they are.
+    let weight = if size < SITE_SMALL { SITE_EVERY } else { 1 };
+    if !SITES_ON.load(Relaxed)
+        || !ARMED.load(Relaxed)
+        || (weight > 1 && sampled_out())
+        || IN_HOOK.with(|h| h.replace(true))
+    {
+        return;
+    }
+    let size = size * weight;
+    let bt = std::backtrace::Backtrace::force_capture().to_string();
+    // The innermost engine frames, each with its source line when the build has line tables; consecutive repeats (the recursion of
+    // `place`) are folded.
+    let mut frames: Vec<String> = Vec::new();
+    let mut lines = bt.lines().map(str::trim).peekable();
+    while let Some(l) = lines.next() {
+        if !l.contains("arqlet") || l.contains("structure_memory") {
+            continue;
+        }
+        let name = l.split_once(": ").map_or(l, |x| x.1);
+        let at = lines
+            .peek()
+            .filter(|n| n.starts_with("at "))
+            .map_or("", |n| n.rsplit('/').next().unwrap_or(""));
+        let f = format!("{name} {at}");
+        if frames.last() != Some(&f) {
+            frames.push(f);
+        }
+        if frames.len() == 4 {
+            break;
+        }
+    }
+    let frames: Vec<&str> = frames.iter().map(String::as_str).collect();
+    let key = frames.join(" <- ");
+    let mut names = SITE_NAMES.lock().unwrap();
+    let id = match names.iter().position(|n| *n == key) {
+        Some(i) => i,
+        None => {
+            names.push(key);
+            SITE_LIVE.lock().unwrap().push(0);
+            names.len() - 1
+        }
+    };
+    SITE_LIVE.lock().unwrap()[id] += size as i64;
+    SITE_OF
+        .lock()
+        .unwrap()
+        .get_or_insert_with(Default::default)
+        .insert(p as usize, (id, size));
+    IN_HOOK.with(|h| h.set(false));
+}
+fn site_remove(p: *mut u8) {
+    if !SITES_ON.load(Relaxed) {
+        return;
+    }
+    if IN_HOOK.with(|h| h.replace(true)) {
+        // an internal allocation of the hook: the table may be locked by this thread, so skip (never registered anyway)
+        return;
+    }
+    let entry = SITE_OF
+        .lock()
+        .unwrap()
+        .as_mut()
+        .and_then(|m| m.remove(&(p as usize)));
+    if let Some((id, size)) = entry {
+        SITE_LIVE.lock().unwrap()[id] -= size as i64;
+    }
+    IN_HOOK.with(|h| h.set(false));
+}
+static SNAP_AT: AtomicUsize = AtomicUsize::new(0);
+fn snap_if_high(now: usize) {
+    if SITES_ON.load(Relaxed)
+        && ARMED.load(Relaxed)
+        && now > SNAP_AT.load(Relaxed) + (4 << 20)
+        && !IN_HOOK.with(|h| h.replace(true))
+    {
+        SNAP_AT.store(now, Relaxed);
+        let live = SITE_LIVE.lock().unwrap().clone();
+        *SITE_AT_PEAK.lock().unwrap() = (now, live);
+        IN_HOOK.with(|h| h.set(false));
+    }
+}
 std::thread_local! { static IN_HOOK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn note(kind: &str, size: usize, now: usize) {
     if !ARMED.load(Relaxed) {
@@ -109,17 +215,22 @@ unsafe impl GlobalAlloc for Counting {
             LIVE16.fetch_add(r16(l.size()), Relaxed);
             PEAK.fetch_max(now, Relaxed);
             note("alloc", l.size(), now);
+            site_add(p, l.size());
+            snap_if_high(now);
         }
         p
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        site_remove(p);
         System.dealloc(p, l);
         LIVE.fetch_sub(l.size(), Relaxed);
         LIVE16.fetch_sub(r16(l.size()), Relaxed);
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
+        site_remove(p);
         let q = System.realloc(p, l, size);
         if !q.is_null() {
+            site_add(q, size);
             LIVE.fetch_add(size, Relaxed);
             LIVE.fetch_sub(l.size(), Relaxed);
             LIVE16.fetch_add(r16(size), Relaxed);
@@ -129,6 +240,7 @@ unsafe impl GlobalAlloc for Counting {
             if size > l.size() {
                 note("realloc", size, now);
             }
+            snap_if_high(now);
         }
         q
     }
@@ -611,10 +723,24 @@ fn first_view(file: &str) {
     let (live0, rss0) = (live(), rss());
     PEAK.store(live0 as usize, Relaxed);
     HIGH_FROM.store(live0 as usize + (230 << 20), Relaxed);
+    SITES_ON.store(std::env::var_os("ARQLET_SITES").is_some(), Relaxed);
     ARMED.store(true, Relaxed);
     let answer = store.run(id, "{\"op\":\"scene\"}");
     ARMED.store(false, Relaxed);
+    SITES_ON.store(false, Relaxed);
     let answer_len = answer.len();
+    let sites = SITE_AT_PEAK.lock().unwrap().clone();
+    let names = SITE_NAMES.lock().unwrap().clone();
+    let mut by: Vec<(i64, &String)> = sites.1.iter().copied().zip(names.iter()).collect();
+    by.sort_by_key(|e| std::cmp::Reverse(e.0));
+    for (bytes, frames) in by.iter().take(25).filter(|e| e.0 != 0) {
+        print(
+            json!({"measure": "live-at-peak-site", "liveWhenSampled": sites.0, "bytes": bytes, "frames": frames}),
+        );
+    }
+    print(
+        json!({"measure": "live-at-peak-sites-total", "bytesInBlocksOver2KiB": by.iter().map(|e| e.0).sum::<i64>(), "liveWhenSampled": sites.0}),
+    );
     let (peak, live_in) = (PEAK.load(Relaxed) as i64, live());
     drop(answer);
     let rss_raw = rss();
@@ -661,7 +787,16 @@ fn main() {
         (Some("components"), Some(f), _) => components(f),
         (Some("compact-only"), Some(f), _) => compact_only(f),
         (Some("session"), Some(f), _) => session(f),
-        (Some("first-view"), Some(f), _) => first_view(f),
+        (Some("first-view"), Some(f), _) => {
+            // A big stack: the backtraces of `ARQLET_SITES` are taken deep in the layout's recursion.
+            let f = f.clone();
+            std::thread::Builder::new()
+                .stack_size(1 << 30)
+                .spawn(move || first_view(&f))
+                .unwrap()
+                .join()
+                .unwrap()
+        }
         _ => eprintln!(
             "usage: structure_memory gen SHAPE PATH | components FILE | compact-only FILE | session FILE (see the top of the file)"
         ),
