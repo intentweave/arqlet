@@ -569,7 +569,9 @@ if (b.movement.maxShare < 0.5) morph(a, b); else show(b);
 - A container that holds a carried node settles from those places (as with `settle`) and is centred again; what it
   holds keeps its absolute place as far as the forces allow. Containers above it make room (or settle with `settle`).
   A group both partitions have keeps its inner arrangement, as without `carry`.
-- With `communities` > 0 the clusters Louvain makes in a new group start from their members' old places too.
+- With `communities` > 0 the clusters Louvain makes in a new group start at the centre of their members' old places;
+  the nodes inside such a cluster are placed anew (their old places lie all over the drawing, #255), so they are not
+  counted in `continuation.carried`, and the container that holds the clusters settles at full temperature.
 - `workBudget`: a container with carried nodes has changed, so one the budget does not reach is packed, as always.
   `start.fill` arranges a container as without a start, carried or not; `moved` naming a node placed anew is refused.
 - **Sessions:** `start: {carry: true}` without positions continues by id from the session's last overview, also after
@@ -578,9 +580,9 @@ if (b.movement.maxShare < 0.5) morph(a, b); else show(b);
   A switch has other clusters, so `positionsOnly` answers the whole overview; `movement` comes with positions-only and
   columnar answers too.
 - How far nodes move depends on how much the partitions share. On generated graphs carrying moved them less than the
-  continuation without it where files moved, were regrouped or merged; with Louvain dividing the new groups
-  (`communities` > 0) the largest moves and the root disc can grow beyond a fresh layout's, so prefer `communities: 0`
-  for a carried switch; and a partition with the same members under other names is drawn exactly as before by a fresh
+  continuation without it where files moved, were regrouped or merged, also with Louvain dividing the new groups
+  (`communities` > 0; since #255: 10,000 nodes, largest move 216 % of the root radius against 235 % without carry, root
+  disc ×1.68 against ×1.62, before ×2.24; `communities: 0` still moves less on a switch of that kind); and a partition with the same members under other names is drawn exactly as before by a fresh
   layout, so keep the old answer there ([results](../benchmarks/results/overview-partition-switch-20261128.md)).
 
 ### Marking weak containers (provisional)
