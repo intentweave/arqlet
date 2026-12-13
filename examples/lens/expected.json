@@ -1,0 +1,1105 @@
+{
+ "byInstitution": {
+  "collapse": {
+   "i1": {
+    "closed": [
+     "i1"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "i1": 2
+    }
+   },
+   "i2": {
+    "closed": [
+     "i2"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "i2": 2
+    }
+   },
+   "none:0": {
+    "closed": [
+     "none:0"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "none:0": 1
+    }
+   }
+  },
+  "edges": [
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   }
+  ],
+  "groups": [
+   {
+    "id": "i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": null
+   },
+   {
+    "id": "i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodeKinds": [
+     "award"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "p1",
+   "p2",
+   "p3",
+   "p4"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "i1",
+     "target": "i2",
+     "weight": 1
+    },
+    {
+     "source": "i2",
+     "target": "none:0",
+     "weight": 1
+    },
+    {
+     "source": "none:0",
+     "target": "i1",
+     "weight": 1
+    },
+    {
+     "source": "p1",
+     "target": "p2",
+     "weight": 2
+    },
+    {
+     "source": "p2",
+     "target": "p1",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p3",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "p1": [
+    "i1",
+    "i2"
+   ],
+   "p2": [
+    "i1"
+   ],
+   "p3": [
+    "i2"
+   ],
+   "p4": [
+    "none:0"
+   ]
+  },
+  "references": [
+   {
+    "group": "i2",
+    "id": "ref:i2:p1",
+    "of": "p1"
+   }
+  ]
+ },
+ "byInstitutionAndAward": {
+  "collapse": {
+   "i1": {
+    "closed": [
+     "i1"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "i1": 2
+    }
+   },
+   "i2": {
+    "closed": [
+     "i2"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i1/a1",
+      "target": "i1/a2",
+      "weight": 2
+     },
+     {
+      "source": "i1/a2",
+      "target": "i1/a1",
+      "weight": 1
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "i2": 2
+    }
+   },
+   "none:0": {
+    "closed": [
+     "none:0"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i1/a1",
+      "target": "i1/a2",
+      "weight": 2
+     },
+     {
+      "source": "i1/a2",
+      "target": "i1/a1",
+      "weight": 1
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "none:0": 1
+    }
+   }
+  },
+  "edges": [
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   }
+  ],
+  "groups": [
+   {
+    "id": "i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": null
+   },
+   {
+    "id": "i1/a1",
+    "label": "Gold Medal",
+    "of": "a1",
+    "parent": "i1"
+   },
+   {
+    "id": "i1/a2",
+    "label": "Silver Medal",
+    "of": "a2",
+    "parent": "i1"
+   },
+   {
+    "id": "i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "i2/a1",
+    "label": "Gold Medal",
+    "of": "a1",
+    "parent": "i2"
+   },
+   {
+    "id": "i2/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "i2"
+   },
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "none:0/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "none:0"
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    },
+    {
+     "by": {
+      "container": "target",
+      "relation": "award"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "p1",
+   "p2",
+   "p3",
+   "p4"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "i1",
+     "target": "i2",
+     "weight": 1
+    },
+    {
+     "source": "i1/a1",
+     "target": "i1/a2",
+     "weight": 2
+    },
+    {
+     "source": "i1/a2",
+     "target": "i1/a1",
+     "weight": 1
+    },
+    {
+     "source": "i2",
+     "target": "none:0",
+     "weight": 1
+    },
+    {
+     "source": "none:0",
+     "target": "i1",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p3",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "p1": [
+    "i1/a1",
+    "i2/a1"
+   ],
+   "p2": [
+    "i1/a2"
+   ],
+   "p3": [
+    "i2/none:1"
+   ],
+   "p4": [
+    "none:0/none:1"
+   ]
+  },
+  "references": [
+   {
+    "group": "i2/a1",
+    "id": "ref:i2/a1:p1",
+    "of": "p1"
+   }
+  ]
+ },
+ "byInstitutionNoKnows": {
+  "collapse": {
+   "i1": {
+    "closed": [
+     "i1"
+    ],
+    "edges": [],
+    "hiddenCount": {
+     "i1": 2
+    }
+   },
+   "i2": {
+    "closed": [
+     "i2"
+    ],
+    "edges": [],
+    "hiddenCount": {
+     "i2": 2
+    }
+   },
+   "none:0": {
+    "closed": [
+     "none:0"
+    ],
+    "edges": [],
+    "hiddenCount": {
+     "none:0": 1
+    }
+   }
+  },
+  "edges": [],
+  "groups": [
+   {
+    "id": "i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": null
+   },
+   {
+    "id": "i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "edgeKinds": [
+     "knows"
+    ],
+    "nodeKinds": [
+     "award"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "p1",
+   "p2",
+   "p3",
+   "p4"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [],
+   "hiddenCount": {}
+  },
+  "places": {
+   "p1": [
+    "i1",
+    "i2"
+   ],
+   "p2": [
+    "i1"
+   ],
+   "p3": [
+    "i2"
+   ],
+   "p4": [
+    "none:0"
+   ]
+  },
+  "references": [
+   {
+    "group": "i2",
+    "id": "ref:i2:p1",
+    "of": "p1"
+   }
+  ]
+ },
+ "byKind": {
+  "collapse": {
+   "kind:award": {
+    "closed": [
+     "kind:award"
+    ],
+    "edges": [
+     {
+      "source": "kind:person",
+      "target": "kind:award",
+      "weight": 2
+     },
+     {
+      "source": "kind:person",
+      "target": "kind:institution",
+      "weight": 4
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p2",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p1",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "kind:award": 2
+    }
+   },
+   "kind:institution": {
+    "closed": [
+     "kind:institution"
+    ],
+    "edges": [
+     {
+      "source": "kind:person",
+      "target": "kind:award",
+      "weight": 2
+     },
+     {
+      "source": "kind:person",
+      "target": "kind:institution",
+      "weight": 4
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p2",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p1",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "kind:institution": 2
+    }
+   },
+   "kind:person": {
+    "closed": [
+     "kind:person"
+    ],
+    "edges": [
+     {
+      "source": "kind:person",
+      "target": "kind:award",
+      "weight": 2
+     },
+     {
+      "source": "kind:person",
+      "target": "kind:institution",
+      "weight": 4
+     }
+    ],
+    "hiddenCount": {
+     "kind:person": 4
+    }
+   }
+  },
+  "edges": [
+   {
+    "id": "w1",
+    "source": "p1",
+    "target": "i1"
+   },
+   {
+    "id": "w2",
+    "source": "p1",
+    "target": "i2"
+   },
+   {
+    "id": "w3",
+    "source": "p2",
+    "target": "i1"
+   },
+   {
+    "id": "w4",
+    "source": "p3",
+    "target": "i2"
+   },
+   {
+    "id": "x1",
+    "source": "p1",
+    "target": "a1"
+   },
+   {
+    "id": "x2",
+    "source": "p2",
+    "target": "a2"
+   },
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   }
+  ],
+  "groups": [
+   {
+    "id": "kind:award",
+    "label": "award",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "kind:institution",
+    "label": "institution",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "kind:person",
+    "label": "person",
+    "of": null,
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": "kind"
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "a1",
+   "a2",
+   "i1",
+   "i2",
+   "p1",
+   "p2",
+   "p3",
+   "p4"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "kind:person",
+     "target": "kind:award",
+     "weight": 2
+    },
+    {
+     "source": "kind:person",
+     "target": "kind:institution",
+     "weight": 4
+    },
+    {
+     "source": "p1",
+     "target": "p2",
+     "weight": 2
+    },
+    {
+     "source": "p2",
+     "target": "p1",
+     "weight": 1
+    },
+    {
+     "source": "p2",
+     "target": "p3",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p3",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p4",
+     "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p1",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "a1": [
+    "kind:award"
+   ],
+   "a2": [
+    "kind:award"
+   ],
+   "i1": [
+    "kind:institution"
+   ],
+   "i2": [
+    "kind:institution"
+   ],
+   "p1": [
+    "kind:person"
+   ],
+   "p2": [
+    "kind:person"
+   ],
+   "p3": [
+    "kind:person"
+   ],
+   "p4": [
+    "kind:person"
+   ]
+  },
+  "references": []
+ },
+ "byKindThenInstitution": {
+  "collapse": {
+   "kind:person": {
+    "closed": [
+     "kind:person"
+    ],
+    "edges": [],
+    "hiddenCount": {
+     "kind:person": 5
+    }
+   }
+  },
+  "edges": [
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   }
+  ],
+  "groups": [
+   {
+    "id": "kind:person",
+    "label": "person",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "kind:person/i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": "kind:person"
+   },
+   {
+    "id": "kind:person/i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": "kind:person"
+   },
+   {
+    "id": "kind:person/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "kind:person"
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodeKinds": [
+     "award"
+    ]
+   },
+   "grouping": [
+    {
+     "by": "kind"
+    },
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "p1",
+   "p2",
+   "p3",
+   "p4"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "kind:person/i1",
+     "target": "kind:person/i2",
+     "weight": 1
+    },
+    {
+     "source": "kind:person/i2",
+     "target": "kind:person/none:1",
+     "weight": 1
+    },
+    {
+     "source": "kind:person/none:1",
+     "target": "kind:person/i1",
+     "weight": 1
+    },
+    {
+     "source": "p1",
+     "target": "p2",
+     "weight": 2
+    },
+    {
+     "source": "p2",
+     "target": "p1",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p3",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "p1": [
+    "kind:person/i1",
+    "kind:person/i2"
+   ],
+   "p2": [
+    "kind:person/i1"
+   ],
+   "p3": [
+    "kind:person/i2"
+   ],
+   "p4": [
+    "kind:person/none:1"
+   ]
+  },
+  "references": [
+   {
+    "group": "kind:person/i2",
+    "id": "ref:kind\\:person/i2:p1",
+    "of": "p1"
+   }
+  ]
+ }
+}
