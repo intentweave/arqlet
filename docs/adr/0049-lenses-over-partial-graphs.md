@@ -179,6 +179,41 @@ The resident graph is what the session holds; a lens is a view of part of it. Th
 - **Open:** what an overlay must carry so it is usable without the structure beneath it (group sizes, aggregated edges between
   groups, their counts).
 
+#### 5a. What an overlay carries, and how it is used (proposed, #650; provisional; built as `openOverlay`)
+
+Status: proposed, with a first step built (stateless operation `openOverlay`, `crates/runtime/src/scope/lens_overlay.rs`). It answers the
+open point above and uses ADR 0051's accepted rule (a coarse lens may stop at the top levels; local expansion is an acceptable end state).
+
+- **The overlay is data keyed by stable ids**, made by the host from a layout or overview it computed earlier (the engine does not make it):
+  `{revision, nodes: [{id, parentId?, x, y, width, height}], links: [{source, target, count}]}`.
+  `nodes` is the grouping tree with the overlay's layout for **every** node (ids and boxes only: no kind, label or content). Group sizes
+  are not stored: a group's `below` is read from the tree. `links` are the **aggregated edges** with their counts: every edge of the model
+  lifted to the outermost differing containers of its two ends (the rule of `liftEdges`; an edge between a container and one of its
+  descendants goes to that container and the child on the path; a self-loop stays at its node), direction kept, one entry per ordered
+  pair. `revision` is the store revision it was made at; it is required, and revisions compare as JSON values (`5` and `5.0` differ). The engine does not cross-check `links` against the adjacency blocks or the graph's edges in this step: the counts are the overlay's word (only with a resident `graph` and no `links` does it lift them itself). An edge with an end outside the overlay, or without a target, is left out of that lift.
+- **The scene is a cut through the tree.** The top-level groups are always visible; `expand: [ids]` (the overview's name) opens groups
+  (with their ancestors), whose children become visible inside them. A link is an edge of the scene when its two ends are visible;
+  when both lie inside one closed visible node it is counted in that node's `edgesInside`. Cross-level edges stay at the container
+  (a child is not connected to an outside node by its own edge in this step; that needs the members' real edges, see "Left").
+  So the scene needs no structure below the cut: positions and counts are the overlay's.
+- **The host supplies content by the demand protocol, not the structure.** The request is `{op: "openOverlay", overlay, expand?, blocks?,
+  round?, revision?, maxDemand?}`. Missing content is answered `{ok: false, error: "demand", demand: {blocks: [{on: "adjacency", ids,
+  direction: "both"}], round}}` (the shape of `openScope`; `referenceBlocks` answers it). The first demand names the **top-level ids
+  only**; opening a group demands **that group's children** and nothing deeper. The blocks give kind and label (and certified adjacency; as any adjacency block they also carry the far ends of the listed edges, which may lie below the cut and are not drawn);
+  a block that contradicts the overlay (an id the overlay names but the store lacks, another parent) is `blockMismatch`.
+- **Stale.** A request `revision` (or a block's revision) that is not the overlay's `revision` is `stale`, with the overlay's revision;
+  nothing is applied. An overlay is never mixed with blocks of another store revision.
+- **Resident model, same answer.** With `graph` in the request the content comes from it and no demand is made; links are those of the
+  overlay, or lifted from the graph when the overlay has none. The answer equals the demanded one (the acceptance test compares them
+  and an evaluator in the test that attaches each edge by a different rule, plus hand-written expected links).
+- **Left (not built).** Real edges of an opened group's children to nodes outside it (needs the children's adjacency, which the demand
+  already loads and certifies, but the answer does not draw it); payload (`loadProperties`) of the members; opening below a group
+  without its ancestors being open; a session form (state across requests, eviction); an overlay delivered in pieces (links per
+  level on demand); refresh to a newer overlay revision. The overlay itself is O(nodes) (boxes) plus O(distinct lifted pairs): it is
+  not the compact form of ADR 0048.
+- **Assumption.** The overlay's coordinates are absolute and its boxes are final (the engine does not lay out or move them); no owner
+  decision is needed for this step.
+
 ### 6. Whole-graph layout stays and is not pushed further
 
 The layouts, the single pass and the benchmarks for a whole graph remain, keep their fingerprints and keep working in the three

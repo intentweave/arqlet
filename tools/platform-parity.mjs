@@ -272,6 +272,41 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ex = [...ex, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
   }
 }
+// Overlays without the whole model (#650, ADR 0049 section 5a, provisional): the scene of the top-level groups after a demand for
+// the top level only, one group opened from its children's blocks, and the resident model; natively and in WASM the same.
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const parent = new Map(base.nodes.map(n => [n.id, n.parentId ?? null]));
+  const pathOf = id => { const p = [id]; while (parent.get(p[0])) p.unshift(parent.get(p[0])); return p; };
+  const lifted = new Map();
+  for (const e of base.edges.filter(e => e.target && parent.has(e.target) && parent.has(e.source))) {
+    const a = pathOf(e.source), b = pathOf(e.target);
+    let k = 0;
+    while (k < a.length && k < b.length && a[k] === b[k]) k++;
+    const ends = k === a.length && k === b.length ? [e.source, e.source] : [a[Math.min(k, a.length - 1)], b[Math.min(k, b.length - 1)]];
+    lifted.set(ends.join('\u0000'), (lifted.get(ends.join('\u0000')) ?? 0) + 1);
+  }
+  const overlay = {
+    revision: 1,
+    nodes: base.nodes.map((n, i) => ({id: n.id, ...(n.parentId ? {parentId: n.parentId} : {}), x: 12.5 * i, y: 7.25 * (i % 17), width: 40, height: 18})),
+    links: [...lifted].map(([k, count]) => { const [source, target] = k.split('\u0000'); return {source, target, count}; }),
+  };
+  const roots = base.nodes.filter(n => !n.parentId).map(n => n.id);
+  const group = base.nodes.find(n => !n.parentId && base.nodes.some(c => c.parentId === n.id)).id;
+  const first = {op: 'openOverlay', overlay, revision: 1};
+  requests.push(['openOverlay demand', first], ['openOverlay stale', {...first, revision: 2}]);
+  const demand = nativeCall(first);
+  if (demand.error !== 'demand' || demand.demand.blocks[0].ids.some(id => !roots.includes(id))) { console.error('openOverlay: the demand is not the top level'); process.exit(1); }
+  let held = nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: demand.demand.blocks}).blocks;
+  requests.push(['openOverlay top level', {...first, blocks: held}]);
+  const opened = {...first, expand: [group], blocks: held};
+  const second = nativeCall(opened);
+  if (second.error !== 'demand') { console.error(`openOverlay: ${second.error}`); process.exit(1); }
+  held = [...held, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: second.demand.blocks}).blocks];
+  requests.push(['openOverlay group demand', opened], ['openOverlay group', {...opened, blocks: held}],
+    ['openOverlay resident', {...first, expand: [group], graph: base}]);
+}
 // `localToggle` (ADR 0035 addendum): toggles in a fully collapsed view of nested containers continue the drawing; native and
 // WASM must answer the same (an expand, a deep expand, a collapse, each on the snapshot before it).
 {
