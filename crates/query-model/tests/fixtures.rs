@@ -1,10 +1,12 @@
 //! The adapter against the independent oracle (ADR 0021, M5a): every supported case of `examples/cypher/` is run over a
 //! `ModelStore` built from the real `arqlet_model::Graph`, and its rows are compared with the oracle's. The same cases run
 //! in `arqlet-query-cypher` over a store made of the raw JSON; passing here too shows that the adapter agrees with it.
+mod common;
 use arqlet_model::Graph;
 use arqlet_query::{Limits, Value};
 use arqlet_query_cypher::run;
 use arqlet_query_model::{ModelStore, Payload};
+use common::Counting;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -215,7 +217,8 @@ fn the_chunked_source_answers_the_oracle_cases_as_the_flat_graph_does() {
 #[test]
 fn the_compact_graph_answers_the_oracle_cases_as_the_flat_graph_does() {
     use arqlet_model::compact::CompactGraph;
-    let mut compared = 0;
+    use arqlet_model::GraphRead;
+    let (mut compared, mut indexed_cases) = (0, 0);
     for line in fixture("cases.jsonl").lines() {
         let case: serde_json::Value = serde_json::from_str(line).unwrap();
         if case["status"] != "supported" {
@@ -226,9 +229,21 @@ fn the_compact_graph_answers_the_oracle_cases_as_the_flat_graph_does() {
             case["query"].as_str().unwrap(),
         );
         let g = graph(case["graph"].as_str().unwrap());
-        let compact = CompactGraph::build(&g.nodes, &g.edges).unwrap();
+        let built = CompactGraph::build(&g.nodes, &g.edges).unwrap();
+        // The store builds its index here: over the columns of an `indexed()` graph, so no node or edge is decoded; over the flat
+        // graph (`indexed()` false) through the tables. A graph that repeats a node id reads through the edges (see `resolve`).
+        let compact = Counting::new(&built, true);
         let p = case["payload"].as_str().map(payload).unwrap_or_default();
+        assert!(built.indexed() && !g.indexed());
         let (flat_store, compact_store) = (ModelStore::new(&g, &p), ModelStore::new(&compact, &p));
+        let repeats = {
+            let ids: std::collections::HashSet<_> = g.nodes.iter().map(|n| &n.id).collect();
+            ids.len() != g.nodes.len()
+        };
+        if !repeats {
+            assert_eq!(compact.decodes.get(), 0, "{id}: the index decoded");
+            indexed_cases += 1;
+        }
         let a = run(query, &flat_store, &BTreeMap::new(), Limits::default());
         let b = run(query, &compact_store, &BTreeMap::new(), Limits::default());
         assert_eq!(format!("{a:?}"), format!("{b:?}"), "{id}: {query}");
@@ -242,4 +257,8 @@ fn the_compact_graph_answers_the_oracle_cases_as_the_flat_graph_does() {
         compared += 1;
     }
     assert!(compared >= MIN_PASSING, "{compared} cases compared");
+    assert!(
+        indexed_cases * 2 >= compared,
+        "only {indexed_cases} of {compared} cases built the index from columns"
+    );
 }

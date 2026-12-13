@@ -5,6 +5,14 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **`GraphRead::indexed()`; the query index reads the columns of a compact graph** (ADR 0048 stage 2, PR 3 part b; provisional). A new
+  defaulted method `fn indexed(&self) -> bool { false }` says that the column methods (`ends`, `parent_of`, `node_id_str`, ...) answer in
+  O(1); `CompactGraph` returns `true` and `&T`, `Arc` and `Box` forward it. `ModelIndex::new`, `apply_patch` and `apply_appended` use the
+  columns when it is `true` (no `Node` or `Edge` is decoded) and the tables as before when it is `false`, so flat graphs are
+  unchanged (a graph with a repeated node id reads through its edges in both cases). Building the index over a compact graph of 100,000
+  nodes and 300,000 edges took 1.5 to 2.9 s before and 65 to 226 ms now (loaded Apple M3). No answer changes. **Upgrading:** nothing
+  for an implementer of `GraphRead` (the method has a default); one that keeps O(1) columns overrides `indexed` to say so.
+
 - **`memory` counts the query index of a session in the shared store (#583, provisional).** `parts.queryCache` was missing from the
   `memory` answer of a session run by `SharedSessionStore` after its first read: readers build the index into the published revision,
   the writer takes it over, and the figure that leaves out what other holders share read the revision's hold as "not ours". `memory`

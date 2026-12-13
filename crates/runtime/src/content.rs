@@ -13,6 +13,7 @@ use crate::property_columns::Side;
 pub use crate::property_columns::{Cell, Kind, Properties};
 use arqlet_model::{Graph, GraphRead};
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
@@ -41,34 +42,35 @@ pub struct GraphIds {
 
 /// A list of nodes and edges that ids are positions in: a `Graph`, or the chunked source of a bounded session.
 pub(crate) trait Positions {
-    fn node_id(&self, at: usize) -> &str;
-    fn edge_id(&self, at: usize) -> &str;
+    fn node_id(&self, at: usize) -> Cow<'_, str>;
+    fn edge_id(&self, at: usize) -> Cow<'_, str>;
 }
 
+/// The flat and chunked lists lend their ids (`Cow::Borrowed`, no allocation) through the column API of `GraphRead`.
 impl Positions for Graph {
-    fn node_id(&self, at: usize) -> &str {
-        self.nodes[at].id.as_str()
+    fn node_id(&self, at: usize) -> Cow<'_, str> {
+        self.node_id_str(at)
     }
-    fn edge_id(&self, at: usize) -> &str {
-        self.edges[at].id.as_str()
+    fn edge_id(&self, at: usize) -> Cow<'_, str> {
+        self.edge_id_str(at)
     }
 }
 
 impl Positions for arqlet_model::GraphRef<'_> {
-    fn node_id(&self, at: usize) -> &str {
-        arqlet_model::GraphRef::node(*self, at).id.as_str()
+    fn node_id(&self, at: usize) -> Cow<'_, str> {
+        self.node_id_str(at)
     }
-    fn edge_id(&self, at: usize) -> &str {
-        arqlet_model::GraphRef::edge(*self, at).id.as_str()
+    fn edge_id(&self, at: usize) -> Cow<'_, str> {
+        self.edge_id_str(at)
     }
 }
 
 impl Positions for arqlet_model::SourceGraph {
-    fn node_id(&self, at: usize) -> &str {
-        self.nodes()[at].id.as_str()
+    fn node_id(&self, at: usize) -> Cow<'_, str> {
+        self.node_id_str(at)
     }
-    fn edge_id(&self, at: usize) -> &str {
-        self.edges()[at].id.as_str()
+    fn edge_id(&self, at: usize) -> Cow<'_, str> {
+        self.edge_id_str(at)
     }
 }
 
@@ -77,14 +79,8 @@ impl GraphIds {
         GraphIds {
             graph: Arc::downgrade(graph),
             source: Weak::new(),
-            nodes: arqlet_model::ids::Table::first(graph.nodes.len(), |i| {
-                graph.nodes[i].id.as_str()
-            })
-            .0,
-            edges: arqlet_model::ids::Table::first(graph.edges.len(), |i| {
-                graph.edges[i].id.as_str()
-            })
-            .0,
+            nodes: arqlet_model::ids::Table::first(graph.nodes.len(), |i| graph.node_id_str(i)).0,
+            edges: arqlet_model::ids::Table::first(graph.edges.len(), |i| graph.edge_id_str(i)).0,
         }
     }
 
@@ -93,8 +89,10 @@ impl GraphIds {
         GraphIds {
             graph: Weak::new(),
             source: Arc::downgrade(source),
-            nodes: arqlet_model::ids::Table::first(source.nodes().len(), |i| source.node_id(i)).0,
-            edges: arqlet_model::ids::Table::first(source.edges().len(), |i| source.edge_id(i)).0,
+            nodes: arqlet_model::ids::Table::first(source.nodes().len(), |i| source.node_id_str(i))
+                .0,
+            edges: arqlet_model::ids::Table::first(source.edges().len(), |i| source.edge_id_str(i))
+                .0,
         }
     }
 
