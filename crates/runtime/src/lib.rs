@@ -42,6 +42,7 @@ pub mod session_store;
 pub mod settle;
 pub mod shared_sessions;
 pub mod shared_views;
+mod subgraph;
 pub mod trace;
 pub mod views;
 

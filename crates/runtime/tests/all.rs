@@ -118,6 +118,8 @@ mod layered_construction;
 mod lens_expression;
 #[path = "lens_fields.rs"]
 mod lens_fields;
+#[path = "lens_subgraph.rs"]
+mod lens_subgraph;
 #[path = "lens_views.rs"]
 mod lens_views;
 #[path = "level_budget.rs"]
