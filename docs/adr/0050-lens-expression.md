@@ -134,6 +134,7 @@ it now refuses other keys, `overview.rs:906`). Order of evaluation: **subgraph, 
   session). Switching grouping or rendering keeps `subgraph` and needs no store request while the members are resident (ADR 0049
   acceptance 2). Switching `subgraph` re-evaluates (section 5), reuses what is resident, and may grow or evict the scope.
 - The parts stay independently switchable, which is why the expression is **a key of the lens** and not a new request kind.
+- **Rendering and grouping (addendum, proposed).** [ADR 0049](0049-lenses-over-partial-graphs.md), addendum "A lens rendered with any layout" (#726), adds `grouping`, `filter` and `render` as keys of the lens beside `subgraph` and fixes the order subgraph, filter, grouping, rendering. The lens references the session's one scope, as decision log 5 says; this ADR's form is unchanged.
 
 ### 5. Evaluation on a partial graph
 
