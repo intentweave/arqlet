@@ -19,6 +19,41 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   were read. Scopes without `edgeTypes` answer as before. A scope whose
   `edgeTypes` name a kind the graph lacks is not refused: the blocks of a store do not list its edge kinds.
 
+- **A binary snapshot, `export` and `load` without JSON** (ADR 0046 stage 1, #600; provisional, opt-in). `export` with `format: "binary"`
+  (and `content: true` for the session's content) answers the snapshot as an `ARQB` file beside the JSON answer, `load` with
+  `bytes: true` reads it; the default stays JSON and every JSON answer is unchanged. The file has a header, a section table, CRC-32C
+  per section, one string table, nodes and edges as little-endian columns, and the rest (constraints, options, the layout state,
+  the scope record, the content) as canonical JSON written once through the serde types. A damaged, cut, wrong-version, over-cap or
+  foreign file is refused (`badBinary`, `unsupportedFormat`, `engineMismatch`, `tooLarge`) before anything is built, and the session
+  stays as it was. Entry points: `EngineSession::run_framed`, the WASM export `lw_session_run_framed`, the Node addon's
+  `sessionRunFramed`, `session.framed(request, bytes)` in `@arqlet/node` and `@arqlet/engine-client`. The same bytes natively and in
+  WASM (`tools/platform-parity.mjs`). Measurements: `benchmarks/results/binary-snapshot-20261213.md`. Not yet: the framed mode of
+  `layout-command` and `server.py`, graph import in binary (stage 2).
+### Fixed
+
+- **A line of the overview that merges edges names them (#731, provisional).** With `leafShape: "box"` the overview draws one
+  line per ordered pair of nodes; `edgeWeight` added the edges up, but the
+  line kept only the first edge's kind and the answer did not say which edges it stood for, so edges of different kinds between
+  the same two nodes looked like one. The answer now has `mergedEdges: [{edge, edgeIds, kinds, count}]` for each line that
+  stands for more than one edge (`edge` is the line's index in `edges`, `kinds` each kind once in order of first use, `count`
+  the number of edges; the line's `edgeWeight` adds up what those edges stand for, so it is larger when an edge has a weight of its own). The counts are unchanged and agree with the layered scene; the two directions
+  and self-loops stay lines of their own. An answer without a merged line has no `mergedEdges` and is byte-identical to before.
+  With `leafShape: "ports"` the lines that are split by port pair are not named (only those that are not split), and the
+  lines a `nodeBudget` aggregates below a shut container are not named either (they are counted by `edgeWeight` only, and
+  those answers are unchanged).
+
+- **`filter` refuses a key of `hide` it does not know (#710).** `hide: {edgeKinds: [], where: {...}}` or a misspelt `edgeKind` was
+  answered `ok: true` with the unknown key ignored. It is now refused (`ok: false`, nothing applied, the revision unchanged) with
+  the key named and the accepted ones listed (`nodeKinds`, `nodes`, `edgeKinds`, `compact`). The accepted keys answer as before.
+  Top-level keys of the request are not checked: they are shared by every operation (`scene`, `snapshot`, the expected revisions).
+
+- **Overlays without the whole model: `openOverlay` (#650, ADR 0049 section 5a, provisional).** A new stateless operation answers the
+  scene of an overlay (a layout of the whole model that the host made earlier: the grouping tree with a box per node, and the edges
+  lifted to the outermost differing containers with counts) from its top-level groups, at the overlay's places. The first demand
+  (`openScope`'s shape, answered by `referenceBlocks`) names the top-level ids only; `expand: [ids]` opens groups and demands their
+  children only. With `graph` in the request the content is the resident model and the answer is the same. A request or block of
+  another revision than the overlay's is `stale`; a block that contradicts the overlay is `blockMismatch`. Added fields and a new
+  operation only: every other answer is unchanged. Tests: `overlay_scene::` and "openOverlay" lines in `tools/platform-parity.mjs`.
 - **Fixed: route ends lay off their boxes with `defaultDirection: "auto"` (#720).** A free area (`auto`, strategy `compact` or `shortest`) arranges both orientations and keeps one; the state the layered plan is built from (port and lane offsets, border orders, capacity seeds) was left by the arrangement made last (top to bottom), also when left to right was chosen. The routes then followed the offsets of a drawing that was not the one shown (in a flat star, 63 units below the boxes). The state of the first arrangement is now set aside and restored when it is chosen. Fixed directions (the default `lr`, `tb`) do not take this path: their output is unchanged. The output of free areas changes: those that choose left to right (they were drawn with the other arrangement's routes), and with `abstractRouting` also those that choose top to bottom (their capacity seeds held both arrangements' seeds, now only the chosen one's). Test: `crates/runtime/tests/scene_route_ends.rs`.
 - **Behaviour change: a large scope is drawn coarse by default (#693, ADR 0051 section 6, provisional).** `openScope` with
   `open: true` over a scope of 1,000 members or more now gets `liftEdges: true` and `levelOfDetail: {nodes: 1500}` unless the
@@ -96,12 +131,22 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `toggle d0, toggle d1, toggle d0` and `toggle d1`, or `toggle d0, toggle d1` and `toggle d1, toggle d0`, give one `viewKey` and
   one cached view instead of two. Toggles of nested containers, a toggle and a direction, and every other edit keep their order. No answer changes except the
   `viewKey` (and the `descriptor`'s `edits`) of a view with more than one toggle or direction. **Compatibility:** a `viewKey` that a host stored from an earlier version for such a view is no longer the key the same edits reach now: `openView({viewKey})` finds no view (a miss, as for any unknown key), and `openView({descriptor, viewKey})` with the stored pair is refused (`The viewKey … is not that of the descriptor`); the stored descriptor without the key opens the view and gives the new key. Keys of views with at most one edit, or only edits of one kind already in the sorted order, are unchanged.
+- **Lens expression, step 1: the lens key `subgraph`** (#657, ADR 0050 sections 1 and 4, proposed; provisional). A lens (or an
+  `overview` request) may carry `subgraph: {seeds, expand?}`, the form of the expression scope: seeds `{subtree, depth?}` or
+  `{query, params?, column?}` and the closed rule `expand {hops, direction, edgeTypes, nodeKinds, order, limit}`. It is evaluated
+  first, over the graph the overview lays out (the scope resolver runs in rounds against that graph), then the grouping and the
+  rendering see the members and the edges among them only: a lens with `{seeds: {query: "MATCH (n) WHERE n.kind = 'person' RETURN
+  n"}, expand: {hops: 0}}` answers an overview with persons only. The answer adds `overview.subgraph: {q, members, edges, bound?}`
+  (`q` the hash of the expression, `bound` the rule's `limit` apart from anything incomplete). A request without `subgraph`, and every
+  lens without one, answers byte for byte as before. A query seed reads the kind, label, id and parent of the nodes (an overview
+  holds no properties) and needs the cargo feature `query`; `community` and `search` seeds, set operations, a graph with buses or
+  memberships, and the evaluation on a scope session with a token that names the expression are refused or left (see ADR 0050).
 - **Lens expression, step 1** (#657, ADR 0050 sections 1 to 5, proposed; provisional). `openScope` accepts
   `scope: {kind: "expression", seeds, expand?}`: seeds `{subtree, depth?}` or `{query, params?, column?}` (a query is read over the graph
   of the session, needs the cargo feature `query`), and the closed rule `expand {hops, direction, edgeTypes, nodeKinds, order,
   limit}` (breadth first by level, ties by id, induced edges). The answer adds `q` (hash of the expression) and, with a `limit`,
   `bound` apart from `completeness`. The `neighbourhood` and `subtree` kinds go through the same resolver; their answers are
-  unchanged. Not yet: `community` and `search` seeds, set operations, `order` by a node property, the lens key `subgraph`, a query
+  unchanged. Not yet: `community` and `search` seeds, set operations, `order` by a node property, a query
   seed on a scope session, and `expandScope`, `evictScope` and `refreshScope` of an expression scope (refused).
 - **Display fields of a lens** (ADR 0049 section 3; provisional, optional). A request that answers a scene (`openScope` with `open`,
   `expandScope`, `refreshScope`, `scene`, any edit) may carry `fields: {nodes?: {kind: [key]}, edges?: {kind: [key]}}`. Each scene node

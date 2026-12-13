@@ -264,6 +264,41 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ex = [...ex, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
   }
 }
+// Overlays without the whole model (#650, ADR 0049 section 5a, provisional): the scene of the top-level groups after a demand for
+// the top level only, one group opened from its children's blocks, and the resident model; natively and in WASM the same.
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const parent = new Map(base.nodes.map(n => [n.id, n.parentId ?? null]));
+  const pathOf = id => { const p = [id]; while (parent.get(p[0])) p.unshift(parent.get(p[0])); return p; };
+  const lifted = new Map();
+  for (const e of base.edges.filter(e => e.target && parent.has(e.target) && parent.has(e.source))) {
+    const a = pathOf(e.source), b = pathOf(e.target);
+    let k = 0;
+    while (k < a.length && k < b.length && a[k] === b[k]) k++;
+    const ends = k === a.length && k === b.length ? [e.source, e.source] : [a[Math.min(k, a.length - 1)], b[Math.min(k, b.length - 1)]];
+    lifted.set(ends.join('\u0000'), (lifted.get(ends.join('\u0000')) ?? 0) + 1);
+  }
+  const overlay = {
+    revision: 1,
+    nodes: base.nodes.map((n, i) => ({id: n.id, ...(n.parentId ? {parentId: n.parentId} : {}), x: 12.5 * i, y: 7.25 * (i % 17), width: 40, height: 18})),
+    links: [...lifted].map(([k, count]) => { const [source, target] = k.split('\u0000'); return {source, target, count}; }),
+  };
+  const roots = base.nodes.filter(n => !n.parentId).map(n => n.id);
+  const group = base.nodes.find(n => !n.parentId && base.nodes.some(c => c.parentId === n.id)).id;
+  const first = {op: 'openOverlay', overlay, revision: 1};
+  requests.push(['openOverlay demand', first], ['openOverlay stale', {...first, revision: 2}]);
+  const demand = nativeCall(first);
+  if (demand.error !== 'demand' || demand.demand.blocks[0].ids.some(id => !roots.includes(id))) { console.error('openOverlay: the demand is not the top level'); process.exit(1); }
+  let held = nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: demand.demand.blocks}).blocks;
+  requests.push(['openOverlay top level', {...first, blocks: held}]);
+  const opened = {...first, expand: [group], blocks: held};
+  const second = nativeCall(opened);
+  if (second.error !== 'demand') { console.error(`openOverlay: ${second.error}`); process.exit(1); }
+  held = [...held, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: second.demand.blocks}).blocks];
+  requests.push(['openOverlay group demand', opened], ['openOverlay group', {...opened, blocks: held}],
+    ['openOverlay resident', {...first, expand: [group], graph: base}]);
+}
 // `localToggle` (ADR 0035 addendum): toggles in a fully collapsed view of nested containers continue the drawing; native and
 // WASM must answer the same (an expand, a deep expand, a collapse, each on the snapshot before it).
 {
@@ -352,6 +387,11 @@ const changed = {
 requests.push(['overview with edge data', {op: 'overview', graph: changed, edgeData: true}]);
 // Leaves as boxes (#532, ADR 0034 section 14): the half diagonal as radius, merged parallel edges with counts, the same natively and in WASM.
 requests.push(['overview with boxes', {op: 'overview', graph: changed, leafShape: 'box'}]);
+// A line that merges parallel edges of different kinds names them (#731): `mergedEdges`, the same natively and in WASM.
+requests.push(['overview with boxes, parallel edges of two kinds named', {op: 'overview', leafShape: 'box', options: {communities: 0}, graph: {
+  nodes: ['a', 'b', 'c'].map(id => ({id, kind: 'fn', label: id})),
+  edges: [['p1', 'calls', 'a', 'b'], ['p2', 'imports', 'a', 'b'], ['p3', 'calls', 'a', 'b'], ['q', 'calls', 'b', 'a'], ['s1', 'calls', 'a', 'a'], ['s2', 'imports', 'a', 'a']]
+    .map(([id, kind, source, target]) => ({id, kind, source, target}))}}]);
 requests.push(['overview with boxes of another size, 4 threads', {op: 'overview', graph: changed, leafShape: 'box', options: {boxWidth: 60, boxHeight: 10}, threads: 4}]);
 requests.push(['overview with boxes, cut by a node budget', {op: 'overview', graph: changed, leafShape: 'box', nodeBudget: 300}]);
 // Level 3 (#532, ADR 0034 section 14, second step): boxes sized by rows, declared ports on their sides, edges attached to ports.
@@ -453,6 +493,15 @@ requests.push(
   ['overview with a lens cut to depth 1', {op: 'overview', graph: large, options: {communities: 0}, lenses: {deep: {groups: Object.fromEntries(leaves.map((n, i) => [n.id, [`d${i % 3}`, `e${i % 5}`]])), depth: 1}}, lens: 'deep'}],
   ['overview switching a lens with a focus', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified: {groups: identified}, chained: {groups: chained, options: {compressGroups: true}}}, lens: 'chained',
     start: {nodes: fromA, carry: true}, focus: leaves[0].id}],
+);
+// A lens with a subgraph (ADR 0050 step 1, #657, provisional): the members of a subtree seed and an ordered, bounded expansion
+// (the degree and the id order decide, so every platform takes the same members), then the same lens with a node-kind filter.
+const subgraphRoot = [...containers].find(c => typeof c === 'string');
+requests.push(
+  ['overview with a lens over a subgraph', {op: 'overview', graph: large, options: {communities: 0}, lens: 'sub',
+    lenses: {sub: {subgraph: {seeds: {subtree: subgraphRoot}, expand: {hops: 2, order: {by: 'degree', dir: 'desc'}, limit: 40}}}}}],
+  ['overview with a lens over a subgraph by node kind', {op: 'overview', graph: large, options: {communities: 0}, lens: 'sub',
+    lenses: {sub: {subgraph: {seeds: {subtree: subgraphRoot, depth: 1}, expand: {hops: 1, nodeKinds: [leaves[0].kind]}}}}}],
 );
 // Multiple membership (#376): every third leaf is also in a second group, drawn as a reference.
 const shared = Object.fromEntries(leaves.map((n, i) => [n.id, i % 3 === 0 ? [[`s${i % 2}`], [`s${(i + 1) % 2}`, 'x']] : [`s${i % 2}`]]));
@@ -1702,5 +1751,41 @@ let fieldsDiffer = 0;
   const hash = createHash('sha256').update(texts.map((t, i) => script[i].op === 'memory' ? JSON.stringify(JSON.parse(t).payload) : t).join('\n')).digest('hex').slice(0, 16);
   console.log(`${fieldsDiffer ? 'DIFFERENT' : 'same     '} display fields (${script.length} requests, ${missingFirst} fields missing at first)${digest ? `  ${hash}` : ''}`);
 }
+// The binary snapshot (ADR 0046, stage 1, provisional): the file `export` writes is the same bytes in the WASM engine and in the native
+// Node module (with --node), and loading it gives the JSON export it came from. The native `layout-command` has no framed mode yet.
+let binaryDiffer = 0;
+{
+  for (const [name, file, extra] of [['small', 'examples/fixtures/small.json', {}], ['cloud', 'benchmarks/datasets/cloud-architecture.json', {content: true}]]) {
+    const base = graph(file);
+    const importRequest = {op: 'import', graph: base, limit: 400, scene: false};
+    const wasmSession = run.openSession();
+    wasmSession.run(importRequest);
+    if (extra.content) wasmSession.run({op: 'payload', set: {nodes: {[base.nodes[0].id]: {loc: 3, note: 'ä'}}, edges: {}}});
+    const json = JSON.stringify(wasmSession.run({op: 'export'}));
+    const exported = wasmSession.runFramed({op: 'export', format: 'binary', ...extra});
+    const wasmBytes = Buffer.from(exported.bytes);
+    const again = run.openSession();
+    const loaded = again.runFramed({op: 'load', bytes: true, scene: false}, exported.bytes);
+    const restored = JSON.stringify(again.run({op: 'export'}));
+    let verdict = loaded.answer.ok && restored === json ? '' : ' (WASM: the loaded file does not export the same JSON)';
+    if (node) {
+      const session = await node.openSession();
+      await session.run(importRequest);
+      if (extra.content) await session.run({op: 'payload', set: {nodes: {[base.nodes[0].id]: {loc: 3, note: 'ä'}}, edges: {}}});
+      const viaNode = await session.framed({op: 'export', format: 'binary', ...extra});
+      if (!viaNode.bytes || !wasmBytes.equals(Buffer.from(viaNode.bytes))) verdict += ' (native Node module and WASM write different bytes)';
+      const other = await node.openSession();
+      const nodeLoaded = await other.framed({op: 'load', bytes: true, scene: false}, wasmBytes);
+      if (!nodeLoaded.answer.ok || JSON.stringify(await other.run({op: 'export'})) !== json) verdict += ' (native Node module: the WASM file does not load to the same JSON)';
+      await session.close();
+      await other.close();
+    }
+    if (verdict) { binaryDiffer++; console.error(`binary snapshot ${name}:${verdict}`); }
+    const hash = createHash('sha256').update(wasmBytes).digest('hex').slice(0, 16);
+    console.log(`${verdict ? 'DIFFERENT' : 'same     '} binary snapshot ${name} (${wasmBytes.length} bytes)${digest ? `  ${hash}` : ''}`);
+    wasmSession.close();
+    again.close();
+  }
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer ? 1 : 0);

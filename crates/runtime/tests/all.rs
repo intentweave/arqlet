@@ -6,6 +6,8 @@
 mod abstract_pipeline;
 #[path = "batch.rs"]
 mod batch;
+#[path = "binary_snapshot.rs"]
+mod binary_snapshot;
 #[path = "bookmark.rs"]
 mod bookmark;
 #[path = "bounded_import.rs"]
@@ -118,6 +120,8 @@ mod layered_construction;
 mod lens_expression;
 #[path = "lens_fields.rs"]
 mod lens_fields;
+#[path = "lens_subgraph.rs"]
+mod lens_subgraph;
 #[path = "lens_views.rs"]
 mod lens_views;
 #[path = "level_budget.rs"]
@@ -158,6 +162,8 @@ mod option_defaults;
 mod organic_forces;
 #[path = "overlaps.rs"]
 mod overlaps;
+#[path = "overlay_scene.rs"]
+mod overlay_scene;
 #[path = "overview.rs"]
 mod overview;
 #[path = "overview_355.rs"]
@@ -186,6 +192,8 @@ mod overview_index_carry;
 mod overview_leftovers;
 #[path = "overview_lenses.rs"]
 mod overview_lenses;
+#[path = "overview_merged_edges.rs"]
+mod overview_merged_edges;
 #[path = "overview_naming.rs"]
 mod overview_naming;
 #[path = "overview_parallel.rs"]

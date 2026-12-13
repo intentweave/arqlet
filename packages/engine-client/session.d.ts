@@ -1298,10 +1298,10 @@ export interface OverviewSession {
    * `{id, label?}` (a group with an id of its own), `options.compressGroups: true` shows a chain of single-child groups as
    * one (`a/b/c`), `shownBy: true` answers per node the overview node that shows it (`shownBy`, ask each time), and
    * `ignoredSamples: n` cuts each list of ignored ids to `n` samples with the totals in `ignoredCounts`. Provisional
-   * (ADR 0034, #356): `lenses: {name: {groups?, options?, configSet?, intent?, depth?}}` registers named viewpoints on the same graph
+   * (ADR 0034, #356): `lenses: {name: {subgraph?, groups?, options?, configSet?, intent?, depth?}}` registers named viewpoints on the same graph
    * (the session keeps the last ones given) and `lens: name` applies one (the request's `options` merge with the lens's;
    * a key both give is refused); switching needs no new graph, and
-   * `start: {carry: true}` carries places across the switch; `depth: n` in a lens cuts every path to its first `n` steps; `focus: nodeId` (with an earlier overview)
+   * `start: {carry: true}` carries places across the switch; `depth: n` in a lens cuts every path to its first `n` steps; Provisional (ADR 0050, step 1, #657): `subgraph: {seeds, expand?}` in a lens selects what the lens shows, evaluated before the grouping (`seeds` is `{subtree, depth?}` or `{query, params?, column?}`; `expand` is `{hops?, direction?, edgeTypes?, nodeKinds?, order?, limit?}`): the overview holds the members and the edges among them only, and its `subgraph` says what was selected (`q`, `members`, `edges`, `bound`); `focus: nodeId` (with an earlier overview)
    * anchors that node (and its linked neighbours in its new group) at their earlier places while the rest settles around;
    * the answer's `focusHeld` says whether it held (else `focusDisplacement`). The client resends the registered lenses with every request
    * that names a lens. Provisional (ADR 0034, #376): `options.groups[node]` may be a list of paths (multiple membership): the first
@@ -1313,7 +1313,7 @@ export interface OverviewSession {
    * edge at the primary place); `stats.references` counts the reference leaves in `stats.nodes`. `focus` on a reference id anchors that reference's place (it needs an earlier place
    * of that id); `details` and `find` on a lens view answer for the node of a reference, with `place` naming the reference. A node with places in a group and in an ancestor or
    * descendant of it is refused. Provisional (ADR 0034 section 14, #532): `leafShape: 'box'` draws the leaves as boxes without ports or rows (`boxWidth` and `boxHeight` in the answer, sizes
-   * from `options.boxWidth` and `options.boxHeight`, default 40 by 24; a leaf's `r` is the half diagonal; parallel edges of one direction are merged with their count in `edgeWeight`, `edgeData` implied; not with `edgeIds`
+   * from `options.boxWidth` and `options.boxHeight`, default 40 by 24; a leaf's `r` is the half diagonal; parallel edges of one direction are merged with their count in `edgeWeight` and the ids and kinds of the edges each such line stands for in `mergedEdges`, `edgeData` implied; not with `edgeIds`
    * or `options.nodeRadius`). Second step (level 3): `leafShape: 'ports'` with `nodeRows` (`{nodeId: [{id, width, height}]}`) sizes a leaf by its rows and adds `ports` to the answer: the graph's declared ports on the box sides
    * (`ids`, `node`, `side`, `x`, `y`) and the port each edge attaches to (`edgeSource`, `edgeTarget`, -1 for none); the answer is whole (`positionsOnly` is not honoured). */
   layOut(request?: OverviewSessionRequest): Promise<OverviewAnswer>;

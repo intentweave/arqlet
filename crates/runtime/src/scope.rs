@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod evict;
 pub(crate) mod expand;
+pub(crate) mod lens_overlay;
 #[cfg(feature = "query")]
 pub(crate) mod overlay;
 pub(crate) mod refresh;
@@ -350,7 +351,7 @@ fn parse_expression(scope: &Value) -> Result<Scope, Value> {
         }
     } else {
         return Err(bad(
-            "seeds is one of subtree and query (community and search seeds are not supported yet)",
+            "seeds is one of subtree and query (community and search seeds are later steps of ADR 0050, not built in step 1)",
         ));
     };
     let expand = match scope.get("expand") {
@@ -1238,6 +1239,62 @@ pub(crate) fn query_seed(scope: &Value) -> Option<(String, Value, Option<String>
     }
 }
 
+/// Provisional (ADR 0050): the ids of the nodes a query seed returns, ascending, from the answer of the query (`column` when it returns
+/// several columns). Every cell of the column is a node (or null, which seeds nothing); a column of values or of a mix is not a
+/// seed set. The `Err` is the refusal the request answers.
+pub(crate) fn seed_ids_of_answer(
+    answer: &Value,
+    column: Option<&str>,
+) -> Result<Vec<String>, Value> {
+    let refuse =
+        |code: &str, message: String| json!({"ok": false, "error": code, "message": message});
+    let columns = answer["columns"].as_array().cloned().unwrap_or_default();
+    let at = match column {
+        Some(c) => columns
+            .iter()
+            .position(|x| x.as_str() == Some(c))
+            .ok_or_else(|| refuse("scope", format!("the query has no column {c:?}")))?,
+        None if columns.len() == 1 => 0,
+        None => {
+            return Err(refuse(
+                "scope",
+                "the query returns several columns: name one with `column`".into(),
+            ))
+        }
+    };
+    let name = columns[at].as_str().unwrap_or_default();
+    let mut ids = std::collections::BTreeSet::new();
+    let mut others = 0usize;
+    for row in answer["rows"].as_array().into_iter().flatten() {
+        match (row[at]["node"].as_str(), row[at].is_null()) {
+            (Some(id), _) => {
+                ids.insert(id.to_string());
+            }
+            (None, true) => {}
+            (None, false) => others += 1,
+        }
+    }
+    if others > 0 {
+        let what = if ids.is_empty() {
+            format!("the column {name:?} of the query holds no nodes")
+        } else {
+            format!("the column {name:?} of the query holds {others} cells that are not nodes among {} nodes", ids.len())
+        };
+        return Err(refuse("scope", what));
+    }
+    Ok(ids.into_iter().collect())
+}
+
+/// Provisional (ADR 0050, step 1): whether `scope` is a scope this resolver reads (its parse alone; nothing is evaluated).
+pub(crate) fn check_scope(scope: &Value) -> Result<(), Value> {
+    parse_scope(scope).map(|_| ())
+}
+
+/// Provisional (ADR 0050, step 1): the hash of the canonical form of a scope, as the answer's `q` of an expression scope.
+pub(crate) fn scope_hash(scope: &Value) -> Result<String, Value> {
+    Ok(expression_hash(&canonical(&parse_scope(scope)?)))
+}
+
 /// `openScope`: the members, stubs and boundary edges of a neighbourhood scope, or the demand for the blocks it still needs.
 pub fn open_scope_response(v: &Value) -> Value {
     open_scope_capped(v, &Cap::default(), None)
@@ -1827,8 +1884,14 @@ pub fn reference_blocks_response(v: &Value) -> Value {
     let Some(demands) = v["demands"].as_array() else {
         return refusal("demands", "demands must be a list".into());
     };
-    let nodes: BTreeMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let revision = v.get("revision").cloned().unwrap_or(Value::Null);
+    reference_blocks(&graph, &revision, demands)
+}
+
+/// `reference_blocks_response` on a graph in hand (a lens evaluates its subgraph over the graph it lays out, ADR 0050).
+pub(crate) fn reference_blocks(graph: &Graph, revision: &Value, demands: &[Value]) -> Value {
+    let nodes: BTreeMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let revision = revision.clone();
     let mut blocks = Vec::new();
     for d in demands {
         if d["on"].as_str() == Some("kind") {
