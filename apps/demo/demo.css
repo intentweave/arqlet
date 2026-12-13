@@ -116,3 +116,7 @@ h3 { margin: 16px 0 6px; font-size: 16px; }
 #x-detail { font-size: 13px; }
 #x-detail ul { margin: 4px 0; padding-left: 18px; }
 @media (max-width: 1100px) { .explorer-grid { grid-template-columns: 1fr; } }
+#x-tip { position: fixed; z-index: 20; max-width: 22rem; padding: .4rem .6rem; background: var(--canvas); color: var(--text); border: 1px solid var(--control); border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.25); font-size: .85rem; line-height: 1.35; pointer-events: none; text-align: left; }
+#x-tip[hidden] { display: none; }
+#x-detail .facts { margin: .2rem 0 .5rem 1rem; padding: 0; }
+#x-canvas .lw-lane { pointer-events: none; }

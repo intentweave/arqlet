@@ -23,7 +23,7 @@
 // Nothing here is drawn or grouped by hand: the node kinds are `person`, `institution`, `award`, `field`, `work`, `discovery`.
 // The metro lines of the "Lineages" view are not Wikidata's either: the advisor edges are covered by chains (a student, their
 // advisor, the advisor's advisor, and so on), longest first; each chain is a bus (`buses`), which the engine draws as one line.
-import {writeFileSync} from 'node:fs';
+import {readFileSync, writeFileSync} from 'node:fs';
 
 export const MIN_LINKS = 25;
 export const MIN_SHARED = {institution: 2, field: 2, award: 4};
@@ -54,6 +54,10 @@ export const queryFor = (kind, ids) => {
   SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } }`;
 };
 
+/** The years of birth (P569) and death (P570) of the people of an extract, in batches of ids. Written beside the extract, which stays as it is. */
+export const queryYears = ids => `SELECT ?p ?b ?d WHERE { VALUES ?p { ${ids.map(i => 'wd:' + i).join(' ')} } OPTIONAL { ?p wdt:P569 ?b } OPTIONAL { ?p wdt:P570 ?d } }`;
+const yearOf = b => (b ? Number(/^(-?\d+)-/.exec(b.value)?.[1]) : undefined);
+
 const sparql = async query => {
   for (let attempt = 1; ; attempt++) {
     const response = await fetch(`${ENDPOINT}?format=json&query=${encodeURIComponent(query)}`, {headers: {'User-Agent': UA, Accept: 'application/sparql-results+json'}});
@@ -64,10 +68,28 @@ const sparql = async query => {
 };
 const qid = b => b.value.split('/').pop();
 
-if (process.argv[1] === import.meta.filename && process.argv[2] === '--queries') {
+if (process.argv[1] === import.meta.filename && process.argv[2] === '--years') {
+  // node apps/demo/fetch-wikidata.mjs --years EXTRACT.json OUT.json: {"born": {id: year}, "died": {id: year}} for the extract's people.
+  const [, , , inFile, outFile] = process.argv;
+  if (!inFile || !outFile) throw Error('usage: node apps/demo/fetch-wikidata.mjs --years EXTRACT.json OUT.json');
+  const ids = JSON.parse(readFileSync(inFile, 'utf8')).nodes.filter(n => n.kind === 'person').map(n => n.id.toUpperCase());
+  const born = {}, died = {};
+  for (let i = 0; i < ids.length; i += 60) {
+    for (const r of await sparql(queryYears(ids.slice(i, i + 60)))) {
+      const id = qid(r.p).toLowerCase();
+      // A person with several statements keeps the earliest year (a rare conflict in the source; not resolved here).
+      const b = yearOf(r.b), d = yearOf(r.d);
+      if (b !== undefined && !(id in born && born[id] <= b)) born[id] = b;
+      if (d !== undefined && !(id in died && died[id] <= d)) died[id] = d;
+    }
+  }
+  const sorted = o => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1)));
+  writeFileSync(outFile, JSON.stringify({born: sorted(born), died: sorted(died)}, null, 1) + '\n');
+  console.log(JSON.stringify({retrieved: new Date().toISOString().slice(0, 10), people: ids.length, born: Object.keys(born).length, died: Object.keys(died).length}));
+} else if (process.argv[1] === import.meta.filename && process.argv[2] === '--queries') {
   // The query texts, with a placeholder for the person ids (the file apps/demo/data/wikidata-queries.sparql is made by this).
   const ids = ['Q1', 'Q2'];
-  const parts = ['# Query 1 finds the people; in the others, VALUES lists all of their ids (Q1 Q2 stand for them).', `# 1. the people\n${QUERY_PEOPLE}`, ...Object.keys(RELATIONS).map(k => `# ${RELATIONS[k].property} ${k}\n${queryFor(k, ids)}`)];
+  const parts = ['# Query 1 finds the people; in the others, VALUES lists all of their ids (Q1 Q2 stand for them).', `# 1. the people\n${QUERY_PEOPLE}`, ...Object.keys(RELATIONS).map(k => `# ${RELATIONS[k].property} ${k}\n${queryFor(k, ids)}`), `# P569 date of birth and P570 date of death (the --years file wikidata-physicists-years.json)\n${queryYears(ids)}`];
   console.log(parts.join('\n\n'));
 } else if (process.argv[1] === import.meta.filename) {
   const out = process.argv[2];

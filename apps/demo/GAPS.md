@@ -142,6 +142,63 @@ Not a missing request but the limit of the picture: with workplace and awards on
 makes it usable. There is no bundling for such a layered drawing (#133 is open for organic, radial and circular views) and no way to
 route one edge kind apart from another. The `octilinear` strategy on the same graph was worse (tried and dropped).
 
+## 13. Free direction: routes end off their boxes (an engine bug, found 2026-12-13)
+
+- **Wanted.** Every edge of the scene ends on the box of its node.
+- **Engine today.** With the graph's `defaultDirection: "auto"` (the extract's own) the scene's boxes and its route ends do not
+  agree: in a node with three out-edges the routes start 63 units below the box (end ports at a height that no box has), on the
+  200-node extract 734 of 1,012 route ends lie vertically outside their box, up to 57 units. The same graph with `lr` or `tb` has none,
+  and `crates/runtime/tests/scene_route_ends.rs` (`routes_end_on_boxes_with_a_free_direction`) fails today, the fixed-direction control passes. It is
+  in the engine's answer (`scene` right after `import`), not in the viewer, and it is independent of `filter`. In the page it showed
+  as arrows ending in empty space and dashed lines ending beside a box. Not fixed in this branch.
+- **On the page.** The network is imported with `defaultDirection: "lr"` (`importRequest` in `explorer-model.js`, labelled). The lineage
+  view needs `auto` (octilinear refuses a fixed direction) and the partial graph is a session; their scenes were checked and have
+  no such ends. `smoke.mjs` (`looseEnds`) and `browser-walk.mjs` check that every route end touches a box, in every view that draws a scene.
+- **Issue.** None found; to be filed.
+
+## 14. Groupings as containers and swimlanes (what works, what does not)
+
+- **Wanted.** "People by institution, field or award" in the network, as boxes around the people or as one lane per group, with the
+  aspects still switching.
+- **Engine today.** Memberships (ADR 0022) do it: the graph carries `memberships.dimensions`, the options `groupingPriority`
+  (`as: containers` or `lanes`); a `filter` on such a snapshot works, the scene has `membershipLanes` and container nodes
+  of kind `membership`, and the viewer draws both. Limits found: the groups are data the host sends (the page reads them from the
+  relation's edges, labelled); a person in several groups is owned by one (the first by the declared order; in the extract 27 of 42
+  people with an employer are in several), the others are only held softly and not drawn as references (the Lenses view has references); the
+  institution nodes of the graph cannot be the group (a separate group node is made, so with the aspect "where they worked" on an
+  institution shows twice, as a box and as a container); a grouping is a property of the import, so switching one is a new layout
+  (no box keeps its place) and each grouping costs one more import of the whole extract; the 15 employer lanes are 3,700 units
+  tall; people without a group sit at the root outside every lane or container.
+- **On the page.** Network, "Grouping": by workplace, education, field or award, as containers or swimlanes. Not available with
+  the organic drawing.
+- **Issue.** ADR 0022; #464 (multiple membership in lenses).
+
+## 15. The organic drawing of the network
+
+- **Wanted.** The same aspects as a force-directed picture, switching without a long wait, positions mostly kept.
+- **Engine today.** `defaultStrategy: "organic"` at import. Observed (Node, the shipped module, single runs on this machine, not a
+  measurement) for an import of the aspects that are on: advisor 25 ms, with workplace 0.35 s, with awards 4.8 s, with works 18 s, all eight (200 nodes, 506 edges) 28 s,
+  while the worker is busy and cannot be interrupted. A `filter` after one organic import of everything takes 24 ms and leaves the
+  other boxes where they were (27 of 51 kept), but the import itself costs 19 s. Every change of aspect as a new import keeps no
+  box in place (0 of 51 in each of the eight steps). Edges are drawn as orthogonal routes, not straight lines or bundles; the drawing
+  is tall (1,900 by 1,800 to 3,300 units); the labels are cut by the viewer (see 7); no seed or `start` continues an organic drawing from the last one.
+- **On the page.** Network, "Drawing": layered or organic. Organic imports only the nodes and edges of the aspects that are on
+  (labelled: it is what `filter` shows, without the import's cost), says how long it took in the browser, and disables the grouping and
+  the keep-positions switch.
+- **Issue.** #133 (bundling for organic views, open), #398.
+
+## 16. Details inside a box, and the properties of a node
+
+- **Wanted.** Birth and death years, field and number of relations on the box (a second line), or in a popup.
+- **Engine today.** The extract's nodes carry `id`, `kind`, `label`, `parentId`; other keys are not part of the format. Display
+  `fields` (ADR 0049 section 3) need a resident session with a content payload, and the viewer's `renderSvg` draws the label only, cut at
+  23 characters, on one line: no multi-line label, no box height by content (`measure` sizes a box to a width the host measured, not
+  to lines of text), no `fields` text. The scene of a stateless `scene` request has no per-node properties.
+- **On the page.** The facts (years, fields, relations by kind) come from the data file and from a second CC0 Wikidata file
+  (`wikidata-physicists-years.json`: P569 and P570, year only, 51 births and 36 deaths for the 51 people; a living person has no death
+  year), are counted by the page and are shown in an accessible popup (hover and focus, Escape hides it) and in the panel. Nothing is drawn inside a box.
+- **Issue.** None found for a multi-line label or a box by content; #303 (several labels per node) is near it.
+
 ## What worked as wanted (for the record)
 
 Lens switching that keeps one person where they were (`start: {carry: true}` with `focus`, in a resident session: the held person's

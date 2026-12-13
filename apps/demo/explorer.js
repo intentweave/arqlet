@@ -6,7 +6,7 @@
 // Where the engine cannot do what a view needs, GAPS.md says so and the page labels the workaround. Provisional.
 import {renderSvg} from './vendor/viewer/svg.js';
 import {run, openSession} from './engine-host.js';
-import {hideSet, importRequest, filterRequest, lineageImport, lensRequest, aroundRequest} from './explorer-model.js';
+import {hideSet, importRequest, filterRequest, lineageImport, lensRequest, aroundRequest, groupedImport, organicImport} from './explorer-model.js';
 import {networkSheet, metroSheet, nodeFill, nodeStroke, edgeStroke, NODE_KINDS} from './explorer-style.js';
 
 const $ = id => document.getElementById(id);
@@ -31,15 +31,42 @@ const graph = await fetch(`data/${record.file}`).then(r => {
   if (!r.ok) throw Error(`the dataset file data/${record.file} could not be loaded (HTTP ${r.status})`);
   return r.json();
 });
+const years = await fetch(`data/${datasets.find(d => d.id === `${config.dataset}-years`).file}`).then(r => {
+  if (!r.ok) throw Error(`the years file could not be loaded (HTTP ${r.status})`);
+  return r.json();
+});
 const nodeById = new Map(graph.nodes.map(n => [n.id, n]));
 const edgeById = new Map(graph.edges.map(e => [e.id, e]));
 const people = graph.nodes.filter(n => n.kind === 'person');
+// The facts of a box, from the file the page holds (counted by the page; the engine's `query` gives the relations in the panel): what
+// the popup and the panel say. Only data of the extract and of the years file; nothing is added.
+const incident = new Map();
+for (const e of graph.edges) for (const id of [e.source, e.target]) incident.set(id, [...(incident.get(id) ?? []), e]);
+function facts(id) {
+  const n = nodeById.get(id);
+  const edges = incident.get(id) ?? [];
+  const perKind = new Map();
+  for (const e of edges) perKind.set(e.kind, (perKind.get(e.kind) ?? 0) + 1);
+  const of = kind => edges.filter(e => e.kind === kind && e.source === id).map(e => nodeById.get(e.target)?.label).filter(Boolean);
+  const lines = [];
+  if (n.kind === 'person') {
+    const b = years.born[id], d = years.died[id];
+    lines.push(b === undefined && d === undefined ? 'Years: none in the data' : `${b ?? '?'} to ${d ?? (b !== undefined ? 'living or unknown' : '?')}`);
+    const f = of('field of work');
+    if (f.length) lines.push(`Field: ${f.join(', ')}`);
+  } else lines.push(`A ${n.kind}`);
+  lines.push(`${edges.length} relation${edges.length === 1 ? '' : 's'} in the data${perKind.size ? `: ${[...perKind].map(([k, c]) => `${c} ${k}`).join(', ')}` : ''}`);
+  return {title: n.label, kind: n.kind, lines};
+}
 const labelOf = id => nodeById.get(id)?.label ?? id;
 
 // --- State ---------------------------------------------------------------------------------------------------------------
 const state = {
   view: 'network',
   on: new Set(config.aspects.filter(a => a.on).map(a => a.id)),
+  draw: 'layered',      // network: `layered` or `organic` (the engine's force-directed strategy)
+  group: '',            // network: the relation (a lens relation) that groups the people, '' for none
+  groupAs: 'containers', // network: `containers` or `lanes` (swimlanes)
   keep: false,           // network: keep the positions (what is hidden keeps its room) or close the gaps (the layout runs again)
   lens: 0,               // lenses: the index in config.lenses
   hold: 'q40904',        // lenses: the person that keeps its place when the lens changes ('' for none)
@@ -54,6 +81,8 @@ let drawn = null;        // what the canvas shows, to mark it again after a sele
 // --- The base: the whole extract imported once ----------------------------------------------------------------------------
 let basePromise;
 const base = () => basePromise ??= run(importRequest(graph));
+const groupedBases = new Map();   // one import of the whole extract per grouping (the memberships are part of the graph)
+const groupedBase = (relation, as) => { const key = `${relation}|${as}`; if (!groupedBases.has(key)) groupedBases.set(key, run(groupedImport(graph, relation, as))); return groupedBases.get(key); };
 
 // --- Shared drawing helpers --------------------------------------------------------------------------------------------------
 const canvas = $('x-canvas');
@@ -107,7 +136,9 @@ async function select(id) {
   const node = nodeById.get(id);
   if (!node) { detail.replaceChildren(el('p', {text: 'Nothing selected.'})); return; }
   const mine = ++detailToken;
-  detail.replaceChildren(el('h4', {text: node.label}), el('p', {class: 'note', text: `${node.kind}, ${id.toUpperCase()}`}), el('p', {text: 'Asking the engine for the relations of this entity.'}));
+  const f = facts(id);
+  const factsList = () => el('ul', {class: 'facts'}, ...f.lines.map(t => el('li', {text: t})));
+  detail.replaceChildren(el('h4', {text: node.label}), el('p', {class: 'note', text: `${node.kind}, ${id.toUpperCase()}`}), factsList(), el('p', {text: 'Asking the engine for the relations of this entity.'}));
   const snapshot = (await base()).snapshot;
   const answer = await run({op: 'query', snapshot, query: `MATCH (a)-[r]-(b) WHERE a.id = '${id.replace(/'/g, '')}' RETURN r, b`});
   if (mine !== detailToken) return;
@@ -122,11 +153,38 @@ async function select(id) {
   neighbours = new Set([...byKind.values()].flat().map(x => x.other));
   mark();
   detail.replaceChildren(el('h4', {text: node.label}),
+    factsList(),
     el('p', {class: 'note'}, `${node.kind}, `, el('a', {href: `https://www.wikidata.org/wiki/${id.toUpperCase()}`, text: id.toUpperCase()}), ` (a link, not a request of this page). ${answer.rowCount} relations in the data.`),
     ...[...byKind].map(([kind, list]) => el('div', {}, el('strong', {text: `${kind} (${list.length})`}),
       el('ul', {}, ...list.slice(0, 12).map(x => el('li', {text: `${x.outgoing ? '' : 'from '}${labelOf(x.other)}`})), ...(list.length > 12 ? [el('li', {text: `and ${list.length - 12} more`})] : [])))));
 }
 let detailToken = 0;
+
+// --- A popup with the facts of a box, on hover and on focus (a tooltip that the keyboard reaches too) ------------------------------
+const tip = el('div', {id: 'x-tip', role: 'tooltip', hidden: ''});
+document.body.append(tip);
+let tipFor = null;
+const idOf = g => g.getAttribute('data-node-id') ?? g.querySelector('[data-place]')?.getAttribute('data-place');
+function showTip(g) {
+  const id = idOf(g);
+  if (!id || !nodeById.has(id)) return;
+  const f = facts(id);
+  tip.replaceChildren(el('strong', {text: f.title}), ...f.lines.map(t => el('div', {text: t})));
+  tip.hidden = false;
+  tipFor = g;
+  g.setAttribute('aria-describedby', 'x-tip');
+  const r = g.getBoundingClientRect(), t = tip.getBoundingClientRect();
+  const left = Math.max(4, Math.min(innerWidth - t.width - 4, r.left + r.width / 2 - t.width / 2));
+  const top = r.bottom + 6 + t.height > innerHeight ? Math.max(4, r.top - t.height - 6) : r.bottom + 6;
+  tip.style.left = `${left}px`; tip.style.top = `${top}px`;
+}
+function hideTip() { tip.hidden = true; tipFor?.removeAttribute('aria-describedby'); tipFor = null; }
+const tipTarget = e => e.target.closest?.('g[data-node-id]:not(.lw-bus-line), g[role=button]');
+canvas.addEventListener('mouseover', e => { const g = tipTarget(e); if (g && g !== tipFor) showTip(g); });
+canvas.addEventListener('mouseout', e => { if (!e.relatedTarget || !tipTarget({target: e.relatedTarget})) hideTip(); });
+canvas.addEventListener('focusin', e => { const g = tipTarget(e); if (g) showTip(g); });
+canvas.addEventListener('focusout', hideTip);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') hideTip(); });
 
 // --- The aspects and the legend -----------------------------------------------------------------------------------------------
 function aspectBoxes(onChange) {
@@ -146,32 +204,51 @@ function legend() {
 }
 
 // --- View 1: the network, with overlays -------------------------------------------------------------------------------------
-let net = {snapshot: null, hideKey: null, scene: null};
+let net = {snapshot: null, key: null, scene: null};
 async function showNetwork() {
   const mine = ++token;
-  setBusy(true, 'The engine is laying out the aspects that are on.');
-  const compact = !state.keep;
+  const organic = state.draw === 'organic';
+  const grouped = !organic && state.group !== '';
+  const key = organic ? 'organic' : grouped ? `${state.group}|${state.groupAs}` : 'layered';
+  setBusy(true, organic ? 'The engine is drawing the aspects that are on as a force-directed (organic) layout.' : 'The engine is laying out the aspects that are on.');
+  const compact = !state.keep || organic;
   const hide = hideSet(config.aspects, state.on, compact);
-  const start = net.snapshot ?? (await base()).snapshot;
-  const answer = await run(filterRequest(start, hide));
-  if (mine !== token) return;
-  if (!answer.ok) { setBusy(false, `The engine refused: ${answer.error}`); return; }
-  const scene = (await run({op: 'scene', snapshot: answer.snapshot}));
+  let snapshot;
+  if (organic) {
+    // WORKAROUND: the aspects that are on are sent as a graph (explorer-model.js, `aspectGraph`); a new import for every change.
+    const t = performance.now();
+    const imported = await run(organicImport(graph, config.aspects, state.on));
+    if (mine !== token) return;
+    if (!imported.ok) { setBusy(false, `The engine refused: ${imported.error}`); return; }
+    snapshot = imported.snapshot;
+    net.organicMs = Math.round(performance.now() - t);
+  } else {
+    const root = grouped ? (await groupedBase(state.group, state.groupAs)) : (await base());
+    if (mine !== token) return;
+    if (!root.ok) { setBusy(false, `The engine refused: ${root.error}`); return; }
+    const answer = await run(filterRequest(net.key === key && net.snapshot ? net.snapshot : root.snapshot, hide));
+    if (mine !== token) return;
+    if (!answer.ok) { setBusy(false, `The engine refused: ${answer.error}`); return; }
+    snapshot = answer.snapshot;
+  }
+  const scene = (await run({op: 'scene', snapshot}));
   if (mine !== token) return;
   if (!scene.ok) { setBusy(false, `The engine refused: ${scene.error}`); return; }
-  const before = net.scene;
-  net = {snapshot: answer.snapshot, scene: scene.scene};
+  const before = net.key === key ? net.scene : null;
+  net = {snapshot, key, scene: scene.scene, organicMs: net.organicMs};
   drawScene(scene.scene, networkSheet(), {tight: !compact});
-  const nodes = scene.scene.nodes, routes = scene.scene.routes;
+  const nodes = scene.scene.nodes.filter(n => !n.container), routes = scene.scene.routes;
   const kinds = [...nodes.reduce((m, n) => m.set(n.kind, (m.get(n.kind) ?? 0) + 1), new Map())].map(([k, c]) => `${c} ${k}`).join(', ');
   let stability = '';
   if (before) {
     const was = new Map(before.nodes.map(n => [n.id, n.bounds]));
     const both = nodes.filter(n => was.has(n.id));
     const same = both.filter(n => { const b = was.get(n.id), c = n.bounds; return b.x === c.x && b.y === c.y && b.width === c.width && b.height === c.height; }).length;
-    stability = ` Of ${both.length} boxes that were on screen before and still are, ${same} kept their place${compact ? ' (the layout ran again without what is hidden)' : ' (what is hidden keeps its room, so nothing moves)'}.`;
+    stability = ` Of ${both.length} boxes that were on screen before and still are, ${same} kept their place${organic ? ' (a new organic drawing of what is on)' : compact ? ' (the layout ran again without what is hidden)' : ' (what is hidden keeps its room, so nothing moves)'}.`;
   }
-  setBusy(false, `Showing ${nodes.length} of ${record.nodes} nodes and ${routes.length} of ${record.edges} edges (${kinds}).${stability}`);
+  const groups = scene.scene.nodes.length - nodes.length, lanes = scene.scene.membershipLanes?.length ?? 0;
+  const how = organic ? ` Organic drawing, ${net.organicMs} ms in this browser (one run, not a measurement).` : grouped ? ` People grouped by ${state.group} as ${state.groupAs === 'lanes' ? `${lanes} swimlanes` : `${groups} containers`}; a person in several groups sits in the first.` : '';
+  setBusy(false, `Showing ${nodes.length} of ${record.nodes} nodes and ${routes.length} of ${record.edges} edges (${kinds}).${how}${stability}`);
   textList(el('p', {text: `Boxes (${nodes.length}): ${nodes.map(n => n.label).join(', ')}.`}),
     el('p', {text: `Edges (${routes.length}, direction as in the data): ${routes.map(r => `${labelOf(r.source)} to ${labelOf(r.target)} (${r.kind})`).slice(0, 80).join('; ')}${routes.length > 80 ? '; ...' : ''}.`}));
   if (state.query) await runQuery(state.query);
@@ -182,8 +259,30 @@ function controlsNetwork(host) {
   keep.addEventListener('change', () => { state.keep = keep.checked; showNetwork(); });
   const select = el('select', {id: 'x-query', 'aria-label': 'Prepared question'}, el('option', {value: '', text: 'None'}), ...config.queries.map(q => el('option', {value: q.id, text: q.label})));
   select.value = state.query ?? '';
+  queueMicrotask(() => syncDisabled());
   select.addEventListener('change', () => { state.query = select.value || null; state.query ? runQuery(state.query) : clearQuery(); });
-  host.append(aspectBoxes(showNetwork),
+  const syncDisabled = () => {
+    const organic = state.draw === 'organic';
+    keep.disabled = organic; $('x-group').disabled = organic; $('x-group-as').disabled = organic || state.group === '';
+    $('x-organic-note').hidden = !organic;
+  };
+  const draw = el('fieldset', {}, el('legend', {text: 'Drawing'}));
+  for (const [value, text] of [['layered', 'Layered'], ['organic', 'Organic (force-directed)']]) {
+    const r = el('input', {type: 'radio', name: 'x-draw', value});
+    r.checked = state.draw === value;
+    r.addEventListener('change', () => { state.draw = value; syncDisabled(); showNetwork(); });
+    draw.append(el('label', {}, r, el('span', {text})));
+  }
+  draw.append(el('p', {id: 'x-organic-note', class: 'note', hidden: '', text: 'Organic: no grouping and no kept positions; every aspect change is a new drawing (see GAPS.md).'}));
+  const by = el('select', {id: 'x-group', 'aria-label': 'Group the people by'}, el('option', {value: '', text: 'No grouping'}),
+    ...config.lenses.filter(l => l.relation !== 'doctoral advisor').map(l => el('option', {value: l.relation, text: l.label })));
+  by.value = state.group;
+  const as = el('select', {id: 'x-group-as', 'aria-label': 'Show a grouping as'}, el('option', {value: 'containers', text: 'Containers (nested boxes)'}), el('option', {value: 'lanes', text: 'Swimlanes (bands)'}));
+  as.value = state.groupAs; as.disabled = state.group === '';
+  by.addEventListener('change', () => { state.group = by.value; as.disabled = state.group === ''; showNetwork(); });
+  as.addEventListener('change', () => { state.groupAs = as.value; showNetwork(); });
+  host.append(aspectBoxes(showNetwork), draw,
+    el('fieldset', {}, el('legend', {text: 'Grouping (an aspect as containers or lanes)'}), by, as),
     el('fieldset', {}, el('legend', {text: 'When an aspect changes'}), el('label', {}, keep, el('span', {text: 'Keep every position (leave the gaps)'}))),
     el('fieldset', {}, el('legend', {text: 'Ask a question (Cypher, read-only)'}), select, el('p', {id: 'x-query-text', class: 'note'})));
 }
@@ -391,7 +490,10 @@ function controlsAround(host) {
 // --- The views ---------------------------------------------------------------------------------------------------------------
 const WORKAROUNDS = {
   network: ['Switching an aspect asks the engine to hide edge kinds and node kinds (`filter`); the page chooses which node kinds go with which edge kind (an aspect lists them). The engine hides no node because its last visible edge is gone.',
-    'The aspects are all in the one layout: an overlay does not add an aspect to a layout that is on screen without moving it. Either the layout runs again (the gaps close) or every position stays and the hidden keep their room.'],
+    'The aspects are all in the one layout: an overlay does not add an aspect to a layout that is on screen without moving it. Either the layout runs again (the gaps close) or every position stays and the hidden keep their room.',
+    'The graph is sent with the direction left to right: with the extract\'s own free direction (`auto`) the engine\'s scene has edges that end below their boxes (GAPS.md, "Free direction").',
+    'A grouping (containers or swimlanes) sends the people of each institution, field or award as the graph\'s memberships, which the page reads from the relation\'s edges; a person in several groups is owned by the first. The organic drawing is an import of the aspects that are on, because filtering the organic drawing of everything was slow; every change of aspect is a new drawing.',
+    'The popup and the panel give the facts of the data file (years from a second Wikidata file, relations counted by the page); a box cannot hold more than its label (GAPS.md).'],
   lineages: ['The lines are not Wikidata\'s: the fetch script covers the advisor edges with chains and the engine draws each chain as one line (buses).',
     'The people without an advisor edge are hidden by id: the engine hides no node because its last visible edge is gone.'],
   lenses: ['The page sends the people and the edges among them only, and computes the groups from the relation (the engine\'s lens has no subgraph and no group by relation; a node of the graph cannot be the group).',

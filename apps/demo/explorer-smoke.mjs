@@ -6,6 +6,23 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
+/** Every end of a route lies on the border of its node's box (a bus drawing: inside or on it). Returns the ends that do not. */
+export function looseEnds(scene, tol = 1.5) {
+  const box = new Map(scene.nodes.map(n => [n.id, n.bounds]));
+  const bad = [];
+  for (const r of scene.routes) {
+    const p = r.points ?? [];
+    if (!p.length) continue;
+    for (const [pt, id] of [[p[0], r.source], [p[p.length - 1], r.target]]) {
+      const b = box.get(id);
+      if (!b) { bad.push(`${r.id}: no box for ${id}`); continue; }
+      const inside = pt.x >= b.x - tol && pt.x <= b.x + b.width + tol && pt.y >= b.y - tol && pt.y <= b.y + b.height + tol;
+      if (!inside) bad.push(`${r.id}: ${id} at (${pt.x}, ${pt.y}) outside ${b.x},${b.y} ${b.width}x${b.height}`);
+    }
+  }
+  return bad;
+}
+
 export async function explorerSmoke({dist, run}) {
   const model = await import(pathToFileURL(join(dist, 'explorer-model.js')));
   const config = JSON.parse(readFileSync(join(dist, 'explorer.json'), 'utf8'));
@@ -39,6 +56,7 @@ export async function explorerSmoke({dist, run}) {
       const shownNodeKinds = new Set(['person', ...config.aspects.filter(a => on.has(a.id)).flatMap(a => a.nodeKinds)]);
       const expectedNodes = graph.nodes.filter(n => shownNodeKinds.has(n.kind)).length;
       const expectedEdges = graph.edges.filter(e => shownEdgeKinds.has(e.kind) && shownNodeKinds.has(kind.get(e.source)) && shownNodeKinds.has(kind.get(e.target))).length;
+      assert.deepEqual(looseEnds(scene), [], `aspects ${[...on]} (compact ${compact}): a route ends off its box`);
       assert.equal(scene.nodes.length, expectedNodes, `aspects ${[...on]} (compact ${compact}): boxes`);
       assert.equal(scene.routes.length, expectedEdges, `aspects ${[...on]} (compact ${compact}): edges`);
       assert.ok(scene.routes.every(r => shownEdgeKinds.has(r.kind)), 'a route of a switched-off kind is drawn');
@@ -64,8 +82,38 @@ export async function explorerSmoke({dist, run}) {
   assert.equal(noneScene.routes.length, 0);
   assert.equal(noneScene.nodes.length, persons.length);
 
-  // --- Questions, against an independent reading of the dataset.
   const incident = (id, k) => graph.edges.filter(e => e.kind === k && e.source === id).map(e => e.target);
+  // --- Groupings: the people grouped by each relation, as containers and as swimlanes; every person is still one box, routes meet boxes.
+  const advisorInfluence = model.hideSet(config.aspects, new Set(['advisor', 'influence']), true);
+  for (const relation of config.lenses.map(l => l.relation).filter(r => r !== 'doctoral advisor')) {
+    for (const as of ['containers', 'lanes']) {
+      const grouped = await run(model.groupedImport(graph, relation, as));
+      assert.ok(grouped.ok, `grouping ${relation} as ${as}: ${grouped.error ?? grouped.message}`);
+      const filtered = await run(model.filterRequest(grouped.snapshot, advisorInfluence));
+      assert.ok(filtered.ok, `grouping ${relation} as ${as}, filter: ${filtered.error}`);
+      const sc = (await run({op: 'scene', snapshot: filtered.snapshot})).scene;
+      assert.deepEqual(looseEnds(sc), [], `grouping ${relation} as ${as}: a route ends off its box`);
+      assert.equal(sc.nodes.filter(n => !n.container).length, persons.length, `grouping ${relation} as ${as}: every person is one box`);
+      if (as === 'containers') {
+        const groups = sc.nodes.filter(n => n.container);
+        assert.ok(groups.length > 1, `grouping ${relation}: containers`);
+        // Independent reading: a container holds a person only if the person has that relation to the group's node.
+        for (const c of groups) for (const n of sc.nodes.filter(x => x.parentId === c.id)) assert.ok(incident(n.id, relation).includes(c.id.split('/').pop()), `${n.id} is in ${c.id} without the relation`);
+      } else assert.ok((sc.membershipLanes ?? []).length > 1, `grouping ${relation}: lanes`);
+    }
+  }
+
+  // --- The organic drawing of the aspects that are on: a graph of those kinds, routes meet boxes, the same twice.
+  const organicOn = new Set(['advisor', 'influence']);
+  const organic = await run(model.organicImport(graph, config.aspects, organicOn));
+  assert.ok(organic.ok, `organic: ${organic.error}`);
+  const organicScene = (await run({op: 'scene', snapshot: organic.snapshot})).scene;
+  assert.deepEqual(looseEnds(organicScene), [], 'organic: a route ends off its box');
+  assert.equal(organicScene.nodes.length, persons.length);
+  assert.equal(organicScene.routes.length, graph.edges.filter(e => ['doctoral advisor', 'influenced by'].includes(e.kind)).length, 'organic: edges');
+  assert.equal(JSON.stringify(await run(model.organicImport(graph, config.aspects, organicOn))), JSON.stringify(organic), 'organic: output differs on a second run');
+
+  // --- Questions, against an independent reading of the dataset.
   const expected = {
     nobel: new Set(persons.filter(p => incident(p, 'award received').some(a => label.get(a) === 'Nobel Prize in Physics'))),
     'advised-two': new Set(persons.filter(p => incident(p, 'doctoral advisor').some(m => incident(m, 'doctoral advisor').some(r => label.get(r) === 'Arnold Sommerfeld')))),
@@ -85,6 +133,7 @@ export async function explorerSmoke({dist, run}) {
   const advisorOnly = {...model.hideSet(config.aspects, new Set(['advisor']), true)};
   const lines = await run(model.filterRequest(metro.snapshot, advisorOnly));
   const lineScene = (await run({op: 'scene', snapshot: lines.snapshot})).scene;
+  assert.deepEqual(looseEnds(lineScene), [], 'lineages: a route ends off its box');
   assert.equal(lineScene.routes.length, graph.edges.filter(e => e.kind === 'doctoral advisor').length, 'lineages: advisor edges');
   assert.equal(lineScene.buses.length, graph.buses.length, 'lineages: lines');
   const direction = new Map(lineScene.routes.map(r => [r.id, [r.source, r.target]]));
@@ -150,6 +199,7 @@ export async function explorerSmoke({dist, run}) {
   const one = await around();
   assert.ok(one.first.nodes.some(n => n.id === config.around.anchor));
   assert.ok((one.first.openEnds ?? []).length > 0, 'around: a partial graph has open ends');
+  for (const sc of [one.first, one.second]) assert.deepEqual(looseEnds(sc), [], 'around: a route ends off its box');
   assert.ok(one.second.nodes.length > one.first.nodes.length, 'around: opening a neighbourhood adds nodes');
   const two = await around();
   assert.equal(JSON.stringify(two), JSON.stringify(one), 'around: output differs on a second run');

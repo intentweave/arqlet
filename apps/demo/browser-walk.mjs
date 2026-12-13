@@ -83,7 +83,7 @@ try {
       problems = [];
       await send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: theme}]});
       await send('Page.navigate', {url: `http://127.0.0.1:${server.port}/`});
-      await until(async () => evaluate(`document.readyState === 'complete' && document.querySelectorAll('#steps button').length > 0`), `${label}: the page loads`);
+      await until(async () => evaluate(`document.readyState === 'complete' && document.querySelectorAll('#steps button').length > 0 && document.querySelectorAll('#x-views button').length > 0`), `${label}: the page loads`);
       // The intro and the explorer: present, with its four views and its capabilities list; the theme follows the setting.
       const intro = await evaluate(`JSON.stringify({theme: document.documentElement.dataset.theme, views: document.querySelectorAll('#x-views button').length,
         items: document.querySelectorAll('#capabilities li').length, links: [...document.querySelectorAll('#capabilities a')].length})`);
@@ -103,6 +103,19 @@ try {
       const xReady = what => until(() => evaluate(`document.getElementById('x-view').getAttribute('aria-busy') === 'false' && document.getElementById('x-status').textContent.length > 0`), `${label}, explorer ${what}`, 90000);
       const xStatus = () => evaluate(`document.getElementById('x-status').textContent`);
       const tag = `${server.name.split(' ')[0].replace('.mjs', '')}-${theme}`;
+      // Every end of a drawn route touches a drawn box (a node's rect or a container's frame).
+      const looseEnds = () => evaluate(`(() => {
+        const c = document.getElementById('x-canvas');
+        const boxes = [...c.querySelectorAll('g[data-node-id] > rect, g[data-node-id] > ellipse, rect[data-container-id]')].map(r => ({x: +r.getAttribute('x'), y: +r.getAttribute('y'), w: +r.getAttribute('width'), h: +r.getAttribute('height')})).filter(b => b.w > 0);
+        let bad = 0, total = 0;
+        for (const p of c.querySelectorAll('polyline[data-route-id]:not(.route-hit)')) {
+          const pts = p.getAttribute('points').trim().split(/\\s+/).map(q => q.split(',').map(Number));
+          for (const q of [pts[0], pts[pts.length - 1]]) { total++; if (!boxes.some(b => q[0] >= b.x - 2 && q[0] <= b.x + b.w + 2 && q[1] >= b.y - 2 && q[1] <= b.y + b.h + 2)) bad++; }
+        }
+        return JSON.stringify({bad, total});
+      })()`).then(JSON.parse);
+      const needEnds = async what => { const e = await looseEnds(); if (e.total === 0 || e.bad > 0) fail(`${label}, explorer ${what}: ${e.bad} of ${e.total} route ends touch no box`); else pass(`${label}, explorer ${what}: all ${e.total} route ends touch a box`); };
+      const setValue = (id, value) => evaluate(`(() => { const s = document.getElementById(${JSON.stringify(id)}); s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change')); })()`);
       const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
       for (const view of ['network', 'lineages', 'lenses', 'around']) {
         try {
@@ -119,8 +132,10 @@ try {
             await needContrast(label, '.workaround strong', 'color', '.workaround', 4.5);
             for (const kind of ['', '.k-institution', '.k-award', '.k-field', '.k-work', '.k-discovery']) await needContrast(label, `.swatch${kind}`, 'borderTopColor', '#x-view', 3);
             // An aspect on adds nodes and edges; off takes them away again; every position kept changes what moves; a box can be selected with the keyboard.
+            await needEnds('network, advisor and influence');
             const before = await xNodes();
             await click('#x-aspect-workplace'); await xReady('workplace on');
+            await needEnds('network, with workplaces');
             const during = await xNodes();
             if (!(during > before)) fail(`${label}, explorer network: switching on "where they worked" changed ${before} boxes to ${during}`);
             else pass(`${label}, explorer network: an aspect on, ${before} to ${during} boxes`);
@@ -146,6 +161,30 @@ try {
             await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
             await until(() => evaluate(`document.querySelectorAll('#x-detail li').length > 0`), `${label}, explorer network: Enter selects a box`);
             pass(`${label}, explorer network: Enter on a focused box lists its relations`);
+            // The popup: focusing a box shows the facts of the data, Escape hides it.
+            await evaluate(`document.querySelectorAll('#x-canvas g[data-node-id]')[1].focus()`);
+            await until(() => evaluate(`!document.getElementById('x-tip').hidden && /relations? in the data/.test(document.getElementById('x-tip').textContent)`), `${label}, explorer network: a popup on focus`);
+            if (!(await evaluate(`document.activeElement.getAttribute('aria-describedby') === 'x-tip'`))) fail(`${label}, explorer network: the focused box does not point to its popup`);
+            await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
+            if (!(await evaluate(`document.getElementById('x-tip').hidden`))) fail(`${label}, explorer network: Escape does not hide the popup`);
+            else pass(`${label}, explorer network: a popup on focus, hidden by Escape`);
+                        // Groupings (containers, swimlanes) and the organic drawing: each draws, and its routes meet its boxes.
+            await setValue('x-group', 'employer'); await xReady('grouping as containers');
+            if (!(await evaluate(`document.querySelectorAll('#x-canvas rect[data-container-id]').length > 1`))) fail(`${label}, explorer network: no containers drawn`);
+            await needEnds('network, grouped as containers');
+            await shot(`explorer-network-containers-${tag}`);
+            await setValue('x-group-as', 'lanes'); await xReady('grouping as swimlanes');
+            if (!(await evaluate(`document.querySelectorAll('#x-canvas .lw-lane').length > 1`))) fail(`${label}, explorer network: no swimlanes drawn`);
+            await needEnds('network, grouped as swimlanes');
+            await shot(`explorer-network-lanes-${tag}`);
+            await setValue('x-group', ''); await xReady('no grouping');
+            await evaluate(`(() => { const r = document.querySelector('input[name=x-draw][value=organic]'); r.checked = true; r.dispatchEvent(new Event('change')); })()`);
+            await xReady('organic');
+            if (!/Organic drawing/.test(await xStatus())) fail(`${label}, explorer network: the status does not say the drawing is organic: ${await xStatus()}`);
+            await needEnds('network, organic');
+            await shot(`explorer-network-organic-${tag}`);
+            await evaluate(`(() => { const r = document.querySelector('input[name=x-draw][value=layered]'); r.checked = true; r.dispatchEvent(new Event('change')); })()`);
+            await xReady('layered again');
           }
           if (view === 'lenses') {
             const count = await evaluate(`document.querySelectorAll('#x-controls button').length`);

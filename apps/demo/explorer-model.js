@@ -14,11 +14,47 @@ export function hideSet(aspects, on, compact) {
 }
 
 /** The network view: the whole extract imported once; `filter` then shows the aspects that are on. */
-export const importRequest = (graph, extra = {}) => ({op: 'import', graph, limit: graph.nodes.length, ...extra});
+// WORKAROUND (GAPS.md, "Free direction: routes end off their boxes"): the extract says `auto`, and in a graph of `defaultDirection: "auto"`
+// the engine's scene has routes whose ends lie below their boxes (63 units in a flat graph); the page sends the direction `lr`.
+export const importRequest = (graph, extra = {}, direction = 'lr') => ({op: 'import', graph: {...graph, defaultDirection: direction}, limit: graph.nodes.length, ...extra});
 export const filterRequest = (snapshot, hide) => ({op: 'filter', snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion, hide});
 
+// WORKAROUND (GAPS.md, "Groups by a relation are computed by the host"): the memberships of a grouping are data the host sends in the
+// graph (ADR 0022). The page reads them from one relation's edges: a group per target (an institution, a field, an award) that lists
+// its people. A person in several groups is owned by the first (the order of the groups: the most people first).
+export function membershipsOf(graph, relation) {
+  const label = new Map(graph.nodes.map(n => [n.id, n.label]));
+  const members = new Map();
+  for (const e of graph.edges.filter(x => x.kind === relation)) members.set(e.target, [...(members.get(e.target) ?? []), e.source]);
+  const groups = [...members].sort((a, b) => b[1].length - a[1].length || (a[0] < b[0] ? -1 : 1))
+    .map(([id, who]) => ({id, label: label.get(id), members: [...new Set(who)].sort()}));
+  return {id: relation.replace(/ /g, '-'), label: relation, groups};
+}
+
+/** The network with its people grouped by a relation, as containers or as swimlanes (`as`: `containers` or `lanes`): the whole extract, one import. */
+export function groupedImport(graph, relation, as) {
+  const dimension = membershipsOf(graph, relation);
+  return importRequest({...graph, memberships: {dimensions: [dimension]}}, {options: {groupingPriority: [{by: dimension.id, as}, {by: 'parent'}]}});
+}
+
+// WORKAROUND (GAPS.md, "The organic drawing of the whole extract is slow"): an organic import of all 200 nodes took about 19 seconds
+// in Node, and a `filter` afterwards does not lay it out again. The page sends the nodes and edges of the aspects that are on, which
+// is what `filter` shows, so a change of aspect is a new import (and a new drawing).
+export function aspectGraph(graph, aspects, on) {
+  const edgeKinds = new Set(aspects.filter(a => on.has(a.id)).flatMap(a => a.edgeKinds));
+  const nodeKinds = new Set(['person', ...aspects.filter(a => on.has(a.id)).flatMap(a => a.nodeKinds)]);
+  const kind = new Map(graph.nodes.map(n => [n.id, n.kind]));
+  return {...graph, buses: [], nodes: graph.nodes.filter(n => nodeKinds.has(n.kind)),
+    edges: graph.edges.filter(e => edgeKinds.has(e.kind) && nodeKinds.has(kind.get(e.source)) && nodeKinds.has(kind.get(e.target)))};
+}
+/** The organic (force) drawing of the aspects that are on. */
+export const organicImport = (graph, aspects, on) => {
+  const sub = aspectGraph(graph, aspects, on);
+  return {op: 'import', graph: {...sub, defaultStrategy: 'organic', defaultDirection: 'auto'}, limit: sub.nodes.length};
+};
+
 /** The lineage view: the metro style, the advisor edges as lines (the buses of the extract), everything else hidden. */
-export const lineageImport = graph => importRequest({...graph, defaultStrategy: 'octilinear', defaultRouting: 'straight'}, {options: {busStyle: 'lines', octilinearRefine: true}});
+export const lineageImport = graph => importRequest({...graph, defaultStrategy: 'octilinear', defaultRouting: 'straight'}, {options: {busStyle: 'lines', octilinearRefine: true}}, 'auto');
 
 // WORKAROUND (GAPS.md, "A lens cannot select what it shows"): the lens requests are sent the people and the edges among them
 // only. The engine's lens has no subgraph (ADR 0050 is proposed), and a node of the graph cannot be the group, so the

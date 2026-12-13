@@ -35,6 +35,11 @@ for (const d of datasets) {
   const sha = createHash('sha256').update(bytes).digest('hex');
   if (sha !== d.sha256) throw Error(`dataset ${d.id}: SHA-256 is ${sha}, the record says ${d.sha256}`);
   const graph = JSON.parse(bytes);
+  if (d.sidecar) {
+    if (Object.keys(graph.born).length !== d.entries.born || Object.keys(graph.died).length !== d.entries.died) throw Error(`dataset ${d.id}: counts differ from the record`);
+    writeFileSync(join(out, 'data', d.file), bytes);
+    continue;
+  }
   if (graph.nodes.length !== d.nodes || graph.edges.length !== d.edges) throw Error(`dataset ${d.id}: counts differ from the record`);
   writeFileSync(join(out, 'data', d.file), bytes);
 }

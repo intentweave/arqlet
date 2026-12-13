@@ -35,3 +35,6 @@ SELECT DISTINCT ?p ?t ?tLabel ?n WHERE { VALUES ?p { wd:Q1 wd:Q2 } ?p wdt:P800 ?
 # P61 discovered by
 SELECT DISTINCT ?p ?t ?tLabel ?n WHERE { VALUES ?p { wd:Q1 wd:Q2 } ?t wdt:P61 ?p . ?t wikibase:sitelinks ?n .
   SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } }
+
+# P569 date of birth and P570 date of death (the --years file wikidata-physicists-years.json)
+SELECT ?p ?b ?d WHERE { VALUES ?p { wd:Q1 wd:Q2 } OPTIONAL { ?p wdt:P569 ?b } OPTIONAL { ?p wdt:P570 ?d } }
