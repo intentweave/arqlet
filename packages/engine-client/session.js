@@ -946,7 +946,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
 
     /**
      * Provisional (#497, ADR 0041 step b2): the batch writer of a resident session. `begin({expectedRevision?})` opens a batch
-     * (default: at this session's revision); `write({patch?, payload?})` records writes (all or nothing, nothing is applied
+     * (default: at this session's revision; `maxWrites` and `maxBytes` (#509, provisional) limit the batch: a `write` over a limit
+     * answers `{ok: false, error: 'batchTooLarge', limit, max, wanted, writes, bytes}` and the batch stays as it was);
+     * `write({patch?, payload?})` records writes (all or nothing, nothing is applied
      * yet); `commit({layout?})` applies the net change as one change (one revision, one change-log group) and answers
      * `batch: {committed, startRevision, revision, writes, net}`; `abort()` drops it; `properties(merge)` is the bulk property
      * patch (outside a batch). A commit against a revision other than the one begun at is refused with `stale: true` and the
@@ -954,7 +956,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * (recovery, eviction): the next `write`, `commit` or `abort` answers `lost: true` and nothing of it was applied.
      */
     batch: {
-      begin: ({expectedRevision} = {}) => batchRun('begin', expectedRevision !== undefined ? {expectedRevision} : {}),
+      begin: ({expectedRevision, maxWrites, maxBytes} = {}) => batchRun('begin', {...(expectedRevision !== undefined ? {expectedRevision} : {}),
+        ...(maxWrites !== undefined ? {maxWrites} : {}), ...(maxBytes !== undefined ? {maxBytes} : {})}),
       write: ({patch, payload} = {}) => batchRun('write', {...(patch ? {patch} : {}), ...(payload ? {payload} : {})}),
       commit: ({layout, scene} = {}) => batchRun('commit', {...(layout ? {layout} : {}), ...(scene === false ? {scene: false} : {})}),
       abort: () => batchRun('abort'),

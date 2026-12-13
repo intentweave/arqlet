@@ -19,11 +19,27 @@
 // ) answers every request too, and its answer text must be the same bytes as the WASM engine's answer text (not only the
 // same JSON value); a sequence of session requests is compared the same way. The printed lines and digests do not change.
 import {readFileSync, existsSync} from 'node:fs';
-import {execFileSync} from 'node:child_process';
+import {execFileSync as execFileSyncRaw} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {createEngine} from '../packages/engine-client/wasm-client.js';
 import {loadNativeEngine} from '../packages/node/index.js';
+
+// Every child process gets a timeout (a hung native process once blocked a CI step for 35 minutes, #643): on expiry the
+// last printed line (the case before the hanging one) and the request's start are reported, and the run exits 1.
+const CALL_TIMEOUT_MS = 120000;
+let lastLine = '(none yet)';
+const log = console.log;
+console.log = (...a) => { lastLine = a.join(' '); log(...a); };
+function execFileSync(file, ...rest) {
+  const opts = rest.find(a => a && !Array.isArray(a));
+  try { return execFileSyncRaw(file, ...rest.filter(a => Array.isArray(a)), {...opts, timeout: CALL_TIMEOUT_MS}); }
+  catch (e) {
+    if (e.code !== 'ETIMEDOUT') throw e;
+    console.error(`TIMEOUT after ${CALL_TIMEOUT_MS / 1000} s: ${file} ${rest.filter(Array.isArray).flat().join(' ')}\n  last printed line: ${lastLine}\n  input starts: ${String(opts?.input ?? '').slice(0, 200)}`);
+    process.exit(1);
+  }
+}
 
 const ROOT = new URL('../', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const exe = process.platform === 'win32' ? '.exe' : '';

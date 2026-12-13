@@ -635,6 +635,43 @@ fn a_block_certifies_itself_or_is_refused() {
     assert_eq!(r["block"], 1, "the block that carried the edge");
 }
 
+/// The host's certified out and in counts are checked against the block's edges, self-loops (both ends) and parallel edges included;
+/// the refusal names the block and the first id (in id order) whose counts differ.
+#[test]
+fn a_count_that_disagrees_with_the_block_edges_is_refused_with_its_id() {
+    let g = json!({"nodes": [node("a", None), node("b", None)],
+        "edges": [edge("ab", "k", "a", Some("b")), edge("ab2", "k", "a", Some("b")),
+                  edge("aa", "k", "a", Some("a")), edge("ba", "k", "b", Some("a"))]});
+    let good = one_block(&g, json!(["a", "b"]));
+    assert_eq!(good["counts"]["a"], json!({"out": 3, "in": 2}), "{good}");
+    assert_eq!(good["counts"]["b"], json!({"out": 1, "in": 2}), "{good}");
+    assert_eq!(run_a(vec![good.clone()])["ok"], true);
+    let refused = |counts: Value| {
+        let mut b = good.clone();
+        b["counts"] = counts;
+        let r = run_a(vec![b]);
+        assert_eq!(r["error"], "blockMismatch", "{r}");
+        assert_eq!(r["block"], 0);
+        r["message"].as_str().unwrap_or_default().to_string()
+    };
+    let wrong_out = refused(json!({"a": {"out": 2, "in": 2}, "b": {"out": 1, "in": 2}}));
+    assert!(
+        wrong_out.contains("node a: the host counts 2 out and 2 in, the block carries 3 and 2"),
+        "{wrong_out}"
+    );
+    let wrong_in = refused(json!({"a": {"out": 3, "in": 2}, "b": {"out": 1, "in": 1}}));
+    assert!(
+        wrong_in.contains("node b: the host counts 1 out and 1 in, the block carries 1 and 2"),
+        "{wrong_in}"
+    );
+    // The self-loop counts once as out and once as in: counting it once overall is refused.
+    let loop_once = refused(json!({"a": {"out": 3, "in": 1}, "b": {"out": 1, "in": 2}}));
+    assert!(loop_once.contains("node a:"), "{loop_once}");
+    // Both ids wrong: the first in id order.
+    let both = refused(json!({"a": {"out": 0, "in": 0}, "b": {"out": 0, "in": 0}}));
+    assert!(both.contains("node a:"), "{both}");
+}
+
 #[test]
 fn a_parent_cycle_is_refused_never_walked() {
     let cyclic = json!({"nodes": [node("a", Some("b")), node("b", Some("a"))], "edges": []});
