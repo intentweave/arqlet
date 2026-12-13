@@ -8527,7 +8527,7 @@ fn place(
     let port_offsets: std::cell::RefCell<BTreeMap<(String, bool), f64>> = Default::default();
     let border_orders: std::cell::RefCell<BTreeMap<usize, Vec<id::Id>>> = Default::default();
     let lane_offsets: std::cell::RefCell<BTreeMap<(id::Id, id::Id), f64>> = Default::default();
-    let mut region_capacity_seeds = Vec::new();
+    let region_capacity_seeds: std::cell::RefCell<Vec<_>> = Default::default();
     if flattening.is_empty() {
         let reused = ordering.order(
             parent.unwrap_or("<root>"),
@@ -9666,7 +9666,7 @@ fn place(
                 &physical_track_counts,
                 options.track_spacing,
                 routing_params(options).clearance,
-                &mut region_capacity_seeds,
+                &mut region_capacity_seeds.borrow_mut(),
             );
         }
         (placed, size)
@@ -9707,11 +9707,37 @@ fn place(
         }
         (placed, size)
     };
+    // Both orientations of a free area are arranged, and each leaves what the plan keeps (the port and lane offsets, the
+    // border orders and the capacity seeds) in the variables of this function. Those of the first arrangement are set aside
+    // and put back when it is the one chosen: the plan must describe the drawing that stays, not the one that was tried last.
+    macro_rules! arrange_both {
+        () => {{
+            let lr = arrange(false);
+            let kept = (
+                port_offsets.take(),
+                border_orders.take(),
+                lane_offsets.take(),
+                region_capacity_seeds.take(),
+            );
+            let tb = arrange(true);
+            (lr, tb, kept)
+        }};
+    }
+    macro_rules! restore_if_lr {
+        ($prefer_tb:expr, $kept:expr) => {
+            if !$prefer_tb {
+                let kept = $kept;
+                *port_offsets.borrow_mut() = kept.0;
+                *border_orders.borrow_mut() = kept.1;
+                *lane_offsets.borrow_mut() = kept.2;
+                *region_capacity_seeds.borrow_mut() = kept.3;
+            }
+        };
+    }
     let (placed, size) = match direction_for(graph, parent) {
         Mode::Orientation(orientation) => mirrored(arrange(orientation.vertical()), orientation),
         Mode::Chooser(Chooser::Compact) => {
-            let lr = arrange(false);
-            let tb = arrange(true);
+            let (lr, tb, kept) = arrange_both!();
             let prefer_tb = match options.hybrid_by {
                 // Local compactness objective: area plus a penalty for very long diagrams.
                 HybridCriterion::Compact => {
@@ -9720,6 +9746,7 @@ fn place(
                 }
                 HybridCriterion::EndToEnd => end_to_end(&tb.0) < end_to_end(&lr.0),
             };
+            restore_if_lr!(prefer_tb, kept);
             // The orientation the free direction chose for this area is part of the result: the tree shows it.
             orientations.insert(
                 parent.unwrap_or("<root>").into(),
@@ -9736,9 +9763,9 @@ fn place(
             }
         }
         Mode::Chooser(Chooser::Shortest) => {
-            let lr = arrange(false);
-            let tb = arrange(true);
+            let (lr, tb, kept) = arrange_both!();
             let prefer_tb = end_to_end(&tb.0) < end_to_end(&lr.0);
+            restore_if_lr!(prefer_tb, kept);
             orientations.insert(
                 parent.unwrap_or("<root>").into(),
                 if prefer_tb {
@@ -10060,7 +10087,7 @@ fn place(
         changed.extend(flattening.children.keys().cloned());
     }
     if options.abstract_routing {
-        capacity_seeds.extend(region_capacity_seeds.iter().cloned());
+        capacity_seeds.extend(region_capacity_seeds.borrow().iter().cloned());
     }
     if let Some(input) = region_input {
         let area = parent.unwrap_or("<root>");
@@ -10071,7 +10098,7 @@ fn place(
                 boxes: placed.clone(),
                 size,
                 plan: plans.get(area).expect("realized hierarchical area").clone(),
-                capacity_seeds: region_capacity_seeds,
+                capacity_seeds: region_capacity_seeds.take(),
                 orientation: match direction_for(graph, parent) {
                     Mode::Chooser(_) => orientations.get(area).copied(),
                     _ => None,
