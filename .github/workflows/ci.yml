@@ -54,6 +54,8 @@ jobs:
           node-version: '24'
       # The release check (#120): every version of a release agrees (it reads CHANGELOG.md).
       - run: node --test tools/release-check.test.mjs
+      # Changelog fragments (changes/unreleased/): well named and well formed; the tool that collects them at a release.
+      - run: node tools/changelog.mjs --check && node --test tools/changelog.test.mjs
   rust-test:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
