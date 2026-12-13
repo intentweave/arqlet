@@ -18,6 +18,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   request's `options` over them key by key. Scopes below 1,000 members and whole-graph imports are unchanged
   (the default fingerprints are identical). The threshold and the budget are provisional and to be checked against real data.
 
+- **`GraphRead::indexed()`; the query index reads the columns of a compact graph** (ADR 0048 stage 2, PR 3 part b; provisional). A new
+  defaulted method `fn indexed(&self) -> bool { false }` says that the column methods (`ends`, `parent_of`, `node_id_str`, ...) answer in
+  O(1); `CompactGraph` returns `true` and `&T`, `Arc` and `Box` forward it. `ModelIndex::new`, `apply_patch` and `apply_appended` use the
+  columns when it is `true` (no `Node` or `Edge` is decoded) and the tables as before when it is `false`, so flat graphs are
+  unchanged (a graph with a repeated node id reads through its edges in both cases). Building the index over a compact graph of 100,000
+  nodes and 300,000 edges took 1.5 to 2.9 s before and 65 to 226 ms now (loaded Apple M3). No answer changes. **Upgrading:** nothing
+  for an implementer of `GraphRead` (the method has a default); one that keeps O(1) columns overrides `indexed` to say so.
 - **Lens expression: `order: degree` leaves unresolved edges out; `sceneWithDemand` (ADR 0050, provisional).** The degree of a
   candidate counts the edges as stored (parallel edges each, a self-loop once) and no longer counts an edge without a target or to an
   id the store lacks, so an expression that orders by degree can take its members in another order than before (an expression without
