@@ -12,7 +12,7 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   stays on the per-run cache (the merged row is made per run), and so does every other store (the defaults answer `None`). Rows,
   their order, errors and the steps counted are unchanged (`crates/query-model/tests/csr.rs`: random graphs with parallel edges,
   self-loops, cycles and unresolved edges, and after random patches, against the per-run cache and a fresh index). Measurements:
-  `benchmarks/results/query-csr-20261213.md` (anchored typed walks about 40 % faster, whole-graph two-hop counts about 6 % slower).
+  `benchmarks/results/query-csr-20261213.md` (anchored typed walks 20 to 30 % fewer instructions and about 40 % faster, whole-graph two-hop counts neutral in time and 8 to 9 % more instructions; storing the far end in the rows was tried and dropped).
   **Upgrading:** nothing for an implementer of `GraphStore`; a wrapper that forwards the seeks should forward these two as well.
 - **`GraphRead::indexed()`; the query index reads the columns of a compact graph** (ADR 0048 stage 2, PR 3 part b; provisional). A new
   defaulted method `fn indexed(&self) -> bool { false }` says that the column methods (`ends`, `parent_of`, `node_id_str`, ...) answer in

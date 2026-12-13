@@ -220,13 +220,47 @@ fn patches(graph: &J, rng: &mut u64, serial: &mut usize) -> J {
             "source": s, "target": t}),
         );
     }
-    json!({"nodes": [{"id": fresh, "kind": "k1", "label": "x"}], "edges": edges})
+    // Edges that stay get a new source, a new target, or both: the far end kept in the rows of the other end changes too.
+    let moved: Vec<&J> = graph["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["target"].as_str().is_some_and(|t| t != "ghost"))
+        .collect();
+    let mut changes = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..1 + next(rng) % 3 {
+        let e = moved[next(rng) as usize % moved.len()];
+        let id = e["id"].as_str().unwrap().to_string();
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let mut c = json!({"id": id});
+        match next(rng) % 3 {
+            0 => c["source"] = json!(pick(rng)),
+            1 => c["target"] = json!(pick(rng)),
+            _ => {
+                c["source"] = json!(pick(rng));
+                c["target"] = json!(pick(rng));
+            }
+        }
+        changes.push(c);
+    }
+    json!({"nodes": [{"id": fresh, "kind": "k1", "label": "x"}], "edges": edges, "changeEdges": changes})
 }
 
 fn applied(graph: &J, patch: &J) -> J {
     let mut nodes = graph["nodes"].as_array().unwrap().clone();
     let mut edges = graph["edges"].as_array().unwrap().clone();
     nodes.extend(patch["nodes"].as_array().unwrap().iter().cloned());
+    for c in patch["changeEdges"].as_array().unwrap() {
+        let e = edges.iter_mut().find(|e| e["id"] == c["id"]).unwrap();
+        for k in ["source", "target"] {
+            if let Some(v) = c.get(k) {
+                e[k] = v.clone();
+            }
+        }
+    }
     edges.extend(patch["edges"].as_array().unwrap().iter().cloned());
     json!({"nodes": nodes, "edges": edges})
 }
@@ -234,6 +268,7 @@ fn applied(graph: &J, patch: &J) -> J {
 #[test]
 fn rows_of_an_index_carried_over_patches_give_the_answers_of_the_per_run_cache() {
     let mut answered = 0;
+    let mut carried = 0;
     let mut serial = 0;
     for seed in 0..12u64 {
         let mut rng = 500 + seed;
@@ -246,8 +281,9 @@ fn rows_of_an_index_carried_over_patches_give_the_answers_of_the_per_run_cache()
             let next_json = applied(&json, &patch);
             let next: Box<Graph> = Box::new(serde_json::from_value(next_json.clone()).unwrap());
             let parsed: GraphPatch = serde_json::from_value(patch).unwrap();
-            if index.apply_patch(&graph, &next, &parsed).is_err() {
-                index = ModelIndex::new(&next);
+            match index.apply_patch(&graph, &next, &parsed) {
+                Ok(_) => carried += 1,
+                Err(_) => index = ModelIndex::new(&next),
             }
             let fresh = ModelIndex::new(&next);
             answered += compare(&next, &index, &fresh, &format!("seed {seed} step {step}"));
@@ -256,6 +292,10 @@ fn rows_of_an_index_carried_over_patches_give_the_answers_of_the_per_run_cache()
         }
     }
     assert!(answered > 500, "only {answered} queries gave rows");
+    assert!(
+        carried > 40,
+        "only {carried} of 72 patches were carried over"
+    );
 }
 
 #[test]

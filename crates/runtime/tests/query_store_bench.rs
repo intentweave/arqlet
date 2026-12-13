@@ -704,7 +704,12 @@ fn query_traversal_bench() {
             ),
         ];
         println!("nodes {n}:");
+        // `QS_ONLY=text` runs the queries whose name contains the text (one process per query, for instruction counts).
+        let only = std::env::var("QS_ONLY").unwrap_or_default();
         for (name, q) in queries {
+            if !name.contains(&only) {
+                continue;
+            }
             let request = json!({"op": "query", "query": q});
             let warm = s.run_value(&request);
             assert_eq!(warm["ok"], true, "{name}: {warm}");
