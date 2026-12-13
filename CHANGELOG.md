@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **A view's descriptor normalizes commuting edits** (#425; provisional). A run of `direction`s of a view is reduced to the last one per
+  container, a run of `toggle`s of containers that do not contain one another to the nodes toggled an odd number of times (only
+  where a toggle draws from the state alone: no `visibleNodeBudget` or `localToggle`, and with `localToggleAuto` (the default) only in a
+  selection too small for its rule to ever continue the drawing), both in the order of
+  their ids. A toggle, a direction or any other edit ends the run of the others. So
+  `toggle d0, toggle d1, toggle d0` and `toggle d1`, or `toggle d0, toggle d1` and `toggle d1, toggle d0`, give one `viewKey` and
+  one cached view instead of two. Toggles of nested containers, a toggle and a direction, and every other edit keep their order. No answer changes except the
+  `viewKey` (and the `descriptor`'s `edits`) of a view with more than one toggle or direction. **Compatibility:** a `viewKey` that a host stored from an earlier version for such a view is no longer the key the same edits reach now: `openView({viewKey})` finds no view (a miss, as for any unknown key), and `openView({descriptor, viewKey})` with the stored pair is refused (`The viewKey … is not that of the descriptor`); the stored descriptor without the key opens the view and gives the new key. Keys of views with at most one edit, or only edits of one kind already in the sorted order, are unchanged.
+
 - **A session without an engine session reuses clusters only when the detection options are the same** (#265). `createOverviewSession`
   (non-resident) took `communityAlgorithm` and `communityResolution` out of its decision to continue on the last clusters, which the
   engine's hierarchy key includes; a request that changed only one continued as if the clusters were the same. It is now refused as
