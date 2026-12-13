@@ -3158,6 +3158,7 @@ impl EngineSession {
             Some("intent") => {
                 Ok(json!({"ok": true, "intent": crate::history::intent_of(self.current()?)}))
             }
+            Some("toggle") if crate::toggle_carry::wants(v) => self.toggle_carry_op(v, with_scene),
             Some(
                 "direction" | "strategy" | "routing" | "move" | "add" | "toggle" | "reveal"
                 | "filter" | "configure" | "port" | "settle" | "pin" | "restore" | "shape"
@@ -4030,6 +4031,38 @@ impl EngineSession {
                     .carry(held, self.snapshot.as_ref(), &patch, &self.content);
             }
             Err(_) => self.query_cache.clear(),
+        }
+        Ok(answer)
+    }
+
+    /// Provisional (#727): a `toggle` that keeps the places (`start`) or sets many containers (`containers`) on the session's view;
+    /// the answer is the summary of an edit and, with `start.carry`, the report of what it did to the places.
+    fn toggle_carry_op(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
+        let current = self.current()?;
+        let mut v = v.clone();
+        if v["expectedRevision"].is_null() {
+            v["expectedRevision"] = json!(current.revision);
+        }
+        if v["expectedLayoutVersion"].is_null() {
+            v["expectedLayoutVersion"] = json!(current.layout_version);
+        }
+        // As `edit_inner` (#248): the toggle works on the session's snapshot itself, not on a copy; a refusal gives it back.
+        let columns = self.columns.take();
+        let mut snapshot = self.snapshot.take().ok_or("The session has no view yet")?;
+        let (after, report) = match crate::toggle_carry::run(&mut snapshot, &v) {
+            Ok(done) => done,
+            Err(e) => {
+                self.snapshot = SnapSlot::from(snapshot);
+                self.columns = columns;
+                return Err(e);
+            }
+        };
+        drop(snapshot);
+        self.snapshot.set(after);
+        self.pending = None;
+        let mut answer = self.summary(with_scene)?;
+        if let (Some(report), Some(map)) = (report, answer.as_object_mut()) {
+            crate::toggle_carry::insert_report(map, report);
         }
         Ok(answer)
     }

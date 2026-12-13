@@ -52,6 +52,9 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `layout-command` and `server.py`, graph import in binary (stage 2).
 ### Fixed
 
+- **`options.hidden` of an import or `configure` refuses a key the filter does not know (#710).** As `filter` does for `hide`
+  (`ok: false`, the key named, the accepted ones listed: `nodeKinds`, `nodes`, `edgeKinds`, `compact`), instead of ignoring it.
+  Only requests are checked: a snapshot or bookmark that holds a hidden set loads as before.
 - **A line of the overview that merges edges names them (#731, provisional).** With `leafShape: "box"` the overview draws one
   line per ordered pair of nodes; `edgeWeight` added the edges up, but the
   line kept only the first edge's kind and the answer did not say which edges it stood for, so edges of different kinds between

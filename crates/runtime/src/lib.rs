@@ -46,6 +46,7 @@ pub mod settle;
 pub mod shared_sessions;
 pub mod shared_views;
 mod subgraph;
+mod toggle_carry;
 pub mod trace;
 pub mod views;
 
@@ -143,8 +144,25 @@ pub const MAX_VIEW_LIMIT: usize = 10_000;
 /// is exhausted before the limit, the neighbourhood of the next most connected node, until the limit is reached. A
 /// graph whose nodes form one component is selected exactly as before. Ancestors of the selected nodes are added after.
 /// The layout options an import starts from: the defaults, with the keys of `patch` set (as `configure` sets them).
+/// #710: a key of `options.hidden` in a request that the filter does not know is refused (as `filter` refuses it), not left out.
+/// Only requests are checked: a stored snapshot or bookmark is read as it was.
+pub(crate) fn check_hidden_keys(options: &serde_json::Value) -> Result<(), String> {
+    let known = ["nodeKinds", "nodes", "edgeKinds", "compact"];
+    match options
+        .get("hidden")
+        .and_then(|h| h.as_object())
+        .and_then(|h| h.keys().find(|k| !known.contains(&k.as_str())))
+    {
+        Some(key) => Err(format!(
+            "options: hidden has no key {key:?} (nodeKinds, nodes, edgeKinds, compact)"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The layout options of a JSON object of overrides over the defaults. Used by the import operation and the bench tool.
 pub fn options_from_patch(patch: &serde_json::Value) -> Result<LayoutOptions, String> {
+    check_hidden_keys(patch)?;
     let mut merged = serde_json::to_value(LayoutOptions::default()).map_err(|e| e.to_string())?;
     for (key, value) in patch.as_object().ok_or("Options must be an object")? {
         merged[key] = value.clone();
@@ -2762,23 +2780,20 @@ fn view_options(
     }
     options
 }
-/// Change only view state. Hidden nodes and original edge endpoints remain canonical.
-pub fn toggle_container(
+/// What a toggle starts from: the view's source graph (with communities, those too) and the snapshot carrying the structure
+/// found for it, so the view below does not compute it again. Stale and incompatible snapshots are refused.
+fn toggle_base(
     snapshot: &Snapshot,
     expected: u64,
     layout: u64,
-    id: &str,
-) -> Result<Snapshot, String> {
+) -> Result<(std::sync::Arc<Graph>, std::borrow::Cow<'_, Snapshot>), String> {
     if snapshot.schema_version != 1 || snapshot.engine_version != arqlet_model::ENGINE_VERSION {
         return Err("Incompatible snapshot".into());
     }
     if snapshot.revision != expected || snapshot.layout_version != layout {
         return Err("Stale view request".into());
     }
-    // The view's containers: with communities, those too. The structure found here is handed on, so the view below does
-    // not compute it again.
     let (source, kept, _) = structure_of(snapshot, &snapshot.options)?;
-    let primed;
     let snapshot = match &kept {
         Some(kept)
             if !snapshot
@@ -2786,17 +2801,46 @@ pub fn toggle_container(
                 .as_ref()
                 .is_some_and(|s| std::sync::Arc::ptr_eq(s, kept)) =>
         {
-            primed = Snapshot {
+            std::borrow::Cow::Owned(Snapshot {
                 structure: Some(kept.clone()),
                 ..snapshot.clone()
-            };
-            &primed
+            })
         }
-        _ => snapshot,
+        _ => std::borrow::Cow::Borrowed(snapshot),
     };
+    Ok((source, snapshot))
+}
+
+/// Provisional (#727): the refusal of a toggle of a lane. Lanes (`groupingPriority` `render: lanes`) are bands, not nodes of the
+/// view: `id` names one (its dimension or one of its groups) or it does not.
+fn lane_refusal(source: &Graph, options: &LayoutOptions, id: &str) -> Option<String> {
+    options
+        .grouping_priority
+        .iter()
+        .filter(|c| c.render == arqlet_model::GroupingRendering::Lanes)
+        .filter_map(|c| source.memberships.dimension(&c.by))
+        .find(|d| d.id == id || d.groups.iter().any(|g| g.id == id))
+        .map(|d| {
+            format!(
+                "{id} is a lane of {} (groupingPriority as: lanes): lanes are bands, not containers, and cannot be collapsed yet",
+                d.id
+            )
+        })
+}
+
+/// Change only view state. Hidden nodes and original edge endpoints remain canonical.
+pub fn toggle_container(
+    snapshot: &Snapshot,
+    expected: u64,
+    layout: u64,
+    id: &str,
+) -> Result<Snapshot, String> {
+    let (source, snapshot) = toggle_base(snapshot, expected, layout)?;
+    let snapshot: &Snapshot = &snapshot;
     let source = source.as_ref();
     if !snapshot.graph.nodes.iter().any(|n| n.id == id) {
-        return Err("Container is not visible".into());
+        return Err(lane_refusal(source, &snapshot.options, id)
+            .unwrap_or_else(|| "Container is not visible".into()));
     }
     if !source
         .nodes
@@ -2830,6 +2874,104 @@ pub fn toggle_container(
         Vec::new()
     };
     relayout_collapsed(snapshot, &options, collapsed, &opened)
+}
+
+/// Provisional (#727): which containers a batch toggle names.
+pub(crate) enum ContainerSet {
+    /// Every container the view shows (open ones to collapse, closed ones to expand).
+    All,
+    /// The containers of the view at one depth (top level containers are at depth 0).
+    Depth(usize),
+    /// The containers named, in order; each must be shown by the view.
+    Ids(Vec<String>),
+}
+
+/// Provisional (#727, ADR 0049 addendum A5): collapses (`collapse`) or expands the containers of `set` in one layout. A container
+/// already in the state asked for is left as it is, and nothing to do answers the snapshot as it was. The view is the same as
+/// after toggling the shown ones of the set one by one (the deepest first to collapse, the outermost first to expand), except for a
+/// container shown in part (`LayoutOptions::partial`): the batch opens it whole, one toggle of its rest opens only the rest. Expanding
+/// `All` opens every container, also those a closed one hides.
+pub(crate) fn toggle_containers(
+    snapshot: &Snapshot,
+    expected: u64,
+    layout: u64,
+    set: &ContainerSet,
+    collapse: bool,
+) -> Result<Snapshot, String> {
+    let (source, snapshot) = toggle_base(snapshot, expected, layout)?;
+    let snapshot: &Snapshot = &snapshot;
+    let source = source.as_ref();
+    let parent: BTreeMap<&str, Option<&str>> = source
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    let containers: BTreeSet<&str> = parent.values().flatten().copied().collect();
+    let depth = |id: &str| {
+        let mut depth = 0usize;
+        let mut at = parent.get(id).copied().flatten();
+        while let Some(p) = at {
+            depth += 1;
+            at = parent.get(p).copied().flatten();
+        }
+        depth
+    };
+    let shown: BTreeSet<&str> = snapshot.graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    let mut chosen: Vec<&str> = match set {
+        ContainerSet::Ids(ids) => {
+            for id in ids {
+                if !shown.contains(id.as_str()) {
+                    return Err(lane_refusal(source, &snapshot.options, id)
+                        .unwrap_or_else(|| format!("Container {id} is not visible")));
+                }
+                if !containers.contains(id.as_str()) {
+                    return Err(format!("{id} is not a container"));
+                }
+            }
+            ids.iter().map(String::as_str).collect()
+        }
+        ContainerSet::All | ContainerSet::Depth(_) => source
+            .nodes
+            .iter()
+            .map(|n| n.id.as_str())
+            .filter(|id| containers.contains(id) && shown.contains(id))
+            .filter(|id| match set {
+                ContainerSet::Depth(d) => depth(id) == *d,
+                _ => true,
+            })
+            .collect(),
+    };
+    let mut seen = BTreeSet::new();
+    chosen.retain(|id| seen.insert(*id));
+    let before: BTreeSet<String> = snapshot.collapsed_ids.iter().cloned().collect();
+    let mut collapsed = before.clone();
+    let mut options = snapshot.options.clone();
+    let mut opened = Vec::new();
+    if !collapse && matches!(set, ContainerSet::All) {
+        opened = collapsed
+            .iter()
+            .filter(|id| shown.contains(id.as_str()))
+            .cloned()
+            .collect();
+        collapsed.clear();
+        options.partial.clear();
+    } else {
+        for id in chosen {
+            // A container toggled as a whole is shown whole when it opens again (as `toggle_container`).
+            if options.partial.remove(id).is_some() {
+                collapsed.remove(&format!("{}{id}", arqlet_layout::communities::REST_PREFIX));
+            }
+            if collapse {
+                collapsed.insert(id.to_string());
+            } else if collapsed.remove(id) {
+                opened.push(id.to_string());
+            }
+        }
+    }
+    if collapsed == before && options.partial == snapshot.options.partial {
+        return Ok(snapshot.clone());
+    }
+    relayout_collapsed(snapshot, &options, collapsed.into_iter().collect(), &opened)
 }
 
 /// Provisional (ADR 0037, #440): whether `localToggleAuto` makes this toggle try the local path: the option is on, `localToggle` is
@@ -2875,6 +3017,12 @@ fn validated_structure(kept: &std::sync::Arc<ViewStructure>) -> std::sync::Arc<V
         base: kept.base.as_ref().map(validated_structure),
         cache: kept.cache.clone(),
     })
+}
+
+thread_local! {
+    /// Provisional (#727): set while a `toggle` that asked for `start.carry` runs (`toggle_carry`), so that a layout that continues
+    /// the earlier one without a note of its own says so. Never set for any other request: the default answers are unchanged.
+    pub(crate) static CARRY_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The view with `collapsed` as its collapsed containers, `opened` the ones that were expanded (`toggle`, `reveal`).
@@ -3014,7 +3162,14 @@ fn relayout_collapsed(
             }
         }
     } else if local {
-        attempt(opened, &options)?
+        let mut laid = attempt(opened, &options)?;
+        // Provisional (#727): a request that asked to keep the places (`toggle_carry`) is told that this layout continued the
+        // earlier one (only the opened area and those above it were laid out again, under `visibleNodeBudget`).
+        if CARRY_ASKED.with(std::cell::Cell::get) {
+            laid.layout_diagnostics
+                .push("Local toggle: incremental layout of the opened area".to_string());
+        }
+        laid
     } else {
         arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?
     };
@@ -3701,6 +3856,7 @@ pub fn configure_snapshot(
         }
         return recompute_with(snapshot, &options);
     }
+    check_hidden_keys(patch)?;
     // Any option change outside a config set makes the options custom: the preset identity no longer holds.
     options.config_id = None;
     if let Some(name) = patch.get("preset").and_then(|p| p.as_str()) {
@@ -6380,6 +6536,19 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
             Ok(v) => lens_render::lens_response(&v).to_string(),
             Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
         };
+    }
+    // Provisional (#727): a `toggle` that keeps the places (`start`) or sets many containers (`containers`).
+    if (input.contains("\"start\"") || input.contains("\"containers\""))
+        && protocol::peek_op_early(input).as_deref() == Some("toggle")
+        // As a top-level key (a node id or a property of that name does not count).
+        && (protocol::peek_field(input, "containers").is_some()
+            || protocol::peek_field(input, "start").is_some_and(|s| !s.is_null()))
+    {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(input) {
+            if toggle_carry::wants(&v) {
+                return toggle_carry::response(&v).to_string();
+            }
+        }
     }
     // Provisional (ADR 0024, C3): the estimate reads the request it estimates in one pass, beside the protocol.
     if estimate::is_estimate(input) {

@@ -702,14 +702,14 @@ pub(crate) fn carry_of(v: &Value) -> Result<(Carry, f64), String> {
 /// What a toggle did to the places: ids that kept their position (within the tolerance), ids that moved, and those that appeared
 /// or went.
 pub(crate) struct Report {
-    kept: Vec<String>,
-    moved: Vec<Value>,
-    added: Vec<String>,
-    removed: Vec<String>,
-    declined: Option<String>,
+    pub(crate) kept: Vec<String>,
+    pub(crate) moved: Vec<Value>,
+    pub(crate) added: Vec<String>,
+    pub(crate) removed: Vec<String>,
+    pub(crate) declined: Option<String>,
 }
 
-fn places(snapshot: &Snapshot) -> Result<BTreeMap<String, (f64, f64)>, String> {
+pub(crate) fn places(snapshot: &Snapshot) -> Result<BTreeMap<String, (f64, f64)>, String> {
     let scene = crate::filter::scene_of(snapshot)?;
     Ok(scene
         .nodes

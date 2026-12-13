@@ -569,7 +569,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       // Provisional (ADR 0039): the change a `queryWrite` describes, its counters and what it removes.
       ...(answer.change !== undefined ? {change: answer.change, counters: answer.counters, removed: answer.removed, applied: answer.applied} : {}),
       // Provisional (#349): an import whose view is a selection says what it keeps and leaves out.
-      ...(answer.kept !== undefined ? {kept: answer.kept, dropped: answer.dropped} : {}),
+      ...(answer.kept !== undefined ? {kept: answer.kept, ...(answer.dropped !== undefined ? {dropped: answer.dropped} : {})} : {}),
+      // Provisional (#727): what a `toggle` with `start.carry` says it did to the places (only the keys the answer has).
+      ...Object.fromEntries(['moved', 'added', 'removed', 'declined'].filter(k => answer[k] !== undefined).map(k => [k, answer[k]])),
       // Provisional (#497): what a `batch` request answers (the commit's net change, the open batch's counts).
       ...(answer.batch !== undefined ? {batch: answer.batch} : {}),
       // Provisional (#448, ADR 0043): what `openScope` (with `open`) and `expandScope` answer besides the state.
@@ -690,6 +692,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     }, init);
   };
   const change = request => enqueue(() => send(request));
+  // Provisional (#727): `{carry}` of a toggle is the request's `start.carry` (`true`, `'required'` or `{tolerance}`).
+  const carryStart = options => (options?.carry === undefined ? {} : {start: {carry: options.carry}});
 
   const collapsed = id => (snapshot?.collapsedIds ?? []).includes(id);
   // Toggles `id` only when it is not yet in the wanted state, decided and sent in one step.
@@ -871,7 +875,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     isCollapsed: collapsed,
 
     /** Collapses or expands container `id`. */
-    toggle(id) { return change({op: 'toggle', nodeId: id}); },
+    toggle(id, options) { return change({op: 'toggle', nodeId: id, ...carryStart(options)}); },
+
+    /** Provisional (#727): collapses or expands many containers in one layout: `containers` is `'all'`, `{depth}` or a list of ids. */
+    toggleContainers(containers, to, options) { return change({op: 'toggle', containers, to, ...carryStart(options)}); },
 
     /** Expands container `id`; `{ok: true, unchanged: true}` when it is open already. */
     expand(id) { return ensure(id, false); },
