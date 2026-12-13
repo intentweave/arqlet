@@ -1115,7 +1115,8 @@ export interface Session {
   /** Provisional: opens the groups that hold `nodeIds`; with `partial` (default true) only as far as needed. */
   reveal(nodeIds: string[], init?: {partial?: boolean}): Promise<SessionResult>;
   /** Provisional: hides nodes by kind or id (with what they hold) and edges by kind, keeping the place of the rest, or
-   * (`compact: true`) laying the view out again without them; `hide` replaces what was hidden before, `{}` shows everything. */
+   * (`compact: true`) laying the view out again without them; `hide` replaces what was hidden before, `{}` shows everything.
+   * `dropOrphans: true` (#709) also hides the nodes that lost their last visible edge through the hide. */
   filter(hide?: Hidden): Promise<SessionResult>;
   /** The scene of the current snapshot, computed once per snapshot. Throws the engine's error. */
   /**

@@ -241,6 +241,21 @@ const marked = {op: 'compactBookmark', snapshot: abstract, selection: {nodeId: a
 const bookmarked = JSON.parse(execFileSync(native, {input: JSON.stringify(marked), maxBuffer: 1 << 30}).toString());
 if (!bookmarked.ok) { console.error(`compactBookmark: ${bookmarked.error}`); process.exit(1); }
 requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark', snapshot: abstract, text: bookmarked.text}]);
+// Hiding that drops the nodes it left without an edge (#709, provisional `dropOrphans`), by edge kind and by node, with and
+// without compacting, and a value that is not a boolean refused; natively and in WASM the same.
+{
+  const node = (id, kind) => ({id, kind, label: id});
+  const edge = (id, kind, source, target) => ({id, kind, source, target});
+  const people = {nodes: [node('p0', 'P'), node('p1', 'P'), node('p2', 'P'), node('p3', 'P'), node('a0', 'A'), node('a1', 'A')],
+    edges: [edge('adv', 'advisor', 'p0', 'p1'), edge('w0', 'award', 'p0', 'a0'), edge('w1', 'award', 'p1', 'a0'), edge('w2', 'award', 'p2', 'a1')]};
+  const opened = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: people, limit: 100}), maxBuffer: 1 << 30}).toString()).snapshot;
+  const hide = h => ({op: 'filter', snapshot: opened, expectedRevision: opened.revision, expectedLayoutVersion: opened.layoutVersion, hide: h});
+  requests.push(['filter drop orphans by edge kind', hide({edgeKinds: ['award'], dropOrphans: true})],
+    ['filter drop orphans by edge kind, compact', hide({edgeKinds: ['award'], dropOrphans: true, compact: true})],
+    ['filter drop orphans by node', hide({nodes: ['a0'], dropOrphans: true})],
+    ['filter edge kind without drop orphans', hide({edgeKinds: ['award']})],
+    ['filter drop orphans refused value', hide({edgeKinds: ['award'], dropOrphans: 'yes'})]);
+}
 // A lens rendered layered (ADR 0049 addendum, #726, provisional): the people lens with groups by workplace (a group is a node, a
 // person with two employers has a reference), then nested by award, and a toggle that keeps the places; natively and in WASM the same.
 {
@@ -253,6 +268,26 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['lens nested by institution and award', {op: 'lens', graph: people, lens: nested}],
     ['lens toggle with carry', {op: 'lens', snapshot: opened.snapshot, toggle: 'i1', revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
     ['lens refused strategy', {op: 'lens', graph: people, lens: {...byInstitution, render: {strategy: 'organic', as: 'containers'}}}]);
+  // Step 2: lanes (one lane per group, references in the further lanes), collapse in one request (all, depth, a list), and a switch
+  // of the filter or the grouping with carry; a lane is not collapsed yet (#727).
+  const lanes = {...byInstitution, render: {strategy: 'layered', as: 'lanes'}};
+  const lanesOpened = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'lens', graph: people, lens: lanes}), maxBuffer: 1 << 30}).toString());
+  if (!lanesOpened.ok) { console.error(`lens lanes: ${lanesOpened.error}`); process.exit(1); }
+  const batch = (opened, containers, to) => ({op: 'lens', snapshot: opened.snapshot, containers, to, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}});
+  const edit = (opened, toggle) => ({op: 'lens', snapshot: opened.snapshot, toggle, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}});
+  requests.push(['lens lanes by institution', {op: 'lens', graph: people, lens: lanes}],
+    ['lens lanes by kind', {op: 'lens', graph: people, lens: {grouping: [{by: 'kind'}], render: {strategy: 'layered', as: 'lanes'}}}],
+    ['lens lanes with two grouping steps refused', {op: 'lens', graph: people, lens: {...nested, render: {strategy: 'layered', as: 'lanes'}}}],
+    ['lens lane collapse refused', edit(lanesOpened, 'i1')],
+    ['lens collapse all', batch(opened, 'all', 'collapsed')],
+    ['lens expand all', batch(opened, 'all', 'expanded')],
+    ['lens collapse by depth', batch(opened, {depth: 0}, 'collapsed')],
+    ['lens collapse a list', batch(opened, ['i2', 'i1'], 'collapsed')],
+    ['lens collapse refused list', batch(opened, ['i1', 'p1'], 'collapsed')],
+    ['lens switch the filter with carry', {op: 'lens', graph: people, lens: {...byInstitution, filter: {}}, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: {tolerance: 1}}}],
+    ['lens switch the grouping with carry', {op: 'lens', graph: people, lens: nested, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
+    ['lens switch to lanes declined', {op: 'lens', graph: people, lens: lanes, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
+    ['lens switch to lanes refused when carry is required', {op: 'lens', graph: people, lens: lanes, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: 'required'}}]);
 }
 // Partial graphs (#448, provisional): the demand of `openScope`, the blocks of the in-memory reference adapter, and the scope
 // resolved from them (members, stubs, boundary edges), on a hierarchical graph with cycles; natively and in WASM the same.
@@ -606,6 +641,8 @@ if (node) {
     // #726: the lens view of the session's graph (groups by kind), and a toggle of one of its groups that keeps the places.
     {op: 'lens', lens: {grouping: [{by: 'kind'}], render: {strategy: 'layered', as: 'containers'}}},
     {op: 'lens', toggle: `kind:${mixed.nodes[0].kind}`, start: {carry: true}},
+    {op: 'lens', containers: 'all', to: 'expanded', start: {carry: true}},
+    {op: 'lens', lens: {grouping: [{by: 'kind'}], render: {strategy: 'layered', as: 'lanes'}}, start: {carry: true}},
     // An import ends the lens view although it starts the revision again at 0: the toggle of the old view is refused.
     {op: 'import', graph: mixed, limit: 200},
     refusal({op: 'lens', toggle: `kind:${mixed.nodes[0].kind}`, revision: 0, lensVersion: 1}),

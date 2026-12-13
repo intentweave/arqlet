@@ -284,9 +284,25 @@ fn hide(snapshot: &Snapshot, scene: &mut Scene) -> Result<(), String> {
         .iter()
         .map(|n| (n.id.as_str(), n.kind.as_str()))
         .collect();
-    let named: BTreeSet<&str> = hidden.nodes.iter().map(String::as_str).collect();
+    let mut named: BTreeSet<&str> = hidden.nodes.iter().map(String::as_str).collect();
     let kinds: BTreeSet<&str> = hidden.node_kinds.iter().map(String::as_str).collect();
     let edge_kinds: BTreeSet<&str> = hidden.edge_kinds.iter().map(String::as_str).collect();
+    if hidden.drop_orphans {
+        // (#709) The nodes that lost their last visible edge are named like the hidden ones (a node is no edge kind).
+        let named_now = &named;
+        let gone = |id: &str| {
+            let mut at = Some(id);
+            while let Some(x) = at {
+                if named_now.contains(x) || kind.get(x).is_some_and(|k| kinds.contains(k)) {
+                    return true;
+                }
+                at = parent.get(x).copied().flatten();
+            }
+            false
+        };
+        let orphans = orphans(&canonical.edges, &edge_kinds, gone);
+        named.extend(orphans);
+    }
     // A node is hidden when it or a container above it is named or of a hidden kind.
     let is_hidden = |id: &str| {
         let mut at = Some(id);
@@ -494,8 +510,15 @@ pub(crate) fn without_hidden(view: &arqlet_model::Graph, hidden: &Hidden) -> arq
         }
         false
     };
+    let orphans = if hidden.drop_orphans {
+        let edge_kinds: BTreeSet<&str> = hidden.edge_kinds.iter().map(String::as_str).collect();
+        orphans(&view.edges, &edge_kinds, gone)
+    } else {
+        BTreeSet::new()
+    };
     let mut out = view.clone();
-    out.nodes.retain(|n| !gone(&n.id));
+    out.nodes
+        .retain(|n| !gone(&n.id) && !orphans.contains(n.id.as_str()));
     let kept: BTreeSet<String> = out.nodes.iter().map(|n| n.id.clone()).collect();
     out.edges.retain(|e| {
         !hidden.edge_kinds.contains(&e.kind)
@@ -510,4 +533,30 @@ pub(crate) fn without_hidden(view: &arqlet_model::Graph, hidden: &Hidden) -> arq
     }
     out.buses.retain(|b| !b.edges.is_empty());
     out
+}
+
+/// (#709) The nodes that had an edge and have no visible one left: every edge to a node for which `gone` holds or of a hidden
+/// kind counts as hidden. A node that never had an edge is not among them; a self-loop of a visible kind keeps its node.
+fn orphans<'a>(
+    edges: &'a [arqlet_model::Edge],
+    hidden_kinds: &BTreeSet<&str>,
+    gone: impl Fn(&str) -> bool,
+) -> BTreeSet<&'a str> {
+    let mut had: BTreeSet<&str> = BTreeSet::new();
+    let mut has: BTreeSet<&str> = BTreeSet::new();
+    for edge in edges {
+        let Some(target) = edge.target.as_deref() else {
+            continue;
+        };
+        had.insert(edge.source.as_str());
+        had.insert(target);
+        if !hidden_kinds.contains(edge.kind.as_str()) && !gone(&edge.source) && !gone(target) {
+            has.insert(edge.source.as_str());
+            has.insert(target);
+        }
+    }
+    had.difference(&has)
+        .copied()
+        .filter(|id| !gone(id))
+        .collect()
 }

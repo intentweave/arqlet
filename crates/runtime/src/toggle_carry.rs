@@ -20,7 +20,7 @@ pub(crate) fn wants(v: &Value) -> bool {
     v.get("containers").is_some() || v.get("start").is_some_and(|s| !s.is_null())
 }
 
-fn set_of(v: &Value) -> Result<Option<(ContainerSet, bool)>, String> {
+pub(crate) fn set_of(v: &Value) -> Result<Option<(ContainerSet, bool)>, String> {
     let Some(containers) = v.get("containers") else {
         return Ok(None);
     };
