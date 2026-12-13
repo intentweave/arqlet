@@ -34,7 +34,7 @@ pub fn query_response(v: &Value) -> Value {
             // Provisional (ADR 0044, 8a): a snapshot of a scope session with `demand: {structure: true}`.
             match snapshot.partial.as_ref() {
                 Some(partial) if wants_structure(v) => {
-                    query_scoped(&snapshot, content.as_ref(), partial, v)
+                    query_scoped(&snapshot, content.as_ref(), None, partial, v)
                 }
                 _ => query_on(&snapshot, content.as_ref(), v),
             }
@@ -127,6 +127,9 @@ pub struct QueryCache {
     /// (a patch drops the rows and may ask for a recount), for the shared reads of a `query`; settled like the tree.
     lazy_ignored: std::sync::OnceLock<(usize, u64)>,
     lazy_rows: std::sync::OnceLock<std::sync::Arc<RowMaps>>,
+    /// Provisional (ADR 0049 section 3): the nodes and edges whose properties the last query of a session with a payload budget read
+    /// (only the exclusive way records them), for the session to take (`take_payload_reads`).
+    payload_reads: (Vec<String>, Vec<String>),
     /// One builder of `lazy` at a time (the others wait for it, and only they).
     building: std::sync::Mutex<()>,
     /// Builds made into `lazy`, added to `stats.builds`.
@@ -433,6 +436,12 @@ impl QueryCache {
     /// What the cache holds: `kept`, else what a shared reader built into `lazy` (#491).
     fn kept_ref(&self) -> Option<&Kept> {
         self.kept.as_ref().or_else(|| self.lazy.get())
+    }
+
+    /// Provisional (ADR 0049 section 3): the nodes and edges whose properties the last query read, taken (sorted; only for a session
+    /// with a payload budget, otherwise empty).
+    pub fn take_payload_reads(&mut self) -> (Vec<String>, Vec<String>) {
+        std::mem::take(&mut self.payload_reads)
     }
 
     /// Takes what a shared reader built into `kept`; every `&mut` use of `kept` starts with it.
@@ -1509,6 +1518,7 @@ pub fn wants_structure(v: &Value) -> bool {
 pub fn query_scoped(
     _: &Snapshot,
     _: Option<&Content>,
+    _: Option<&mut QueryCache>,
     _: &arqlet_model::PartialScope,
     _: &Value,
 ) -> Result<Value, String> {
@@ -1523,10 +1533,20 @@ pub fn query_scoped(
 pub fn query_scoped(
     snapshot: &Snapshot,
     content: Option<&Content>,
+    cache: Option<&mut QueryCache>,
     partial: &arqlet_model::PartialScope,
     v: &Value,
 ) -> Result<Value, String> {
-    answer_on(snapshot, content, None, None, v, false, None, Some(partial))
+    answer_on(
+        snapshot,
+        content,
+        cache,
+        None,
+        v,
+        false,
+        None,
+        Some(partial),
+    )
 }
 
 /// `query_on` for a session: the store's index is kept in `cache` and reused while the session does not clear it (#318).
@@ -1587,7 +1607,7 @@ fn answer_on(
     use arqlet_query_model::{value_of, NodeOrder, PayloadSource};
     use std::cell::{Cell as Counter, RefCell};
     use std::cmp::Ordering;
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::{BTreeMap, HashMap, HashSet};
 
     /// The session's content as a payload, read by the position of the node or edge in the graph (the content row is found
     /// through `rows`, or by id when there is none). A value the query layer has no type for (an integer beyond `i64`) reads as
@@ -1598,6 +1618,9 @@ fn answer_on(
         rows: Option<&'a RowMaps>,
         /// The property indexes of the session's cache, taken for the run and given back after it.
         orders: RefCell<HashMap<String, OrderEntry>>,
+        /// Provisional (ADR 0049 section 3): the nodes and edges the run read a property of, when the session has a payload budget
+        /// (`None`: not recorded).
+        reads: Option<RefCell<(HashSet<String>, HashSet<String>)>>,
     }
     impl ContentSource<'_> {
         /// The row of the node or edge at `position` (named `id`), if it has one.
@@ -1852,9 +1875,21 @@ fn answer_on(
                 .is_some_and(|l| l.column_covers(nodes, key, kinds))
         }
         fn node_known(&self, id: &str, kind: &str, key: &str) -> bool {
+            if let Some(reads) = &self.reads {
+                let mut reads = reads.borrow_mut();
+                if !reads.0.contains(id) {
+                    reads.0.insert(id.to_string());
+                }
+            }
             self.content.is_none_or(|c| c.known(true, id, kind, key))
         }
         fn edge_known(&self, id: &str, kind: &str, key: &str) -> bool {
+            if let Some(reads) = &self.reads {
+                let mut reads = reads.borrow_mut();
+                if !reads.1.contains(id) {
+                    reads.1.insert(id.to_string());
+                }
+            }
             self.content.is_none_or(|c| c.known(false, id, kind, key))
         }
         fn node_property(&self, id: &str, key: &str) -> Cell {
@@ -1950,9 +1985,23 @@ fn answer_on(
         skipped: &skipped,
         rows: None,
         orders: RefCell::new(HashMap::new()),
+        reads: (scope.is_some() && content.is_some_and(|c| c.payload_budget().is_some()))
+            .then(Default::default),
     };
     if let Some(partial) = scope {
-        return scoped_answer(snapshot, partial, &plain, &skipped, v);
+        let answer = scoped_answer(snapshot, partial, &plain, &skipped, v);
+        // A session with a payload budget stamps what the answer read (the scoped way has no cache to leave them in: the caller
+        // takes them from the answer's `payloadReads`).
+        if let (Some(reads), Some(cache)) = (plain.reads, cache) {
+            let (nodes, edges) = reads.into_inner();
+            let sorted = |set: HashSet<String>| {
+                let mut list: Vec<String> = set.into_iter().collect();
+                list.sort_unstable();
+                list
+            };
+            cache.payload_reads = (sorted(nodes), sorted(edges));
+        }
+        return answer;
     }
     let outcome = match cache {
         None => match shared {
@@ -1971,7 +2020,10 @@ fn answer_on(
             Some(cache) => {
                 let revision = content.map_or(0, |c| c.revision);
                 let exclusive = || Err::<(), String>(NEEDS_EXCLUSIVE.into());
-                if cache.is_stale(graph, snapshot) {
+                // The reads of a session with a payload budget are recorded, in the order of the requests (ADR 0049 section 3).
+                if cache.is_stale(graph, snapshot)
+                    || content.is_some_and(|c| c.payload_budget().is_some())
+                {
                     exclusive()?;
                 }
                 let kept = cache.kept_ref().ok_or(NEEDS_EXCLUSIVE)?;
@@ -2006,6 +2058,7 @@ fn answer_on(
                     skipped: &skipped,
                     rows,
                     orders: RefCell::new(orders),
+                    reads: None,
                 };
                 let result = if write {
                     written(arqlet_query_json::write_indexed_stoppable(
@@ -2080,6 +2133,9 @@ fn answer_on(
                 skipped: &skipped,
                 rows: kept.rows.as_deref(),
                 orders: RefCell::new(std::mem::take(&mut kept.orders)),
+                reads: content
+                    .is_some_and(|c| c.payload_budget().is_some())
+                    .then(Default::default),
             };
             let result = if write {
                 written(arqlet_query_json::write_indexed_stoppable(
@@ -2102,6 +2158,15 @@ fn answer_on(
             };
             let orders = source.orders.into_inner();
             kept.orders = orders;
+            if let Some(reads) = source.reads {
+                let (nodes, edges) = reads.into_inner();
+                let sorted = |set: HashSet<String>| {
+                    let mut list: Vec<String> = set.into_iter().collect();
+                    list.sort_unstable();
+                    list
+                };
+                cache.payload_reads = (sorted(nodes), sorted(edges));
+            }
             result?
         }
     };
@@ -2196,6 +2261,18 @@ fn scoped_answer(
         }
         fn key_reads_cleanly(&self, key: &str) -> bool {
             self.inner.key_reads_cleanly(key)
+        }
+        fn on_demand(&self) -> bool {
+            self.inner.on_demand()
+        }
+        fn column_loaded(&self, nodes: bool, key: &str, kinds: Option<&BTreeSet<String>>) -> bool {
+            self.inner.column_loaded(nodes, key, kinds)
+        }
+        fn node_known(&self, id: &str, kind: &str, key: &str) -> bool {
+            self.inner.node_known(id, kind, key)
+        }
+        fn edge_known(&self, id: &str, kind: &str, key: &str) -> bool {
+            self.inner.edge_known(id, kind, key)
         }
         fn unknown(
             &self,

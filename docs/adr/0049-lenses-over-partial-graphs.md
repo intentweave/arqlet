@@ -115,6 +115,32 @@ If the structure is large, lens latency is the load time of the structure. It mu
 - **Revisions as overlays.** A revision is a base plus overlays with stable keys (ADR 0041 and the mapping of ADR 0042). A payload
   cache per revision is one more overlay on the same pattern, not a second mechanism.
 
+**First slice built: the payload budget (provisional, #647).**
+
+- **Where.** `payloadBudget` of `openScope` with `open: true` (also `loaded: {payloadBudget}` of a `payload`): a whole number of
+  bytes, at least 1; absent means unbounded and nothing is serialized or changed. It lives in the content's marks (`Loaded`), so a
+  `content` answer with marks carries it. A budget makes the session load its payload on demand; a `payload` that says what it
+  loaded (`loaded`) is accepted on a scope session as a cache fill, a plain write is still refused.
+- **Counted.** In the portable model of `Side::model_bytes` (#590): per row 48 bytes and the id, per present cell 16 bytes, the key
+  and the length of the value's text, per key with a value a column header of 48 bytes and the key. Not the heap (it differs between
+  native and WASM), not the marks. An element weighs its row without headers (`Side::row_model_bytes`).
+- **Order.** After each `query` answer with rows (a demand answer changes nothing, so the loop of a query is never evicted under
+  itself), the elements the answer read get the newest stamp of a counter; then the oldest go until the total is within the budget:
+  by stamp, never read first (stamp 0), then nodes before edges, then id. No clock, no hash order, no threads: the same on every
+  platform. A session with a budget reads exclusively (no shared readers), so the order of the requests is the order of the stamps.
+  Stamps are not serialized: a content taken over starts with equal ages.
+- **What eviction does.** One payload change `{evict: {nodes, edges}}` (logged, replayable): all properties of those elements go and
+  they leave `loaded` (rows, id marks; a whole-column or kind mark gets them as exceptions), so a read demands them again. The
+  structure, its revision and the layout are not touched. The content revision counts the change.
+- **An answer over the budget.** An answer that reads more payload than the budget keeps is still answered (the run is done);
+  its elements are evicted right after, oldest stamp first with ties by id, so the next identical query demands them again. Reads
+  through range or ordered filters are stamped like the others: a session that loads on demand uses no property index.
+- **Reported.** `memory` has `payload: {bytes, budget, evicted: {nodes, edges}}` beside `parts` (the portable bytes; `parts.content`
+  is the heap and already in `total`). Between a host's load and the next answer the payload may exceed the budget; after each
+  answer with rows it does not.
+- **Not yet:** a payload revision of its own (an overlay on the pattern of ADR 0041), reads by `details` and `find`, a scope query
+  with `demand: {structure: true}` (its payload source does not forward the demand yet), eviction by lens, and a bound on the marks.
+
 ### 4. Queries continue in the store, not by reloading
 
 A query that runs out of resident structure returns a token (built). Today the host loads blocks and the engine repeats the query

@@ -98,6 +98,7 @@ struct Neighbourhood {
 }
 
 /// Step 5a: a containment scope, the root and its descendants (down to `depth` levels below the root when given).
+#[derive(Clone)]
 struct Subtree {
     root: String,
     depth: Option<usize>,
@@ -114,6 +115,82 @@ enum Scope {
     Neighbourhood(Neighbourhood),
     Subtree(Subtree),
     Labels(Labels),
+    Expression(Expression),
+}
+
+/// Provisional (ADR 0050, step 1): a subgraph as a seed set plus an expansion rule (`{kind: "expression", seeds, expand?}`).
+/// The neighbourhood and the subtree scope are rewritten into it (`Scope::as_expression`) and resolved by the same code.
+#[derive(Clone)]
+struct Expression {
+    seeds: Seeds,
+    expand: Option<Expand>,
+}
+
+#[derive(Clone)]
+enum Seeds {
+    /// The anchors of a neighbourhood scope, as the rewrite of it (ADR 0050 section 3). Never the seeds of an `Expression` scope and
+    /// never spelled in a request (section 2: an id list is a query); the ids of a query seed reach the resolver as `seed_ids`.
+    Ids(Vec<String>),
+    Subtree(Subtree),
+    /// The nodes of a query over the session's graph (`column` when the query returns several columns).
+    Query {
+        query: String,
+        params: Value,
+        column: Option<String>,
+    },
+}
+
+/// The closed list of ADR 0050 section 1 (`property` orders need the property demand, #278: not in step 1).
+#[derive(Clone)]
+struct Expand {
+    hops: usize,
+    direction: Direction,
+    edge_types: Option<BTreeSet<String>>,
+    node_kinds: Option<BTreeSet<String>>,
+    order: Option<Order>,
+    limit: Option<usize>,
+}
+
+#[derive(Clone)]
+struct Order {
+    by: OrderBy,
+    descending: bool,
+}
+
+#[derive(Clone)]
+enum OrderBy {
+    /// Provisional: the number of distinct edges in the candidate's adjacency, of every kind and direction (a self-loop once; an
+    /// edge without a target or to a missing id counts). `edgeTypes` and `direction` of the rule do not narrow it. The ADR's
+    /// certified `counts` may replace this definition.
+    Degree,
+    /// The `weight` (1 when left out) of the edges that lead to the candidate: the best of them in the order's direction.
+    EdgeWeight,
+}
+
+impl Scope {
+    /// The scope as an expression, for the kinds that are rewrites of it (ADR 0050 section 3). Labels is not one yet: its anchors
+    /// are members only when they are of the kinds and its kind lists are demanded as lists, which the form does not say.
+    fn as_expression(&self) -> Option<Expression> {
+        match self {
+            Scope::Neighbourhood(n) => Some(Expression {
+                seeds: Seeds::Ids(n.anchors.clone()),
+                expand: Some(Expand {
+                    hops: n.hops,
+                    direction: n.direction,
+                    edge_types: n.edge_types.clone(),
+                    node_kinds: None,
+                    order: None,
+                    limit: None,
+                }),
+            }),
+            Scope::Subtree(t) => Some(Expression {
+                seeds: Seeds::Subtree(t.clone()),
+                expand: None,
+            }),
+            Scope::Expression(e) => Some(e.clone()),
+            Scope::Labels(_) => None,
+        }
+    }
 }
 
 fn refusal(code: &str, message: String) -> Value {
@@ -146,11 +223,266 @@ fn parse_scope(scope: &Value) -> Result<Scope, Value> {
             }))
         }
         Some("labels") => parse_labels(scope).map(Scope::Labels),
+        Some("expression") => parse_expression(scope),
         Some(other) => Err(bad(&format!(
-            "scope kind {other:?} is not supported yet (only \"neighbourhood\", \"subtree\" and \"labels\")"
+            "scope kind {other:?} is not supported yet (only \"neighbourhood\", \"subtree\", \"labels\" and \"expression\")"
         ))),
         None => Err(bad("a scope needs a kind")),
     }
+}
+/// Provisional (ADR 0050, step 1): `{kind: "expression", seeds, expand?}`. The keys are a closed list and an unknown one is refused
+/// (nothing is guessed). Seeds are one of `subtree` (with `depth`) and `query` (with `params`, `column`); `community` and `search`
+/// are later steps and say so. A subtree without `expand` is the subtree scope itself (the same session, the same answer).
+fn parse_expression(scope: &Value) -> Result<Scope, Value> {
+    let bad = |m: &str| refusal("scope", m.to_string());
+    let only = |v: &Value, keys: &[&str], what: &str| -> Result<(), Value> {
+        match v
+            .as_object()
+            .and_then(|m| m.keys().find(|k| !keys.contains(&k.as_str())))
+        {
+            Some(k) => Err(bad(&format!(
+                "{what} has no key {k:?} ({})",
+                keys.join(", ")
+            ))),
+            None => Ok(()),
+        }
+    };
+    only(scope, &["kind", "seeds", "expand"], "an expression scope")?;
+    let seeds = scope
+        .get("seeds")
+        .filter(|s| s.is_object())
+        .ok_or_else(|| bad("an expression scope needs seeds (an object)"))?;
+    let seeds = if seeds.get("subtree").is_some() {
+        only(seeds, &["subtree", "depth"], "a subtree seed")?;
+        let root = seeds["subtree"]
+            .as_str()
+            .ok_or_else(|| bad("a subtree seed needs a root (a node id)"))?;
+        let depth = match seeds.get("depth") {
+            None | Some(Value::Null) => None,
+            Some(d) => {
+                let d = d
+                    .as_u64()
+                    .ok_or_else(|| bad("depth must be a whole number"))?;
+                if d > MAX_DEPTH {
+                    return Err(bad(&format!("depth over the limit of {MAX_DEPTH}")));
+                }
+                Some(d as usize)
+            }
+        };
+        Seeds::Subtree(Subtree {
+            root: root.to_string(),
+            depth,
+        })
+    } else if seeds.get("query").is_some() {
+        only(seeds, &["query", "params", "column"], "a query seed")?;
+        let query = seeds["query"]
+            .as_str()
+            .filter(|q| !q.trim().is_empty())
+            .ok_or_else(|| bad("a query seed needs the query text"))?;
+        let params = match seeds.get("params") {
+            None | Some(Value::Null) => json!({}),
+            Some(p) if p.is_object() => p.clone(),
+            Some(_) => return Err(bad("params must be an object")),
+        };
+        let column = match seeds.get("column") {
+            None | Some(Value::Null) => None,
+            Some(c) => Some(
+                c.as_str()
+                    .ok_or_else(|| bad("column must be a string"))?
+                    .to_string(),
+            ),
+        };
+        Seeds::Query {
+            query: query.to_string(),
+            params,
+            column,
+        }
+    } else {
+        return Err(bad(
+            "seeds is one of subtree and query (community and search seeds are not supported yet)",
+        ));
+    };
+    let expand = match scope.get("expand") {
+        None | Some(Value::Null) => None,
+        Some(e) => Some(parse_expand(e)?),
+    };
+    Ok(match (seeds, expand) {
+        (Seeds::Subtree(t), None) => Scope::Subtree(t),
+        (seeds, expand) => Scope::Expression(Expression { seeds, expand }),
+    })
+}
+
+fn parse_expand(e: &Value) -> Result<Expand, Value> {
+    let bad = |m: &str| refusal("scope", m.to_string());
+    let map = e
+        .as_object()
+        .ok_or_else(|| bad("expand must be an object"))?;
+    if let Some(k) = map.keys().find(|k| {
+        ![
+            "hops",
+            "direction",
+            "edgeTypes",
+            "nodeKinds",
+            "order",
+            "limit",
+        ]
+        .contains(&k.as_str())
+    }) {
+        return Err(bad(&format!(
+            "expand has no key {k:?} (hops, direction, edgeTypes, nodeKinds, order, limit)"
+        )));
+    }
+    let present = |k: &str| map.get(k).filter(|v| !v.is_null());
+    let hops = match present("hops") {
+        None => 1,
+        Some(h) => h
+            .as_u64()
+            .ok_or_else(|| bad("hops must be a whole number"))?,
+    };
+    if hops > MAX_HOPS {
+        return Err(bad(&format!("hops over the limit of {MAX_HOPS}")));
+    }
+    let direction = match present("direction").map(Value::as_str) {
+        None | Some(Some("both")) => Direction::Both,
+        Some(Some("out")) => Direction::Out,
+        Some(Some("in")) => Direction::In,
+        Some(_) => return Err(bad("direction must be out, in or both")),
+    };
+    let strings = |k: &str| -> Result<Option<BTreeSet<String>>, Value> {
+        present(k)
+            .map(|t| {
+                t.as_array()
+                    .and_then(|l| {
+                        l.iter()
+                            .map(|x| x.as_str().map(str::to_string))
+                            .collect::<Option<BTreeSet<_>>>()
+                    })
+                    .ok_or_else(|| bad(&format!("{k} must be a list of strings")))
+            })
+            .transpose()
+    };
+    let order = match present("order") {
+        None => None,
+        Some(o) => {
+            let m = o
+                .as_object()
+                .filter(|m| m.len() == 2 && m.contains_key("by") && m.contains_key("dir"))
+                .ok_or_else(|| bad("order is {by, dir}"))?;
+            let descending = match m["dir"].as_str() {
+                Some("asc") => false,
+                Some("desc") => true,
+                _ => return Err(bad("order.dir must be asc or desc")),
+            };
+            let by = match &m["by"] {
+                Value::String(s) if s == "degree" => OrderBy::Degree,
+                Value::Object(b) if b.len() == 1 && b.get("edgeProperty") == Some(&json!("weight")) => {
+                    OrderBy::EdgeWeight
+                }
+                Value::Object(b)
+                    if b.len() == 1 && (b.contains_key("property") || b.contains_key("edgeProperty")) =>
+                {
+                    return Err(bad(
+                        "order by a property needs the property demand (#278) and is not supported yet; blocks carry the degree and the weight of an edge ({edgeProperty: \"weight\"})",
+                    ))
+                }
+                _ => {
+                    return Err(bad(
+                        "order.by is \"degree\", {property: key} or {edgeProperty: key}",
+                    ))
+                }
+            };
+            Some(Order { by, descending })
+        }
+    };
+    let limit = match present("limit") {
+        None => None,
+        Some(l) => Some(
+            usize::try_from(
+                l.as_u64()
+                    .ok_or_else(|| bad("limit must be a whole number"))?,
+            )
+            .map_err(|_| bad("limit is too large"))?,
+        ),
+    };
+    Ok(Expand {
+        hops: hops as usize,
+        direction,
+        edge_types: strings("edgeTypes")?,
+        node_kinds: strings("nodeKinds")?,
+        order,
+        limit,
+    })
+}
+
+/// The canonical form of an expression (sorted sets, defaults omitted; an `expand` that is given stays, even as `{}`: absent means
+/// no expansion, `{}` one hop).
+fn canonical_expression(x: &Expression) -> Value {
+    let seeds = match &x.seeds {
+        Seeds::Subtree(t) => {
+            let mut s = json!({"subtree": t.root});
+            if let Some(d) = t.depth {
+                s["depth"] = json!(d);
+            }
+            s
+        }
+        Seeds::Query {
+            query,
+            params,
+            column,
+        } => {
+            let mut s = json!({"query": query});
+            if params.as_object().is_some_and(|m| !m.is_empty()) {
+                s["params"] = params.clone();
+            }
+            if let Some(c) = column {
+                s["column"] = json!(c);
+            }
+            s
+        }
+        // The rewrite of a neighbourhood keeps its own canonical form; it is never an `Expression` scope.
+        Seeds::Ids(_) => unreachable!("an expression scope is never seeded by ids"),
+    };
+    let mut v = json!({"kind": "expression", "seeds": seeds});
+    if let Some(e) = &x.expand {
+        let mut m = json!({});
+        if e.hops != 1 {
+            m["hops"] = json!(e.hops);
+        }
+        match e.direction {
+            Direction::Out => m["direction"] = json!("out"),
+            Direction::In => m["direction"] = json!("in"),
+            Direction::Both => {}
+        }
+        if let Some(t) = &e.edge_types {
+            m["edgeTypes"] = json!(t);
+        }
+        if let Some(t) = &e.node_kinds {
+            m["nodeKinds"] = json!(t);
+        }
+        if let Some(o) = &e.order {
+            let by = match o.by {
+                OrderBy::Degree => json!("degree"),
+                OrderBy::EdgeWeight => json!({"edgeProperty": "weight"}),
+            };
+            m["order"] = json!({"by": by, "dir": if o.descending { "desc" } else { "asc" }});
+        }
+        if let Some(l) = e.limit {
+            m["limit"] = json!(l);
+        }
+        v["expand"] = m;
+    }
+    v
+}
+
+/// A hash of the canonical expression (FNV-1a in `u64`, 16 hex digits, the same on every platform): what a token of a paged
+/// evaluation carries, as the query's token carries the hash of the query (ADR 0050 section 5).
+fn expression_hash(canonical: &Value) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in canonical.to_string().bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }
 
 /// `{kind: "labels", kinds: [..], anchors?: [..], hops?}` (step 5b). Other keys are refused (nothing is guessed): a labels scope
@@ -261,6 +593,7 @@ fn parse_neighbourhood(scope: &Value) -> Result<Neighbourhood, Value> {
 fn canonical(s: &Scope) -> Value {
     let s = match s {
         Scope::Neighbourhood(n) => n,
+        Scope::Expression(x) => return canonical_expression(x),
         Scope::Labels(l) => {
             let mut v = json!({"kind": "labels", "kinds": l.kinds});
             if let Some(a) = &l.anchors {
@@ -814,16 +1147,33 @@ fn parse_blocks(v: &Value) -> Result<Vec<Block>, Value> {
     serde_json::from_value(b.clone()).map_err(|e| malformed(e.to_string()))
 }
 
+/// The query of the seeds of an `expression` scope, as `(query, params, column)`: what a session runs over its own graph to know the
+/// seed ids. `None` for every other scope, and for a scope that does not parse (`open_scope` reports that).
+pub(crate) fn query_seed(scope: &Value) -> Option<(String, Value, Option<String>)> {
+    match parse_scope(scope) {
+        Ok(Scope::Expression(Expression {
+            seeds:
+                Seeds::Query {
+                    query,
+                    params,
+                    column,
+                },
+            ..
+        })) => Some((query, params, column)),
+        _ => None,
+    }
+}
+
 /// `openScope`: the members, stubs and boundary edges of a neighbourhood scope, or the demand for the blocks it still needs.
 pub fn open_scope_response(v: &Value) -> Value {
-    open_scope_capped(v, &Cap::default())
+    open_scope_capped(v, &Cap::default(), None)
 }
 
 /// `openScope` with the bounds of a session: the same answer, but a scope whose member count is known to exceed a bound is refused
 /// as soon as the blocks in hand show it (`viewLimit`, `budget`: `wanted` is the count known then, `atLeast: true`), before the
 /// traversal asks for the next round.
-pub(crate) fn open_scope_capped(v: &Value, cap: &Cap) -> Value {
-    match open_scope(v, cap) {
+pub(crate) fn open_scope_capped(v: &Value, cap: &Cap, seed_ids: Option<&[String]>) -> Value {
+    match open_scope(v, cap, seed_ids) {
         Ok(v) | Err(v) => v,
     }
 }
@@ -859,7 +1209,23 @@ impl Cap {
     }
 }
 
-fn open_scope(v: &Value, cap: &Cap) -> Result<Value, Value> {
+/// What the resolver found: the members (the value is the level they were reached at) and, when the rule had a `limit`, what it did.
+struct Resolved {
+    depth: BTreeMap<String, usize>,
+    bound: Option<Bound>,
+}
+
+/// ADR 0050 section 5: the limit of a rule, whether it was reached, and how many candidates of the level that it cut were not taken.
+/// A bound that cut is not an incomplete graph: the members are exact for the rule.
+struct Bound {
+    limit: usize,
+    reached: bool,
+    left: usize,
+}
+
+/// The members of a query seed, from the session: `seed_ids` (made by `EngineSession::open_scope`). A request that has none for
+/// its query seed (a stateless `openScope`) is refused: the query needs a graph to read.
+fn open_scope(v: &Value, cap: &Cap, seed_ids: Option<&[String]>) -> Result<Value, Value> {
     let scope = parse_scope(&v["scope"])?;
     let round = v["round"].as_u64().unwrap_or(0);
     let max_demand = v["maxDemand"].as_u64().map_or(DEFAULT_MAX_DEMAND, |m| {
@@ -869,47 +1235,102 @@ fn open_scope(v: &Value, cap: &Cap) -> Result<Value, Value> {
     let mut revision = v.get("revision").filter(|r| !r.is_null()).cloned();
     let loaded = load_blocks(&blocks, &mut revision)?;
 
-    let depth: BTreeMap<String, usize> = match &scope {
-        Scope::Neighbourhood(scope) => {
-            traverse_neighbourhood(scope, &loaded, round, max_demand, cap)?
-        }
-        Scope::Subtree(t) => traverse_subtree(t, &loaded, round, max_demand, cap)?,
-        Scope::Labels(l) => traverse_labels(l, &loaded, round, max_demand, cap)?,
+    let resolved = match scope.as_expression() {
+        // The neighbourhood, the subtree and the expression go through one resolver (ADR 0050 section 3).
+        Some(expression) => resolve(&expression, seed_ids, &loaded, round, max_demand, cap)?,
+        None => match &scope {
+            Scope::Labels(l) => Resolved {
+                depth: traverse_labels(l, &loaded, round, max_demand, cap)?,
+                bound: None,
+            },
+            _ => unreachable!("every other kind is an expression"),
+        },
     };
-    open_scope_from(&scope, &loaded, depth, revision, round)
+    open_scope_from(&scope, &loaded, resolved, revision, round)
 }
 
-/// The traversal of a neighbourhood: one depth per round. The adjacency of every member is needed (to know its boundary), the
-/// far ends of the members at depth < hops are the next depth.
-fn traverse_neighbourhood(
-    scope: &Neighbourhood,
+/// The demand for the adjacency of `missing` (ascending ids), or the refusal of one over `max_demand`.
+fn adjacency_demand(
+    missing: Vec<String>,
+    children: bool,
+    round: u64,
+    max_demand: usize,
+) -> Result<(), Value> {
+    if missing.is_empty() {
+        return Ok(());
+    }
+    if missing.len() > max_demand {
+        return Err(json!({"ok": false, "error": "demandTooLarge",
+            "message": "the demand is over the limit; nothing is loaded",
+            "demandSize": missing.len(), "maxDemand": max_demand}));
+    }
+    let mut block = json!({"on": "adjacency", "ids": missing, "direction": "both"});
+    if children {
+        block["children"] = json!(true);
+    }
+    Err(json!({"ok": false, "error": "demand",
+        "demand": {"blocks": [block], "round": round.saturating_add(1)},
+        "demandSize": missing.len()}))
+}
+
+/// Provisional (ADR 0050 section 1, step 1): the members of an expression, one level per round.
+///
+/// 1. The seeds: ids as given; a subtree level by level (the adjacency and the certified children of each level are demanded).
+/// 2. The expansion (`expand`; without it, no hops): the adjacency of the members of a level is needed (to know the boundary), then
+///    the candidates are the nodes one allowed edge away that are not members yet and are of `nodeKinds`; with an `order` they are
+///    sorted by it, ties by id, and with a `limit` only the first of them are taken. A candidate that is not taken is not expanded
+///    from. With `order: degree` the adjacency of the candidates is demanded first, as the degree is read from it.
+///
+/// The members are a function of the structure and the expression only: blocks in any order give the same answer.
+fn resolve(
+    x: &Expression,
+    seed_ids: Option<&[String]>,
     loaded: &Loaded,
     round: u64,
     max_demand: usize,
     cap: &Cap,
-) -> Result<BTreeMap<String, usize>, Value> {
+) -> Result<Resolved, Value> {
     let mut depth: BTreeMap<String, usize> = BTreeMap::new();
-    let mut frontier: Vec<String> = scope.anchors.clone();
-    for a in &frontier {
-        depth.insert(a.clone(), 0);
+    match &x.seeds {
+        Seeds::Ids(ids) => depth.extend(ids.iter().map(|id| (id.clone(), 0))),
+        Seeds::Query { .. } => {
+            let ids = seed_ids.ok_or_else(|| {
+                refusal(
+                    "scope",
+                    "a query seed is read from the graph of a session: open the scope in a session (`open: true`) that holds the graph to query".into(),
+                )
+            })?;
+            if ids.is_empty() {
+                return Err(refusal(
+                    "emptySeeds",
+                    "the query of the seeds returned no node".into(),
+                ));
+            }
+            depth.extend(ids.iter().map(|id| (id.clone(), 0)));
+        }
+        Seeds::Subtree(t) => depth = resolve_subtree(t, loaded, round, max_demand, cap)?,
     }
-    for d in 0..=scope.hops {
+    let seeded_by_ids = !matches!(x.seeds, Seeds::Subtree(_));
+    let plain = Expand {
+        hops: 0,
+        direction: Direction::Both,
+        edge_types: None,
+        node_kinds: None,
+        order: None,
+        limit: None,
+    };
+    let rule = x.expand.as_ref().unwrap_or(&plain);
+    let mut frontier: Vec<String> = depth.keys().cloned().collect();
+    let mut taken = 0usize;
+    let mut left = 0usize;
+    for d in 0..=rule.hops {
         let missing: Vec<String> = frontier
             .iter()
             .filter(|id| !loaded.adjacency.contains_key(*id))
             .cloned()
             .collect();
-        if !missing.is_empty() {
-            if missing.len() > max_demand {
-                return Err(json!({"ok": false, "error": "demandTooLarge",
-                    "message": "the demand is over the limit; nothing is loaded",
-                    "demandSize": missing.len(), "maxDemand": max_demand}));
-            }
-            return Err(json!({"ok": false, "error": "demand",
-                "demand": {"blocks": [{"on": "adjacency", "ids": missing, "direction": "both"}], "round": round.saturating_add(1)},
-                "demandSize": missing.len()}));
-        }
-        if d == 0 {
+        adjacency_demand(missing, false, round, max_demand)?;
+        if d == 0 && seeded_by_ids {
             if let Some(a) = frontier.iter().find(|a| !loaded.nodes.contains_key(*a)) {
                 return Err(refusal(
                     "unknownAnchor",
@@ -917,47 +1338,107 @@ fn traverse_neighbourhood(
                 ));
             }
         }
-        if d == scope.hops {
+        // A level that was cut ends the expansion (its members' adjacency was demanded above).
+        if d == rule.hops || left > 0 {
             break;
         }
-        let mut next: BTreeSet<String> = BTreeSet::new();
+        // The candidates, each with the best weight of the edges that lead to it from the frontier.
+        let mut candidates: BTreeMap<String, u32> = BTreeMap::new();
+        let ascending = rule.order.as_ref().is_some_and(|o| !o.descending);
         for id in &frontier {
             for eid in &loaded.adjacency[id] {
                 let e = &loaded.edges[eid];
-                if scope
+                if rule
                     .edge_types
                     .as_ref()
                     .is_some_and(|t| !t.contains(&e.kind))
                 {
                     continue;
                 }
-                let mut other = |o: Option<&str>| {
+                let mut reach = |o: Option<&str>| {
                     if let Some(o) = o {
-                        if loaded.nodes.contains_key(o) && !depth.contains_key(o) {
-                            next.insert(o.to_string());
+                        let kind_ok = |n: &Node| {
+                            rule.node_kinds
+                                .as_ref()
+                                .is_none_or(|kinds| kinds.contains(&n.kind))
+                        };
+                        if loaded.nodes.get(o).is_some_and(kind_ok) && !depth.contains_key(o) {
+                            let w = e.count().min(u32::MAX as usize) as u32;
+                            candidates
+                                .entry(o.to_string())
+                                .and_modify(|b| {
+                                    *b = if ascending { (*b).min(w) } else { (*b).max(w) }
+                                })
+                                .or_insert(w);
                         }
                     }
                 };
-                if e.source == *id && scope.direction != Direction::In {
-                    other(e.target.as_deref());
+                if e.source == *id && rule.direction != Direction::In {
+                    reach(e.target.as_deref());
                 }
-                if e.target.as_deref() == Some(id.as_str()) && scope.direction != Direction::Out {
-                    other(Some(e.source.as_str()));
+                if e.target.as_deref() == Some(id.as_str()) && rule.direction != Direction::Out {
+                    reach(Some(e.source.as_str()));
                 }
             }
         }
+        if rule
+            .order
+            .as_ref()
+            .is_some_and(|o| matches!(o.by, OrderBy::Degree))
+        {
+            let missing: Vec<String> = candidates
+                .keys()
+                .filter(|id| !loaded.adjacency.contains_key(*id))
+                .cloned()
+                .collect();
+            adjacency_demand(missing, false, round, max_demand)?;
+        }
+        let mut order: Vec<(String, u64)> = candidates
+            .into_iter()
+            .map(|(id, weight)| {
+                let key = match rule.order.as_ref().map(|o| &o.by) {
+                    Some(OrderBy::Degree) => loaded.adjacency[&id].len() as u64,
+                    Some(OrderBy::EdgeWeight) => u64::from(weight),
+                    None => 0,
+                };
+                (id, key)
+            })
+            .collect();
+        if let Some(o) = &rule.order {
+            // Ties by id, whatever the direction.
+            order.sort_by(|a, b| {
+                let by_key = a.1.cmp(&b.1);
+                (if o.descending {
+                    by_key.reverse()
+                } else {
+                    by_key
+                })
+                .then_with(|| a.0.cmp(&b.0))
+            });
+        }
+        let room = rule.limit.map_or(usize::MAX, |l| l - taken);
+        left = order.len().saturating_sub(room);
+        order.truncate(room);
+        taken += order.len();
+        let mut next: Vec<String> = order.into_iter().map(|(id, _)| id).collect();
+        next.sort();
         for n in &next {
             depth.insert(n.clone(), d + 1);
         }
         cap.check(depth.len())?;
-        frontier = next.into_iter().collect();
+        frontier = next;
     }
-    Ok(depth)
+    let bound = rule.limit.map(|limit| Bound {
+        limit,
+        reached: taken >= limit,
+        left,
+    });
+    Ok(Resolved { depth, bound })
 }
 
-/// The traversal of a subtree: one level of containment per round. A level needs the adjacency and the certified children of
+/// The seeds of a subtree: one level of containment per round. A level needs the adjacency and the certified children of
 /// each of its nodes (the demand carries `children: true`); the next level is the children not yet reached. Stops at `depth`.
-fn traverse_subtree(
+fn resolve_subtree(
     scope: &Subtree,
     loaded: &Loaded,
     round: u64,
@@ -979,16 +1460,7 @@ fn traverse_subtree(
             .filter(|id| !loaded.adjacency.contains_key(*id) || !loaded.children.contains_key(*id))
             .cloned()
             .collect();
-        if !missing.is_empty() {
-            if missing.len() > max_demand {
-                return Err(json!({"ok": false, "error": "demandTooLarge",
-                    "message": "the demand is over the limit; nothing is loaded",
-                    "demandSize": missing.len(), "maxDemand": max_demand}));
-            }
-            return Err(json!({"ok": false, "error": "demand",
-                "demand": {"blocks": [{"on": "adjacency", "ids": missing, "direction": "both", "children": true}], "round": round.saturating_add(1)},
-                "demandSize": missing.len()}));
-        }
+        adjacency_demand(missing, true, round, max_demand)?;
         if scope.depth == Some(d) {
             break;
         }
@@ -1100,10 +1572,11 @@ fn traverse_labels(
 fn open_scope_from(
     scope: &Scope,
     loaded: &Loaded,
-    depth: BTreeMap<String, usize>,
+    resolved: Resolved,
     revision: Option<Value>,
     round: u64,
 ) -> Result<Value, Value> {
+    let Resolved { depth, bound } = resolved;
     // The members; their edges; the boundary.
     let member = |id: &str| depth.contains_key(id);
     let mut member_nodes = Vec::new();
@@ -1169,9 +1642,18 @@ fn open_scope_from(
     }
     // A subtree cut by its depth: the children of its members that are not members are stubs (reason "child"), so that the cut
     // is never silent and an expansion can start at them.
-    if matches!(scope, Scope::Subtree(_)) {
+    // An expression seeded by a subtree has the children of its seed members only (the members the expansion added have none).
+    let subtree_seeded = matches!(
+        scope,
+        Scope::Subtree(_)
+            | Scope::Expression(Expression {
+                seeds: Seeds::Subtree(_),
+                ..
+            })
+    );
+    if subtree_seeded {
         for id in depth.keys() {
-            for c in &loaded.children[id] {
+            for c in loaded.children.get(id).into_iter().flatten() {
                 if !member(c) {
                     stubs.entry(c.clone()).or_default().insert("child");
                 }
@@ -1222,7 +1704,7 @@ fn open_scope_from(
         completeness["reason"] = json!(reason);
     }
     let canonical = canonical(scope);
-    Ok(json!({
+    let mut answer = json!({
         "ok": true,
         "revision": revision,
         "scope": canonical,
@@ -1234,7 +1716,16 @@ fn open_scope_from(
         "boundaryCounts": counts,
         "completeness": completeness,
         "rounds": round,
-    }))
+    });
+    if let Scope::Expression(_) = scope {
+        // The hash of the expression, for the tokens of a paged evaluation (ADR 0050 section 5).
+        answer["q"] = json!(expression_hash(&canonical));
+    }
+    if let Some(b) = bound {
+        // The rule's limit, apart from `completeness`: a bound that cut leaves the members exact for the rule.
+        answer["bound"] = json!({"limit": b.limit, "reached": b.reached, "left": b.left});
+    }
+    Ok(answer)
 }
 
 /// `referenceBlocks`: the in-memory reference adapter. `{graph, revision, demands: [{on: "adjacency", ids}]}` answers

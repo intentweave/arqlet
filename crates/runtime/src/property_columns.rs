@@ -378,6 +378,22 @@ impl Column {
         self.pages.get(row / PAGE)?.as_ref()?.json(row % PAGE)
     }
 
+    /// The portable cost of the cell at `row` (zero when it has none): see [`Side::model_bytes`].
+    fn cell_model_bytes(&self, row: usize) -> u64 {
+        const CELL: u64 = 16;
+        match self.cell(row) {
+            None => 0,
+            Some(c) => {
+                CELL + match c {
+                    Cell::Bool(_) => 1,
+                    Cell::Int(_) | Cell::Float(_) => 8,
+                    Cell::Str(s) => s.len() as u64 + 2,
+                    Cell::Json(v) => crate::scope::evict::text_len(v),
+                }
+            }
+        }
+    }
+
     /// The rows that have a value, ascending.
     pub fn present_rows(&self) -> impl Iterator<Item = usize> + '_ {
         self.pages
@@ -432,6 +448,9 @@ impl Column {
     }
 }
 
+/// The portable cost of a row with properties beside its id (see [`Side::model_bytes`]).
+const MODEL_ROW: u64 = 48;
+
 /// One side of the content: the nodes' or the edges' properties.
 #[derive(Clone, Debug)]
 pub struct Side {
@@ -484,12 +503,10 @@ impl Side {
     /// id per row with properties, and per present cell a fixed cost plus its key and the length of its text. Independent of the
     /// pointer width and of how the pages are laid out.
     pub fn model_bytes(&self) -> u64 {
-        const ROW: u64 = 48;
-        const CELL: u64 = 16;
         let mut n: u64 = 0;
         for (id, &r) in &self.rows {
             if self.alive[r as usize] {
-                n += ROW + id.len() as u64;
+                n += MODEL_ROW + id.len() as u64;
             }
         }
         for (key, col) in &self.cols {
@@ -498,17 +515,25 @@ impl Side {
             }
             n += 48 + key.len() as u64;
             for row in col.present_rows() {
-                n += CELL
-                    + match col.cell(row) {
-                        Some(Cell::Bool(_)) => 1,
-                        Some(Cell::Int(_)) | Some(Cell::Float(_)) => 8,
-                        Some(Cell::Str(s)) => s.len() as u64 + 2,
-                        Some(Cell::Json(v)) => crate::scope::evict::text_len(v),
-                        None => 0,
-                    };
+                n += col.cell_model_bytes(row);
             }
         }
         n
+    }
+
+    /// Provisional (ADR 0049): what the row of `id` adds to [`Side::model_bytes`], without the column headers (48 bytes and the key
+    /// per key that has a value), which belong to no row. Zero for an id without a row.
+    pub fn row_model_bytes(&self, id: &str) -> u64 {
+        let Some(row) = self.row_of(id).filter(|&r| self.alive[r]) else {
+            return 0;
+        };
+        MODEL_ROW
+            + id.len() as u64
+            + self
+                .cols
+                .values()
+                .map(|col| col.cell_model_bytes(row))
+                .sum::<u64>()
     }
 
     /// The number of ids that have properties.

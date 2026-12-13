@@ -201,6 +201,11 @@ fn parse(p: &PartialScope, v: &Value) -> Result<Request, Value> {
         Scope::Subtree(declared) => return parse_subtree(p, v, &declared),
         Scope::Labels(l) => Some(l),
         Scope::Neighbourhood(_) => None,
+        Scope::Expression(_) => {
+            return Err(bad(
+                "expandScope does not handle an expression scope yet (ADR 0050, step 1): open it again with a larger rule",
+            ))
+        }
     };
     if labels.is_some() {
         // A labels scope grows by `at` with `hops` (as a neighbourhood does) and by `moreKinds`.
