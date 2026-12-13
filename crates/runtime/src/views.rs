@@ -995,47 +995,161 @@ pub struct View {
     lens: Option<LensDrawing>,
 }
 
-/// Provisional (#368): the edits as the descriptor lists them, reduced to the state they reach: a `toggle` of a node right after
-/// a `toggle` of the same node cancels it, and a `direction` right after a `direction` of the same container replaces it. So the same state reached by
-/// different edits has one descriptor and one `viewKey` (the history in `ViewState::edits` stays as it was made). Opened again
-/// from the descriptor, the view replays the reduced list.
-fn normalized_edits(edits: &[Value]) -> Vec<Value> {
+/// Provisional (#368, #425): the edits as the descriptor lists them, reduced to the state they reach, so that the same state
+/// reached by different edits has one descriptor and one `viewKey` (the history in `ViewState::edits` stays as it was made).
+/// Opened again from the descriptor, the view replays the reduced list.
+///
+/// Which edits commute, from what the operations do (`toggle_container`, `set_direction`, `relayout_collapsed` in `lib.rs`):
+///
+/// - `toggle` of x and `toggle` of y: they commute when neither contains the other, and when the drawing a toggle makes depends
+///   on the state alone (`toggles_commute`: no `visibleNodeBudget`, `localToggle` or `localToggleAuto`; with them an expanding
+///   toggle continues the earlier drawing, so the order is part of the picture). A toggle flips x's membership in the collapsed
+///   set, and a toggle of y inside x is accepted only while x is visible (open), so the pair x, y does not commute (y then x
+///   replays; x then y is refused). Two toggles of the same node cancel.
+/// - `direction` of container c and `direction` of container c': commute when c differs (the root, no `nodeId`, is a
+///   container of its own): each lays the view out again from the source graph. Of the same container the last one wins.
+/// - `toggle` and `direction` do not commute: a toggle may continue the drawing the direction made, a direction lays out
+///   again, and `a_view_rebuilt_from_its_descriptor_answers_like_the_original` (toggle, direction, reveal, toggle) failed with
+///   the first two swapped. Toggles do not commute either when the list holds a `configure`, `filter`, `reveal` or `restore`.
+/// - Every other edit (`strategy`, `routing`, `move`, `reveal`, `filter`, `configure`, `port`, `settle`, `pin`, `restore`,
+///   `shape`, `measure`, `refine`, `refineProgressive`, a toggle or direction with a field besides `op`, `nodeId` and
+///   `direction`) is a barrier: it reads or changes what the toggles and directions act on, so nothing moves across it.
+///
+/// So the edits are cut into runs of the same kind (a barrier, a toggle or a direction ends a run). A run of directions is
+/// reduced to the last one per container, in the order of the container's id (the root first). A run of toggles, when they
+/// commute and no two toggled nodes are in the same branch of the hierarchy, to the nodes toggled an odd number of times in
+/// the order of their ids; otherwise (also when a toggled node is unknown to the view's graph, such as a community or a rest
+/// container) the toggles stay in their order with only an adjacent pair of the same node cancelled. `parents` tells the
+/// parent of a node of the view's graph (`None` for a node that is not there).
+fn normalized_edits(
+    edits: &[Value],
+    toggles_commute: bool,
+    parents: &dyn Fn(&str) -> Option<Option<String>>,
+) -> Vec<Value> {
+    // `configure` can change the options a toggle ran under, and `filter`, `reveal` and `restore` the selection the rule
+    // estimates from (and a `reveal` leaves a partial container that a toggle then shows whole): with any of them in the
+    // list the toggles keep their order, as the final state cannot tell what each toggle ran under.
+    let toggles_commute = toggles_commute
+        && !edits.iter().any(|e| {
+            matches!(
+                e["op"].as_str(),
+                Some("configure" | "filter" | "reveal" | "restore")
+            )
+        });
     let mut out: Vec<Value> = Vec::with_capacity(edits.len());
+    let mut run: Vec<&Value> = Vec::new();
     for edit in edits {
-        let op = edit["op"].as_str().unwrap_or_default();
-        match out.last() {
-            Some(last) if op == "toggle" && last == edit => {
-                out.pop();
-            }
-            // Same container (`nodeId`, absent for the root) and nothing else besides the direction differs.
-            Some(last)
-                if op == "direction"
-                    && last["op"].as_str() == Some("direction")
-                    && same_but_direction(last, edit) =>
-            {
-                out.pop();
-                out.push(edit.clone());
-            }
-            _ => out.push(edit.clone()),
+        let kind = plain_kind(edit);
+        if kind.is_none() || run.last().is_some_and(|last| plain_kind(last) != kind) {
+            flush_run(&mut run, &mut out, toggles_commute, parents);
+        }
+        if kind.is_some() {
+            run.push(edit);
+        } else {
+            out.push(edit.clone());
         }
     }
+    flush_run(&mut run, &mut out, toggles_commute, parents);
     out
 }
 
-/// Whether two edits differ in nothing but their `direction` field.
-fn same_but_direction(a: &Value, b: &Value) -> bool {
-    match (a.as_object(), b.as_object()) {
-        (Some(a), Some(b)) => {
-            let rest = |m: &serde_json::Map<String, Value>| {
-                m.iter()
-                    .filter(|(k, _)| k.as_str() != "direction")
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect::<std::collections::BTreeMap<_, _>>()
-            };
-            rest(a) == rest(b)
+/// `Some(op)` for a `toggle` or `direction` with no field besides those it takes (the edits that can move), else `None`.
+fn plain_kind(edit: &Value) -> Option<&str> {
+    let map = edit.as_object()?;
+    let op = edit["op"].as_str()?;
+    let plain = match op {
+        "toggle" => map.keys().all(|k| k == "op" || k == "nodeId") && edit["nodeId"].is_string(),
+        "direction" => {
+            map.keys()
+                .all(|k| k == "op" || k == "nodeId" || k == "direction")
+                && map.get("nodeId").is_none_or(Value::is_string)
         }
         _ => false,
+    };
+    plain.then_some(op)
+}
+
+/// Writes the reduced form of a run of plain edits of one kind to `out`, and empties the run.
+fn flush_run(
+    run: &mut Vec<&Value>,
+    out: &mut Vec<Value>,
+    toggles_commute: bool,
+    parents: &dyn Fn(&str) -> Option<Option<String>>,
+) {
+    use std::collections::BTreeMap;
+    if run.first().is_some_and(|e| e["op"] == "direction") {
+        // The last per container (the root's key is the empty text, which sorts first).
+        let mut last: BTreeMap<&str, &Value> = BTreeMap::new();
+        for edit in run.iter() {
+            last.insert(edit["nodeId"].as_str().unwrap_or(""), edit);
+        }
+        out.extend(last.values().map(|e| (*e).clone()));
+    } else if !run.is_empty() {
+        let toggles: Vec<&str> = run
+            .iter()
+            .map(|e| e["nodeId"].as_str().unwrap_or_default())
+            .collect();
+        let mut parity: BTreeMap<&str, bool> = BTreeMap::new();
+        for id in &toggles {
+            let odd = parity.entry(id).or_insert(false);
+            *odd = !*odd;
+        }
+        let order: Vec<&str> = if toggles_commute && unrelated(parity.keys().copied(), parents) {
+            parity
+                .iter()
+                .filter(|(_, odd)| **odd)
+                .map(|(id, _)| *id)
+                .collect()
+        } else {
+            let mut kept: Vec<&str> = Vec::new();
+            for id in toggles {
+                if kept.last() == Some(&id) {
+                    kept.pop();
+                } else {
+                    kept.push(id);
+                }
+            }
+            kept
+        };
+        out.extend(
+            order
+                .into_iter()
+                .map(|id| json!({"op": "toggle", "nodeId": id})),
+        );
     }
+    run.clear();
+}
+
+/// Whether no node of `ids` contains another, and all are nodes of the view's graph.
+fn unrelated<'a>(
+    ids: impl Iterator<Item = &'a str>,
+    parents: &dyn Fn(&str) -> Option<Option<String>>,
+) -> bool {
+    let ids: Vec<&str> = ids.collect();
+    let set: std::collections::HashSet<&str> = ids.iter().copied().collect();
+    if ids.len() < 2 {
+        // One node cannot contain another; it need not even be known.
+        return true;
+    }
+    for id in &ids {
+        let Some(mut at) = parents(id) else {
+            return false;
+        };
+        // The ancestors; a chain longer than the set of toggled nodes plus the graph's depth cannot be told apart from a cycle,
+        // so the walk is bounded.
+        let mut steps = 0usize;
+        while let Some(parent) = at {
+            if set.contains(parent.as_str()) {
+                return false;
+            }
+            steps += 1;
+            match parents(&parent) {
+                Some(next) if steps < 100_000 => at = next,
+                _ => return false,
+            }
+        }
+    }
+    true
 }
 
 /// The version of the descriptor's form.
@@ -1402,7 +1516,42 @@ impl View {
                 map.insert(name.into(), value.clone());
             }
         }
-        let edits = normalized_edits(&self.state.edits);
+        // The parents of the nodes of the view's own graph (its selection), built only when two toggles must be compared.
+        let nodes = self
+            .session
+            .snapshot_ref()
+            .map(|snapshot| snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph));
+        let by_id: std::cell::OnceCell<std::collections::HashMap<&str, Option<&str>>> =
+            std::cell::OnceCell::new();
+        let parents = |id: &str| -> Option<Option<String>> {
+            let map = by_id.get_or_init(|| {
+                nodes
+                    .map(|g| {
+                        g.nodes
+                            .iter()
+                            .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            });
+            map.get(id).map(|p| p.map(String::from))
+        };
+        // A toggle's drawing depends on the state alone unless it may continue the earlier drawing: with a node budget or
+        // `localToggle`, or with `localToggleAuto` (the default) in a view the rule can accept: its estimate is a function of
+        // the boxes and routes of the new view, which a view's selection bounds (nodes and edges), and it grows with both.
+        let toggles_commute = self.session.snapshot_ref().is_some_and(|s| {
+            let selection = s.source_graph.as_deref().unwrap_or(&s.graph);
+            s.options.visible_node_budget == 0
+                && !s.options.local_toggle
+                && (!s.options.local_toggle_auto
+                    || arqlet_model::detail::local_toggle_rule(
+                        selection.nodes.len() as u64,
+                        selection.edges.len() as u64,
+                    )
+                    .estimate_us
+                        < arqlet_model::detail::LOCAL_TOGGLE_MIN_US)
+        });
+        let edits = normalized_edits(&self.state.edits, toggles_commute, &parents);
         for (name, list) in [("edits", &edits), ("dropped", &self.state.dropped)] {
             if !list.is_empty() {
                 map.insert(name.into(), Value::Array(list.clone()));
@@ -2083,6 +2232,35 @@ impl View {
 
 #[cfg(test)]
 mod tests {
+    /// #425: with a `configure`, `filter`, `reveal` or `restore` anywhere in the list the toggles are not reordered and only
+    /// adjacent pairs cancel (the final state cannot tell what each toggle ran under, nor which container was partial).
+    #[test]
+    fn toggles_keep_their_order_around_configure_filter_reveal_restore() {
+        let toggle = |id: &str| json!({"op": "toggle", "nodeId": id});
+        let parents = |_: &str| Some(None);
+        let plain = normalized_edits(&[toggle("b"), toggle("a"), toggle("b")], true, &parents);
+        assert_eq!(plain, vec![toggle("a")]);
+        for op in [
+            json!({"op": "configure", "options": {"localToggle": false}}),
+            json!({"op": "filter", "hide": {"edgeKinds": ["calls"]}}),
+            json!({"op": "reveal", "nodeIds": ["x"], "partial": true}),
+            json!({"op": "restore"}),
+        ] {
+            for edits in [
+                vec![op.clone(), toggle("b"), toggle("a"), toggle("b")],
+                vec![toggle("b"), toggle("a"), toggle("b"), op.clone()],
+            ] {
+                assert_eq!(normalized_edits(&edits, true, &parents), edits, "{op}");
+            }
+            // Only adjacent pairs of one node cancel.
+            let edits = vec![op.clone(), toggle("a"), toggle("a"), toggle("b")];
+            assert_eq!(
+                normalized_edits(&edits, true, &parents),
+                vec![op.clone(), toggle("b")]
+            );
+        }
+    }
+
     use super::*;
 
     fn assert_send_sync<T: Send + Sync>() {}

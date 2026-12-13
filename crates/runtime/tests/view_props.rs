@@ -66,7 +66,7 @@ fn normalized(src: &mut Source) -> Outcome {
     let source = open_source(&store, &graph(DIRS, 24));
     let edits = src.vec(0, 7, edit);
     // The same state by another way, within what the normalization promises (`normalized_edits`: an edit right after the
-    // one it cancels or replaces; edits that merely commute are not recognized, see `commuting_edits_are_not_normalized`): ...
+    // one it cancels or replaces; this property swaps no edits, `commuting_edits_are_normalized` does): ...
     let mut other: Vec<Edit> = Vec::new();
     for e in &edits {
         // ... a toggle made twice before it,
@@ -238,22 +238,227 @@ fn key_hit_never_sees_foreign_edits() {
     );
 }
 
-/// Finding of the first run of `view_key_is_a_function_of_the_normalized_state` with commuting edits swapped (shrunk to
-/// three edits): the descriptor reduces only an edit right after the one it cancels or replaces, so the same state reached
-/// by `toggle d0, toggle d1, toggle d0` and by `toggle d1` has two keys: a second view of one state, not a wrong answer.
-/// #425. Documented, not pinned: the test does not fail when the normalization is improved.
+/// Runs the raw edit requests one after the other from the first state of `source`; the key reached.
+fn key_after_requests(
+    store: &SharedViewStore,
+    source: u64,
+    requests: &[Value],
+) -> Result<String, String> {
+    let mut key = first(store, source)["viewKey"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for r in requests {
+        let a = ask(store, source, 1, json!({"viewKey": key, "request": r}));
+        if a["ok"] != json!(true) {
+            return Err(format!("{r} failed: {a}"));
+        }
+        key = a["viewKey"].as_str().unwrap().to_string();
+    }
+    Ok(key)
+}
+
+fn toggle(d: &str) -> Value {
+    json!({"op": "toggle", "nodeId": d})
+}
+
+fn direction(d: Option<&str>, dir: &str) -> Value {
+    match d {
+        Some(d) => json!({"op": "direction", "nodeId": d, "direction": dir}),
+        None => json!({"op": "direction", "direction": dir}),
+    }
+}
+
+/// #425: the edits that commute (toggles of unrelated containers, directions of different containers) are recognized: the same state has one key, however it was reached. `normalized_edits` lists which commute and why.
 #[test]
-fn commuting_edits_are_not_normalized() {
+fn commuting_edits_are_normalized() {
     let store = SharedViewStore::default();
     let source = open_source(&store, &graph(DIRS, 24));
-    let a = key_after(&store, source, &[Edit::Toggle(1)]).unwrap();
-    let b = key_after(
-        &store,
-        source,
-        &[Edit::Toggle(0), Edit::Toggle(1), Edit::Toggle(0)],
-    )
-    .unwrap();
-    // Both reach a key (16 hex digits). Not asserted: that they differ. Remove this test when #425 is fixed (they may then be
-    // equal, and the property can swap commuting edits too).
-    assert!(a.len() == 16 && b.len() == 16, "#425: {a} {b}");
+    let key = |r: &[Value]| key_after_requests(&store, source, r).unwrap();
+    // `toggle d0, toggle d1, toggle d0` is `toggle d1` (the case #368 recorded).
+    assert_eq!(
+        key(&[toggle("d0"), toggle("d1"), toggle("d0")]),
+        key(&[toggle("d1")])
+    );
+    // Two toggles in either order.
+    assert_eq!(
+        key(&[toggle("d0"), toggle("d1")]),
+        key(&[toggle("d1"), toggle("d0")])
+    );
+    // Directions of two containers (and the root) in either order, and a superseded one of another container in between.
+    assert_eq!(
+        key(&[
+            direction(Some("d0"), "tb"),
+            direction(None, "lr"),
+            direction(Some("d1"), "tb")
+        ]),
+        key(&[
+            direction(Some("d1"), "tb"),
+            direction(Some("d0"), "lr"),
+            direction(None, "lr"),
+            direction(Some("d0"), "tb")
+        ])
+    );
+    // And what it still tells apart: another state.
+    assert_ne!(key(&[toggle("d0")]), key(&[toggle("d1")]));
+    assert_ne!(key(&[toggle("d0"), toggle("d1")]), key(&[toggle("d0")]));
+}
+
+/// #425: where edits do not commute the order stays in the key.
+#[test]
+fn edits_that_do_not_commute_keep_their_order() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, &graph(DIRS, 24));
+    let key = |r: &[Value]| key_after_requests(&store, source, r).unwrap();
+    // The same container's direction: the last one wins, so the order is the state.
+    assert_ne!(
+        key(&[direction(Some("d0"), "lr"), direction(Some("d0"), "tb")]),
+        key(&[direction(Some("d0"), "tb"), direction(Some("d0"), "lr")])
+    );
+    // A toggle and a direction do not commute (a rebuild with them swapped drew differently): each ends the other's run.
+    assert_ne!(
+        key(&[toggle("d2"), direction(Some("d1"), "tb")]),
+        key(&[direction(Some("d1"), "tb"), toggle("d2")])
+    );
+    // An edit of another kind between two toggles is a barrier: nothing moves across it (here a direction; the same for the rest).
+    let barrier = direction(None, "tb");
+    assert_ne!(
+        key(&[toggle("d0"), barrier.clone(), toggle("d1")]),
+        key(&[toggle("d1"), barrier.clone(), toggle("d0")])
+    );
+    assert_ne!(
+        key(&[toggle("d0"), barrier.clone(), toggle("d0")]),
+        key(&[barrier.clone()])
+    );
+}
+
+/// #425: a toggle inside a container needs that container to be visible: toggles of nested containers do not commute.
+#[test]
+fn toggles_of_nested_containers_keep_their_order() {
+    let store = SharedViewStore::default();
+    let mut nodes = vec![
+        json!({"id": "p", "kind": "directory", "label": "P"}),
+        json!({"id": "c", "kind": "directory", "label": "C", "parentId": "p"}),
+        json!({"id": "q", "kind": "directory", "label": "Q"}),
+    ];
+    for f in 0..4 {
+        let parent = if f % 2 == 0 { "c" } else { "q" };
+        nodes.push(json!({"id": format!("f{f}"), "kind": "file", "label": format!("f{f}"), "parentId": parent}));
+    }
+    let source = open_source(&store, &json!({"nodes": nodes, "edges": []}));
+    let key = |r: &[Value]| key_after_requests(&store, source, r);
+    // Inner first, then the outer: both collapse. The other order is refused (the inner one is no longer visible).
+    let inner_outer = key(&[toggle("c"), toggle("p")]).unwrap();
+    assert!(key(&[toggle("p"), toggle("c")]).is_err());
+    assert_ne!(inner_outer, key(&[toggle("c")]).unwrap());
+    assert_ne!(inner_outer, key(&[toggle("p")]).unwrap());
+    // Unrelated containers around a nested pair still commute with it.
+    assert_eq!(
+        key(&[toggle("q"), toggle("c"), toggle("p")]).unwrap(),
+        key(&[toggle("c"), toggle("q"), toggle("p")]).unwrap()
+    );
+    // A pair of the outer container after the inner one's toggle reduces as before.
+    assert_eq!(
+        key(&[toggle("c"), toggle("p"), toggle("p")]).unwrap(),
+        key(&[toggle("c")]).unwrap()
+    );
+}
+
+/// #425: the sequences that reach one key draw one scene: the commuted toggles give the scene of the state, whichever order
+/// made it (each sequence in a store of its own, so that no cache hit stands in for the drawing).
+#[test]
+fn commuted_edits_draw_the_same_scene() {
+    let scene_after = |requests: &[Value]| -> Value {
+        let store = SharedViewStore::default();
+        let source = open_source(&store, &graph(DIRS, 24));
+        let mut key = first(&store, source)["viewKey"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut last = Value::Null;
+        for r in requests {
+            last = ask(&store, source, 1, json!({"viewKey": key, "request": r}));
+            assert_eq!(last["ok"], json!(true), "{r}: {last}");
+            key = last["viewKey"].as_str().unwrap().to_string();
+        }
+        assert!(last["scene"].is_object(), "{last}");
+        // The scene counts the edits made (`layoutVersion`), which differ by the way: the rest is the drawing.
+        let mut scene = last["scene"].clone();
+        scene.as_object_mut().unwrap().remove("layoutVersion");
+        scene
+    };
+    assert_eq!(
+        scene_after(&[toggle("d0"), toggle("d1"), toggle("d0")]),
+        scene_after(&[toggle("d1")])
+    );
+    assert_eq!(
+        scene_after(&[toggle("d0"), toggle("d1")]),
+        scene_after(&[toggle("d1"), toggle("d0")])
+    );
+    assert_eq!(
+        scene_after(&[direction(Some("d0"), "tb"), direction(Some("d1"), "tb")]),
+        scene_after(&[direction(Some("d1"), "tb"), direction(Some("d0"), "tb")])
+    );
+}
+
+/// #425: a view opened from the normalized descriptor of a commuted toggle run and of a direction run draws what the original
+/// view (made in the other order) draws.
+#[test]
+fn a_view_rebuilt_from_a_normalized_descriptor_draws_the_original() {
+    for requests in [
+        vec![toggle("d1"), toggle("d0"), toggle("d2"), toggle("d2")],
+        vec![direction(Some("d1"), "tb"), direction(Some("d0"), "tb")],
+    ] {
+        let store = SharedViewStore::default();
+        let source = open_source(&store, &graph(DIRS, 24));
+        let mut key = first(&store, source)["viewKey"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut last = Value::Null;
+        for r in &requests {
+            last = ask(&store, source, 1, json!({"viewKey": key, "request": r}));
+            key = last["viewKey"].as_str().unwrap().to_string();
+        }
+        let d = ask(
+            &store,
+            source,
+            2,
+            json!({"viewKey": key, "request": {"op": "descriptor"}}),
+        );
+        // The descriptor lists the edits in the canonical order, not the order made.
+        assert_ne!(d["descriptor"]["edits"], json!(requests), "{d}");
+        let other = SharedViewStore::default();
+        let source2 = open_source(&other, &graph(DIRS, 24));
+        let opened = ask(
+            &other,
+            source2,
+            1,
+            json!({"descriptor": d["descriptor"], "request": {"op": "scene"}}),
+        );
+        assert_eq!(opened["ok"], json!(true), "{opened}");
+        let strip = |a: &Value| {
+            let mut s = a["scene"].clone();
+            s.as_object_mut().unwrap().remove("layoutVersion");
+            s
+        };
+        assert_eq!(strip(&last), strip(&opened));
+    }
+}
+
+/// #425: a `configure` in the list switches the toggle reduction off (the final state cannot tell what each toggle ran under):
+/// both toggles ran under `localToggle`, so the order stays in the key. (`filter`, `reveal` and `restore` are covered by the
+/// unit test `views::tests::toggles_keep_their_order_around_configure_filter_reveal_restore`.)
+#[test]
+fn toggles_keep_their_order_around_configure() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, &graph(DIRS, 24));
+    let key = |r: &[Value]| key_after_requests(&store, source, r).unwrap();
+    let on = json!({"op": "configure", "options": {"localToggle": true}});
+    let off = json!({"op": "configure", "options": {"localToggle": false}});
+    // A: both toggles ran under localToggle.
+    assert_ne!(
+        key(&[on.clone(), toggle("d1"), toggle("d0"), off.clone()]),
+        key(&[on.clone(), toggle("d0"), toggle("d1"), off.clone()])
+    );
 }

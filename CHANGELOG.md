@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **A view's descriptor normalizes commuting edits** (#425; provisional). A run of `direction`s of a view is reduced to the last one per
+  container, a run of `toggle`s of containers that do not contain one another to the nodes toggled an odd number of times (only
+  where a toggle draws from the state alone: no `visibleNodeBudget` or `localToggle`, and with `localToggleAuto` (the default) only in a
+  selection too small for its rule to ever continue the drawing, and only in a list with no `configure`, `filter`, `reveal` or
+  `restore`, since the final state cannot tell what each toggle ran under; otherwise toggles keep their order and only adjacent pairs of one node
+  cancel), both in the order of their ids. A toggle, a direction or any other edit ends the run of the others. So
+  `toggle d0, toggle d1, toggle d0` and `toggle d1`, or `toggle d0, toggle d1` and `toggle d1, toggle d0`, give one `viewKey` and
+  one cached view instead of two. Toggles of nested containers, a toggle and a direction, and every other edit keep their order. No answer changes except the
+  `viewKey` (and the `descriptor`'s `edits`) of a view with more than one toggle or direction. **Compatibility:** a `viewKey` that a host stored from an earlier version for such a view is no longer the key the same edits reach now: `openView({viewKey})` finds no view (a miss, as for any unknown key), and `openView({descriptor, viewKey})` with the stored pair is refused (`The viewKey … is not that of the descriptor`); the stored descriptor without the key opens the view and gives the new key. Keys of views with at most one edit, or only edits of one kind already in the sorted order, are unchanged.
 - **Lens expression, step 1** (#657, ADR 0050 sections 1 to 5, proposed; provisional). `openScope` accepts
   `scope: {kind: "expression", seeds, expand?}`: seeds `{subtree, depth?}` or `{query, params?, column?}` (a query is read over the graph
   of the session, needs the cargo feature `query`), and the closed rule `expand {hops, direction, edgeTypes, nodeKinds, order,
