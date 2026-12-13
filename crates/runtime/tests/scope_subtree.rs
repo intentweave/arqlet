@@ -765,7 +765,7 @@ fn completeness_snapshots_and_writes() {
     let (mut s, _) = open(
         &g,
         &scope("mod1", None),
-        json!({"options": {"appearance": {"openEnds": true}}}),
+        json!({"options": {"appearance": {"openEnds": "unresolved"}}}),
     );
     let d = s.run_value(&json!({"op": "details", "nodeId": "f1"}));
     assert_eq!(d["completeness"]["complete"], false, "{d}");
@@ -780,7 +780,9 @@ fn completeness_snapshots_and_writes() {
     let boundary = s.run_value(&json!({"op": "export"}))["snapshot"]["partial"]["boundary"]
         .as_array()
         .unwrap()
-        .len() as u64;
+        .iter()
+        .filter(|b| b["end"] != "stub") // the stubs are not segments at this level
+        .count() as u64;
     assert_eq!(ends, boundary);
     // A request for another store revision is stale.
     let r = s.run_value(&json!({"op": "find", "query": "f1", "storeRevision": 9}));

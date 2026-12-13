@@ -399,7 +399,7 @@ fn edges_across_the_old_cut_become_interior() {
 #[test]
 fn completeness_open_ends_and_writes_follow_the_new_scope() {
     let g = graph();
-    let options = json!({"options": {"appearance": {"openEnds": true}}});
+    let options = json!({"options": {"appearance": {"openEnds": "unresolved"}}});
     let (mut s, _) = open(&g, &scope(&["d"], 0), options);
     let d = s.run_value(&json!({"op": "details", "nodeId": "d"}));
     assert_eq!(d["completeness"]["openEnds"], 4);
