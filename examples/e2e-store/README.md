@@ -8,12 +8,18 @@ shows the flow and checks it. It is not a product, not a server, and no performa
 ```sh
 sh apps/playground/build.sh examples/fixtures/small.json   # builds packages/engine-client/arqlet.wasm (or build @arqlet/node)
 node examples/e2e-store/run.mjs                            # everything; ARQLET_ENGINE=wasm|native chooses the engine
-node --test examples/e2e-store/scenarios.test.mjs          # only the acceptance scenarios
+node --test examples/e2e-store/scenarios.test.mjs          # only the acceptance scenarios of the structure
+node --test examples/e2e-store/payload.test.mjs            # only the payload scenarios (display fields, queries with rows)
 E2E_REQUIRE_VIEW_LIMIT=1 node examples/e2e-store/run.mjs   # the viewLimit scenario must run and fail without the capability
 ```
 
 The `viewLimit` scenario needs the early refusal and `layout: 'defer'` of #609. Without them it is skipped, with the reason, unless
 `E2E_REQUIRE_VIEW_LIMIT=1` is set: then it runs and fails. CI must set the variable once #609 is merged, so that the skip cannot hide a regression.
+
+The payload scenarios with a query need an engine with the cargo feature `query` (`sh apps/playground/build.sh` builds the WASM module
+`arqlet-engine-query.wasm`, which the harness loads; with `ARQLET_ENGINE=native` the native module must be built with
+`node packages/node/build.mjs --features query`). Without it they are skipped, with the reason, unless `E2E_REQUIRE_QUERY=1` is set: then they fail.
+The display-field scenarios need no feature.
 
 Plain Node 24 (`node:sqlite`, no npm dependencies). The engine is `@arqlet/node`: the native module when it loads, else its WASM
 fallback. CI runs it on the WASM engine that `build.sh` built.
@@ -24,15 +30,22 @@ fallback. CI runs it on the WASM engine that `build.sh` built.
   (same ends, another kind, both directions), unresolved edges (the target is not in the store), edges with no target, a chain of
   12 containers with a leaf, a kind with 154 members (`tag`: 150 and 4 odd ids; asserted in `adapter.test.mjs` and the paging scenario) whose ids sort differently as UTF-8 bytes than as UTF-16 (the engine's cursors
   are in byte order), and a hub with about 100 neighbours. Edge ids are shuffled over the edges, so one node's edges are spread over the id order.
+  `properties: true` adds JSON properties to some nodes and edges, as a function of the id (the structure, the counts and the ids stay as they are, and so does
+  the graph without the option): `fn` nodes have `owner` (two thirds) and `loc` (half), `type` nodes `owner`, `calls` edges `since` and `uses` edges `note`;
+  the others have none. The edges have no property named `weight`: the payload reserves it (with `id`, `kind`, `label` and `parentId`) and refuses it as a key.
 - `store.mjs`: `entities` (id, kind, label, parent, properties as JSON) and `relationships` (id, source, target or null, kind,
   properties as JSON), and the indexes the demands read: children by `(parent, id)`, a kind's nodes by `(kind, id)`, edges by
-  `(source, id)` and by `(target, id)`. A trigger on every insert, update and delete moves `revision()` by one.
+  `(source, id)` by `(target, id)` and by `(kind, id)`. A trigger on every insert, update and delete moves `revision()` by one.
 - `adapter.mjs`: `createAdapter(store).answer(demands, {revision})` answers `demand.blocks` as `referenceBlocks` does from a whole
   graph, from SQL: adjacency blocks (both directions, with `counts`, `missing`, ancestors and, on request, children with `childCounts`)
   and kind blocks (`kindCounts`, `byKind` in byte order, `limit`, `after`, `more`). Hub paging needs nothing else from the adapter:
   the engine pages by edge id inside the hub's complete adjacency and then demands only the page's members; the adapter's part is a
   complete certified block for the hub and the revision, which it will not mix: a host that expects another revision than the
   store's gets `{ok: false, error: 'stale'}` instead of blocks. A call reads under one transaction, so its blocks are of one revision.
+  `answerPayload(demand, {revision})` answers the engine's payload demand (`{columns, rows, round}` of a scope or scene answer with `fields`, or of a query on a
+  session with `payloadBudget`) from the JSON `properties`: a column is a key of the nodes or edges of some kinds or ids (`json_extract`, by the kind and id
+  indexes), a row is every property of some ids, minus the keys the payload reserves. The answer is `{ok, revision, set, loaded}`, to be given to
+  `session.payload`; a key with no value is left out of `set` and marked loaded, so the engine reads it as null. One transaction, and a stale revision is refused as for blocks.
 - `host.mjs`: opens the engine; `World` keeps the graph the store was loaded from beside the store (writes go to both); `Pair` runs
   every step on two sessions of `@arqlet/engine-client`, one over the adapter and one over `referenceBlocks` on the whole graph,
   through `openScopeWith` and `expandScopeWith`, and compares the answers, the exported snapshot (members, edges, stubs, boundary,
@@ -72,8 +85,20 @@ opened on the whole graph (with `layout: 'fresh'`, the scene byte for byte).
   the store moved, until it is refreshed; a torn block is `blockMismatch` and nothing is applied; `layout: 'defer'` on a session nothing has read leaves
   the drawing pending (`snapshot.layoutPending`, same `layoutVersion`) until the first read, which gives the oracle's members; a change outside the scope moves only the revision the session reads at (`changed: false`).
 
+- Payload on demand and display fields (`payload.test.mjs`, ADR 0049 section 3). The scope is opened with `payloadBudget` and `fields` (keys per node and edge kind). The expected
+  values are the graph's (`expectedFields` of the oracle, the members of `expectedScope`), and a second session over the whole graph, with the payload served from the graph, must
+  draw the same scene.
+  - Fields: the scene marks every key of a lens kind `missing` (no values; other kinds have no `fields`), the open answer demands exactly those columns, `answerPayload` answers them from SQL (equal to the
+    answer computed from the graph), the host loads them with `payload {set, loaded}`, and the scene carries the values; a key with no value in the store is `null` and loaded, not missing.
+  - A stale revision: the adapter refuses the payload and nothing is loaded; after `refreshScopeWith` the fields load at the new revision, including a new edge's `since`.
+  - A budget: with a payload budget of a third of the loaded payload, the scene that reads the fields carries every value, the payload is then within the budget and something is evicted, the next scene
+    marks the evicted fields missing again, the host is asked again and answers from SQL, and the structure is unchanged.
+  - A query with rows over a scope with a budget demands its columns the same way (the host asks again with the `round` of the demand); the rows are the graph's (members from the oracle),
+    a second ask on the loaded payload demands nothing, and under a small budget the rows are the same and the columns are demanded again.
+  - Reserved keys: an edge `weight` is the payload's: the adapter never serves it (a row leaves it out, a column for it is refused) and the engine refuses it as a key.
+
 `adapter.test.mjs` checks the parts: the generator (determinism, coverage), the revision, that every statement is answered from an
-index (`EXPLAIN QUERY PLAN`), and the adapter's blocks against `referenceBlocks` demand by demand.
+index (`EXPLAIN QUERY PLAN`), and the adapter's blocks against `referenceBlocks` demand by demand, and its payload columns and rows against the same answer computed from the graph.
 
 ## Not in 0.16, the next slices
 
@@ -85,6 +110,9 @@ index (`EXPLAIN QUERY PLAN`), and the adapter's blocks against `referenceBlocks`
 
 - Fixed by #618: the typed `openScope` carries `budget`, there is a typed `evictScope`, and the typed answers keep `budget`, `scopeSize`,
   `evicted` and `absent`; the harness uses them (`Pair.open(scope, {budget})`, `Pair.evict`).
+- `session.scene({fields})` returns the scene only: the engine's `demand` of that answer is dropped (the scope answers keep it). After an eviction the host derives the
+  demand from the scene's `missing` lists (`demandOfScene` in `host.mjs`; the scenarios check that it equals the engine's demand of the open answer).
+- The typed scope answers do not keep `payloadBudget` (the declaration says they do), so the harness does not assert it.
 - The pending layout of a deferred scope answer is `snapshot.layoutPending` (typed in `session.d.ts`), not a field of the answer.
 - `layout: 'fresh'` on an expansion does not keep the import's `options` (`appearance.openEnds`): the scene then differs from the
   larger scope opened at once with the option, so the comparisons of that kind open without it. ADR 0043 lists this as not built.

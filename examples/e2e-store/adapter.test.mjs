@@ -131,3 +131,42 @@ test('a host that expects another revision gets nothing, not blocks of the wrong
     assert.equal(world.adapter.answer([{on: 'adjacency', ids: ['hub'], direction: 'both'}], {revision: world.revision()}).ok, true);
   } finally { world.close(); }
 });
+
+// ---- the payload demand, against the graph the store was loaded from ----
+
+test('the generator with properties is deterministic, leaves the structure as it was, and keeps keys off some elements', () => {
+  const plain = generateGraph({seed: 5});
+  const withProperties = generateGraph({seed: 5, properties: true});
+  assert.deepEqual(generateGraph({seed: 5, properties: true}), withProperties);
+  const bare = ({id, kind, label, parentId, source, target, weight}) => ({id, kind, label, parentId, source, target, weight});
+  assert.deepEqual(withProperties.graph.nodes.map(bare), plain.graph.nodes.map(bare));
+  assert.deepEqual(withProperties.graph.edges.map(bare), plain.graph.edges.map(bare));
+  const fns = withProperties.graph.nodes.filter(n => n.kind === 'fn');
+  assert.ok(fns.some(n => n.owner !== undefined) && fns.some(n => n.owner === undefined), 'owner on some fns only');
+  assert.ok(withProperties.graph.edges.some(e => e.since !== undefined) && withProperties.graph.edges.some(e => e.kind === 'calls' && e.since === undefined));
+});
+
+test('payload columns and rows from SQL equal the same answer from the graph', () => {
+  const world = new World({seed: 3, properties: true});
+  try {
+    const ids = world.graph.nodes.filter(n => n.kind === 'fn').slice(0, 40).map(n => n.id);
+    const edgeIds = world.graph.edges.slice(0, 60).map(e => e.id);
+    const demands = [
+      {columns: [{on: 'nodes', key: 'owner', kinds: ['fn', 'type']}, {on: 'edges', key: 'since', kinds: ['calls']}], rows: {nodes: [], edges: []}},
+      {columns: [{on: 'nodes', key: 'loc', ids}, {on: 'edges', key: 'note', ids: edgeIds}], rows: {nodes: [], edges: []}},
+      {columns: [], rows: {nodes: ids, edges: edgeIds}},
+      {columns: [{on: 'nodes', key: 'owner', kinds: ['no-such-kind']}, {on: 'nodes', key: 'no-such-key', ids}], rows: {nodes: ['no-such-node'], edges: []}},
+    ];
+    for (const demand of demands) {
+      const answered = world.adapter.answerPayload(demand, {revision: world.revision()});
+      assert.equal(answered.ok, true, JSON.stringify(answered));
+      const expected = world.referencePayload(demand);
+      assert.deepEqual({set: answered.set, loaded: answered.loaded}, {set: expected.set, loaded: expected.loaded}, JSON.stringify(demand).slice(0, 80));
+    }
+    // The answer is not empty where the demand has something to find.
+    assert.ok(Object.keys(world.adapter.answerPayload(demands[0]).set.nodes).length > 10);
+    // A column that names neither kinds nor ids is refused (the engine never sends one), and a stale revision answers nothing.
+    assert.equal(world.adapter.answerPayload({columns: [{on: 'nodes', key: 'owner'}]}).ok, false);
+    assert.deepEqual(world.adapter.answerPayload(demands[0], {revision: world.revision() - 1}), {ok: false, error: 'stale', storeRevision: world.revision()});
+  } finally { world.close(); }
+});

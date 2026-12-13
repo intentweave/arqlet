@@ -20,11 +20,37 @@ function rng(seed) {
 
 const pad = (n, width) => String(n).padStart(width, '0');
 
+// A small integer hash of an id (32-bit arithmetic only), so that properties depend on the id and never on the generator's stream.
+const hashOf = text => {
+  let h = 2166136261;
+  for (const unit of text) h = Math.imul(h ^ unit.codePointAt(0), 16777619) >>> 0;
+  return h;
+};
+
+// Properties for the payload scenarios (`properties: true`): keys stored as JSON in the store, on some nodes and edges only, so that
+// a key has no value on the others. `weight` is reserved by the payload (the engine refuses it as a key), so edges use `since`.
+// Nodes: `fn` has `owner` (two thirds) and `loc` (half); `type` has `owner`. Edges: `calls` has `since`, `uses` has `note`.
+const OWNERS = ['alpha', 'beta', 'gamma', 'delta'];
+function propertiesOfNode({id, kind}) {
+  const h = hashOf(id);
+  const properties = {};
+  if (kind === 'fn' || kind === 'type') { if (h % 3 !== 0) properties.owner = OWNERS[h % OWNERS.length]; }
+  if (kind === 'fn' && (h >>> 4) % 2 === 0) properties.loc = 10 + ((h >>> 8) % 90);
+  return properties;
+}
+function propertiesOfEdge({id, kind}) {
+  const h = hashOf(id);
+  if (kind === 'calls' && h % 4 !== 0) return {since: 2000 + (h % 25)};
+  if (kind === 'uses' && h % 2 === 0) return {note: `n${h % 7}`};
+  return {};
+}
+
 /**
  * @param {{seed?: number, modules?: number, fnsPerModule?: number, hubDegree?: number, tags?: number, wide?: number}} [options]
  *   `wide`: that many extra leaf nodes under one container `wide` (for the view limit; 0 leaves it out).
+ *   `properties`: true adds JSON properties to some nodes and edges (above); without it the graph is the one without properties, byte for byte.
  */
-export function generateGraph({seed = 1, modules = 8, fnsPerModule = 30, hubDegree = 120, tags = 150, wide = 0} = {}) {
+export function generateGraph({seed = 1, modules = 8, fnsPerModule = 30, hubDegree = 120, tags = 150, wide = 0, properties = false} = {}) {
   const random = rng(seed);
   const pick = list => list[Math.floor(random() * list.length)];
   const nodes = [];
@@ -95,6 +121,10 @@ export function generateGraph({seed = 1, modules = 8, fnsPerModule = 30, hubDegr
   for (let i = raw.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [raw[i], raw[j]] = [raw[j], raw[i]]; }
   const edges = raw.map((e, i) => ({id: `e${pad(i, 6)}`, kind: e.kind, source: e.source, target: e.target, ...(e.weight ? {weight: e.weight} : {})}));
 
+  if (properties) {
+    for (const n of nodes) Object.assign(n, propertiesOfNode(n));
+    for (const e of edges) Object.assign(e, propertiesOfEdge(e));
+  }
   return {
     graph: {nodes, edges},
     landmarks: {
