@@ -139,8 +139,25 @@ pub const MAX_VIEW_LIMIT: usize = 10_000;
 /// is exhausted before the limit, the neighbourhood of the next most connected node, until the limit is reached. A
 /// graph whose nodes form one component is selected exactly as before. Ancestors of the selected nodes are added after.
 /// The layout options an import starts from: the defaults, with the keys of `patch` set (as `configure` sets them).
+/// #710: a key of `options.hidden` in a request that the filter does not know is refused (as `filter` refuses it), not left out.
+/// Only requests are checked: a stored snapshot or bookmark is read as it was.
+pub(crate) fn check_hidden_keys(options: &serde_json::Value) -> Result<(), String> {
+    let known = ["nodeKinds", "nodes", "edgeKinds", "compact"];
+    match options
+        .get("hidden")
+        .and_then(|h| h.as_object())
+        .and_then(|h| h.keys().find(|k| !known.contains(&k.as_str())))
+    {
+        Some(key) => Err(format!(
+            "options: hidden has no key {key:?} (nodeKinds, nodes, edgeKinds, compact)"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The layout options of a JSON object of overrides over the defaults. Used by the import operation and the bench tool.
 pub fn options_from_patch(patch: &serde_json::Value) -> Result<LayoutOptions, String> {
+    check_hidden_keys(patch)?;
     let mut merged = serde_json::to_value(LayoutOptions::default()).map_err(|e| e.to_string())?;
     for (key, value) in patch.as_object().ok_or("Options must be an object")? {
         merged[key] = value.clone();
@@ -3697,6 +3714,7 @@ pub fn configure_snapshot(
         }
         return recompute_with(snapshot, &options);
     }
+    check_hidden_keys(patch)?;
     // Any option change outside a config set makes the options custom: the preset identity no longer holds.
     options.config_id = None;
     if let Some(name) = patch.get("preset").and_then(|p| p.as_str()) {

@@ -358,3 +358,36 @@ fn a_lifted_route_is_not_named_after_a_hidden_edge() {
         {"id": "e3", "kind": "imports", "source": "d", "target": "c"}]));
     assert_eq!(other_way, [["e3", "imports", "q", "p"].map(String::from)]);
 }
+
+/// #710: `options.hidden` of an import or a configure refuses a key the filter does not know, as `filter` does; the accepted
+/// keys work, and a snapshot that holds a hidden set still loads.
+#[test]
+fn options_hidden_refuses_unknown_keys_in_requests() {
+    let imported = call(json!({"op": "import", "graph": catalog(), "limit": 100,
+        "options": {"hidden": {"edgeKinds": [], "where": {"since": 1930}}}}));
+    assert_eq!(imported["ok"], false, "{imported}");
+    let message = imported["error"].as_str().unwrap();
+    assert!(
+        message.contains("\"where\"") && message.contains("nodeKinds"),
+        "{message}"
+    );
+    let snapshot = ok(call(
+        json!({"op": "import", "graph": catalog(), "limit": 100,
+        "options": {"hidden": {"nodeKinds": ["test"]}}}),
+    ));
+    let configured = call(
+        json!({"op": "configure", "snapshot": snapshot, "options": {"hidden": {"edgeKind": ["calls"]}},
+        "expectedRevision": snapshot["revision"], "expectedLayoutVersion": snapshot["layoutVersion"]}),
+    );
+    assert_eq!(configured["ok"], false, "{configured}");
+    assert!(
+        configured["error"]
+            .as_str()
+            .unwrap()
+            .contains("\"edgeKind\""),
+        "{configured}"
+    );
+    // The snapshot with its hidden set loads and answers a scene.
+    let again = call(json!({"op": "scene", "snapshot": snapshot}));
+    assert_eq!(again["ok"], true, "{again}");
+}

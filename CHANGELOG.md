@@ -5,6 +5,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+### Fixed
+
+- **`options.hidden` of an import or `configure` refuses a key the filter does not know (#710).** As `filter` does for `hide`
+  (`ok: false`, the key named, the accepted ones listed: `nodeKinds`, `nodes`, `edgeKinds`, `compact`), instead of ignoring it.
+  Only requests are checked: a snapshot or bookmark that holds a hidden set loads as before.
+
 - **Overlays without the whole model: `openOverlay` (#650, ADR 0049 section 5a, provisional).** A new stateless operation answers the
   scene of an overlay (a layout of the whole model that the host made earlier: the grouping tree with a box per node, and the edges
   lifted to the outermost differing containers with counts) from its top-level groups, at the overlay's places. The first demand
