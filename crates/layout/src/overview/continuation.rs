@@ -736,13 +736,20 @@ pub fn continue_by_id(
     (previous, report)
 }
 
+/// Whether `c` is a cluster made now (a community the partition switch divided, with no earlier entry).
+pub(super) fn made_now(h: &Hierarchy, previous: &Previous, c: usize) -> bool {
+    h.ids[c].starts_with(COMMUNITY_PREFIX) && previous.anew.contains(&c)
+}
+
 /// Provisional (#239): lets the nodes `continue_by_id` placed anew start from their earlier absolute places instead
 /// (`Previous::carried`), for a switch between two partitions of the same nodes. A node with an entry (a node of the
 /// graph, or a cluster kept by `clusters_by_id`) starts from it; a container without one (a group of the new
 /// partition, a cluster made now) starts from the centre of what it holds, weighted by the area of their discs, from
 /// the innermost out, with the disc that holds them and `padding` as its earlier radius (only a start: its radius is
-/// measured from its arrangement). A new leaf without an entry is still placed anew. Every container above a carried
-/// node counts as changed, since the carried node's container is centred again. Returns how many nodes of the graph
+/// measured from its arrangement). A new leaf without an entry is still placed anew, and so is a leaf in a cluster made
+/// now (#255): its members come from all over the earlier drawing, so the cluster is arranged as without a start, and
+/// the container that holds such clusters settles at `CLUSTER_ALPHA`. Every container above a carried node counts as
+/// changed, since the carried node's container is centred again. Returns how many nodes of the graph
 /// are carried. Nothing changes when nothing was placed anew.
 pub fn carry(
     h: &Hierarchy,
@@ -807,6 +814,9 @@ pub fn carry(
         let Some(d) = disc[i] else {
             continue;
         };
+        if i < h.real && h.parent[i].is_some_and(|p| made_now(h, previous, p)) {
+            continue;
+        }
         previous.centre[i] = (d.x, d.y);
         previous.radius[i] = d.r;
         previous.carried.insert(i);

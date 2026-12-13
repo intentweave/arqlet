@@ -556,8 +556,6 @@ fn restructure(
     let threshold = snapshot.options.communities;
     let total = real_old + added; // unified numbering: the old nodes, then the patch's
     let any_gone = gone_count > 0;
-    // The weight of every edge of the new source, in its order (kept edges, then the patch's): a change may have set it.
-    let counts: Vec<usize> = g.edges.iter().map(Edge::count).collect();
 
     // The new place of an old node (monotone: the order of the nodes is kept), and of a unified number.
     let mut renumber: Vec<usize> = Vec::new();
@@ -635,26 +633,54 @@ fn restructure(
         return Ok(None);
     }
 
+    // Nothing leaves or moves and the view has no communities (none are made): the index's ends are the old ones and the new
+    // edges', and nothing below reads the numbers of the ends or the weights of the edges (they feed the communities only),
+    // so the passes over every edge (#580) are left out.
+    let plain = threshold == 0
+        && !any_gone
+        && base.view.nodes.len() == real_old
+        && end_override.is_empty()
+        && !dropped.iter().any(|&d| d);
     // The new edges' ends, and every surviving edge's, by unified number.
-    let mut ends: Vec<(usize, usize)> = Vec::with_capacity(s.edges.len() + new_edges.len());
-    let mut kept_edge = Vec::with_capacity(s.edges.len());
-    for (e, &(a, b)) in idx.ends.iter().enumerate() {
-        if dropped.get(e).copied().unwrap_or(false) {
-            continue;
+    let mut ends: Vec<(usize, usize)> = Vec::new();
+    let mut kept_edge = Vec::new();
+    let mut plain_ends: Vec<(Option<usize>, Option<usize>)> = Vec::new();
+    if plain {
+        if idx.ends.iter().any(|&(a, b)| a.is_none() || b.is_none()) {
+            return Ok(None);
         }
-        let (Some(a), Some(b)) = (a, b) else {
-            return Ok(None);
-        };
-        ends.push(end_override.get(&e).copied().unwrap_or((a, b)));
-        kept_edge.push(e);
+        plain_ends.reserve_exact(idx.ends.len() + new_edges.len());
+        plain_ends.extend_from_slice(&idx.ends);
+        for e in new_edges {
+            let (Some(a), Some(b)) = (unified(&e.source), e.target.as_deref().and_then(unified))
+            else {
+                return Ok(None);
+            };
+            plain_ends.push((Some(a), Some(b)));
+        }
+    } else {
+        ends.reserve(s.edges.len() + new_edges.len());
+        kept_edge.reserve(s.edges.len());
+        for (e, &(a, b)) in idx.ends.iter().enumerate() {
+            if dropped.get(e).copied().unwrap_or(false) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (a, b) else {
+                return Ok(None);
+            };
+            ends.push(end_override.get(&e).copied().unwrap_or((a, b)));
+            kept_edge.push(e);
+        }
+        for e in new_edges {
+            let (Some(a), Some(b)) = (unified(&e.source), e.target.as_deref().and_then(unified))
+            else {
+                return Ok(None);
+            };
+            ends.push((a, b));
+        }
     }
-    for e in new_edges {
-        let (Some(a), Some(b)) = (unified(&e.source), e.target.as_deref().and_then(unified)) else {
-            return Ok(None);
-        };
-        ends.push((a, b));
-    }
-    let count_of = |k: usize| -> usize { counts[k] };
+    // The weight of an edge of the new source, in its order (kept edges, then the patch's): a change may have set it.
+    let count_of = |k: usize| -> usize { g.edges[k].count() };
 
     phases::lap("r.setup_ends");
     // Which containers' members or links changed.
@@ -736,23 +762,22 @@ fn restructure(
     for k in 0..if threshold > 0 { added } else { 0 } {
         mark(sp[real_old + k]);
     }
-    for (e, &(a, b)) in idx.ends.iter().enumerate() {
-        if threshold > 0 && dropped.get(e).copied().unwrap_or(false) {
-            if let (Some(a), Some(b)) = (a, b) {
-                if let Some((c, _, _)) = lca_old(a, b) {
-                    if c == NONE || !gone[c] {
-                        mark(c);
+    if threshold > 0 {
+        for (e, &(a, b)) in idx.ends.iter().enumerate() {
+            if dropped.get(e).copied().unwrap_or(false) {
+                if let (Some(a), Some(b)) = (a, b) {
+                    if let Some((c, _, _)) = lca_old(a, b) {
+                        if c == NONE || !gone[c] {
+                            mark(c);
+                        }
                     }
                 }
             }
         }
-    }
-    for &(a, b) in &ends[kept_edge.len()..] {
-        if threshold == 0 {
-            break;
-        }
-        if let Some((c, _, _)) = lca(a, b) {
-            mark(c);
+        for &(a, b) in &ends[kept_edge.len()..] {
+            if let Some((c, _, _)) = lca(a, b) {
+                mark(c);
+            }
         }
     }
     // Changes in place (#292): the containers a moved node leaves and joins, and those whose links an edge changed (its
@@ -1014,30 +1039,36 @@ fn restructure(
 
     phases::lap("r.parents");
     // The index ends (new places), the edges per node by weight, and the labels of the communities.
-    let new_ends: Vec<(Option<usize>, Option<usize>)> = ends
-        .iter()
-        .map(|&(a, b)| (Some(place(a)), Some(place(b))))
-        .collect();
-    let mut degree = vec![0usize; real_new];
-    for (k, &(a, b)) in ends.iter().enumerate() {
-        let (a, b) = (place(a), place(b));
-        let w = count_of(k);
-        degree[a] = degree[a].saturating_add(w);
-        if b != a {
-            degree[b] = degree[b].saturating_add(w);
+    let new_ends: Vec<(Option<usize>, Option<usize>)> = if plain {
+        plain_ends
+    } else {
+        ends.iter()
+            .map(|&(a, b)| (Some(place(a)), Some(place(b))))
+            .collect()
+    };
+    // The degrees and the labels belong to the communities: a view without any has neither (`plain` has none).
+    if !cluster_nodes.is_empty() {
+        let mut degree = vec![0usize; real_new];
+        for (k, &(a, b)) in ends.iter().enumerate() {
+            let (a, b) = (place(a), place(b));
+            let w = source.edges[k].count();
+            degree[a] = degree[a].saturating_add(w);
+            if b != a {
+                degree[b] = degree[b].saturating_add(w);
+            }
         }
-    }
-    let cluster_ids: Vec<&str> = cluster_nodes.iter().map(|n| n.id.as_str()).collect();
-    let labels = community_cluster_labels(real_new, &parent, &degree, &cluster_ids, &|b| {
-        let node = &source.nodes[b];
-        if node.label.is_empty() {
-            node.id.clone()
-        } else {
-            node.label.clone()
+        let cluster_ids: Vec<&str> = cluster_nodes.iter().map(|n| n.id.as_str()).collect();
+        let labels = community_cluster_labels(real_new, &parent, &degree, &cluster_ids, &|b| {
+            let node = &source.nodes[b];
+            if node.label.is_empty() {
+                node.id.clone()
+            } else {
+                node.label.clone()
+            }
+        });
+        for (node, label) in cluster_nodes.iter_mut().zip(labels) {
+            node.label = label;
         }
-    });
-    for (node, label) in cluster_nodes.iter_mut().zip(labels) {
-        node.label = label;
     }
 
     phases::lap("r.degree_labels");
