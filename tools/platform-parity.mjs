@@ -27,7 +27,7 @@ import {loadNativeEngine} from '../packages/node/index.js';
 
 // Every child process gets a timeout (a hung native process once blocked a CI step for 35 minutes, #643): on expiry the
 // last printed line (the case before the hanging one) and the request's start are reported, and the run exits 1.
-const CALL_TIMEOUT_MS = 120000;
+const CALL_TIMEOUT_MS = 600000; // 10 min: a 10,000-node overview took over 2 min on a heavily loaded machine
 let lastLine = '(none yet)';
 const log = console.log;
 console.log = (...a) => { lastLine = a.join(' '); log(...a); };
