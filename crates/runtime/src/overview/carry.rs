@@ -14,7 +14,7 @@
 use super::{Base, Grouped, RevisionDerived};
 use arqlet_layout::overview::{Hierarchy, Ids};
 use arqlet_model::{Graph, GraphPatch};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// The derived data of the graph `graph`, made from `old` (the derived data of the graph before `patches`, which are consecutive).
@@ -153,7 +153,9 @@ fn carry_base(base: Arc<Base>, graph: &Arc<Graph>, patches: &[GraphPatch]) -> Op
             None => h.roots.push(i),
         }
     }
-    // Edges: appended in order, so each link's sum gets its terms in the order of a build.
+    // Edges: appended in order, so each link's sum gets its terms in the order of a build. New links wait in `fresh` and are
+    // merged once per container at the end (inserting each into the sorted list would be quadratic for a bulk append).
+    let mut fresh: BTreeMap<usize, BTreeMap<(usize, usize), f64>> = BTreeMap::new();
     for (j, e) in added_edges.iter().enumerate() {
         let a = *at.get(e.source.as_str())?;
         let b = *at.get(e.target.as_deref()?)?;
@@ -161,7 +163,12 @@ fn carry_base(base: Arc<Base>, graph: &Arc<Graph>, patches: &[GraphPatch]) -> Op
         h.edges.push((a, b));
         h.weights.push(w);
         resolved.push(u32::try_from(e0 + j).ok()?);
-        add_link(&mut h, a, b, w, n)?;
+        add_link(&mut h, &mut fresh, a, b, w, n)?;
+    }
+    for (slot, links) in fresh {
+        let list = &mut h.links[slot];
+        list.extend(links.into_iter().map(|((x, y), w)| (x, y, w)));
+        list.sort_unstable_by_key(|&(x, y, _)| (x, y));
     }
     h.ids = Ids::shared(graph, Vec::new());
     h.real = n;
@@ -178,7 +185,14 @@ fn carry_base(base: Arc<Base>, graph: &Arc<Graph>, patches: &[GraphPatch]) -> Op
 }
 
 /// What `build` does for one edge: the link between the two children of the lowest common container that the ends lead to.
-fn add_link(h: &mut Hierarchy, a: usize, b: usize, w: f64, n: usize) -> Option<()> {
+fn add_link(
+    h: &mut Hierarchy,
+    fresh: &mut BTreeMap<usize, BTreeMap<(usize, usize), f64>>,
+    a: usize,
+    b: usize,
+    w: f64,
+    n: usize,
+) -> Option<()> {
     if a == b {
         return Some(());
     }
@@ -215,7 +229,8 @@ fn add_link(h: &mut Hierarchy, a: usize, b: usize, w: f64, n: usize) -> Option<(
     let list = &mut h.links[slot];
     match list.binary_search_by(|&(x, y, _)| (x, y).cmp(&key)) {
         Ok(i) => list[i].2 += w,
-        Err(i) => list.insert(i, (key.0, key.1, 0.0 + w)),
+        // A link the build would start at `0.0 + w` and add to in edge order: the same in `fresh`.
+        Err(_) => *fresh.entry(slot).or_default().entry(key).or_insert(0.0) += w,
     }
     Some(())
 }
