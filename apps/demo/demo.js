@@ -1,34 +1,15 @@
 // The demo page (ADR 0047). Browser only: the engine runs in a worker as WebAssembly; the tour is data (tour.json).
 // Rendering uses @arqlet/viewer's SVG renderer (copied beside this file by build.mjs); the small UI below is written for this page
 // and, where it takes a pattern from apps/playground, says so. Provisional.
-import {createEngineWorker} from './vendor/engine-client/engine.js';
 import {renderSvg} from './vendor/viewer/svg.js';
 import {STYLE_PRESETS} from './vendor/viewer/style.js';
 import {overviewModel, nameOf, clusterColour} from './vendor/viewer/overview.js';
-import {runRequests, checkStep, scopeModel} from './tour.js';
+import {runRequests, checkStep} from './tour.js';
+import {run} from './engine-host.js';
 
 const $ = id => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
 const GITHUB = 'https://github.com/intentweave/arqlet/blob/main/';
-
-// The engine in a worker: one request in flight at a time is enough here; answers are matched by id.
-const worker = createEngineWorker({query: true});
-let nextId = 0;
-const waiting = new Map();
-worker.onmessage = ({data}) => {
-  const {requestId, ...answer} = data;
-  waiting.get(requestId)?.(answer);
-  waiting.delete(requestId);
-};
-worker.onerror = event => {
-  for (const settle of waiting.values()) settle({ok: false, error: event.message ?? 'The engine worker failed'});
-  waiting.clear();
-};
-const run = request => new Promise(settle => {
-  const requestId = ++nextId;
-  waiting.set(requestId, settle);
-  worker.postMessage({requestId, request});
-});
 
 const [meta, tour, datasets] = await Promise.all(['meta.json', 'tour.json', 'datasets.json'].map(f => fetch(f).then(r => r.json())));
 const graphs = new Map();
@@ -143,19 +124,16 @@ async function draw(step, record) {
   const controls = $('controls');
   controls.replaceChildren();
   if (view.type === 'scene') drawScene(step, view, record);
-  else if (view.type === 'overview') await drawOverview(step, view, record);
-  else drawScope(step, view, record);
+  else await drawOverview(step, view, record);
 }
 
-// --- A scene (import, edit, query) ----------------------------------------------------------------------------------------
+// --- A scene (import, edit) ----------------------------------------------------------------------------------------
 function drawScene(step, view, record) {
   const scene = answers[view.scene].scene;
   const canvas = $('canvas');
   renderSvg(canvas, scene, {document, style: isDark() ? undefined : STYLE_PRESETS.light});
   canvas.removeAttribute('width'); canvas.removeAttribute('height');
   canvas.setAttribute('aria-label', `${step.title}: ${scene.nodes.length} boxes and ${scene.routes.length} edges`);
-  const hits = view.highlight === undefined ? [] : Object.values(answers[view.highlight].shown?.nodes ?? {}).filter(Boolean);
-  for (const id of hits) canvas.querySelector(`g[data-node-id="${CSS.escape(id)}"]`)?.classList.add('hit');
   const parts = [`Showing ${scene.nodes.length} of ${record.nodes + (view.before === undefined ? 0 : 1)} nodes in the bounded view.`];
   const text = $('text');
   text.replaceChildren();
@@ -166,21 +144,10 @@ function drawScene(step, view, record) {
     const refused = answers[view.refused];
     parts.push(`A second edit made on the old revision was ${refused.ok ? 'applied (unexpected)' : 'refused, not applied silently'}: ${refused.error ?? ''}`);
   }
-  if (view.highlight !== undefined) {
-    const q = answers[view.highlight];
-    parts.push(`The query returned ${q.rowCount} rows; ${hits.length} nodes are highlighted.`);
-    text.append(el('p', {text: `Query: ${step.requests[view.highlight].query}`}), table(q.columns, q.rows.map(r => r.map(cell))));
-  }
   $('summary').textContent = parts.join(' ');
   text.append(el('p', {text: `Boxes (${scene.nodes.length}): ${scene.nodes.map(n => n.label ?? n.id).join(', ')}.`}),
     el('p', {text: `Edges (${scene.routes.length}, direction as in the data): ${scene.routes.map(r => `${r.source} to ${r.target}`).join('; ')}.`}));
 }
-const cell = value => value === null || typeof value !== 'object' ? String(value) : (value.id ?? JSON.stringify(value));
-function table(columns, rows) {
-  return el('table', {}, el('thead', {}, el('tr', {}, ...columns.map(c => el('th', {text: c})))),
-    el('tbody', {}, ...rows.map(r => el('tr', {}, ...r.map(c => el('td', {text: c}))))));
-}
-
 // --- An overview with lenses and drill-down (copied in shape from apps/playground/overview.js's disc picture, as plain SVG) ---
 async function drawOverview(step, view, record) {
   const controls = $('controls');
@@ -255,48 +222,6 @@ function openCluster(step, view, record, id) {
   if (!opened.includes(id)) opened = [...opened, id];
   choice = -1;
   draw(step, record);
-}
-
-// --- A scope (partial graph) ----------------------------------------------------------------------------------------------
-// Members on an inner ring, stubs on an outer ring; every edge is drawn between its real ends (solid inside the scope, dashed
-// across the frontier), with its direction. The text list below names the same things (scopeModel in tour.js).
-function drawScope(step, view, record) {
-  const a = answers[view.answer];
-  const m = scopeModel(a);
-  const canvas = $('canvas');
-  canvas.replaceChildren();
-  canvas.setAttribute('viewBox', '-330 -250 660 500');
-  canvas.setAttribute('aria-label', `${step.title}: ${m.members.length} members and ${m.stubs.length} stubs`);
-  const defs = svgEl('defs');
-  const marker = svgEl('marker', {id: 'arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 8, markerHeight: 8, orient: 'auto-start-reverse'});
-  marker.append(svgEl('path', {d: 'M 0 0 L 10 5 L 0 10 z', class: 'scope-arrow'}));
-  defs.append(marker);
-  canvas.append(defs);
-  const at = new Map();
-  const ring = (ids, radius, phase) => ids.forEach((id, k) => { const t = phase + 2 * Math.PI * k / ids.length; at.set(id, [radius * Math.cos(t), radius * Math.sin(t)]); });
-  ring(m.members, 110, -Math.PI / 2);
-  ring(m.stubs, 215, -Math.PI / 2 + Math.PI / m.stubs.length);
-  const line = (source, target, dashed) => {
-    const [x1, y1] = at.get(source), [x2, y2] = at.get(target);
-    const d = Math.hypot(x2 - x1, y2 - y1) || 1, k = 30 / d;
-    canvas.append(svgEl('line', {x1: x1 + (x2 - x1) * k, y1: y1 + (y2 - y1) * k, x2: x2 - (x2 - x1) * k, y2: y2 - (y2 - y1) * k, class: 'scope-edge',
-      'stroke-width': 1.5, 'marker-end': 'url(#arrow)', ...(dashed ? {'stroke-dasharray': '5 4'} : {})}));
-  };
-  for (const e of m.inner) if (e.source !== e.target) line(e.source, e.target, false);
-  for (const e of m.across) line(e.source, e.target, true);
-  const box = (id, stub) => {
-    const [x, y] = at.get(id);
-    canvas.append(svgEl('rect', {x: x - 52, y: y - 15, width: 104, height: 30, rx: 6, class: stub ? 'scope-stub' : 'scope-member', ...(stub ? {'stroke-dasharray': '5 4'} : {})}));
-    canvas.append(svgEl('text', {x, y: y + 5, 'text-anchor': 'middle', 'font-size': 13, class: 'scope-label'}, id));
-  };
-  m.stubs.forEach(id => box(id, true));
-  m.members.forEach(id => box(id, false));
-  $('summary').textContent = `The scope holds ${m.members.length} nodes after ${a.rounds} rounds of demand. It is ${a.completeness.complete ? 'complete' : 'not complete'}: ${m.stubs.length} stubs at the frontier (dashed boxes), ${m.across.length} edges cross it (dashed lines).`;
-  $('text').replaceChildren(el('p', {text: `Anchor: ${step.requests[view.answer].scope.anchors[0]}, one hop.`}),
-    el('p', {text: `Members (${m.members.length}): ${m.members.join(', ')}.`}),
-    el('p', {text: `Edges inside the scope: ${m.inner.map(e => `${e.source} to ${e.target}`).join('; ')}.`}),
-    el('p', {text: `Stubs (${m.stubs.length}): ${m.stubs.join(', ')}.`}),
-    el('p', {text: `Edges across the frontier: ${m.across.map(b => `${b.source} to ${b.target}`).join('; ')}.`}));
 }
 
 document.addEventListener('themechange', () => { if (drawn) draw(drawn.step, drawn.record); });

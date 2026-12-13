@@ -1,0 +1,447 @@
+// The explorer at the top of the demo page (ADR 0047, section 9): the Wikidata extract of apps/demo/data, in four views. Every view
+// is an answer of the engine, which runs in a worker (engine-host.js): a layered scene whose aspects are switched with `filter`, a
+// metro drawing of the advisor lines, lenses as an overview with multiple membership, and a partial graph around one person.
+// Nothing is placed by this file: it sends requests (explorer-model.js), draws the geometry that comes back with
+// @arqlet/viewer's SVG renderer (or, for the overview, one circle or box per answer entry), and keeps the state of the controls.
+// Where the engine cannot do what a view needs, GAPS.md says so and the page labels the workaround. Provisional.
+import {renderSvg} from './vendor/viewer/svg.js';
+import {run, openSession} from './engine-host.js';
+import {hideSet, importRequest, filterRequest, lineageImport, lensRequest, aroundRequest} from './explorer-model.js';
+import {networkSheet, metroSheet, nodeFill, nodeStroke, edgeStroke, NODE_KINDS} from './explorer-style.js';
+
+const $ = id => document.getElementById(id);
+const SVG = 'http://www.w3.org/2000/svg';
+const GITHUB = 'https://github.com/intentweave/arqlet/blob/main/';
+const el = (tag, props = {}, ...children) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) k === 'text' ? e.textContent = v : e.setAttribute(k, v);
+  e.append(...children);
+  return e;
+};
+const svgEl = (tag, attrs = {}, text) => {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+
+const [config, datasets] = await Promise.all(['explorer.json', 'datasets.json'].map(f => fetch(f).then(r => r.json())));
+const record = datasets.find(d => d.id === config.dataset);
+const graph = await fetch(`data/${record.file}`).then(r => {
+  if (!r.ok) throw Error(`the dataset file data/${record.file} could not be loaded (HTTP ${r.status})`);
+  return r.json();
+});
+const nodeById = new Map(graph.nodes.map(n => [n.id, n]));
+const edgeById = new Map(graph.edges.map(e => [e.id, e]));
+const people = graph.nodes.filter(n => n.kind === 'person');
+const labelOf = id => nodeById.get(id)?.label ?? id;
+
+// --- State ---------------------------------------------------------------------------------------------------------------
+const state = {
+  view: 'network',
+  on: new Set(config.aspects.filter(a => a.on).map(a => a.id)),
+  keep: false,           // network: keep the positions (what is hidden keeps its room) or close the gaps (the layout runs again)
+  lens: 0,               // lenses: the index in config.lenses
+  hold: 'q40904',        // lenses: the person that keeps its place when the lens changes ('' for none)
+  anchor: config.around.anchor, hops: config.around.hops,   // around
+  selected: null,        // a node id (a person, or an institution and so on)
+  query: null,           // the id of the prepared query whose result is highlighted
+  zoom: 1,
+};
+let token = 0;           // a newer request overtakes an older one; its answer is dropped, never drawn
+let drawn = null;        // what the canvas shows, to mark it again after a selection
+
+// --- The base: the whole extract imported once ----------------------------------------------------------------------------
+let basePromise;
+const base = () => basePromise ??= run(importRequest(graph));
+
+// --- Shared drawing helpers --------------------------------------------------------------------------------------------------
+const canvas = $('x-canvas');
+function setBusy(busy, message) {
+  $('x-view').setAttribute('aria-busy', String(busy));
+  if (message !== undefined) $('x-status').textContent = message;
+}
+function fit(box) {
+  canvas.setAttribute('viewBox', `${box.x} ${box.y} ${box.width} ${box.height}`);
+  const wide = Math.max(1, $('x-view').clientWidth - 4);
+  canvas.style.width = `${Math.round(wide * state.zoom)}px`;
+  canvas.removeAttribute('height'); canvas.removeAttribute('width');
+}
+function sceneBox(scene, onlyNodes) {
+  if (!onlyNodes) return scene.bounds;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const take = (x, y) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); };
+  for (const n of scene.nodes) { take(n.bounds.x, n.bounds.y); take(n.bounds.x + n.bounds.width, n.bounds.y + n.bounds.height); }
+  for (const r of scene.routes) for (const p of r.points ?? []) take(p.x, p.y);
+  return {x: x0 - 30, y: y0 - 30, width: x1 - x0 + 60, height: y1 - y0 + 60};
+}
+function drawScene(scene, sheet, {tight = false} = {}) {
+  renderSvg(canvas, scene, {document, style: sheet, onSelect: id => select(id)});
+  fit(sceneBox(scene, tight));
+  drawn = {type: 'scene'};
+  mark();
+}
+// The selection, its neighbours and the result of a query, as classes on what is drawn.
+let neighbours = new Set();
+let hits = new Set();
+function mark() {
+  for (const g of canvas.querySelectorAll('g[data-node-id]')) {
+    const id = g.getAttribute('data-node-id');
+    g.classList.toggle('sel', id === state.selected);
+    g.classList.toggle('near', neighbours.has(id) && id !== state.selected);
+    g.classList.toggle('hit', hits.has(id));
+  }
+  for (const c of canvas.querySelectorAll('[data-place]')) {
+    const id = c.getAttribute('data-place');
+    c.classList.toggle('sel', id === state.selected);
+    c.classList.toggle('hit', hits.has(id));
+  }
+}
+const textList = (...nodes) => $('x-text').replaceChildren(...nodes);
+
+async function select(id) {
+  state.selected = id;
+  neighbours = new Set();
+  mark();
+  const detail = $('x-detail');
+  const node = nodeById.get(id);
+  if (!node) { detail.replaceChildren(el('p', {text: 'Nothing selected.'})); return; }
+  const mine = ++detailToken;
+  detail.replaceChildren(el('h4', {text: node.label}), el('p', {class: 'note', text: `${node.kind}, ${id.toUpperCase()}`}), el('p', {text: 'Asking the engine for the relations of this entity.'}));
+  const snapshot = (await base()).snapshot;
+  const answer = await run({op: 'query', snapshot, query: `MATCH (a)-[r]-(b) WHERE a.id = '${id.replace(/'/g, '')}' RETURN r, b`});
+  if (mine !== detailToken) return;
+  if (!answer.ok) { detail.replaceChildren(el('p', {text: `The engine refused: ${answer.error ?? answer.message}`})); return; }
+  const byKind = new Map();
+  for (const [r, b] of answer.rows) {
+    const e = edgeById.get(r.edge);
+    const other = b.node;
+    const outgoing = e.source === id;
+    byKind.set(e.kind, [...(byKind.get(e.kind) ?? []), {other, outgoing}]);
+  }
+  neighbours = new Set([...byKind.values()].flat().map(x => x.other));
+  mark();
+  detail.replaceChildren(el('h4', {text: node.label}),
+    el('p', {class: 'note'}, `${node.kind}, `, el('a', {href: `https://www.wikidata.org/wiki/${id.toUpperCase()}`, text: id.toUpperCase()}), ` (a link, not a request of this page). ${answer.rowCount} relations in the data.`),
+    ...[...byKind].map(([kind, list]) => el('div', {}, el('strong', {text: `${kind} (${list.length})`}),
+      el('ul', {}, ...list.slice(0, 12).map(x => el('li', {text: `${x.outgoing ? '' : 'from '}${labelOf(x.other)}`})), ...(list.length > 12 ? [el('li', {text: `and ${list.length - 12} more`})] : [])))));
+}
+let detailToken = 0;
+
+// --- The aspects and the legend -----------------------------------------------------------------------------------------------
+function aspectBoxes(onChange) {
+  const box = el('fieldset', {}, el('legend', {text: 'Aspects (overlays)'}));
+  for (const a of config.aspects) {
+    const input = el('input', {type: 'checkbox', id: `x-aspect-${a.id}`});
+    input.checked = state.on.has(a.id);
+    input.addEventListener('change', () => { input.checked ? state.on.add(a.id) : state.on.delete(a.id); onChange(); });
+    const kind = a.nodeKinds[0] ?? 'person';
+    box.append(el('label', {}, input, el('span', {class: `swatch k-${kind}`}), el('span', {text: `${a.label} (${a.property})`})));
+  }
+  return box;
+}
+function legend() {
+  $('x-legend').replaceChildren(el('ul', {class: 'legend'}, ...NODE_KINDS.map(k => el('li', {}, el('span', {class: `swatch k-${k}`}), ` ${k}`))),
+    el('p', {class: 'note', text: 'Edges point as the Wikidata statement does (subject to object); a doctoral student points to the advisor.'}));
+}
+
+// --- View 1: the network, with overlays -------------------------------------------------------------------------------------
+let net = {snapshot: null, hideKey: null, scene: null};
+async function showNetwork() {
+  const mine = ++token;
+  setBusy(true, 'The engine is laying out the aspects that are on.');
+  const compact = !state.keep;
+  const hide = hideSet(config.aspects, state.on, compact);
+  const start = net.snapshot ?? (await base()).snapshot;
+  const answer = await run(filterRequest(start, hide));
+  if (mine !== token) return;
+  if (!answer.ok) { setBusy(false, `The engine refused: ${answer.error}`); return; }
+  const scene = (await run({op: 'scene', snapshot: answer.snapshot}));
+  if (mine !== token) return;
+  if (!scene.ok) { setBusy(false, `The engine refused: ${scene.error}`); return; }
+  const before = net.scene;
+  net = {snapshot: answer.snapshot, scene: scene.scene};
+  drawScene(scene.scene, networkSheet(), {tight: !compact});
+  const nodes = scene.scene.nodes, routes = scene.scene.routes;
+  const kinds = [...nodes.reduce((m, n) => m.set(n.kind, (m.get(n.kind) ?? 0) + 1), new Map())].map(([k, c]) => `${c} ${k}`).join(', ');
+  let stability = '';
+  if (before) {
+    const was = new Map(before.nodes.map(n => [n.id, n.bounds]));
+    const both = nodes.filter(n => was.has(n.id));
+    const same = both.filter(n => { const b = was.get(n.id), c = n.bounds; return b.x === c.x && b.y === c.y && b.width === c.width && b.height === c.height; }).length;
+    stability = ` Of ${both.length} boxes that were on screen before and still are, ${same} kept their place${compact ? ' (the layout ran again without what is hidden)' : ' (what is hidden keeps its room, so nothing moves)'}.`;
+  }
+  setBusy(false, `Showing ${nodes.length} of ${record.nodes} nodes and ${routes.length} of ${record.edges} edges (${kinds}).${stability}`);
+  textList(el('p', {text: `Boxes (${nodes.length}): ${nodes.map(n => n.label).join(', ')}.`}),
+    el('p', {text: `Edges (${routes.length}, direction as in the data): ${routes.map(r => `${labelOf(r.source)} to ${labelOf(r.target)} (${r.kind})`).slice(0, 80).join('; ')}${routes.length > 80 ? '; ...' : ''}.`}));
+  if (state.query) await runQuery(state.query);
+}
+function controlsNetwork(host) {
+  const keep = el('input', {type: 'checkbox', id: 'x-keep'});
+  keep.checked = state.keep;
+  keep.addEventListener('change', () => { state.keep = keep.checked; showNetwork(); });
+  const select = el('select', {id: 'x-query', 'aria-label': 'Prepared question'}, el('option', {value: '', text: 'None'}), ...config.queries.map(q => el('option', {value: q.id, text: q.label})));
+  select.value = state.query ?? '';
+  select.addEventListener('change', () => { state.query = select.value || null; state.query ? runQuery(state.query) : clearQuery(); });
+  host.append(aspectBoxes(showNetwork),
+    el('fieldset', {}, el('legend', {text: 'When an aspect changes'}), el('label', {}, keep, el('span', {text: 'Keep every position (leave the gaps)'}))),
+    el('fieldset', {}, el('legend', {text: 'Ask a question (Cypher, read-only)'}), select, el('p', {id: 'x-query-text', class: 'note'})));
+}
+function clearQuery() { hits = new Set(); const t = $('x-query-text'); if (t) t.textContent = ''; mark(); }
+async function runQuery(id) {
+  const q = config.queries.find(x => x.id === id);
+  const answer = await run({op: 'query', snapshot: (net.snapshot ?? (await base()).snapshot), query: q.query, view: true});
+  if (!answer.ok) { $('x-status').textContent = `The query was refused: ${answer.error ?? answer.message}`; return; }
+  hits = new Set(answer.nodes);
+  const visible = new Set((net.scene?.nodes ?? []).map(n => n.id));
+  $('x-query-text').textContent = `${q.query} Returned ${answer.rowCount} rows naming ${hits.size} nodes; ${[...hits].filter(i => visible.has(i)).length} are on screen (outlined).`;
+  mark();
+  textList(...$('x-text').children, el('p', {text: `Query result (${answer.rowCount} rows): ${answer.rows.slice(0, 40).map(r => r.map(c => labelOf(c.node ?? c.edge)).join(' / ')).join('; ')}${answer.rowCount > 40 ? '; ...' : ''}.`}));
+}
+
+// --- View 2: the lineages as lines -------------------------------------------------------------------------------------------
+let metro = {snapshot: null};
+// WORKAROUND (GAPS.md, "Hiding what has no visible edge"): the people without an advisor edge are hidden by id; the engine hides no
+// node because its last visible edge is gone.
+const unconnected = new Set(people.filter(p => !graph.edges.some(e => e.kind === 'doctoral advisor' && (e.source === p.id || e.target === p.id))).map(p => p.id));
+async function showLineages() {
+  const mine = ++token;
+  setBusy(true, 'The engine is laying out the lineages as lines.');
+  if (!metro.snapshot) {
+    const imported = await run(lineageImport(graph));
+    if (mine !== token) return;
+    if (!imported.ok) { setBusy(false, `The engine refused: ${imported.error}`); return; }
+    metro.snapshot = imported.snapshot;
+  }
+  const hide = {...hideSet(config.aspects, new Set(['advisor']), true), nodes: [...unconnected].sort()};
+  const answer = await run(filterRequest(metro.snapshot, hide));
+  if (mine !== token) return;
+  if (!answer.ok) { setBusy(false, `The engine refused: ${answer.error}`); return; }
+  const scene = await run({op: 'scene', snapshot: answer.snapshot});
+  if (mine !== token) return;
+  if (!scene.ok) { setBusy(false, `The engine refused: ${scene.error}`); return; }
+  drawScene(scene.scene, metroSheet());
+  const buses = scene.scene.buses ?? [];
+  const names = new Map((graph.buses ?? []).map(b => [b.edges.join(), b.label]));
+  setBusy(false, `Showing ${scene.scene.nodes.length} people on ${buses.length} lines. A person on several lines is an interchange.`);
+  textList(el('p', {text: `Lines (${buses.length}): ${buses.map(b => names.get(b.join()) ?? b.join(', ')).join('; ')}.`}),
+    el('p', {text: `People (${scene.scene.nodes.length}): ${scene.scene.nodes.map(n => n.label).join(', ')}.`}));
+}
+function controlsLineages(host) {
+  host.append(el('fieldset', {}, el('legend', {text: 'Aspect'}), el('label', {}, el('input', {type: 'checkbox', checked: '', disabled: ''}), el('span', {text: 'Advisor and student (P184)'}))),
+    el('p', {class: 'note', text: 'Each line is a chain of doctoral-advisor relations from a student up through advisors; a person on several chains is an interchange.'}));
+}
+
+// --- View 3: lenses ---------------------------------------------------------------------------------------------------------
+let lensSession = null;
+let lensLast = null;
+async function showLenses() {
+  const mine = ++token;
+  setBusy(true, 'The engine is grouping the people with this lens.');
+  lensSession ??= await openSession();
+  if (!lensSession.ok) { setBusy(false, `The engine could not open a session: ${lensSession.error}`); return; }
+  const lens = config.lenses[state.lens];
+  const hold = state.hold || undefined;
+  const request = {...lensRequest(graph, lens, {carry: lensLast ? true : false, focus: lensLast ? hold : undefined}), edgeData: true, leafShape: 'box'};
+  request.options = {...request.options, boxWidth: 130, boxHeight: 24};
+  const answer = await lensSession.run(request);
+  if (mine !== token) return;
+  if (!answer.ok) { setBusy(false, `The engine refused: ${answer.error}`); return; }
+  const o = answer.overview;
+  let held = '';
+  if (lensLast && hold) {
+    const a = lensLast.ids.indexOf(hold), b = o.ids.indexOf(hold);
+    if (a >= 0 && b >= 0) held = ` ${labelOf(hold)} stood at (${lensLast.x[a].toFixed(0)}, ${lensLast.y[a].toFixed(0)}) in the lens before and stands at (${o.x[b].toFixed(0)}, ${o.y[b].toFixed(0)}) now.`;
+  }
+  lensLast = o;
+  drawLens(o);
+  const s = o.stats;
+  setBusy(false, `${config.lenses[state.lens].caption} ${o.ids.filter((_, i) => o.kinds[o.kind[i]] === 'person').length} people in ${s.containers} groups; ${s.references ?? 0} references stand for people who are in more than one group.${held}`);
+  const groups = o.ids.map((id, i) => [id, i]).filter(([, i]) => o.kinds[o.kind[i]] === 'group');
+  textList(el('p', {text: `Groups (${groups.length}): ${groups.map(([, i]) => `${o.labels[i]} (${o.ids.filter((_, j) => o.parent[j] === i).length})`).join(', ')}.`}),
+    el('p', {text: `A person who is in several groups is drawn once in the first and as a dashed reference in each of the others.`}));
+}
+function drawLens(o) {
+  canvas.replaceChildren();
+  const R = o.rootRadius * 1.03;
+  const kindOf = i => o.kinds[o.kind[i]];
+  const depth = new Int32Array(o.ids.length);
+  const order = [...o.ids.keys()];
+  const depthOf = i => { let d = 0; for (let p = o.parent[i]; p >= 0; p = o.parent[p]) d++; return d; };
+  order.forEach(i => { depth[i] = depthOf(i); });
+  const top = i => { let at = i; while (o.parent[at] >= 0) at = o.parent[at]; return at; };
+  const tops = [...new Set(order.filter(i => kindOf(i) === 'group').map(top))];
+  const colour = i => `var(--line-${(tops.indexOf(top(i)) % 6) + 1})`;
+  const of = new Map((o.references?.reference ?? []).map((r, k) => [r, o.references.of[k]]));
+  canvas.setAttribute('viewBox', `${-R} ${-R} ${2 * R} ${2 * R}`);
+  canvas.removeAttribute('width'); canvas.removeAttribute('height');
+  const groupsFirst = order.filter(i => kindOf(i) === 'group').sort((a, b) => depth[a] - depth[b]);
+  for (const i of groupsFirst) {
+    const circle = svgEl('circle', {cx: o.x[i], cy: o.y[i], r: o.r[i], fill: colour(i), 'fill-opacity': 0.09, stroke: colour(i), 'stroke-width': 3});
+    circle.append(svgEl('title', {}, o.labels[i]));
+    canvas.append(circle);
+  }
+  // Edges between people (advisor and influence), drawn as the engine lists them.
+  const links = svgEl('g', {class: 'x-links'});
+  for (let k = 0; k + 1 < o.edges.length; k += 2) {
+    const a = o.edges[k], b = o.edges[k + 1];
+    if (a === b) continue;
+    const kind = o.edgeKinds[o.edgeKind[k / 2]];
+    links.append(svgEl('line', {x1: o.x[a], y1: o.y[a], x2: o.x[b], y2: o.y[b], class: 'x-link', stroke: edgeStroke(kind), 'stroke-dasharray': kind === 'influenced by' ? '9 6' : 'none', 'stroke-width': kind === 'doctoral advisor' ? 3 : 1.6}));
+  }
+  canvas.append(links);
+  for (const i of order.filter(j => kindOf(j) !== 'group')) {
+    const person = kindOf(i) === 'reference' ? o.ids[of.get(i)] : o.ids[i];
+    const w = o.boxWidth?.[i] ?? 130, h = o.boxHeight?.[i] ?? 24;
+    const g = svgEl('g', {tabindex: 0, role: 'button', 'aria-label': `${o.labels[i]}${kindOf(i) === 'reference' ? ' (reference)' : ''}`});
+    const box = svgEl('rect', {x: o.x[i] - w / 2, y: o.y[i] - h / 2, width: w, height: h, rx: 5, 'data-place': person, class: `x-disc${kindOf(i) === 'reference' ? ' ref' : ''}`, fill: nodeFill('person'), stroke: nodeStroke('person')});
+    g.append(box, svgEl('text', {x: o.x[i], y: o.y[i] + 5, class: 'x-label', 'font-size': 13}, o.labels[i]));
+    g.addEventListener('click', () => select(person));
+    g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(person); } });
+    canvas.append(g);
+  }
+  for (const i of groupsFirst) {
+    canvas.append(svgEl('text', {x: o.x[i], y: o.y[i] - o.r[i] + 20, class: 'x-label x-group', 'font-size': Math.max(16, Math.min(34, o.r[i] / 5))}, o.labels[i]));
+  }
+  canvas.setAttribute('aria-label', `Lens ${config.lenses[state.lens].label}: ${o.ids.length} entries`);
+  const wide = Math.max(1, $('x-view').clientWidth - 4);
+  canvas.style.width = `${Math.round(wide * state.zoom)}px`;
+  drawn = {type: 'lens'};
+  mark();
+}
+function controlsLenses(host) {
+  const group = el('fieldset', {}, el('legend', {text: 'Group the people'}));
+  config.lenses.forEach((lens, i) => {
+    const b = el('button', {type: 'button', text: lens.label, 'aria-pressed': String(i === state.lens)});
+    b.addEventListener('click', () => { state.lens = i; group.querySelectorAll('button').forEach((x, k) => x.setAttribute('aria-pressed', String(k === i))); showLenses(); });
+    group.append(b, document.createTextNode(' '));
+  });
+  const hold = el('select', {id: 'x-hold', 'aria-label': 'Person that keeps its place'}, el('option', {value: '', text: 'No one'}), ...[...people].sort((a, b) => (a.label < b.label ? -1 : 1)).map(p => el('option', {value: p.id, text: p.label})));
+  hold.value = state.hold;
+  hold.addEventListener('change', () => { state.hold = hold.value; });
+  host.append(group, el('fieldset', {}, el('legend', {text: 'Keep in place when the lens changes'}), hold,
+    el('p', {class: 'note', text: 'The engine holds this person where they were (focus) and carries the others from their earlier places.'})));
+}
+
+// --- View 4: a partial graph around one person ---------------------------------------------------------------------------------
+let aroundSession = null;
+async function showAround() {
+  const mine = ++token;
+  setBusy(true, 'The engine is opening a scope around this person.');
+  if (aroundSession) { aroundSession.close(); aroundSession = null; }
+  const opened = await openSession();
+  if (!opened.ok) { setBusy(false, `The engine could not open a session: ${opened.error}`); return; }
+  aroundSession = opened;
+  const types = config.aspects.filter(a => state.on.has(a.id)).flatMap(a => a.edgeKinds);
+  const answer = await demandLoop(opened, aroundRequest(state.anchor, state.hops, types));
+  if (mine !== token) return;
+  if (!answer.ok) { setBusy(false, `The engine refused: ${answer.error}${answer.message ? ` (${answer.message})` : ''}`); return; }
+  await drawAround(mine, answer);
+}
+// The page plays the store: the engine names the blocks it needs (`demand`), the page answers with `referenceBlocks` over the extract it holds.
+async function demandLoop(session, request, maxRounds = 20) {
+  const blocks = [];
+  let round, answer;
+  for (let n = 0; n < maxRounds; n++) {
+    answer = await session.run({...request, revision: 1, ...(blocks.length ? {blocks: [...blocks]} : {}), ...(round === undefined ? {} : {round})});
+    if (answer.ok || answer.error !== 'demand') return answer;
+    const more = await run({op: 'referenceBlocks', graph, revision: 1, demands: answer.demand.blocks});
+    if (!more.ok) return more;
+    blocks.push(...more.blocks);
+    round = answer.demand.round;
+  }
+  return answer;
+}
+async function drawAround(mine, answer) {
+  const scene = await aroundSession.run({op: 'scene'});
+  if (mine !== token) return;
+  if (!scene.ok) { setBusy(false, `The engine refused: ${scene.error}`); return; }
+  renderSvg(canvas, scene.scene, {document, style: networkSheet(), onSelect: id => select(id), onOpenEnd: end => expandAt(end.node)});
+  fit(scene.scene.bounds);
+  drawn = {type: 'scene'};
+  mark();
+  const ends = scene.scene.openEnds ?? [];
+  setBusy(false, `The scope holds ${scene.scene.nodes.length} nodes and ${scene.scene.routes.length} edges around ${labelOf(state.anchor)}. It is ${answer.completeness?.complete ? 'complete' : 'not complete'}: ${ends.length} open ends (dashed stubs) stand for ${ends.reduce((s, e) => s + e.count, 0)} edges that leave it. Press an open end, or use the list below, to open the neighbours there.`);
+  const list = el('ul', {}, ...ends.filter(e => e.end === 'stub').map(e => {
+    const b = el('button', {type: 'button', text: `Open ${labelOf(e.node)} (${e.count} edge${e.count === 1 ? '' : 's'} ${e.direction === 'out' ? 'out' : 'in'})`});
+    b.addEventListener('click', () => expandAt(e.node));
+    return el('li', {}, b);
+  }));
+  textList(el('p', {text: `Nodes (${scene.scene.nodes.length}): ${scene.scene.nodes.map(n => n.label).join(', ')}.`}), el('p', {text: 'Open ends:'}), list);
+}
+async function expandAt(node) {
+  const mine = ++token;
+  setBusy(true, `The engine is opening the neighbours of ${labelOf(node)}.`);
+  const types = config.aspects.filter(a => state.on.has(a.id)).flatMap(a => a.edgeKinds);
+  const answer = await demandLoop(aroundSession, {op: 'expandScope', at: [node], hops: 1, ...(types.length ? {edgeTypes: types} : {})});
+  if (mine !== token) return;
+  if (!answer.ok) { setBusy(false, `The engine refused: ${answer.error}${answer.message ? ` (${answer.message})` : ''}`); return; }
+  await drawAround(mine, answer);
+}
+function controlsAround(host) {
+  const who = el('select', {id: 'x-anchor', 'aria-label': 'Person'}, ...[...people].sort((a, b) => (a.label < b.label ? -1 : 1)).map(p => el('option', {value: p.id, text: p.label})));
+  who.value = state.anchor;
+  who.addEventListener('change', () => { state.anchor = who.value; showAround(); });
+  const hops = el('select', {id: 'x-hops', 'aria-label': 'Hops'}, ...[1, 2].map(h => el('option', {value: String(h), text: `${h} hop${h > 1 ? 's' : ''}`})));
+  hops.value = String(state.hops);
+  hops.addEventListener('change', () => { state.hops = Number(hops.value); showAround(); });
+  host.append(el('fieldset', {}, el('legend', {text: 'Open the neighbourhood of'}), who, hops), aspectBoxes(showAround));
+}
+
+// --- The views ---------------------------------------------------------------------------------------------------------------
+const WORKAROUNDS = {
+  network: ['Switching an aspect asks the engine to hide edge kinds and node kinds (`filter`); the page chooses which node kinds go with which edge kind (an aspect lists them). The engine hides no node because its last visible edge is gone.',
+    'The aspects are all in the one layout: an overlay does not add an aspect to a layout that is on screen without moving it. Either the layout runs again (the gaps close) or every position stays and the hidden keep their room.'],
+  lineages: ['The lines are not Wikidata\'s: the fetch script covers the advisor edges with chains and the engine draws each chain as one line (buses).',
+    'The people without an advisor edge are hidden by id: the engine hides no node because its last visible edge is gone.'],
+  lenses: ['The page sends the people and the edges among them only, and computes the groups from the relation (the engine\'s lens has no subgraph and no group by relation; a node of the graph cannot be the group).',
+    'The groups of a person are a list of paths: the first is the primary place, the rest become references.'],
+  around: ['The page plays the store: it answers the engine\'s demands for blocks from the extract it holds. The scope is partial, the page\'s data is not.'],
+};
+const VIEWS = {
+  network: {label: 'Network', title: 'The network, one aspect at a time', caption: 'Everything in the extract is one graph. Switch aspects on and off; each change is a request to the engine, which hides what is switched off and lays out what is left. Select a box for its relations; ask a question to outline its answer.', show: showNetwork, controls: controlsNetwork, doc: 'docs/integration-guide.md', zoom: 1},
+  lineages: {label: 'Lineages', title: 'Doctoral lineages as lines', caption: 'The advisor relation drawn as metro lines by the engine\'s octilinear strategy (provisional): one line per chain of advisors, an interchange where a person is on several.', show: showLineages, controls: controlsLineages, doc: 'docs/adr/0047-public-demo-page.md', zoom: 2.5},
+  lenses: {label: 'Lenses', title: 'One set of people, five lenses', caption: 'The same people grouped by where they worked, studied, their field, awards or advisors. Switching the lens keeps the chosen person in place. Select a person to see all their places.', show: showLenses, controls: controlsLenses, doc: 'docs/adr/0034-overview-lenses.md', zoom: 1, provisional: true},
+  around: {label: 'Around a person', title: 'A partial graph around one person', caption: 'The engine opens a scope around one person, reports the edges that leave it as open ends, and opens neighbours on request. The aspects that are on decide which edges are followed.', show: showAround, controls: controlsAround, doc: 'docs/adr/0043-partial-graph-sessions.md', zoom: 1, provisional: true},
+};
+function switchView(name) {
+  ++token;
+  state.view = name;
+  state.zoom = VIEWS[name].zoom;
+  history.replaceState(null, '', `#explorer-${name}`);
+  const v = VIEWS[name];
+  [...$('x-views').querySelectorAll('button')].forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === name)));
+  $('x-title').textContent = v.title;
+  $('x-badge').hidden = !v.provisional;
+  $('x-caption').textContent = v.caption;
+  $('x-doc').replaceChildren('Defined in ', el('a', {href: GITHUB + v.doc, text: v.doc}), v.provisional ? ' (provisional, opt-in).' : '.');
+  $('x-workarounds').replaceChildren(...WORKAROUNDS[name].map(t => el('p', {class: 'workaround'}, el('strong', {text: 'Workaround on this page. '}), t)),
+    el('p', {class: 'note'}, 'What the engine cannot do here, and what stands in for it: ', el('a', {href: GITHUB + 'apps/demo/GAPS.md', text: 'apps/demo/GAPS.md'}), '.'));
+  const controls = $('x-controls');
+  controls.replaceChildren();
+  v.controls(controls);
+  hits = new Set(); neighbours = new Set();
+  canvas.replaceChildren();
+  canvas.removeAttribute('viewBox');
+  drawn = null;
+  $('x-title').focus({preventScroll: true});
+  return v.show();
+}
+for (const [name, v] of Object.entries(VIEWS)) {
+  const b = el('button', {type: 'button', text: v.label, 'data-view': name, 'aria-pressed': 'false'});
+  b.addEventListener('click', () => switchView(name));
+  $('x-views').append(b);
+}
+$('x-zoom-in').addEventListener('click', () => { state.zoom = Math.min(6, state.zoom * 1.5); rezoom(); });
+$('x-zoom-out').addEventListener('click', () => { state.zoom = Math.max(1, state.zoom / 1.5); rezoom(); });
+$('x-zoom-fit').addEventListener('click', () => { state.zoom = 1; rezoom(); });
+function rezoom() {
+  const wide = Math.max(1, $('x-view').clientWidth - 4);
+  canvas.style.width = `${Math.round(wide * state.zoom)}px`;
+}
+$('x-record').replaceChildren(el('a', {href: GITHUB + 'apps/demo/datasets.json', text: 'the record'}),
+  ` (source, query texts, licence CC0, SHA-256): retrieved ${record.retrieved}, ${record.nodes} nodes and ${record.edges} edges in the file, node and edge kinds from the Wikidata properties.`);
+legend();
+const wanted = /^#explorer-(\w+)/.exec(location.hash)?.[1];
+await switchView(VIEWS[wanted] ? wanted : 'network');
+// Colours are CSS variables: a theme change needs no new request and no new drawing.

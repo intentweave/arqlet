@@ -1,5 +1,5 @@
 {
-  "note": "The tour is data (ADR 0047, section 2). Each step: a dataset, the requests it sends through the engine (in order; {\"$ref\": \"graph\"} is the dataset, {\"$ref\": \"0.snapshot\"} a field of an earlier answer), a caption, the document that defines the capability, and the checks the smoke test makes. Provisional.",
+  "note": "The tour is data (ADR 0047, section 2). Each step: a dataset, the requests it sends through the engine (in order; {\"$ref\": \"graph\"} is the dataset, {\"$ref\": \"0.snapshot\"} a field of an earlier answer), a caption, the document that defines the capability, and the checks the smoke test makes. The explorer above covers queries and partial graphs on Wikidata, so those steps are not repeated here. Provisional.",
   "steps": [
     {
       "id": "import",
@@ -10,14 +10,37 @@
       "limits": "The layered layout works on a bounded view of the graph (here a limit of 40 nodes; this graph has fewer).",
       "doc": "docs/specification.md",
       "requests": [
-        {"op": "import", "graph": {"$ref": "graph"}, "limit": 40},
-        {"op": "scene", "snapshot": {"$ref": "0.snapshot"}}
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 40
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        }
       ],
-      "view": {"type": "scene", "scene": 1},
+      "view": {
+        "type": "scene",
+        "scene": 1
+      },
       "checks": [
-        {"at": "0.ok", "equals": true},
-        {"at": "1.scene.nodes.length", "min": 11},
-        {"at": "1.scene.routes.length", "min": 19}
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "1.scene.nodes.length",
+          "min": 11
+        },
+        {
+          "at": "1.scene.routes.length",
+          "min": 19
+        }
       ]
     },
     {
@@ -29,19 +52,75 @@
       "limits": "Stable means unchanged boxes keep their position; the count of boxes that kept it is read from the two drawings.",
       "doc": "docs/adr/0012-local-edits.md",
       "requests": [
-        {"op": "import", "graph": {"$ref": "graph"}, "limit": 100},
-        {"op": "scene", "snapshot": {"$ref": "0.snapshot"}},
-        {"op": "add", "snapshot": {"$ref": "0.snapshot"}, "expectedRevision": {"$ref": "0.snapshot.revision"}, "sourceId": "app-a", "label": "New service"},
-        {"op": "scene", "snapshot": {"$ref": "2.snapshot"}},
-        {"op": "add", "snapshot": {"$ref": "2.snapshot"}, "expectedRevision": {"$ref": "0.snapshot.revision"}, "sourceId": "app-a", "label": "Stale edit"}
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 100
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        },
+        {
+          "op": "add",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          },
+          "expectedRevision": {
+            "$ref": "0.snapshot.revision"
+          },
+          "sourceId": "app-a",
+          "label": "New service"
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          }
+        },
+        {
+          "op": "add",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          },
+          "expectedRevision": {
+            "$ref": "0.snapshot.revision"
+          },
+          "sourceId": "app-a",
+          "label": "Stale edit"
+        }
       ],
-      "view": {"type": "scene", "scene": 3, "before": 1, "refused": 4},
+      "view": {
+        "type": "scene",
+        "scene": 3,
+        "before": 1,
+        "refused": 4
+      },
       "checks": [
-        {"at": "0.ok", "equals": true},
-        {"at": "2.ok", "equals": true},
-        {"at": "2.snapshot.revision", "equals": 1},
-        {"at": "3.scene.nodes.length", "min": 35},
-        {"at": "4.ok", "equals": false}
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "2.ok",
+          "equals": true
+        },
+        {
+          "at": "2.snapshot.revision",
+          "equals": 1
+        },
+        {
+          "at": "3.scene.nodes.length",
+          "min": 35
+        },
+        {
+          "at": "4.ok",
+          "equals": false
+        }
       ]
     },
     {
@@ -53,19 +132,63 @@
       "limits": "Each lens shows at most 150 nodes (the node budget of this page); the rest is counted, not drawn. Provisional and opt-in.",
       "doc": "docs/adr/0034-overview-lenses.md",
       "requests": [
-        {"op": "overview", "graph": {"$ref": "graph"}, "options": {"containment": true}, "nodeBudget": 150},
-        {"op": "overview", "graph": {"$ref": "graph"}, "options": {"containment": {"split": 20}}, "nodeBudget": 150}
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": true
+          },
+          "nodeBudget": 150
+        },
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": {
+              "split": 20
+            }
+          },
+          "nodeBudget": 150
+        }
       ],
-      "view": {"type": "overview", "alternatives": [
-        {"label": "Containment lens", "request": 0},
-        {"label": "Containers divided into communities", "request": 1}
-      ]},
+      "view": {
+        "type": "overview",
+        "alternatives": [
+          {
+            "label": "Containment lens",
+            "request": 0
+          },
+          {
+            "label": "Containers divided into communities",
+            "request": 1
+          }
+        ]
+      },
       "checks": [
-        {"at": "0.ok", "equals": true},
-        {"at": "0.overview.stats.nodes", "equals": 150},
-        {"at": "0.overview.stats.communities", "equals": 0},
-        {"at": "1.ok", "equals": true},
-        {"at": "1.overview.stats.communities", "min": 1}
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "0.overview.stats.nodes",
+          "equals": 150
+        },
+        {
+          "at": "0.overview.stats.communities",
+          "equals": 0
+        },
+        {
+          "at": "1.ok",
+          "equals": true
+        },
+        {
+          "at": "1.overview.stats.communities",
+          "min": 1
+        }
       ]
     },
     {
@@ -77,58 +200,71 @@
       "limits": "Node budget 40 on this page. The overview is provisional.",
       "doc": "docs/adr/0018-cluster-overview.md",
       "requests": [
-        {"op": "overview", "graph": {"$ref": "graph"}, "options": {"containment": true}, "nodeBudget": 40},
-        {"op": "overview", "graph": {"$ref": "graph"}, "options": {"containment": true}, "nodeBudget": 40, "expand": ["f0"]}
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": true
+          },
+          "nodeBudget": 40
+        },
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": true
+          },
+          "nodeBudget": 40,
+          "expand": [
+            "f0"
+          ]
+        }
       ],
-      "view": {"type": "overview", "alternatives": [
-        {"label": "Overview", "request": 0},
-        {"label": "After opening f0", "request": 1}
-      ], "expandable": {"request": 0}},
+      "view": {
+        "type": "overview",
+        "alternatives": [
+          {
+            "label": "Overview",
+            "request": 0
+          },
+          {
+            "label": "After opening f0",
+            "request": 1
+          }
+        ],
+        "expandable": {
+          "request": 0
+        }
+      },
       "checks": [
-        {"at": "0.ok", "equals": true},
-        {"at": "0.overview.cut.shown", "equals": 40},
-        {"at": "0.overview.cut.collapsed.length", "min": 1},
-        {"at": "1.ok", "equals": true},
-        {"at": "1.overview.cut.shown", "equals": 39},
-        {"at": "1.overview.ids.length", "equals": 39}
-      ]
-    },
-    {
-      "id": "query",
-      "title": "Ask a question",
-      "dataset": "state-tcp",
-      "provisional": true,
-      "caption": "A read-only Cypher query runs on the same graph; the nodes it names are highlighted in the drawing.",
-      "limits": "Read-only, within the executor's limits; there are no writes. Provisional.",
-      "doc": "docs/adr/0021-cypher-query-layer.md",
-      "requests": [
-        {"op": "import", "graph": {"$ref": "graph"}, "limit": 40},
-        {"op": "scene", "snapshot": {"$ref": "0.snapshot"}},
-        {"op": "query", "snapshot": {"$ref": "0.snapshot"}, "query": "MATCH (a)-[r]->(b) WHERE a.id = 'ESTABLISHED' RETURN a, r, b", "view": true}
-      ],
-      "view": {"type": "scene", "scene": 1, "highlight": 2},
-      "checks": [
-        {"at": "2.ok", "equals": true},
-        {"at": "2.rowCount", "min": 1},
-        {"at": "2.nodes.length", "min": 2}
-      ]
-    },
-    {
-      "id": "partial",
-      "title": "A partial graph",
-      "dataset": "state-tcp",
-      "provisional": true,
-      "caption": "A scope opens the neighbourhood of one anchor, one hop out, and reports what it left out: stubs at the frontier and the edges that cross it.",
-      "limits": "Here the engine is given the blocks it asks for from the whole dataset, which this page holds: the scope is partial, the page's data is not. This is not loading from a store.",
-      "doc": "docs/adr/0043-partial-graph-sessions.md",
-      "requests": [
-        {"driver": "scope", "op": "openScope", "scope": {"kind": "neighbourhood", "anchors": ["CLOSED"], "hops": 1}}
-      ],
-      "view": {"type": "scope", "answer": 0},
-      "checks": [
-        {"at": "0.ok", "equals": true},
-        {"at": "0.completeness.complete", "equals": false},
-        {"at": "0.stubs.length", "min": 1}
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "0.overview.cut.shown",
+          "equals": 40
+        },
+        {
+          "at": "0.overview.cut.collapsed.length",
+          "min": 1
+        },
+        {
+          "at": "1.ok",
+          "equals": true
+        },
+        {
+          "at": "1.overview.cut.shown",
+          "equals": 39
+        },
+        {
+          "at": "1.overview.ids.length",
+          "equals": 39
+        }
       ]
     }
   ]

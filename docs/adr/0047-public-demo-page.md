@@ -1,7 +1,7 @@
 # ADR 0047: A public demo page for communication
 
 Date: 2026-12-12.
-Status: accepted (owner decisions 2026-12-13, section 8). Version 1 is built in `apps/demo/`. Provisional throughout. Issue
+Status: accepted (owner decisions 2026-12-13, sections 8 and 9). Version 1 is built in `apps/demo/`; section 9 (the explorer) is built on top of it. Provisional throughout. Issue
 [#608](https://github.com/intentweave/arqlet/issues/608) (milestone 0.17).
 
 ## Why
@@ -182,7 +182,7 @@ step that reports a failure or draws nothing, a missing hero image or intro, a b
 by two different servers. It reproduced no failure of steps 2 to 4 on a freshly built folder; with a dataset file missing it fails
 as it should. A light theme (default) with a dark one by `prefers-color-scheme` or a remembered toggle; an intro with the capabilities,
 links and what the tour shows; a hero image (a Wikidata extract, CC0, laid out by the engine in the metro style and inlined at build
-time; record in `datasets.json`, fetched once by `apps/demo/fetch-wikidata.mjs`).
+time; record in `datasets.json`, fetched once by `apps/demo/fetch-wikidata.mjs`). The hero image was replaced by the explorer (section 9).
 
 Not built, follow-ups: a test that the page is served with `.wasm` as `application/wasm` by the real host (only two local servers are
 walked); the non-blocking check of external links; a lens-expression step (ADR 0050 step 1 is built, but a query seed needs a resident
@@ -203,6 +203,53 @@ session holding the graph, and version 1 runs stateless requests); a browser oth
 8. **Versioning:** the page is **pinned to an engine release**. The build takes the version from the workspace (`Cargo.toml`) and the
    page shows it; the page is rebuilt for a new release.
 9. **Comparison:** links only (section 5, rule 3).
+
+## 9. The explorer: the page's top section is a Wikidata explorer (owner decision 2026-12-13; provisional)
+
+**Decision.** The audience is people from the graph and visualisation field, who want to see the distinctive capabilities in detail:
+stable incremental layout, lenses, partial graphs and queries. The page therefore leads with one dataset, a Wikidata extract (CC0), and
+an explorer built on it; the short tour of section 2 stays below, on the other datasets. The hero image of version 1 is replaced by
+the explorer (the static image is gone; `hero.mjs` is removed). Functional gaps found on the way are the wanted outcome: where the
+engine cannot do what a view needs, the page does not fake it. It records the gap in `apps/demo/GAPS.md` and labels any stand-in on the
+page ("Workaround on this page"). The page is not tied to the 0.17 release.
+
+**Data.** `apps/demo/fetch-wikidata.mjs` (run by hand; the build never fetches) writes `apps/demo/data/wikidata-physicists.json`: the
+people with the ancestor Arnold Sommerfeld (Q77078) through P184 and more than 25 Wikipedia pages, and the relations P184 doctoral
+advisor, P737 influenced by, P108 employer, P69 educated at, P166 award received, P101 field of work, P800 notable work and P61
+discoverer or inventor. Node kinds (`person`, `institution`, `award`, `field`, `work`, `discovery`) and edge kinds (the property names)
+come from Wikidata; a statement keeps its direction. Institutions and fields shared by at least two people, and awards shared by at
+least four, are kept (an entity that connects nobody says nothing); works and discoveries at most two per person. The query texts are in
+`apps/demo/data/wikidata-queries.sparql`; the record (source, retrieval date, licence, SHA-256, counts per kind) is in `datasets.json`
+and the build checks the hash and the counts.
+
+**Views and the requests behind them.** Every view is an answer of the engine in the worker (`dispatch`), drawn by `@arqlet/viewer`'s
+SVG renderer (or, for the overview, one box or disc per answer entry). The page places nothing. Requests are built by
+`explorer-model.js`, which the smoke test uses too.
+
+| View | What the visitor does | Requests |
+|---|---|---|
+| Network | Switch aspects (overlays) on and off: advisor, influence, workplace, education, awards, fields, notable work, discoveries. Choose whether every position is kept. Select a box; ask a prepared Cypher question. | `import` of the whole extract once; `filter` with `hide` (edge kinds and node kinds of the aspects that are off, `compact` unless positions are kept), then `scene`; `query` with `view: true`; `query` for a selected entity's relations. |
+| Lineages | The advisor relation as metro lines. | `import` with the graph's `octilinear` strategy, `busStyle: lines`, `octilinearRefine`; `filter` hides the other kinds and the people without an advisor edge; `scene`. |
+| Lenses | Group the people by workplace, university studied at, field, award or advisor lineage; choose a person to keep in place when the lens changes; select a person to see all their places. | A session in the worker: `overview` with `groups` (a list of paths per person: multiple membership), `referenceEdges: "attributed"`, `leafShape: "box"`, `edgeData`; later requests add `start: {carry: true}` and `focus`. |
+| Around a person | Open the neighbourhood of one person along the aspects that are on; open an open end. | A session: `openScope` (`open: true`, `appearance.openEnds`) with the demand loop (`referenceBlocks` over the extract the page holds); `scene`; `expandScope`. |
+
+Overlays here are aspects of one graph that a visitor switches (edge kinds and the node kinds only they show), not the precomputed
+overlays of ADR 0049 section 5.
+
+**What the page will not fake.** It does not place a box or route an edge. It does not group by a relation in code and call that a lens
+without saying so: the groups of a lens are data the host sends (ADR 0034), the page computes them from the relation's edges, and the
+view says so. It does not hide an edge it cannot ask the engine to hide, and it shows no time axis (the extract has no time on its
+edges; see GAPS.md). It shows no figure with a unit that is not on the allowlist (rule 7).
+
+**The tour.** Shortened, not re-based: the steps on queries and on a partial graph are gone (the explorer shows both on Wikidata); the
+import, edit, lenses and drill-down steps stay on their own datasets, because the Wikidata extract is too small to show a bounded
+cut of 3,000 nodes or an edit on nested containers.
+
+**Checks.** `smoke.mjs` runs every view's requests through the shipped module against an independent reading of the dataset
+(`explorer-smoke.mjs`: the node and edge kinds each aspect shows, a stale filter refused, positions kept, the prepared questions' rows,
+the references of each lens, the held person's place, the scope with open ends and an opening), and `browser-walk.mjs` drives the four
+views in real Chrome in both themes (aspects change the drawing, a question outlines its answer, Enter selects a box, every lens draws,
+an open end opens, no console message).
 
 ## Consequences
 

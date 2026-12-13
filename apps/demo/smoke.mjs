@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {existsSync, readFileSync, readdirSync, statSync} from 'node:fs';
 import {join, relative} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {explorerSmoke} from './explorer-smoke.mjs';
 
 const root = join(import.meta.dirname, '..', '..');
 const dist = join(import.meta.dirname, 'generated');
@@ -21,7 +22,7 @@ const figures = readJson('figures.json');
 
 // The engine the page ships, loaded as the page loads it (`loadEngine({query: true})` beside its loader).
 const {loadEngine} = await import(pathToFileURL(join(dist, 'vendor', 'engine-client', 'engine.js')));
-const {runRequests, checkStep, scopeModel} = await import(pathToFileURL(join(dist, 'tour.js')));
+const {runRequests, checkStep} = await import(pathToFileURL(join(dist, 'tour.js')));
 const run = await loadEngine({query: true});
 
 // 1. Every step: its requests through the module, its checks, and the same output twice.
@@ -51,21 +52,13 @@ for (const step of tour.steps) {
     assert.equal(stale.ok, false);
     assert.match(stale.error, /stale/i, `the stale edit's refusal: ${stale.error}`);
   }
-  if (step.id === 'partial') {
-    // The picture and the text list come from scopeModel: every edge across the frontier has its member end among the members and its other end among the stubs.
-    const m = scopeModel(first[0]);
-    assert.ok(m.members.length > 1 && m.stubs.length > 0 && m.across.length > 0);
-    for (const b of m.across) {
-      assert.ok(m.members.includes(b.member), `${b.id}: member end ${b.member} is not a member`);
-      assert.ok(m.stubs.includes(b.other), `${b.id}: other end ${b.other} is not a stub`);
-      assert.ok([b.source, b.target].includes(b.member) && [b.source, b.target].includes(b.other), `${b.id}: ends do not match its source and target`);
-    }
-    for (const e of m.inner) assert.ok(m.members.includes(e.source) && m.members.includes(e.target), `${e.id}: an inner edge leaves the members`);
-  }
   const second = await runRequests(run, step, graph);
   assert.equal(JSON.stringify(second), JSON.stringify(first), `${step.id}: the same requests must give identical output`);
   console.log(`step ${step.id}: ${step.requests.length} requests, ${step.checks.length} checks passed, output identical on a second run`);
 }
+
+// 1b. The explorer's views, against the dataset.
+await explorerSmoke({dist, run});
 
 // 2. No cross-origin isolation and no SharedArrayBuffer (CLAUDE.md; ADR 0019).
 const files = dir => readdirSync(dir).flatMap(f => statSync(join(dir, f)).isDirectory() ? files(join(dir, f)) : [join(dir, f)]);
@@ -84,9 +77,9 @@ assert.ok(meta.rawBytes <= figures.budgetBytes, `the module is ${meta.rawBytes} 
 console.log(`module: ${meta.rawBytes} bytes raw, ${meta.gzipBytes} gzip (budget ${figures.budgetBytes}), engine ${meta.engineVersion}`);
 
 // 4. Links: every document a step names, and every link into docs/ or benchmarks/results/ in the page, exists in the repository.
-const repoLink = /(?:blob\/main\/|\.\.\/)((?:docs|benchmarks\/results)\/[^"'#)\s]+)/g;
+const repoLink = /(?:blob\/main\/|\.\.\/)((?:docs|benchmarks\/results|apps\/demo)\/[^"'#)\s]+)/g;
 const named = new Set([...tour.steps.map(s => s.doc)]);
-for (const f of ['index.html', 'notices.html', 'demo.js']) for (const m of read(f).matchAll(repoLink)) named.add(m[1]);
+for (const f of ['index.html', 'notices.html', 'demo.js', 'explorer.js']) for (const m of read(f).matchAll(repoLink)) named.add(m[1]);
 for (const doc of named) assert.ok(existsSync(join(root, doc)), `a link names ${doc}, which does not exist`);
 for (const id of ['index.html', 'notices.html']) {
   for (const m of read(id).matchAll(/(?:href|src)="(?!https?:|data:|#|mailto:)([^"]+)"/g)) {
