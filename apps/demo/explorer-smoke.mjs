@@ -165,15 +165,19 @@ export async function explorerSmoke({dist, run}) {
       const on = new Set(aspectIds);
       const {ids, roots} = model.organicGroupIds(graph, lens, config.aspects, on, innerLens);
       const sess = await run.openSession();
-      const req = model.organicGroupRequest(graph, lens, config.aspects, on, {open: ids, roots, carry: false, inner: innerLens});
+      const measure = t => t.length * 7;
+      const req = model.organicGroupRequest(graph, lens, config.aspects, on, {open: ids, roots, carry: false, inner: innerLens, measure});
       const o = (await sess.run(req)).overview, k = kindsOf(o);
+      // Every box is as wide as its label needs (the engine sizes it from the row the page measured; a reference gets the widest of the referenced people).
+      o.ids.forEach((id, i) => { if (o.kinds[o.kind[i]] === 'group') return; assert.ok(o.boxWidth[i] >= measure(o.labels[i]) + 12, `${name}: the box of "${o.labels[i]}" is ${o.boxWidth[i]} wide, its text ${measure(o.labels[i])}`); });
       for (const kind of config.aspects.filter(a => on.has(a.id)).flatMap(a => a.nodeKinds)) assert.equal(k[kind], graph.nodes.filter(n => n.kind === kind).length, `${name}: ${kind} nodes beside the groups`);
       assert.equal(k.person, persons.length, `${name}: every person once`);
       const drawn = o.edges.length / 2;
-      // The overview keeps one edge per ordered pair of nodes: edges of different kinds between the same two nodes (an employer that is also where
-      // the person studied; a work that is also the field) are drawn once. The expected count is read from the data (GAPS 18).
+      // The overview keeps one line per ordered pair of nodes and adds the counts in `edgeWeight`: edges of different kinds between the same two nodes
+      // (an employer that is also where the person studied; a work that is also the field) are one line. Lines = distinct pairs, weights = edges (GAPS 18).
       const pairs = new Set(req.graph.edges.map(x => `${x.source}>${x.target}`));
       assert.equal(drawn, pairs.size, `${name}: edges wanted ${req.graph.edges.length}, distinct pairs ${pairs.size}, drawn ${drawn}`);
+      assert.equal(o.edgeWeight ? [...o.edgeWeight].reduce((a, b) => a + b, 0) : drawn, req.graph.edges.length, `${name}: the counts add up to every edge`);
       const shut = await sess.run(model.organicGroupRequest(graph, lens, config.aspects, on, {open: [], roots, carry: true, inner: innerLens}));
       assert.equal(kindsOf(shut.overview).award ?? 0, k.award ?? 0, `${name}: shut: awards still beside the groups`);
       assert.ok(shut.overview.cut.collapsed.length > 10, `${name}: groups shut`);
@@ -254,11 +258,12 @@ export async function explorerSmoke({dist, run}) {
   const session = run.openSession();
   let last = null;
   for (const lens of config.lenses) {
-    const request = model.lensRequest(graph, lens, last ? {carry: true, focus: 'q40904'} : {});
+    const request = model.lensRequest(graph, lens, {...(last ? {carry: true, focus: 'q40904'} : {}), measure: t => t.length * 7});
     const answer = session.run(request);
     assert.ok(answer.ok, `lens ${lens.id}: ${answer.error}`);
     const o = answer.overview;
     const kindOf = i => o.kinds[o.kind[i]];
+    o.ids.forEach((_, i) => { if (kindOf(i) !== 'group') assert.ok(o.boxWidth[i] >= o.labels[i].length * 7 + 12, `lens ${lens.id}: the box of "${o.labels[i]}" is ${o.boxWidth[i]} wide`); });
     const boxes = o.ids.filter((_, i) => kindOf(i) === 'person');
     const groups = model.lensGroups(graph, lens);
     const withPlace = Object.keys(groups).length;

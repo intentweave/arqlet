@@ -119,6 +119,37 @@ try {
       const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
       const rectOf = sel => evaluate(`JSON.stringify(document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect())`).then(JSON.parse);
       const mouse = (type, x, y, extra = {}) => send('Input.dispatchMouseEvent', {type, x, y, ...extra});
+      // Every drawn label fits its box (its text width within the box, or the text is ellipsised), and the highlight of the focused box is a ring (or a stroke)
+      // around that box: no outline around the text, and within a few px of the box.
+      const labelsFit = what => evaluate(`(() => {
+        const c = document.getElementById('x-canvas');
+        const bad = []; let n = 0;
+        for (const g of c.querySelectorAll('g[data-node-id], g:has(> rect[data-place])')) {
+          const t = [...g.children].find(x => x.tagName === 'text' && !x.classList.contains('x-count')), r = [...g.children].find(x => x.tagName === 'rect' && !x.classList.contains('lw-hit') && !x.classList.contains('x-ring'));
+          if (!t || !r) continue;
+          n++;
+          const tw = t.getComputedTextLength(), rw = +r.getAttribute('width');
+          if (tw > rw - 2) bad.push(t.textContent + ' ' + Math.round(tw) + '>' + Math.round(rw));
+        }
+        return JSON.stringify({n, bad});
+      })()`).then(JSON.parse).then(r => { if (r.n === 0 || r.bad.length) fail(`${label}, explorer ${what}: ${r.bad.length} of ${r.n} labels wider than their box: ${r.bad.slice(0, 3)}`); else pass(`${label}, explorer ${what}: all ${r.n} labels fit their boxes`); });
+      const highlightFollowsBox = async what => {
+        const ok = await evaluate(`(() => {
+          const c = document.getElementById('x-canvas');
+          const g = c.querySelector('g[data-node-id], g:has(> rect[data-place])'); g.focus();
+          const r = [...g.children].find(x => x.tagName === 'rect' && !x.classList.contains('lw-hit') && !x.classList.contains('x-ring'));
+          const ring = g.querySelector('.x-ring'), box = r.getBBox();
+          const outline = getComputedStyle(g).outlineStyle;
+          let rect = box, stroke = +getComputedStyle(r).strokeWidth;
+          if (ring) { rect = ring.getBBox(); stroke = 0; if (getComputedStyle(ring).display === 'none') return 'the ring is not shown on focus'; }
+          if (outline !== 'none') return 'an outline (' + outline + ') is drawn around the group, which follows the text extent';
+          const out = Math.max(box.x - rect.x, box.y - rect.y, rect.x + rect.width - box.x - box.width, rect.y + rect.height - box.y - box.height) + stroke / 2;
+          if (rect.x > box.x + 0.5 || rect.y > box.y + 0.5 || rect.x + rect.width < box.x + box.width - 0.5 || rect.y + rect.height < box.y + box.height - 0.5) return 'the highlight does not contain the box';
+          if (out > 8) return 'the highlight is ' + out + ' px outside the box';
+          return 'ok';
+        })()`);
+        if (ok !== 'ok') fail(`${label}, explorer ${what}: ${ok}`); else pass(`${label}, explorer ${what}: the highlight follows the box`);
+      };
       const navigationChecks = async (frame, drawing, what) => {
         await evaluate(`document.querySelector(${JSON.stringify(frame)}).scrollIntoView({block: 'center'})`);
         const state = () => evaluate(`(() => { const f = document.querySelector(${JSON.stringify(frame)}), c = document.querySelector(${JSON.stringify(drawing)}), b = c.getBoundingClientRect(), vb = c.viewBox.baseVal, w = vb && vb.height ? Math.min(b.width, b.height * vb.width / vb.height) : b.width, h = vb && vb.height ? w * vb.height / vb.width : b.height; return JSON.stringify({left: f.scrollLeft, top: f.scrollTop, width: w, height: h, cx: b.left + (b.width - w) / 2, cy: b.top + (b.height - h) / 2, page: window.scrollY}); })()`).then(JSON.parse);
@@ -179,6 +210,9 @@ try {
           if (shapes < 10) { fail(`${label}, explorer ${view}: nothing was drawn (${shapes} shapes)`); continue; }
           if (!(await evaluate(`document.getElementById('x-text').textContent.length > 0`))) { fail(`${label}, explorer ${view}: the text view is empty`); continue; }
           pass(`${label}, explorer ${view}: ${shapes} shapes, "${status.slice(0, 60)}..."`);
+          // (The metro drawing names a station beside its dot, by design: its labels are not inside boxes.)
+          if (view !== 'lineages') await labelsFit(view);
+          await highlightFollowsBox(view);
           await shot(`explorer-${view}-${tag}`);
           if (view === 'network') {
             await needContrast(label, '.workaround strong', 'color', '.workaround', 4.5);
@@ -292,6 +326,7 @@ try {
             let oe = await orgEnds();
             if (oe.total === 0 || oe.bad > 0 || oe.groups < 5) fail(`${label}, explorer network, organic grouping: ${JSON.stringify(oe)}`); else pass(`${label}, explorer network, organic grouping: ${oe.groups} groups, all ${oe.total} edge ends in a box or disc`);
             await shot(`explorer-network-organic-groups-${tag}`);
+            await labelsFit('network, organic grouping'); await highlightFollowsBox('network, organic grouping');
             await click('#x-aspect-awards'); await xReady('awards in the organic grouping');
             if (!/30 nodes of the other aspects/.test(await xStatus())) fail(`${label}, explorer network, organic grouping: no award nodes: ${await xStatus()}`);
             oe = await orgEnds();
@@ -300,6 +335,7 @@ try {
             const nestedHeaders = await evaluate(`document.querySelectorAll('#x-canvas text.x-header').length`);
             oe = await orgEnds();
             if (nestedHeaders < 100 || oe.bad > 0) fail(`${label}, explorer network, organic nested: ${nestedHeaders} group headers, ${JSON.stringify(oe)}`); else pass(`${label}, explorer network, organic grouping nested: ${nestedHeaders} groups, all ${oe.total} edge ends in a box or disc`);
+            await labelsFit('network, organic nested with awards');
             await shot(`explorer-network-organic-nested-${tag}`);
             await setValue('x-group2', ''); await click('#x-aspect-awards'); await xReady('organic awards off');
             await evaluate(`document.querySelector('#x-canvas text.x-header').focus()`);

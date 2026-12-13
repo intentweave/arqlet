@@ -101,6 +101,19 @@ function edgeLabels() {
   measureContext.font = `12px ${getComputedStyle($('x-canvas')).fontFamily}`;
   return labelSpecs ??= edgeLabelSpecs(graph, text => measureContext.measureText(text).width);
 }
+// The text of a box in the overview drawings is 13 px in the page's font: its width is measured on a canvas and sent to the engine, which sizes the box.
+const boxContext = document.createElement('canvas').getContext('2d');
+function measureBoxLabel(text) {
+  boxContext.font = `13px ${getComputedStyle($('x-canvas')).fontFamily}`;
+  return boxContext.measureText(text).width;
+}
+// A label that still does not fit its box (a reference, which the engine does not size by its label) is cut with an ellipsis; the full name is the box's title.
+function fitLabel(text, width) {
+  if (measureBoxLabel(text) <= width) return text;
+  let lo = 0, hi = text.length;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; measureBoxLabel(`${text.slice(0, mid)}…`) <= width ? lo = mid : hi = mid - 1; }
+  return `${text.slice(0, lo)}…`;
+}
 let labelledBase;
 const baseFor = labels => labels ? (labelledBase ??= run(importRequest(graph, {options: {edgeLabels: edgeLabels()}}))) : base();
 // The group boxes' own session in the worker: its snapshot stays in the engine, and `toggle` is asked of it (ADR 0019). A session per
@@ -400,7 +413,7 @@ async function showOrganicGroups(focusId) {
     org = {key: orgKey, session: opened, open: new Set(ids), groupIds: ids, last: null};
   }
   const {roots} = organicGroupIds(graph, lens, config.aspects, state.on, inner);
-  const request = organicGroupRequest(graph, lens, config.aspects, state.on, {open: org.open, roots, carry: !!org.last, inner});
+  const request = organicGroupRequest(graph, lens, config.aspects, state.on, {open: org.open, roots, carry: !!org.last, inner, measure: measureBoxLabel});
   const answer = await org.session.run(request);
   if (mine !== token) return;
   if (!answer.ok) { setBusy(false, `The engine refused: ${answer.error ?? answer.message}`); return; }
@@ -424,7 +437,7 @@ async function showOrganicGroups(focusId) {
     const same = both.filter(([id, i]) => was.get(id)[0] === o.x[i] && was.get(id)[1] === o.y[i]).length;
     kept = ` Of ${both.length} people that were on screen before and still are, ${same} kept their place (the overview carries the earlier places).`;
   }
-  setBusy(false, `Organic grouping via the overview (the engine's overview, not a layered drawing): ${people} people drawn, ${groups} groups by ${state.group}${inner ? `, then ${inner.relation} nested inside` : ''}, ${shutCount} of them collapsed (a collapsed group's people are not drawn); ${others ? `${others} nodes of the other aspects beside the groups (not in any group); ` : ''}${wanted} edges of the aspects that are on: ${edges} lines drawn${heavy ? ` (${heavy} aggregated between collapsed groups, with counts)` : ''}, ${inside} inside collapsed groups (not drawn), ${merged} not drawn because the overview keeps one edge per pair of nodes (parallel edges of different kinds merge); ${o.stats.references ?? 0} references stand for people who are in more than one group.${kept}`);
+  setBusy(false, `Organic grouping via the overview (the engine's overview, not a layered drawing): ${people} people drawn, ${groups} groups by ${state.group}${inner ? `, then ${inner.relation} nested inside` : ''}, ${shutCount} of them collapsed (a collapsed group's people are not drawn); ${others ? `${others} nodes of the other aspects beside the groups (not in any group); ` : ''}${wanted} edges of the aspects that are on: ${edges} lines drawn${heavy ? ` (${heavy} stand for several edges, with their counts: between collapsed groups, or parallel edges of different kinds, which the overview merges into one line of the first kind)` : ''}, ${inside} inside collapsed groups (not drawn)${merged ? `, ${merged} not accounted for` : ''}; ${o.stats.references ?? 0} references stand for people who are in more than one group.${kept}`);
   const names = new Map(o.ids.map((id, i) => [i, o.labels[i]]));
   textList(el('p', {text: `Groups (${groups}): ${o.ids.map((_, i) => i).filter(i => kind(i) === 'group').map(i => `${o.labels[i]}${(o.cut?.collapsed ?? []).includes(i) ? ` (collapsed, ${o.cut.hidden[o.cut.collapsed.indexOf(i)]} people)` : ''}`).join(', ')}.`}),
     el('p', {text: `Edges (${edges}, direction as in the data): ${Array.from({length: edges}, (_, k) => `${names.get(o.edges[2 * k])} to ${names.get(o.edges[2 * k + 1])} (${o.edgeKinds[o.edgeKind[k]]}${o.edgeWeight?.[k] > 1 ? `, ${o.edgeWeight[k]} edges` : ''})`).slice(0, 80).join('; ')}.`}));
@@ -563,8 +576,7 @@ async function showLenses() {
   if (!lensSession.ok) { setBusy(false, `The engine could not open a session: ${lensSession.error}`); return; }
   const lens = config.lenses[state.lens];
   const hold = state.hold || undefined;
-  const request = {...lensRequest(graph, lens, {carry: lensLast ? true : false, focus: lensLast ? hold : undefined}), edgeData: true, leafShape: 'box'};
-  request.options = {...request.options, boxWidth: 130, boxHeight: 24};
+  const request = {...lensRequest(graph, lens, {carry: lensLast ? true : false, focus: lensLast ? hold : undefined, measure: measureBoxLabel}), edgeData: true};
   const answer = await lensSession.run(request);
   if (mine !== token) return;
   if (!answer.ok) { setBusy(false, `The engine refused: ${answer.error}`); return; }
@@ -638,7 +650,9 @@ function drawOverview(o, grouping = null) {
     const w = o.boxWidth?.[i] ?? 130, h = o.boxHeight?.[i] ?? 24;
     const g = svgEl('g', {tabindex: 0, role: 'button', 'aria-label': `${o.labels[i]}${kindOf(i) === 'reference' ? ' (reference)' : ''}`});
     const box = svgEl('rect', {x: o.x[i] - w / 2, y: o.y[i] - h / 2, width: w, height: h, rx: 5, 'data-place': person, class: `x-disc${kindOf(i) === 'reference' ? ' ref' : ''}`, fill: nodeFill(NODE_KINDS.includes(own) ? own : 'person'), stroke: nodeStroke(NODE_KINDS.includes(own) ? own : 'person')});
-    g.append(box, svgEl('text', {x: o.x[i], y: o.y[i] + 5, class: 'x-label', 'font-size': 13}, o.labels[i]));
+    // The highlight of a selected or focused box is this ring, a few px outside the box (never the extent of the text, which is fitted to the box).
+    const ring = svgEl('rect', {x: o.x[i] - w / 2 - 3, y: o.y[i] - h / 2 - 3, width: w + 6, height: h + 6, rx: 8, class: 'x-ring'});
+    g.append(box, ring, svgEl('text', {x: o.x[i], y: o.y[i] + 5, class: 'x-label', 'font-size': 13}, fitLabel(o.labels[i], w - 12)), svgEl('title', {}, o.labels[i]));
     g.addEventListener('click', () => select(person));
     g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(person); } });
     canvas.append(g);

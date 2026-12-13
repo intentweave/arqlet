@@ -137,9 +137,10 @@ export function lensGroups(graph, lens) {
 }
 
 /** A lens: the overview of the people with their groups. In a session, `carry` continues from the places of its last overview and `focus` holds one person where they were. */
-export function lensRequest(graph, lens, {carry, focus} = {}) {
-  const people = peopleGraph(graph);
-  return {op: 'overview', graph: people, nodeBudget: 400, options: {communities: 0, groups: lensGroups(graph, lens), referenceEdges: 'attributed'},
+export function lensRequest(graph, lens, {carry, focus, measure} = {}) {
+  const people = peopleGraph(graph), groups = lensGroups(graph, lens);
+  return {op: 'overview', graph: people, nodeBudget: 400, ...(measure ? boxSizes(people.nodes, groups, measure) : {}),
+    options: {communities: 0, groups, referenceEdges: 'attributed', ...(measure ? {boxHeight: 36, boxWidth: referenceWidth(people.nodes, groups, measure)} : {})},
     ...(carry ? {start: {carry: true}} : {}), ...(focus ? {focus} : {})};
 }
 
@@ -181,8 +182,23 @@ export function organicGroupIds(graph, lens, aspects, on, inner) {
   const shown = overviewGraph(graph, aspects, on).nodes;
   return {ids, roots: tops.size + shown.filter(n => !groups[n.id]).length};
 }
-export function organicGroupRequest(graph, lens, aspects, on, {open, roots, carry, inner}) {
-  return {op: 'overview', graph: overviewGraph(graph, aspects, on), nodeBudget: roots, expand: [...open].sort(), edgeData: true, leafShape: 'box',
-    options: {communities: 0, groups: nestedPaths(graph, lens, inner), referenceEdges: 'attributed', boxWidth: 130, boxHeight: 24},
+export function organicGroupRequest(graph, lens, aspects, on, {open, roots, carry, inner, measure}) {
+  const shown = overviewGraph(graph, aspects, on), groups = nestedPaths(graph, lens, inner);
+  return {op: 'overview', graph: shown, nodeBudget: roots, expand: [...open].sort(), edgeData: true, ...boxSizes(shown.nodes, groups, measure),
+    options: {communities: 0, groups, referenceEdges: 'attributed', ...(measure ? {} : {boxWidth: 130, boxHeight: 24}), ...(measure ? {boxHeight: 36, boxWidth: referenceWidth(shown.nodes, groups, measure)} : {})},
     ...(carry ? {start: {carry: true}} : {})};
+}
+
+// The size of a box is the engine's: a leaf with one row (its label, measured by the host) is sized by it (`leafShape: "ports"` with `nodeRows`, ADR 0034
+// section 14, level 3): the width of the row plus the engine's padding, so the text fits. A reference (a person's place in another group) is not a
+// node of the graph and has no row: it gets the option `boxWidth`, the widest of the people who have references. Without a measure the boxes are 130 by 24.
+const ROW_HEIGHT = 16, PADDING = 20;
+export const rowWidth = (label, measure) => Math.ceil(measure(label)) + PADDING;
+function boxSizes(nodes, groups, measure) {
+  if (!measure) return {leafShape: 'box'};
+  return {leafShape: 'ports', nodeRows: Object.fromEntries(nodes.map(n => [n.id, [{id: 'title', width: Math.ceil(measure(n.label)), height: ROW_HEIGHT}]]))};
+}
+function referenceWidth(nodes, groups, measure) {
+  const several = nodes.filter(n => (groups[n.id]?.length ?? 0) > 1);
+  return Math.max(60, ...several.map(n => rowWidth(n.label, measure)));
 }

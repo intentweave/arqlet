@@ -129,3 +129,8 @@ h3 { margin: 16px 0 6px; font-size: 16px; }
 #x-canvas .x-header { pointer-events: auto; }
 #x-canvas .x-weight { fill: var(--text); font-weight: 600; }
 #x-canvas [data-group]:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+/* The highlight of a focused or selected box follows the box, not the extent of its text. */
+#x-canvas g[tabindex]:focus-visible, #x-canvas g[role=button]:focus-visible { outline: none; }
+#x-canvas g:focus-visible > rect:not(.lw-hit):not(.x-ring) { stroke: var(--focus); stroke-width: 4; }
+#x-canvas .x-ring { display: none; fill: none; stroke: var(--focus); stroke-width: 3; pointer-events: none; }
+#x-canvas g:focus-visible > .x-ring, #x-canvas .x-disc.sel ~ .x-ring { display: block; }

@@ -82,6 +82,15 @@ What the explorer ran into:
   disc leaf is a fixed small radius.
 - **On the page.** Person names are drawn in their boxes; a group's name is drawn by the page at the top inside its disc, and the
   names of neighbouring groups overlap where discs touch (visible in the workplace lens).
+- **Box size by label (owner feedback 2026-12-13; #725 box size by content).** `boxWidth` and `boxHeight` are one size for every leaf, so a long name overflowed its
+  box (7 of 106 boxes in the workplace lens, e.g. "Carl Friedrich von Weizsäcker" 180 wide in a 130 box). What the engine has: `leafShape: "ports"` with
+  `nodeRows` (one row `{id, width, height}` per leaf node): the box is the row's width plus 20 and its height plus 20, as the layered engine sizes a node
+  with rows (ADR 0034 section 14 level 3). The page measures each name on a canvas (13 px, its font) and sends one row per node; every leaf box now fits its name
+  (smoke: width at least the text plus 12 for every entry, in the lens and in the organic grouping). Not there: a **reference** (a person's place in another group) is not
+  a node of the graph and cannot carry a row; it gets the option `boxWidth`, which is one value, so the page sends the widest name among the people who
+  have references (the boxes of references are as wide as the widest) and cuts a label that still does not fit with an ellipsis (the full name is the box's `title`).
+  The highlight of a focused or selected box is a ring a few px outside the box (the browser's outline of a focused `g` followed the text extent, which overflowed).
+  The metro drawing names a station beside its dot by design.
 - **Issue.** #532 (closed: boxes), #641 (open: level 4).
 
 ## 7. Labels are cut at 23 characters by the viewer
@@ -255,10 +264,10 @@ route one edge kind apart from another. The `octilinear` strategy on the same gr
 - **Edges "missing" (owner report, checked on the live page and in Node).** With advisor and influence on, 45 of 45 edges are drawn (11 end on a
   reference box in the other end's group). What looked missing was: (a) before this fix, every edge of another aspect, because the page sent the
   overview a people-only graph (a page filter, GAPS 4); (b) **edges inside a shut group** are not drawn (`cut.edgesInside`; the status now says how
-  many); (c) **parallel edges are merged**: the overview keeps one edge per ordered pair of nodes, so an `employer` and an `educated at` edge between a
-  person and the same institution, or a `notable work` and a `field of work` edge to the same work, are drawn once (28 of 506 edges with all aspects
-  on, 20 employer and 8 notable work; one of 407 without the discoveries aspect: e500 beside e451). The layered scene draws every one (506 of
-  506). The page says "N not drawn because the overview keeps one edge per pair" in the status. Not worked around.
+  many); (c) **parallel edges are merged into one line**: the overview keeps one line per ordered pair of nodes and adds the counts in `edgeWeight` (documented, #532), so an `employer`
+  and an `educated at` edge between a person and the same institution, or a `notable work` and a `field of work` edge to the same work, are one line labelled
+  "2 edges" that has the kind (colour, dash) of the first (28 of 506 edges with all aspects on: 478 lines whose weights add up to 506; 20 employer and 8 notable
+  work). The count is kept, the second kind is lost on screen. The layered scene draws every edge as its own route (506 of 506). The status says so.
 - **Not there.** No routes (straight lines between centres, through discs); no relation labels (`edgeLabels` is refused); a node of the grouping
   relation is both a group and, with "where they worked" on, a loose node beside it (GAPS 4); collapse is a budget trick (`nodeBudget` + `expand`),
   not a toggle: the page names the open groups in every request, and a budget smaller than the roots would gather groups into an aggregate. The
