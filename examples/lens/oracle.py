@@ -33,6 +33,7 @@ GRAPH = os.path.join(HERE, "people.json")
 OUT = os.path.join(HERE, "expected.json")
 
 LAYERED = {"strategy": "layered", "as": "containers"}
+LANES = {"strategy": "layered", "as": "lanes"}
 BY_WORKPLACE = {"by": {"relation": "worksAt", "container": "target"}}
 BY_AWARD = {"by": {"relation": "award", "container": "target"}}
 
@@ -50,7 +51,29 @@ CASES = {
     "institutionThenCity": {"grouping": [BY_WORKPLACE, {"by": {"relation": "locatedIn", "container": "target"}}], "render": LAYERED},
     # a relation of a node to itself groups nothing
     "selfRelation": {"grouping": [{"by": {"relation": "mentors", "container": "target"}}], "render": LAYERED},
+    # the same lens without the filter (a filter switch of byInstitution: the awards become members of the group "No group")
+    "byInstitutionAll": {"grouping": [BY_WORKPLACE], "render": LAYERED},
+    # step 2: one lane per group (one grouping step only, ADR 0022's lane limit), references in each further lane
+    "lanesByInstitution": {"grouping": [BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": LANES},
+    "lanesByInstitutionAll": {"grouping": [BY_WORKPLACE], "render": LANES},
+    "lanesByKind": {"grouping": [{"by": "kind"}], "render": LANES},
 }
+
+# step 2, collapse in one request (`containers` and `to`, as the general toggle of #727): all groups, the groups a list names, and the groups at level n
+# (level 0 is the top level; the groups collapsed are those shown)
+LISTS = {"byInstitution": ["i2", "i1"], "byInstitutionAndAward": ["i1/a1", "i2"]}
+DEPTHS = {"byInstitutionAndAward": [0, 1], "threeLevels": [0, 1, 2]}
+
+# step 2, switching the grouping or the filter of a lens view (from, to): what the two drawings share, and what the switch adds
+# and removes (ids of boxes: groups, members and references)
+SWITCHES = [
+    ("byInstitution", "byInstitutionNoKnows"),
+    ("byInstitution", "byInstitutionAll"),
+    ("byInstitution", "byInstitutionAndAward"),
+    ("byInstitution", "byKindThenInstitution"),
+    ("lanesByInstitution", "lanesByInstitutionAll"),
+    ("lanesByInstitution", "lanesByKind"),
+]
 
 
 def escape(part):
@@ -167,12 +190,45 @@ def collapse(groups, places, references, drawn, closed):
     }
 
 
+def level(groups, g):
+    n = 0
+    while groups[g]["parent"] is not None:
+        g, n = groups[g]["parent"], n + 1
+    return n
+
+
+def lane_view(groups, places, references, drawn):
+    """Lanes (as: lanes): one lane per group (sorted by id), the leaves in it (primary members and references), and the edges
+    between members drawn as they are (no group is a box that edges are lifted to)."""
+    assert all(v["parent"] is None for v in groups.values()), "lanes take one grouping step"
+    lanes = {g: [] for g in sorted(groups)}
+    for m, paths in places.items():
+        lanes[paths[0]].append(m)
+    for r in references:
+        lanes[r["group"]].append(r["id"])
+    counted = collections.Counter((e["source"], e["target"]) for e in drawn)
+    return {
+        "lanes": [{"id": g, "label": groups[g]["label"], "leaves": sorted(v)} for g, v in lanes.items()],
+        "open": {"closed": [], "hiddenCount": {}, "edges": [{"source": s, "target": t, "weight": w} for (s, t), w in sorted(counted.items())]},
+    }
+
+
+def box_ids(members, groups, references, lens):
+    ids = set(members) | {r["id"] for r in references}
+    if lens["render"]["as"] == "containers":
+        ids |= set(groups)
+    return ids
+
+
 def expected():
     graph = json.load(open(GRAPH))
     out = {}
+    resolved = {}
     for name, lens in CASES.items():
         members, groups, places, references, drawn, dropped = resolve(graph, lens)
+        resolved[name] = (members, groups, places, references, drawn, dropped)
         top = sorted(g for g, v in groups.items() if v["parent"] is None)
+        lanes = lens["render"]["as"] == "lanes"
         out[name] = {
             "lens": lens,
             "members": members,
@@ -183,6 +239,23 @@ def expected():
             "edges": [{"id": e["id"], "source": e["source"], "target": e["target"]} for e in drawn],
             "open": collapse(groups, places, references, drawn, set()),
             "collapse": {g: collapse(groups, places, references, drawn, {g}) for g in top},
+        }
+        if lanes:
+            out[name].update(lane_view(groups, places, references, drawn))
+            out[name]["collapse"] = {}
+        else:
+            out[name]["collapseAll"] = collapse(groups, places, references, drawn, set(groups))
+            if name in LISTS:
+                out[name]["collapseList"] = {"ids": LISTS[name], **collapse(groups, places, references, drawn, set(LISTS[name]))}
+            out[name]["collapseDepth"] = {
+                str(n): collapse(groups, places, references, drawn, {g for g in groups if level(groups, g) == n})
+                for n in DEPTHS.get(name, [])
+            }
+    for a, b in SWITCHES:
+        was = box_ids(resolved[a][0], resolved[a][1], resolved[a][3], CASES[a])
+        now = box_ids(resolved[b][0], resolved[b][1], resolved[b][3], CASES[b])
+        out.setdefault("switch", {})[f"{a}->{b}"] = {
+            "from": a, "to": b, "shared": sorted(was & now), "added": sorted(now - was), "removed": sorted(was - now),
         }
     return out
 
