@@ -2813,7 +2813,7 @@ fn toggle_base(
 
 /// Provisional (#727): the refusal of a toggle of a lane. Lanes (`groupingPriority` `render: lanes`) are bands, not nodes of the
 /// view: `id` names one (its dimension or one of its groups) or it does not.
-fn lane_refusal(source: &Graph, options: &LayoutOptions, id: &str) -> Option<String> {
+pub(crate) fn lane_refusal(source: &Graph, options: &LayoutOptions, id: &str) -> Option<String> {
     options
         .grouping_priority
         .iter()

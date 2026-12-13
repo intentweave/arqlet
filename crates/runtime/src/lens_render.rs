@@ -39,6 +39,7 @@
 //! Hosts: `dispatch` answers the operation statelessly (`graph` or `snapshot` in the request, the lens snapshot in the answer); an
 //! `EngineSession` keeps the lens view (`LensView`) and answers `lens` from its source graph, with the versions of ADR 0049 A7.
 use crate::protocol::{handle, Edit, Request, Response};
+use crate::ContainerSet;
 use arqlet_layout::communities::{
     parse_reference, reference_id, with_group_references, GroupStep, REFERENCE_KIND,
     REFERENCE_PREFIX,
@@ -724,22 +725,13 @@ pub(crate) fn places(snapshot: &Snapshot) -> Result<BTreeMap<String, (f64, f64)>
 /// answered as one scene: the one after the same toggles, one at a time.
 pub(crate) enum Collapse {
     One(String),
-    Set(Set, bool),
-}
-
-/// Which groups a batch names.
-pub(crate) enum Set {
-    /// Every group the view shows.
-    All,
-    /// The groups shown at one level (the top level is 0).
-    Depth(usize),
-    Ids(Vec<String>),
+    Set(ContainerSet, bool),
 }
 
 /// The toggle the request asks for, if it asks for one (`toggle` or `containers`).
 pub(crate) fn collapse_of(v: &Value) -> Result<Option<Collapse>, String> {
     let one = v.get("toggle").filter(|t| !t.is_null());
-    let Some(containers) = v.get("containers").filter(|c| !c.is_null()) else {
+    let Some(_) = v.get("containers").filter(|c| !c.is_null()) else {
         return one
             .map(|t| {
                 t.as_str()
@@ -751,27 +743,8 @@ pub(crate) fn collapse_of(v: &Value) -> Result<Option<Collapse>, String> {
     if one.is_some() {
         return Err("A lens takes toggle or containers, not both".into());
     }
-    let set = match containers {
-        Value::String(s) if s == "all" => Set::All,
-        Value::Object(o) => Set::Depth(
-            o.get("depth")
-                .and_then(Value::as_u64)
-                .and_then(|d| usize::try_from(d).ok())
-                .ok_or("containers {depth} must be a whole number that fits the engine's index")?,
-        ),
-        Value::Array(ids) => Set::Ids(
-            ids.iter()
-                .map(|i| i.as_str().map(String::from))
-                .collect::<Option<_>>()
-                .ok_or("containers must be a list of ids")?,
-        ),
-        _ => return Err("containers must be \"all\", {depth: n} or a list of ids".into()),
-    };
-    let collapse = match v.get("to").and_then(Value::as_str) {
-        Some("collapsed") => true,
-        Some("expanded") => false,
-        _ => return Err("toggle of containers needs to: \"collapsed\" or \"expanded\"".into()),
-    };
+    // Parsing and its refusals are the general toggle's (`toggle_carry::set_of`, #727): one wording for a host to learn.
+    let (set, collapse) = crate::toggle_carry::set_of(v)?.ok_or("containers is missing")?;
     Ok(Some(Collapse::Set(set, collapse)))
 }
 
@@ -807,14 +780,14 @@ fn plan(snapshot: &Snapshot, how: &Collapse) -> Result<Vec<String>, String> {
     let (set, collapse) = match how {
         Collapse::One(id) => {
             if !groups.contains_key(id.as_str()) {
-                return Err(format!("{id} is not a container of the lens"));
+                return Err(format!("{id} is not a container"));
             }
             return Ok(vec![id.clone()]);
         }
         Collapse::Set(set, collapse) => (set, *collapse),
     };
     let mut chosen: Vec<&str> = match set {
-        Set::Ids(ids) => {
+        ContainerSet::Ids(ids) => {
             for id in ids {
                 if !groups.contains_key(id.as_str()) {
                     return Err(format!("{id} is not a container"));
@@ -825,9 +798,9 @@ fn plan(snapshot: &Snapshot, how: &Collapse) -> Result<Vec<String>, String> {
             }
             ids.iter().map(String::as_str).collect()
         }
-        Set::All if !collapse => groups.keys().copied().collect(),
-        Set::All => groups.keys().copied().filter(|g| shown(g)).collect(),
-        Set::Depth(d) => groups
+        ContainerSet::All if !collapse => groups.keys().copied().collect(),
+        ContainerSet::All => groups.keys().copied().filter(|g| shown(g)).collect(),
+        ContainerSet::Depth(d) => groups
             .keys()
             .copied()
             .filter(|g| level(g) == *d && shown(g))
@@ -940,6 +913,19 @@ pub(crate) fn toggle(
     tolerance: f64,
 ) -> Result<(Snapshot, Report), String> {
     if is_lanes(&view.snapshot) {
+        // A lane named: the wording of the general toggle (`lane_refusal`), with the issue that would lift it.
+        let named: Vec<&String> = match how {
+            Collapse::One(id) => vec![id],
+            Collapse::Set(ContainerSet::Ids(ids), _) => ids.iter().collect(),
+            Collapse::Set(..) => Vec::new(),
+        };
+        let (graph, options) = (view.snapshot.whole_graph(), &view.snapshot.options);
+        if let Some(why) = named
+            .into_iter()
+            .find_map(|id| crate::lane_refusal(graph, options, id))
+        {
+            return Err(format!("{why} (collapsible lanes: #727)"));
+        }
         return Err(
             "A lane cannot be collapsed yet: collapsing a lane needs collapsible lanes in the layered pipeline (#727). This lens draws its groups as lanes; draw it as containers to collapse a group"
                 .into(),
