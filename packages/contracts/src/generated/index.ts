@@ -95,6 +95,7 @@ export * from './OverviewIgnoredCounts';
 export * from './OverviewIntent';
 export * from './OverviewLayoutOptions';
 export * from './OverviewLeafShape';
+export * from './OverviewMergedEdge';
 export * from './OverviewMovement';
 export * from './OverviewPlace';
 export * from './OverviewPorts';

@@ -12,6 +12,11 @@ export interface RenderSvgOptions {
   keyed?: boolean;
   /** Document used to create elements; default `host.ownerDocument`. */
   document?: Document;
+  /**
+   * Provisional (#713): the width in scene units of `text` at `fontSize`, for cutting a leaf's label to its box (with an ellipsis; the
+   * full label is in a `<title>`). Default: 7 units per character, so a default box of 180 fits 23 characters.
+   */
+  labelWidth?: (text: string, fontSize: number) => number;
   /** Scale of the drawn size against scene units. Default 1. */
   scale?: number;
   selected?: string | null;

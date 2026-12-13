@@ -1096,10 +1096,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * needs. The host loads them and asks again with all blocks (`blocks`), `round: demand.round` and the session's
      * `storeRevision`; a run that reads no stub answers, with `completeness`. The blocks are for that request only.
      */
-    async query(text, {params, view, maxSteps, maxRows, maxHops, overBudget, plan, explain, signal, maxDemand, maxDemandIds, round, demand, blocks, storeRevision} = {}) {
+    async query(text, {params, view, maxSteps, maxRows, maxHops, overBudget, plan, explain, signal, maxDemand, maxDemandIds, round, demand, blocks, storeRevision, continued} = {}) {
       if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
       return call({op: 'query', snapshot, query: text, ...(params ? {params} : {}), ...(view ? {view: true} : {}),
-        ...(demand ? {demand} : {}), ...(blocks ? {blocks} : {}), ...(storeRevision !== undefined ? {storeRevision} : {}),
+        ...(demand ? {demand} : {}), ...(continued ? {continued} : {}), ...(blocks ? {blocks} : {}), ...(storeRevision !== undefined ? {storeRevision} : {}),
         ...(maxSteps !== undefined ? {maxSteps} : {}), ...(maxRows !== undefined ? {maxRows} : {}),
         ...(maxHops !== undefined ? {maxHops} : {}), ...(overBudget !== undefined ? {overBudget} : {}),
         ...(plan ? {plan: true} : {}), ...(explain ? {explain: true} : {}), ...demandOf({maxDemand, maxDemandIds, round})}, {signal});

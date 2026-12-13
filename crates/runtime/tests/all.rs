@@ -192,6 +192,8 @@ mod overview_index_carry;
 mod overview_leftovers;
 #[path = "overview_lenses.rs"]
 mod overview_lenses;
+#[path = "overview_merged_edges.rs"]
+mod overview_merged_edges;
 #[path = "overview_naming.rs"]
 mod overview_naming;
 #[path = "overview_parallel.rs"]
@@ -224,6 +226,8 @@ mod pinned_overlap;
 mod pins;
 #[path = "query.rs"]
 mod query;
+#[path = "query_continuation.rs"]
+mod query_continuation;
 #[path = "query_exists_bench.rs"]
 mod query_exists_bench;
 #[path = "query_shape_matrix.rs"]

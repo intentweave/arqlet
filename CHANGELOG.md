@@ -16,6 +16,16 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   The columnar scene describes `labelsOmitted` (when non-empty) and the scene filter narrows it to what is drawn. The list holds
   ids only (an edge, a bus and a port with one id show as one). Not yet: labels of aggregated edges or of the count they stand for. Types: `Scene.labelsOmitted`, `Overview.placedLabels`,
   `Overview.labelsOmitted` in `@arqlet/contracts`. See `docs/configuration.md`.
+- **Query continuation in the store and the `progress` record (ADR 0052, #651, provisional; opt-in).** With `demand: {structure: true, continuation: true}` a query on a
+  scope session whose walk meets open ends and is of the form `MATCH (a {id: $a})-[:T*1..n]->(b) RETURN DISTINCT b...` (or `<-[..]-`, with an optional end label, and a
+  deduplication before any `SKIP`/`LIMIT`) is lowered to a `reach` step plan: the demand answer carries `demand.continue: {token, plan, limit?}` beside `blocks`. A host
+  whose store can walk (the reference adapter's `continue`, a recursive query) runs it and repeats the query with `continued: {token, rows, more?, ran}`; the engine checks the
+  query (`q`), the plan hash and the rows (`continuationMismatch`) and the store revision (`stale`), demands blocks for the row ids only, and answers the rows of the full graph.
+  A host without the capability, a store that answers `unsupported` and a query outside the subset load blocks as before; the final answer says which path ran
+  (`continuation: {used, reason?}`). Every answer of such a request carries `progress: {phase, reason?, round, pending, store?, estimate?}` (exact facts; an estimate is a lower
+  bound and never exact; no times). Requests without `continuation: true` are answered byte for byte as before (a test compares them). New: `arqlet_query_cypher::reach`,
+  `arqlet_query_json::progress`, the key `continued` of `session.query` and the types `ContinueStep`, `ContinuedRows`, `QueryProgress` in `session.d.ts`; the e2e harness gets
+  the host loop `queryContinued`. No performance is claimed: nothing was measured. **Upgrading:** nothing without the opt-in.
 - **A binary snapshot, `export` and `load` without JSON** (ADR 0046 stage 1, #600; provisional, opt-in). `export` with `format: "binary"`
   (and `content: true` for the session's content) answers the snapshot as an `ARQB` file beside the JSON answer, `load` with
   `bytes: true` reads it; the default stays JSON and every JSON answer is unchanged. The file has a header, a section table, CRC-32C
@@ -27,6 +37,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   WASM (`tools/platform-parity.mjs`). Measurements: `benchmarks/results/binary-snapshot-20261213.md`. Not yet: the framed mode of
   `layout-command` and `server.py`, graph import in binary (stage 2).
 ### Fixed
+
+- **A line of the overview that merges edges names them (#731, provisional).** With `leafShape: "box"` the overview draws one
+  line per ordered pair of nodes; `edgeWeight` added the edges up, but the
+  line kept only the first edge's kind and the answer did not say which edges it stood for, so edges of different kinds between
+  the same two nodes looked like one. The answer now has `mergedEdges: [{edge, edgeIds, kinds, count}]` for each line that
+  stands for more than one edge (`edge` is the line's index in `edges`, `kinds` each kind once in order of first use, `count`
+  the number of edges; the line's `edgeWeight` adds up what those edges stand for, so it is larger when an edge has a weight of its own). The counts are unchanged and agree with the layered scene; the two directions
+  and self-loops stay lines of their own. An answer without a merged line has no `mergedEdges` and is byte-identical to before.
+  With `leafShape: "ports"` the lines that are split by port pair are not named (only those that are not split), and the
+  lines a `nodeBudget` aggregates below a shut container are not named either (they are counted by `edgeWeight` only, and
+  those answers are unchanged).
 
 - **`filter` refuses a key of `hide` it does not know (#710).** `hide: {edgeKinds: [], where: {...}}` or a misspelt `edgeKind` was
   answered `ok: true` with the unknown key ignored. It is now refused (`ok: false`, nothing applied, the revision unchanged) with

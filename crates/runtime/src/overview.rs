@@ -1907,6 +1907,8 @@ fn lay_out(
         edge_kind,
         edge_weight,
         edge_ids,
+        merged_edges: None,
+        edge_origins: None,
         container_stats,
         continuation,
         work,
@@ -1949,11 +1951,12 @@ fn lay_out(
         colored.place(&mut overview, uncut, full.is_some());
     }
     if leaf_box.is_some() {
-        merge_parallel_edges(&mut overview);
+        merge_parallel_edges(&mut overview, full.is_none());
     }
     if ports_level(v)? {
         ports::attach(&mut overview, source, &node_rows);
     }
+    name_merged_edges(&mut overview, graph);
     arqlet_model::clock::mark("arrays", t_arrays);
     Ok((overview, full))
 }
@@ -1988,16 +1991,29 @@ fn leaf_column(
 
 /// Provisional (#532): edges between the same two nodes in the same direction become one edge: the kind of the first, the weights
 /// added (when the answer has them), in the order of the first. The two directions stay two edges and a self-loop stays one.
-fn merge_parallel_edges(o: &mut Overview) {
+///
+/// Provisional (#731): with `named` (the lines are the graph's resolved edges, so no node budget has aggregated them), the edges
+/// each line stands for are kept for `mergedEdges`.
+fn merge_parallel_edges(o: &mut Overview, named: bool) {
     let mut at: std::collections::HashMap<(u32, u32), usize> = std::collections::HashMap::new();
     let (mut edges, mut kinds, mut weights): (Vec<u32>, Vec<u32>, Vec<u32>) =
         (Vec::new(), Vec::new(), Vec::new());
+    let mut origins = arqlet_model::OverviewEdgeOrigins::default();
     for (k, pair) in o.edges.chunks_exact(2).enumerate() {
         let weight = o.edge_weight.as_ref().map_or(1, |w| w[k]);
         match at.get(&(pair[0], pair[1])) {
-            Some(&pos) => weights[pos] = weights[pos].saturating_add(weight),
+            Some(&pos) => {
+                weights[pos] = weights[pos].saturating_add(weight);
+                let first = origins.first[pos];
+                origins
+                    .more
+                    .entry(pos as u32)
+                    .or_insert_with(|| vec![first])
+                    .push(k as u32);
+            }
             None => {
                 at.insert((pair[0], pair[1]), weights.len());
+                origins.first.push(k as u32);
                 edges.extend([pair[0], pair[1]]);
                 kinds.push(o.edge_kind.as_ref().map_or(0, |ks| ks[k]));
                 weights.push(weight);
@@ -2022,6 +2038,42 @@ fn merge_parallel_edges(o: &mut Overview) {
     }
     o.stats.edges = (edges.len() / 2) as u32;
     o.edges = edges;
+    o.edge_origins = named.then_some(origins);
+}
+
+/// Provisional (#731): names the edges of the lines that stand for more than one (`mergedEdges`), from the origins the stages that
+/// merge left. Nothing is added when no line merges, so an answer without parallel edges is as it was.
+fn name_merged_edges(o: &mut Overview, graph: &Grouped) {
+    let Some(origins) = o.edge_origins.take() else {
+        return;
+    };
+    let resolved = graph.resolved_edges();
+    let merged: Vec<arqlet_model::OverviewMergedEdge> = origins
+        .more
+        .iter()
+        .filter(|(_, members)| members.len() > 1)
+        .map(|(&k, members)| {
+            let mut members = members.clone();
+            members.sort_unstable();
+            let mut kinds: Vec<String> = Vec::new();
+            for &m in &members {
+                let kind = &resolved[m as usize].kind;
+                if !kinds.contains(kind) {
+                    kinds.push(kind.clone());
+                }
+            }
+            arqlet_model::OverviewMergedEdge {
+                edge: k,
+                edge_ids: members
+                    .iter()
+                    .map(|&m| resolved[m as usize].id.clone())
+                    .collect(),
+                kinds,
+                count: members.len() as u32,
+            }
+        })
+        .collect();
+    o.merged_edges = (!merged.is_empty()).then_some(merged);
 }
 
 /// Whether a request is answered with positions only: `positionsOnly`, and not `shownBy` (the mapping depends on the
