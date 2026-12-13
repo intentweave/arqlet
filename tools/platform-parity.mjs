@@ -1787,5 +1787,36 @@ let binaryDiffer = 0;
     again.close();
   }
 }
+// The binary graph (ADR 0046, stage 2, provisional): the file `export` writes for a graph (`graph` as an object) is the same bytes in
+// the WASM engine and in the native Node module (with --node); imported from the file, a session answers and exports as it does
+// after the JSON import.
+let graphFileDiffer = 0;
+{
+  for (const [name, file] of [['small', 'examples/fixtures/small.json'], ['cloud', 'benchmarks/datasets/cloud-architecture.json']]) {
+    const base = graph(file);
+    const importRequest = {op: 'import', graph: base, limit: 400, scene: false};
+    const wasmSession = run.openSession();
+    const jsonAnswer = JSON.stringify(wasmSession.run(importRequest));
+    const json = JSON.stringify(wasmSession.run({op: 'export'}));
+    const exported = wasmSession.runFramed({op: 'export', format: 'binary', graph: base});
+    const wasmBytes = Buffer.from(exported.bytes);
+    const again = run.openSession();
+    const imported = again.runFramed({op: 'import', bytes: true, limit: 400, scene: false}, exported.bytes);
+    let verdict = JSON.stringify(imported.answer) === jsonAnswer && JSON.stringify(again.run({op: 'export'})) === json ? '' : ' (WASM: the imported file does not answer as the JSON import)';
+    if (node) {
+      const session = await node.openSession();
+      const viaNode = await session.framed({op: 'export', format: 'binary', graph: base});
+      if (!viaNode.bytes || !wasmBytes.equals(Buffer.from(viaNode.bytes))) verdict += ' (native Node module and WASM write different bytes)';
+      const nodeImported = await session.framed({op: 'import', bytes: true, limit: 400, scene: false}, wasmBytes);
+      if (JSON.stringify(nodeImported.answer) !== jsonAnswer || JSON.stringify(await session.run({op: 'export'})) !== json) verdict += ' (native Node module: the WASM file does not import as the JSON import does)';
+      await session.close();
+    }
+    if (verdict) { graphFileDiffer++; console.error(`binary graph ${name}:${verdict}`); }
+    const hash = createHash('sha256').update(wasmBytes).digest('hex').slice(0, 16);
+    console.log(`${verdict ? 'DIFFERENT' : 'same     '} binary graph ${name} (${wasmBytes.length} bytes)${digest ? `  ${hash}` : ''}`);
+    wasmSession.close();
+    again.close();
+  }
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || graphFileDiffer ? 1 : 0);

@@ -1,4 +1,4 @@
-//! Provisional (ADR 0046, stage 1): the binary snapshot, `ARQB` kind 2, written and read without a JSON text of the whole.
+//! Provisional (ADR 0046, stages 1 and 2): the binary snapshot, `ARQB` kind 2 (and the binary graph, kind 1: `encode_graph`, `decode_graph`), written and read without a JSON text of the whole.
 //!
 //! The container is a header, a section table, 8-aligned sections (each with a CRC-32C) and a trailer; the strings of the graphs
 //! are one table in order of first use; nodes and edges are little-endian columns; the rest (constraints, ports, buses,
@@ -20,6 +20,8 @@ use std::sync::Arc;
 pub const MAGIC: [u8; 8] = [0x89, b'A', b'R', b'Q', b'B', 0x0D, 0x0A, 0x1A];
 pub const FORMAT_MAJOR: u16 = 1;
 pub const FORMAT_MINOR: u16 = 0;
+/// `kind` of a graph file (ADR 0046 stage 2).
+pub const KIND_GRAPH: u8 = 1;
 /// `kind` of a snapshot file.
 pub const KIND_SNAPSHOT: u8 = 2;
 /// The most sections a file may have (checked before the table is read).
@@ -568,8 +570,54 @@ pub fn encode_snapshot(
         sections.push(blob(PAYL, 0, content.to_vec()));
     }
     // The string table, now that every string is known.
-    let strs = &mut sections[1];
-    strs.count = strings.list.len() as u64;
+    sections[1] = strings_section(&strings);
+    assemble(KIND_SNAPSHOT, &sections)
+}
+
+/// Writes a graph as an `ARQB` file (kind 1, ADR 0046 stage 2, provisional): `META` (the schema version only: a graph is data,
+/// not engine state), `STRS`, `NODE`, `EDGE` and `MEMB`. The bytes are the same on every platform.
+pub fn encode_graph(graph: &Graph) -> Result<Vec<u8>, BinaryError> {
+    encode_graph_parts(graph, graph.nodes.iter(), graph.edges.iter())
+}
+
+/// `encode_graph` of a chunked source graph, without making its flat form.
+pub fn encode_source_graph(graph: &SourceGraph) -> Result<Vec<u8>, BinaryError> {
+    encode_graph_parts(graph.rest(), graph.nodes().iter(), graph.edges().iter())
+}
+
+fn encode_graph_parts<'a>(
+    rest: &Graph,
+    nodes: impl Iterator<Item = &'a Node>,
+    edges: impl Iterator<Item = &'a Edge>,
+) -> Result<Vec<u8>, BinaryError> {
+    let mut strings = Strings {
+        index: HashMap::new(),
+        list: Vec::new(),
+        bytes: 0,
+    };
+    let mut m = Vec::with_capacity(64);
+    put32(&mut m, 1);
+    m.resize(64, 0);
+    let mut sections = vec![
+        SectionOut {
+            tag: META,
+            sflags: REQUIRED,
+            count: 1,
+            data: m,
+        },
+        SectionOut {
+            tag: STRS,
+            sflags: REQUIRED,
+            count: 0,
+            data: Vec::new(),
+        },
+    ];
+    put_graph(&mut strings, &mut sections, 0, rest, nodes, edges)?;
+    sections[1] = strings_section(&strings);
+    assemble(KIND_GRAPH, &sections)
+}
+
+fn strings_section(strings: &Strings<'_>) -> SectionOut {
     let mut data = Vec::with_capacity(4 * (strings.list.len() + 1) + strings.bytes as usize + 8);
     let mut at = 0u32;
     put32(&mut data, 0);
@@ -581,11 +629,15 @@ pub fn encode_snapshot(
         data.extend_from_slice(s.as_bytes());
     }
     pad8(&mut data);
-    strs.data = data;
-    assemble(&sections)
+    SectionOut {
+        tag: STRS,
+        sflags: REQUIRED,
+        count: strings.list.len() as u64,
+        data,
+    }
 }
 
-fn assemble(sections: &[SectionOut]) -> Result<Vec<u8>, BinaryError> {
+fn assemble(kind: u8, sections: &[SectionOut]) -> Result<Vec<u8>, BinaryError> {
     let count = sections.len() as u64;
     if count > u64::from(MAX_SECTIONS) {
         return Err(BinaryError::bad("too many sections"));
@@ -617,7 +669,7 @@ fn assemble(sections: &[SectionOut]) -> Result<Vec<u8>, BinaryError> {
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&FORMAT_MAJOR.to_le_bytes());
     out.extend_from_slice(&FORMAT_MINOR.to_le_bytes());
-    out.push(KIND_SNAPSHOT);
+    out.push(kind);
     out.extend_from_slice(&[0, 0, 0]);
     put32(&mut out, 2); // flags: sections checksummed
     put64(&mut out, total);
@@ -663,7 +715,11 @@ fn zeros(b: &[u8]) -> bool {
 }
 
 /// The container: header, table, trailer, padding and CRCs. Everything is checked before any section is looked into.
-fn open<'a>(bytes: &'a [u8], limits: &DecodeLimits) -> Result<Vec<Section<'a>>, BinaryError> {
+fn open<'a>(
+    bytes: &'a [u8],
+    limits: &DecodeLimits,
+    kind: u8,
+) -> Result<Vec<Section<'a>>, BinaryError> {
     let len = bytes.len() as u64;
     if len < HEADER + TRAILER {
         return Err(BinaryError::bad("the file is shorter than a header and a trailer").offset(0));
@@ -698,8 +754,19 @@ fn open<'a>(bytes: &'a [u8], limits: &DecodeLimits) -> Result<Vec<Section<'a>>, 
         ))
         .offset(20));
     }
-    if bytes[12] != KIND_SNAPSHOT {
-        return Err(BinaryError::bad(format!("kind {} is not a snapshot", bytes[12])).offset(12));
+    if bytes[12] != kind {
+        let name = |k: u8| match k {
+            KIND_GRAPH => "a graph",
+            KIND_SNAPSHOT => "a snapshot",
+            _ => "a kind this reader does not know",
+        };
+        return Err(BinaryError::bad(format!(
+            "kind {} is {}, but {} was expected (kind {kind})",
+            bytes[12],
+            name(bytes[12]),
+            name(kind)
+        ))
+        .offset(12));
     }
     if !zeros(&bytes[13..16]) || !zeros(&bytes[48..HEADER as usize]) {
         return Err(BinaryError::bad("reserved header bytes are not zero").offset(13));
@@ -1069,7 +1136,12 @@ fn check_unknown(sections: &[Section<'_>]) -> Result<(), BinaryError> {
 
 /// Checks the container and what the sections claim, and gives the claim. Cheap: no string or column is decoded.
 pub fn claimed(bytes: &[u8], limits: &DecodeLimits) -> Result<Claimed, BinaryError> {
-    claim_of(&open(bytes, limits)?)
+    claim_of(&open(bytes, limits, KIND_SNAPSHOT)?)
+}
+
+/// `claimed` for a graph file (kind 1).
+pub fn claimed_graph(bytes: &[u8], limits: &DecodeLimits) -> Result<Claimed, BinaryError> {
+    claim_of(&open(bytes, limits, KIND_GRAPH)?)
 }
 
 fn claim_of(sections: &[Section<'_>]) -> Result<Claimed, BinaryError> {
@@ -1104,9 +1176,38 @@ fn claim_of(sections: &[Section<'_>]) -> Result<Claimed, BinaryError> {
     Ok(claim)
 }
 
+/// Reads a graph file (kind 1). A refusal builds nothing the caller keeps. The graph is read as the JSON `import` reads it: the
+/// rules of `import` (an empty or duplicate id, a dangling parent) are the import's, which runs on the graph after this.
+pub fn decode_graph(bytes: &[u8], limits: &DecodeLimits) -> Result<Graph, BinaryError> {
+    let sections = open(bytes, limits, KIND_GRAPH)?;
+    claim_of(&sections)?;
+    for s in &sections {
+        if matches!(s.tag, OPTS | LAYR | SCOP | PAYL) || s.sflags & GROUP_BITS != 0 {
+            return Err(BinaryError::bad("a graph file has no snapshot sections").at(s.tag));
+        }
+    }
+    let find = |t: u32| sections.iter().find(|s| s.tag == t);
+    let meta = find(META).ok_or_else(|| BinaryError::bad("no META section"))?;
+    if meta.count != 1 || meta.data.len() != 64 {
+        return Err(BinaryError::bad("META is not 64 bytes").at(META));
+    }
+    if rd32(meta.data, 0) != 1 {
+        return Err(BinaryError::new(
+            ErrorKind::UnsupportedFormat,
+            format!("schema version {} is not 1", rd32(meta.data, 0)),
+        )
+        .at(META));
+    }
+    if !zeros(&meta.data[4..]) {
+        return Err(BinaryError::bad("META reserved fields are not zero").at(META));
+    }
+    let pool = Pool::parse(find(STRS).ok_or_else(|| BinaryError::bad("no STRS section"))?)?;
+    get_graph(&pool, &sections, 0)?.ok_or_else(|| BinaryError::bad("no graph (NODE and EDGE)"))
+}
+
 /// Reads a snapshot file. A refusal builds nothing the caller keeps.
 pub fn decode_snapshot(bytes: &[u8], limits: &DecodeLimits) -> Result<Decoded, BinaryError> {
-    let sections = open(bytes, limits)?;
+    let sections = open(bytes, limits, KIND_SNAPSHOT)?;
     claim_of(&sections)?;
     let find = |t: u32| {
         sections

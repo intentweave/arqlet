@@ -172,6 +172,8 @@ struct Framed {
     /// Set while `run_framed` runs; only then may `bytes: true` and `format: "binary"` be used.
     active: bool,
     decoded: Option<arqlet_model::binary::Decoded>,
+    /// The graph file an `import` with `bytes: true` reads (ADR 0046 stage 2), already decoded.
+    graph: Option<arqlet_model::Graph>,
     out: Option<Vec<u8>>,
 }
 
@@ -998,13 +1000,36 @@ impl EngineSession {
     pub fn run_framed(&mut self, request: &str, bytes: &[u8]) -> (String, Option<Vec<u8>>) {
         let head: Value = serde_json::from_str(request).unwrap_or(Value::Null);
         let loads = head["op"] == "load" && head["bytes"] == true;
-        if !bytes.is_empty() && !loads {
+        let imports = head["op"] == "import" && head["bytes"] == true;
+        if !bytes.is_empty() && !loads && !imports {
             return (
                 json!({"ok": false, "error": "unexpectedBytes",
-                    "reason": "only {\"op\": \"load\", \"bytes\": true} takes a buffer"})
+                    "reason": "only {\"op\": \"load\", \"bytes\": true} and {\"op\": \"import\", \"bytes\": true} take a buffer"})
                 .to_string(),
                 None,
             );
+        }
+        if imports {
+            if bytes.is_empty() {
+                return (
+                    json!({"ok": false, "error": "badBinary", "reason": "import with bytes: true needs the graph file"})
+                        .to_string(),
+                    None,
+                );
+            }
+            if head.get("graph").is_some() {
+                return (
+                    json!({"ok": false, "error": "import takes `graph` or `bytes: true`, not both"})
+                        .to_string(),
+                    None,
+                );
+            }
+            match self.read_file(&head, bytes, arqlet_model::binary::claimed_graph, |b, l| {
+                arqlet_model::binary::decode_graph(b, l)
+            }) {
+                Ok(graph) => self.framed.graph = Some(graph),
+                Err(refusal) => return (refusal.to_string(), None),
+            }
         }
         if loads {
             if bytes.is_empty() {
@@ -1014,7 +1039,12 @@ impl EngineSession {
                     None,
                 );
             }
-            match self.read_snapshot_file(&head, bytes) {
+            match self.read_file(
+                &head,
+                bytes,
+                arqlet_model::binary::claimed,
+                arqlet_model::binary::decode_snapshot,
+            ) {
                 Ok(decoded) => self.framed.decoded = Some(decoded),
                 Err(refusal) => return (refusal.to_string(), None),
             }
@@ -1023,16 +1053,26 @@ impl EngineSession {
         let answer = self.run(request);
         self.framed.active = false;
         self.framed.decoded = None;
+        self.framed.graph = None;
         (answer, self.framed.out.take())
     }
 
-    /// The snapshot file of a framed `load`, checked and decoded; `tooLarge` before the first column is decoded when the file's
-    /// own counts (a lower bound) already pass the session's cap (ADR 0046, section 5, step 2).
-    fn read_snapshot_file(
+    /// The file of a framed `load` (a snapshot) or `import` (a graph), checked and decoded; `tooLarge` before the first column is
+    /// decoded when the file's own counts (a lower bound) already pass the session's cap (ADR 0046, section 5, step 2).
+    fn read_file<T>(
         &mut self,
         head: &Value,
         bytes: &[u8],
-    ) -> Result<arqlet_model::binary::Decoded, Value> {
+        claim: fn(
+            &[u8],
+            &arqlet_model::binary::DecodeLimits,
+        )
+            -> Result<arqlet_model::binary::Claimed, arqlet_model::binary::BinaryError>,
+        decode: fn(
+            &[u8],
+            &arqlet_model::binary::DecodeLimits,
+        ) -> Result<T, arqlet_model::binary::BinaryError>,
+    ) -> Result<T, Value> {
         let mut limits = arqlet_model::binary::DecodeLimits::default();
         if let Some(max) = head["maxFileBytes"].as_u64() {
             limits.max_bytes = limits.max_bytes.min(max);
@@ -1041,16 +1081,14 @@ impl EngineSession {
         // Without a cap of the session, a 32-bit build (WASM) still refuses a file whose counts claim more than its memory can hold.
         let default_cap = cfg!(target_pointer_width = "32").then_some(1u64 << 31);
         if let Some(cap) = self.max_bytes.or(default_cap) {
-            let claim = arqlet_model::binary::claimed(bytes, &limits)
-                .map_err(|e| crate::binary::refusal(&e))?;
+            let claim = claim(bytes, &limits).map_err(|e| crate::binary::refusal(&e))?;
             let bound = crate::binary::claimed_model(&claim);
             let held = self.model_total();
             if bound > cap && bound > held {
                 return Err(crate::cap::refusal(bound, cap, held));
             }
         }
-        arqlet_model::binary::decode_snapshot(bytes, &limits)
-            .map_err(|e| crate::binary::refusal(&e))
+        decode(bytes, &limits).map_err(|e| crate::binary::refusal(&e))
     }
 
     fn run_plain(&mut self, input: &str) -> String {
@@ -1524,6 +1562,7 @@ impl EngineSession {
             scene: Option<Value>,
             timings: Option<Value>,
             layout: Option<Value>,
+            bytes: Option<Value>,
         }
         // An import that names `nextMark` (#250) goes the general way, which takes it out of the request.
         if !input.contains("\"import\"")
@@ -1533,7 +1572,11 @@ impl EngineSession {
             return None;
         }
         let head: Head = serde_json::from_str(input).ok()?;
-        if head.op.as_deref() != Some("import") || (head.timings.is_some() && !strip_timings) {
+        if head.op.as_deref() != Some("import")
+            || (head.timings.is_some() && !strip_timings)
+            // Provisional (ADR 0046, stage 2): a graph file beside the request goes the general way.
+            || head.bytes.is_some()
+        {
             return None;
         }
         // Provisional (#350): `layout: "defer"`, or the session mode without `layout: "now"`, leaves the first layout for later.
@@ -2819,7 +2862,19 @@ impl EngineSession {
                 // Provisional (#350): `layout: "defer"`, or the session mode `onDemand` without `layout: "now"`, leaves the first
                 // layout for the first request that needs the drawing.
                 let defer = self.wants_defer(v)?;
-                let request = if v.get("nextMark").is_some() || v.get("layout").is_some() {
+                let request = if v["bytes"].as_bool() == Some(true) {
+                    // Provisional (ADR 0046, stage 2): the graph is the file beside the request (`run_framed`).
+                    let graph = self.framed.graph.take().ok_or(
+                        "import with bytes: true needs the graph file beside the request (a framed call)",
+                    )?;
+                    let limit = v["limit"].as_u64().ok_or("Missing limit")?;
+                    usize::try_from(limit).map_err(|e| e.to_string())?;
+                    Request::Import {
+                        graph: Box::new(graph),
+                        limit,
+                        options: v.get("options").cloned(),
+                    }
+                } else if v.get("nextMark").is_some() || v.get("layout").is_some() {
                     let mut plain = v.clone();
                     if let Some(map) = plain.as_object_mut() {
                         map.remove("nextMark");
@@ -4644,6 +4699,20 @@ impl EngineSession {
                     .into(),
             );
         }
+        let graph_file = v["graph"].as_bool() == Some(true) || v["graph"].is_object();
+        if !binary && graph_file {
+            return Err("export with `graph` writes the graph file: it needs format binary".into());
+        }
+        if let (true, Some(given)) = (graph_file, v["graph"].as_object()) {
+            // Provisional (ADR 0046, stage 2): `graph` as an object is a graph to write as it is (what an adapter or a host tool
+            // converts from JSON, unresolved edges included); the session is not read.
+            let graph: arqlet_model::Graph =
+                serde_json::from_value(Value::Object(given.clone())).map_err(|e| e.to_string())?;
+            return Ok(match arqlet_model::binary::encode_graph(&graph) {
+                Ok(bytes) => (json!({"ok": true, "bytes": true}), Some(bytes)),
+                Err(e) => (crate::binary::refusal(&e), None),
+            });
+        }
         if !binary && v.get("format").is_some_and(|f| f.as_str() != Some("json")) {
             return Err("export format must be \"json\" or \"binary\"".into());
         }
@@ -4658,6 +4727,19 @@ impl EngineSession {
             }
             None => self.current()?,
         };
+        if v["graph"].as_bool() == Some(true) {
+            // Provisional (ADR 0046, stage 2): the source graph the session holds (the whole import of a bounded view; the
+            // unresolved edges that the import left out are not in it, `omittedUnresolvedEdges` counts them), as a graph file
+            // (kind 1). `omitSource` and `content` do not apply to it.
+            let written = match snapshot.whole_ref() {
+                arqlet_model::GraphRef::Flat(g) => arqlet_model::binary::encode_graph(g),
+                arqlet_model::GraphRef::Chunked(g) => arqlet_model::binary::encode_source_graph(g),
+            };
+            return Ok(match written {
+                Ok(bytes) => (json!({"ok": true, "bytes": true}), Some(bytes)),
+                Err(e) => (crate::binary::refusal(&e), None),
+            });
+        }
         // What the answer says besides the snapshot: `lean` and the digest of the source graph (`omitSource`, provisional, #250).
         // Without `haveDigest` the host is trusted to hold the graph, with it the snapshot is lean only if the digest matches. A
         // view of a bounded import (`sourceBounded`: the source graph is the selection, and `fullGraph` the whole graph, #349) is

@@ -52,6 +52,48 @@ async function roundTrip(engine) {
   return Buffer.from(bytes);
 }
 
+// Stage 2 (ADR 0046, provisional): the graph file (kind 1). `export` with format 'binary' and `graph` (an object: that graph as it
+// is; true: the session's source graph) writes it, `import` with `bytes: true` reads it instead of `graph`.
+async function graphFile(engine) {
+  const run = await loadEngine({engine, wasmUrl: engine === 'wasm' ? wasmUrl : undefined});
+  const a = await run.openSession();
+  const b = await run.openSession();
+  const g = graph(40);
+  g.edges.push({id: 'open', kind: 'calls', source: 'n0', target: null});
+  const request = {op: 'import', limit: 200, scene: false};
+  const jsonAnswer = await a.run({...request, graph: g});
+  assert.equal(jsonAnswer.ok, true);
+  const {answer, bytes} = await b.framed({op: 'export', format: 'binary', graph: g});
+  assert.equal(answer.ok, true);
+  assert.ok(bytes.length < JSON.stringify(g).length);
+  // The file imports to the answer, the export and the scene of the JSON import.
+  const imported = await b.framed({...request, bytes: true}, bytes);
+  assert.deepEqual(imported.answer, jsonAnswer);
+  assert.deepEqual(await b.run({op: 'export'}), await a.run({op: 'export'}));
+  assert.deepEqual(await b.run({op: 'scene'}), await a.run({op: 'scene'}));
+  // A snapshot file is not a graph: refused, naming the kind; the session stays.
+  const snapshot = await b.framed({op: 'export', format: 'binary'});
+  const wrong = await b.framed({...request, bytes: true}, snapshot.bytes);
+  assert.equal(wrong.answer.error, 'badBinary');
+  assert.match(wrong.answer.reason, /kind 2 is a snapshot/);
+  const bad = Buffer.from(bytes);
+  bad[bad.length - 100] ^= 1;
+  assert.equal((await b.framed({...request, bytes: true}, bad)).answer.error, 'badBinary');
+  assert.deepEqual(await b.run({op: 'export'}), await a.run({op: 'export'}));
+  await a.close();
+  await b.close();
+  return Buffer.from(bytes);
+}
+
+test('the native module writes and reads the graph file', {skip: !native && 'no native module'}, async () => {
+  await graphFile('native');
+});
+
+test('the WASM engine writes and reads the graph file, the same bytes as the native module', {skip: wasmUrl ? false : 'no WASM engine built (packages/engine-client/arqlet.wasm or target/wasm32-unknown-unknown/release/arqlet_wasm.wasm)'}, async () => {
+  const wasm = await graphFile('wasm');
+  if (native) assert.ok((await graphFile('native')).equals(wasm));
+});
+
 test('the native module writes and reads the snapshot file', {skip: !native && 'no native module'}, async () => {
   await roundTrip('native');
 });
