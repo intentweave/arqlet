@@ -1,0 +1,5363 @@
+[
+  {
+    "answers": [
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "hub"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 1
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "hub": {
+                "in": 3,
+                "out": 6
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "h1",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n1"
+              },
+              {
+                "id": "h2",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n2"
+              },
+              {
+                "id": "h3",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n3"
+              },
+              {
+                "id": "h4",
+                "kind": "uses",
+                "source": "hub",
+                "target": "n4"
+              },
+              {
+                "id": "h5",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n5"
+              },
+              {
+                "id": "h6",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n6"
+              },
+              {
+                "id": "p1",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "p2",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "ahub",
+                "kind": "owns",
+                "source": "a",
+                "target": "hub"
+              }
+            ],
+            "ids": [
+              "hub"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              },
+              {
+                "id": "n1",
+                "kind": "svc",
+                "label": "n1",
+                "parentId": null
+              },
+              {
+                "id": "n2",
+                "kind": "svc",
+                "label": "n2",
+                "parentId": null
+              },
+              {
+                "id": "n3",
+                "kind": "fn",
+                "label": "n3",
+                "parentId": null
+              },
+              {
+                "id": "n4",
+                "kind": "fn",
+                "label": "n4",
+                "parentId": null
+              },
+              {
+                "id": "n5",
+                "kind": "fn",
+                "label": "n5",
+                "parentId": null
+              },
+              {
+                "id": "n6",
+                "kind": "fn",
+                "label": "n6",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "a",
+                "n1",
+                "n2",
+                "n3",
+                "n4",
+                "n5",
+                "n6"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 2
+        },
+        "demandSize": 7,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "a": {
+                "in": 1,
+                "out": 2
+              },
+              "n1": {
+                "in": 1,
+                "out": 2
+              },
+              "n2": {
+                "in": 1,
+                "out": 1
+              },
+              "n3": {
+                "in": 2,
+                "out": 3
+              },
+              "n4": {
+                "in": 1,
+                "out": 0
+              },
+              "n5": {
+                "in": 1,
+                "out": 1
+              },
+              "n6": {
+                "in": 2,
+                "out": 1
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "h1",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n1"
+              },
+              {
+                "id": "h2",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n2"
+              },
+              {
+                "id": "h3",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n3"
+              },
+              {
+                "id": "h4",
+                "kind": "uses",
+                "source": "hub",
+                "target": "n4"
+              },
+              {
+                "id": "h5",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n5"
+              },
+              {
+                "id": "h6",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n6"
+              },
+              {
+                "id": "p1",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "p2",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "n3z1",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z1"
+              },
+              {
+                "id": "n3z2",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z2"
+              },
+              {
+                "id": "n3z3",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z3"
+              },
+              {
+                "id": "z1n3",
+                "kind": "calls",
+                "source": "z1",
+                "target": "n3"
+              },
+              {
+                "id": "n5z1",
+                "kind": "calls",
+                "source": "n5",
+                "target": "z1"
+              },
+              {
+                "id": "n2z2",
+                "kind": "calls",
+                "source": "n2",
+                "target": "z2"
+              },
+              {
+                "id": "n6n6",
+                "kind": "calls",
+                "source": "n6",
+                "target": "n6"
+              },
+              {
+                "id": "ab",
+                "kind": "calls",
+                "source": "a",
+                "target": "b"
+              },
+              {
+                "id": "ca",
+                "kind": "calls",
+                "source": "c",
+                "target": "a"
+              },
+              {
+                "id": "ahub",
+                "kind": "owns",
+                "source": "a",
+                "target": "hub"
+              }
+            ],
+            "ids": [
+              "a",
+              "n1",
+              "n2",
+              "n3",
+              "n4",
+              "n5",
+              "n6"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "b",
+                "kind": "fn",
+                "label": "b",
+                "parentId": "m"
+              },
+              {
+                "id": "c",
+                "kind": "fn",
+                "label": "c",
+                "parentId": "m"
+              },
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              },
+              {
+                "id": "n1",
+                "kind": "svc",
+                "label": "n1",
+                "parentId": null
+              },
+              {
+                "id": "n2",
+                "kind": "svc",
+                "label": "n2",
+                "parentId": null
+              },
+              {
+                "id": "n3",
+                "kind": "fn",
+                "label": "n3",
+                "parentId": null
+              },
+              {
+                "id": "n4",
+                "kind": "fn",
+                "label": "n4",
+                "parentId": null
+              },
+              {
+                "id": "n5",
+                "kind": "fn",
+                "label": "n5",
+                "parentId": null
+              },
+              {
+                "id": "n6",
+                "kind": "fn",
+                "label": "n6",
+                "parentId": null
+              },
+              {
+                "id": "z1",
+                "kind": "fn",
+                "label": "z1",
+                "parentId": null
+              },
+              {
+                "id": "z2",
+                "kind": "fn",
+                "label": "z2",
+                "parentId": null
+              },
+              {
+                "id": "z3",
+                "kind": "fn",
+                "label": "z3",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "b",
+                "c",
+                "z1",
+                "z2",
+                "z3"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 3
+        },
+        "demandSize": 5,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "b": {
+                "in": 1,
+                "out": 2
+              },
+              "c": {
+                "in": 1,
+                "out": 2
+              },
+              "z1": {
+                "in": 2,
+                "out": 1
+              },
+              "z2": {
+                "in": 2,
+                "out": 0
+              },
+              "z3": {
+                "in": 1,
+                "out": 1
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "n3z1",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z1"
+              },
+              {
+                "id": "n3z2",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z2"
+              },
+              {
+                "id": "n3z3",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z3"
+              },
+              {
+                "id": "z1n3",
+                "kind": "calls",
+                "source": "z1",
+                "target": "n3"
+              },
+              {
+                "id": "n5z1",
+                "kind": "calls",
+                "source": "n5",
+                "target": "z1"
+              },
+              {
+                "id": "n2z2",
+                "kind": "calls",
+                "source": "n2",
+                "target": "z2"
+              },
+              {
+                "id": "z3far",
+                "kind": "calls",
+                "source": "z3",
+                "target": "far"
+              },
+              {
+                "id": "ab",
+                "kind": "calls",
+                "source": "a",
+                "target": "b"
+              },
+              {
+                "id": "bc",
+                "kind": "calls",
+                "source": "b",
+                "target": "c"
+              },
+              {
+                "id": "ca",
+                "kind": "calls",
+                "source": "c",
+                "target": "a"
+              },
+              {
+                "id": "bghost",
+                "kind": "calls",
+                "source": "b",
+                "target": "nowhere"
+              },
+              {
+                "id": "copen",
+                "kind": "calls",
+                "source": "c",
+                "target": null
+              }
+            ],
+            "ids": [
+              "b",
+              "c",
+              "z1",
+              "z2",
+              "z3"
+            ],
+            "missing": [
+              "nowhere"
+            ],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "b",
+                "kind": "fn",
+                "label": "b",
+                "parentId": "m"
+              },
+              {
+                "id": "c",
+                "kind": "fn",
+                "label": "c",
+                "parentId": "m"
+              },
+              {
+                "id": "far",
+                "kind": "fn",
+                "label": "far",
+                "parentId": null
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              },
+              {
+                "id": "n2",
+                "kind": "svc",
+                "label": "n2",
+                "parentId": null
+              },
+              {
+                "id": "n3",
+                "kind": "fn",
+                "label": "n3",
+                "parentId": null
+              },
+              {
+                "id": "n5",
+                "kind": "fn",
+                "label": "n5",
+                "parentId": null
+              },
+              {
+                "id": "z1",
+                "kind": "fn",
+                "label": "z1",
+                "parentId": null
+              },
+              {
+                "id": "z2",
+                "kind": "fn",
+                "label": "z2",
+                "parentId": null
+              },
+              {
+                "id": "z3",
+                "kind": "fn",
+                "label": "z3",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "boundary": [
+          {
+            "direction": "out",
+            "edge": "bghost",
+            "end": "unresolved",
+            "kind": "calls",
+            "member": "b",
+            "other": "nowhere",
+            "source": "b",
+            "target": "nowhere"
+          },
+          {
+            "direction": "out",
+            "edge": "copen",
+            "end": "noTarget",
+            "kind": "calls",
+            "member": "c",
+            "source": "c",
+            "target": null
+          },
+          {
+            "direction": "out",
+            "edge": "z3far",
+            "end": "stub",
+            "kind": "calls",
+            "member": "z3",
+            "other": "far",
+            "source": "z3",
+            "target": "far"
+          }
+        ],
+        "boundaryCounts": [
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "unresolved",
+            "node": "b"
+          },
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "noTarget",
+            "node": "c"
+          },
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "stub",
+            "node": "z3"
+          }
+        ],
+        "completeness": {
+          "boundary": 3,
+          "complete": false,
+          "reason": "frontier",
+          "stubs": 2
+        },
+        "graph": {
+          "edges": [
+            {
+              "id": "ab",
+              "kind": "calls",
+              "source": "a",
+              "target": "b"
+            },
+            {
+              "id": "ahub",
+              "kind": "owns",
+              "source": "a",
+              "target": "hub"
+            },
+            {
+              "id": "bc",
+              "kind": "calls",
+              "source": "b",
+              "target": "c"
+            },
+            {
+              "id": "ca",
+              "kind": "calls",
+              "source": "c",
+              "target": "a"
+            },
+            {
+              "id": "h1",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n1"
+            },
+            {
+              "id": "h2",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n2"
+            },
+            {
+              "id": "h3",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n3"
+            },
+            {
+              "id": "h4",
+              "kind": "uses",
+              "source": "hub",
+              "target": "n4"
+            },
+            {
+              "id": "h5",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n5"
+            },
+            {
+              "id": "h6",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n6"
+            },
+            {
+              "id": "n2z2",
+              "kind": "calls",
+              "source": "n2",
+              "target": "z2"
+            },
+            {
+              "id": "n3z1",
+              "kind": "calls",
+              "source": "n3",
+              "target": "z1"
+            },
+            {
+              "id": "n3z2",
+              "kind": "calls",
+              "source": "n3",
+              "target": "z2"
+            },
+            {
+              "id": "n3z3",
+              "kind": "calls",
+              "source": "n3",
+              "target": "z3"
+            },
+            {
+              "id": "n5z1",
+              "kind": "calls",
+              "source": "n5",
+              "target": "z1"
+            },
+            {
+              "id": "n6n6",
+              "kind": "calls",
+              "source": "n6",
+              "target": "n6"
+            },
+            {
+              "id": "p1",
+              "kind": "calls",
+              "source": "n1",
+              "target": "hub"
+            },
+            {
+              "id": "p2",
+              "kind": "calls",
+              "source": "n1",
+              "target": "hub"
+            },
+            {
+              "id": "z1n3",
+              "kind": "calls",
+              "source": "z1",
+              "target": "n3"
+            }
+          ],
+          "nodes": [
+            {
+              "id": "a",
+              "kind": "fn",
+              "label": "a",
+              "parentId": null
+            },
+            {
+              "id": "b",
+              "kind": "fn",
+              "label": "b",
+              "parentId": null
+            },
+            {
+              "id": "c",
+              "kind": "fn",
+              "label": "c",
+              "parentId": null
+            },
+            {
+              "id": "hub",
+              "kind": "svc",
+              "label": "hub",
+              "parentId": null
+            },
+            {
+              "id": "n1",
+              "kind": "svc",
+              "label": "n1",
+              "parentId": null
+            },
+            {
+              "id": "n2",
+              "kind": "svc",
+              "label": "n2",
+              "parentId": null
+            },
+            {
+              "id": "n3",
+              "kind": "fn",
+              "label": "n3",
+              "parentId": null
+            },
+            {
+              "id": "n4",
+              "kind": "fn",
+              "label": "n4",
+              "parentId": null
+            },
+            {
+              "id": "n5",
+              "kind": "fn",
+              "label": "n5",
+              "parentId": null
+            },
+            {
+              "id": "n6",
+              "kind": "fn",
+              "label": "n6",
+              "parentId": null
+            },
+            {
+              "id": "z1",
+              "kind": "fn",
+              "label": "z1",
+              "parentId": null
+            },
+            {
+              "id": "z2",
+              "kind": "fn",
+              "label": "z2",
+              "parentId": null
+            },
+            {
+              "id": "z3",
+              "kind": "fn",
+              "label": "z3",
+              "parentId": null
+            }
+          ]
+        },
+        "ok": true,
+        "reparented": [
+          {
+            "id": "a",
+            "parentId": "m"
+          },
+          {
+            "id": "b",
+            "parentId": "m"
+          },
+          {
+            "id": "c",
+            "parentId": "m"
+          }
+        ],
+        "revision": 7,
+        "rounds": 3,
+        "scope": {
+          "anchors": [
+            "hub"
+          ],
+          "hops": 2,
+          "kind": "neighbourhood"
+        },
+        "scopeKey": "{\"anchors\":[\"hub\"],\"hops\":2,\"kind\":\"neighbourhood\"}",
+        "stubs": [
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "far",
+            "kind": "fn",
+            "label": "far",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "m",
+            "kind": "mod",
+            "label": "m",
+            "parentId": null,
+            "reasons": [
+              "ancestor"
+            ]
+          }
+        ]
+      }
+    ],
+    "name": "hub both 2"
+  },
+  {
+    "answers": [
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "hub"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 1
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "hub": {
+                "in": 3,
+                "out": 6
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "h1",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n1"
+              },
+              {
+                "id": "h2",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n2"
+              },
+              {
+                "id": "h3",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n3"
+              },
+              {
+                "id": "h4",
+                "kind": "uses",
+                "source": "hub",
+                "target": "n4"
+              },
+              {
+                "id": "h5",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n5"
+              },
+              {
+                "id": "h6",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n6"
+              },
+              {
+                "id": "p1",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "p2",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "ahub",
+                "kind": "owns",
+                "source": "a",
+                "target": "hub"
+              }
+            ],
+            "ids": [
+              "hub"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              },
+              {
+                "id": "n1",
+                "kind": "svc",
+                "label": "n1",
+                "parentId": null
+              },
+              {
+                "id": "n2",
+                "kind": "svc",
+                "label": "n2",
+                "parentId": null
+              },
+              {
+                "id": "n3",
+                "kind": "fn",
+                "label": "n3",
+                "parentId": null
+              },
+              {
+                "id": "n4",
+                "kind": "fn",
+                "label": "n4",
+                "parentId": null
+              },
+              {
+                "id": "n5",
+                "kind": "fn",
+                "label": "n5",
+                "parentId": null
+              },
+              {
+                "id": "n6",
+                "kind": "fn",
+                "label": "n6",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "n1",
+                "n2",
+                "n3",
+                "n5",
+                "n6"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 2
+        },
+        "demandSize": 5,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "n1": {
+                "in": 1,
+                "out": 2
+              },
+              "n2": {
+                "in": 1,
+                "out": 1
+              },
+              "n3": {
+                "in": 2,
+                "out": 3
+              },
+              "n5": {
+                "in": 1,
+                "out": 1
+              },
+              "n6": {
+                "in": 2,
+                "out": 1
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "h1",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n1"
+              },
+              {
+                "id": "h2",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n2"
+              },
+              {
+                "id": "h3",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n3"
+              },
+              {
+                "id": "h5",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n5"
+              },
+              {
+                "id": "h6",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n6"
+              },
+              {
+                "id": "p1",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "p2",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "n3z1",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z1"
+              },
+              {
+                "id": "n3z2",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z2"
+              },
+              {
+                "id": "n3z3",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z3"
+              },
+              {
+                "id": "z1n3",
+                "kind": "calls",
+                "source": "z1",
+                "target": "n3"
+              },
+              {
+                "id": "n5z1",
+                "kind": "calls",
+                "source": "n5",
+                "target": "z1"
+              },
+              {
+                "id": "n2z2",
+                "kind": "calls",
+                "source": "n2",
+                "target": "z2"
+              },
+              {
+                "id": "n6n6",
+                "kind": "calls",
+                "source": "n6",
+                "target": "n6"
+              }
+            ],
+            "ids": [
+              "n1",
+              "n2",
+              "n3",
+              "n5",
+              "n6"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "n1",
+                "kind": "svc",
+                "label": "n1",
+                "parentId": null
+              },
+              {
+                "id": "n2",
+                "kind": "svc",
+                "label": "n2",
+                "parentId": null
+              },
+              {
+                "id": "n3",
+                "kind": "fn",
+                "label": "n3",
+                "parentId": null
+              },
+              {
+                "id": "n5",
+                "kind": "fn",
+                "label": "n5",
+                "parentId": null
+              },
+              {
+                "id": "n6",
+                "kind": "fn",
+                "label": "n6",
+                "parentId": null
+              },
+              {
+                "id": "z1",
+                "kind": "fn",
+                "label": "z1",
+                "parentId": null
+              },
+              {
+                "id": "z2",
+                "kind": "fn",
+                "label": "z2",
+                "parentId": null
+              },
+              {
+                "id": "z3",
+                "kind": "fn",
+                "label": "z3",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "z1",
+                "z2",
+                "z3"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 3
+        },
+        "demandSize": 3,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "z1": {
+                "in": 2,
+                "out": 1
+              },
+              "z2": {
+                "in": 2,
+                "out": 0
+              },
+              "z3": {
+                "in": 1,
+                "out": 1
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "n3z1",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z1"
+              },
+              {
+                "id": "n3z2",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z2"
+              },
+              {
+                "id": "n3z3",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z3"
+              },
+              {
+                "id": "z1n3",
+                "kind": "calls",
+                "source": "z1",
+                "target": "n3"
+              },
+              {
+                "id": "n5z1",
+                "kind": "calls",
+                "source": "n5",
+                "target": "z1"
+              },
+              {
+                "id": "n2z2",
+                "kind": "calls",
+                "source": "n2",
+                "target": "z2"
+              },
+              {
+                "id": "z3far",
+                "kind": "calls",
+                "source": "z3",
+                "target": "far"
+              }
+            ],
+            "ids": [
+              "z1",
+              "z2",
+              "z3"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "far",
+                "kind": "fn",
+                "label": "far",
+                "parentId": null
+              },
+              {
+                "id": "n2",
+                "kind": "svc",
+                "label": "n2",
+                "parentId": null
+              },
+              {
+                "id": "n3",
+                "kind": "fn",
+                "label": "n3",
+                "parentId": null
+              },
+              {
+                "id": "n5",
+                "kind": "fn",
+                "label": "n5",
+                "parentId": null
+              },
+              {
+                "id": "z1",
+                "kind": "fn",
+                "label": "z1",
+                "parentId": null
+              },
+              {
+                "id": "z2",
+                "kind": "fn",
+                "label": "z2",
+                "parentId": null
+              },
+              {
+                "id": "z3",
+                "kind": "fn",
+                "label": "z3",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "boundary": [
+          {
+            "direction": "in",
+            "edge": "ahub",
+            "end": "stub",
+            "kind": "owns",
+            "member": "hub",
+            "other": "a",
+            "source": "a",
+            "target": "hub"
+          },
+          {
+            "direction": "out",
+            "edge": "h4",
+            "end": "stub",
+            "kind": "uses",
+            "member": "hub",
+            "other": "n4",
+            "source": "hub",
+            "target": "n4"
+          },
+          {
+            "direction": "out",
+            "edge": "z3far",
+            "end": "stub",
+            "kind": "calls",
+            "member": "z3",
+            "other": "far",
+            "source": "z3",
+            "target": "far"
+          }
+        ],
+        "boundaryCounts": [
+          {
+            "count": 1,
+            "direction": "in",
+            "end": "stub",
+            "node": "hub"
+          },
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "stub",
+            "node": "hub"
+          },
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "stub",
+            "node": "z3"
+          }
+        ],
+        "completeness": {
+          "boundary": 3,
+          "complete": false,
+          "reason": "frontier",
+          "stubs": 4
+        },
+        "graph": {
+          "edges": [
+            {
+              "id": "h1",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n1"
+            },
+            {
+              "id": "h2",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n2"
+            },
+            {
+              "id": "h3",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n3"
+            },
+            {
+              "id": "h5",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n5"
+            },
+            {
+              "id": "h6",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n6"
+            },
+            {
+              "id": "n2z2",
+              "kind": "calls",
+              "source": "n2",
+              "target": "z2"
+            },
+            {
+              "id": "n3z1",
+              "kind": "calls",
+              "source": "n3",
+              "target": "z1"
+            },
+            {
+              "id": "n3z2",
+              "kind": "calls",
+              "source": "n3",
+              "target": "z2"
+            },
+            {
+              "id": "n3z3",
+              "kind": "calls",
+              "source": "n3",
+              "target": "z3"
+            },
+            {
+              "id": "n5z1",
+              "kind": "calls",
+              "source": "n5",
+              "target": "z1"
+            },
+            {
+              "id": "n6n6",
+              "kind": "calls",
+              "source": "n6",
+              "target": "n6"
+            },
+            {
+              "id": "p1",
+              "kind": "calls",
+              "source": "n1",
+              "target": "hub"
+            },
+            {
+              "id": "p2",
+              "kind": "calls",
+              "source": "n1",
+              "target": "hub"
+            },
+            {
+              "id": "z1n3",
+              "kind": "calls",
+              "source": "z1",
+              "target": "n3"
+            }
+          ],
+          "nodes": [
+            {
+              "id": "hub",
+              "kind": "svc",
+              "label": "hub",
+              "parentId": null
+            },
+            {
+              "id": "n1",
+              "kind": "svc",
+              "label": "n1",
+              "parentId": null
+            },
+            {
+              "id": "n2",
+              "kind": "svc",
+              "label": "n2",
+              "parentId": null
+            },
+            {
+              "id": "n3",
+              "kind": "fn",
+              "label": "n3",
+              "parentId": null
+            },
+            {
+              "id": "n5",
+              "kind": "fn",
+              "label": "n5",
+              "parentId": null
+            },
+            {
+              "id": "n6",
+              "kind": "fn",
+              "label": "n6",
+              "parentId": null
+            },
+            {
+              "id": "z1",
+              "kind": "fn",
+              "label": "z1",
+              "parentId": null
+            },
+            {
+              "id": "z2",
+              "kind": "fn",
+              "label": "z2",
+              "parentId": null
+            },
+            {
+              "id": "z3",
+              "kind": "fn",
+              "label": "z3",
+              "parentId": null
+            }
+          ]
+        },
+        "ok": true,
+        "reparented": [],
+        "revision": 7,
+        "rounds": 3,
+        "scope": {
+          "anchors": [
+            "hub"
+          ],
+          "edgeTypes": [
+            "calls"
+          ],
+          "hops": 2,
+          "kind": "neighbourhood"
+        },
+        "scopeKey": "{\"anchors\":[\"hub\"],\"edgeTypes\":[\"calls\"],\"hops\":2,\"kind\":\"neighbourhood\"}",
+        "stubs": [
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "a",
+            "kind": "fn",
+            "label": "a",
+            "parentId": "m",
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "far",
+            "kind": "fn",
+            "label": "far",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "m",
+            "kind": "mod",
+            "label": "m",
+            "parentId": null,
+            "reasons": [
+              "ancestor"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "n4",
+            "kind": "fn",
+            "label": "n4",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          }
+        ]
+      }
+    ],
+    "name": "hub edge types"
+  },
+  {
+    "answers": [
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "hub"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 1
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "hub": {
+                "in": 3,
+                "out": 6
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "h1",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n1"
+              },
+              {
+                "id": "h2",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n2"
+              },
+              {
+                "id": "h3",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n3"
+              },
+              {
+                "id": "h4",
+                "kind": "uses",
+                "source": "hub",
+                "target": "n4"
+              },
+              {
+                "id": "h5",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n5"
+              },
+              {
+                "id": "h6",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n6"
+              },
+              {
+                "id": "p1",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "p2",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "ahub",
+                "kind": "owns",
+                "source": "a",
+                "target": "hub"
+              }
+            ],
+            "ids": [
+              "hub"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              },
+              {
+                "id": "n1",
+                "kind": "svc",
+                "label": "n1",
+                "parentId": null
+              },
+              {
+                "id": "n2",
+                "kind": "svc",
+                "label": "n2",
+                "parentId": null
+              },
+              {
+                "id": "n3",
+                "kind": "fn",
+                "label": "n3",
+                "parentId": null
+              },
+              {
+                "id": "n4",
+                "kind": "fn",
+                "label": "n4",
+                "parentId": null
+              },
+              {
+                "id": "n5",
+                "kind": "fn",
+                "label": "n5",
+                "parentId": null
+              },
+              {
+                "id": "n6",
+                "kind": "fn",
+                "label": "n6",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "a",
+                "n1"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 2
+        },
+        "demandSize": 2,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "a": {
+                "in": 1,
+                "out": 2
+              },
+              "n1": {
+                "in": 1,
+                "out": 2
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "h1",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n1"
+              },
+              {
+                "id": "p1",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "p2",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "ab",
+                "kind": "calls",
+                "source": "a",
+                "target": "b"
+              },
+              {
+                "id": "ca",
+                "kind": "calls",
+                "source": "c",
+                "target": "a"
+              },
+              {
+                "id": "ahub",
+                "kind": "owns",
+                "source": "a",
+                "target": "hub"
+              }
+            ],
+            "ids": [
+              "a",
+              "n1"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "b",
+                "kind": "fn",
+                "label": "b",
+                "parentId": "m"
+              },
+              {
+                "id": "c",
+                "kind": "fn",
+                "label": "c",
+                "parentId": "m"
+              },
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              },
+              {
+                "id": "n1",
+                "kind": "svc",
+                "label": "n1",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "c"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 3
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "c": {
+                "in": 1,
+                "out": 2
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "bc",
+                "kind": "calls",
+                "source": "b",
+                "target": "c"
+              },
+              {
+                "id": "ca",
+                "kind": "calls",
+                "source": "c",
+                "target": "a"
+              },
+              {
+                "id": "copen",
+                "kind": "calls",
+                "source": "c",
+                "target": null
+              }
+            ],
+            "ids": [
+              "c"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "b",
+                "kind": "fn",
+                "label": "b",
+                "parentId": "m"
+              },
+              {
+                "id": "c",
+                "kind": "fn",
+                "label": "c",
+                "parentId": "m"
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "boundary": [
+          {
+            "direction": "out",
+            "edge": "ab",
+            "end": "stub",
+            "kind": "calls",
+            "member": "a",
+            "other": "b",
+            "source": "a",
+            "target": "b"
+          },
+          {
+            "direction": "in",
+            "edge": "bc",
+            "end": "stub",
+            "kind": "calls",
+            "member": "c",
+            "other": "b",
+            "source": "b",
+            "target": "c"
+          },
+          {
+            "direction": "out",
+            "edge": "copen",
+            "end": "noTarget",
+            "kind": "calls",
+            "member": "c",
+            "source": "c",
+            "target": null
+          },
+          {
+            "direction": "out",
+            "edge": "h2",
+            "end": "stub",
+            "kind": "calls",
+            "member": "hub",
+            "other": "n2",
+            "source": "hub",
+            "target": "n2"
+          },
+          {
+            "direction": "out",
+            "edge": "h3",
+            "end": "stub",
+            "kind": "calls",
+            "member": "hub",
+            "other": "n3",
+            "source": "hub",
+            "target": "n3"
+          },
+          {
+            "direction": "out",
+            "edge": "h4",
+            "end": "stub",
+            "kind": "uses",
+            "member": "hub",
+            "other": "n4",
+            "source": "hub",
+            "target": "n4"
+          },
+          {
+            "direction": "out",
+            "edge": "h5",
+            "end": "stub",
+            "kind": "calls",
+            "member": "hub",
+            "other": "n5",
+            "source": "hub",
+            "target": "n5"
+          },
+          {
+            "direction": "out",
+            "edge": "h6",
+            "end": "stub",
+            "kind": "calls",
+            "member": "hub",
+            "other": "n6",
+            "source": "hub",
+            "target": "n6"
+          }
+        ],
+        "boundaryCounts": [
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "stub",
+            "node": "a"
+          },
+          {
+            "count": 1,
+            "direction": "in",
+            "end": "stub",
+            "node": "c"
+          },
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "noTarget",
+            "node": "c"
+          },
+          {
+            "count": 5,
+            "direction": "out",
+            "end": "stub",
+            "node": "hub"
+          }
+        ],
+        "completeness": {
+          "boundary": 8,
+          "complete": false,
+          "reason": "frontier",
+          "stubs": 7
+        },
+        "graph": {
+          "edges": [
+            {
+              "id": "ahub",
+              "kind": "owns",
+              "source": "a",
+              "target": "hub"
+            },
+            {
+              "id": "ca",
+              "kind": "calls",
+              "source": "c",
+              "target": "a"
+            },
+            {
+              "id": "h1",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n1"
+            },
+            {
+              "id": "p1",
+              "kind": "calls",
+              "source": "n1",
+              "target": "hub"
+            },
+            {
+              "id": "p2",
+              "kind": "calls",
+              "source": "n1",
+              "target": "hub"
+            }
+          ],
+          "nodes": [
+            {
+              "id": "a",
+              "kind": "fn",
+              "label": "a",
+              "parentId": null
+            },
+            {
+              "id": "c",
+              "kind": "fn",
+              "label": "c",
+              "parentId": null
+            },
+            {
+              "id": "hub",
+              "kind": "svc",
+              "label": "hub",
+              "parentId": null
+            },
+            {
+              "id": "n1",
+              "kind": "svc",
+              "label": "n1",
+              "parentId": null
+            }
+          ]
+        },
+        "ok": true,
+        "reparented": [
+          {
+            "id": "a",
+            "parentId": "m"
+          },
+          {
+            "id": "c",
+            "parentId": "m"
+          }
+        ],
+        "revision": 7,
+        "rounds": 3,
+        "scope": {
+          "anchors": [
+            "hub"
+          ],
+          "direction": "in",
+          "hops": 2,
+          "kind": "neighbourhood"
+        },
+        "scopeKey": "{\"anchors\":[\"hub\"],\"direction\":\"in\",\"hops\":2,\"kind\":\"neighbourhood\"}",
+        "stubs": [
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "b",
+            "kind": "fn",
+            "label": "b",
+            "parentId": "m",
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "m",
+            "kind": "mod",
+            "label": "m",
+            "parentId": null,
+            "reasons": [
+              "ancestor"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "n2",
+            "kind": "svc",
+            "label": "n2",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "n3",
+            "kind": "fn",
+            "label": "n3",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "n4",
+            "kind": "fn",
+            "label": "n4",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "n5",
+            "kind": "fn",
+            "label": "n5",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "n6",
+            "kind": "fn",
+            "label": "n6",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          }
+        ]
+      }
+    ],
+    "name": "hub in"
+  },
+  {
+    "answers": [
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "n3"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 1
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "n3": {
+                "in": 2,
+                "out": 3
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "h3",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n3"
+              },
+              {
+                "id": "n3z1",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z1"
+              },
+              {
+                "id": "n3z2",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z2"
+              },
+              {
+                "id": "n3z3",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z3"
+              },
+              {
+                "id": "z1n3",
+                "kind": "calls",
+                "source": "z1",
+                "target": "n3"
+              }
+            ],
+            "ids": [
+              "n3"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "n3",
+                "kind": "fn",
+                "label": "n3",
+                "parentId": null
+              },
+              {
+                "id": "z1",
+                "kind": "fn",
+                "label": "z1",
+                "parentId": null
+              },
+              {
+                "id": "z2",
+                "kind": "fn",
+                "label": "z2",
+                "parentId": null
+              },
+              {
+                "id": "z3",
+                "kind": "fn",
+                "label": "z3",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "z1",
+                "z2",
+                "z3"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 2
+        },
+        "demandSize": 3,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "z1": {
+                "in": 2,
+                "out": 1
+              },
+              "z2": {
+                "in": 2,
+                "out": 0
+              },
+              "z3": {
+                "in": 1,
+                "out": 1
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "n3z1",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z1"
+              },
+              {
+                "id": "n3z2",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z2"
+              },
+              {
+                "id": "n3z3",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z3"
+              },
+              {
+                "id": "z1n3",
+                "kind": "calls",
+                "source": "z1",
+                "target": "n3"
+              },
+              {
+                "id": "n5z1",
+                "kind": "calls",
+                "source": "n5",
+                "target": "z1"
+              },
+              {
+                "id": "n2z2",
+                "kind": "calls",
+                "source": "n2",
+                "target": "z2"
+              },
+              {
+                "id": "z3far",
+                "kind": "calls",
+                "source": "z3",
+                "target": "far"
+              }
+            ],
+            "ids": [
+              "z1",
+              "z2",
+              "z3"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "far",
+                "kind": "fn",
+                "label": "far",
+                "parentId": null
+              },
+              {
+                "id": "n2",
+                "kind": "svc",
+                "label": "n2",
+                "parentId": null
+              },
+              {
+                "id": "n3",
+                "kind": "fn",
+                "label": "n3",
+                "parentId": null
+              },
+              {
+                "id": "n5",
+                "kind": "fn",
+                "label": "n5",
+                "parentId": null
+              },
+              {
+                "id": "z1",
+                "kind": "fn",
+                "label": "z1",
+                "parentId": null
+              },
+              {
+                "id": "z2",
+                "kind": "fn",
+                "label": "z2",
+                "parentId": null
+              },
+              {
+                "id": "z3",
+                "kind": "fn",
+                "label": "z3",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "far"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 3
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "far": {
+                "in": 1,
+                "out": 0
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "z3far",
+                "kind": "calls",
+                "source": "z3",
+                "target": "far"
+              }
+            ],
+            "ids": [
+              "far"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "far",
+                "kind": "fn",
+                "label": "far",
+                "parentId": null
+              },
+              {
+                "id": "z3",
+                "kind": "fn",
+                "label": "z3",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "boundary": [
+          {
+            "direction": "in",
+            "edge": "h3",
+            "end": "stub",
+            "kind": "calls",
+            "member": "n3",
+            "other": "hub",
+            "source": "hub",
+            "target": "n3"
+          },
+          {
+            "direction": "in",
+            "edge": "n2z2",
+            "end": "stub",
+            "kind": "calls",
+            "member": "z2",
+            "other": "n2",
+            "source": "n2",
+            "target": "z2"
+          },
+          {
+            "direction": "in",
+            "edge": "n5z1",
+            "end": "stub",
+            "kind": "calls",
+            "member": "z1",
+            "other": "n5",
+            "source": "n5",
+            "target": "z1"
+          }
+        ],
+        "boundaryCounts": [
+          {
+            "count": 1,
+            "direction": "in",
+            "end": "stub",
+            "node": "n3"
+          },
+          {
+            "count": 1,
+            "direction": "in",
+            "end": "stub",
+            "node": "z1"
+          },
+          {
+            "count": 1,
+            "direction": "in",
+            "end": "stub",
+            "node": "z2"
+          }
+        ],
+        "completeness": {
+          "boundary": 3,
+          "complete": false,
+          "reason": "frontier",
+          "stubs": 3
+        },
+        "graph": {
+          "edges": [
+            {
+              "id": "n3z1",
+              "kind": "calls",
+              "source": "n3",
+              "target": "z1"
+            },
+            {
+              "id": "n3z2",
+              "kind": "calls",
+              "source": "n3",
+              "target": "z2"
+            },
+            {
+              "id": "n3z3",
+              "kind": "calls",
+              "source": "n3",
+              "target": "z3"
+            },
+            {
+              "id": "z1n3",
+              "kind": "calls",
+              "source": "z1",
+              "target": "n3"
+            },
+            {
+              "id": "z3far",
+              "kind": "calls",
+              "source": "z3",
+              "target": "far"
+            }
+          ],
+          "nodes": [
+            {
+              "id": "far",
+              "kind": "fn",
+              "label": "far",
+              "parentId": null
+            },
+            {
+              "id": "n3",
+              "kind": "fn",
+              "label": "n3",
+              "parentId": null
+            },
+            {
+              "id": "z1",
+              "kind": "fn",
+              "label": "z1",
+              "parentId": null
+            },
+            {
+              "id": "z2",
+              "kind": "fn",
+              "label": "z2",
+              "parentId": null
+            },
+            {
+              "id": "z3",
+              "kind": "fn",
+              "label": "z3",
+              "parentId": null
+            }
+          ]
+        },
+        "ok": true,
+        "reparented": [],
+        "revision": 7,
+        "rounds": 3,
+        "scope": {
+          "anchors": [
+            "n3"
+          ],
+          "direction": "out",
+          "hops": 3,
+          "kind": "neighbourhood"
+        },
+        "scopeKey": "{\"anchors\":[\"n3\"],\"direction\":\"out\",\"hops\":3,\"kind\":\"neighbourhood\"}",
+        "stubs": [
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "hub",
+            "kind": "svc",
+            "label": "hub",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "n2",
+            "kind": "svc",
+            "label": "n2",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "n5",
+            "kind": "fn",
+            "label": "n5",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          }
+        ]
+      }
+    ],
+    "name": "n3 out"
+  },
+  {
+    "answers": [
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "a"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 1
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "a": {
+                "in": 1,
+                "out": 2
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "ab",
+                "kind": "calls",
+                "source": "a",
+                "target": "b"
+              },
+              {
+                "id": "ca",
+                "kind": "calls",
+                "source": "c",
+                "target": "a"
+              },
+              {
+                "id": "ahub",
+                "kind": "owns",
+                "source": "a",
+                "target": "hub"
+              }
+            ],
+            "ids": [
+              "a"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "b",
+                "kind": "fn",
+                "label": "b",
+                "parentId": "m"
+              },
+              {
+                "id": "c",
+                "kind": "fn",
+                "label": "c",
+                "parentId": "m"
+              },
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "b",
+                "c",
+                "hub"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 2
+        },
+        "demandSize": 3,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "b": {
+                "in": 1,
+                "out": 2
+              },
+              "c": {
+                "in": 1,
+                "out": 2
+              },
+              "hub": {
+                "in": 3,
+                "out": 6
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "h1",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n1"
+              },
+              {
+                "id": "h2",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n2"
+              },
+              {
+                "id": "h3",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n3"
+              },
+              {
+                "id": "h4",
+                "kind": "uses",
+                "source": "hub",
+                "target": "n4"
+              },
+              {
+                "id": "h5",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n5"
+              },
+              {
+                "id": "h6",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n6"
+              },
+              {
+                "id": "p1",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "p2",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "ab",
+                "kind": "calls",
+                "source": "a",
+                "target": "b"
+              },
+              {
+                "id": "bc",
+                "kind": "calls",
+                "source": "b",
+                "target": "c"
+              },
+              {
+                "id": "ca",
+                "kind": "calls",
+                "source": "c",
+                "target": "a"
+              },
+              {
+                "id": "ahub",
+                "kind": "owns",
+                "source": "a",
+                "target": "hub"
+              },
+              {
+                "id": "bghost",
+                "kind": "calls",
+                "source": "b",
+                "target": "nowhere"
+              },
+              {
+                "id": "copen",
+                "kind": "calls",
+                "source": "c",
+                "target": null
+              }
+            ],
+            "ids": [
+              "b",
+              "c",
+              "hub"
+            ],
+            "missing": [
+              "nowhere"
+            ],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "b",
+                "kind": "fn",
+                "label": "b",
+                "parentId": "m"
+              },
+              {
+                "id": "c",
+                "kind": "fn",
+                "label": "c",
+                "parentId": "m"
+              },
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              },
+              {
+                "id": "n1",
+                "kind": "svc",
+                "label": "n1",
+                "parentId": null
+              },
+              {
+                "id": "n2",
+                "kind": "svc",
+                "label": "n2",
+                "parentId": null
+              },
+              {
+                "id": "n3",
+                "kind": "fn",
+                "label": "n3",
+                "parentId": null
+              },
+              {
+                "id": "n4",
+                "kind": "fn",
+                "label": "n4",
+                "parentId": null
+              },
+              {
+                "id": "n5",
+                "kind": "fn",
+                "label": "n5",
+                "parentId": null
+              },
+              {
+                "id": "n6",
+                "kind": "fn",
+                "label": "n6",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "n1",
+                "n2",
+                "n3",
+                "n4",
+                "n5",
+                "n6"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 3
+        },
+        "demandSize": 6,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "n1": {
+                "in": 1,
+                "out": 2
+              },
+              "n2": {
+                "in": 1,
+                "out": 1
+              },
+              "n3": {
+                "in": 2,
+                "out": 3
+              },
+              "n4": {
+                "in": 1,
+                "out": 0
+              },
+              "n5": {
+                "in": 1,
+                "out": 1
+              },
+              "n6": {
+                "in": 2,
+                "out": 1
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "h1",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n1"
+              },
+              {
+                "id": "h2",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n2"
+              },
+              {
+                "id": "h3",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n3"
+              },
+              {
+                "id": "h4",
+                "kind": "uses",
+                "source": "hub",
+                "target": "n4"
+              },
+              {
+                "id": "h5",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n5"
+              },
+              {
+                "id": "h6",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n6"
+              },
+              {
+                "id": "p1",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "p2",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "n3z1",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z1"
+              },
+              {
+                "id": "n3z2",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z2"
+              },
+              {
+                "id": "n3z3",
+                "kind": "calls",
+                "source": "n3",
+                "target": "z3"
+              },
+              {
+                "id": "z1n3",
+                "kind": "calls",
+                "source": "z1",
+                "target": "n3"
+              },
+              {
+                "id": "n5z1",
+                "kind": "calls",
+                "source": "n5",
+                "target": "z1"
+              },
+              {
+                "id": "n2z2",
+                "kind": "calls",
+                "source": "n2",
+                "target": "z2"
+              },
+              {
+                "id": "n6n6",
+                "kind": "calls",
+                "source": "n6",
+                "target": "n6"
+              }
+            ],
+            "ids": [
+              "n1",
+              "n2",
+              "n3",
+              "n4",
+              "n5",
+              "n6"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "n1",
+                "kind": "svc",
+                "label": "n1",
+                "parentId": null
+              },
+              {
+                "id": "n2",
+                "kind": "svc",
+                "label": "n2",
+                "parentId": null
+              },
+              {
+                "id": "n3",
+                "kind": "fn",
+                "label": "n3",
+                "parentId": null
+              },
+              {
+                "id": "n4",
+                "kind": "fn",
+                "label": "n4",
+                "parentId": null
+              },
+              {
+                "id": "n5",
+                "kind": "fn",
+                "label": "n5",
+                "parentId": null
+              },
+              {
+                "id": "n6",
+                "kind": "fn",
+                "label": "n6",
+                "parentId": null
+              },
+              {
+                "id": "z1",
+                "kind": "fn",
+                "label": "z1",
+                "parentId": null
+              },
+              {
+                "id": "z2",
+                "kind": "fn",
+                "label": "z2",
+                "parentId": null
+              },
+              {
+                "id": "z3",
+                "kind": "fn",
+                "label": "z3",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "boundary": [
+          {
+            "direction": "out",
+            "edge": "bghost",
+            "end": "unresolved",
+            "kind": "calls",
+            "member": "b",
+            "other": "nowhere",
+            "source": "b",
+            "target": "nowhere"
+          },
+          {
+            "direction": "out",
+            "edge": "copen",
+            "end": "noTarget",
+            "kind": "calls",
+            "member": "c",
+            "source": "c",
+            "target": null
+          },
+          {
+            "direction": "out",
+            "edge": "n2z2",
+            "end": "stub",
+            "kind": "calls",
+            "member": "n2",
+            "other": "z2",
+            "source": "n2",
+            "target": "z2"
+          },
+          {
+            "direction": "out",
+            "edge": "n3z1",
+            "end": "stub",
+            "kind": "calls",
+            "member": "n3",
+            "other": "z1",
+            "source": "n3",
+            "target": "z1"
+          },
+          {
+            "direction": "out",
+            "edge": "n3z2",
+            "end": "stub",
+            "kind": "calls",
+            "member": "n3",
+            "other": "z2",
+            "source": "n3",
+            "target": "z2"
+          },
+          {
+            "direction": "out",
+            "edge": "n3z3",
+            "end": "stub",
+            "kind": "calls",
+            "member": "n3",
+            "other": "z3",
+            "source": "n3",
+            "target": "z3"
+          },
+          {
+            "direction": "out",
+            "edge": "n5z1",
+            "end": "stub",
+            "kind": "calls",
+            "member": "n5",
+            "other": "z1",
+            "source": "n5",
+            "target": "z1"
+          },
+          {
+            "direction": "in",
+            "edge": "z1n3",
+            "end": "stub",
+            "kind": "calls",
+            "member": "n3",
+            "other": "z1",
+            "source": "z1",
+            "target": "n3"
+          }
+        ],
+        "boundaryCounts": [
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "unresolved",
+            "node": "b"
+          },
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "noTarget",
+            "node": "c"
+          },
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "stub",
+            "node": "n2"
+          },
+          {
+            "count": 1,
+            "direction": "in",
+            "end": "stub",
+            "node": "n3"
+          },
+          {
+            "count": 3,
+            "direction": "out",
+            "end": "stub",
+            "node": "n3"
+          },
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "stub",
+            "node": "n5"
+          }
+        ],
+        "completeness": {
+          "boundary": 8,
+          "complete": false,
+          "reason": "frontier",
+          "stubs": 4
+        },
+        "graph": {
+          "edges": [
+            {
+              "id": "ab",
+              "kind": "calls",
+              "source": "a",
+              "target": "b"
+            },
+            {
+              "id": "ahub",
+              "kind": "owns",
+              "source": "a",
+              "target": "hub"
+            },
+            {
+              "id": "bc",
+              "kind": "calls",
+              "source": "b",
+              "target": "c"
+            },
+            {
+              "id": "ca",
+              "kind": "calls",
+              "source": "c",
+              "target": "a"
+            },
+            {
+              "id": "h1",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n1"
+            },
+            {
+              "id": "h2",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n2"
+            },
+            {
+              "id": "h3",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n3"
+            },
+            {
+              "id": "h4",
+              "kind": "uses",
+              "source": "hub",
+              "target": "n4"
+            },
+            {
+              "id": "h5",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n5"
+            },
+            {
+              "id": "h6",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n6"
+            },
+            {
+              "id": "n6n6",
+              "kind": "calls",
+              "source": "n6",
+              "target": "n6"
+            },
+            {
+              "id": "p1",
+              "kind": "calls",
+              "source": "n1",
+              "target": "hub"
+            },
+            {
+              "id": "p2",
+              "kind": "calls",
+              "source": "n1",
+              "target": "hub"
+            }
+          ],
+          "nodes": [
+            {
+              "id": "a",
+              "kind": "fn",
+              "label": "a",
+              "parentId": null
+            },
+            {
+              "id": "b",
+              "kind": "fn",
+              "label": "b",
+              "parentId": null
+            },
+            {
+              "id": "c",
+              "kind": "fn",
+              "label": "c",
+              "parentId": null
+            },
+            {
+              "id": "hub",
+              "kind": "svc",
+              "label": "hub",
+              "parentId": null
+            },
+            {
+              "id": "n1",
+              "kind": "svc",
+              "label": "n1",
+              "parentId": null
+            },
+            {
+              "id": "n2",
+              "kind": "svc",
+              "label": "n2",
+              "parentId": null
+            },
+            {
+              "id": "n3",
+              "kind": "fn",
+              "label": "n3",
+              "parentId": null
+            },
+            {
+              "id": "n4",
+              "kind": "fn",
+              "label": "n4",
+              "parentId": null
+            },
+            {
+              "id": "n5",
+              "kind": "fn",
+              "label": "n5",
+              "parentId": null
+            },
+            {
+              "id": "n6",
+              "kind": "fn",
+              "label": "n6",
+              "parentId": null
+            }
+          ]
+        },
+        "ok": true,
+        "reparented": [
+          {
+            "id": "a",
+            "parentId": "m"
+          },
+          {
+            "id": "b",
+            "parentId": "m"
+          },
+          {
+            "id": "c",
+            "parentId": "m"
+          }
+        ],
+        "revision": 7,
+        "rounds": 3,
+        "scope": {
+          "anchors": [
+            "a"
+          ],
+          "hops": 2,
+          "kind": "neighbourhood"
+        },
+        "scopeKey": "{\"anchors\":[\"a\"],\"hops\":2,\"kind\":\"neighbourhood\"}",
+        "stubs": [
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "m",
+            "kind": "mod",
+            "label": "m",
+            "parentId": null,
+            "reasons": [
+              "ancestor"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "z1",
+            "kind": "fn",
+            "label": "z1",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "z2",
+            "kind": "fn",
+            "label": "z2",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "z3",
+            "kind": "fn",
+            "label": "z3",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          }
+        ]
+      }
+    ],
+    "name": "cycle and unresolved"
+  },
+  {
+    "answers": [
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "n1",
+                "n6"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 1
+        },
+        "demandSize": 2,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "n1": {
+                "in": 1,
+                "out": 2
+              },
+              "n6": {
+                "in": 2,
+                "out": 1
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "h1",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n1"
+              },
+              {
+                "id": "h6",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n6"
+              },
+              {
+                "id": "p1",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "p2",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "n6n6",
+                "kind": "calls",
+                "source": "n6",
+                "target": "n6"
+              }
+            ],
+            "ids": [
+              "n1",
+              "n6"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "n1",
+                "kind": "svc",
+                "label": "n1",
+                "parentId": null
+              },
+              {
+                "id": "n6",
+                "kind": "fn",
+                "label": "n6",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "hub"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 2
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "hub": {
+                "in": 3,
+                "out": 6
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "h1",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n1"
+              },
+              {
+                "id": "h2",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n2"
+              },
+              {
+                "id": "h3",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n3"
+              },
+              {
+                "id": "h4",
+                "kind": "uses",
+                "source": "hub",
+                "target": "n4"
+              },
+              {
+                "id": "h5",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n5"
+              },
+              {
+                "id": "h6",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n6"
+              },
+              {
+                "id": "p1",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "p2",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "ahub",
+                "kind": "owns",
+                "source": "a",
+                "target": "hub"
+              }
+            ],
+            "ids": [
+              "hub"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              },
+              {
+                "id": "n1",
+                "kind": "svc",
+                "label": "n1",
+                "parentId": null
+              },
+              {
+                "id": "n2",
+                "kind": "svc",
+                "label": "n2",
+                "parentId": null
+              },
+              {
+                "id": "n3",
+                "kind": "fn",
+                "label": "n3",
+                "parentId": null
+              },
+              {
+                "id": "n4",
+                "kind": "fn",
+                "label": "n4",
+                "parentId": null
+              },
+              {
+                "id": "n5",
+                "kind": "fn",
+                "label": "n5",
+                "parentId": null
+              },
+              {
+                "id": "n6",
+                "kind": "fn",
+                "label": "n6",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "boundary": [
+          {
+            "direction": "in",
+            "edge": "ahub",
+            "end": "stub",
+            "kind": "owns",
+            "member": "hub",
+            "other": "a",
+            "source": "a",
+            "target": "hub"
+          },
+          {
+            "direction": "out",
+            "edge": "h2",
+            "end": "stub",
+            "kind": "calls",
+            "member": "hub",
+            "other": "n2",
+            "source": "hub",
+            "target": "n2"
+          },
+          {
+            "direction": "out",
+            "edge": "h3",
+            "end": "stub",
+            "kind": "calls",
+            "member": "hub",
+            "other": "n3",
+            "source": "hub",
+            "target": "n3"
+          },
+          {
+            "direction": "out",
+            "edge": "h4",
+            "end": "stub",
+            "kind": "uses",
+            "member": "hub",
+            "other": "n4",
+            "source": "hub",
+            "target": "n4"
+          },
+          {
+            "direction": "out",
+            "edge": "h5",
+            "end": "stub",
+            "kind": "calls",
+            "member": "hub",
+            "other": "n5",
+            "source": "hub",
+            "target": "n5"
+          }
+        ],
+        "boundaryCounts": [
+          {
+            "count": 1,
+            "direction": "in",
+            "end": "stub",
+            "node": "hub"
+          },
+          {
+            "count": 4,
+            "direction": "out",
+            "end": "stub",
+            "node": "hub"
+          }
+        ],
+        "completeness": {
+          "boundary": 5,
+          "complete": false,
+          "reason": "frontier",
+          "stubs": 6
+        },
+        "graph": {
+          "edges": [
+            {
+              "id": "h1",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n1"
+            },
+            {
+              "id": "h6",
+              "kind": "calls",
+              "source": "hub",
+              "target": "n6"
+            },
+            {
+              "id": "n6n6",
+              "kind": "calls",
+              "source": "n6",
+              "target": "n6"
+            },
+            {
+              "id": "p1",
+              "kind": "calls",
+              "source": "n1",
+              "target": "hub"
+            },
+            {
+              "id": "p2",
+              "kind": "calls",
+              "source": "n1",
+              "target": "hub"
+            }
+          ],
+          "nodes": [
+            {
+              "id": "hub",
+              "kind": "svc",
+              "label": "hub",
+              "parentId": null
+            },
+            {
+              "id": "n1",
+              "kind": "svc",
+              "label": "n1",
+              "parentId": null
+            },
+            {
+              "id": "n6",
+              "kind": "fn",
+              "label": "n6",
+              "parentId": null
+            }
+          ]
+        },
+        "ok": true,
+        "reparented": [],
+        "revision": 7,
+        "rounds": 2,
+        "scope": {
+          "anchors": [
+            "n1",
+            "n6"
+          ],
+          "hops": 1,
+          "kind": "neighbourhood"
+        },
+        "scopeKey": "{\"anchors\":[\"n1\",\"n6\"],\"hops\":1,\"kind\":\"neighbourhood\"}",
+        "stubs": [
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "a",
+            "kind": "fn",
+            "label": "a",
+            "parentId": "m",
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "m",
+            "kind": "mod",
+            "label": "m",
+            "parentId": null,
+            "reasons": [
+              "ancestor"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "n2",
+            "kind": "svc",
+            "label": "n2",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "n3",
+            "kind": "fn",
+            "label": "n3",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "n4",
+            "kind": "fn",
+            "label": "n4",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "n5",
+            "kind": "fn",
+            "label": "n5",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          }
+        ]
+      }
+    ],
+    "name": "self-loop, parallel, two anchors"
+  },
+  {
+    "answers": [
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "hub"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 1
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "hub": {
+                "in": 3,
+                "out": 6
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "h1",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n1"
+              },
+              {
+                "id": "h2",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n2"
+              },
+              {
+                "id": "h3",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n3"
+              },
+              {
+                "id": "h4",
+                "kind": "uses",
+                "source": "hub",
+                "target": "n4"
+              },
+              {
+                "id": "h5",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n5"
+              },
+              {
+                "id": "h6",
+                "kind": "calls",
+                "source": "hub",
+                "target": "n6"
+              },
+              {
+                "id": "p1",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "p2",
+                "kind": "calls",
+                "source": "n1",
+                "target": "hub"
+              },
+              {
+                "id": "ahub",
+                "kind": "owns",
+                "source": "a",
+                "target": "hub"
+              }
+            ],
+            "ids": [
+              "hub"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              },
+              {
+                "id": "n1",
+                "kind": "svc",
+                "label": "n1",
+                "parentId": null
+              },
+              {
+                "id": "n2",
+                "kind": "svc",
+                "label": "n2",
+                "parentId": null
+              },
+              {
+                "id": "n3",
+                "kind": "fn",
+                "label": "n3",
+                "parentId": null
+              },
+              {
+                "id": "n4",
+                "kind": "fn",
+                "label": "n4",
+                "parentId": null
+              },
+              {
+                "id": "n5",
+                "kind": "fn",
+                "label": "n5",
+                "parentId": null
+              },
+              {
+                "id": "n6",
+                "kind": "fn",
+                "label": "n6",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demandSize": 7,
+        "error": "demandTooLarge",
+        "maxDemand": 3,
+        "message": "the demand is over the limit; nothing is loaded",
+        "ok": false
+      }
+    ],
+    "name": "hub cut by maxDemand"
+  },
+  {
+    "answers": [
+      {
+        "demand": {
+          "blocks": [
+            {
+              "children": true,
+              "direction": "both",
+              "ids": [
+                "m"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 1
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "childCounts": {
+              "m": 3
+            },
+            "children": {
+              "m": [
+                "a",
+                "b",
+                "c"
+              ]
+            },
+            "complete": true,
+            "counts": {
+              "m": {
+                "in": 0,
+                "out": 0
+              }
+            },
+            "direction": "both",
+            "edges": [],
+            "ids": [
+              "m"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "b",
+                "kind": "fn",
+                "label": "b",
+                "parentId": "m"
+              },
+              {
+                "id": "c",
+                "kind": "fn",
+                "label": "c",
+                "parentId": "m"
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demand": {
+          "blocks": [
+            {
+              "children": true,
+              "direction": "both",
+              "ids": [
+                "a",
+                "b",
+                "c"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 2
+        },
+        "demandSize": 3,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "childCounts": {
+              "a": 0,
+              "b": 0,
+              "c": 0
+            },
+            "children": {
+              "a": [],
+              "b": [],
+              "c": []
+            },
+            "complete": true,
+            "counts": {
+              "a": {
+                "in": 1,
+                "out": 2
+              },
+              "b": {
+                "in": 1,
+                "out": 2
+              },
+              "c": {
+                "in": 1,
+                "out": 2
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "ab",
+                "kind": "calls",
+                "source": "a",
+                "target": "b"
+              },
+              {
+                "id": "bc",
+                "kind": "calls",
+                "source": "b",
+                "target": "c"
+              },
+              {
+                "id": "ca",
+                "kind": "calls",
+                "source": "c",
+                "target": "a"
+              },
+              {
+                "id": "ahub",
+                "kind": "owns",
+                "source": "a",
+                "target": "hub"
+              },
+              {
+                "id": "bghost",
+                "kind": "calls",
+                "source": "b",
+                "target": "nowhere"
+              },
+              {
+                "id": "copen",
+                "kind": "calls",
+                "source": "c",
+                "target": null
+              }
+            ],
+            "ids": [
+              "a",
+              "b",
+              "c"
+            ],
+            "missing": [
+              "nowhere"
+            ],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "b",
+                "kind": "fn",
+                "label": "b",
+                "parentId": "m"
+              },
+              {
+                "id": "c",
+                "kind": "fn",
+                "label": "c",
+                "parentId": "m"
+              },
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "boundary": [
+          {
+            "direction": "out",
+            "edge": "ahub",
+            "end": "stub",
+            "kind": "owns",
+            "member": "a",
+            "other": "hub",
+            "source": "a",
+            "target": "hub"
+          },
+          {
+            "direction": "out",
+            "edge": "bghost",
+            "end": "unresolved",
+            "kind": "calls",
+            "member": "b",
+            "other": "nowhere",
+            "source": "b",
+            "target": "nowhere"
+          },
+          {
+            "direction": "out",
+            "edge": "copen",
+            "end": "noTarget",
+            "kind": "calls",
+            "member": "c",
+            "source": "c",
+            "target": null
+          }
+        ],
+        "boundaryCounts": [
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "stub",
+            "node": "a"
+          },
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "unresolved",
+            "node": "b"
+          },
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "noTarget",
+            "node": "c"
+          }
+        ],
+        "completeness": {
+          "boundary": 3,
+          "complete": false,
+          "reason": "frontier",
+          "stubs": 1
+        },
+        "graph": {
+          "edges": [
+            {
+              "id": "ab",
+              "kind": "calls",
+              "source": "a",
+              "target": "b"
+            },
+            {
+              "id": "bc",
+              "kind": "calls",
+              "source": "b",
+              "target": "c"
+            },
+            {
+              "id": "ca",
+              "kind": "calls",
+              "source": "c",
+              "target": "a"
+            }
+          ],
+          "nodes": [
+            {
+              "id": "a",
+              "kind": "fn",
+              "label": "a",
+              "parentId": "m"
+            },
+            {
+              "id": "b",
+              "kind": "fn",
+              "label": "b",
+              "parentId": "m"
+            },
+            {
+              "id": "c",
+              "kind": "fn",
+              "label": "c",
+              "parentId": "m"
+            },
+            {
+              "id": "m",
+              "kind": "mod",
+              "label": "m",
+              "parentId": null
+            }
+          ]
+        },
+        "ok": true,
+        "reparented": [],
+        "revision": 7,
+        "rounds": 2,
+        "scope": {
+          "kind": "subtree",
+          "root": "m"
+        },
+        "scopeKey": "{\"kind\":\"subtree\",\"root\":\"m\"}",
+        "stubs": [
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "hub",
+            "kind": "svc",
+            "label": "hub",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          }
+        ]
+      }
+    ],
+    "name": "subtree"
+  },
+  {
+    "answers": [
+      {
+        "demand": {
+          "blocks": [
+            {
+              "children": true,
+              "direction": "both",
+              "ids": [
+                "m"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 1
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "childCounts": {
+              "m": 3
+            },
+            "children": {
+              "m": [
+                "a",
+                "b",
+                "c"
+              ]
+            },
+            "complete": true,
+            "counts": {
+              "m": {
+                "in": 0,
+                "out": 0
+              }
+            },
+            "direction": "both",
+            "edges": [],
+            "ids": [
+              "m"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "b",
+                "kind": "fn",
+                "label": "b",
+                "parentId": "m"
+              },
+              {
+                "id": "c",
+                "kind": "fn",
+                "label": "c",
+                "parentId": "m"
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demand": {
+          "blocks": [
+            {
+              "children": true,
+              "direction": "both",
+              "ids": [
+                "a",
+                "b",
+                "c"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 2
+        },
+        "demandSize": 3,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "childCounts": {
+              "a": 0,
+              "b": 0,
+              "c": 0
+            },
+            "children": {
+              "a": [],
+              "b": [],
+              "c": []
+            },
+            "complete": true,
+            "counts": {
+              "a": {
+                "in": 1,
+                "out": 2
+              },
+              "b": {
+                "in": 1,
+                "out": 2
+              },
+              "c": {
+                "in": 1,
+                "out": 2
+              }
+            },
+            "direction": "both",
+            "edges": [
+              {
+                "id": "ab",
+                "kind": "calls",
+                "source": "a",
+                "target": "b"
+              },
+              {
+                "id": "bc",
+                "kind": "calls",
+                "source": "b",
+                "target": "c"
+              },
+              {
+                "id": "ca",
+                "kind": "calls",
+                "source": "c",
+                "target": "a"
+              },
+              {
+                "id": "ahub",
+                "kind": "owns",
+                "source": "a",
+                "target": "hub"
+              },
+              {
+                "id": "bghost",
+                "kind": "calls",
+                "source": "b",
+                "target": "nowhere"
+              },
+              {
+                "id": "copen",
+                "kind": "calls",
+                "source": "c",
+                "target": null
+              }
+            ],
+            "ids": [
+              "a",
+              "b",
+              "c"
+            ],
+            "missing": [
+              "nowhere"
+            ],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "b",
+                "kind": "fn",
+                "label": "b",
+                "parentId": "m"
+              },
+              {
+                "id": "c",
+                "kind": "fn",
+                "label": "c",
+                "parentId": "m"
+              },
+              {
+                "id": "hub",
+                "kind": "svc",
+                "label": "hub",
+                "parentId": null
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "boundary": [
+          {
+            "direction": "out",
+            "edge": "ahub",
+            "end": "stub",
+            "kind": "owns",
+            "member": "a",
+            "other": "hub",
+            "source": "a",
+            "target": "hub"
+          },
+          {
+            "direction": "out",
+            "edge": "bghost",
+            "end": "unresolved",
+            "kind": "calls",
+            "member": "b",
+            "other": "nowhere",
+            "source": "b",
+            "target": "nowhere"
+          },
+          {
+            "direction": "out",
+            "edge": "copen",
+            "end": "noTarget",
+            "kind": "calls",
+            "member": "c",
+            "source": "c",
+            "target": null
+          }
+        ],
+        "boundaryCounts": [
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "stub",
+            "node": "a"
+          },
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "unresolved",
+            "node": "b"
+          },
+          {
+            "count": 1,
+            "direction": "out",
+            "end": "noTarget",
+            "node": "c"
+          }
+        ],
+        "completeness": {
+          "boundary": 3,
+          "complete": false,
+          "reason": "frontier",
+          "stubs": 1
+        },
+        "graph": {
+          "edges": [
+            {
+              "id": "ab",
+              "kind": "calls",
+              "source": "a",
+              "target": "b"
+            },
+            {
+              "id": "bc",
+              "kind": "calls",
+              "source": "b",
+              "target": "c"
+            },
+            {
+              "id": "ca",
+              "kind": "calls",
+              "source": "c",
+              "target": "a"
+            }
+          ],
+          "nodes": [
+            {
+              "id": "a",
+              "kind": "fn",
+              "label": "a",
+              "parentId": "m"
+            },
+            {
+              "id": "b",
+              "kind": "fn",
+              "label": "b",
+              "parentId": "m"
+            },
+            {
+              "id": "c",
+              "kind": "fn",
+              "label": "c",
+              "parentId": "m"
+            },
+            {
+              "id": "m",
+              "kind": "mod",
+              "label": "m",
+              "parentId": null
+            }
+          ]
+        },
+        "ok": true,
+        "reparented": [],
+        "revision": 7,
+        "rounds": 2,
+        "scope": {
+          "depth": 1,
+          "kind": "subtree",
+          "root": "m"
+        },
+        "scopeKey": "{\"depth\":1,\"kind\":\"subtree\",\"root\":\"m\"}",
+        "stubs": [
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "hub",
+            "kind": "svc",
+            "label": "hub",
+            "parentId": null,
+            "reasons": [
+              "boundary"
+            ]
+          }
+        ]
+      }
+    ],
+    "name": "subtree depth 1"
+  },
+  {
+    "answers": [
+      {
+        "demand": {
+          "blocks": [
+            {
+              "children": true,
+              "direction": "both",
+              "ids": [
+                "m"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 1
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "childCounts": {
+              "m": 3
+            },
+            "children": {
+              "m": [
+                "a",
+                "b",
+                "c"
+              ]
+            },
+            "complete": true,
+            "counts": {
+              "m": {
+                "in": 0,
+                "out": 0
+              }
+            },
+            "direction": "both",
+            "edges": [],
+            "ids": [
+              "m"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "b",
+                "kind": "fn",
+                "label": "b",
+                "parentId": "m"
+              },
+              {
+                "id": "c",
+                "kind": "fn",
+                "label": "c",
+                "parentId": "m"
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "boundary": [],
+        "boundaryCounts": [],
+        "completeness": {
+          "boundary": 0,
+          "complete": false,
+          "reason": "stubs",
+          "stubs": 3
+        },
+        "graph": {
+          "edges": [],
+          "nodes": [
+            {
+              "id": "m",
+              "kind": "mod",
+              "label": "m",
+              "parentId": null
+            }
+          ]
+        },
+        "ok": true,
+        "reparented": [],
+        "revision": 7,
+        "rounds": 1,
+        "scope": {
+          "depth": 0,
+          "kind": "subtree",
+          "root": "m"
+        },
+        "scopeKey": "{\"depth\":0,\"kind\":\"subtree\",\"root\":\"m\"}",
+        "stubs": [
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "a",
+            "kind": "fn",
+            "label": "a",
+            "parentId": "m",
+            "reasons": [
+              "child"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "b",
+            "kind": "fn",
+            "label": "b",
+            "parentId": "m",
+            "reasons": [
+              "child"
+            ]
+          },
+          {
+            "adjacency": {
+              "in": "notLoaded",
+              "out": "notLoaded"
+            },
+            "id": "c",
+            "kind": "fn",
+            "label": "c",
+            "parentId": "m",
+            "reasons": [
+              "child"
+            ]
+          }
+        ]
+      }
+    ],
+    "name": "subtree depth 0"
+  },
+  {
+    "answers": [
+      {
+        "demand": {
+          "blocks": [
+            {
+              "children": true,
+              "direction": "both",
+              "ids": [
+                "m"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 1
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "childCounts": {
+              "m": 3
+            },
+            "children": {
+              "m": [
+                "a",
+                "b",
+                "c"
+              ]
+            },
+            "complete": true,
+            "counts": {
+              "m": {
+                "in": 0,
+                "out": 0
+              }
+            },
+            "direction": "both",
+            "edges": [],
+            "ids": [
+              "m"
+            ],
+            "missing": [],
+            "nodes": [
+              {
+                "id": "a",
+                "kind": "fn",
+                "label": "a",
+                "parentId": "m"
+              },
+              {
+                "id": "b",
+                "kind": "fn",
+                "label": "b",
+                "parentId": "m"
+              },
+              {
+                "id": "c",
+                "kind": "fn",
+                "label": "c",
+                "parentId": "m"
+              },
+              {
+                "id": "m",
+                "kind": "mod",
+                "label": "m",
+                "parentId": null
+              }
+            ],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "demandSize": 3,
+        "error": "demandTooLarge",
+        "maxDemand": 1,
+        "message": "the demand is over the limit; nothing is loaded",
+        "ok": false
+      }
+    ],
+    "name": "subtree cut by maxDemand"
+  },
+  {
+    "answers": [
+      {
+        "demand": {
+          "blocks": [
+            {
+              "direction": "both",
+              "ids": [
+                "nobody"
+              ],
+              "on": "adjacency"
+            }
+          ],
+          "round": 1
+        },
+        "demandSize": 1,
+        "error": "demand",
+        "ok": false
+      },
+      {
+        "blocks": [
+          {
+            "complete": true,
+            "counts": {
+              "nobody": {
+                "in": 0,
+                "out": 0
+              }
+            },
+            "direction": "both",
+            "edges": [],
+            "ids": [
+              "nobody"
+            ],
+            "missing": [
+              "nobody"
+            ],
+            "nodes": [],
+            "on": "adjacency",
+            "revision": 7
+          }
+        ],
+        "ok": true,
+        "revision": 7
+      },
+      {
+        "error": "unknownAnchor",
+        "message": "the store has no node nobody",
+        "ok": false
+      }
+    ],
+    "name": "unknown anchor"
+  }
+]

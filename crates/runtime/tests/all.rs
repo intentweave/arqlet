@@ -114,6 +114,8 @@ mod isolated_grid_from;
 mod lanes;
 #[path = "layered_construction.rs"]
 mod layered_construction;
+#[path = "lens_expression.rs"]
+mod lens_expression;
 #[path = "lens_views.rs"]
 mod lens_views;
 #[path = "level_budget.rs"]
@@ -242,6 +244,8 @@ mod scope_autopage;
 mod scope_evict;
 #[path = "scope_expand.rs"]
 mod scope_expand;
+#[path = "scope_golden.rs"]
+mod scope_golden;
 #[path = "scope_labels.rs"]
 mod scope_labels;
 #[path = "scope_lazy.rs"]

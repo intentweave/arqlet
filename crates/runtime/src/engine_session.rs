@@ -2084,7 +2084,17 @@ impl EngineSession {
                 .and_then(|n| usize::try_from(n).ok()),
             budget_bytes: budget.as_ref().and_then(|b| b.bytes),
         };
-        let scoped = crate::scope::open_scope_capped(v, &cap);
+        // Provisional (ADR 0050, step 1): the seeds of a query are the nodes it returns over the graph this session holds.
+        let seed_ids = match crate::scope::query_seed(&v["scope"]) {
+            Some((query, params, column)) => {
+                match self.query_seed_ids(&query, &params, column.as_deref()) {
+                    Ok(ids) => Some(ids),
+                    Err(refusal) => return Ok(refusal),
+                }
+            }
+            None => None,
+        };
+        let scoped = crate::scope::open_scope_capped(v, &cap, seed_ids.as_deref());
         if scoped["ok"].as_bool() != Some(true) {
             return Ok(scoped);
         }
@@ -2150,6 +2160,12 @@ impl EngineSession {
         ] {
             answer[to] = scoped[from].clone();
         }
+        // Provisional (ADR 0050, step 1): the hash of an expression and the bound of its rule, when it has them.
+        for key in ["q", "bound"] {
+            if let Some(value) = scoped.get(key) {
+                answer[key] = value.clone();
+            }
+        }
         if let Some(size) = size {
             answer["scopeSize"] = size.json();
         }
@@ -2160,6 +2176,78 @@ impl EngineSession {
             answer["autoPage"] = auto_page;
         }
         Ok(answer)
+    }
+
+    /// Provisional (ADR 0050, step 1): the ids of the nodes a query seed returns, ascending, from the graph this session holds. Only a
+    /// session that holds a whole graph can read one: a scope session would have to demand the frontier of the query (ADR 0044),
+    /// which a later step does. Needs the cargo feature `query`. The `Err` is the refusal the request answers.
+    fn query_seed_ids(
+        &mut self,
+        query: &str,
+        params: &Value,
+        column: Option<&str>,
+    ) -> Result<Vec<String>, Value> {
+        let refuse =
+            |code: &str, message: String| json!({"ok": false, "error": code, "message": message});
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return Err(refuse(
+                "scope",
+                "a query seed reads the graph of the session: import or load one first".into(),
+            ));
+        };
+        if self.partial.is_some() {
+            return Err(refuse(
+                "scope",
+                "a query seed on a scope session is not supported yet (it would demand the frontier of the query, ADR 0044)".into(),
+            ));
+        }
+        let request = json!({"op": "query", "query": query, "params": params});
+        let answer = crate::query::query_cached(
+            snapshot,
+            Some(&self.content),
+            &mut self.query_cache,
+            &request,
+        )
+        .map_err(|e| refuse("scope", format!("the query of the seeds failed: {e}")))?;
+        if answer["ok"].as_bool() != Some(true) {
+            return Err(answer);
+        }
+        let columns = answer["columns"].as_array().cloned().unwrap_or_default();
+        let at = match column {
+            Some(c) => columns
+                .iter()
+                .position(|x| x.as_str() == Some(c))
+                .ok_or_else(|| refuse("scope", format!("the query has no column {c:?}")))?,
+            None if columns.len() == 1 => 0,
+            None => {
+                return Err(refuse(
+                    "scope",
+                    "the query returns several columns: name one with `column`".into(),
+                ))
+            }
+        };
+        // Every cell of the column is a node (or null, which seeds nothing): a column of values or of a mix is not a seed set.
+        let name = columns[at].as_str().unwrap_or_default();
+        let mut ids = std::collections::BTreeSet::new();
+        let mut others = 0usize;
+        for row in answer["rows"].as_array().into_iter().flatten() {
+            match (row[at]["node"].as_str(), row[at].is_null()) {
+                (Some(id), _) => {
+                    ids.insert(id.to_string());
+                }
+                (None, true) => {}
+                (None, false) => others += 1,
+            }
+        }
+        if others > 0 {
+            let what = if ids.is_empty() {
+                format!("the column {name:?} of the query holds no nodes")
+            } else {
+                format!("the column {name:?} of the query holds {others} cells that are not nodes among {} nodes", ids.len())
+            };
+            return Err(refuse("scope", what));
+        }
+        Ok(ids.into_iter().collect())
     }
 
     /// Provisional (#344, item 7): builds the property indexes the session was configured with (`index`), now. Nothing

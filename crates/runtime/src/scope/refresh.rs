@@ -49,7 +49,7 @@ pub(crate) fn refresh(old: &PartialScope, v: &Value) -> Result<Refreshed, Value>
             .and_then(|n| usize::try_from(n).ok()),
         budget_bytes: budget.as_ref().and_then(|b| b.bytes),
     };
-    let scoped = open_scope_capped(&request, &cap);
+    let scoped = open_scope_capped(&request, &cap, None);
     if scoped["ok"].as_bool() != Some(true) {
         let mut refused = scoped;
         if refused["error"] == "stale" {

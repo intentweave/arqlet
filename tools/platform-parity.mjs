@@ -251,6 +251,18 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
   }
   requests.push(['openScope from reference blocks', {op: 'openScope', scope, revision: 1, blocks, round: 3}],
     ['openScope stale blocks', {op: 'openScope', scope, revision: 2, blocks, round: 3}]);
+  // ADR 0050 step 1 (provisional): an expression scope, a subtree and one ordered, bounded hop around it, resolved from the blocks
+  // of the reference adapter; the request lists are the same in native and WASM.
+  const root = base.nodes.find(n => !n.parentId && base.nodes.some(c => c.parentId === n.id)).id;
+  const expression = {kind: 'expression', seeds: {subtree: root, depth: 1}, expand: {hops: 1, order: {by: 'degree', dir: 'desc'}, limit: 5}};
+  requests.push(['openScope expression demand', {op: 'openScope', scope: expression, revision: 1}]);
+  let ex = [];
+  for (let round = 0; round < 20; round++) {
+    const answer = nativeCall({op: 'openScope', scope: expression, revision: 1, blocks: ex, round});
+    if (answer.ok) { requests.push(['openScope expression resolved', {op: 'openScope', scope: expression, revision: 1, blocks: ex, round}]); break; }
+    if (answer.error !== 'demand') { console.error(`openScope expression: ${answer.error}`); process.exit(1); }
+    ex = [...ex, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
+  }
 }
 // `localToggle` (ADR 0035 addendum): toggles in a fully collapsed view of nested containers continue the drawing; native and
 // WASM must answer the same (an expand, a deep expand, a collapse, each on the snapshot before it).

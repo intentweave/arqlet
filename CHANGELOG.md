@@ -5,6 +5,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Lens expression, step 1** (#657, ADR 0050 sections 1 to 5, proposed; provisional). `openScope` accepts
+  `scope: {kind: "expression", seeds, expand?}`: seeds `{subtree, depth?}` or `{query, params?, column?}` (a query is read over the graph
+  of the session, needs the cargo feature `query`), and the closed rule `expand {hops, direction, edgeTypes, nodeKinds, order,
+  limit}` (breadth first by level, ties by id, induced edges). The answer adds `q` (hash of the expression) and, with a `limit`,
+  `bound` apart from `completeness`. The `neighbourhood` and `subtree` kinds go through the same resolver; their answers are
+  unchanged. Not yet: `community` and `search` seeds, set operations, `order` by a node property, the lens key `subgraph`, a query
+  seed on a scope session, and `expandScope`, `evictScope` and `refreshScope` of an expression scope (refused).
 - **A byte budget for the payload of a scope session** (ADR 0049 section 3, first slice; provisional). `openScope` with `open: true`
   takes `payloadBudget` (portable bytes of the properties of nodes and edges, as `Side::model_bytes`; absent: unbounded, nothing
   changes). The session then loads its payload on demand, and a `payload` request that says what it loaded (`loaded`) is accepted on a
