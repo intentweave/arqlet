@@ -14,6 +14,14 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `toggle d0, toggle d1, toggle d0` and `toggle d1`, or `toggle d0, toggle d1` and `toggle d1, toggle d0`, give one `viewKey` and
   one cached view instead of two. Toggles of nested containers, a toggle and a direction, and every other edit keep their order. No answer changes except the
   `viewKey` (and the `descriptor`'s `edits`) of a view with more than one toggle or direction. **Compatibility:** a `viewKey` that a host stored from an earlier version for such a view is no longer the key the same edits reach now: `openView({viewKey})` finds no view (a miss, as for any unknown key), and `openView({descriptor, viewKey})` with the stored pair is refused (`The viewKey … is not that of the descriptor`); the stored descriptor without the key opens the view and gives the new key. Keys of views with at most one edit, or only edits of one kind already in the sorted order, are unchanged.
+- **The hierarchy index is carried across the structural patches that can be derived exactly** (#531; provisional). After a write that
+  adds nodes, appends edges or changes nodes in kind, label or shape, the next revision's derived data starts with the base hierarchy
+  of every plain lens (no groups) made from the old one and the patches, instead of empty; any other patch (a removal, a move, a change
+  of an edge's ends or weight, memberships) or a base it cannot prove (groups, buses, ports, a gap in the write log) builds it again
+  as before. The clustered hierarchies (communities, satellites) are not carried: their detection reads the whole graph. Answers are
+  byte-identical to a fresh build (tests `overview_index_carry::`: one per patch kind and a seeded random mix against a source opened
+  on the patched graph). Measured: `benchmarks/results/overview-index-carry-20261213.md`.
+
 - **A carried switch into clusters made now arranges those clusters anew** (#255). With `start.carry`, the nodes inside a cluster
   made by this layout are no longer carried from their scattered old places (the cluster's disc still starts at its members' old
   centre), and a container holding such clusters settles at full temperature. On a regrouped switch to `communities: 40` the largest

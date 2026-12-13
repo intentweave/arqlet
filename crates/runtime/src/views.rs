@@ -472,9 +472,50 @@ impl Source {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if kept.0 != self.graph_version {
-            *kept = (self.graph_version, Arc::default());
+            let old = std::mem::take(&mut kept.1);
+            let next = self.carried(kept.0, old);
+            *kept = (self.graph_version, next);
         }
         kept.1.clone()
+    }
+
+    /// Provisional (#531): the derived data of the current graph made from `old`, the data of `from_version`, by the patches written since
+    /// (the hierarchy index of the patch kinds that can be derived exactly, see `overview::carry`); empty when the patches are not all known.
+    fn carried(
+        &self,
+        from_version: u64,
+        old: Arc<crate::overview::RevisionDerived>,
+    ) -> Arc<crate::overview::RevisionDerived> {
+        let known = old.index_stats().0 > 0;
+        let from = self
+            .history
+            .iter()
+            .filter(|w| w.graph_version <= from_version)
+            .map(|w| w.revision)
+            .max()
+            .or_else(|| self.history.front().map(|w| w.revision.saturating_sub(1)));
+        let (true, Some(from)) = (known, from) else {
+            return Arc::default();
+        };
+        let Ok(written) = self.patches_since(from) else {
+            return Arc::default();
+        };
+        // The writes must be exactly the changes from `from_version` to now.
+        let mut expect = from_version;
+        let consecutive = written.iter().all(|w| {
+            expect += 1;
+            w.graph_version == expect
+        }) && expect == self.graph_version;
+        let patches: Option<Vec<arqlet_model::GraphPatch>> = written
+            .iter()
+            .map(|w| serde_json::from_value(w.patch.clone()).ok())
+            .collect();
+        match patches {
+            Some(patches) if consecutive && !patches.is_empty() => {
+                crate::overview::carry(old, &self.graph(), &patches)
+            }
+            _ => Arc::default(),
+        }
     }
 
     /// Provisional (#554): drops what the overview derived from the current graph (a lens view that is still running keeps its own

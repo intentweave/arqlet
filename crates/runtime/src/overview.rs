@@ -15,8 +15,10 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod cache;
+mod carry;
 mod derived;
 mod export;
+pub(crate) use carry::carry;
 pub use derived::RevisionDerived;
 pub use export::{DerivedExport, ExportReport, PICTURE_NODES};
 mod color;
