@@ -1,8 +1,8 @@
 # ADR 0051: Progressive lens: a coarse first answer, then refinement
 
 Date: 2026-12-13.
-Status: proposed. A design for review and a topic of milestone 0.17; nothing in it is built. Provisional throughout: every request
-shape below is a sketch. The default values it mentions are **not** changed by this ADR.
+Status: accepted (owner decision 2026-12-13); the options text is kept and the chosen options are marked **accepted**. A topic of milestone 0.17;
+the refinement steps are not built, the default of section 6 is built in #693. Provisional throughout: every request shape below is a sketch.
 Relates to: [ADR 0049](0049-lenses-over-partial-graphs.md) (lens latency as the measure of 0.17, section 7),
 [ADR 0050](0050-lens-expression.md) (lens expression), [ADR 0034](0034-overview-lenses.md) (lenses: abstraction),
 [ADR 0037](0037-local-toggle-default.md) (local toggle), [ADR 0043](0043-partial-graph-sessions.md) (scope sessions),
@@ -74,7 +74,7 @@ The options are kept apart so that each can be accepted or refused alone. The re
 
 ### 1. What the coarse answer is
 
-- **1a (recommended). The same lens at a smaller level of detail**: the lens's own grouping with containers collapsed to a budget of
+- **1a (recommended, accepted). The same lens at a smaller level of detail**: the lens's own grouping with containers collapsed to a budget of
   visible nodes (and, where useful, edges), as `levelOfDetail` does for an import. Nothing is dropped: a collapsed container is one
   box that says how many members it holds, edges between collapsed containers are one weighted route per pair. It needs no new
   drawing code; it needs a default on scopes, a choice of budget, and the report (section 3).
@@ -89,7 +89,7 @@ The options are kept apart so that each can be accepted or refused alone. The re
 - **2a. Host-driven expansion (nothing new in the engine beyond 1a).** The host answers the user's click with `toggle`
   (`localToggle`: the rest of the drawing keeps its place). The coarse drawing is final until the user asks. Cheapest, and already
   possible; it leaves the lens coarse for a user who wants the detail and does not know where to click.
-- **2b (recommended). Host-scheduled refinement in steps.** After the coarse scene the host asks for the next step: a request
+- **2b (recommended, accepted). Host-scheduled refinement in steps.** After the coarse scene the host asks for the next step: a request
   that opens the next batch of collapsed containers (by a rule below) within a budget of work, and answers with the same kind of
   patch a `localToggle` gives, plus how many containers stay closed. The engine answers each step synchronously and holds no
   thread; **the host decides when and where steps run** (browser: the background worker, ADR 0019; backend: one request per
@@ -120,7 +120,7 @@ the three deployment modes the same.
 
 ### 4. Position stability between coarse and fine
 
-- **4a (recommended). Refinement is a sequence of local expansions**: every step opens containers with the `localToggle` rule, so
+- **4a (recommended, accepted). Refinement is a sequence of local expansions**: every step opens containers with the `localToggle` rule, so
   positions outside the opened area do not change except by the push of the growth (a map of the plane that keeps orthogonal routes
   orthogonal and every crossing, ADR 0037). What the user has already seen moves by the growth of what opened, as with a click.
   Stable by construction; the cost is that the final drawing is the result of many local expansions and not the best layout of the
@@ -142,7 +142,10 @@ identity; `server_test.py` and the engine-client tests cover the hosts.
 
 ### 6. The default budget (B), meanwhile
 
-Not a decision of this ADR: the owner picks the value from the measurement. This ADR says what it must satisfy once picked: the value
+**Decided (owner, 2026-12-13), built in #693:** for large scopes the default is `liftEdges: true` from about 1,000 scope members, plus a node budget
+(`levelOfDetail.nodes`) of 1,500. The threshold and the value are **to be checked against real data before release**; the measurement
+([results](../../benchmarks/results/first-lens-budget-20261213.md)) is on synthetic data and one generated code graph. Local expansion (4a) is an
+acceptable end state; a full layout (2c) is made only on request. What the default must satisfy: the value
 is a **default for scopes of more than N members** (below N the whole lens is drawn), it is overridable per request (`full`), it is
 omitted from serialized output when it is the default, the first view says what it left closed (section 3), the stored fingerprints
 of the whole-graph default path stay identical, and the change is accepted by the quality gates (valid geometry, complete edges in
@@ -221,7 +224,16 @@ answer comes from outside the implementation where it can: the same lens at full
 - New operation and fields are provisional and opt-in until accepted; the default path of the whole-graph layout keeps its
   fingerprints.
 
-## Open questions for the owner
+## Decisions of the owner (2026-12-13)
+
+- Status accepted; options 1a, 2b and 4a accepted.
+- Default for large scopes (section 6): `liftEdges: true` from about 1,000 members and `levelOfDetail.nodes` 1,500, built in #693; to be checked against real data before release.
+- A coarse lens may load only the top levels, to remove the open phase of about 1.1 s (former question 2): **yes**, as its own step after #650 (overlays, top levels first); it touches ADR 0043 and 0044 then.
+- Local expansion (4a) is an acceptable end state; a full layout (2c) only on request (former question 3).
+
+## Open questions
+
+Questions 1 to 3 below were answered by the decisions above (kept for the record); the others stay open.
 
 1. **The value of (B).** Which budget does the first lens get on a large scope, and from how many members? The measurement lists, for each
    budget, the time, the nodes drawn and the containers closed; every budget up to 2,900 nodes gives a scene under 300 ms, 1,000 gives
