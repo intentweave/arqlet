@@ -238,8 +238,6 @@ mod reproduce;
 mod route_crossings;
 #[path = "rows.rs"]
 mod rows;
-#[path = "scene_route_ends.rs"]
-mod scene_route_ends;
 #[path = "scope.rs"]
 mod scope;
 #[path = "scope_autopage.rs"]
