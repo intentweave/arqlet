@@ -36,6 +36,8 @@ mod containers_straight;
 mod content;
 #[path = "content_columns.rs"]
 mod content_columns;
+#[path = "copy_writes.rs"]
+mod copy_writes;
 #[path = "curation_labels.rs"]
 mod curation_labels;
 #[path = "curation_locks.rs"]

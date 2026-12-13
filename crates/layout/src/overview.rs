@@ -406,6 +406,11 @@ const DRAG_ALPHA: f64 = 0.1;
 /// group anew.
 const CARRY_ALPHA: f64 = SETTLE_ALPHA;
 
+/// The starting temperature of a container that holds carried clusters made now (#255): their centres are the centres
+/// of members from all over the earlier drawing, so they start close together and the container is arranged as a fresh
+/// layout (1). Measured against `CARRY_ALPHA` in `benchmarks/results/overview-carry-clusters-20261213.md`.
+const CLUSTER_ALPHA: f64 = 1.;
+
 /// Two radii are the same when they differ by at most this much. A host passes back a previous response, whose numbers are
 /// rounded to hundredths, and an unchanged container measures its radius again from rounded places.
 const SAME_RADIUS: f64 = 0.02;
@@ -1857,7 +1862,14 @@ fn arrange_core(
                 // separation; the container is centred again and its parent places it by the shift, so that they keep
                 // their absolute places as far as the forces let them (the top level stays centred on the origin).
                 let mut x = x;
-                if !simulate_held(&mut x, &r, &links, options, CARRY_ALPHA, &pins, meter) {
+                let alpha = if members.iter().any(|&m| {
+                    previous.carried.contains(&m) && continuation::made_now(h, previous, m)
+                }) {
+                    CLUSTER_ALPHA
+                } else {
+                    CARRY_ALPHA
+                };
+                if !simulate_held(&mut x, &r, &links, options, alpha, &pins, meter) {
                     return None;
                 }
                 let mut overlaps = separate(&mut x, &r, options.gap, meter)?;

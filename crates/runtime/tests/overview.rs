@@ -2482,14 +2482,16 @@ fn a_carried_switch_works_within_a_work_budget_with_communities_and_positions_on
     let a_groups = partition(|r, _| json!([format!("p{}", r % 2), format!("ring{r}")]));
     let a = answer(&json!({"op": "overview", "graph": graph,
         "options": {"groups": a_groups, "communities": 0}}));
-    // Louvain divides the new group: its clusters are made now and start from their members' places.
+    // Louvain divides the new group: its clusters are made now and start from their members' places; the nodes inside
+    // them are placed anew (#255), so only the group is carried.
     let one = partition(|_, _| json!(["all"]));
     let divided = answer(&json!({"op": "overview", "graph": graph,
         "options": {"groups": one, "communities": 30},
         "start": {"nodes": places_with_parents(&a), "carry": true}}));
     assert_nested(&divided);
     assert!(divided["stats"]["communities"].as_u64().unwrap() >= 2);
-    assert_eq!(divided["continuation"]["carried"], 161);
+    assert_eq!(divided["continuation"]["anew"], 161);
+    assert_eq!(divided["continuation"]["carried"], 1);
     // Within a budget that runs out: valid, the changed containers packed, the reports there.
     let budget = answer(&json!({"op": "overview", "graph": graph,
         "options": {"groups": one, "communities": 0}, "workBudget": 2000,
@@ -2513,4 +2515,37 @@ fn a_carried_switch_works_within_a_work_budget_with_communities_and_positions_on
     assert_eq!(still["overview"]["positionsOnly"], true);
     assert_eq!(still["overview"]["continuation"]["carried"], 0);
     assert_eq!(still["overview"]["movement"]["max"], 0.0);
+}
+
+#[test]
+fn a_carried_switch_into_clusters_made_now_moves_less_than_without_carry() {
+    // A cuts across the graph (by node number), B is one group that Louvain divides along the rings: every cluster of B
+    // is made now, from members that lie all over A's drawing, so no cluster has a place of its own to start from.
+    let graph = rings();
+    let a_groups = partition(|_, i| json!([format!("m{}", i % 4)]));
+    let one = partition(|_, _| json!(["all"]));
+    let a = answer(&json!({"op": "overview", "graph": graph,
+        "options": {"groups": a_groups, "communities": 0}}));
+    let from_a = places_with_parents(&a);
+    let request = |start: Value| {
+        json!({"op": "overview", "graph": graph,
+            "options": {"groups": one, "communities": 30}, "start": start})
+    };
+    let today = answer(&request(json!({"nodes": from_a})));
+    let carried = answer(&request(json!({"nodes": from_a, "carry": true})));
+    assert_nested(&carried);
+    assert!(carried["stats"]["communities"].as_u64().unwrap() >= 2);
+    // Only the group has a place to carry: the nodes inside the clusters made now are placed anew with them.
+    assert_eq!(carried["continuation"]["carried"], 1);
+    let (median, max) = movement(&a, &carried);
+    let (median_today, max_today) = movement(&a, &today);
+    assert!(
+        median < median_today && max < max_today,
+        "carried {median:.1}/{max:.1}, today {median_today:.1}/{max_today:.1}"
+    );
+    assert!(carried["rootRadius"].as_f64().unwrap() <= 1.1 * today["rootRadius"].as_f64().unwrap());
+    // The same for any number of threads.
+    let mut four = request(json!({"nodes": from_a, "carry": true}));
+    four["threads"] = json!(4);
+    assert_eq!(answer(&four), carried);
 }

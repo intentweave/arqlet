@@ -19,6 +19,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `loaded` and nothing else; not `loaded: {complete: true}`); `unset`, `clear`, `dropKeys` and `evict` stay refused. A query whose
   answer reads more payload than the budget keeps is answered and then evicted at once, so the next identical query demands it
   again; reads through a range or ordered filter are stamped like any other (an on-demand session does not use property indexes).
+- **A carried switch into clusters made now arranges those clusters anew** (#255). With `start.carry`, the nodes inside a cluster
+  made by this layout are no longer carried from their scattered old places (the cluster's disc still starts at its members' old
+  centre), and a container holding such clusters settles at full temperature. On a regrouped switch to `communities: 40` the largest
+  move at 10,000 nodes drops from 255 % to 216 % of the old root radius (a fresh layout: 235 %), the root disc from ×2.24 to ×1.68.
+  `continuation.carried` counts only the groups still carried then (e.g. 1 instead of 161; `anew` unchanged). Layouts without
+  `carry`, and carried switches without new clusters, are unchanged.
+
 - **A session without an engine session reuses clusters only when the detection options are the same** (#265). `createOverviewSession`
   (non-resident) took `communityAlgorithm` and `communityResolution` out of its decision to continue on the last clusters, which the
   engine's hierarchy key includes; a request that changed only one continued as if the clusters were the same. It is now refused as
