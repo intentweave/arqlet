@@ -428,12 +428,58 @@ pub struct ModelIndex {
 
 const GONE: u32 = u32::MAX;
 
+/// The id of a node or edge as the index tables read it: lent by the column API when the graph is `indexed()` (a compact list
+/// decodes it into one `String`, no `Node`), else through the reference as before (a flat graph lends it, no copy).
+enum Id<'g, R> {
+    Column(std::borrow::Cow<'g, str>),
+    Ref(R),
+}
+
+impl<R: std::ops::Deref<Target = str>> std::ops::Deref for Id<'_, R> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self {
+            Id::Column(c) => c,
+            Id::Ref(r) => r,
+        }
+    }
+}
+
+fn node_key<G: GraphRead + ?Sized>(
+    graph: &G,
+    at: usize,
+) -> Id<'_, arqlet_model::read::IdOf<G::NodeRef<'_>>> {
+    if graph.indexed() {
+        Id::Column(graph.node_id_str(at))
+    } else {
+        Id::Ref(arqlet_model::read::node_id(graph, at))
+    }
+}
+
+fn edge_key<G: GraphRead + ?Sized>(
+    graph: &G,
+    at: usize,
+) -> Id<'_, arqlet_model::read::EdgeIdOf<G::EdgeRef<'_>>> {
+    if graph.indexed() {
+        Id::Column(graph.edge_id_str(at))
+    } else {
+        Id::Ref(arqlet_model::read::edge_id(graph, at))
+    }
+}
+
+/// Calls `f` with the kind of the node at `at`.
+fn with_node_kind<G: GraphRead + ?Sized, R>(graph: &G, at: usize, f: impl FnOnce(&str) -> R) -> R {
+    if graph.indexed() {
+        f(&graph.node_kind_str(at))
+    } else {
+        f(&graph.node(at).kind)
+    }
+}
+
 impl ModelIndex {
     /// Indexes the graph. Cost: one pass over the nodes and the edges, and the id tables.
     pub fn new(graph: &impl GraphRead) -> ModelIndex {
-        let (node_ids, repeat) = Table::last(graph.node_count(), |i| {
-            arqlet_model::read::node_id(graph, i)
-        });
+        let (node_ids, repeat) = Table::last(graph.node_count(), |i| node_key(graph, i));
         let mut index = ModelIndex {
             node_ids,
             repeated_node_id: repeat.is_some(),
@@ -443,22 +489,30 @@ impl ModelIndex {
             ..ModelIndex::default()
         };
         index.label_of = Vec::with_capacity(graph.node_count());
-        for (i, node) in graph.node_iter().enumerate() {
-            let at = index.label_place(&node.kind);
-            index.postings[at].1.push(i as u32);
-            index.label_of.push(at as u32);
+        if graph.indexed() {
+            // The columns: no `Node` or `Edge` is decoded. (`ends` names the first node of an id, the table the last: they agree
+            // unless an id repeats, and then `resolve` reads through the edge.)
+            for i in 0..graph.node_count() {
+                let at = index.label_place(&graph.node_kind_str(i));
+                index.postings[at].1.push(i as u32);
+                index.label_of.push(at as u32);
+            }
+        } else {
+            for (i, node) in graph.node_iter().enumerate() {
+                let at = index.label_place(&node.kind);
+                index.postings[at].1.push(i as u32);
+                index.label_of.push(at as u32);
+            }
         }
-        for (i, edge) in graph.edge_iter().enumerate() {
-            let source = index.node_of(graph, &edge.source);
-            let target = edge.target.as_deref().and_then(|t| index.node_of(graph, t));
-            let (Some(source), Some(target)) = (source, target) else {
+        for i in 0..graph.edge_count() {
+            let Some((source, target)) = index.resolve(graph, i) else {
                 index.unresolved.push(i as u32);
                 continue; // unresolved: not in the store
             };
             index.edges.push((i as u32, source, target));
         }
         let (edge_ids, _) = Table::first(index.edges.len(), |p| {
-            arqlet_model::read::edge_id(graph, index.edges[p].0 as usize)
+            edge_key(graph, index.edges[p].0 as usize)
         });
         index.edge_ids = edge_ids;
         index.fold_rows();
@@ -521,8 +575,25 @@ impl ModelIndex {
     /// The last node with this id.
     fn node_of(&self, graph: &impl GraphRead, id: &str) -> Option<u32> {
         self.node_ids
-            .get(id, |p| arqlet_model::read::node_id(graph, p))
+            .get(id, |p| node_key(graph, p))
             .map(|p| p as u32)
+    }
+
+    /// The nodes the ends of the edge at `at` of `graph` name, `None` when one is missing. A graph that is `indexed()` answers
+    /// from its columns, unless a node id repeats (the column gives the first node of an id, this index the last); any other
+    /// graph is read through the edge, as a scan of the column default would be O(nodes) a call.
+    fn resolve(&self, graph: &impl GraphRead, at: usize) -> Option<(u32, u32)> {
+        if graph.indexed() && !self.repeated_node_id {
+            let (s, t) = graph.ends(at);
+            let t = t?;
+            return (!arqlet_model::read::is_foreign_ref(s)
+                && !arqlet_model::read::is_foreign_ref(t))
+            .then_some((s, t));
+        }
+        let e = graph.edge(at);
+        let source = self.node_of(graph, &e.source)?;
+        let target = e.target.as_deref().and_then(|t| self.node_of(graph, t))?;
+        Some((source, target))
     }
 
     fn has_resolved_edge(&self, graph: &impl GraphRead, id: &str) -> bool {
@@ -571,9 +642,8 @@ impl ModelIndex {
 
     /// The place in `edges` of the resolved edge with this id.
     fn edge_of(&self, graph: &impl GraphRead, id: &str) -> Option<usize> {
-        self.edge_ids.get(id, |p| {
-            arqlet_model::read::edge_id(graph, self.edges[p].0 as usize)
-        })
+        self.edge_ids
+            .get(id, |p| edge_key(graph, self.edges[p].0 as usize))
     }
 
     /// How many payload entries name an id the graph does not have (or an unresolved edge). Cost: the entries of the payload.
@@ -762,8 +832,8 @@ impl ModelIndex {
                 .ok_or("fewer edges than added")?;
             let mut node_map = vec![GONE; old_nodes];
             let mut j = 0usize;
-            for (i, node) in old.node_iter().enumerate() {
-                if j < kept_nodes && new.node(j).id == node.id {
+            for i in 0..old_nodes {
+                if j < kept_nodes && *node_key(new, j) == *node_key(old, i) {
                     node_map[i] = j as u32;
                     j += 1;
                 }
@@ -773,8 +843,8 @@ impl ModelIndex {
             }
             let mut graph_edge_map = vec![GONE; old.edge_count()];
             let mut k = 0usize;
-            for (g, edge) in old.edge_iter().enumerate() {
-                if k < kept_graph_edges && new.edge(k).id == edge.id {
+            for g in 0..old.edge_count() {
+                if k < kept_graph_edges && *edge_key(new, k) == *edge_key(old, g) {
                     graph_edge_map[g] = k as u32;
                     k += 1;
                 }
@@ -815,7 +885,7 @@ impl ModelIndex {
                     GONE => None,
                     q => Some(q as usize),
                 },
-                |p| arqlet_model::read::node_id(new, p),
+                |p| node_key(new, p),
             );
             // Labels.
             let mut label_of = Vec::with_capacity(kept_nodes + added_nodes);
@@ -856,7 +926,7 @@ impl ModelIndex {
             else {
                 return Err("a changed node is not in the new graph");
             };
-            let to = self.label_place(&new.node(i as usize).kind);
+            let to = with_node_kind(new, i as usize, |k| self.label_place(k));
             let from = self.label_of[i as usize] as usize;
             if from == to {
                 continue;
@@ -877,22 +947,19 @@ impl ModelIndex {
 
         // 3. Added nodes.
         if !removing {
-            self.node_ids = self.node_ids.extended(new.node_count(), old_nodes, |p| {
-                arqlet_model::read::node_id(new, p)
-            });
+            self.node_ids = self
+                .node_ids
+                .extended(new.node_count(), old_nodes, |p| node_key(new, p));
         }
         self.nodes = new.node_count();
         for (k, node) in patch.nodes.iter().enumerate() {
             let at = kept_nodes + k;
-            if new.node(at).id != node.id
-                || self
-                    .node_ids
-                    .get(&node.id, |p| arqlet_model::read::node_id(new, p))
-                    != Some(at)
+            if *node_key(new, at) != *node.id
+                || self.node_ids.get(&node.id, |p| node_key(new, p)) != Some(at)
             {
                 return Err("an added node is not where the patch puts it");
             }
-            let place = self.label_place(&new.node(at).kind);
+            let place = with_node_kind(new, at, |k| self.label_place(k));
             self.postings[place].1.push(at as u32);
             self.label_of.push(place as u32);
         }
@@ -901,23 +968,17 @@ impl ModelIndex {
         let edges_before = self.edges.len();
         for (k, edge) in fresh_edges.iter().enumerate() {
             let g = kept_graph_edges + k;
-            if new.edge(g).id != edge.id {
+            if *edge_key(new, g) != *edge.id {
                 return Err("an added edge is not where the patch puts it");
             }
-            let source = self.node_of(new, &new.edge(g).source);
-            let target = new
-                .edge(g)
-                .target
-                .as_deref()
-                .and_then(|t| self.node_of(new, t));
-            match (source, target) {
-                (Some(s), Some(t)) => self.edges.push((g as u32, s, t)),
-                _ => self.unresolved.push(g as u32),
+            match self.resolve(new, g) {
+                Some((s, t)) => self.edges.push((g as u32, s, t)),
+                None => self.unresolved.push(g as u32),
             }
         }
         let table = {
             let edges = &self.edges;
-            let id_of = |p: usize| arqlet_model::read::edge_id(new, edges[p].0 as usize);
+            let id_of = |p: usize| edge_key(new, edges[p].0 as usize);
             match renumber {
                 Some((table, edge_map, _)) => table.renumbered(
                     edges.len(),
@@ -939,10 +1000,7 @@ impl ModelIndex {
                 if (g as usize) >= kept_graph_edges {
                     continue; // the patch's own, resolved against the new nodes above
                 }
-                let e = &new.edge(g as usize);
-                let source = self.node_of(new, &e.source);
-                let target = e.target.as_deref().and_then(|t| self.node_of(new, t));
-                if source.is_some() && target.is_some() {
+                if self.resolve(new, g as usize).is_some() {
                     return Err("an added node resolves an edge that was left out");
                 }
             }
@@ -968,10 +1026,7 @@ impl ModelIndex {
                 return Err("a changed edge is not in the store");
             };
             let g = self.edges[q].0 as usize;
-            let e = &new.edge(g);
-            let source = self.node_of(new, &e.source);
-            let target = e.target.as_deref().and_then(|t| self.node_of(new, t));
-            let (Some(s2), Some(t2)) = (source, target) else {
+            let Some((s2, t2)) = self.resolve(new, g) else {
                 return Err("a changed edge is no longer resolved");
             };
             let (_, s, t) = self.edges[q];

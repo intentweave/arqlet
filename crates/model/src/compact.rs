@@ -497,6 +497,9 @@ impl crate::read::GraphRead for CompactGraph {
     fn edge_kind_str(&self, at: usize) -> std::borrow::Cow<'_, str> {
         std::borrow::Cow::Borrowed(&self.edge_kinds[self.edge_kind[at] as usize])
     }
+    fn indexed(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -511,6 +514,14 @@ mod tests {
             parent_id: parent.map(String::from),
             shape: NodeShape::Rect,
         }
+    }
+
+    #[test]
+    fn a_compact_graph_is_indexed_and_so_are_its_wrappers() {
+        use crate::read::GraphRead;
+        let g = CompactGraph::build(&[node("a", None)], &[]).unwrap();
+        assert!(g.indexed() && (&g).indexed());
+        assert!(std::sync::Arc::new(g.clone()).indexed() && Box::new(g).indexed());
     }
 
     fn edge(id: &str, s: &str, t: Option<&str>, weight: Option<u32>) -> Edge {
