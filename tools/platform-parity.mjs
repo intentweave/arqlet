@@ -561,6 +561,9 @@ if (node) {
   const handle = wasmText.open();
   const organic = graph('benchmarks/datasets/organic-100.json');
   const mixed = graph('benchmarks/datasets/mixed-layouts.json');
+  // A request that the engine must refuse (the same bytes everywhere, and `ok: false`).
+  const refused = new Set();
+  const refusal = request => { refused.add(request); return request; };
   const script = [
     {op: 'import', graph: mixed, limit: 200},
     {op: 'direction', direction: 'lr'},
@@ -570,6 +573,9 @@ if (node) {
     // #726: the lens view of the session's graph (groups by kind), and a toggle of one of its groups that keeps the places.
     {op: 'lens', lens: {grouping: [{by: 'kind'}], render: {strategy: 'layered', as: 'containers'}}},
     {op: 'lens', toggle: `kind:${mixed.nodes[0].kind}`, start: {carry: true}},
+    // An import ends the lens view although it starts the revision again at 0: the toggle of the old view is refused.
+    {op: 'import', graph: mixed, limit: 200},
+    refusal({op: 'lens', toggle: `kind:${mixed.nodes[0].kind}`, revision: 0, lensVersion: 1}),
     {op: 'payload', set: {nodes: {[mixed.nodes[0].id]: {tag: 'x'}}}},
     {op: 'details', nodeId: mixed.nodes[0].id},
     // #277: a new revision of the session's graph (one node added, one edge) with new properties, applied as one change.
@@ -594,7 +600,7 @@ if (node) {
   for (const request of script) {
     const body = JSON.stringify(request);
     const mine = await session.text(body);
-    if (JSON.parse(mine).ok !== true) { sessionDiffer++; console.error(`session request failed: ${request.op}: ${mine.slice(0, 200)}`); }
+    if ((JSON.parse(mine).ok === true) === refused.has(request)) { sessionDiffer++; console.error(`session request failed: ${request.op}: ${mine.slice(0, 200)}`); }
     if (mine !== wasmText.session(handle, body)) {
       sessionDiffer++;
       console.error(`native Node module and WASM differ in a session: ${request.op}`);

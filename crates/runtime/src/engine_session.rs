@@ -606,6 +606,8 @@ impl EngineSession {
         self.query_cache.clear();
         self.unvalidated = snapshot.full_graph.as_ref().map(std::sync::Arc::downgrade);
         self.snapshot.set(snapshot);
+
+        self.lens_view = None;
         self.columns = None;
         self.pending = None;
         self.kept.clear();
@@ -659,6 +661,8 @@ impl EngineSession {
             .checked_add(1)
             .ok_or("Layout version overflow")?;
         self.snapshot.set(restored);
+
+        self.lens_view = None;
         self.columns = None;
         self.summary(with_scene)
     }
@@ -1420,6 +1424,8 @@ impl EngineSession {
             .map(std::sync::Arc::downgrade);
         self.partial = load.snapshot.partial.take();
         self.snapshot.set(load.snapshot);
+
+        self.lens_view = None;
         self.columns = None;
         self.pending = None;
         // As the general `load`: the kept snapshots stay only with `keep: true` (#148).
@@ -1492,6 +1498,8 @@ impl EngineSession {
                 self.log.clear();
                 // As the general `import`: the kept snapshots (#148) belong to the graph that was replaced.
                 self.kept.clear();
+
+                self.lens_view = None;
                 self.partial = None;
                 self.add_import_counts(&mut answer);
                 answer
@@ -2909,6 +2917,8 @@ impl EngineSession {
                 }
                 self.partial = snapshot.partial.take();
                 self.snapshot.set(snapshot);
+
+                self.lens_view = None;
                 self.columns = None;
                 self.pending = None;
                 // The kept snapshots (#148) stay only when the host says the snapshot continues the same graph (a drag,
@@ -4649,7 +4659,7 @@ impl EngineSession {
             view.snapshot = after;
             return crate::lens_render::answer(
                 &view.snapshot,
-                Some(&view.groups),
+                Some((&view.groups, &view.dropped)),
                 revision,
                 view.lens_version,
                 Some(report),
@@ -4676,7 +4686,7 @@ impl EngineSession {
         let view = self.lens_view.as_ref().ok_or("No lens view")?;
         crate::lens_render::answer(
             &view.snapshot,
-            Some(&view.groups),
+            Some((&view.groups, &view.dropped)),
             revision,
             view.lens_version,
             None,
@@ -4822,6 +4832,7 @@ fn reads_only(op: Option<&str>) -> bool {
         op,
         Some(
             "query"
+                | "lens"
                 | "sessionLimit"
                 | "details"
                 | "find"

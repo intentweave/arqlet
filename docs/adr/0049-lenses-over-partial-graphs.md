@@ -592,6 +592,23 @@ was built, and where it differs from the sketches above:
   collapse (measured on the people lens: a neighbour that closed up stays closed up). Whether it should is for step 2's tolerance.
 - **Members are flat:** a member's own `parentId` is dropped; the groups are the containment of the drawing (`by: "containment"` is
   refused until built). A node that is the far end of a relation step is the group and no leaf; `filter` never drops it.
+- **Nothing is dropped silently.** The answer's `dropped` counts, by reason, what the lens left out: nodes `filtered` and group nodes
+  whose own places in other steps are not drawn (a city that is the group of an institution that is itself a group: the city
+  groups the institution's members only through the first step); edges `unresolved` (the session's graph has none: edges without a
+  target are open ends beside it), of the `grouping relation` (they are the containment), of a filtered kind, and `an end is not a
+  member` (an edge between a member and its group node, or a filtered node). A relation of a node to itself groups nothing: the node
+  stays a member and its edge an edge.
+- **A drawn route aggregates.** An edge between boxes of different groups is lifted to the outermost boxes they differ in, and the
+  edges of one pair of boxes are one route: the first edge's id, `weight` (edges one way) and `backWeight` (edges the other way); the
+  ids of the other edges are not listed. (Test `a_collapsed_route_stands_for_its_edges_and_merges_opposite_directions`.)
+- **Refusals of the size and of ids.** A lens that would draw more than 200000 boxes (members, groups and references; references
+  multiply with the values of every step) is refused naming the bound, before any is made. A group id equal to a member's id, or
+  starting with `group:`, `community:`, `rest:` or `ref:`, is refused naming the lens's group and the node.
+- **Versions.** A session's `toggle` without `revision`, `lensVersion` or `layoutVersion` is applied to the open view (a host that does
+  not name them takes the risk); with them, another value is refused. The stateless form has no view to count: its `lensVersion` is
+  always 1 and a given other value is refused; it accepts only a snapshot this operation made (recognised by the options the lens sets).
+  A session's lens view ends with every `import`, `load`, `recall` and `restore` of the session, whatever revision the next graph has.
+- **`kept` is position only:** a box is kept when its top-left corner did not move by more than the tolerance; its size may change.
 - **Not built** (left for the next steps): `as: "lanes"`, collapse all and by depth, switching a grouping with carry (criterion 7) and its
   measurement, `pack` and `organic`, `subgraph`, partial graphs and demand, lens views of the shared store (and with them the
   refusal of `patch` and the `behind` states), explicit `groups` with a layered lens, `ungrouped: "root"`, the opening budget (A14 item

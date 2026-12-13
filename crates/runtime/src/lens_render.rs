@@ -20,6 +20,16 @@
 //! * `filter` is `{nodeKinds?, nodes?, edgeKinds?}`: it drops members and edges from the lens. A node that is the group of a step is
 //!   never dropped by it (to drop a group, drop its members or the relation).
 //!
+//! What the answer says. `kept` and `moved` are positions only: a box is kept when its top-left corner did not move by more than the
+//! tolerance (sizes may change; a group that grew has the same place). `dropped` counts what the lens left out by reason (filtered
+//! nodes, group nodes whose own places in other steps are not drawn, unresolved edges, edges of the grouping relation, edges of a
+//! filtered kind, edges with an end that is not a member). A lifted route (an edge between boxes of different groups) stands for all
+//! the edges of that pair of boxes: it carries the first edge's id, `weight` (edges one way) and `backWeight` (edges the other way);
+//! the ids of the other edges are not listed. Ids of the answer are those of the nodes and groups of the lens, not of its source.
+//!
+//! "Lens view" here is the layered drawing of the operation `lens` (`LensView`); it is not an overview lens view of the shared store
+//! (`views/lens.rs`, ADR 0034), which draws the overview's disc packing and is unchanged.
+//!
 //! Hosts: `dispatch` answers the operation statelessly (`graph` or `snapshot` in the request, the lens snapshot in the answer); an
 //! `EngineSession` keeps the lens view (`LensView`) and answers `lens` from its source graph, with the versions of ADR 0049 A7.
 use crate::protocol::{handle, Edit, Request, Response};
@@ -203,6 +213,8 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
 pub(crate) struct Resolved {
     pub derived: Graph,
     pub groups: Vec<Value>,
+    /// What the lens left out, by reason (`dropped_of`).
+    pub dropped: Value,
     pub signature: u64,
 }
 
@@ -229,6 +241,10 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         let mut per_node: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         if let Step::Relation(kind, target) = step {
             for e in resolved.iter().filter(|e| &e.kind == kind) {
+                // A node is not its own group: a relation of a node to itself groups nothing (the edge stays an edge).
+                if e.target.as_deref() == Some(e.source.as_str()) {
+                    continue;
+                }
                 let (near, far) = match (target, e.target.as_deref()) {
                     (true, Some(t)) => (e.source.as_str(), t),
                     (false, Some(t)) => (t, e.source.as_str()),
@@ -248,11 +264,21 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         .filter(|n| kept(n) && !group_nodes.contains(n.id.as_str()))
         .collect();
     let member_ids: BTreeSet<&str> = members.iter().map(|n| n.id.as_str()).collect();
+    let dropped = dropped_of(
+        graph,
+        &definition,
+        &resolved,
+        &kept,
+        &values,
+        &group_nodes,
+        &member_ids,
+    );
 
     // The places of every member: the product of its values per step, the first step varying slowest.
     let mut steps_of: BTreeMap<String, Vec<GroupStep>> = BTreeMap::new();
     let mut others: BTreeMap<String, Vec<Vec<GroupStep>>> = BTreeMap::new();
     let mut tree: BTreeMap<String, Value> = BTreeMap::new();
+    let mut boxes = 0u64;
     for member in &members {
         let per_step: Vec<Vec<(String, String, Option<&str>)>> = definition
             .steps
@@ -271,6 +297,17 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
             .collect();
         if per_step.is_empty() {
             continue;
+        }
+        // References multiply: a place for each combination of the member's values (checked before they are made).
+        boxes = boxes.saturating_add(
+            per_step
+                .iter()
+                .fold(1u64, |n, step| n.saturating_mul(step.len() as u64)),
+        );
+        if boxes > MAX_BOXES as u64 {
+            return Err(format!(
+                "The lens would draw more than {MAX_BOXES} boxes: a node in several groups has a reference in each, and the references of the members so far are more than {MAX_BOXES}. The most a lens view draws is {MAX_BOXES}; narrow it with a filter, or group by fewer relations"
+            ));
         }
         let mut paths: Vec<Vec<GroupStep>> = Vec::new();
         let mut index = vec![0usize; per_step.len()];
@@ -313,6 +350,26 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         }
     }
 
+    // A group's id must not be a member's id, nor one the engine keeps for its own groups.
+    for (id, group) in &tree {
+        if let Some(node) = by_id
+            .get(id.as_str())
+            .filter(|n| member_ids.contains(n.id.as_str()))
+        {
+            return Err(format!(
+                "The lens's group {id} ({}) has the same id as the node {id} (kind {}, label {}) and collides with it: a group id and a node id must differ",
+                group["label"], node.kind, node.label
+            ));
+        }
+        if let Some(prefix) = ["group:", "community:", "rest:", "ref:"]
+            .iter()
+            .find(|p| id.starts_with(**p))
+        {
+            return Err(format!(
+                "The lens's group {id} starts with {prefix}, which the engine keeps for its own ids: the node {id} cannot be a group of the lens"
+            ));
+        }
+    }
     // The derived graph: the members and the edges between them, then the groups and references.
     let mut base = graph.shell();
     // The lens's groups are the only containment of its drawing: a member's own container is not kept (`by: "containment"`, which
@@ -333,35 +390,89 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         })
         .map(|e| (*e).clone())
         .collect();
-    let (derived, _) = with_group_references(&base, &steps_of, &others, false, false)?;
+    let (derived, _) = with_group_references(&base, &steps_of, &others, false, false)
+        .map_err(|e| format!("The lens cannot be drawn: {e}"))?;
     let groups: Vec<Value> = tree.into_values().collect();
+    // The signature covers everything that is drawn (ids, kinds, labels, shapes, parents, edges with their weights), so a renamed
+    // node is a changed lens.
     let text = format!(
-        "{}{}{}",
+        "{}{:?}{:?}{dropped}",
         serde_json::to_string(&groups).unwrap_or_default(),
-        derived
-            .nodes
-            .iter()
-            .map(|n| format!("{}>{:?}", n.id, n.parent_id))
-            .collect::<Vec<_>>()
-            .join(","),
-        derived
-            .edges
-            .iter()
-            .map(|e| format!("{}:{}>{:?}", e.id, e.source, e.target))
-            .collect::<Vec<_>>()
-            .join(",")
+        derived.nodes,
+        derived.edges
     );
     Ok(Resolved {
         derived,
         groups,
+        dropped,
         signature: arqlet_model::ids::hash_id(&text),
     })
+}
+
+/// The most boxes (members, groups and references) a lens view draws; a lens that would draw more is refused.
+pub const MAX_BOXES: usize = 200_000;
+
+/// What the lens leaves out, counted by reason (the answer's `dropped`), never silent. `nodes`: those the filter drops, and group
+/// nodes whose own places in other steps are not drawn. `edges`: those unresolved, those of a grouping relation (they are the
+/// containment), those of a filtered kind, and those with an end that is not a member (a group node or a filtered node).
+fn dropped_of(
+    graph: &Graph,
+    definition: &Definition,
+    resolved: &[&Edge],
+    kept: &dyn Fn(&Node) -> bool,
+    values: &[BTreeMap<&str, BTreeSet<&str>>],
+    group_nodes: &BTreeSet<&str>,
+    member_ids: &BTreeSet<&str>,
+) -> Value {
+    let mut nodes: BTreeMap<&str, u64> = BTreeMap::new();
+    for n in &graph.nodes {
+        if !kept(n) && !group_nodes.contains(n.id.as_str()) {
+            *nodes.entry("filtered").or_default() += 1;
+        }
+    }
+    for g in group_nodes {
+        if values.iter().any(|v| v.contains_key(g)) {
+            *nodes
+                .entry("group node: its own places in other steps are not drawn")
+                .or_default() += 1;
+        }
+    }
+    let relations: BTreeSet<&str> = definition
+        .steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Relation(kind, _) => Some(kind.as_str()),
+            Step::Kind => None,
+        })
+        .collect();
+    let mut edges: BTreeMap<&str, u64> = BTreeMap::new();
+    let unresolved = graph.edges.len() - resolved.len();
+    if unresolved > 0 {
+        edges.insert("unresolved", unresolved as u64);
+    }
+    for e in resolved {
+        let target = e.target.as_deref().unwrap_or_default();
+        let reason = if relations.contains(e.kind.as_str())
+            && (group_nodes.contains(e.source.as_str()) || group_nodes.contains(target))
+        {
+            "grouping relation"
+        } else if definition.filter.edge_kinds.contains(&e.kind) {
+            "edge kind filtered"
+        } else if !member_ids.contains(e.source.as_str()) || !member_ids.contains(target) {
+            "an end is not a member"
+        } else {
+            continue;
+        };
+        *edges.entry(reason).or_default() += 1;
+    }
+    json!({"nodes": nodes, "edges": edges})
 }
 
 /// A lens view: the layered snapshot of the derived graph, with what the answer lists besides the scene.
 pub struct LensView {
     pub(crate) snapshot: Snapshot,
     pub(crate) groups: Vec<Value>,
+    pub(crate) dropped: Value,
     pub(crate) signature: u64,
     pub(crate) lens_version: u64,
     /// The source revision this view was derived at (a session's).
@@ -414,6 +525,7 @@ pub(crate) fn view_of(
     Ok(LensView {
         snapshot: lay_out(&resolved)?,
         groups: resolved.groups,
+        dropped: resolved.dropped,
         signature: resolved.signature,
         lens_version,
         source_revision,
@@ -593,7 +705,7 @@ fn references_of(snapshot: &Snapshot) -> Vec<Value> {
 /// kept. `groups` is the view's own list (a stateless toggle has none to give).
 pub(crate) fn answer(
     snapshot: &Snapshot,
-    groups: Option<&[Value]>,
+    parts: Option<(&[Value], &Value)>,
     revision: u64,
     lens_version: u64,
     report: Option<Report>,
@@ -610,8 +722,9 @@ pub(crate) fn answer(
         json!({"strategy": "layered", "as": "containers", "form": "layered"}),
     );
     out.insert("collapsedIds".into(), json!(snapshot.collapsed_ids));
-    if let Some(groups) = groups {
+    if let Some((groups, dropped)) = parts {
         out.insert("groups".into(), json!(groups));
+        out.insert("dropped".into(), dropped.clone());
     }
     out.insert("references".into(), json!(references_of(snapshot)));
     if let Some(r) = report {
@@ -656,6 +769,14 @@ pub(crate) fn lens_of(v: &Value, known: Option<&BTreeMap<String, Value>>) -> Res
     }
 }
 
+/// Whether a snapshot is one this operation made: it has the options the lens sets (`import_options`). A host's own snapshot is not.
+fn is_lens_snapshot(snapshot: &Snapshot) -> bool {
+    let options = serde_json::to_value(&snapshot.options).unwrap_or_default();
+    options["liftEdges"] == json!(true)
+        && options["liftEdgesFrom"] == json!(0)
+        && options.get("levelOfDetail").is_some_and(Value::is_object)
+}
+
 /// The stateless operation: `{op: "lens", graph, lens}` opens a lens view of the graph and answers with its snapshot;
 /// `{op: "lens", snapshot, toggle}` toggles a group of such a snapshot. Stale `revision` or `layoutVersion` is refused naming both.
 pub(crate) fn lens_response(v: &Value) -> Value {
@@ -679,12 +800,25 @@ pub(crate) fn lens_response(v: &Value) -> Value {
                     snapshot.layout_version
                 ));
             }
+            // The stateless form has no lens view to count versions: its lens version is always 1.
+            if let Some(l) = named(v, "lensVersion").filter(|l| *l != 1) {
+                return Err(format!(
+                    "Stale lens request: lensVersion {l}, the lens is at lensVersion 1"
+                ));
+            }
+            if !is_lens_snapshot(&snapshot) {
+                return Err(
+                    "The snapshot is not a lens snapshot (the answer of the lens operation): it lacks the options the lens sets (liftEdges, liftEdgesFrom 0, levelOfDetail)"
+                        .into(),
+                );
+            }
             let (carry, tolerance) = carry_of(v)?;
             let view = LensView {
                 lens_version: 1,
                 source_revision: snapshot.revision,
                 signature: 0,
                 groups: Vec::new(),
+                dropped: Value::Null,
                 snapshot,
             };
             let (after, report) = toggle(&view, id, carry, tolerance)?;
@@ -695,7 +829,7 @@ pub(crate) fn lens_response(v: &Value) -> Value {
         let view = open(&graph, &def, 1, 1)?;
         answer(
             &view.snapshot,
-            Some(&view.groups),
+            Some((&view.groups, &view.dropped)),
             view.snapshot.revision,
             1,
             None,

@@ -1,4 +1,237 @@
 {
+ "byEmployee": {
+  "collapse": {
+   "none:0": {
+    "closed": [
+     "none:0"
+    ],
+    "edges": [
+     {
+      "source": "p1",
+      "target": "none:0",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "none:0": 4
+    }
+   },
+   "p1": {
+    "closed": [
+     "p1"
+    ],
+    "edges": [
+     {
+      "source": "p1",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "p1": 2
+    }
+   },
+   "p2": {
+    "closed": [
+     "p2"
+    ],
+    "edges": [
+     {
+      "source": "p1",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "p2": 1
+    }
+   },
+   "p3": {
+    "closed": [
+     "p3"
+    ],
+    "edges": [
+     {
+      "source": "p1",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "p3": 1
+    }
+   },
+   "p5": {
+    "closed": [
+     "p5"
+    ],
+    "edges": [
+     {
+      "source": "p1",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "p5": 2
+    }
+   }
+  },
+  "dropped": {
+   "edges": {
+    "an end is not a member": 10,
+    "grouping relation": 6,
+    "unresolved": 2
+   },
+   "nodes": {}
+  },
+  "edges": [
+   {
+    "id": "l1",
+    "source": "i1",
+    "target": "c1"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
+  "groups": [
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "p1",
+    "label": "Ada",
+    "of": "p1",
+    "parent": null
+   },
+   {
+    "id": "p2",
+    "label": "Ben",
+    "of": "p2",
+    "parent": null
+   },
+   {
+    "id": "p3",
+    "label": "Cleo",
+    "of": "p3",
+    "parent": null
+   },
+   {
+    "id": "p5",
+    "label": "Eve",
+    "of": "p5",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": {
+      "container": "source",
+      "relation": "worksAt"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "a1",
+   "a2",
+   "c1",
+   "i1",
+   "i2",
+   "inst/3:b\\c",
+   "p4"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "p1",
+     "target": "none:0",
+     "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "a1": [
+    "none:0"
+   ],
+   "a2": [
+    "none:0"
+   ],
+   "c1": [
+    "none:0"
+   ],
+   "i1": [
+    "p1",
+    "p2",
+    "p5"
+   ],
+   "i2": [
+    "p1",
+    "p3"
+   ],
+   "inst/3:b\\c": [
+    "p5"
+   ],
+   "p4": [
+    "none:0"
+   ]
+  },
+  "references": [
+   {
+    "group": "p2",
+    "id": "ref:p2:i1",
+    "of": "i1"
+   },
+   {
+    "group": "p3",
+    "id": "ref:p3:i2",
+    "of": "i2"
+   },
+   {
+    "group": "p5",
+    "id": "ref:p5:i1",
+    "of": "i1"
+   }
+  ]
+ },
  "byInstitution": {
   "collapse": {
    "i1": {
@@ -25,10 +258,15 @@
       "source": "p3",
       "target": "p3",
       "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
      }
     ],
     "hiddenCount": {
-     "i1": 2
+     "i1": 3
     }
    },
    "i2": {
@@ -60,10 +298,60 @@
       "source": "p2",
       "target": "p1",
       "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
      }
     ],
     "hiddenCount": {
      "i2": 2
+    }
+   },
+   "inst/3:b\\c": {
+    "closed": [
+     "inst/3:b\\c"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "inst/3:b\\c": 1
     }
    },
    "none:0": {
@@ -103,8 +391,18 @@
      }
     ],
     "hiddenCount": {
-     "none:0": 1
+     "none:0": 2
     }
+   }
+  },
+  "dropped": {
+   "edges": {
+    "an end is not a member": 4,
+    "grouping relation": 6,
+    "unresolved": 2
+   },
+   "nodes": {
+    "filtered": 2
    }
   },
   "edges": [
@@ -142,6 +440,11 @@
     "id": "k7",
     "source": "p2",
     "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
    }
   ],
   "groups": [
@@ -155,6 +458,12 @@
     "id": "i2",
     "label": "Beta University",
     "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
     "parent": null
    },
    {
@@ -184,10 +493,12 @@
    }
   },
   "members": [
+   "c1",
    "p1",
    "p2",
    "p3",
-   "p4"
+   "p4",
+   "p5"
   ],
   "open": {
    "closed": [],
@@ -221,11 +532,19 @@
      "source": "p3",
      "target": "p3",
      "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
     }
    ],
    "hiddenCount": {}
   },
   "places": {
+   "c1": [
+    "none:0"
+   ],
    "p1": [
     "i1",
     "i2"
@@ -238,6 +557,10 @@
    ],
    "p4": [
     "none:0"
+   ],
+   "p5": [
+    "i1",
+    "inst/3:b\\c"
    ]
   },
   "references": [
@@ -245,6 +568,11 @@
     "group": "i2",
     "id": "ref:i2:p1",
     "of": "p1"
+   },
+   {
+    "group": "inst/3:b\\c",
+    "id": "ref:inst/3\\:b\\\\c:p5",
+    "of": "p5"
    }
   ]
  },
@@ -274,10 +602,15 @@
       "source": "p3",
       "target": "p3",
       "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
      }
     ],
     "hiddenCount": {
-     "i1": 2
+     "i1": 3
     }
    },
    "i2": {
@@ -309,10 +642,60 @@
       "source": "none:0",
       "target": "i1",
       "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
      }
     ],
     "hiddenCount": {
      "i2": 2
+    }
+   },
+   "inst/3:b\\c": {
+    "closed": [
+     "inst/3:b\\c"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i1/a1",
+      "target": "i1/a2",
+      "weight": 2
+     },
+     {
+      "source": "i1/a2",
+      "target": "i1/a1",
+      "weight": 1
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "inst/3:b\\c": 1
     }
    },
    "none:0": {
@@ -356,6 +739,14 @@
     }
    }
   },
+  "dropped": {
+   "edges": {
+    "an end is not a member": 2,
+    "grouping relation": 8,
+    "unresolved": 2
+   },
+   "nodes": {}
+  },
   "edges": [
    {
     "id": "k1",
@@ -391,6 +782,11 @@
     "id": "k7",
     "source": "p2",
     "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
    }
   ],
   "groups": [
@@ -413,6 +809,12 @@
     "parent": "i1"
    },
    {
+    "id": "i1/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "i1"
+   },
+   {
     "id": "i2",
     "label": "Beta University",
     "of": "i2",
@@ -429,6 +831,18 @@
     "label": "No group",
     "of": null,
     "parent": "i2"
+   },
+   {
+    "id": "inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
+    "parent": null
+   },
+   {
+    "id": "inst/3:b\\c/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "inst/3:b\\c"
    },
    {
     "id": "none:0",
@@ -464,10 +878,12 @@
    }
   },
   "members": [
+   "c1",
    "p1",
    "p2",
    "p3",
-   "p4"
+   "p4",
+   "p5"
   ],
   "open": {
    "closed": [],
@@ -501,11 +917,19 @@
      "source": "p3",
      "target": "p3",
      "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
     }
    ],
    "hiddenCount": {}
   },
   "places": {
+   "c1": [
+    "none:0/none:1"
+   ],
    "p1": [
     "i1/a1",
     "i2/a1"
@@ -518,6 +942,10 @@
    ],
    "p4": [
     "none:0/none:1"
+   ],
+   "p5": [
+    "i1/none:1",
+    "inst/3:b\\c/none:1"
    ]
   },
   "references": [
@@ -525,6 +953,11 @@
     "group": "i2/a1",
     "id": "ref:i2/a1:p1",
     "of": "p1"
+   },
+   {
+    "group": "inst/3:b\\c/none:1",
+    "id": "ref:inst/3\\:b\\\\c/none\\:1:p5",
+    "of": "p5"
    }
   ]
  },
@@ -534,18 +967,45 @@
     "closed": [
      "i1"
     ],
-    "edges": [],
+    "edges": [
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
     "hiddenCount": {
-     "i1": 2
+     "i1": 3
     }
    },
    "i2": {
     "closed": [
      "i2"
     ],
-    "edges": [],
+    "edges": [
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
     "hiddenCount": {
      "i2": 2
+    }
+   },
+   "inst/3:b\\c": {
+    "closed": [
+     "inst/3:b\\c"
+    ],
+    "edges": [
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "inst/3:b\\c": 1
     }
    },
    "none:0": {
@@ -554,11 +1014,28 @@
     ],
     "edges": [],
     "hiddenCount": {
-     "none:0": 1
+     "none:0": 2
     }
    }
   },
-  "edges": [],
+  "dropped": {
+   "edges": {
+    "an end is not a member": 4,
+    "edge kind filtered": 7,
+    "grouping relation": 6,
+    "unresolved": 2
+   },
+   "nodes": {
+    "filtered": 2
+   }
+  },
+  "edges": [
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
   "groups": [
    {
     "id": "i1",
@@ -570,6 +1047,12 @@
     "id": "i2",
     "label": "Beta University",
     "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
     "parent": null
    },
    {
@@ -602,17 +1085,28 @@
    }
   },
   "members": [
+   "c1",
    "p1",
    "p2",
    "p3",
-   "p4"
+   "p4",
+   "p5"
   ],
   "open": {
    "closed": [],
-   "edges": [],
+   "edges": [
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
+    }
+   ],
    "hiddenCount": {}
   },
   "places": {
+   "c1": [
+    "none:0"
+   ],
    "p1": [
     "i1",
     "i2"
@@ -625,6 +1119,10 @@
    ],
    "p4": [
     "none:0"
+   ],
+   "p5": [
+    "i1",
+    "inst/3:b\\c"
    ]
   },
   "references": [
@@ -632,6 +1130,11 @@
     "group": "i2",
     "id": "ref:i2:p1",
     "of": "p1"
+   },
+   {
+    "group": "inst/3:b\\c",
+    "id": "ref:inst/3\\:b\\\\c:p5",
+    "of": "p5"
    }
   ]
  },
@@ -643,6 +1146,11 @@
     ],
     "edges": [
      {
+      "source": "kind:institution",
+      "target": "kind:city",
+      "weight": 1
+     },
+     {
       "source": "kind:person",
       "target": "kind:award",
       "weight": 2
@@ -650,7 +1158,7 @@
      {
       "source": "kind:person",
       "target": "kind:institution",
-      "weight": 4
+      "weight": 7
      },
      {
       "source": "p1",
@@ -681,10 +1189,75 @@
       "source": "p4",
       "target": "p1",
       "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
      }
     ],
     "hiddenCount": {
      "kind:award": 2
+    }
+   },
+   "kind:city": {
+    "closed": [
+     "kind:city"
+    ],
+    "edges": [
+     {
+      "source": "kind:institution",
+      "target": "kind:city",
+      "weight": 1
+     },
+     {
+      "source": "kind:person",
+      "target": "kind:award",
+      "weight": 2
+     },
+     {
+      "source": "kind:person",
+      "target": "kind:institution",
+      "weight": 7
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p2",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "kind:city": 1
     }
    },
    "kind:institution": {
@@ -693,6 +1266,11 @@
     ],
     "edges": [
      {
+      "source": "kind:institution",
+      "target": "kind:city",
+      "weight": 1
+     },
+     {
       "source": "kind:person",
       "target": "kind:award",
       "weight": 2
@@ -700,7 +1278,7 @@
      {
       "source": "kind:person",
       "target": "kind:institution",
-      "weight": 4
+      "weight": 7
      },
      {
       "source": "p1",
@@ -731,10 +1309,15 @@
       "source": "p4",
       "target": "p1",
       "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
      }
     ],
     "hiddenCount": {
-     "kind:institution": 2
+     "kind:institution": 3
     }
    },
    "kind:person": {
@@ -743,6 +1326,11 @@
     ],
     "edges": [
      {
+      "source": "kind:institution",
+      "target": "kind:city",
+      "weight": 1
+     },
+     {
       "source": "kind:person",
       "target": "kind:award",
       "weight": 2
@@ -750,13 +1338,19 @@
      {
       "source": "kind:person",
       "target": "kind:institution",
-      "weight": 4
+      "weight": 7
      }
     ],
     "hiddenCount": {
-     "kind:person": 4
+     "kind:person": 5
     }
    }
+  },
+  "dropped": {
+   "edges": {
+    "unresolved": 2
+   },
+   "nodes": {}
   },
   "edges": [
    {
@@ -823,12 +1417,43 @@
     "id": "k7",
     "source": "p2",
     "target": "p3"
+   },
+   {
+    "id": "w5",
+    "source": "p5",
+    "target": "i1"
+   },
+   {
+    "id": "w6",
+    "source": "p5",
+    "target": "inst/3:b\\c"
+   },
+   {
+    "id": "l1",
+    "source": "i1",
+    "target": "c1"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   },
+   {
+    "id": "y1",
+    "source": "p2",
+    "target": "i1"
    }
   ],
   "groups": [
    {
     "id": "kind:award",
     "label": "award",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "kind:city",
+    "label": "city",
     "of": null,
     "parent": null
    },
@@ -859,16 +1484,24 @@
   "members": [
    "a1",
    "a2",
+   "c1",
    "i1",
    "i2",
+   "inst/3:b\\c",
    "p1",
    "p2",
    "p3",
-   "p4"
+   "p4",
+   "p5"
   ],
   "open": {
    "closed": [],
    "edges": [
+    {
+     "source": "kind:institution",
+     "target": "kind:city",
+     "weight": 1
+    },
     {
      "source": "kind:person",
      "target": "kind:award",
@@ -877,7 +1510,7 @@
     {
      "source": "kind:person",
      "target": "kind:institution",
-     "weight": 4
+     "weight": 7
     },
     {
      "source": "p1",
@@ -908,6 +1541,11 @@
      "source": "p4",
      "target": "p1",
      "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
     }
    ],
    "hiddenCount": {}
@@ -919,10 +1557,16 @@
    "a2": [
     "kind:award"
    ],
+   "c1": [
+    "kind:city"
+   ],
    "i1": [
     "kind:institution"
    ],
    "i2": [
+    "kind:institution"
+   ],
+   "inst/3:b\\c": [
     "kind:institution"
    ],
    "p1": [
@@ -936,20 +1580,78 @@
    ],
    "p4": [
     "kind:person"
+   ],
+   "p5": [
+    "kind:person"
    ]
   },
   "references": []
  },
  "byKindThenInstitution": {
   "collapse": {
+   "kind:city": {
+    "closed": [
+     "kind:city"
+    ],
+    "edges": [
+     {
+      "source": "kind:person/i1",
+      "target": "kind:person/i2",
+      "weight": 1
+     },
+     {
+      "source": "kind:person/i2",
+      "target": "kind:person/none:1",
+      "weight": 1
+     },
+     {
+      "source": "kind:person/none:1",
+      "target": "kind:person/i1",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "kind:city": 1
+    }
+   },
    "kind:person": {
     "closed": [
      "kind:person"
     ],
     "edges": [],
     "hiddenCount": {
-     "kind:person": 3
+     "kind:person": 4
     }
+   }
+  },
+  "dropped": {
+   "edges": {
+    "an end is not a member": 4,
+    "grouping relation": 6,
+    "unresolved": 2
+   },
+   "nodes": {
+    "filtered": 2
    }
   },
   "edges": [
@@ -987,9 +1689,26 @@
     "id": "k7",
     "source": "p2",
     "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
    }
   ],
   "groups": [
+   {
+    "id": "kind:city",
+    "label": "city",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "kind:city/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "kind:city"
+   },
    {
     "id": "kind:person",
     "label": "person",
@@ -1006,6 +1725,12 @@
     "id": "kind:person/i2",
     "label": "Beta University",
     "of": "i2",
+    "parent": "kind:person"
+   },
+   {
+    "id": "kind:person/inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
     "parent": "kind:person"
    },
    {
@@ -1038,10 +1763,12 @@
    }
   },
   "members": [
+   "c1",
    "p1",
    "p2",
    "p3",
-   "p4"
+   "p4",
+   "p5"
   ],
   "open": {
    "closed": [],
@@ -1075,11 +1802,19 @@
      "source": "p3",
      "target": "p3",
      "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
     }
    ],
    "hiddenCount": {}
   },
   "places": {
+   "c1": [
+    "kind:city/none:1"
+   ],
    "p1": [
     "kind:person/i1",
     "kind:person/i2"
@@ -1092,6 +1827,10 @@
    ],
    "p4": [
     "kind:person/none:1"
+   ],
+   "p5": [
+    "kind:person/i1",
+    "kind:person/inst/3:b\\c"
    ]
   },
   "references": [
@@ -1099,6 +1838,933 @@
     "group": "kind:person/i2",
     "id": "ref:kind\\:person/i2:p1",
     "of": "p1"
+   },
+   {
+    "group": "kind:person/inst/3:b\\c",
+    "id": "ref:kind\\:person/inst/3\\:b\\\\c:p5",
+    "of": "p5"
+   }
+  ]
+ },
+ "institutionThenCity": {
+  "collapse": {
+   "i1": {
+    "closed": [
+     "i1"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i1",
+      "target": "none:0",
+      "weight": 2
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "i1": 1
+    }
+   },
+   "i2": {
+    "closed": [
+     "i2"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i1",
+      "target": "none:0",
+      "weight": 2
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "i2": 1
+    }
+   },
+   "inst/3:b\\c": {
+    "closed": [
+     "inst/3:b\\c"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i1",
+      "target": "none:0",
+      "weight": 2
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "inst/3:b\\c": 1
+    }
+   },
+   "none:0": {
+    "closed": [
+     "none:0"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i1",
+      "target": "none:0",
+      "weight": 2
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "none:0": 1
+    }
+   }
+  },
+  "dropped": {
+   "edges": {
+    "an end is not a member": 1,
+    "grouping relation": 7,
+    "unresolved": 2
+   },
+   "nodes": {
+    "group node: its own places in other steps are not drawn": 1
+   }
+  },
+  "edges": [
+   {
+    "id": "x1",
+    "source": "p1",
+    "target": "a1"
+   },
+   {
+    "id": "x2",
+    "source": "p2",
+    "target": "a2"
+   },
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
+  "groups": [
+   {
+    "id": "i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": null
+   },
+   {
+    "id": "i1/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "i1"
+   },
+   {
+    "id": "i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "i2/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "i2"
+   },
+   {
+    "id": "inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
+    "parent": null
+   },
+   {
+    "id": "inst/3:b\\c/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "inst/3:b\\c"
+   },
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "none:0/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "none:0"
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    },
+    {
+     "by": {
+      "container": "target",
+      "relation": "locatedIn"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "a1",
+   "a2",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "i1",
+     "target": "i2",
+     "weight": 1
+    },
+    {
+     "source": "i1",
+     "target": "none:0",
+     "weight": 2
+    },
+    {
+     "source": "i2",
+     "target": "none:0",
+     "weight": 1
+    },
+    {
+     "source": "none:0",
+     "target": "i1",
+     "weight": 1
+    },
+    {
+     "source": "p1",
+     "target": "p2",
+     "weight": 2
+    },
+    {
+     "source": "p2",
+     "target": "p1",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p3",
+     "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "a1": [
+    "none:0/none:1"
+   ],
+   "a2": [
+    "none:0/none:1"
+   ],
+   "p1": [
+    "i1/none:1",
+    "i2/none:1"
+   ],
+   "p2": [
+    "i1/none:1"
+   ],
+   "p3": [
+    "i2/none:1"
+   ],
+   "p4": [
+    "none:0/none:1"
+   ],
+   "p5": [
+    "i1/none:1",
+    "inst/3:b\\c/none:1"
+   ]
+  },
+  "references": [
+   {
+    "group": "i2/none:1",
+    "id": "ref:i2/none\\:1:p1",
+    "of": "p1"
+   },
+   {
+    "group": "inst/3:b\\c/none:1",
+    "id": "ref:inst/3\\:b\\\\c/none\\:1:p5",
+    "of": "p5"
+   }
+  ]
+ },
+ "selfRelation": {
+  "collapse": {
+   "none:0": {
+    "closed": [
+     "none:0"
+    ],
+    "edges": [],
+    "hiddenCount": {
+     "none:0": 11
+    }
+   }
+  },
+  "dropped": {
+   "edges": {
+    "unresolved": 2
+   },
+   "nodes": {}
+  },
+  "edges": [
+   {
+    "id": "w1",
+    "source": "p1",
+    "target": "i1"
+   },
+   {
+    "id": "w2",
+    "source": "p1",
+    "target": "i2"
+   },
+   {
+    "id": "w3",
+    "source": "p2",
+    "target": "i1"
+   },
+   {
+    "id": "w4",
+    "source": "p3",
+    "target": "i2"
+   },
+   {
+    "id": "x1",
+    "source": "p1",
+    "target": "a1"
+   },
+   {
+    "id": "x2",
+    "source": "p2",
+    "target": "a2"
+   },
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "w5",
+    "source": "p5",
+    "target": "i1"
+   },
+   {
+    "id": "w6",
+    "source": "p5",
+    "target": "inst/3:b\\c"
+   },
+   {
+    "id": "l1",
+    "source": "i1",
+    "target": "c1"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   },
+   {
+    "id": "y1",
+    "source": "p2",
+    "target": "i1"
+   }
+  ],
+  "groups": [
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "mentors"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "a1",
+   "a2",
+   "c1",
+   "i1",
+   "i2",
+   "inst/3:b\\c",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "i1",
+     "target": "c1",
+     "weight": 1
+    },
+    {
+     "source": "p1",
+     "target": "a1",
+     "weight": 1
+    },
+    {
+     "source": "p1",
+     "target": "i1",
+     "weight": 1
+    },
+    {
+     "source": "p1",
+     "target": "i2",
+     "weight": 1
+    },
+    {
+     "source": "p1",
+     "target": "p2",
+     "weight": 2
+    },
+    {
+     "source": "p2",
+     "target": "a2",
+     "weight": 1
+    },
+    {
+     "source": "p2",
+     "target": "i1",
+     "weight": 2
+    },
+    {
+     "source": "p2",
+     "target": "p1",
+     "weight": 1
+    },
+    {
+     "source": "p2",
+     "target": "p3",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "i2",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p3",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p4",
+     "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p1",
+     "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
+    },
+    {
+     "source": "p5",
+     "target": "i1",
+     "weight": 1
+    },
+    {
+     "source": "p5",
+     "target": "inst/3:b\\c",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "a1": [
+    "none:0"
+   ],
+   "a2": [
+    "none:0"
+   ],
+   "c1": [
+    "none:0"
+   ],
+   "i1": [
+    "none:0"
+   ],
+   "i2": [
+    "none:0"
+   ],
+   "inst/3:b\\c": [
+    "none:0"
+   ],
+   "p1": [
+    "none:0"
+   ],
+   "p2": [
+    "none:0"
+   ],
+   "p3": [
+    "none:0"
+   ],
+   "p4": [
+    "none:0"
+   ],
+   "p5": [
+    "none:0"
+   ]
+  },
+  "references": []
+ },
+ "threeLevels": {
+  "collapse": {
+   "kind:person": {
+    "closed": [
+     "kind:person"
+    ],
+    "edges": [],
+    "hiddenCount": {
+     "kind:person": 4
+    }
+   }
+  },
+  "dropped": {
+   "edges": {
+    "an end is not a member": 2,
+    "grouping relation": 8,
+    "unresolved": 2
+   },
+   "nodes": {
+    "filtered": 1
+   }
+  },
+  "edges": [
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
+  "groups": [
+   {
+    "id": "kind:person",
+    "label": "person",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "kind:person/i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": "kind:person"
+   },
+   {
+    "id": "kind:person/i1/a1",
+    "label": "Gold Medal",
+    "of": "a1",
+    "parent": "kind:person/i1"
+   },
+   {
+    "id": "kind:person/i1/a2",
+    "label": "Silver Medal",
+    "of": "a2",
+    "parent": "kind:person/i1"
+   },
+   {
+    "id": "kind:person/i1/none:2",
+    "label": "No group",
+    "of": null,
+    "parent": "kind:person/i1"
+   },
+   {
+    "id": "kind:person/i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": "kind:person"
+   },
+   {
+    "id": "kind:person/i2/a1",
+    "label": "Gold Medal",
+    "of": "a1",
+    "parent": "kind:person/i2"
+   },
+   {
+    "id": "kind:person/i2/none:2",
+    "label": "No group",
+    "of": null,
+    "parent": "kind:person/i2"
+   },
+   {
+    "id": "kind:person/inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
+    "parent": "kind:person"
+   },
+   {
+    "id": "kind:person/inst/3:b\\c/none:2",
+    "label": "No group",
+    "of": null,
+    "parent": "kind:person/inst/3:b\\c"
+   },
+   {
+    "id": "kind:person/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "kind:person"
+   },
+   {
+    "id": "kind:person/none:1/none:2",
+    "label": "No group",
+    "of": null,
+    "parent": "kind:person/none:1"
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodeKinds": [
+     "city"
+    ]
+   },
+   "grouping": [
+    {
+     "by": "kind"
+    },
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    },
+    {
+     "by": {
+      "container": "target",
+      "relation": "award"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "kind:person/i1",
+     "target": "kind:person/i2",
+     "weight": 1
+    },
+    {
+     "source": "kind:person/i1/a1",
+     "target": "kind:person/i1/a2",
+     "weight": 2
+    },
+    {
+     "source": "kind:person/i1/a2",
+     "target": "kind:person/i1/a1",
+     "weight": 1
+    },
+    {
+     "source": "kind:person/i2",
+     "target": "kind:person/none:1",
+     "weight": 1
+    },
+    {
+     "source": "kind:person/none:1",
+     "target": "kind:person/i1",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p3",
+     "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "p1": [
+    "kind:person/i1/a1",
+    "kind:person/i2/a1"
+   ],
+   "p2": [
+    "kind:person/i1/a2"
+   ],
+   "p3": [
+    "kind:person/i2/none:2"
+   ],
+   "p4": [
+    "kind:person/none:1/none:2"
+   ],
+   "p5": [
+    "kind:person/i1/none:2",
+    "kind:person/inst/3:b\\c/none:2"
+   ]
+  },
+  "references": [
+   {
+    "group": "kind:person/i2/a1",
+    "id": "ref:kind\\:person/i2/a1:p1",
+    "of": "p1"
+   },
+   {
+    "group": "kind:person/inst/3:b\\c/none:2",
+    "id": "ref:kind\\:person/inst/3\\:b\\\\c/none\\:2:p5",
+    "of": "p5"
    }
   ]
  }

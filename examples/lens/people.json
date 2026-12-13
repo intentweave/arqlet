@@ -1,27 +1,180 @@
 {
-  "nodes": [
-    {"id": "p1", "kind": "person", "label": "Ada"},
-    {"id": "p2", "kind": "person", "label": "Ben"},
-    {"id": "p3", "kind": "person", "label": "Cleo"},
-    {"id": "p4", "kind": "person", "label": "Dev"},
-    {"id": "i1", "kind": "institution", "label": "Acme Lab"},
-    {"id": "i2", "kind": "institution", "label": "Beta University"},
-    {"id": "a1", "kind": "award", "label": "Gold Medal"},
-    {"id": "a2", "kind": "award", "label": "Silver Medal"}
-  ],
-  "edges": [
-    {"id": "w1", "kind": "worksAt", "source": "p1", "target": "i1"},
-    {"id": "w2", "kind": "worksAt", "source": "p1", "target": "i2"},
-    {"id": "w3", "kind": "worksAt", "source": "p2", "target": "i1"},
-    {"id": "w4", "kind": "worksAt", "source": "p3", "target": "i2"},
-    {"id": "x1", "kind": "award", "source": "p1", "target": "a1"},
-    {"id": "x2", "kind": "award", "source": "p2", "target": "a2"},
-    {"id": "k1", "kind": "knows", "source": "p1", "target": "p2"},
-    {"id": "k2", "kind": "knows", "source": "p2", "target": "p1"},
-    {"id": "k3", "kind": "knows", "source": "p1", "target": "p2"},
-    {"id": "k4", "kind": "knows", "source": "p3", "target": "p3"},
-    {"id": "k5", "kind": "knows", "source": "p3", "target": "p4"},
-    {"id": "k6", "kind": "knows", "source": "p4", "target": "p1"},
-    {"id": "k7", "kind": "knows", "source": "p2", "target": "p3"}
-  ]
+ "nodes": [
+  {
+   "id": "p1",
+   "kind": "person",
+   "label": "Ada"
+  },
+  {
+   "id": "p2",
+   "kind": "person",
+   "label": "Ben"
+  },
+  {
+   "id": "p3",
+   "kind": "person",
+   "label": "Cleo"
+  },
+  {
+   "id": "p4",
+   "kind": "person",
+   "label": "Dev"
+  },
+  {
+   "id": "i1",
+   "kind": "institution",
+   "label": "Acme Lab"
+  },
+  {
+   "id": "i2",
+   "kind": "institution",
+   "label": "Beta University"
+  },
+  {
+   "id": "a1",
+   "kind": "award",
+   "label": "Gold Medal"
+  },
+  {
+   "id": "a2",
+   "kind": "award",
+   "label": "Silver Medal"
+  },
+  {
+   "id": "p5",
+   "kind": "person",
+   "label": "Eve"
+  },
+  {
+   "id": "inst/3:b\\c",
+   "kind": "institution",
+   "label": "Odd Institute"
+  },
+  {
+   "id": "c1",
+   "kind": "city",
+   "label": "Zurich"
+  }
+ ],
+ "edges": [
+  {
+   "id": "w1",
+   "kind": "worksAt",
+   "source": "p1",
+   "target": "i1"
+  },
+  {
+   "id": "w2",
+   "kind": "worksAt",
+   "source": "p1",
+   "target": "i2"
+  },
+  {
+   "id": "w3",
+   "kind": "worksAt",
+   "source": "p2",
+   "target": "i1"
+  },
+  {
+   "id": "w4",
+   "kind": "worksAt",
+   "source": "p3",
+   "target": "i2"
+  },
+  {
+   "id": "x1",
+   "kind": "award",
+   "source": "p1",
+   "target": "a1"
+  },
+  {
+   "id": "x2",
+   "kind": "award",
+   "source": "p2",
+   "target": "a2"
+  },
+  {
+   "id": "k1",
+   "kind": "knows",
+   "source": "p1",
+   "target": "p2"
+  },
+  {
+   "id": "k2",
+   "kind": "knows",
+   "source": "p2",
+   "target": "p1"
+  },
+  {
+   "id": "k3",
+   "kind": "knows",
+   "source": "p1",
+   "target": "p2"
+  },
+  {
+   "id": "k4",
+   "kind": "knows",
+   "source": "p3",
+   "target": "p3"
+  },
+  {
+   "id": "k5",
+   "kind": "knows",
+   "source": "p3",
+   "target": "p4"
+  },
+  {
+   "id": "k6",
+   "kind": "knows",
+   "source": "p4",
+   "target": "p1"
+  },
+  {
+   "id": "k7",
+   "kind": "knows",
+   "source": "p2",
+   "target": "p3"
+  },
+  {
+   "id": "w5",
+   "kind": "worksAt",
+   "source": "p5",
+   "target": "i1"
+  },
+  {
+   "id": "w6",
+   "kind": "worksAt",
+   "source": "p5",
+   "target": "inst/3:b\\c"
+  },
+  {
+   "id": "l1",
+   "kind": "locatedIn",
+   "source": "i1",
+   "target": "c1"
+  },
+  {
+   "id": "m1",
+   "kind": "mentors",
+   "source": "p4",
+   "target": "p4"
+  },
+  {
+   "id": "y1",
+   "kind": "likes",
+   "source": "p2",
+   "target": "i1"
+  },
+  {
+   "id": "u1",
+   "kind": "knows",
+   "source": "p1",
+   "target": null
+  },
+  {
+   "id": "u2",
+   "kind": "knows",
+   "source": "p2"
+  }
+ ]
 }

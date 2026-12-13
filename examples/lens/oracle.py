@@ -43,6 +43,13 @@ CASES = {
     "byKind": {"grouping": [{"by": "kind"}], "render": LAYERED},
     "byKindThenInstitution": {"grouping": [{"by": "kind"}, BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": LAYERED},
     "byInstitutionNoKnows": {"grouping": [BY_WORKPLACE], "filter": {"nodeKinds": ["award"], "edgeKinds": ["knows"]}, "render": LAYERED},
+    # the group is the node at the source end of the relation (the employees group the institutions)
+    "byEmployee": {"grouping": [{"by": {"relation": "worksAt", "container": "source"}}], "render": LAYERED},
+    # three levels, and a node that is a group of one step and has a place of its own in the next (the city of an institution)
+    "threeLevels": {"grouping": [{"by": "kind"}, BY_WORKPLACE, BY_AWARD], "filter": {"nodeKinds": ["city"]}, "render": LAYERED},
+    "institutionThenCity": {"grouping": [BY_WORKPLACE, {"by": {"relation": "locatedIn", "container": "target"}}], "render": LAYERED},
+    # a relation of a node to itself groups nothing
+    "selfRelation": {"grouping": [{"by": {"relation": "mentors", "container": "target"}}], "render": LAYERED},
 }
 
 
@@ -62,14 +69,16 @@ def resolve(graph, lens):
     kept = {i for i, n in nodes.items() if n["kind"] not in dropped_kinds and i not in dropped_ids}
     # unresolved edges are excluded before anything else
     edges = [e for e in graph["edges"] if e.get("target") in nodes and e["source"] in nodes]
+    unresolved = [e for e in graph["edges"] if e not in edges]
     steps = lens.get("grouping", [])
+    relations = {s["by"]["relation"] for s in steps if s["by"] != "kind"}
 
     def values(member, step):
         by = step["by"]
         if by == "kind":
             return [(f"kind:{nodes[member]['kind']}", nodes[member]["kind"], None)]
         near, far = ("source", "target") if by["container"] == "target" else ("target", "source")
-        ends = sorted({e[far] for e in edges if e["kind"] == by["relation"] and e[near] == member})
+        ends = sorted({e[far] for e in edges if e["kind"] == by["relation"] and e[near] == member and e["source"] != e["target"]})
         return [(i, nodes[i]["label"], i) for i in ends]
 
     # group nodes: the far ends of a step's relation, seen from the nodes that are kept
@@ -79,6 +88,15 @@ def resolve(graph, lens):
             for member in kept:
                 group_nodes.update(i for i, _, _ in values(member, step))
     members = sorted(kept - group_nodes)
+    # nothing is dropped silently: what the lens leaves out is counted by reason (the answer's `dropped`)
+    dropped = {"nodes": collections.Counter(), "edges": collections.Counter()}
+    for i in nodes:
+        if i not in kept and i not in group_nodes:
+            dropped["nodes"]["filtered"] += 1
+    for g in group_nodes:
+        if g in kept and any(values(g, step) for step in steps if step["by"] != "kind"):
+            dropped["nodes"]["group node: its own places in other steps are not drawn"] += 1
+    dropped["edges"]["unresolved"] += len(unresolved)
 
     groups, places = {}, {}
     for member in members:
@@ -96,8 +114,18 @@ def resolve(graph, lens):
         {"id": reference_id(g, m), "of": m, "group": g} for m, paths in places.items() for g in paths[1:]
     ]
     references.sort(key=lambda r: r["id"])
-    drawn = [e for e in edges if e["kind"] not in dropped_edges and e["source"] in members and e["target"] in members]
-    return members, groups, places, references, drawn
+    drawn = []
+    for e in edges:
+        if e["kind"] in relations and (e["source"] in group_nodes or e["target"] in group_nodes):
+            dropped["edges"]["grouping relation"] += 1
+        elif e["kind"] in dropped_edges:
+            dropped["edges"]["edge kind filtered"] += 1
+        elif e["source"] not in members or e["target"] not in members:
+            dropped["edges"]["an end is not a member"] += 1
+        else:
+            drawn.append(e)
+    dropped = {k: {r: n for r, n in sorted(c.items()) if n} for k, c in dropped.items()}
+    return members, groups, places, references, drawn, dropped
 
 
 def collapse(groups, places, references, drawn, closed):
@@ -143,7 +171,7 @@ def expected():
     graph = json.load(open(GRAPH))
     out = {}
     for name, lens in CASES.items():
-        members, groups, places, references, drawn = resolve(graph, lens)
+        members, groups, places, references, drawn, dropped = resolve(graph, lens)
         top = sorted(g for g, v in groups.items() if v["parent"] is None)
         out[name] = {
             "lens": lens,
@@ -151,6 +179,7 @@ def expected():
             "groups": [groups[g] for g in sorted(groups)],
             "places": {m: places[m] for m in members},
             "references": references,
+            "dropped": dropped,
             "edges": [{"id": e["id"], "source": e["source"], "target": e["target"]} for e in drawn],
             "open": collapse(groups, places, references, drawn, set()),
             "collapse": {g: collapse(groups, places, references, drawn, {g}) for g in top},

@@ -146,6 +146,13 @@ fn assert_resolved_like_the_oracle(answer: &Value, name: &str) {
         assert_eq!(node["parentId"], r["group"]);
         assert_eq!(node["label"], by_id[r["of"].as_str().unwrap()]["label"]);
     }
+    // What the lens leaves out is counted by reason.
+    // (A session's graph holds no edge without a target: they are open ends beside it, so it cannot count them.)
+    let mut counted = answer["dropped"].clone();
+    if answer.get("snapshot").is_none() {
+        counted["edges"]["unresolved"] = want["dropped"]["edges"]["unresolved"].clone();
+    }
+    assert_eq!(counted, want["dropped"], "{name}: dropped");
     // The answer names the references (`of` the member) and the groups with the node each stands for.
     assert_eq!(
         answer["references"], want["references"],
@@ -198,7 +205,8 @@ fn by_relation_draws_the_oracles_members_groups_and_references() {
     assert_eq!(i1.len(), 1);
     assert_eq!(i1[0]["label"], json!("Acme Lab"));
     assert_eq!(i1[0]["container"], json!(true));
-    assert_eq!(answer["references"].as_array().unwrap().len(), 1);
+    // p1 (i1, i2) and p5 (i1 and an institution whose id holds "/", ":" and "\\") have a reference each.
+    assert_eq!(answer["references"].as_array().unwrap().len(), 2);
     assert_eq!(answer["references"][0]["of"], json!("p1"));
     // The group with no member of the relation is named, labelled "No group".
     let none = nodes(&answer).iter().find(|n| n["id"] == "none:0").unwrap();
@@ -224,7 +232,10 @@ fn nested_groupings_give_the_oracles_tree_without_a_priority() {
         "i1/a2",
         "i2",
         "i2/a1",
+        "i1/none:1",
         "i2/none:1",
+        "inst/3:b\\c",
+        "inst/3:b\\c/none:1",
         "none:0",
         "none:0/none:1",
     ];
@@ -255,7 +266,12 @@ fn grouping_by_kind_and_then_by_relation() {
     // Dropping an edge kind leaves no route of it.
     let plain = open("byInstitutionNoKnows");
     assert_resolved_like_the_oracle(&plain, "byInstitutionNoKnows");
-    assert!(plain["scene"]["routes"].as_array().unwrap().is_empty());
+    assert!(plain["scene"]["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["kind"] != json!("knows")));
+    assert_eq!(plain["dropped"]["edges"]["edge kind filtered"], json!(7));
 }
 
 fn toggle_request(lens: &Value, id: &str, extra: Value) -> Value {
@@ -550,7 +566,7 @@ fn a_session_holds_the_lens_view_and_follows_its_source() {
     // The source changes: p4 now works at i2. The next `lens` shows p4 in i2 and the lens version has advanced.
     let patched = run(
         &mut session,
-        json!({"op": "patch", "patch": {"edges": [{"id": "w5", "kind": "worksAt", "source": "p4", "target": "i2"}]}}),
+        json!({"op": "patch", "patch": {"edges": [{"id": "w9", "kind": "worksAt", "source": "p4", "target": "i2"}]}}),
     );
     assert_eq!(patched["ok"], json!(true), "{patched}");
     let after = run(&mut session, json!({"op": "lens", "lens": lens}));
@@ -598,6 +614,167 @@ fn a_lens_over_a_graph_with_containers_draws_its_own_groups_only() {
     assert_eq!(parents["b"], json!("kind:fn"));
     assert_eq!(parents["m1"], json!("kind:mod"));
     assert_eq!(parents["kind:fn"], Value::Null);
+}
+
+#[test]
+fn reversed_deep_and_lost_cases_match_the_oracle_and_nothing_is_dropped_silently() {
+    // `container: "source"`, three levels with ids holding "/", ":" and "\", a node that is a group of one step and is grouped by
+    // the next (its places are not drawn, and the answer says so), and a relation of a node to itself.
+    for name in [
+        "byEmployee",
+        "threeLevels",
+        "institutionThenCity",
+        "selfRelation",
+    ] {
+        let answer = open(name);
+        assert_resolved_like_the_oracle(&answer, name);
+    }
+    let lost = open("institutionThenCity");
+    assert_eq!(
+        lost["dropped"]["nodes"]["group node: its own places in other steps are not drawn"],
+        json!(1)
+    );
+    // A relation of a node to itself groups nothing: the node stays a member, and its edge is an edge.
+    let own = open("selfRelation");
+    assert!(nodes(&own).iter().any(|n| n["id"] == "p4"));
+    assert!(own["scene"]["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["source"] == "p4" && r["target"] == "p4"));
+    // The edge to an id the graph lacks and the edge with no target are counted, never drawn.
+    assert_eq!(own["dropped"]["edges"]["unresolved"], json!(2));
+}
+
+#[test]
+fn a_collapsed_route_stands_for_its_edges_and_merges_opposite_directions() {
+    // Lifted edges of one pair of boxes are one route: `weight` counts those one way, `backWeight` those the other way. The
+    // ids of the edges are not listed (the first edge's id names the route).
+    let nested = open("byInstitutionAndAward");
+    let route = nested["scene"]["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["source"] == "i1/a1" && r["target"] == "i1/a2")
+        .expect("a route between the two awards' groups");
+    assert_eq!(route["weight"], json!(2));
+    assert_eq!(route["backWeight"], json!(1));
+}
+
+#[test]
+fn a_lens_over_a_graph_with_group_ids_that_collide_names_both() {
+    let graph = json!({"nodes": [
+        {"id": "a", "kind": "fn", "label": "a"},
+        {"id": "kind:fn", "kind": "fn", "label": "a node that has the id of the lens's group"}],
+        "edges": []});
+    let lens = json!({"grouping": [{"by": "kind"}], "render": {"strategy": "layered", "as": "containers"}});
+    let e = refused(json!({"op": "lens", "graph": graph, "lens": lens}), |_| {});
+    assert!(
+        e.contains("lens") && e.matches("kind:fn").count() >= 2 && e.contains("collides"),
+        "{e}"
+    );
+    // An id the engine keeps for its own groups.
+    let graph = json!({"nodes": [{"id": "p", "kind": "x", "label": "p"}, {"id": "group:g", "kind": "y", "label": "g"}],
+        "edges": [{"id": "e", "kind": "in", "source": "p", "target": "group:g"}]});
+    let lens = json!({"grouping": [{"by": {"relation": "in", "container": "target"}}], "render": {"strategy": "layered", "as": "containers"}});
+    let e = refused(json!({"op": "lens", "graph": graph, "lens": lens}), |_| {});
+    assert!(e.contains("group:g") && e.contains("lens"), "{e}");
+}
+
+#[test]
+fn a_lens_that_would_draw_too_many_boxes_is_refused_naming_the_bound() {
+    // One member with many values in two steps has one place for each pair: the references multiply.
+    let n = 700;
+    let mut nodes = vec![json!({"id": "m", "kind": "x", "label": "m"})];
+    let mut edges = Vec::new();
+    for i in 0..n {
+        for kind in ["a", "b"] {
+            nodes.push(json!({"id": format!("{kind}{i}"), "kind": "g", "label": "g"}));
+            edges.push(json!({"id": format!("e{kind}{i}"), "kind": kind, "source": "m", "target": format!("{kind}{i}")}));
+        }
+    }
+    let by = |k: &str| json!({"by": {"relation": k, "container": "target"}});
+    let lens = json!({"grouping": [by("a"), by("b")], "render": {"strategy": "layered", "as": "containers"}});
+    let e = refused(
+        json!({"op": "lens", "graph": {"nodes": nodes, "edges": edges}, "lens": lens}),
+        |_| {},
+    );
+    assert!(e.contains("200000") && e.contains("references"), "{e}");
+}
+
+#[test]
+fn a_stateless_toggle_takes_only_a_lens_snapshot_and_its_version() {
+    let opened = open("byInstitution");
+    let e = refused(toggle_request(&opened, "i1", json!({})), |r| {
+        r["lensVersion"] = json!(7)
+    });
+    assert!(e.contains('7') && e.contains("lensVersion"), "{e}");
+    // A snapshot of a host's own view is not a lens view.
+    let host = call(json!({"op": "import", "graph": people(), "limit": 100}));
+    let e = refused(
+        json!({"op": "lens", "snapshot": host["snapshot"].clone(), "toggle": "i1"}),
+        |_| {},
+    );
+    assert!(e.contains("not a lens"), "{e}");
+}
+
+#[test]
+fn an_import_ends_the_lens_view_even_when_the_revision_is_the_same_again() {
+    // B1: the second import resets the revision to 0; the old view must not answer for the new graph.
+    let mut session = session_with_people();
+    let lens = expected("byInstitution")["lens"].clone();
+    let first = run(&mut session, json!({"op": "lens", "lens": lens}));
+    assert_eq!(first["ok"], json!(true), "{first}");
+    let mut other = people();
+    other["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "p9", "kind": "person", "label": "New"}));
+    // Through the text path of `run` (a plain import), and through `run_value`'s own.
+    for layout in [json!("defer"), json!("now")] {
+        let again = run(
+            &mut session,
+            json!({"op": "import", "graph": other, "limit": 100, "layout": layout}),
+        );
+        assert_eq!(again["ok"], json!(true), "{again}");
+        let e = run(
+            &mut session,
+            json!({"op": "lens", "toggle": "i1", "revision": 0, "lensVersion": 1, "layoutVersion": first["layoutVersion"]}),
+        );
+        assert_eq!(e["ok"], json!(false), "{e}");
+        // Asked again, the lens shows the new graph.
+        let fresh = run(
+            &mut session,
+            json!({"op": "lens", "lens": expected("byInstitution")["lens"].clone()}),
+        );
+        assert!(nodes(&fresh).iter().any(|n| n["id"] == "p9"), "{fresh}");
+    }
+    // A load of an exported snapshot ends it too.
+    let exported = run(&mut session, json!({"op": "export"}));
+    let loaded = run(
+        &mut session,
+        json!({"op": "load", "snapshot": exported["snapshot"].clone()}),
+    );
+    assert_eq!(loaded["ok"], json!(true), "{loaded}");
+    let e = run(&mut session, json!({"op": "lens", "toggle": "i1"}));
+    assert_eq!(e["ok"], json!(false), "{e}");
+}
+
+#[test]
+fn a_changed_label_or_kind_is_a_changed_lens() {
+    // S1: the signature covers what is drawn, not only the structure.
+    let mut session = session_with_people();
+    let lens = expected("byInstitution")["lens"].clone();
+    let first = run(&mut session, json!({"op": "lens", "lens": lens.clone()}));
+    let patched = run(
+        &mut session,
+        json!({"op": "patch", "patch": {"changeNodes": [{"id": "p4", "label": "RENAMED"}]}}),
+    );
+    assert_eq!(patched["ok"], json!(true), "{patched}");
+    let after = run(&mut session, json!({"op": "lens", "lens": lens}));
+    let p4 = nodes(&after).iter().find(|n| n["id"] == "p4").unwrap();
+    assert_eq!(p4["label"], json!("RENAMED"));
+    assert!(after["lensVersion"].as_u64() > first["lensVersion"].as_u64());
 }
 
 #[test]
