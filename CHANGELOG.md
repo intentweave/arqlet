@@ -17,6 +17,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `layout-command` and `server.py`, graph import in binary (stage 2).
 ### Fixed
 
+- **A line of the overview that merges edges names them (#731, provisional).** With `leafShape: "box"` the overview draws one
+  line per ordered pair of nodes; `edgeWeight` added the edges up, but the
+  line kept only the first edge's kind and the answer did not say which edges it stood for, so edges of different kinds between
+  the same two nodes looked like one. The answer now has `mergedEdges: [{edge, edgeIds, kinds, count}]` for each line that
+  stands for more than one edge (`edge` is the line's index in `edges`, `kinds` each kind once in order of first use, `count`
+  the number of edges; the line's `edgeWeight` adds up what those edges stand for, so it is larger when an edge has a weight of its own). The counts are unchanged and agree with the layered scene; the two directions
+  and self-loops stay lines of their own. An answer without a merged line has no `mergedEdges` and is byte-identical to before.
+  With `leafShape: "ports"` the lines that are split by port pair are not named (only those that are not split), and the
+  lines a `nodeBudget` aggregates below a shut container are not named either (they are counted by `edgeWeight` only, and
+  those answers are unchanged).
+
 - **`filter` refuses a key of `hide` it does not know (#710).** `hide: {edgeKinds: [], where: {...}}` or a misspelt `edgeKind` was
   answered `ok: true` with the unknown key ignored. It is now refused (`ok: false`, nothing applied, the revision unchanged) with
   the key named and the accepted ones listed (`nodeKinds`, `nodes`, `edgeKinds`, `compact`). The accepted keys answer as before.

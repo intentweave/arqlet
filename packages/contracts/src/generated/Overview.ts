@@ -7,6 +7,7 @@ import type { OverviewCut } from "./OverviewCut";
 import type { OverviewFill } from "./OverviewFill";
 import type { OverviewHint } from "./OverviewHint";
 import type { OverviewIgnoredCounts } from "./OverviewIgnoredCounts";
+import type { OverviewMergedEdge } from "./OverviewMergedEdge";
 import type { OverviewMovement } from "./OverviewMovement";
 import type { OverviewPorts } from "./OverviewPorts";
 import type { OverviewPurity } from "./OverviewPurity";
@@ -98,6 +99,12 @@ edgeWeight?: number[],
  * (`overviewTrace`) give by id. In a columnar answer it stays in the JSON beside `ids`.
  */
 edgeIds?: Array<string>,
+/**
+ * Provisional (#731), for an answer whose lines stand for several edges (`leafShape: "box"`, a `nodeBudget` cut): the
+ * lines that do, each with the ids and kinds of the edges it stands for. Omitted when no line merges edges, so an answer
+ * without parallel edges is as before.
+ */
+mergedEdges?: Array<OverviewMergedEdge>,
 /**
  * Provisional (#236), for a request with `containerStats`: how well each container holds its edges, and the
  * modularity at each depth.
