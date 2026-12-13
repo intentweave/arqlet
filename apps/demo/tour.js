@@ -62,3 +62,16 @@ export function checkStep(step, answers) {
   }
   return failed;
 }
+
+/**
+ * What a scope answer draws: its members, its stubs, the edges between members, and the edges across the frontier, each with the
+ * member end and the other end. The page draws from this and the smoke test checks it, so the picture and the text list agree.
+ */
+export function scopeModel(answer) {
+  return {
+    members: answer.graph.nodes.map(n => n.id),
+    stubs: answer.stubs.map(s => s.id),
+    inner: answer.graph.edges.map(e => ({id: e.id, source: e.source, target: e.target})),
+    across: answer.boundary.map(b => ({id: b.edge, source: b.source, target: b.target, member: b.member, other: b.other})),
+  };
+}

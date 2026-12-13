@@ -21,7 +21,7 @@ const figures = readJson('figures.json');
 
 // The engine the page ships, loaded as the page loads it (`loadEngine({query: true})` beside its loader).
 const {loadEngine} = await import(pathToFileURL(join(dist, 'vendor', 'engine-client', 'engine.js')));
-const {runRequests, checkStep} = await import(pathToFileURL(join(dist, 'tour.js')));
+const {runRequests, checkStep, scopeModel} = await import(pathToFileURL(join(dist, 'tour.js')));
 const run = await loadEngine({query: true});
 
 // 1. Every step: its requests through the module, its checks, and the same output twice.
@@ -34,6 +34,34 @@ for (const step of tour.steps) {
   const graph = JSON.parse(bytes);
   const first = await runRequests(run, step, graph);
   assert.deepEqual(checkStep(step, first), [], `${step.id}: checks`);
+  if (step.id === 'edit') {
+    // The boxes the edit did not touch keep their place: every box that is not an ancestor of the node the edit hung the new one on.
+    const [, before, , after, stale] = first;
+    const parent = new Map(graph.nodes.map(n => [n.id, n.parentId]));
+    const touched = new Set();
+    for (let at = step.requests[2].sourceId; at; at = parent.get(at)) touched.add(at);
+    const was = new Map(before.scene.nodes.map(n => [n.id, n]));
+    const kept = after.scene.nodes.filter(n => was.has(n.id) && !touched.has(n.id));
+    assert.ok(kept.length >= 20, 'the edit step compares too few boxes');
+    for (const n of kept) {
+      const b = was.get(n.id);
+      assert.deepEqual([n.x, n.y, n.width, n.height], [b.x, b.y, b.width, b.height], `${n.id} moved although the edit did not touch it`);
+    }
+    assert.equal(after.scene.nodes.length, before.scene.nodes.length + 1);
+    assert.equal(stale.ok, false);
+    assert.match(stale.error, /stale/i, `the stale edit's refusal: ${stale.error}`);
+  }
+  if (step.id === 'partial') {
+    // The picture and the text list come from scopeModel: every edge across the frontier has its member end among the members and its other end among the stubs.
+    const m = scopeModel(first[0]);
+    assert.ok(m.members.length > 1 && m.stubs.length > 0 && m.across.length > 0);
+    for (const b of m.across) {
+      assert.ok(m.members.includes(b.member), `${b.id}: member end ${b.member} is not a member`);
+      assert.ok(m.stubs.includes(b.other), `${b.id}: other end ${b.other} is not a stub`);
+      assert.ok([b.source, b.target].includes(b.member) && [b.source, b.target].includes(b.other), `${b.id}: ends do not match its source and target`);
+    }
+    for (const e of m.inner) assert.ok(m.members.includes(e.source) && m.members.includes(e.target), `${e.id}: an inner edge leaves the members`);
+  }
   const second = await runRequests(run, step, graph);
   assert.equal(JSON.stringify(second), JSON.stringify(first), `${step.id}: the same requests must give identical output`);
   console.log(`step ${step.id}: ${step.requests.length} requests, ${step.checks.length} checks passed, output identical on a second run`);

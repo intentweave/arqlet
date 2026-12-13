@@ -4,7 +4,7 @@
 import {createEngineWorker} from './vendor/engine-client/engine.js';
 import {renderSvg} from './vendor/viewer/svg.js';
 import {overviewModel, nameOf, clusterColour} from './vendor/viewer/overview.js';
-import {runRequests, checkStep} from './tour.js';
+import {runRequests, checkStep, scopeModel} from './tour.js';
 
 const $ = id => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
@@ -32,7 +32,11 @@ const run = request => new Promise(settle => {
 const [meta, tour, datasets] = await Promise.all(['meta.json', 'tour.json', 'datasets.json'].map(f => fetch(f).then(r => r.json())));
 const graphs = new Map();
 const graphOf = async record => {
-  if (!graphs.has(record.id)) graphs.set(record.id, await fetch(`data/${record.file}`).then(r => r.json()));
+  if (!graphs.has(record.id)) {
+    const response = await fetch(`data/${record.file}`);
+    if (!response.ok) throw Error(`the dataset ${record.id} could not be loaded (${response.status})`);
+    graphs.set(record.id, await response.json());
+  }
   return graphs.get(record.id);
 };
 
@@ -86,15 +90,32 @@ async function show(i) {
   const record = datasets.find(d => d.id === step.dataset);
   showDataset(record);
   setBusy(true, 'Computing in the engine worker.');
-  const graph = await graphOf(record);
-  const got = await runRequests(run, step, graph);
+  clearView();
+  let got, failed;
+  try {
+    got = await runRequests(run, step, await graphOf(record));
+    failed = checkStep(step, got);
+  } catch (error) {
+    failed = [`the step could not run: ${error?.message ?? error}`];
+  }
   if (mine !== token) return;
-  const failed = checkStep(step, got);
   setBusy(false);
-  if (failed.length) { $('summary').textContent = `The engine answered, but a check failed: ${failed[0]}`; $('text').replaceChildren(); return; }
+  if (failed.length) {
+    $('summary').textContent = `This step failed: ${failed[0]}`;
+    $('step-title').focus({preventScroll: true});
+    return;
+  }
   answers = got;
   await draw(step, record);
   $('step-title').focus({preventScroll: true});
+}
+
+// A step that failed, or one still computing, shows no drawing of an earlier step.
+function clearView() {
+  $('canvas').replaceChildren();
+  $('canvas').removeAttribute('viewBox');
+  $('controls').replaceChildren();
+  $('text').replaceChildren();
 }
 
 function setBusy(busy, message = '') {
@@ -229,31 +250,55 @@ function openCluster(step, view, record, id) {
 }
 
 // --- A scope (partial graph) ----------------------------------------------------------------------------------------------
+// Members on an inner ring, stubs on an outer ring; every edge is drawn between its real ends (solid inside the scope, dashed
+// across the frontier), with its direction. The text list below names the same things (scopeModel in tour.js).
 function drawScope(step, view, record) {
   const a = answers[view.answer];
+  const m = scopeModel(a);
   const canvas = $('canvas');
   canvas.replaceChildren();
-  canvas.setAttribute('viewBox', '0 0 560 220');
-  canvas.setAttribute('aria-label', `${step.title}: ${Array.isArray(a.graph?.nodes) ? a.graph.nodes.length : a.graph?.nodes} nodes in scope`);
-  const anchor = step.requests[view.answer].scope.anchors[0];
-  const stubs = a.stubs.map(s => s.id);
-  const put = (label, x, y, kind) => {
-    canvas.append(svgEl('rect', {x: x - 55, y: y - 16, width: 110, height: 32, rx: 6, fill: kind === 'stub' ? 'none' : '#2b3a4f', stroke: kind === 'stub' ? '#aab4c3' : '#8cc4ff', 'stroke-dasharray': kind === 'stub' ? '5 4' : '0'}));
-    canvas.append(svgEl('text', {x, y: y + 5, 'text-anchor': 'middle', 'font-size': 13, fill: '#e8edf4'}, label));
+  canvas.setAttribute('viewBox', '-330 -250 660 500');
+  canvas.setAttribute('aria-label', `${step.title}: ${m.members.length} members and ${m.stubs.length} stubs`);
+  const defs = svgEl('defs');
+  const marker = svgEl('marker', {id: 'arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 8, markerHeight: 8, orient: 'auto-start-reverse'});
+  marker.append(svgEl('path', {d: 'M 0 0 L 10 5 L 0 10 z', fill: '#8a95a5'}));
+  defs.append(marker);
+  canvas.append(defs);
+  const at = new Map();
+  const ring = (ids, radius, phase) => ids.forEach((id, k) => { const t = phase + 2 * Math.PI * k / ids.length; at.set(id, [radius * Math.cos(t), radius * Math.sin(t)]); });
+  ring(m.members, 110, -Math.PI / 2);
+  ring(m.stubs, 215, -Math.PI / 2 + Math.PI / m.stubs.length);
+  const line = (source, target, dashed) => {
+    const [x1, y1] = at.get(source), [x2, y2] = at.get(target);
+    const d = Math.hypot(x2 - x1, y2 - y1) || 1, k = 30 / d;
+    canvas.append(svgEl('line', {x1: x1 + (x2 - x1) * k, y1: y1 + (y2 - y1) * k, x2: x2 - (x2 - x1) * k, y2: y2 - (y2 - y1) * k, stroke: '#8a95a5',
+      'stroke-width': 1.5, 'marker-end': 'url(#arrow)', ...(dashed ? {'stroke-dasharray': '5 4'} : {})}));
   };
-  put(anchor, 280, 110, 'member');
-  stubs.slice(0, 8).forEach((id, k) => { const x = 70 + (k % 4) * 140, y = k < 4 ? 30 : 190; put(id, x, y, 'stub'); canvas.append(svgEl('line', {x1: 280, y1: 110, x2: x, y2: y + (k < 4 ? 16 : -16), stroke: '#8a95a5', 'stroke-dasharray': '3 3'})); });
-  $('summary').textContent = `The scope holds ${Array.isArray(a.graph?.nodes) ? a.graph.nodes.length : a.graph?.nodes} nodes after ${a.rounds} rounds of demand. It is ${a.completeness.complete ? 'complete' : 'not complete'}: ${a.stubs.length} stubs at the frontier (dashed), ${a.boundary.length} edges cross it.`;
-  const text = $('text');
-  text.replaceChildren(el('p', {text: `Anchor: ${anchor}, one hop.`}), el('p', {text: `Stubs: ${stubs.join(', ')}.`}),
-    el('p', {text: `Edges across the frontier: ${a.boundary.map(b => `${b.source} to ${b.target}`).join('; ')}.`}));
+  for (const e of m.inner) if (e.source !== e.target) line(e.source, e.target, false);
+  for (const e of m.across) line(e.source, e.target, true);
+  const box = (id, stub) => {
+    const [x, y] = at.get(id);
+    canvas.append(svgEl('rect', {x: x - 52, y: y - 15, width: 104, height: 30, rx: 6, fill: stub ? '#0d1117' : '#2b3a4f', stroke: stub ? '#aab4c3' : '#8cc4ff', ...(stub ? {'stroke-dasharray': '5 4'} : {})}));
+    canvas.append(svgEl('text', {x, y: y + 5, 'text-anchor': 'middle', 'font-size': 13, fill: '#e8edf4'}, id));
+  };
+  m.stubs.forEach(id => box(id, true));
+  m.members.forEach(id => box(id, false));
+  $('summary').textContent = `The scope holds ${m.members.length} nodes after ${a.rounds} rounds of demand. It is ${a.completeness.complete ? 'complete' : 'not complete'}: ${m.stubs.length} stubs at the frontier (dashed boxes), ${m.across.length} edges cross it (dashed lines).`;
+  $('text').replaceChildren(el('p', {text: `Anchor: ${step.requests[view.answer].scope.anchors[0]}, one hop.`}),
+    el('p', {text: `Members (${m.members.length}): ${m.members.join(', ')}.`}),
+    el('p', {text: `Edges inside the scope: ${m.inner.map(e => `${e.source} to ${e.target}`).join('; ')}.`}),
+    el('p', {text: `Stubs (${m.stubs.length}): ${m.stubs.join(', ')}.`}),
+    el('p', {text: `Edges across the frontier: ${m.across.map(b => `${b.source} to ${b.target}`).join('; ')}.`}));
 }
 
 // --- Navigation: buttons and arrow keys ----------------------------------------------------------------------------------
 $('prev').addEventListener('click', () => show(current - 1));
 $('next').addEventListener('click', () => show(current + 1));
 document.addEventListener('keydown', event => {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest?.('input, textarea, select')) return;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  // Only from the page itself, the tour navigation or the pager: not inside the drawing or the text list, which own their keys.
+  const t = event.target;
+  if (t !== document.body && !t.closest?.('nav, .pager, .stage-head')) return;
   if (event.key === 'ArrowRight') { event.preventDefault(); show(current + 1); }
   if (event.key === 'ArrowLeft') { event.preventDefault(); show(current - 1); }
 });

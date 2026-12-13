@@ -164,6 +164,20 @@ layout are provisional too. Dispatch stays the only way to run an operation (CLA
 - CI builds the demo on a pull request that touches `apps/demo/`, the WASM crates or the packages it uses, in the manner of the
   playground's build in `ci.yml`.
 
+### Status of sections 4 and 7 in version 1
+
+Built (`apps/demo/smoke.mjs`, run by `apps/demo/build.sh` and the CI job `demo`): every tour step's requests through the shipped
+module with the step's checks and identical output on a second run; step 2 compares the boxes the edit did not touch before and
+after and asserts the stale refusal; step 6 checks that every edge across the frontier has its member end among the members and its
+other end among the stubs; no `SharedArrayBuffer` and no isolation headers in the folder; notices and licences next to the module;
+the size budget; internal links, links into `docs/` and `benchmarks/results/`, and the dataset hashes (at build); the figures
+allowlist (rule 7). The page carries a Content Security Policy as a `<meta>` tag, written to need only its own origin.
+
+Not built, follow-ups: a browser walk of the tour that fails on any console error (version 1 was walked by hand in Chrome); a test
+that the page is served with `.wasm` as `application/wasm` and that the Content Security Policy holds under a real server (only the
+local `serve.mjs` serves it, and nothing tests it); the non-blocking check of external links; a contrast check; a lens-expression
+step (ADR 0050 step 1 is built, but a query seed needs a resident session holding the graph, and version 1 runs stateless requests).
+
 ## 8. Decisions on the open questions (owner, 2026-12-13)
 
 1. **Large graph:** version 1 uses a **generated** graph (generator and seed in `benchmarks/`, deterministic) for the large steps; a
