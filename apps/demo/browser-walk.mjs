@@ -204,7 +204,33 @@ try {
             await shot(`explorer-network-lanes-${tag}`);
             if (!(await evaluate(`document.getElementById('x-collapse-all').disabled && !document.getElementById('x-lanes-note').hidden`))) fail(`${label}, explorer network: swimlanes offer collapse or lack the note that they cannot`);
             await setValue('x-group', ''); await xReady('no grouping');
+            // Organic with a grouping: the engine's overview. Groups present, every edge end inside a box or a disc, collapse works.
             await evaluate(`(() => { const r = document.querySelector('input[name=x-draw][value=organic]'); r.checked = true; r.dispatchEvent(new Event('change')); })()`);
+            await setValue('x-group', 'employer'); await xReady('organic grouping');
+            if (!/Organic grouping via the overview/.test(await xStatus())) fail(`${label}, explorer network: the status does not say the grouping is the overview: ${await xStatus()}`);
+            const orgEnds = () => evaluate(`(() => {
+              const c = document.getElementById('x-canvas');
+              const inside = (x, y) => [...c.querySelectorAll('rect[data-place]')].some(r => x >= +r.getAttribute('x') - 1 && x <= +r.getAttribute('x') + +r.getAttribute('width') + 1 && y >= +r.getAttribute('y') - 1 && y <= +r.getAttribute('y') + +r.getAttribute('height') + 1)
+                || [...c.querySelectorAll('circle')].some(d => Math.hypot(x - +d.getAttribute('cx'), y - +d.getAttribute('cy')) <= +d.getAttribute('r') + 1);
+              let bad = 0, total = 0;
+              for (const l of c.querySelectorAll('line.x-link')) for (const [x, y] of [[+l.getAttribute('x1'), +l.getAttribute('y1')], [+l.getAttribute('x2'), +l.getAttribute('y2')]]) { total++; if (!inside(x, y)) bad++; }
+              return JSON.stringify({bad, total, groups: c.querySelectorAll('circle[stroke-width="3"], g.x-shut circle').length});
+            })()`).then(JSON.parse);
+            let oe = await orgEnds();
+            if (oe.total === 0 || oe.bad > 0 || oe.groups < 5) fail(`${label}, explorer network, organic grouping: ${JSON.stringify(oe)}`); else pass(`${label}, explorer network, organic grouping: ${oe.groups} groups, all ${oe.total} edge ends in a box or disc`);
+            await shot(`explorer-network-organic-groups-${tag}`);
+            await evaluate(`document.querySelector('#x-canvas text.x-header').focus()`);
+            await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+            await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+            await until(() => evaluate(`document.querySelectorAll('#x-canvas g.x-shut[aria-expanded=false]').length === 1 && document.getElementById('x-view').getAttribute('aria-busy') === 'false'`), `${label}, explorer network: Enter on an overview group header collapses it`);
+            await click('#x-collapse-all');
+            await until(() => evaluate(`document.querySelectorAll('#x-canvas text.x-header').length === 0 && document.querySelectorAll('#x-canvas g.x-shut').length > 5 && document.getElementById('x-view').getAttribute('aria-busy') === 'false'`), `${label}, explorer network: collapse all (organic)`);
+            oe = await orgEnds();
+            if (oe.bad > 0) fail(`${label}, explorer network, organic collapsed: ${JSON.stringify(oe)}`); else pass(`${label}, explorer network, organic grouping collapsed: all ${oe.total} edge ends on a disc or box`);
+            await shot(`explorer-network-organic-collapsed-${tag}`);
+            await click('#x-expand-all');
+            await until(() => evaluate(`document.querySelectorAll('#x-canvas g.x-shut').length === 0 && document.getElementById('x-view').getAttribute('aria-busy') === 'false'`), `${label}, explorer network: expand all (organic)`);
+            await setValue('x-group', ''); await xReady('organic without grouping');
             await xReady('organic');
             if (!/Organic drawing/.test(await xStatus())) fail(`${label}, explorer network: the status does not say the drawing is organic: ${await xStatus()}`);
             await needEnds('network, organic');

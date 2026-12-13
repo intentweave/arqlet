@@ -198,6 +198,11 @@ route one edge kind apart from another. The `octilinear` strategy on the same gr
 - **On the page.** Network, "Drawing": layered or organic. Organic imports only the nodes and edges of the aspects that are on
   (labelled: it is what `filter` shows, without the import's cost), says how long it took in the browser, and disables the grouping and
   the keep-positions switch.
+- **Organic with groups.** The page's organic drawing is the import of the aspects that are on, without memberships (I did not try the
+  organic strategy together with memberships, which costs seconds per import), so a grouping with the organic drawing is the engine's overview (GAPS 18). A real
+  organic-in-containers layout (#724) would add: the layered view's routes and ports (the overview draws straight lines between
+  centres), edge labels (the overview refuses `edgeLabels`), the other aspects' nodes (the overview takes people and the edges among
+  them only), the engine's `toggle` on groups with the same routes, and one drawing for both strategies instead of a second renderer on the page.
 - **Issue.** #133 (bundling for organic views, open), #398.
 
 ## 16. Details inside a box, and the properties of a node
@@ -234,6 +239,23 @@ route one edge kind apart from another. The `octilinear` strategy on the same gr
   are disabled and the note says why. Answers that arrive after a newer request are dropped (`token`), and the session's requests run one
   after the other, each naming the revision and layout version of the last answer.
 - **Issue.** None found.
+
+## 18. Organic with groups is the overview (what works, what does not)
+
+- **Wanted.** The organic drawing with the people grouped by workplace, field or award, as in the Lenses view, with the same aspects,
+  popup and details, and groups that collapse.
+- **Engine today.** `overview` with the groups the host sends (`options.groups`, ADR 0034), `leafShape: "box"`, `nodeBudget` and `expand`: with
+  the budget set to the number of roots (one per group, one per person without a group) every group not named in `expand` is one shut disc,
+  and `cut.collapsed` and `cut.hidden` say which and how many people each holds; the edges are lifted onto shut discs and `edgeWeight`
+  is the count of the edges one stands for. With `start: {carry: true}` in a session the places of what stays are kept (opening one group:
+  47 of 47 other places identical, tested). A person in several groups is drawn once and as a reference in each other group.
+- **Not there.** No routes (straight lines between centres, through discs); no relation labels (`edgeLabels` is refused); only people and
+  the edges among them (the employer, award and field nodes are the groups, not drawn); the groups are the host's data, and collapse
+  is a budget trick (`nodeBudget` + `expand`), not a toggle: the page names the open groups in every request, and a budget smaller than the roots would gather
+  groups into an aggregate. The aspects' hide set does not apply: the page filters the edge kinds of the people graph itself.
+- **On the page.** Network, Drawing organic, a grouping chosen: the status and the controls say "Organic grouping via the overview". Group headers and shut
+  discs are buttons (Enter, Space, `aria-expanded`); collapse all and expand all; labels are disabled. Provisional, like the overview.
+- **Issue.** #724 (organic in containers).
 
 ## What worked as wanted (for the record)
 

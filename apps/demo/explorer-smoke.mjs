@@ -121,6 +121,42 @@ export async function explorerSmoke({dist, run}) {
   const refused = await lanes.run({op: 'toggle', nodeId: `membership:employer/${model.membershipsOf(graph, 'employer').groups[0].id}`});
   assert.equal(refused.ok, false, 'a lane toggle is refused');
 
+  // --- Organic with groups = the engine's overview: groups open or shut, aggregated edges with counts, every edge end on a box or disc.
+  for (const relation of ['employer', 'field of work']) {
+    const lens = config.lenses.find(l => l.relation === relation);
+    const {ids: groupIds, roots} = model.organicGroupIds(graph, lens);
+    const sess = await run.openSession();
+    const orgOn = new Set(['advisor', 'influence']);
+    const all = await sess.run(model.organicGroupRequest(graph, lens, config.aspects, orgOn, {open: groupIds, roots, carry: false}));
+    assert.ok(all.ok, `organic grouping ${relation}: ${all.error}`);
+    const o = all.overview, kindOf = i => o.kinds[o.kind[i]];
+    assert.equal(o.ids.filter((_, i) => kindOf(i) === 'person').length + (o.references?.reference?.length ?? 0), o.ids.filter((_, i) => kindOf(i) !== 'group').length);
+    assert.equal(o.ids.filter((_, i) => kindOf(i) === 'group').length >= groupIds.length, true, `${relation}: groups present`);
+    assert.deepEqual(o.cut.collapsed, [], `${relation}: all open`);
+    const ends = ov => { const bad = []; for (let k = 0; k < ov.edges.length; k++) { const i = ov.edges[k]; if (!(i >= 0 && i < ov.ids.length)) bad.push(k); } return bad; };
+    assert.deepEqual(ends(o), [], `${relation}: an edge end names no entry`);
+    // Every person drawn once has its box inside its group's disc; the edges' ends are those entries (centres lie in their box or disc).
+    const first = await sess.run(model.organicGroupRequest(graph, lens, config.aspects, orgOn, {open: [], roots, carry: true}));
+    assert.ok(first.ok, first.error);
+    const c = first.overview;
+    assert.equal(c.cut.collapsed.length, groupIds.length, `${relation}: every group shut`);
+    assert.deepEqual(ends(c), [], `${relation}: shut: an edge end names no entry`);
+    assert.ok(c.edgeWeight && c.edgeWeight.length === c.edges.length / 2, 'edge weights, one per edge');
+    assert.ok(c.edgeWeight.every(w => w >= 1));
+    // Opening one group keeps the places of the others (the overview carries them).
+    const one = groupIds[0];
+    const opened = await sess.run(model.organicGroupRequest(graph, lens, config.aspects, orgOn, {open: [one], roots, carry: true}));
+    assert.ok(opened.ok, opened.error);
+    const q = opened.overview, where = new Map(c.ids.map((id, i) => [id, [c.x[i], c.y[i], c.r[i]]]));
+    let kept = 0, total = 0;
+    q.ids.forEach((id, i) => { if (id !== one && where.has(id)) { total++; if (where.get(id)[0] === q.x[i] && where.get(id)[1] === q.y[i]) kept++; } });
+    assert.equal(kept, total, `${relation}: opening one group moved others`);
+    assert.ok(!q.cut.collapsed.includes(q.ids.indexOf(one)) && q.cut.collapsed.length === groupIds.length - 1, `${relation}: one group open`);
+    // Same request again: identical places.
+    const again = await sess.run(model.organicGroupRequest(graph, lens, config.aspects, orgOn, {open: [one], roots, carry: true}));
+    assert.deepEqual([...again.overview.x], [...q.x], `${relation}: second run differs`);
+  }
+
   const incident = (id, k) => graph.edges.filter(e => e.kind === k && e.source === id).map(e => e.target);
   // --- Groupings: the people grouped by each relation, as containers and as swimlanes; every person is still one box, routes meet boxes.
   const advisorInfluence = model.hideSet(config.aspects, new Set(['advisor', 'influence']), true);

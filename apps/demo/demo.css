@@ -125,3 +125,7 @@ h3 { margin: 16px 0 6px; font-size: 16px; }
 #x-canvas g.x-collapsed > rect { stroke-dasharray: 5 3; }
 #x-canvas [aria-expanded]:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .row { display: flex; gap: 6px; margin-top: 6px; }
+#x-canvas .x-shut, #x-canvas .x-header { cursor: pointer; }
+#x-canvas .x-header { pointer-events: auto; }
+#x-canvas .x-weight { fill: var(--text); font-weight: 600; }
+#x-canvas [data-group]:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }

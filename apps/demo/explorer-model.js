@@ -116,3 +116,21 @@ export function lensRequest(graph, lens, {carry, focus} = {}) {
 /** The people near one person: a scope session's first request (the engine asks for blocks until it can answer). */
 export const aroundRequest = (anchor, hops, edgeTypes) => ({op: 'openScope', open: true, scope: {kind: 'neighbourhood', anchors: [anchor], hops, ...(edgeTypes.length ? {edgeTypes} : {})},
   options: {appearance: {openEnds: true}}});
+
+// WORKAROUND (GAPS.md, 15 and 18): an organic drawing with groups is the engine's overview, as the Lenses view draws it. The groups of the
+// relation are paths the host sends (`lensGroups`); `nodeBudget` is the number of roots (one per group and one per person without a group)
+// and `expand` names the groups that are open, so every other group is one shut disc with the count of the people it holds and the edges
+// lifted onto it. The aspects that are on decide the edge kinds of the people graph (the overview draws people and the edges among them).
+export function organicGroupIds(graph, lens) {
+  const groups = lensGroups(graph, lens);
+  const ids = [...new Set(Object.values(groups).flat().map(path => path[0].id))].sort();
+  const withoutGroup = graph.nodes.filter(n => n.kind === 'person' && !groups[n.id]).length;
+  return {ids, roots: ids.length + withoutGroup};
+}
+export function organicGroupRequest(graph, lens, aspects, on, {open, roots, carry}) {
+  const hidden = new Set(hideSet(aspects, on, true).edgeKinds);
+  const people = peopleGraph({...graph, edges: graph.edges.filter(e => !hidden.has(e.kind))});
+  return {op: 'overview', graph: people, nodeBudget: roots, expand: [...open].sort(), edgeData: true, leafShape: 'box',
+    options: {communities: 0, groups: lensGroups(graph, lens), referenceEdges: 'attributed', boxWidth: 130, boxHeight: 24},
+    ...(carry ? {start: {carry: true}} : {})};
+}

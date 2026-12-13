@@ -6,7 +6,7 @@
 // Where the engine cannot do what a view needs, GAPS.md says so and the page labels the workaround. Provisional.
 import {renderSvg} from './vendor/viewer/svg.js';
 import {run, openSession} from './engine-host.js';
-import {hideSet, importRequest, filterRequest, lineageImport, lensRequest, aroundRequest, groupedImport, organicImport, edgeLabelSpecs} from './explorer-model.js';
+import {hideSet, importRequest, filterRequest, lineageImport, lensRequest, aroundRequest, groupedImport, organicImport, edgeLabelSpecs, organicGroupIds, organicGroupRequest} from './explorer-model.js';
 import {networkSheet, metroSheet, nodeFill, nodeStroke, edgeStroke, NODE_KINDS} from './explorer-style.js';
 
 const $ = id => document.getElementById(id);
@@ -241,6 +241,7 @@ function legend() {
 // --- View 1: the network, with overlays -------------------------------------------------------------------------------------
 let net = {snapshot: null, key: null, scene: null};
 async function showNetwork() {
+  if (state.draw === 'organic' && state.group !== '') return showOrganicGroups();
   const mine = ++token;
   const organic = state.draw === 'organic';
   const grouped = !organic && state.group !== '';
@@ -338,6 +339,11 @@ function bindToggle(node, id) {
 // A newer request of the page overtakes it (`token`): its answer is dropped, never drawn. The engine refuses a change to an older
 // revision or layout version, and the page says so.
 async function toggleGroups(what, focusId) {
+  if (state.draw === 'organic' && state.group !== '' && org) {
+    // The overview takes the open groups as one list: all at once, in one request.
+    if (what === 'collapse') org.open.clear(); else if (what === 'expand') org.open = new Set(org.groupIds);
+    return showOrganicGroups(focusId);
+  }
   const g = net.session;
   if (!g) return;
   const mine = ++token;
@@ -363,6 +369,53 @@ async function toggleGroups(what, focusId) {
   if (focusId) (canvas.querySelector(`text[data-container-id="${CSS.escape(focusId)}"]`) ?? canvas.querySelector(`g[data-node-id="${CSS.escape(focusId)}"]`))?.focus();
   if (state.query) await runQuery(state.query);
 }
+// --- The network, organic with groups: the engine's overview (ADR 0034) ----------------------------------------------------------
+// WORKAROUND (GAPS.md, 15 and 18): the layered drawing has no organic variant with containers, so this is the overview of the people grouped
+// by the relation, the same drawing as the Lenses view, with the aspects that are on deciding which edges between people are drawn.
+let org = null;   // {key, session, open: the ids of the open groups, groupIds, roots, last: the last overview}
+async function showOrganicGroups(focusId) {
+  const mine = ++token;
+  setBusy(true, 'The engine is drawing the groups as an organic overview.');
+  const lens = config.lenses.find(l => l.relation === state.group);
+  if (org?.key !== state.group) {
+    org?.session.close();
+    const opened = await openSession();
+    if (mine !== token) { if (opened.ok) opened.close(); return; }
+    if (!opened.ok) { setBusy(false, `The engine could not open a session: ${opened.error}`); return; }
+    const {ids, roots} = organicGroupIds(graph, lens);
+    org = {key: state.group, session: opened, open: new Set(ids), groupIds: ids, roots, last: null};
+  }
+  const request = organicGroupRequest(graph, lens, config.aspects, state.on, {open: org.open, roots: org.roots, carry: !!org.last});
+  const answer = await org.session.run(request);
+  if (mine !== token) return;
+  if (!answer.ok) { setBusy(false, `The engine refused: ${answer.error ?? answer.message}`); return; }
+  const o = answer.overview, before = org.last;
+  org.last = o;
+  net = {snapshot: null, key: `org|${state.group}`, scene: null, session: null, organicMs: net.organicMs};
+  drawOverview(o, {toggle: id => toggleOrganicGroup(id)});
+  const kind = i => o.kinds[o.kind[i]];
+  const people = o.ids.filter((_, i) => kind(i) === 'person').length, shutCount = o.cut?.collapsed?.length ?? 0;
+  const groups = o.ids.filter((_, i) => kind(i) === 'group').length, edges = o.edges.length / 2;
+  const heavy = [...(o.edgeWeight ?? [])].filter(w => w > 1).length;
+  let kept = '';
+  if (before) {
+    const was = new Map(before.ids.map((id, i) => [id, [before.x[i], before.y[i]]]));
+    const both = o.ids.map((id, i) => [id, i]).filter(([id, i]) => kind(i) === 'person' && was.has(id));
+    const same = both.filter(([id, i]) => was.get(id)[0] === o.x[i] && was.get(id)[1] === o.y[i]).length;
+    kept = ` Of ${both.length} people that were on screen before and still are, ${same} kept their place (the overview carries the earlier places).`;
+  }
+  setBusy(false, `Organic grouping via the overview (the engine's overview, not a layered drawing): ${people} people drawn, ${groups} groups by ${state.group}, ${shutCount} of them collapsed (a collapsed group's people are not drawn); ${edges} edges drawn${heavy ? `, ${heavy} of them aggregated between collapsed groups with their counts` : ''}; ${o.stats.references ?? 0} references stand for people who are in more than one group. Only the edges between people are drawn (the advisor and influence aspects).${kept}`);
+  const names = new Map(o.ids.map((id, i) => [i, o.labels[i]]));
+  textList(el('p', {text: `Groups (${groups}): ${o.ids.map((_, i) => i).filter(i => kind(i) === 'group').map(i => `${o.labels[i]}${(o.cut?.collapsed ?? []).includes(i) ? ` (collapsed, ${o.cut.hidden[o.cut.collapsed.indexOf(i)]} people)` : ''}`).join(', ')}.`}),
+    el('p', {text: `Edges (${edges}, direction as in the data): ${Array.from({length: edges}, (_, k) => `${names.get(o.edges[2 * k])} to ${names.get(o.edges[2 * k + 1])} (${o.edgeKinds[o.edgeKind[k]]}${o.edgeWeight?.[k] > 1 ? `, ${o.edgeWeight[k]} edges` : ''})`).slice(0, 80).join('; ')}.`}));
+  if (focusId) canvas.querySelector(`[data-group="${CSS.escape(focusId)}"]`)?.focus();
+  if (state.query) await runQuery(state.query);
+}
+function toggleOrganicGroup(id) {
+  if (!org) return;
+  org.open.has(id) ? org.open.delete(id) : org.open.add(id);
+  return showOrganicGroups(id);
+}
 function controlsNetwork(host) {
   const keep = el('input', {type: 'checkbox', id: 'x-keep'});
   keep.checked = state.keep;
@@ -373,10 +426,13 @@ function controlsNetwork(host) {
   select.addEventListener('change', () => { state.query = select.value || null; state.query ? runQuery(state.query) : clearQuery(); });
   const syncDisabled = () => {
     const organic = state.draw === 'organic';
-    keep.disabled = organic; $('x-group').disabled = organic; $('x-group-as').disabled = organic || state.group === '';
+    const overview = organic && state.group !== '';
+    keep.disabled = organic; $('x-group-as').disabled = organic || state.group === '';
     $('x-organic-note').hidden = !organic;
-    const containers = !organic && state.group !== '' && state.groupAs === 'containers';
+    $('x-organic-note').textContent = overview ? 'Organic with a grouping is the engine\'s overview: groups as discs with their people inside, aggregated edges with counts; only the edges between people (advisor, influence) are drawn, and there are no relation labels (see GAPS.md).' : 'Organic: every aspect change is a new drawing, and the drawing has no groups until one is chosen (see GAPS.md).';
+    const containers = overview || (!organic && state.group !== '' && state.groupAs === 'containers');
     $('x-collapse-all').disabled = $('x-expand-all').disabled = !containers;
+    $('x-labels').disabled = overview;
     $('x-lanes-note').hidden = organic || state.group === '' || state.groupAs !== 'lanes';
   };
   const draw = el('fieldset', {}, el('legend', {text: 'Drawing'}));
@@ -386,7 +442,7 @@ function controlsNetwork(host) {
     r.addEventListener('change', () => { state.draw = value; syncDisabled(); showNetwork(); });
     draw.append(el('label', {}, r, el('span', {text})));
   }
-  draw.append(el('p', {id: 'x-organic-note', class: 'note', hidden: '', text: 'Organic: no grouping and no kept positions; every aspect change is a new drawing (see GAPS.md).'}));
+  draw.append(el('p', {id: 'x-organic-note', class: 'note', hidden: '', text: ''}));
   const by = el('select', {id: 'x-group', 'aria-label': 'Group the people by'}, el('option', {value: '', text: 'No grouping'}),
     ...config.lenses.filter(l => l.relation !== 'doctoral advisor').map(l => el('option', {value: l.relation, text: l.label })));
   by.value = state.group;
@@ -417,7 +473,7 @@ async function runQuery(id) {
   const answer = net.session ? await net.session.session.run({op: 'query', query: q.query, view: true}) : await run({op: 'query', snapshot: (net.snapshot ?? (await base()).snapshot), query: q.query, view: true});
   if (!answer.ok) { $('x-status').textContent = `The query was refused: ${answer.error ?? answer.message}`; return; }
   hits = new Set(answer.nodes);
-  const visible = new Set((net.scene?.nodes ?? []).map(n => n.id));
+  const visible = new Set([...(net.scene?.nodes ?? []).map(n => n.id), ...[...canvas.querySelectorAll('[data-place]')].map(e => e.getAttribute('data-place'))]);
   $('x-query-text').textContent = `${q.query} Returned ${answer.rowCount} rows naming ${hits.size} nodes; ${[...hits].filter(i => visible.has(i)).length} are on screen (outlined).`;
   mark();
   textList(...$('x-text').children, el('p', {text: `Query result (${answer.rowCount} rows): ${answer.rows.slice(0, 40).map(r => r.map(c => labelOf(c.node ?? c.edge)).join(' / ')).join('; ')}${answer.rowCount > 40 ? '; ...' : ''}.`}));
@@ -478,14 +534,17 @@ async function showLenses() {
     if (a >= 0 && b >= 0) held = ` ${labelOf(hold)} stood at (${lensLast.x[a].toFixed(0)}, ${lensLast.y[a].toFixed(0)}) in the lens before and stands at (${o.x[b].toFixed(0)}, ${o.y[b].toFixed(0)}) now.`;
   }
   lensLast = o;
-  drawLens(o);
+  drawOverview(o);
   const s = o.stats;
   setBusy(false, `${config.lenses[state.lens].caption} ${o.ids.filter((_, i) => o.kinds[o.kind[i]] === 'person').length} people in ${s.containers} groups; ${s.references ?? 0} references stand for people who are in more than one group.${held}`);
   const groups = o.ids.map((id, i) => [id, i]).filter(([, i]) => o.kinds[o.kind[i]] === 'group');
   textList(el('p', {text: `Groups (${groups.length}): ${groups.map(([, i]) => `${o.labels[i]} (${o.ids.filter((_, j) => o.parent[j] === i).length})`).join(', ')}.`}),
     el('p', {text: `A person who is in several groups is drawn once in the first and as a dashed reference in each of the others.`}));
 }
-function drawLens(o) {
+// The overview as a picture: discs for groups, boxes for people, a dashed box for a person's reference in another group. With `grouping`
+// (an organic drawing with groups in the Network view) a group is a button: an open group's name, a shut group's disc, which says how many
+// people it holds; `grouping.toggle(id)` asks the engine to open or shut it.
+function drawOverview(o, grouping = null) {
   canvas.replaceChildren();
   const R = o.rootRadius * 1.03;
   const kindOf = i => o.kinds[o.kind[i]];
@@ -500,7 +559,22 @@ function drawLens(o) {
   canvas.setAttribute('viewBox', `${-R} ${-R} ${2 * R} ${2 * R}`);
   canvas.removeAttribute('width'); canvas.removeAttribute('height');
   const groupsFirst = order.filter(i => kindOf(i) === 'group').sort((a, b) => depth[a] - depth[b]);
+  const shut = new Map((o.cut?.collapsed ?? []).map((i, k) => [i, o.cut.hidden[k]]));
+  const press = (node, id, name) => {
+    node.setAttribute('role', 'button'); node.setAttribute('tabindex', '0');
+    node.onclick = e => { e.stopPropagation(); grouping.toggle(id); };
+    node.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); grouping.toggle(id); } };
+  };
   for (const i of groupsFirst) {
+    if (grouping && shut.has(i)) {
+      const g = svgEl('g', {class: 'x-shut', 'data-group': o.ids[i], 'aria-expanded': 'false', 'aria-label': `${o.labels[i]}, group, collapsed, ${shut.get(i)} people. Press Enter or Space to expand.`});
+      g.append(svgEl('circle', {cx: o.x[i], cy: o.y[i], r: o.r[i], fill: colour(i), 'fill-opacity': 0.22, stroke: colour(i), 'stroke-width': 3, 'stroke-dasharray': '8 5'}),
+        svgEl('text', {x: o.x[i], y: o.y[i] - 2, class: 'x-label', 'font-size': Math.max(11, Math.min(15, o.r[i] / 3.2))}, o.labels[i].slice(0, 26)),
+        svgEl('text', {x: o.x[i], y: o.y[i] + Math.max(14, Math.min(18, o.r[i] / 2.6)), class: 'x-label x-group', 'font-size': 12}, `${shut.get(i)} people`));
+      press(g, o.ids[i]);
+      canvas.append(g);
+      continue;
+    }
     const circle = svgEl('circle', {cx: o.x[i], cy: o.y[i], r: o.r[i], fill: colour(i), 'fill-opacity': 0.09, stroke: colour(i), 'stroke-width': 3});
     circle.append(svgEl('title', {}, o.labels[i]));
     canvas.append(circle);
@@ -512,6 +586,9 @@ function drawLens(o) {
     if (a === b) continue;
     const kind = o.edgeKinds[o.edgeKind[k / 2]];
     links.append(svgEl('line', {x1: o.x[a], y1: o.y[a], x2: o.x[b], y2: o.y[b], class: 'x-link', stroke: edgeStroke(kind), 'stroke-dasharray': kind === 'influenced by' ? '9 6' : 'none', 'stroke-width': kind === 'doctoral advisor' ? 3 : 1.6}));
+    // An edge between shut groups stands for several: the engine's weight is its count.
+    const w = o.edgeWeight?.[k / 2];
+    if (grouping && w > 1) links.append(svgEl('text', {x: (o.x[a] + o.x[b]) / 2, y: (o.y[a] + o.y[b]) / 2, class: 'x-label x-weight', 'font-size': 13}, `${w} edges`));
   }
   canvas.append(links);
   for (const i of order.filter(j => kindOf(j) !== 'group')) {
@@ -525,14 +602,22 @@ function drawLens(o) {
     canvas.append(g);
   }
   for (const i of groupsFirst) {
-    canvas.append(svgEl('text', {x: o.x[i], y: o.y[i] - o.r[i] + 20, class: 'x-label x-group', 'font-size': Math.max(16, Math.min(34, o.r[i] / 5))}, o.labels[i]));
+    if (grouping && shut.has(i)) continue;
+    const t = svgEl('text', {x: o.x[i], y: o.y[i] - o.r[i] + 20, class: 'x-label x-group', 'font-size': Math.max(16, Math.min(34, o.r[i] / 5))}, o.labels[i]);
+    if (grouping) {
+      t.classList.add('x-header'); t.setAttribute('aria-expanded', 'true'); t.setAttribute('data-group', o.ids[i]);
+      t.setAttribute('aria-label', `${o.labels[i]}, group, expanded. Press Enter or Space to collapse.`);
+      press(t, o.ids[i]);
+    }
+    canvas.append(t);
   }
-  canvas.setAttribute('aria-label', `Lens ${config.lenses[state.lens].label}: ${o.ids.length} entries`);
+  canvas.setAttribute('aria-label', grouping ? `Organic grouping by ${state.group}: ${o.ids.length} entries` : `Lens ${config.lenses[state.lens].label}: ${o.ids.length} entries`);
   const wide = Math.max(1, $('x-view').clientWidth - 4);
   canvas.style.width = `${Math.round(wide * state.zoom)}px`;
   drawn = {type: 'lens'};
   mark();
 }
+
 function controlsLenses(host) {
   const group = el('fieldset', {}, el('legend', {text: 'Group the people'}));
   config.lenses.forEach((lens, i) => {
@@ -618,6 +703,7 @@ const WORKAROUNDS = {
     'The aspects are all in the one layout: an overlay does not add an aspect to a layout that is on screen without moving it. Either the layout runs again (the gaps close) or every position stays and the hidden keep their room.',
     'The graph is sent with the direction left to right: with the extract\'s own free direction (`auto`) the engine\'s scene has edges that end below their boxes (GAPS.md, "Free direction").',
     'A grouping (containers or swimlanes) sends the people of each institution, field or award as the graph\'s memberships, which the page reads from the relation\'s edges; a person in several groups is owned by the first. The organic drawing is an import of the aspects that are on, because filtering the organic drawing of everything was slow; every change of aspect is a new drawing.',
+    'Organic with a grouping is not a layered drawing: it is the engine\'s overview of the people grouped by the relation (the same drawing as the Lenses view), with the groups the page computes; the aspects that are on only choose which edges between people are drawn.',
     'The popup and the panel give the facts of the data file (years from a second Wikidata file, relations counted by the page); a box cannot hold more than its label (GAPS.md).'],
   lineages: ['The lines are not Wikidata\'s: the fetch script covers the advisor edges with chains and the engine draws each chain as one line (buses).',
     'The people without an advisor edge are hidden by id: the engine hides no node because its last visible edge is gone.'],
