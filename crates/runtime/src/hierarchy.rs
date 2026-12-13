@@ -475,6 +475,27 @@ mod tests {
 
     /// Nested containers are composed level by level: the outer container contains a child container, and both containers
     /// have a valid fixed size. Every node is boxed, every edge has a route, and the chosen candidate is the better key.
+    /// #714: the composed drawing is decorated again, so `edgeLabels` are placed (and the ones that are not are named in the scene).
+    #[test]
+    fn edge_labels_are_placed_on_the_composed_drawing() {
+        let graph = fixture("nested.json");
+        let mut options = LayoutOptions::default();
+        for e in &graph.edges {
+            options.edge_labels.insert(
+                e.id.clone(),
+                arqlet_model::LabelSpec {
+                    text: e.id.clone(),
+                    width: 30.,
+                    height: 14.,
+                },
+            );
+        }
+        let snapshot = refine_hierarchical(&graph, &options).unwrap().snapshot;
+        assert!(!snapshot.labels.is_empty(), "no label was placed");
+        let omitted = arqlet_scene::build_scene(&snapshot).unwrap().labels_omitted;
+        assert_eq!(snapshot.labels.len() + omitted.len(), graph.edges.len());
+    }
+
     #[test]
     fn nested_containers_are_composed_level_by_level() {
         let graph = fixture("nested.json");

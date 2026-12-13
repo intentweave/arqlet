@@ -103,6 +103,16 @@ fn scope_session_places_labels_after_open_expand_and_refresh() {
     assert_eq!(expanded["ok"], true, "{expanded}");
     assert_eq!(label_ids(&mut s), set(&["ab", "bc", "cd"]));
 
+    // An eviction takes the label of the evicted member's edge with it (and keeps it for a later expansion).
+    let evicted = serve(
+        &mut s,
+        json!({"op": "evictScope", "drop": ["d"]}),
+        &graph,
+        7,
+    );
+    assert_eq!(evicted["ok"], true, "{evicted}");
+    assert_eq!(label_ids(&mut s), set(&["ab", "bc"]));
+
     // A refresh to a newer store revision that brings a new edge: its label (sent at the start) is placed.
     let newer = chain(true);
     let refreshed = serve(
@@ -163,6 +173,39 @@ fn a_label_that_cannot_be_placed_is_named_in_the_scene() {
     assert!(omitted.windows(2).all(|w| w[0] < w[1]), "ascending");
     assert!(omitted.iter().all(|id| !placed.contains(id)));
     assert_eq!(omitted.len() + placed.len(), 49);
+}
+
+#[test]
+fn the_scene_filter_narrows_the_omitted_labels_to_what_is_drawn() {
+    let ids: Vec<String> = (0..7)
+        .map(|i| format!("l{i}"))
+        .chain((0..7).map(|i| format!("r{i}")))
+        .collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let mut edges = Vec::new();
+    let mut labels = serde_json::Map::new();
+    for l in 0..7 {
+        for r in 0..7 {
+            let id = format!("l{l}-r{r}");
+            labels.insert(id.clone(), json!({"text": id, "width": 140, "height": 60}));
+            edges.push(edge(&id, &format!("l{l}"), &format!("r{r}")));
+        }
+    }
+    let imported = call(
+        json!({"op": "import", "graph": {"nodes": nodes(&ids), "edges": edges},
+        "limit": 20, "options": {"edgeLabels": labels}}),
+    );
+    assert_eq!(imported["ok"], true, "{imported}");
+    let snapshot = imported["snapshot"].clone();
+    let before = call(json!({"op": "scene", "snapshot": snapshot}));
+    assert!(before["scene"]["labelsOmitted"].is_array(), "{before}");
+    let filtered = call(
+        json!({"op": "filter", "snapshot": snapshot, "hide": {"edgeKinds": ["calls"]},
+        "expectedRevision": snapshot["revision"], "expectedLayoutVersion": snapshot["layoutVersion"]}),
+    );
+    assert_eq!(filtered["ok"], true, "{filtered}");
+    let after = call(json!({"op": "scene", "snapshot": filtered["snapshot"]}));
+    assert!(after["scene"].get("labelsOmitted").is_none(), "{after}");
 }
 
 fn overview_graph() -> Value {

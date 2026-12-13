@@ -795,37 +795,42 @@ fn omitted_labels(snapshot: &Snapshot) -> Vec<String> {
     if options.edge_labels.is_empty() && options.port_labels.is_empty() {
         return Vec::new();
     }
-    let placed: BTreeSet<&str> = snapshot.labels.iter().map(|l| l.id.as_str()).collect();
+    // A label is told apart by its kind and id: an edge, a bus and a port may share an id (the answer lists ids only).
+    let placed: BTreeSet<(&str, &str)> = snapshot
+        .labels
+        .iter()
+        .map(|l| (l.kind.as_str(), l.id.as_str()))
+        .collect();
     let routes: BTreeSet<&str> = snapshot.routes.iter().map(|r| r.id.as_str()).collect();
     let ports: BTreeSet<&str> = snapshot
         .resolved_ports
         .iter()
         .map(|p| p.id.as_str())
         .collect();
-    let mut omitted: BTreeSet<String> = BTreeSet::new();
-    for id in options
-        .edge_labels
-        .keys()
-        .filter(|id| routes.contains(id.as_str()))
-    {
-        omitted.insert(id.clone());
+    let mut asked: Vec<(&str, &str)> = Vec::new();
+    for id in options.edge_labels.keys() {
+        if routes.contains(id.as_str()) {
+            asked.push(("edge", id));
+        }
     }
     for bus in &snapshot.graph.buses {
         if bus.label.is_some() && options.edge_labels.contains_key(&format!("bus:{}", bus.id)) {
-            omitted.insert(bus.id.clone());
+            asked.push(("bus", &bus.id));
         }
     }
-    for id in options
-        .port_labels
-        .keys()
-        .filter(|id| ports.contains(id.as_str()))
-    {
-        omitted.insert(id.clone());
+    for id in options.port_labels.keys() {
+        if ports.contains(id.as_str()) {
+            asked.push(("port", id));
+        }
     }
-    omitted
+    let mut omitted: Vec<String> = asked
         .into_iter()
-        .filter(|id| !placed.contains(id.as_str()))
-        .collect()
+        .filter(|label| !placed.contains(label))
+        .map(|(_, id)| id.to_string())
+        .collect();
+    omitted.sort();
+    omitted.dedup();
+    omitted
 }
 
 /// Provisional (ADR 0022 M4a, M4b): how far each band of the criterion at `rank` reaches, in the declared order of its groups (a

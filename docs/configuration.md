@@ -287,8 +287,11 @@ Provisional (#714): a label the search cannot place is also named in the scene, 
 ports whose label was asked for, whose element is in the drawing, and that are not in `scene.labels`; ascending; absent when none).
 The same holds in a scope session (`openScope` with `open: true`, `expandScope`, `evictScope`, `refreshScope`): `options.edgeLabels` is
 kept with the session, a label for an edge that is not resident is kept and ignored until the edge is (it joins by an expansion or a
-refresh, and its label is placed then), and an id the graph never has is ignored. The columnar scene (`columns`) does not carry
-`labelsOmitted`.
+refresh, and its label is placed then), and an id the graph never has is ignored. The columnar scene (`columns`) describes `labelsOmitted` too (only when
+non-empty), and the scene filter (`filter`) narrows it to what is drawn. The list holds ids only: an edge, a bus and a port that
+share an id are told apart when it is built (the label's kind and id), but appear as one id in it. Without any label option
+(`edgeLabels`, `portLabels`, bus labels) nothing is asked for and an answer is as it was; with `portLabels` or a bus label a
+default answer may now carry `labelsOmitted` when one of them is not placed.
 
 ### Edge labels in an overview
 

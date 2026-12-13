@@ -100,6 +100,8 @@ export interface SceneColumns {
   showPorts: boolean;
   /** The explicit buses, each as its edges' ids. */
   buses: string[][];
+  /** Provisional (#714): the ids of the labels that found no place; absent when none. */
+  labelsOmitted?: string[];
 }
 
 /** "No node" in an index column. */

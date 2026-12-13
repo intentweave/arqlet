@@ -202,6 +202,8 @@ pub struct SceneColumns {
     pub open_ends: Vec<arqlet_scene::open_ends::SceneOpenEnd>,
     /// Provisional (#447): the ids of the stub nodes of a scope session (`openEnds: "all"`); not described when there is none.
     pub stubs: Vec<String>,
+    /// Provisional (#714): the ids of the labels that found no place (`Scene::labels_omitted`); not described when there is none.
+    pub labels_omitted: Vec<String>,
 }
 
 impl SceneColumns {
@@ -358,6 +360,7 @@ impl SceneColumns {
         c.hub_refs = scene.hub_refs.clone();
         c.open_ends = scene.open_ends.clone();
         c.stubs = scene.stubs.clone();
+        c.labels_omitted = scene.labels_omitted.clone();
         c
     }
 
@@ -455,6 +458,9 @@ impl SceneColumns {
         }
         if !self.stubs.is_empty() {
             answer["stubs"] = serde_json::json!(self.stubs);
+        }
+        if !self.labels_omitted.is_empty() {
+            answer["labelsOmitted"] = serde_json::json!(self.labels_omitted);
         }
         answer
     }
@@ -879,6 +885,11 @@ mod tests {
         );
         assert_eq!(described["showPorts"], true);
         assert_eq!(described["buses"], serde_json::json!([["e0", "e2"]]));
+        assert!(described.get("labelsOmitted").is_none());
+        let mut with = scene();
+        with.labels_omitted = vec!["e1".into()];
+        let described = SceneColumns::from_scene(&with).describe();
+        assert_eq!(described["labelsOmitted"], serde_json::json!(["e1"]));
         // Every column is listed with its length, in the order of `columns()`.
         let listed = described["columns"].as_array().unwrap();
         assert_eq!(listed.len(), c.columns().len());

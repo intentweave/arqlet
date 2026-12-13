@@ -330,6 +330,27 @@ mod tests {
 
     /// The container's size follows from its interior; the composition is valid, every node and edge is present, the
     /// children lie inside the container, and the chosen candidate is the better key.
+    /// #714: the composed drawing is decorated again, so `edgeLabels` are placed (and the ones that are not are named in the scene).
+    #[test]
+    fn edge_labels_are_placed_on_the_composed_drawing() {
+        let graph = fixture("container.json");
+        let mut options = LayoutOptions::default();
+        for e in &graph.edges {
+            options.edge_labels.insert(
+                e.id.clone(),
+                arqlet_model::LabelSpec {
+                    text: e.id.clone(),
+                    width: 30.,
+                    height: 14.,
+                },
+            );
+        }
+        let snapshot = refine_by_fixed_boundary(&graph, &options).unwrap().snapshot;
+        assert!(!snapshot.labels.is_empty(), "no label was placed");
+        let omitted = arqlet_scene::build_scene(&snapshot).unwrap().labels_omitted;
+        assert_eq!(snapshot.labels.len() + omitted.len(), graph.edges.len());
+    }
+
     #[test]
     fn a_fixed_boundary_container_is_composed_and_evaluated() {
         let graph = fixture("container.json");
