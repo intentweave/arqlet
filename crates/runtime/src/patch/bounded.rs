@@ -215,6 +215,10 @@ pub(crate) fn plan<'p>(
     patch: &'p GraphPatch,
     exclusive: bool,
 ) -> Option<Plan<'p>> {
+    // (#447) A snapshot with open edges takes the whole-graph path, which refuses a patch that touches them.
+    if !snapshot.open_edges.is_empty() {
+        return None;
+    }
     let graph = match (&snapshot.full_graph, &snapshot.source_graph) {
         (Some(whole), _) => ids.describes_source(whole).then_some(Src::Chunked(whole))?,
         (None, Some(arc)) => ids.describes(arc).then_some(Src::Flat(arc))?,

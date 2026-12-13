@@ -94,12 +94,65 @@ use arqlet_model::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+/// Provisional (#447): a snapshot that keeps open edges (`Snapshot::open_edges`, `appearance.openEnds` other than `hidden`) refuses a
+/// patch that touches them, with the reason, instead of leaving them stale: a patch that removes an open edge or its source node
+/// (or a container above it), adds a node with the id an open edge lacks as its target (the edge would belong to the graph), or
+/// adds or changes an edge of the id of an open edge. Any other patch applies, and the open edges stay as they were. (Applying
+/// such a patch to the open edges is a follow-up.)
+pub(crate) fn refuse_open_edges(snapshot: &Snapshot, patch: &GraphPatch) -> Result<(), String> {
+    if snapshot.open_edges.is_empty() {
+        return Ok(());
+    }
+    let open: BTreeSet<&str> = snapshot.open_edges.iter().map(|e| e.id.as_str()).collect();
+    let touched = patch
+        .remove_edges
+        .iter()
+        .any(|id| open.contains(id.as_str()))
+        || patch.edges.iter().any(|e| open.contains(e.id.as_str()))
+        || patch
+            .change_edges
+            .iter()
+            .any(|c| open.contains(c.id.as_str()))
+        || {
+            let lacked: BTreeSet<&str> = snapshot
+                .open_edges
+                .iter()
+                .filter_map(|e| e.target.as_deref())
+                .collect();
+            patch.nodes.iter().any(|n| lacked.contains(n.id.as_str()))
+        }
+        || (!patch.remove_nodes.is_empty() && {
+            let removed: BTreeSet<&str> = patch.remove_nodes.iter().map(String::as_str).collect();
+            let graph = snapshot.whole_graph();
+            let parent: BTreeMap<&str, &str> = graph
+                .nodes
+                .iter()
+                .filter_map(|n| Some((n.id.as_str(), n.parent_id.as_deref()?)))
+                .collect();
+            snapshot.open_edges.iter().any(|e| {
+                let mut at = Some(e.source.as_str());
+                while let Some(id) = at {
+                    if removed.contains(id) {
+                        return true;
+                    }
+                    at = parent.get(id).copied();
+                }
+                false
+            })
+        });
+    if touched {
+        return Err("Open edges: the patch touches an open edge the snapshot keeps for the scene (appearance.openEnds is not hidden): its id, its source node or the node its target lacks. Such a patch is refused, not applied to a stale scene; import again to change them".into());
+    }
+    Ok(())
+}
+
 pub fn patch_snapshot(
     snapshot: &Snapshot,
     expected_revision: u64,
     expected_layout_version: u64,
     patch: &GraphPatch,
 ) -> Result<Snapshot, String> {
+    refuse_open_edges(snapshot, patch)?;
     patch_with(
         snapshot,
         expected_revision,
@@ -120,6 +173,7 @@ pub fn patch_snapshot_in_place(
     expected_layout_version: u64,
     patch: &GraphPatch,
 ) -> Result<Snapshot, String> {
+    refuse_open_edges(snapshot, patch)?;
     let current = snapshot.schema_version == 1
         && snapshot.engine_version == arqlet_model::ENGINE_VERSION
         && snapshot.revision == expected_revision
@@ -825,6 +879,7 @@ pub(crate) struct Staged {
 
 /// The patch applied to the source graph of `snapshot` (validated), without a layout.
 pub(crate) fn stage(snapshot: &Snapshot, patch: &GraphPatch) -> Result<Staged, String> {
+    refuse_open_edges(snapshot, patch)?;
     if snapshot.full_graph.is_some() {
         return stage_bounded(snapshot, patch);
     }
@@ -1432,6 +1487,7 @@ fn patched_whole(
 /// a bounded view), without a layout and without keeping the result. The reason is the one `patch` gives. Only the graph is
 /// judged: what a layout or a deferral may still refuse is not known before it runs.
 pub fn check_patch(snapshot: &Snapshot, patch: &GraphPatch) -> Result<(), String> {
+    refuse_open_edges(snapshot, patch)?;
     let base = snapshot.whole_graph();
     patched_whole_of(base, snapshot.omitted_unresolved_edges, patch).map(|_| ())
 }

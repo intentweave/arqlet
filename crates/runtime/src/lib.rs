@@ -1515,15 +1515,17 @@ pub(crate) fn take_open_edges(
         return Vec::new();
     }
     let ids: BTreeSet<String> = graph.nodes.iter().map(|n| n.id.clone()).collect();
-    let dangling = |e: &arqlet_model::Edge| e.target.as_deref().is_some_and(|t| !ids.contains(t));
-    let mut open: Vec<arqlet_model::Edge> = graph
+    // The option relaxes a missing target only: an edge whose source is missing stays, and the import refuses it as ever.
+    let dangling = |e: &arqlet_model::Edge| {
+        ids.contains(&e.source) && e.target.as_deref().is_some_and(|t| !ids.contains(t))
+    };
+    let open: Vec<arqlet_model::Edge> = graph
         .edges
         .iter()
-        .filter(|e| e.target.is_none() || dangling(e))
+        .filter(|e| ids.contains(&e.source) && (e.target.is_none() || dangling(e)))
         .cloned()
         .collect();
     graph.edges.retain(|e| !dangling(e));
-    open.retain(|e| ids.contains(&e.source));
     open
 }
 

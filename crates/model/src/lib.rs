@@ -770,6 +770,8 @@ impl Snapshot {
         self.view_limit = from.view_limit;
         self.detail = from.detail.clone();
         self.full_graph = from.full_graph.clone();
+        // (#447) The edges kept for the scene (`openEnds`) belong to the graph, not to a drawing: an edit of the view keeps them.
+        self.open_edges = from.open_edges.clone();
         if let (Some(full), Some(before), Some(after)) = (
             from.full_graph.as_ref(),
             from.source_graph.as_ref(),
@@ -4570,9 +4572,10 @@ pub struct AppearanceConfig {
     pub open_ends: OpenEnds,
 }
 
-/// Provisional (#447): the levels of `appearance.openEnds`. A drawing option only: the canonical graph keeps every edge at every
-/// level, and the layout of the nodes that are loaded is never read from it.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+/// Provisional (#447): the levels of `appearance.openEnds`. A drawing option only: the layout of the nodes that are loaded is never
+/// read from it. At a level other than `hidden` an import keeps the edges to an id the graph lacks beside the graph
+/// (`Snapshot::open_edges`), not in it.
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum OpenEnds {
@@ -4585,6 +4588,20 @@ pub enum OpenEnds {
     /// Additionally the ends that exist in the store but are not loaded (the stubs of a scope session) as greyed nodes at their
     /// place in the hierarchy, listed in `Scene::stubs`, with their edges drawn as ordinary edges.
     All,
+}
+
+impl<'de> Deserialize<'de> for OpenEnds {
+    /// The levels by name; the boolean of the first form (`true`, `false`, `null`) and any other value say what is expected.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match serde_json::Value::deserialize(d)?.as_str() {
+            Some("hidden") => Ok(Self::Hidden),
+            Some("unresolved") => Ok(Self::Unresolved),
+            Some("all") => Ok(Self::All),
+            _ => Err(serde::de::Error::custom(
+                "openEnds is a level: \"hidden\", \"unresolved\" or \"all\" (the boolean form of an earlier version is refused)",
+            )),
+        }
+    }
 }
 
 impl OpenEnds {
