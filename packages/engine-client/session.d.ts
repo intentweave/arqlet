@@ -649,7 +649,21 @@ export interface ScopeInit {
   revision?: number | string;
   /** The revision the host knows to be current; another than the session's is refused as `stale`. */
   storeRevision?: number | string;
+  /**
+   * Provisional (ADR 0049 section 3, display fields of a lens): the keys to show per kind, `{nodes?: {kind: [key]}, edges?: {kind: [key]}}`.
+   * Stateless: the request names them every time. The scene of the answer then has `fields: {values, missing}` on the nodes and
+   * routes of those kinds (`SceneFields` in `@arqlet/contracts`). A key that is not loaded is in `missing`, and the same `ok` answer
+   * carries `demand: {columns, rows, round}` for it: the client does not load it. The host loads it with `payload({set, loaded})` and
+   * asks again (with that `round`). Absent: nothing changes in the answer.
+   */
+  fields?: SceneFieldsRequest;
   signal?: AbortSignal;
+}
+
+/** Provisional (ADR 0049 section 3): the display fields a request names, per kind of node and of edge. */
+export interface SceneFieldsRequest {
+  nodes?: Record<string, string[]>;
+  edges?: Record<string, string[]>;
 }
 
 /** Provisional (#448): `ScopeInit` for the `...With` methods, which hold the blocks and the round themselves. */
@@ -709,6 +723,9 @@ export interface ScopeResult extends SessionResult {
   budget?: ScopeBudget;
   /** The payload budget the scope was opened with (`openScope`). */
   payloadBudget?: number;
+  /** Provisional (ADR 0049 section 3): with `fields`, the keys the scene marks `missing`, demanded in this `ok` answer: load them with `payload` and ask again. */
+  demand?: Demand;
+  demandSize?: number;
   scopeSize?: {nodes: number; bytes: number};
   /** The ids that went back to stubs (sorted); `evictScope` always has it, the others only when members went. */
   evicted?: string[];
@@ -1051,7 +1068,12 @@ export interface Session {
    * (`compact: true`) laying the view out again without them; `hide` replaces what was hidden before, `{}` shows everything. */
   filter(hide?: Hidden): Promise<SessionResult>;
   /** The scene of the current snapshot, computed once per snapshot. Throws the engine's error. */
-  scene(): Promise<Scene>;
+  /**
+   * With `fields` (provisional, ADR 0049 section 3; see {@link ScopeInit.fields}): the scene with `fields: {values, missing}` on the nodes
+   * and routes of the named kinds, asked afresh every time (it is not cached, as it depends on what the host has loaded). What is
+   * `missing` is loaded with `payload`, and the scene asked again; this client does not do it.
+   */
+  scene(init?: {fields?: SceneFieldsRequest}): Promise<Scene>;
   /**
    * Provisional (ADR 0019, step 4): the scene of the current snapshot as columns. In a resident WASM session called
    * directly, the arrays are views into the engine's memory, valid until the next request to the session (copy what
