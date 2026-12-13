@@ -15,6 +15,14 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   new `Scene.stubs` (the marker a host loads them by); the stubs are no longer segments. New: `OpenEnds`, `Scene.stubs`,
   `Snapshot.openEdges` (contracts regenerated), the SVG viewer greys the stubs. Not built: aggregation of stubs inside one outside
   container, caching of the second layout, `openEdges` through edits and shared-source views.
+- **Lens expression: `order: degree` leaves unresolved edges out; `sceneWithDemand` (ADR 0050, provisional).** The degree of a
+  candidate counts the edges as stored (parallel edges each, a self-loop once) and no longer counts an edge without a target or to an
+  id the store lacks, so an expression that orders by degree can take its members in another order than before (an expression without
+  `order: degree` is answered as before; `scope_golden` is unchanged). The `bound` of a cut stays its own key, never a `completeness`
+  reason (pinned by a test). The engine client's `session.sceneWithDemand({fields, round?})` gives `{scene, demand?, demandSize?}`
+  from one answer; `scene()` is unchanged. Docs: rule for structural against content demands (integration guide, ADR 0049), the
+  reserved key `weight`, and the decision log of ADR 0050 (`q` not normalised, `labels` on its own path, the scope owns the subgraph).
+
 - **`memory` counts the query index of a session in the shared store (#583, provisional).** `parts.queryCache` was missing from the
   `memory` answer of a session run by `SharedSessionStore` after its first read: readers build the index into the published revision,
   the writer takes it over, and the figure that leaves out what other holders share read the revision's hold as "not ours". `memory`
