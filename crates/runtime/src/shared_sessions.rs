@@ -1850,6 +1850,38 @@ mod tests {
         assert_eq!(published(), before + 1);
     }
 
+    /// #509: the book weighs the open batch of a shared session, and drops it at abort and at commit.
+    #[test]
+    fn the_book_counts_an_open_batch() {
+        let (store, id, _) = opened(300);
+        let run = |r: &str| {
+            let a = store.run(id, r);
+            assert!(a.contains("\"ok\":true"), "{a}");
+        };
+        let write = |name: &str| {
+            format!(
+                r#"{{"op":"batch","action":"write","payload":{{"nodes":{{"n1":{{"{name}":"{}"}}}}}}}}"#,
+                "x".repeat(400)
+            )
+        };
+        run(r#"{"op":"batch","action":"begin"}"#);
+        let begun = store.bytes();
+        for k in ["a", "b", "c"] {
+            run(&write(k));
+        }
+        let open = store.bytes();
+        assert!(open > begun + 1200, "{open} after {begun}");
+        run(r#"{"op":"batch","action":"abort"}"#);
+        assert_eq!(store.bytes(), begun);
+        run(r#"{"op":"batch","action":"begin"}"#);
+        run(&write("d"));
+        assert!(store.bytes() > begun + 400);
+        run(r#"{"op":"batch","action":"commit","scene":false}"#);
+        let memory: serde_json::Value =
+            serde_json::from_str(&store.run(id, r#"{"op":"memory"}"#)).unwrap();
+        assert!(memory["parts"].get("batch").is_none(), "{memory}");
+    }
+
     /// Item 6: a write that panics while it holds the revision out does not leave readers waiting, and nothing publishes the session
     /// again afterwards.
     #[test]

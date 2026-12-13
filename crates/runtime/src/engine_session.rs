@@ -571,7 +571,9 @@ impl EngineSession {
         shared: Option<&std::sync::Arc<arqlet_model::Graph>>,
         shared_full: Option<&std::sync::Arc<arqlet_model::SourceGraph>>,
     ) -> usize {
-        self.heap_estimate_rest_beside(shared, shared_full) + self.query_cache.heap_bytes_unshared()
+        self.heap_estimate_rest_beside(shared, shared_full)
+            + self.query_cache.heap_bytes_unshared()
+            + self.batch_heap()
     }
 
     /// Provisional (#488): the parts of a lens view's session beside its source's graph, by name: the overview session's
@@ -2803,13 +2805,20 @@ impl EngineSession {
                 rest
             }
         };
-        rest + self.query_cache.heap_bytes()
+        rest + self.query_cache.heap_bytes() + self.batch_heap()
+    }
+
+    /// Provisional (#509): the open batch's overlay, outside the kept weight of the parts (a batch write changes it, not them).
+    fn batch_heap(&self) -> usize {
+        self.batch
+            .as_ref()
+            .map_or(0, crate::batch::Batch::heap_bytes)
     }
 
     /// `heap_estimate` made again from the session's parts, whatever was kept (tests).
     #[doc(hidden)]
     pub fn heap_estimate_fresh(&self) -> usize {
-        self.heap_estimate_rest() + self.query_cache.heap_bytes()
+        self.heap_estimate_rest() + self.query_cache.heap_bytes() + self.batch_heap()
     }
 
     /// The parts of `heap_estimate` that only a request that is not `reads_only` changes.
@@ -2974,6 +2983,10 @@ impl EngineSession {
             parts.insert("queryCache".into(), json!(query));
         }
         parts.insert("kept".into(), json!(self.kept_estimate()));
+        // Provisional (#509): the open batch's overlay; left out while no batch is open.
+        if self.batch.is_some() {
+            parts.insert("batch".into(), json!(self.batch_heap()));
+        }
         if let Some(pending) = &self.pending {
             parts.insert("pendingLayout".into(), json!(pending.heap_estimate()));
         }
@@ -4004,11 +4017,17 @@ impl EngineSession {
                 if self.graph_ids.is_none() {
                     return Err("A batch needs a session with a shared source graph".into());
                 }
+                let limit = crate::batch::Limit::from_request(v)?;
                 let content = self.content.revision;
-                self.batch = Some(Batch::new(revision, content));
-                Ok(
-                    json!({"ok": true, "batch": {"open": true, "startRevision": revision, "startContentRevision": content}}),
-                )
+                self.batch = Some(Batch::new(revision, content).with_limit(limit));
+                let mut answer = json!({"ok": true, "batch": {"open": true, "startRevision": revision, "startContentRevision": content}});
+                if let Some(w) = limit.writes {
+                    answer["batch"]["maxWrites"] = json!(w);
+                }
+                if let Some(b) = limit.bytes {
+                    answer["batch"]["maxBytes"] = json!(b);
+                }
+                Ok(answer)
             }
             Some("write") => {
                 let mut batch = self.batch.take().ok_or("No batch is open")?;
@@ -4024,7 +4043,7 @@ impl EngineSession {
                     ),
                     _ => Err("The session has no shared source graph".into()),
                 };
-                if result.is_ok() && self.max_bytes.is_some() {
+                if self.max_bytes.is_some() && result.as_ref().is_ok_and(|a| a["ok"] == true) {
                     batch.bytes += crate::cap::write_model(v);
                 }
                 self.batch = Some(batch);

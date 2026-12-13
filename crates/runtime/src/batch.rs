@@ -14,7 +14,7 @@
 //! `shared_sessions` as today), and `commit` costs what the existing `patch` path costs for the **net** patch: that path is not
 //! changed here (it is the in-place machinery of #474 for additions, the whole-graph path for removals, moves and changed
 //! edges). Not done: an in-place edit with the undo log, a publish pointer, chunked tables, scopes, overlays across instances,
-//! `queryWrite` inside a batch, reads of the uncommitted state, a limit of the batch in bytes, `changeEdges`, memberships.
+//! `queryWrite` inside a batch, reads of the uncommitted state, `changeEdges`, memberships.
 //!
 //! # Requests
 //!
@@ -22,6 +22,10 @@
 //!   open, when the session has no view, or when it has no shared source graph. While a batch is open the session refuses
 //!   `import`, `load`, `patch`, `payload`, `change`, `diff` and `queryWrite` (their writes would pass the batch); other
 //!   requests run, reads see the last committed state.
+//! - `begin` also takes the optional limits `maxWrites` and `maxBytes` (provisional, #509; absent: unbounded, and no field in any
+//!   answer). A `write` that would take the batch over one is refused with `{ok: false, error: "batchTooLarge", limit, max,
+//!   wanted, writes, bytes}` and the batch is as it was (open, same writes and overlay). `maxBytes` counts the overlay's
+//!   estimated heap (`heap_bytes`, the figure that is part of the session's weight; `memory` names it `batch`), not the request.
 //! - `write` `{patch?, payload?}`: all of it or nothing. `patch` is a `GraphPatch` with `nodes`, `edges`, `removeNodes`,
 //!   `removeEdges` and `changeNodes` (the order of the patch: changes, removals, additions; `removeNodes` takes what is below
 //!   a node and its edges with it); edges need a target; `changeEdges`, `memberships`, `removeMemberships` and
@@ -67,6 +71,49 @@ use arqlet_model::{Edge, Graph, GraphPatch, Node, NodeChange};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// Provisional (#509): estimated heap of one overlay entry: its slot in the map, its id and its strings.
+fn node_heap(id: &str, e: &NodeEntry) -> u64 {
+    let n = e.live.as_ref().map_or(0, |n| {
+        n.id.len()
+            + n.kind.len()
+            + n.label.len()
+            + n.parent_id.as_ref().map_or(0, String::len)
+            + std::mem::size_of::<Node>()
+    });
+    (std::mem::size_of::<(String, NodeEntry)>() + 8 + id.len() + n) as u64
+}
+
+fn edge_heap(id: &str, e: &EdgeEntry) -> u64 {
+    let n = e.live.as_ref().map_or(0, |e| {
+        e.id.len()
+            + e.kind.len()
+            + e.source.len()
+            + e.target.as_ref().map_or(0, String::len)
+            + std::mem::size_of::<Edge>()
+    });
+    (std::mem::size_of::<(String, EdgeEntry)>() + 8 + id.len() + n) as u64
+}
+
+/// The properties of an entity are kept twice (the start and the current state) and the keys a merge removed once.
+fn props_heap(id: &str, p: &Props) -> u64 {
+    let map = |m: &BTreeMap<String, Value>| {
+        crate::memory::btree(
+            m.len(),
+            std::mem::size_of::<String>() + std::mem::size_of::<Value>(),
+        ) + m
+            .iter()
+            .map(|(k, v)| k.len() + crate::memory::value(v))
+            .sum::<usize>()
+    };
+    (std::mem::size_of::<((bool, String), Props)>()
+        + 8
+        + id.len()
+        + map(&p.start)
+        + map(&p.cur)
+        + crate::memory::btree(p.removed.len(), std::mem::size_of::<String>())
+        + p.removed.iter().map(String::len).sum::<usize>()) as u64
+}
 
 /// What a write reads: the committed graph, its id tables and the content.
 pub(crate) struct Ctx<'a> {
@@ -135,11 +182,39 @@ pub(crate) struct Batch {
     pub writes: u64,
     /// Provisional (#590): what the writes recorded, in the portable model of `crate::cap`; only kept while the session has a cap.
     pub bytes: u64,
+    /// Provisional (#509): the estimated heap of the overlay (entries, strings, properties), kept up to date per write from the
+    /// entries that write changed (never counted again from scratch). Part of the session's weight.
+    heap: u64,
+    limit: Limit,
     seq: u64,
     nodes: HashMap<String, NodeEntry>,
     edges: HashMap<String, EdgeEntry>,
     props: HashMap<(bool, String), Props>,
     journal: Vec<Undo>,
+}
+
+/// Provisional (#509): the optional size limits of one batch (`begin` `maxWrites`, `maxBytes`); `None` is unbounded.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Limit {
+    pub writes: Option<u64>,
+    pub bytes: Option<u64>,
+}
+
+impl Limit {
+    /// The limits of a `begin` request (absent or `null`: none); anything else than a non-negative integer is refused.
+    pub fn from_request(v: &Value) -> Result<Limit, String> {
+        let one = |key: &str| match v.get(key).filter(|x| !x.is_null()) {
+            None => Ok(None),
+            Some(x) => x
+                .as_u64()
+                .map(Some)
+                .ok_or_else(|| format!("{key} must be a non-negative integer")),
+        };
+        Ok(Limit {
+            writes: one("maxWrites")?,
+            bytes: one("maxBytes")?,
+        })
+    }
 }
 
 /// What `commit` applies and answers.
@@ -348,12 +423,60 @@ impl Batch {
             start_content_revision,
             writes: 0,
             bytes: 0,
+            heap: 0,
+            limit: Limit::default(),
             seq: 0,
             nodes: HashMap::new(),
             edges: HashMap::new(),
             props: HashMap::new(),
             journal: Vec::new(),
         }
+    }
+
+    pub fn with_limit(mut self, limit: Limit) -> Batch {
+        self.limit = limit;
+        self
+    }
+
+    /// Provisional (#509): the estimated heap of the overlay, in bytes.
+    pub fn heap_bytes(&self) -> usize {
+        usize::try_from(self.heap).unwrap_or(usize::MAX)
+    }
+
+    /// The heap that the overlay's changes of one write add (negative: take away): per entity the entry after against the
+    /// entry before, from the journal (the first record of an entity holds the entry it had before the write).
+    fn heap_delta(&self) -> i64 {
+        let mut seen: std::collections::HashSet<(u8, &str)> =
+            std::collections::HashSet::with_capacity(self.journal.len());
+        let mut delta = 0i64;
+        for u in &self.journal {
+            let (kind, id, before, after) = match u {
+                Undo::Node(id, old) => (
+                    0u8,
+                    id.as_str(),
+                    old.as_ref().map_or(0, |e| node_heap(id, e)),
+                    self.nodes.get(id).map_or(0, |e| node_heap(id, e)),
+                ),
+                Undo::Edge(id, old) => (
+                    1,
+                    id.as_str(),
+                    old.as_ref().map_or(0, |e| edge_heap(id, e)),
+                    self.edges.get(id).map_or(0, |e| edge_heap(id, e)),
+                ),
+                Undo::Props(nodes, id, old) => (
+                    if *nodes { 2 } else { 3 },
+                    id.as_str(),
+                    old.as_ref().map_or(0, |p| props_heap(id, p)),
+                    self.props
+                        .get(&(*nodes, id.clone()))
+                        .map_or(0, |p| props_heap(id, p)),
+                ),
+            };
+            if seen.insert((kind, id)) {
+                delta += after as i64 - before as i64;
+            }
+        }
+        delta
     }
 
     pub fn touched(&self) -> (usize, usize, usize) {
@@ -537,7 +660,28 @@ impl Batch {
         let result = self.write_inner(c, v);
         match &result {
             Ok(_) => {
-                self.writes += 1;
+                let heap = self.heap.saturating_add_signed(self.heap_delta());
+                let refusal = if self.limit.writes.is_some_and(|m| self.writes + 1 > m) {
+                    Some(("maxWrites", self.writes + 1, self.limit.writes))
+                } else if self.limit.bytes.is_some_and(|m| heap > m) {
+                    Some(("maxBytes", heap, self.limit.bytes))
+                } else {
+                    None
+                };
+                match refusal {
+                    // Taken back as a failed write is: the batch is as it was, and says how far it went.
+                    Some((which, wanted, max)) => {
+                        self.rollback();
+                        return Ok(
+                            json!({"ok": false, "error": "batchTooLarge", "limit": which, "max": max,
+                            "wanted": wanted, "writes": self.writes, "bytes": self.heap}),
+                        );
+                    }
+                    None => {
+                        self.heap = heap;
+                        self.writes += 1;
+                    }
+                }
                 self.journal.clear();
             }
             Err(_) => self.rollback(),
