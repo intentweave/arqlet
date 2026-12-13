@@ -55,6 +55,9 @@ export interface NativeSession {
    * `content: true` for the session's content) answers `{ok: true, bytes: true, ...}` and the snapshot file in `bytes`;
    * `{op: 'load', bytes: true}` loads the file given as `bytes` (read in place on a pool thread: do not modify it until the promise
    * settles; with `source` for a lean file, `verifyCrc: false` to skip the section checksums, `maxFileBytes` to refuse a larger file).
+   * Stage 2: `{op: 'export', format: 'binary', graph}` (`graph` an object: that graph as it is; `true`: the session's source graph)
+   * answers a graph file in `bytes`, and `{op: 'import', bytes: true, limit}` imports the graph file given as `bytes` instead of `graph`
+   * (the same options, answer and refusals; a snapshot file given as a graph is refused naming its kind).
    * A refused file answers `{ok: false, error: 'badBinary' | 'unsupportedFormat' | 'engineMismatch' | 'tooLarge', reason, section?,
    * offset?}` and leaves the session as it was; a buffer beside any other request is `unexpectedBytes`. The file is never a string, so
    * V8's string limit does not apply. Ordered like any call that is not one of the reads. With an engine build that has no framed requests (a native module older than this call, a WASM module without `lw_session_run_framed`) the promise rejects with "this engine build has no framed requests".

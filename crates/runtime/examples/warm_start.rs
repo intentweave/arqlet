@@ -8,6 +8,8 @@
 //! cargo run --release -p arqlet-runtime --example warm_start -- gen DIR [NODES EDGES PROPBYTES]   # writes DIR/graph.json, DIR/payload.json (outside the repository)
 //! warm_start import DIR [props]     # import (and payload) from the files
 //! warm_start export DIR [props]     # import, then export (and content); writes DIR/snapshot[-props].json (+ content.json)
+//! warm_start graph-binary DIR       # (ADR 0046 stage 2) graph.json as a graph file, DIR/graph.arqb
+//! warm_start import-binary DIR      # import of graph.arqb through the framed call (the same request as `import`)
 //! warm_start load DIR [props]       # load of the exported snapshot (with content for `props`)
 //! warm_start breakdown DIR [props]  # JSON parse (Value, typed), clone, from_value, CRC-32C, against the whole load
 //! ```
@@ -283,6 +285,8 @@ fn import_request(dir: &str) -> String {
         read(&format!("{dir}/graph.json"))
     )
 }
+/// The request of `import_request` with the graph in the file beside it (ADR 0046 stage 2).
+const IMPORT_BINARY: &str = "{\"op\":\"import\",\"bytes\":true,\"limit\":10000,\"options\":{\"levelOfDetail\":{\"depth\":0}},\"layout\":\"defer\",\"scene\":false}";
 fn payload_request(dir: &str) -> String {
     format!(
         "{{\"op\":\"payload\",\"set\":{},\"layout\":\"defer\",\"scene\":false}}",
@@ -378,6 +382,28 @@ fn main() {
                 json!({"platform": "native", "step": "sizes-binary", "extra": {"fileMiB": mib(file.len())}})
             );
             std::fs::write(format!("{dir}/snapshot{variant}.arqb"), &file).unwrap();
+        }
+        // ADR 0046 stage 2: the graph of `graph.json` as a graph file (`graph.arqb`), and `import` of it, through the framed call.
+        Some("graph-binary") => {
+            let graph: Graph = serde_json::from_str(&read(&format!("{dir}/graph.json"))).unwrap();
+            let file = measure("graph-binary", json!({}), || {
+                arqlet_model::binary::encode_graph(&graph).unwrap()
+            });
+            println!(
+                "{}",
+                json!({"platform": "native", "step": "sizes-graph-binary", "extra": {"fileMiB": mib(file.len())}})
+            );
+            std::fs::write(format!("{dir}/graph.arqb"), &file).unwrap();
+        }
+        Some("import-binary") => {
+            let file = std::fs::read(format!("{dir}/graph.arqb")).unwrap();
+            let mut s = EngineSession::new();
+            let (answer, _) = measure(
+                "import-binary",
+                json!({"fileMiB": mib(file.len())}),
+                || s.run_framed(IMPORT_BINARY, &file),
+            );
+            ok(&answer);
         }
         Some("load-binary") => {
             let file = std::fs::read(format!("{dir}/snapshot{variant}.arqb")).unwrap();

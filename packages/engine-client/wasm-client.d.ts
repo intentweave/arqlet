@@ -30,7 +30,7 @@ export type Run = ((request: EngineRequest) => EngineResponse) & {
     /** Provisional (#353): a synchronous call cannot be interrupted, so `signal` is not read here; `createSession` discards an aborted call's answer. */
     run(request: EngineRequest, init?: {signal?: AbortSignal}): EngineResponse;
     close(): void;
-    /** Provisional (ADR 0046, stage 1): `run` with bytes beside the request and the answer (`{op: 'export', format: 'binary'}` answers the snapshot file in `bytes`, a copy; `{op: 'load', bytes: true}` reads one from `bytes`). */
+    /** Provisional (ADR 0046, stage 1): `run` with bytes beside the request and the answer (`{op: 'export', format: 'binary'}` answers the snapshot file in `bytes`, a copy; `{op: 'load', bytes: true}` reads one from `bytes`). Stage 2: `{op: 'export', format: 'binary', graph}` (`graph` an object, or `true` for the session's source graph) answers a graph file, `{op: 'import', bytes: true, limit}` reads one from `bytes` instead of `graph`. */
     runFramed?(request: EngineRequest, bytes?: Uint8Array): {answer: EngineResponse; bytes?: Uint8Array};
     /** Provisional (step 4): the scene as columns; the numbers are views into the module's memory, valid until the next request. */
     columns?(): import('./columns.js').SceneColumns;

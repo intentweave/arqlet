@@ -2,7 +2,8 @@
 
 Date: 2026-12-12.
 Status: **accepted (2026-12-13, owner decision) with stages 1 and 2 in 0.17**: stage 1 is the snapshot `export` and `load` without
-JSON (built: see "Decided for stage 1" at the end of this ADR), stage 2 is the graph `import` in binary (a separate change). **Stage
+JSON (built: see "Decided for stage 1" at the end of this ADR), stage 2 is the graph `import` and export in binary (built: see
+"Built: stage 2" at the end of this ADR). **Stage
 3** (the paged and delta ingest frame, `kind` 3) is built **only together with #588 and #592**. The set stage of the addendum waits for
 stages 2 and 3. Everything stays provisional until a release has used the format. Issue
 [#600](https://github.com/intentweave/arqlet/issues/600) (milestone 0.16, work in 0.17). Related: [#591](https://github.com/intentweave/arqlet/issues/591)
@@ -498,7 +499,7 @@ the live heap after it (JSON: about 1.5 times; target: below it, and **counted b
 JSON text (target: well under half for a structure-only snapshot, where the edges' repeated ids dominate the text; no claim for a laid-out
 snapshot until `LAYR` is measured); `export` time and peak; the CRC-32C time as a share of `load` and `export` (native and WASM).
 
-**Stage 2: graph import and export.** `kind` 1: the canonical graph as input to `import`, as output of a host tool, and as the file an
+**Stage 2: graph import and export (built, 2026-12-13; provisional: see "Built: stage 2" for what is in and what is left).** `kind` 1: the canonical graph as input to `import`, as output of a host tool, and as the file an
 adapter hands over; the read view (`GraphView`) and `LKUP`. `layout-command` gets a graph-file input, the Node addon and WASM take a
 frame. The graph has no `engineVersion` rule, only `schemaVersion` (it is data, not engine state). A `build` append (ADR 0045 I1) takes a
 binary batch with the same codec. *Measurement:* `import` time and peak against JSON on the 561,605-element graph, bytes per element
@@ -645,6 +646,34 @@ stage 1**, and can change in a later minor without a migration (the format is pr
 - **The byte cap:** a session with a cap checks the **lower bound from the file's counts** (112 bytes a node, 96 an edge, the string
   pool once) against the cap before the first column is decoded (`tooLarge` in the shape of `crates/runtime/src/cap.rs`); the cap is
   checked again on what is decoded, as for the JSON `load`.
+
+## Built: stage 2 (2026-12-13)
+
+Provisional, like stage 1; everything below can change in a later minor without a migration.
+
+- **The file.** `kind` 1, in `crates/model/src/binary.rs` beside the snapshot: `encode_graph(&Graph)`, `encode_source_graph(&SourceGraph)`
+  (the chunked whole graph of a bounded import, without a flat copy), `decode_graph(&[u8], &DecodeLimits)`, `claimed_graph`. It
+  reuses the container, the string table, the column readers, the CRC and every structural check of section 5. Sections: `META` (64
+  bytes: the schema version, which must be 1, else `unsupportedFormat`; the rest zero: **no `engineVersion` rule**, a graph is
+  data), `STRS`, `NODE`, `EDGE`, `MEMB` (the graph without nodes and edges as one canonical JSON value, as in stage 1). A graph file
+  has no snapshot sections and no `sflags` group bits (`badBinary` otherwise). A snapshot file given as a graph, or the reverse, is
+  refused as `badBinary` with a reason that names both kinds ("kind 2 is a snapshot, but a graph was expected").
+- **The rules of `import` stay `import`'s.** The codec reads the graph as the JSON `import` reads it (the `MEMB` value goes through
+  `Graph`'s deserializer); an empty or duplicate id, a missing target or a weight of 0 are refused by the import itself, with its
+  words, so the answer of a file equals the answer of the JSON import in every case, refusals included. The codec adds no second rule.
+- **Interface, through the framed call of stage 1.** `import` with `bytes: true` reads the graph file beside the request instead of
+  `graph` (`limit`, `options`, `layout`, `scene`, `nextMark` and the rest as for the JSON import; `graph` and `bytes: true` together
+  are refused). `export` with `format: "binary"` and `graph` writes a graph file: **`graph` as an object** is written as it is, the
+  session is not read (the conversion an adapter or host tool needs, unresolved edges included); **`graph: true`** writes the source
+  graph the session holds (the whole import of a bounded view). The session's source graph has **left out the unresolved edges** that
+  the import dropped (`omittedUnresolvedEdges` counts them), so a file written with `graph: true` imports with none omitted; to keep
+  them, write the file from the graph as given. `maxFileBytes`, `verifyCrc: false` and the session's byte cap act as for `load`
+  (`tooLarge` from the file's counts before the first column is decoded). A buffer beside any other request is `unexpectedBytes`.
+- **Not built here.** The stateless `dispatch` (no session) takes no buffer, so a graph file is a session operation like `load`; the
+  framed modes of `layout-command` and `server.py` stay open (stage 1 left them too); `GraphView` (read in place) and `LKUP`; the
+  `build` append with a binary batch (ADR 0045 I1); the node `properties` as content in a graph file (the content is `PAYL` of a
+  snapshot).
+- **Measured:** `benchmarks/results/binary-graph-20261213.md`.
 
 ## Not decided here
 

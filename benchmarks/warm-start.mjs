@@ -177,6 +177,9 @@ try {
     if (props) await timed('payload', e, payloadRequest());
     const r = await framedStep('export-binary', e, JSON.stringify({op: 'export', format: 'binary', ...(props ? {content: true} : {})}));
     writeFileSync(join(dir, `snapshot${suffix}.arqb`), r.bytes);
+  } else if (step === 'import-binary') {
+    // ADR 0046 stage 2: the graph file beside the same request as `import` (`graph-binary` of the native example writes it).
+    await framedStep('import-binary', e, '{"op":"import","bytes":true,"limit":10000,"options":{"levelOfDetail":{"depth":0}},"layout":"defer","scene":false}', read('graph.arqb'));
   } else if (step === 'load-binary') {
     await framedStep('load-binary', e, '{"op":"load","bytes":true}', read(`snapshot${suffix}.arqb`));
   } else if (step === 'load') {
