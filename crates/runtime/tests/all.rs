@@ -6,6 +6,8 @@
 mod abstract_pipeline;
 #[path = "batch.rs"]
 mod batch;
+#[path = "binary_snapshot.rs"]
+mod binary_snapshot;
 #[path = "bookmark.rs"]
 mod bookmark;
 #[path = "bounded_import.rs"]

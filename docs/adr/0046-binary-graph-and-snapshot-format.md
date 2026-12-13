@@ -1,8 +1,11 @@
 # ADR 0046: A binary graph and snapshot format, read and written without JSON
 
 Date: 2026-12-12.
-Status: proposed. A design for review before anything is built; nothing here is built. Provisional throughout. Issue
-[#600](https://github.com/intentweave/arqlet/issues/600) (milestone 0.16). Related: [#591](https://github.com/intentweave/arqlet/issues/591)
+Status: **accepted (2026-12-13, owner decision) with stages 1 and 2 in 0.17**: stage 1 is the snapshot `export` and `load` without
+JSON (built: see "Decided for stage 1" at the end of this ADR), stage 2 is the graph `import` in binary (a separate change). **Stage
+3** (the paged and delta ingest frame, `kind` 3) is built **only together with #588 and #592**. The set stage of the addendum waits for
+stages 2 and 3. Everything stays provisional until a release has used the format. Issue
+[#600](https://github.com/intentweave/arqlet/issues/600) (milestone 0.16, work in 0.17). Related: [#591](https://github.com/intentweave/arqlet/issues/591)
 (the baseline), [#590](https://github.com/intentweave/arqlet/issues/590) (byte cap, `tooLarge`), [#588](https://github.com/intentweave/arqlet/issues/588)
 (the ingest build buffer), [#592](https://github.com/intentweave/arqlet/issues/592) (row diff, paged export),
 [#583](https://github.com/intentweave/arqlet/issues/583) (memory levers: id interning, holding the graph once),
@@ -585,6 +588,62 @@ Order and dependencies: 0 before 1; 2 may follow 1 without waiting for 3; 3 foll
 14. **Derived files per part:** whether a layout of a very large view is split by part (and how its boundary is kept consistent), or a
     view that does not fit one file stays refused; today derived files are whole per view (A1.2, A8).
 15. **Merging parts after deletes:** whether the writer merges small ranges on its own or only on request (A3 says on request).
+
+## Decided for stage 1 (2026-12-13)
+
+**Open question 1, answered from the stage-0 measurements** (`benchmarks/results/warm-start-20261212.md`, instructions retired, which
+a loaded machine does not distort): the time is in the JSON parse for the case that matters. The typed parse of the snapshot is **5,189
+M of the 5,303 M instructions of `load` (about 98 %)** for the structure-only snapshot at 450,000 nodes and 1,000,000 edges; with 800
+B of properties per node the parse of snapshot and content is 13,808 M of 25,711 M (about 54 %, the rest is `Content::from_answer`);
+for the laid-out scope session of 9,500 members the parse is 26 % as a `Value` tree and about 19 % typed (inferred), so the layout
+state does not gain much from the binary form until `LAYR` becomes columns. The structure-only `load` on WASM is 2.64 s against the
+budget of 1 s (native 0.36 s, Node 0.61 s). Stage 1 therefore proceeds: it removes the parse where it dominates, and promises
+nothing for the laid-out case beyond "valid and not slower" (section 6).
+
+The other open questions are decided for stage 1 by the most conservative reading the ADR allows. **Each is provisional, decided for
+stage 1**, and can change in a later minor without a migration (the format is provisional until a release has used it):
+
+- **Question 2, `LAYR`:** the whole layout state is one canonical JSON value, written once through the serde types without a
+  `Value` tree (a filtering serializer skips the fields that have their own sections) and read typed. No `LAYB` columns: boxes, routes
+  and plans stay inside `LAYR`. Columns when a measurement of the laid-out case asks.
+- **Question 3, `PAYL`:** the content is **one canonical JSON value, the answer of `content` with the marks** (`nodes`, `edges`,
+  `contentRevision`, `sequence`, `loaded`, `nextMark`), written on request (`content: true` in the `export`). No per-key typed
+  columns. (The ADR sketched the property columns as canonical JSON per row; this is the smaller step and carries the same
+  information, which a load takes through `Content::from_answer` as the JSON `load` does.) A file without `PAYL` carries no content.
+- **Question 4, `LKUP`:** not written in stage 1 (only on request, and nothing asks yet).
+- **Question 5, the content key:** not written. Flag bit 0 and `hashVersion` stay zero; a file with the flag set is refused
+  (`unsupportedFormat`). The function is decided with stage 3 and before `hashVersion: 1`.
+- **Question 6, the scope record:** `SCOP` is one canonical JSON value of the `PartialScope` (no columns). The portable measure of the
+  byte cap for a scope snapshot is not changed here (the finding that `memory()` leaves the record out stays open).
+- **Question 7, buffer limits:** `u32::MAX` bytes per file on every platform, as the addendum decides; a writer over it answers
+  `tooLarge`.
+- **Questions 8 and 9, mapped files and frames:** the core never maps a file. The frame (3.3) is the shape of the WASM call and of the
+  framed `layout-command` mode; the Node addon takes the two-argument form `sessionRunFramed(id, json, buffer?)`, which needs no
+  frame inside the process.
+- **Questions 10 to 15:** the budgets are the owner's; file sets are the set stage, not stage 1.
+- **Sections:** `META`, `STRS`, `NODE`, `EDGE`, `MEMB`, `OPTS`, `LAYR`, `SCOP`, `PAYL`. `MEMB` carries **the graph's constraints, ports,
+  edge ports, buses and memberships as one canonical JSON value** (the serialized graph without its nodes and edges) instead of
+  `PORT` and column forms; it is written for every graph (a default graph's text is about 100 bytes) and a reader takes its absence as the default. Nodes and edges are columns as section 2 says. The view graph, the
+  source graph (`sflags` bit 1) and the whole graph of a bounded import (bit 2) are the three graph groups.
+- **Checks that match the JSON `load`, not `import`:** a snapshot's graph is read as the JSON `load` reads it (a dangling `parentId`
+  or a duplicate id is not refused here; they are `import`'s rules and come with stage 2). The structural rules of section 5 (lengths,
+  counts, offsets, padding, CRC, UTF-8 and offsets on character boundaries, string indices in range, shape numbers, validity bits,
+  `META` fields, unknown required sections) all apply. `engineMismatch` is answered when `schemaVersion` is not 1 or `engineVersion`
+  is not the engine's (the check the other operations make of a snapshot, made at the door), with the reason `Incompatible snapshot`.
+- **Interface:** the operations stay `export` and `load`. `export` takes `format: "binary"` (default `"json"`, unchanged) and
+  `content: true`; the answer carries `"bytes": true` and the same `lean` and `sourceDigest` as the JSON form, and the file is the
+  second part of the framed answer. `load` takes `bytes: true` and reads the file from the buffer beside the request, with `source` for
+  a lean file as in the JSON form; the request fields `verifyCrc: false` (never the default) and `maxFileBytes` (the host's request
+  limit; the file is refused as `tooLarge` before anything is read) are the only new ones. A buffer beside any other request is refused
+  (`unexpectedBytes`); the binary forms of `export` and `load` without a framed call are refused with a message.
+- **Hosts:** the session's `run_framed(json, bytes) -> (json, Option<bytes>)` is the one entry; the shared session store's
+  `run_framed`, the WASM export **`lw_session_run_framed(id, ptr, len)`** (the frame of 3.3 in and out; the ADR's `lw_run_framed` for
+  the stateless `dispatch` has no use yet, because `export` and `load` are session operations) and the Node method
+  `sessionRunFramed(id, json, buffer?)` carry it. The framed mode of `layout-command` and `server.py` is not part of this change
+  (see the report of the change).
+- **The byte cap:** a session with a cap checks the **lower bound from the file's counts** (112 bytes a node, 96 an edge, the string
+  pool once) against the cap before the first column is decoded (`tooLarge` in the shape of `crates/runtime/src/cap.rs`); the cap is
+  checked again on what is decoded, as for the JSON `load`.
 
 ## Not decided here
 

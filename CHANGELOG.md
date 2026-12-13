@@ -5,6 +5,17 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **A binary snapshot, `export` and `load` without JSON** (ADR 0046 stage 1, #600; provisional, opt-in). `export` with `format: "binary"`
+  (and `content: true` for the session's content) answers the snapshot as an `ARQB` file beside the JSON answer, `load` with
+  `bytes: true` reads it; the default stays JSON and every JSON answer is unchanged. The file has a header, a section table, CRC-32C
+  per section, one string table, nodes and edges as little-endian columns, and the rest (constraints, options, the layout state,
+  the scope record, the content) as canonical JSON written once through the serde types. A damaged, cut, wrong-version, over-cap or
+  foreign file is refused (`badBinary`, `unsupportedFormat`, `engineMismatch`, `tooLarge`) before anything is built, and the session
+  stays as it was. Entry points: `EngineSession::run_framed`, the WASM export `lw_session_run_framed`, the Node addon's
+  `sessionRunFramed`, `session.framed(request, bytes)` in `@arqlet/node` and `@arqlet/engine-client`. The same bytes natively and in
+  WASM (`tools/platform-parity.mjs`). Measurements: `benchmarks/results/binary-snapshot-20261213.md`. Not yet: the framed mode of
+  `layout-command` and `server.py`, graph import in binary (stage 2).
+
 - **`memory` counts the query index of a session in the shared store (#583, provisional).** `parts.queryCache` was missing from the
   `memory` answer of a session run by `SharedSessionStore` after its first read: readers build the index into the published revision,
   the writer takes it over, and the figure that leaves out what other holders share read the revision's hold as "not ours". `memory`

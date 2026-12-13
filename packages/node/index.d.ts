@@ -50,6 +50,16 @@ export interface NativeSession {
    * cannot be interrupted once it runs). With the WASM fallback the call goes through a string, so the string limit applies.
    */
   bytes(request: Uint8Array, init?: CallInit): Promise<Uint8Array>;
+  /**
+   * Provisional (ADR 0046, stage 1): a request with bytes beside it and beside the answer. `{op: 'export', format: 'binary'}` (with
+   * `content: true` for the session's content) answers `{ok: true, bytes: true, ...}` and the snapshot file in `bytes`;
+   * `{op: 'load', bytes: true}` loads the file given as `bytes` (read in place on a pool thread: do not modify it until the promise
+   * settles; with `source` for a lean file, `verifyCrc: false` to skip the section checksums, `maxFileBytes` to refuse a larger file).
+   * A refused file answers `{ok: false, error: 'badBinary' | 'unsupportedFormat' | 'engineMismatch' | 'tooLarge', reason, section?,
+   * offset?}` and leaves the session as it was; a buffer beside any other request is `unexpectedBytes`. The file is never a string, so
+   * V8's string limit does not apply. Ordered like any call that is not one of the reads. Not available with a native module older than this call.
+   */
+  framed(request: EngineRequest, bytes?: Uint8Array): Promise<{answer: EngineResponse; bytes?: Uint8Array}>;
   /** Ends the session and frees its snapshot; `ok` is false if it was not open (closed, or dropped for the byte limit). */
   close(): Promise<{ok: boolean}>;
   /** The scene as columns; the numbers are copies and stay valid after later requests. Throws the engine's error. */

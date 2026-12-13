@@ -1629,7 +1629,9 @@ fn part_export_load(c: &Ctx) {
         let mut s = opened(h, scope, json!({}));
         let (mut ex, mut ser, mut de, mut ld, mut ld_text) =
             (vec![], vec![], vec![], vec![], vec![]);
-        let mut bytes = 0;
+        // ADR 0046 stage 1: the same session as a snapshot file (`export` and `load` through the framed call).
+        let (mut ex_bin, mut ld_bin) = (vec![], vec![]);
+        let (mut bytes, mut file_bytes) = (0, 0);
         for _ in 0..c.reps.min(8) {
             let t = Instant::now();
             let e = s.run_value(&json!({"op": "export"}));
@@ -1658,10 +1660,22 @@ fn part_export_load(c: &Ctx) {
             let a = s3.run(&text_req);
             ld_text.push(t.elapsed().as_secs_f64() * 1e3);
             assert!(a.contains("\"ok\":true"));
+            let t = Instant::now();
+            let (a, file) = s.run_framed("{\"op\":\"export\",\"format\":\"binary\"}", &[]);
+            ex_bin.push(t.elapsed().as_secs_f64() * 1e3);
+            assert!(a.contains("\"ok\":true"));
+            let file = file.expect("the file");
+            file_bytes = file.len();
+            let mut s4 = EngineSession::new();
+            let t = Instant::now();
+            let (a, _) = s4.run_framed("{\"op\":\"load\",\"bytes\":true}", &file);
+            ld_bin.push(t.elapsed().as_secs_f64() * 1e3);
+            assert!(a.contains("\"ok\":true"), "{a}");
         }
         println!(
             "{}",
             json!({"part": "export-load", "case": format!("scope session of {name}-node subtree"), "exportJsonKB": bytes / 1024,
+                "exportBinaryKB": file_bytes / 1024, "exportBinaryMs": stats(&ex_bin), "loadBinaryMs": stats(&ld_bin),
                 "exportMs": stats(&ex), "toStringMs": stats(&ser), "parseMs": stats(&de), "loadFromValueMs": stats(&ld), "loadFromTextMs": stats(&ld_text), "load": load()})
         );
     }

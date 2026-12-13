@@ -214,6 +214,16 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
         const buffer = asBuffer(request);
         return schedule(false, () => (signal?.aborted ? Buffer.from(cancelledText) : engine.sessionRunBytes(id, buffer)));
       },
+      // Provisional (ADR 0046, stage 1): `run` with bytes beside the request and the answer: `{op: 'export', format: 'binary'}` answers
+      // the snapshot file in `bytes`, `{op: 'load', bytes: true}` reads one from the `bytes` argument (read in place, not copied).
+      // Resolves with `{answer, bytes?}`.
+      framed: (request, bytes) => {
+        const buffer = bytes === undefined ? undefined : asBuffer(bytes);
+        return schedule(false, async () => {
+          const {json, bytes: file} = await engine.sessionRunFramed(id, stringify(request), buffer);
+          return file ? {answer: JSON.parse(json), bytes: file} : {answer: JSON.parse(json)};
+        });
+      },
       close: () => serial(() => ({ok: engine.closeSession(id)})),
       // The scene as columns. The numbers are copies (they stay valid after later requests); the id tables are copies.
       columns: () => serial(async () => {
@@ -340,6 +350,15 @@ export async function loadEngine({engine = process.env.ARQLET_ENGINE || 'auto', 
     run.openSession = (...args) => {
       const session = open(...args);
       session.bytes = viaString(request => session.run(request));
+      if (session.runFramed) {
+        session.framed = (request, bytes) => {
+          try {
+            return Promise.resolve(session.runFramed(request, bytes === undefined ? undefined : asBuffer(bytes)));
+          } catch (error) {
+            return Promise.reject(error);
+          }
+        };
+      }
       return session;
     };
   }

@@ -737,6 +737,18 @@ impl SharedSessionStore {
         }
     }
 
+    /// Provisional (ADR 0046, stage 1): `run` with bytes beside the request and beside the answer (`EngineSession::run_framed`):
+    /// `load` with `bytes: true` takes a snapshot file, `export` with `format: "binary"` answers one. Always the exclusive way.
+    pub fn run_framed(&self, id: u64, request: &str, bytes: &[u8]) -> (String, Option<Vec<u8>>) {
+        match self.exclusive(id, !bytes.is_empty(), |session| {
+            session.run_framed(request, bytes)
+        }) {
+            Ok(((answer, out), 0)) => (answer, out),
+            Ok(((answer, out), dropped)) => (with_field(answer, "evictedSessions", dropped), out),
+            Err(missing) => (missing.answer(), None),
+        }
+    }
+
     /// Drops the least recently used idle sessions other than `current` while the store weighs more than its limit;
     /// answers how many were dropped.
     fn keep_within_limit(&self, book: &mut Book, current: u64) -> usize {
