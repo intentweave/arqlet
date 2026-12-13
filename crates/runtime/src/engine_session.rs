@@ -2181,6 +2181,8 @@ impl EngineSession {
                 import[key] = value.clone();
             }
         }
+        // ADR 0051 section 6 (#693): the default of a large scope; the answer says it applied.
+        let large_default = crate::scope::apply_large_scope_default(&mut import, members);
         // The import's own answer carries the scene, and the scene draws the open ends of the scope: the scope is set before the
         // import (which clears it again once it has answered) and put back where it was when the import is refused.
         let before = self.partial.replace(std::sync::Arc::new(partial.clone()));
@@ -2216,6 +2218,9 @@ impl EngineSession {
             if let Some(value) = scoped.get(key) {
                 answer[key] = value.clone();
             }
+        }
+        if let Some(report) = large_default {
+            answer["scopeDefault"] = report;
         }
         if let Some(size) = size {
             answer["scopeSize"] = size.json();

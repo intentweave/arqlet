@@ -242,6 +242,8 @@ mod rows;
 mod scope;
 #[path = "scope_autopage.rs"]
 mod scope_autopage;
+#[path = "scope_default.rs"]
+mod scope_default;
 #[path = "scope_evict.rs"]
 mod scope_evict;
 #[path = "scope_expand.rs"]

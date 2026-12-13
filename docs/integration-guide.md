@@ -1751,6 +1751,22 @@ while (answer.demand) {                                   // the same demand as 
   for a bundle carries the fields of its leader edge; a container or collapsed box carries none. Not yet: default fields declared
   per kind by the host, and the key in a lens request (`subgraph`). Tests: `lens_fields::` and `tools/platform-parity.mjs`.
 
+### A large scope is drawn coarse by default (provisional, ADR 0051 section 6, #693)
+
+`openScope` with `open: true` over a scope of 1,000 members or more draws the lens with `liftEdges: true` and a node budget
+(`levelOfDetail: {nodes: 1500}`), so the first scene is a coarse drawing: containers beyond the budget start collapsed (a
+collapsed box says how many children it holds, `hiddenCount`), and the edges between them are weighted routes. Nothing is dropped;
+open a container with `toggle` (`localToggle`) to see inside. The answer carries `scopeDefault: {members, threshold, liftEdges?, nodes?}`
+and only when the default applied, so a host can show "coarse" and offer the detail. The threshold and the budget are provisional
+(`LARGE_SCOPE_MEMBERS`, `LARGE_SCOPE_NODE_BUDGET` in `crates/runtime/src/scope.rs`).
+
+- A key the request sets wins, whatever its value: `options.liftEdges: false` keeps the edges unlifted, `options.levelOfDetail`
+  (a budget of its own, or `null`) replaces the budget. Name both (`{liftEdges: false, levelOfDetail: null}`) for today's full drawing;
+  then no `scopeDefault` is reported. `visibleNodeBudget` and `crossingEdges` count as the request's own choice.
+- Below the threshold, and for an import of a whole graph, nothing changes.
+- `expandScope` and `refreshScope` use the `options` of their own request, as before: repeat the options you want (the default is
+  applied when the scope is opened).
+
 ## 12. Checklist
 
 - Every result you apply carries the revision it was computed for; you compare before applying.
