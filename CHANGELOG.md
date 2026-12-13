@@ -5,6 +5,16 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Open ends in layout and scene: the levels of `appearance.openEnds` (#447, ADR 0032 addendum A1, provisional).** The boolean
+  becomes `"hidden"` (default, omitted: every default scene, snapshot and fingerprint is unchanged), `"unresolved"` and `"all"`
+  (`true` is refused). `"unresolved"` draws the edges without a target and the edges to an id the graph does not have as a short
+  segment from the known end, in the flow direction, with a thick end point, a count and the missing ids (`scene.openEnds`), now
+  also for a graph imported whole: with the option, an import keeps those edges in the new `Snapshot.openEdges` (an edge to a
+  missing id is no longer refused at that level; `sourceGraph` and `graph` are those of the import without the option). `"all"`
+  also draws the stubs of a scope session as greyed nodes at their place in the store's hierarchy, with their edges, listed in the
+  new `Scene.stubs` (the marker a host loads them by); the stubs are no longer segments. New: `OpenEnds`, `Scene.stubs`,
+  `Snapshot.openEdges` (contracts regenerated), the SVG viewer greys the stubs. Not built: aggregation of stubs inside one outside
+  container, caching of the second layout, `openEdges` through edits and shared-source views.
 - **`memory` counts the query index of a session in the shared store (#583, provisional).** `parts.queryCache` was missing from the
   `memory` answer of a session run by `SharedSessionStore` after its first read: readers build the index into the published revision,
   the writer takes it over, and the figure that leaves out what other holders share read the revision's hold as "not ours". `memory`
