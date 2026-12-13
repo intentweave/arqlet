@@ -239,7 +239,11 @@ fn check_against_oracle(
 
     // Every cut edge once, with its direction; none of them is a resolved edge.
     let mut cut: BTreeMap<String, (String, &str, &str)> = BTreeMap::new();
-    for (id, _, s, t) in &oracle.edges {
+    for (id, kind, s, t) in &oracle.edges {
+        // An edge of a kind the scope does not follow is no open end of it (#716).
+        if kinds.is_some_and(|k| !k.contains(&kind.as_str())) {
+            continue;
+        }
         let s_in = members.contains(s);
         let t_in = t.as_ref().is_some_and(|t| members.contains(t));
         if s_in == t_in {

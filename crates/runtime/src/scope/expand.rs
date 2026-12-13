@@ -545,6 +545,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
         old_boundary.insert(edge, b);
     }
     let is_member = |id: &str| members.contains_key(id);
+    let followed = followed_kinds(&p.scope);
     // A block that states the adjacency of a member must agree with the session (a store that changed under one revision is
     // torn, not newer).
     for (id, edges) in &loaded.adjacency {
@@ -553,7 +554,18 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                 .get(id.as_str())
                 .map(|l| l.iter().map(|a| a.id.as_str()).collect())
                 .unwrap_or_default();
-            let theirs: BTreeSet<&str> = edges.iter().map(String::as_str).collect();
+            // The session holds no edge across the cut of a kind the scope does not follow (#716).
+            let theirs: BTreeSet<&str> = edges
+                .iter()
+                .map(String::as_str)
+                .filter(|e| {
+                    mine.contains(e)
+                        || loaded
+                            .edges
+                            .get(*e)
+                            .is_none_or(|e| follows(&followed, &e.kind))
+                })
+                .collect();
             if mine != theirs {
                 return Err(refusal(
                     "blockMismatch",
@@ -1054,13 +1066,17 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                     .into_iter()
                     .flatten()
                     .any(is_member);
-                if old_end {
+                // An edge of a kind the scope does not follow was never a boundary entry: it is an ordinary edge now (#716).
+                if old_end && follows(&followed, &e.kind) {
                     return Err(refusal(
                         "blockMismatch",
                         format!("the block of {n} holds edge {eid} to a member that the session does not hold (the store changed under one revision)"),
                     ));
                 }
                 inner.insert(eid.clone(), e.clone());
+                continue;
+            }
+            if !follows(&followed, &e.kind) {
                 continue;
             }
             let (member_id, direction, other) = if source_in {

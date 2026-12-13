@@ -5,6 +5,16 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+### Fixed
+
+- **The open ends of a scope count only the edges it follows (#716, provisional).** A scope with `edgeTypes` (a neighbourhood,
+  or the rule of an expression) used to list every edge across its cut in `boundary`, `boundaryCounts`, the stubs and the scene's
+  open ends, whatever the kind, so an end saying 14 edges out could open one box. Now an edge of a kind the scope does not follow
+  is not an open end of it, at `unresolved` and at `all` alike (it is not a stub reason either); the edges among the members keep
+  every kind. `expandScope` and `evictScope` keep the rule (the declared `edgeTypes`), and an edge of another kind between a new
+  member and an old one is an ordinary edge, not a `blockMismatch`. Scopes without `edgeTypes` answer as before. A scope whose
+  `edgeTypes` name a kind the graph lacks is not refused: the blocks of a store do not list its edge kinds.
+
 - **Behaviour change: a large scope is drawn coarse by default (#693, ADR 0051 section 6, provisional).** `openScope` with
   `open: true` over a scope of 1,000 members or more now gets `liftEdges: true` and `levelOfDetail: {nodes: 1500}` unless the
   request names those options (a present key wins: `liftEdges: false`, `levelOfDetail: null`, a budget of its own). The first scene of

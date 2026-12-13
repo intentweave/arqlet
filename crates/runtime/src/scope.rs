@@ -673,6 +673,29 @@ fn canonical(s: &Scope) -> Value {
     v
 }
 
+/// Provisional (#716): the edge kinds a scope follows, from its canonical form (`edgeTypes` of a neighbourhood, of the rule of an
+/// expression); `None` when it follows every kind. The open ends of a scope (`boundary`, the stubs it makes, the counts and the
+/// scene's segments) are the edges of these kinds across the cut: an edge of another kind is not followed, so opening its end
+/// would show nothing, and it is not an open end of this scope (not at `unresolved` and not at `all` either). The edges among
+/// the members stay whatever their kind.
+pub(crate) fn followed_kinds(canonical: &Value) -> Option<BTreeSet<String>> {
+    let types = canonical
+        .get("edgeTypes")
+        .or_else(|| canonical.pointer("/expand/edgeTypes"))?;
+    Some(
+        types
+            .as_array()?
+            .iter()
+            .filter_map(|k| k.as_str().map(str::to_string))
+            .collect(),
+    )
+}
+
+/// Whether a scope that follows `kinds` (`followed_kinds`) follows an edge of `kind`.
+pub(crate) fn follows(kinds: &Option<BTreeSet<String>>, kind: &str) -> bool {
+    kinds.as_ref().is_none_or(|k| k.contains(kind))
+}
+
 /// What the blocks of a request add up to.
 #[derive(Default)]
 struct Loaded {
@@ -1636,6 +1659,8 @@ fn open_scope_from(
     round: u64,
 ) -> Result<Value, Value> {
     let Resolved { depth, bound } = resolved;
+    let canonical = canonical(scope);
+    let followed = followed_kinds(&canonical);
     // The members; their edges; the boundary.
     let member = |id: &str| depth.contains_key(id);
     let mut member_nodes = Vec::new();
@@ -1667,7 +1692,11 @@ fn open_scope_from(
                 inner.push(e);
                 continue;
             }
-            // Exactly one end is a member (the edge is in the adjacency of one at least). The direction is the member's.
+            // Exactly one end is a member (the edge is in the adjacency of one at least). An edge of a kind the scope does not
+            // follow is not an open end of it (#716). The direction is the member's.
+            if !follows(&followed, &e.kind) {
+                continue;
+            }
             let (member_id, direction, other) = if source_in {
                 (e.source.as_str(), "out", e.target.as_deref())
             } else {
@@ -1762,7 +1791,6 @@ fn open_scope_from(
     if !complete {
         completeness["reason"] = json!(reason);
     }
-    let canonical = canonical(scope);
     let mut answer = json!({
         "ok": true,
         "revision": revision,
