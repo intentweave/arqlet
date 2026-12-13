@@ -27,6 +27,76 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 /// The same live heap with every block rounded up to the allocator's 16-byte granule.
 static LIVE16: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+/// First-view investigation (`first-view`): while armed, every allocation is counted by size class (cumulative bytes, not net) and
+/// the largest ones are kept with the frames of their backtrace that belong to the engine.
+static ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CLASS_COUNT: [AtomicUsize; 40] = [const { AtomicUsize::new(0) }; 40];
+static CLASS_BYTES: [AtomicUsize; 40] = [const { AtomicUsize::new(0) }; 40];
+/// Allocations (and growths by `realloc`) of at least this many bytes are logged with their backtrace.
+const BIG: usize = 4 << 20;
+/// Allocations of at least this many bytes (up to `BIG`) are summed by code path instead (`MID_LOG`: frames to count and bytes).
+const MID: usize = 32 << 10;
+static HIGH_FROM: AtomicUsize = AtomicUsize::new(usize::MAX);
+static LAST_HIGH: AtomicUsize = AtomicUsize::new(0);
+static MID_LOG: std::sync::Mutex<Vec<(String, usize, usize)>> = std::sync::Mutex::new(Vec::new());
+static BIG_LOG: std::sync::Mutex<Vec<(String, usize, usize, String)>> =
+    std::sync::Mutex::new(Vec::new());
+std::thread_local! { static IN_HOOK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+fn note(kind: &str, size: usize, now: usize) {
+    if !ARMED.load(Relaxed) {
+        return;
+    }
+    // Every new high of the live heap above `HIGH_FROM`, by steps of 24 MB: where the peak is reached.
+    let high = HIGH_FROM.load(Relaxed);
+    if now > high
+        && now > LAST_HIGH.load(Relaxed) + (24 << 20)
+        && !IN_HOOK.with(|h| h.replace(true))
+    {
+        LAST_HIGH.store(now, Relaxed);
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        let frames: Vec<&str> = bt
+            .lines()
+            .filter(|l| l.contains("arqlet"))
+            .map(str::trim)
+            .take(7)
+            .collect();
+        BIG_LOG
+            .lock()
+            .unwrap()
+            .push(("new-high".to_string(), size, now, frames.join(" <- ")));
+        IN_HOOK.with(|h| h.set(false));
+    }
+    let class = (usize::BITS - size.max(1).leading_zeros()) as usize;
+    CLASS_COUNT[class.min(39)].fetch_add(1, Relaxed);
+    CLASS_BYTES[class.min(39)].fetch_add(size, Relaxed);
+    if size < MID || IN_HOOK.with(|h| h.replace(true)) {
+        return;
+    }
+    let bt = std::backtrace::Backtrace::force_capture().to_string();
+    let frames: Vec<&str> = bt
+        .lines()
+        .filter(|l| l.contains("arqlet") || l.contains("serde_json"))
+        .map(str::trim)
+        .take(6)
+        .collect();
+    if size < BIG {
+        let key = format!("{kind}: {}", frames.join(" <- "));
+        let mut log = MID_LOG.lock().unwrap();
+        match log.iter_mut().find(|e| e.0 == key) {
+            Some(e) => {
+                e.1 += 1;
+                e.2 += size;
+            }
+            None => log.push((key, 1, size)),
+        }
+    } else {
+        BIG_LOG
+            .lock()
+            .unwrap()
+            .push((kind.to_string(), size, now, frames.join(" <- ")));
+    }
+    IN_HOOK.with(|h| h.set(false));
+}
 struct Counting;
 fn r16(n: usize) -> usize {
     n.div_ceil(16).max(1) * 16
@@ -38,6 +108,7 @@ unsafe impl GlobalAlloc for Counting {
             let now = LIVE.fetch_add(l.size(), Relaxed) + l.size();
             LIVE16.fetch_add(r16(l.size()), Relaxed);
             PEAK.fetch_max(now, Relaxed);
+            note("alloc", l.size(), now);
         }
         p
     }
@@ -53,7 +124,11 @@ unsafe impl GlobalAlloc for Counting {
             LIVE.fetch_sub(l.size(), Relaxed);
             LIVE16.fetch_add(r16(size), Relaxed);
             LIVE16.fetch_sub(r16(l.size()), Relaxed);
-            PEAK.fetch_max(LIVE.load(Relaxed), Relaxed);
+            let now = LIVE.load(Relaxed);
+            PEAK.fetch_max(now, Relaxed);
+            if size > l.size() {
+                note("realloc", size, now);
+            }
         }
         q
     }
@@ -519,6 +594,56 @@ fn session(file: &str) {
     store.close(id);
 }
 
+/// The first view of a structure-only session, with the allocator armed: peak live heap during the view, cumulative bytes by size class,
+/// the large allocations with their code paths, and RSS before and after.
+fn first_view(file: &str) {
+    let text = std::fs::read_to_string(file).unwrap();
+    let store = SharedSessionStore::with_limit(None);
+    let id = store.open_with(Writes::Copy);
+    let mut request =
+        json!({"op": "import", "limit": 1000, "scene": false, "layout": "defer"}).to_string();
+    request.pop();
+    request = format!("{request},\"graph\":{text}}}");
+    drop(text);
+    store.run(id, &request);
+    drop(request);
+    settle();
+    let (live0, rss0) = (live(), rss());
+    PEAK.store(live0 as usize, Relaxed);
+    HIGH_FROM.store(live0 as usize + (230 << 20), Relaxed);
+    ARMED.store(true, Relaxed);
+    let answer = store.run(id, "{\"op\":\"scene\"}");
+    ARMED.store(false, Relaxed);
+    let answer_len = answer.len();
+    let (peak, live_in) = (PEAK.load(Relaxed) as i64, live());
+    drop(answer);
+    let rss_raw = rss();
+    settle();
+    let classes: Vec<Value> = (0..40)
+        .filter(|c| CLASS_COUNT[*c].load(Relaxed) > 0)
+        .map(|c| json!({"upToBytes": if c == 0 { 0 } else { (1u64 << c) - 1 }, "count": CLASS_COUNT[c].load(Relaxed), "bytes": CLASS_BYTES[c].load(Relaxed)}))
+        .collect();
+    let total: usize = (0..40).map(|c| CLASS_BYTES[c].load(Relaxed)).sum();
+    print(
+        json!({"measure": "first-view", "liveBefore": live0, "peakLiveDuring": peak, "peakAboveBefore": peak - live0, "liveAfterRun": live_in,
+        "liveAfterSettle": live(), "cumulativeAllocatedBytes": total, "answerBytes": answer_len, "rssBefore": rss0, "rssAfterRunBeforeTrim": rss_raw,
+        "rssAfterTrim": rss(), "sizeClasses": classes}),
+    );
+    for (kind, size, now, frames) in BIG_LOG.lock().unwrap().iter() {
+        print(
+            json!({"measure": "big-allocation", "kind": kind, "bytes": size, "liveThen": now, "frames": frames}),
+        );
+    }
+    let mut mid = MID_LOG.lock().unwrap().clone();
+    mid.sort_by_key(|e| std::cmp::Reverse(e.2));
+    for (frames, count, bytes) in mid.iter().take(12) {
+        print(
+            json!({"measure": "mid-allocations", "count": count, "bytes": bytes, "frames": frames}),
+        );
+    }
+    store.close(id);
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (cmd, x, y) = (a.get(1).map(String::as_str), a.get(2), a.get(3));
@@ -536,6 +661,7 @@ fn main() {
         (Some("components"), Some(f), _) => components(f),
         (Some("compact-only"), Some(f), _) => compact_only(f),
         (Some("session"), Some(f), _) => session(f),
+        (Some("first-view"), Some(f), _) => first_view(f),
         _ => eprintln!(
             "usage: structure_memory gen SHAPE PATH | components FILE | compact-only FILE | session FILE (see the top of the file)"
         ),
