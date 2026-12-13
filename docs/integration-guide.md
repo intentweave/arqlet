@@ -1777,6 +1777,26 @@ and only when the default applied, so a host can show "coarse" and offer the det
   included) is remembered by the live session; after `load` of an export only what the snapshot's options hold remains, so name the
   options again if you restore a session that opted out of the budget.
 
+### Showing where a query stands (provisional, ADR 0052 section 6, not yet built)
+
+A query on a partial graph may need more data before it answers: blocks to load, or a walk the store can run. Every demand answer, stop
+answer and final answer is to carry a small `progress` record, so that a UI can say "more data must be loaded" without reading the demand:
+
+```js
+// {phase: 'blocks' | 'store' | 'resume' | 'done', reason?: 'frontier' | 'continuation' | 'page', round, maxRounds?,
+//  pending: {blocks?}, store?: {statements, levels}, estimate?: {kind, value, bound: 'atLeast', exact: false}}
+const label = ({phase, reason, round}) =>
+  phase === 'done' ? '' : phase === 'resume' ? 'more rows are available' : `loading more data (step ${round})`;
+```
+
+- `phase` says what the host does next (load blocks, run the store's `continue`, resume a page, or nothing); `reason` says why.
+- `round`, `pending.blocks` and `store` are facts. Nothing about later rounds is exact: `estimate`, when present, is a lower bound and its
+  `exact` is always `false`; show it as "at least", never as a total or a percentage.
+- The record has no durations. For "this takes longer", time the call yourself (from sending the demand to its answer) and choose the wording
+  by `phase`.
+- It is the same on native and WASM and in every deployment mode; a backend forwards it unchanged. Show your own waiting state (a network
+  call) beside it, not inside it. Ignore keys and values you do not know.
+
 ## 12. Checklist
 
 - Every result you apply carries the revision it was computed for; you compare before applying.
