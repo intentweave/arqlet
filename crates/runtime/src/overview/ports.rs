@@ -214,6 +214,10 @@ pub(super) fn attach(o: &mut Overview, source: &Graph, rows: &NodeRows) {
             table.len() as u32 - 1
         })
     };
+    // Provisional (#731): a line that is split by ports is not named (its parts are the graph's edges per port pair); one that is
+    // not keeps the edges it stands for.
+    let before = o.edge_origins.take();
+    let mut origins = arqlet_model::OverviewEdgeOrigins::default();
     for (k, pair) in o.edges.chunks_exact(2).enumerate() {
         let (a, b) = (pair[0], pair[1]);
         let split = if leaf_pair(&leaf, &o.ids, a, b) {
@@ -227,6 +231,10 @@ pub(super) fn attach(o: &mut Overview, source: &Graph, rows: &NodeRows) {
                     edges.extend([a, b]);
                     ports.edge_source.push(sp);
                     ports.edge_target.push(tp);
+                    origins.first.push(0);
+                    origins
+                        .more
+                        .insert(origins.first.len() as u32 - 1, Vec::new());
                     if data {
                         kinds.push(kind_of(kind));
                         weights.push(count);
@@ -237,6 +245,13 @@ pub(super) fn attach(o: &mut Overview, source: &Graph, rows: &NodeRows) {
                 edges.extend([a, b]);
                 ports.edge_source.push(-1);
                 ports.edge_target.push(-1);
+                let members = before
+                    .as_ref()
+                    .map_or_else(|| vec![k as u32], |b| b.members(k));
+                origins.first.push(members[0]);
+                if members.len() > 1 {
+                    origins.more.insert(origins.first.len() as u32 - 1, members);
+                }
                 if data {
                     let was = o.edge_kind.as_ref().map_or(0, |ks| ks[k]) as usize;
                     let name = o.edge_kinds.as_ref().map_or("", |t| t[was].as_str());
@@ -249,6 +264,8 @@ pub(super) fn attach(o: &mut Overview, source: &Graph, rows: &NodeRows) {
     drop(kind_of);
     o.stats.edges = (edges.len() / 2) as u32;
     o.edges = edges;
+    // Without origins (a cut aggregated the lines) nothing is named.
+    o.edge_origins = before.is_some().then_some(origins);
     if data {
         o.edge_kinds = Some(table);
         o.edge_kind = Some(kinds);

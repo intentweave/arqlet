@@ -4684,6 +4684,37 @@ pub struct OverviewIntent {
     )]
     pub decisions: BTreeMap<String, Representation>,
 }
+/// Provisional (#731): a line of the overview that stands for more than one edge: `edge` is its index (entry `k` of `edges`),
+/// `edgeIds` the ids of the edges it stands for (in the graph's order) and `kinds` their kinds, each once, in order of first
+/// use; `count` is `edgeIds.len()` (what `edgeWeight` adds up, when the answer has it).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewMergedEdge {
+    pub edge: u32,
+    pub edge_ids: Vec<String>,
+    pub kinds: Vec<String>,
+    pub count: u32,
+}
+
+/// The edges of the graph (indices into its resolved edges) that each line of an overview stands for: the first of each line,
+/// and for a line that merged edges all of them. Made by the stages that merge lines, read once at the end.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverviewEdgeOrigins {
+    pub first: Vec<u32>,
+    pub more: BTreeMap<u32, Vec<u32>>,
+}
+
+impl OverviewEdgeOrigins {
+    /// The edges the line `k` stands for.
+    pub fn members(&self, k: usize) -> Vec<u32> {
+        self.more
+            .get(&(k as u32))
+            .cloned()
+            .unwrap_or_else(|| vec![self.first[k]])
+    }
+}
+
 /// Provisional (ADR 0018): the answer of the `overview` operation, `{ok, overview}`. Arrays are indexed by node: the
 /// graph's nodes in input order, then the clusters the overview added (communities, satellite groups).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -4756,6 +4787,16 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub edge_ids: Option<Vec<String>>,
+    /// Provisional (#731), for an answer whose lines stand for several edges (`leafShape: "box"`, a `nodeBudget` cut): the
+    /// lines that do, each with the ids and kinds of the edges it stands for. Omitted when no line merges edges, so an answer
+    /// without parallel edges is as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub merged_edges: Option<Vec<OverviewMergedEdge>>,
+    /// Which of the graph's edges each line stands for while the answer is made (not serialized).
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub edge_origins: Option<OverviewEdgeOrigins>,
     /// Provisional (#236), for a request with `containerStats`: how well each container holds its edges, and the
     /// modularity at each depth.
     #[serde(default, skip_serializing_if = "Option::is_none")]

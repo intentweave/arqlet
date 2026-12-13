@@ -352,6 +352,11 @@ const changed = {
 requests.push(['overview with edge data', {op: 'overview', graph: changed, edgeData: true}]);
 // Leaves as boxes (#532, ADR 0034 section 14): the half diagonal as radius, merged parallel edges with counts, the same natively and in WASM.
 requests.push(['overview with boxes', {op: 'overview', graph: changed, leafShape: 'box'}]);
+// A line that merges parallel edges of different kinds names them (#731): `mergedEdges`, the same natively and in WASM.
+requests.push(['overview with boxes, parallel edges of two kinds named', {op: 'overview', leafShape: 'box', options: {communities: 0}, graph: {
+  nodes: ['a', 'b', 'c'].map(id => ({id, kind: 'fn', label: id})),
+  edges: [['p1', 'calls', 'a', 'b'], ['p2', 'imports', 'a', 'b'], ['p3', 'calls', 'a', 'b'], ['q', 'calls', 'b', 'a'], ['s1', 'calls', 'a', 'a'], ['s2', 'imports', 'a', 'a']]
+    .map(([id, kind, source, target]) => ({id, kind, source, target}))}}]);
 requests.push(['overview with boxes of another size, 4 threads', {op: 'overview', graph: changed, leafShape: 'box', options: {boxWidth: 60, boxHeight: 10}, threads: 4}]);
 requests.push(['overview with boxes, cut by a node budget', {op: 'overview', graph: changed, leafShape: 'box', nodeBudget: 300}]);
 // Level 3 (#532, ADR 0034 section 14, second step): boxes sized by rows, declared ports on their sides, edges attached to ports.
