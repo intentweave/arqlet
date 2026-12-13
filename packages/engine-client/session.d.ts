@@ -400,7 +400,17 @@ export interface QueryInit {
     after?: ScopePageNext;
     /** The most ids a left-out set may hold (default 10 000; also at most 1 MiB of ids); over it: `leftOutTooLarge`. */
     maxLeftOut?: number;
+    /**
+     * Provisional (ADR 0052): opt in to query continuation in the store and to the `progress` record. A walk the engine can lower
+     * (`-[:T*1..n]->` or `<-[...]-` whose far end is used as a set) is then offered as `demand.continue`; without the key nothing changes.
+     */
+    continuation?: true;
   };
+  /**
+   * Provisional (ADR 0052): the rows the store gave for `demand.continue`, with its token; see {@link ContinuedRows}. Send it with
+   * every later round of the same query (the blocks for the row ids), until the answer.
+   */
+  continued?: ContinuedRows;
   /** With `demand`: the adjacency blocks the host loaded so far (all of them, every round); they serve this request only. */
   blocks?: ScopeBlock[];
   /**
@@ -420,6 +430,8 @@ export interface StructureDemandAnswer {
   ok: false;
   error: 'demand';
   demand: ScopeDemand;
+  /** Provisional (ADR 0052), with `demand.continuation`: where the query stands. */
+  progress?: QueryProgress;
   /** The ids demanded. */
   demandSize: number;
   /** The steps of work the discarded run counted. */
@@ -487,6 +499,10 @@ export interface QueryAnswer {
   graph: {nodes: number; edges: number};
   /** The content's revision, when the session has content. */
   contentRevision?: number;
+  /** Provisional (ADR 0052), with `demand.continuation` on a scope session: where the query stands (`phase: 'done'`, or `'resume'` for a page). */
+  progress?: QueryProgress;
+  /** Provisional (ADR 0052), with `demand.continuation`: which path ran; `used: false` says why (`notLifted`, `blocks`, `noWalk`). */
+  continuation?: {used: boolean; reason?: 'notLifted' | 'blocks' | 'noWalk'};
   /** Content for ids the graph does not have (kept, ignored by the query). */
   ignoredContent?: number;
   /** Provisional (#411): with `plan: true`, `explain: true` or a query that starts with `EXPLAIN`: the plan as text, one operator per line, indented by nesting; deterministic (the same natively and in WASM). */
@@ -612,6 +628,12 @@ export interface ScopeSpec {
 export interface ScopeDemand {
   blocks: Array<{on: 'adjacency'; ids: string[]; direction: 'both'}>;
   round: number;
+  /**
+   * Provisional (ADR 0052), with `demand.continuation`: the walk the store can run instead of the blocks (offered in the first round
+   * only). A host with the capability calls its adapter's `continue(plan, {revision: token.storeRevision, limit, after})` and repeats
+   * the query with `continued`; any other host loads `blocks` and ignores this.
+   */
+  continue?: ContinueStep;
   /** Provisional (ADR 0044 addendum), a query with `demand.onTooLarge: 'page'`: the ids left out so far; send it back as `demand.leftOut`. */
   leftOut?: ScopePageLeftOut;
 }
@@ -1403,4 +1425,52 @@ export function createOverviewSession(
 
 /** The most nodes an import selects for its view; the default of `Session.import`'s limit. */
 export const MAX_VIEW_LIMIT: number;
+
+/** Provisional (ADR 0052): a bounded walk for the store: from the frontier, follow edges of `types` in `direction` up to `hops`. */
+export interface ReachPlan {
+  op: 'reach';
+  from: Array<{id: string; level: number}>;
+  direction: 'out' | 'in';
+  types: string[] | null;
+  hops: number;
+  endKinds?: string[];
+}
+
+/** Provisional (ADR 0052): the engine's token for a continuation: bound to the query, the plan and the store revision. */
+export interface ContinueToken {
+  q: string;
+  p: string;
+  storeRevision: number | string;
+  n: number;
+}
+
+/** Provisional (ADR 0052): `demand.continue`: `limit` is the most rows one call returns; `after` the cursor of the page to ask for. */
+export interface ContinueStep {
+  token: ContinueToken;
+  plan: ReachPlan;
+  limit?: number;
+  after?: {level: number; id: string};
+}
+
+/** Provisional (ADR 0052): what the host sends back: the rows of every page so far, in order; `more` when the store has more. */
+export interface ContinuedRows {
+  token: ContinueToken;
+  rows: Array<{id: string; level: number; kind: string}>;
+  more?: {after: {level: number; id: string}};
+  ran: {statements: number; levels: number};
+}
+
+/**
+ * Provisional (ADR 0052 section 6): where a query on a scope session stands, with `demand.continuation`. `phase` says what the host does
+ * next. Facts are exact; `estimate` is a lower bound and never exact. There is no duration: time the call yourself.
+ */
+export interface QueryProgress {
+  phase: 'blocks' | 'store' | 'resume' | 'done';
+  reason?: 'frontier' | 'continuation' | 'page';
+  round: number;
+  maxRounds?: number;
+  pending: {blocks?: number};
+  store?: {statements: number; levels: number};
+  estimate?: {kind: 'blocks' | 'rows'; value: number; bound: 'atLeast'; exact: false};
+}
 

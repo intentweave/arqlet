@@ -1,7 +1,7 @@
 # ADR 0052: Query continuation in the store: a step plan the host runs in the store
 
 Date: 2026-12-13.
-Status: accepted (owner decision 2026-12-13, answers in "Decisions" at the end; the addition of section 6, the progress record, is the owner's of the same day). Issue #651, ADR 0049 section 4. Nothing of the engine part is built. The store side exists as a reference in `examples/e2e-store/` (`continuation.mjs`, tested against an independent oracle); the engine-side scenarios there are `test.todo`. Provisional throughout: every shape below is a sketch until built.
+Status: accepted (owner decision 2026-12-13, answers in "Decisions" at the end; the addition of section 6, the progress record, is the owner's of the same day). Issue #651, ADR 0049 section 4. The engine part is built (2026-12-13, provisional): see "Built" at the end. The store side exists as a reference in `examples/e2e-store/` (`continuation.mjs`, tested against an independent oracle). Provisional throughout.
 Relates to: [ADR 0049](0049-lenses-over-partial-graphs.md) (section 4, acceptance 4 and 5), [ADR 0044](0044-scope-demand-queries.md) (demand queries, tokens `q` and `storeRevision`, the `reach` hint), [ADR 0042](0042-storage-adapter.md) (the adapter: the engine names demands, the host fulfils them), [ADR 0043](0043-partial-graph-sessions.md) (scope sessions, blocks).
 
 ## Why
@@ -121,8 +121,7 @@ The expected answer is not read from the store. It comes from an independent wal
 
 ## 5. Acceptance (requests and answers)
 
-1 to 5 are the store side and are tested now (`examples/e2e-store/continuation.test.mjs`, against the oracle). 6 to 9 need the engine part and
-are `test.todo` in the same file.
+1 to 5 are the store side (`examples/e2e-store/continuation.test.mjs`, against the oracle). 6 to 13 are the engine part: the same file through the host loop `queryContinued`, and `crates/runtime/tests/query_continuation.rs` through `dispatch`.
 
 1. **Plan equals walk.** Request: `adapter.continue` of a plan (direction, types, hops, endKinds, a frontier with levels) on the generated
    graph (cycles, a self-loop, parallel edges, unresolved and target-less edges, a hub). Answer: the oracle's rows with their levels, in (level, id) order.
@@ -198,6 +197,26 @@ progress: {
 6. **Several traversals in one query:** one `continue` at a time, so the order of rounds stays deterministic.
 7. **Row nodes:** blocks for the row ids (no new block kind), as proposed.
 8. **Progress:** section 6.
+
+## Built (engine part, 2026-12-13, provisional)
+
+What the implementation settled where the text above left room. Nothing here changes a decision.
+
+- **Lowering** is `arqlet_query_cypher::reach::lift` over the lowered plan: one scan of a node by id (literal or string parameter, no label), one variable-length
+  expansion `*1..n` (`out` or `in`, no properties, optional end label, an unbounded `*` is the request's `maxHops`, at most 64), then only
+  operations that read the far end and what they computed, and a deduplication (`DISTINCT`, or `count(DISTINCT x)`) before any `SKIP`, `LIMIT`
+  or `ORDER BY`. Any other plan, including one with a second traversal, is not lifted: blocks, no `continue`, `continuation: {used: false, reason: "notLifted"}`.
+- **`demand.continue`** is offered by the demand of round 0 (`demand.round` 1) only, beside `blocks`; once the host repeats without `continued` it chose blocks and the engine
+  offers nothing more. `limit` is `demand.maxDemand` (default 1,000). The token's `n` is the round of the demand; `q` is the query hash of the pages' tokens (ADR 0044).
+- **`continued`** is sent with every later round of the query. Checks, in order: `q` (an error: "demand.continued is of another query"), the store revision (`stale`, with the current
+  one, before anything else is read), then the plan hash and the rows (`continuationMismatch`: out of (level, id) order or a duplicate, a level not within 1 to `hops`, a kind that is not the end label).
+  Then the engine demands blocks for the row ids that are not resident members with their adjacency (never the anchor, never the walked part); once they are loaded the rest of the plan runs
+  on the rows (an `UNWIND` of the ids and a scan of each by id replace the scan and the expansion), so the answer is the full graph's up to the order the overlay already documents.
+- **Paging.** `continued.more = {after}` (the rows so far, `after` the last of them) makes the engine answer a demand again with `continue.after` and the next `n`; its `blocks` is empty. The host that sends the
+  whole walk at once leaves `more` out. The size of `rows` is not limited by the engine (the host's `maxNew` is the bound).
+- **`progress`** is only on the answers of a request with `demand.continuation: true`, computed by `arqlet_query_json::progress`. The first demand of a liftable walk says `phase: "store"`, whatever the host can do: acceptance 13
+  is read as "the host without the capability sees the same first record, and then `blocks`/`frontier` while it loads blocks". `resume` is the final partial answer of a page (`completeness.page.next`).
+- **Not built:** the second traversal of one query, `maxRounds`, an estimate of rows, `both`, property filters; no measurement exists, so no cost is claimed.
 
 ## Alternatives considered
 

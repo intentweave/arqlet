@@ -1751,10 +1751,10 @@ while (answer.demand) {                                   // the same demand as 
   for a bundle carries the fields of its leader edge; a container or collapsed box carries none. Not yet: default fields declared
   per kind by the host, and the key in a lens request (`subgraph`). Tests: `lens_fields::` and `tools/platform-parity.mjs`.
 
-### Showing where a query stands (provisional, ADR 0052 section 6, not yet built)
+### Showing where a query stands (provisional, ADR 0052 section 6)
 
-A query on a partial graph may need more data before it answers: blocks to load, or a walk the store can run. Every demand answer, stop
-answer and final answer is to carry a small `progress` record, so that a UI can say "more data must be loaded" without reading the demand:
+A query on a partial graph may need more data before it answers: blocks to load, or a walk the store can run. With `demand: {structure: true, continuation: true}` every demand answer, stop
+answer and final answer carries a small `progress` record, so that a UI can say "more data must be loaded" without reading the demand:
 
 ```js
 // {phase: 'blocks' | 'store' | 'resume' | 'done', reason?: 'frontier' | 'continuation' | 'page', round, maxRounds?,

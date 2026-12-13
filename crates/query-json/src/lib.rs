@@ -381,6 +381,22 @@ fn run_with(
         )),
         None => None,
     };
+    if structure.is_none()
+        && (v.get("continued").is_some_and(|c| !c.is_null())
+            || v["demand"]["continuation"].as_bool().is_some())
+    {
+        return Err(
+            "query demand.continuation and `continued` need a scope session with demand.structure"
+                .into(),
+        );
+    }
+    // Provisional (ADR 0052): a walk the store can run, when the request opts in. A payload that loads on demand has none.
+    let lifted = match &structure {
+        Some((request, _, _)) if request.continuation && !payload.on_demand() => {
+            arqlet_query_cypher::reach::lift(&plan, &params, limits.max_hops)
+        }
+        _ => None,
+    };
     let (result, truncated, exceeded) = if payload.on_demand() {
         match run_on_demand(
             &plan,
@@ -402,17 +418,58 @@ fn run_with(
             }
         }
     } else if let Some((request, anchors, ends)) = &structure {
-        let (result, counted, frontier) = execute_frontier(&plan, &store, &params, limits, partial);
+        let answered = |answer: Value| {
+            Ok(Outcome {
+                answer,
+                nodes: Vec::new(),
+                edges: Vec::new(),
+            })
+        };
+        // Provisional (ADR 0052): the rows the host's store gave for the walk replace it. They are checked against the plan first
+        // (a claim of the store, like a block: certified for consistency, not for truth); then blocks are demanded for the row ids
+        // only, and the rest of the plan runs on the rows as on a set of nodes.
+        let mut rewritten: Option<arqlet_query::Plan> = None;
+        if let Some(c) = &request.continued {
+            let Some(lift) = &lifted else {
+                return answered(continuation_mismatch(
+                    "this query has no continuation (it is not a walk the store can run)",
+                ));
+            };
+            let ids = match check_continued(c, &lift.reach) {
+                Ok(ids) => ids,
+                Err(message) => return answered(continuation_mismatch(&message)),
+            };
+            if let Some(more) = &c.more {
+                return answered(next_page(request, lift, more));
+            }
+            // The rows the graph does not hold with their adjacency: a stub (an open end), or a node of no block yet.
+            let need: BTreeSet<String> = ids
+                .iter()
+                .filter(|id| {
+                    !ends.absent.contains(*id) && (!store.has_node(id) || ends.open.contains(*id))
+                })
+                .cloned()
+                .collect();
+            if let Some(demanded) = demand_for(&store, need.clone(), need, ends, request, 0) {
+                return answered(demanded);
+            }
+            rewritten = Some(lift.rewrite(&ids));
+        }
+        let run_plan = rewritten.as_ref().unwrap_or(&plan);
+        let (result, counted, frontier) =
+            execute_frontier(run_plan, &store, &params, limits, partial);
         // A run the host cancelled answers the cancel, not a demand the host no longer wants.
-        if !stopped(&result) {
-            if let Some(demanded) =
+        if !stopped(&result) && rewritten.is_none() {
+            if let Some(mut demanded) =
                 structure_demand(&store, &frontier, anchors, ends, request, counted)
             {
-                return Ok(Outcome {
-                    answer: demanded,
-                    nodes: Vec::new(),
-                    edges: Vec::new(),
-                });
+                // The first round of a liftable walk offers the store's way beside the blocks.
+                if let (Some(lift), 0, true) =
+                    (&lifted, request.round, demanded["error"] == "demand")
+                {
+                    demanded["demand"]["continue"] = continue_step(request, &lift.reach, 1, None);
+                }
+                return answered(demanded);
             }
         }
         steps = Some(counted);
@@ -540,6 +597,18 @@ fn run_with(
             };
         }
         answer["completeness"] = record;
+        if request.continuation {
+            // Which path ran (ADR 0052): a measurement cannot mistake the store's walk for the blocks'.
+            answer["continuation"] = if request.continued.is_some() {
+                json!({"used": true})
+            } else if lifted.is_none() {
+                json!({"used": false, "reason": "notLifted"})
+            } else if request.round == 0 {
+                json!({"used": false, "reason": "noWalk"})
+            } else {
+                json!({"used": false, "reason": "blocks"})
+            };
+        }
     }
     Ok(Outcome {
         answer,
@@ -572,6 +641,20 @@ struct StructureRequest {
     max_left: usize,
     /// A hash of the query text, carried in the page's tokens so that a token of another query is refused.
     query_hash: String,
+    /// `demand.continuation: true` (ADR 0052, provisional): offer the walk of a liftable query to the store and report `progress`.
+    continuation: bool,
+    /// The most rows one `continue` call returns (`demand.maxDemand`, default [`DEFAULT_PAGE_DEMAND`]).
+    continue_limit: usize,
+    /// The rows the host's store gave for the walk (`continued`), as the host sent them; checked against the plan before they are used.
+    continued: Option<Continued>,
+}
+
+/// `continued: {token, rows, more?, ran}` of a request (ADR 0052, provisional).
+struct Continued {
+    /// The plan hash `p` of the token.
+    plan_hash: Option<String>,
+    rows: Vec<Value>,
+    more: Option<Value>,
 }
 
 /// The most ids of a left-out set unless the request says `demand.maxLeftOut` (provisional).
@@ -585,12 +668,185 @@ const MAX_PAGE_NUMBER: u64 = 1_000_000;
 
 /// FNV-1a over the query text, in `u64` (identical on every platform), as 16 hex digits.
 fn query_hash(v: &Value) -> String {
+    fnv(v["query"].as_str().unwrap_or_default())
+}
+
+/// FNV-1a over the bytes of `text`, in `u64`, as 16 hex digits.
+fn fnv(text: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in v["query"].as_str().unwrap_or_default().bytes() {
+    for b in text.bytes() {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{h:016x}")
+}
+
+/// The `progress` record of an answer to a request with `demand.continuation: true` on a scope session (ADR 0052 section 6,
+/// provisional): where the query stands, in one place with a fixed meaning. It adds no fact the answer lacks: `phase` says what the host
+/// does next (`blocks`: load `demand.blocks`; `store`: run `demand.continue`, or load the blocks; `resume`: `page.next` continues the
+/// answer; `done`), `reason` why, `round` the round the answer is of, `pending.blocks` the ids of the demand, and `store` is what the
+/// store reported (`continued.ran`), passed through. An `estimate` is a lower bound (`atLeast`, never exact) from the ids a page left
+/// out. It holds no time, and it is a function of the request and the answer: no clock, thread count or platform call.
+pub fn progress(request: &Value, answer: &Value) -> Value {
+    let mut record = serde_json::Map::new();
+    let page_left =
+        |n: usize| json!({"kind": "blocks", "value": n, "bound": "atLeast", "exact": false});
+    if answer["error"] == "demand" {
+        let demand = &answer["demand"];
+        let (phase, reason) = if demand["continue"].is_object() {
+            ("store", "continuation")
+        } else if demand["leftOut"].is_object() {
+            ("blocks", "page")
+        } else {
+            ("blocks", "frontier")
+        };
+        record.insert("phase".into(), json!(phase));
+        record.insert("reason".into(), json!(reason));
+        record.insert("round".into(), demand["round"].clone());
+        record.insert("pending".into(), json!({"blocks": answer["demandSize"]}));
+        if reason == "page" {
+            let left = demand["leftOut"]["ids"].as_array().map_or(0, Vec::len);
+            record.insert("estimate".into(), page_left(left));
+        }
+    } else {
+        let round = request["round"].as_u64().unwrap_or(0);
+        record.insert("round".into(), json!(round));
+        record.insert("pending".into(), json!({}));
+        let page = &answer["completeness"]["page"];
+        if page["next"].is_object() {
+            record.insert("phase".into(), json!("resume"));
+            record.insert("reason".into(), json!("page"));
+            let left = page["left"].as_u64().unwrap_or(0) as usize;
+            record.insert("estimate".into(), page_left(left));
+        } else {
+            record.insert("phase".into(), json!("done"));
+        }
+    }
+    let ran = &request["continued"]["ran"];
+    if let (Some(statements), Some(levels)) = (ran["statements"].as_u64(), ran["levels"].as_u64()) {
+        record.insert(
+            "store".into(),
+            json!({"statements": statements, "levels": levels}),
+        );
+    }
+    Value::Object(record)
+}
+
+/// `demand.continue` (ADR 0052, provisional): the plan the store may run and the token that binds it to this query, this plan and (set
+/// by the runtime) the session's store revision; `n` is the round of the demand it is part of. `after` is the cursor of the next page.
+fn continue_step(
+    request: &StructureRequest,
+    reach: &arqlet_query_cypher::reach::Reach,
+    n: u64,
+    after: Option<&Value>,
+) -> Value {
+    let mut plan = json!({
+        "op": "reach",
+        "from": [{"id": reach.from, "level": 0}],
+        "direction": match reach.direction {
+            arqlet_query::Direction::In => "in",
+            _ => "out",
+        },
+        "types": reach.types,
+        "hops": reach.hops,
+    });
+    if let Some(kind) = &reach.end_kind {
+        plan["endKinds"] = json!([kind]);
+    }
+    let mut step = json!({
+        "token": {"q": request.query_hash, "p": fnv(&reach.canonical()), "n": n},
+        "plan": plan,
+        "limit": request.continue_limit,
+    });
+    if let Some(after) = after {
+        step["after"] = after.clone();
+    }
+    step
+}
+
+fn continuation_mismatch(message: &str) -> Value {
+    json!({
+        "ok": false,
+        "error": "continuationMismatch",
+        "message": format!("the rows of demand.continue do not fit the plan: {message}"),
+    })
+}
+
+/// The rows of `continued` against the plan the engine lowers at this state (ADR 0052): the plan hash of the token, every row an id at a
+/// level above the frontier's and within the bound, of the asked kind, in (level, id by bytes) order, no id twice, and a cursor that
+/// names the last row. The ids, in order; the reason in the `Err`.
+fn check_continued(
+    c: &Continued,
+    reach: &arqlet_query_cypher::reach::Reach,
+) -> Result<Vec<String>, String> {
+    if c.plan_hash.as_deref() != Some(fnv(&reach.canonical()).as_str()) {
+        return Err("the token is of another plan".into());
+    }
+    let mut ids: Vec<String> = Vec::with_capacity(c.rows.len());
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut last: Option<(u64, &str)> = None;
+    for row in &c.rows {
+        let id = row
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("a row has no id")?;
+        let level = row
+            .get("level")
+            .and_then(Value::as_u64)
+            .ok_or("a row has no level")?;
+        if level == 0 || level > u64::from(reach.hops) {
+            return Err(format!(
+                "the level {level} of {id:?} is not within 1 to {}",
+                reach.hops
+            ));
+        }
+        if let Some(kind) = &reach.end_kind {
+            if row.get("kind").and_then(Value::as_str) != Some(kind.as_str()) {
+                return Err(format!("{id:?} is not of the kind {kind:?}"));
+            }
+        }
+        if last.is_some_and(|(l, i)| (level, id.as_bytes()) <= (l, i.as_bytes())) {
+            return Err(format!(
+                "{id:?} is out of (level, id) order, or the row is twice"
+            ));
+        }
+        if !seen.insert(id) {
+            return Err(format!("{id:?} is in the rows twice"));
+        }
+        last = Some((level, id));
+        ids.push(id.to_string());
+    }
+    if let Some(more) = &c.more {
+        let after = &more["after"];
+        let at_end = last.is_some_and(|(l, i)| {
+            after.get("level").and_then(Value::as_u64) == Some(l)
+                && after.get("id").and_then(Value::as_str) == Some(i)
+        });
+        if !at_end {
+            return Err("`more.after` is not the last row".into());
+        }
+    }
+    Ok(ids)
+}
+
+/// The next page of the walk: the rows so far were accepted and the store has more (`more`): ask for them with the cursor (ADR 0052).
+fn next_page(
+    request: &StructureRequest,
+    lift: &arqlet_query_cypher::reach::Lift,
+    more: &Value,
+) -> Value {
+    let round = request.round.saturating_add(1);
+    json!({
+        "ok": false,
+        "error": "demand",
+        "demand": {
+            "blocks": [],
+            "round": round,
+            "continue": continue_step(request, &lift.reach, round, more.get("after")),
+        },
+        "demandSize": 0,
+        "steps": 0,
+    })
 }
 
 /// `demand: {structure: true, maxDemand?, onTooLarge?, leftOut?, after?}` and `round`. The other keys of the ADR's request
@@ -605,7 +861,13 @@ fn structure_request(v: &Value) -> Result<StructureRequest, String> {
     if let Some(key) = demand.keys().find(|k| {
         !matches!(
             k.as_str(),
-            "structure" | "maxDemand" | "onTooLarge" | "leftOut" | "after" | "maxLeftOut"
+            "structure"
+                | "maxDemand"
+                | "onTooLarge"
+                | "leftOut"
+                | "after"
+                | "maxLeftOut"
+                | "continuation"
         )
     }) {
         // The text of 8a, unchanged: a request without the page keys is refused with the same bytes as before.
@@ -697,6 +959,38 @@ fn structure_request(v: &Value) -> Result<StructureRequest, String> {
             );
         }
     }
+    let continuation = match present("continuation") {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err("query demand.continuation must be true".into()),
+    };
+    let continue_limit = match demand.get("maxDemand") {
+        None | Some(Value::Null) => DEFAULT_PAGE_DEMAND,
+        Some(_) => max_ids.max(1),
+    };
+    let continued = match v.get("continued").filter(|c| !c.is_null()) {
+        None => None,
+        Some(_) if !continuation => {
+            return Err("query `continued` needs demand.continuation: true".into())
+        }
+        Some(c) => {
+            let t = c
+                .get("token")
+                .filter(|t| t.is_object())
+                .ok_or("query continued.token must be the token of demand.continue")?;
+            token(t, "continued")?;
+            let rows = c
+                .get("rows")
+                .and_then(Value::as_array)
+                .ok_or("query continued.rows must be a list of rows")?
+                .clone();
+            Some(Continued {
+                plan_hash: t.get("p").and_then(Value::as_str).map(str::to_string),
+                rows,
+                more: c.get("more").filter(|m| !m.is_null()).cloned(),
+            })
+        }
+    };
     let round = match v.get("round") {
         None | Some(Value::Null) => 0,
         Some(n) => n.as_u64().ok_or("query round must be a whole number")?,
@@ -710,6 +1004,9 @@ fn structure_request(v: &Value) -> Result<StructureRequest, String> {
         left_read: Default::default(),
         max_left,
         query_hash,
+        continuation,
+        continue_limit,
+        continued,
     })
 }
 
@@ -736,6 +1033,24 @@ fn structure_demand(
             .filter(|id| !store.has_node(id) && !ends.absent.contains(*id))
             .cloned(),
     );
+    let read: BTreeSet<String> = frontier
+        .nodes
+        .iter()
+        .map(|n| store.node_id(*n).to_string())
+        .collect();
+    demand_for(store, ids, read, ends, request, steps)
+}
+
+/// The demand for `ids` (the blocks to load), where `read` are the open ends the run read (all of them, also the ones a page left
+/// out). Shared by the demand of a run and the demand for the rows of a continued walk (ADR 0052).
+fn demand_for(
+    store: &ModelStore<'_, impl GraphRead>,
+    mut ids: BTreeSet<String>,
+    read: BTreeSet<String>,
+    ends: &PartialEnds,
+    request: &StructureRequest,
+    steps: u64,
+) -> Option<Value> {
     // The first page: ids an earlier round of the page left out are read and not demanded; what is still open of them is told.
     let mut left_out = request.left_out.clone();
     if request.paging {
@@ -744,10 +1059,8 @@ fn structure_demand(
     if ids.is_empty() {
         // What a left-out id still stands for: an open end the run read, or an id the graph neither has nor certified absent (a plan
         // that names it, or an id nobody can vouch for: the answer must not be complete then).
-        let mut read = frontier
-            .nodes
-            .iter()
-            .map(|n| store.node_id(*n).to_string())
+        let mut read = read
+            .into_iter()
             .filter(|id| left_out.contains(id))
             .collect::<BTreeSet<_>>();
         read.extend(
