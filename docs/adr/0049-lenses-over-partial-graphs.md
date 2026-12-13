@@ -4,7 +4,7 @@ Date: 2026-12-12.
 Status: accepted (owner decision 2026-12-12, refined 2026-12-13). A direction and a re-weighting, not a new mechanism; parts of it are built behind provisional options. Provisional throughout.
 Relates to: [ADR 0034](0034-overview-lenses.md) (lenses), [ADR 0041](0041-revisions-as-versions.md) (revisions, overlays),
 [ADR 0042](0042-storage-adapter.md) (storage adapter), [ADR 0043](0043-partial-graph-sessions.md) (scope sessions),
-[ADR 0044](0044-scope-demand-queries.md) (demand queries), [ADR 0048](0048-id-interning.md) (compact graph).
+[ADR 0044](0044-scope-demand-queries.md) (demand queries), [ADR 0048](0048-id-interning.md) (compact graph); the addendum at the end also [ADR 0022](0022-memberships-across-the-hierarchy.md), [ADR 0037](0037-local-toggle-default.md) and [ADR 0050](0050-lens-expression.md).
 
 ## Why
 
@@ -303,3 +303,256 @@ against; 4 as capacity allows.
 - The continuation capability: a step plan in a bounded subset, or the query itself pushed down to the store.
 - The payload cache: a byte budget per session or per host, and the eviction order (least recently read, or by lens).
 - Which lens-latency budgets are credible at 1M nodes; the baseline decides, not intuition.
+
+## Addendum: a lens rendered with any layout (Proposed; #726; provisional)
+
+Status: *Proposed* (2026-12-13, for the owner's decision). Nothing in it is built; the request shapes are sketches. It adds keys and
+one operation and changes no default: a request without them is answered byte for byte as today. It answers the open question "does a
+lens own its scope" (A8) and the questions of #726, and takes in #711 (group by a relation), #721 (switching a grouping keeps
+places), #724 (organic with groups) and the toggle part of #727. Relates to [ADR 0022](0022-memberships-across-the-hierarchy.md)
+(memberships, containers, lanes), [ADR 0034](0034-overview-lenses.md) (sections 7, 14 and 15), [ADR 0037](0037-local-toggle-default.md)
+(local toggle) and [ADR 0050](0050-lens-expression.md) (subgraph).
+
+### A1. Why
+
+Section 1 says a lens is a subgraph, an abstraction and a rendering, each switchable alone. Built today, abstraction and rendering are
+glued: lens groups are drawn by the overview only (a lens view "has no layered drawing", ADR 0034 section 7), while memberships (ADR
+0022) are drawn by the layered pipeline only, as a property of the import. A host that wants "people by institution" as boxes, then as
+lanes, then organic, sends the groups as data three times, imports again for each, and keeps no box in place (demo explorer #706, GAPS
+14, 15, 17 to 19: 0 of 44 boxes kept on a toggle, a second grouping not expressible as nested containers, an institution drawn twice,
+as a box and as a container). The common cause is that the grouping is not a part of the lens that every rendering reads.
+
+### A2. Decisions at a glance
+
+| # | Question | Recommendation |
+|---|---|---|
+| 1 | What is a lens now | `{subgraph?, grouping?, filter?, render?}` plus today's `groups`, `options`, `configSet`, `intent`, `depth`. One evaluation order: subgraph, filter, grouping, then rendering. |
+| 2 | How is a grouping stated | A new key `grouping`: an ordered list of steps, outermost first (nesting). A step is `{by: "kind"}`, `{by: {relation: kind, container: "source" or "target"}}` or `{by: "containment"}`. Not `groups: {by}`: `groups` is already a map from node id to path (ADR 0034) and a node may be called `by`. `groups` and `grouping` in one lens are refused ("give it in one place"). |
+| 3 | A node as its own group | Yes. With `by: {relation}` the node at the other end is the group: one box, its own label, never also a leaf. Top-level group id = node id; nested ids are `parentId/id`. |
+| 4 | Where does the rendering live | A key of the lens, `render: {strategy, as}`. A switch is another definition under another name (small). No per-request override in step 1. |
+| 5 | One drawing or one per rendering | One **resolved lens** (members, group tree with ids, places per member, references), evaluated once; the three renderings read it. That is what makes members and group ids identical in every rendering. |
+| 6 | Layered mapping | Containers: the layered engine's `groups` (containers of kind `group`, collapsible with `toggle`). Lanes: a transient memberships dimension `as: lanes` (ADR 0022), never written to the graph. |
+| 7 | Organic | Fallback now (owner direction 2026-12-13): the overview's form, groups as discs, members laid out inside, edges between groups aggregated with counts. The answer says which form. True organic inside containers stays in the Layout backlog (#724, #156). |
+| 8 | `toggle` | One meaning in every rendering: collapse or expand a group by its id. The collapsed set belongs to the lens view and each rendering reads it (overview: its `expand`). Places are kept (carry). |
+| 9 | Operations of a layered lens view | Lift the refusal for `render.strategy: "layered"` only: `scene`, `toggle`, `refine`, `find`, `details`, `query`. Refused, naming operation and lens: `patch` and the other edits (they go to the source). Overview and organic keep today's refusal. |
+| 10 | Who owns the scope | The session or source holds **one** scope (ADR 0043); a lens references it, as ADR 0050 decision log 5 says. A lens view owns grouping, filter, rendering and places, never a scope. |
+| 11 | Multiple membership | One rule in every rendering: a primary place plus references (ADR 0034 sections 2 and 15). Overlap as Euler regions is #733 (0.18), out of scope. |
+| 12 | Nodes without a group | A named group per grouping step (`none:<step>`, label "No group"), not the root outside everything (#721 criterion 3). Option `ungrouped: "root"` keeps the old form. |
+| 13 | Lens `filter` | The `filter` operation's keys (`nodeKinds`, `nodes`, `edgeKinds`), but it **drops** members from the lens: no room is kept, `compact` is refused. Keeping places is the carry's job. |
+| 14 | Carry | By id in every rendering: node ids, group ids, reference ids. The answer lists what moved. |
+| 15 | Container levels 3 and 4 (ADR 0034 section 14) | The same mechanism: a lens whose `subgraph` is the container's subtree, rendered layered, with carry from the lens above. One mechanism, not two. |
+
+### A3. The request (provisional)
+
+```json
+{"op": "import", "graph": "...",
+ "lenses": {
+   "byInstitution": {
+     "subgraph": {"seeds": {"subtree": "r"}, "expand": {"hops": 1, "edgeTypes": ["worksAt"]}},
+     "grouping": [{"by": {"relation": "worksAt", "container": "target"}}, {"by": "kind"}],
+     "filter":   {"nodeKinds": ["award"]},
+     "render":   {"strategy": "layered", "as": "containers"}}}}
+{"op": "lens", "lens": "byInstitution", "start": {"carry": true}, "revision": 7}
+{"op": "toggle", "nodeId": "i1", "start": {"carry": true}, "revision": 7, "layoutVersion": 3}
+```
+
+- `subgraph`: ADR 0050, unchanged. Absent: the session's scope, or the whole resident graph.
+- `grouping`: a list, outermost first. `by: "kind"` gives one group per node kind (id `kind:<k>`, label the kind). `by: {relation,
+  container}` gives each member the node at the `container` end of its edges of that kind (`target` for `p -worksAt-> i`: the group is
+  `i`); a member with several such edges has several places (decision 11). `by: "containment"` is the graph's own `parentId`. Step 2
+  nests inside step 1 (workplace, then field), so a second grouping is nested containers without `groupingPriority`.
+- `filter`: members dropped from the lens. A group node of a relation grouping is not a leaf, so a `nodeKinds` naming its kind drops
+  only its members' view of it; to drop the group, drop its members or the relation.
+- `render.strategy`: `layered`, `organic` or `overview`. `render.as`: `containers` (default) or `lanes`; `lanes` with `organic` or
+  `overview` is refused with the reason (as #724 criterion 2 allows), and lanes take one grouping step in step 2 (more is refused,
+  naming ADR 0022's two-lane limit).
+- `op: "lens"` is one operation for every rendering and answers `{revision, lensVersion, layoutVersion, render: {strategy, as, form},
+  collapsedIds, kept, scene | overview, references?, demand?}`. `form` is `"layered"`, or `"overview"` for both `overview` and the
+  organic fallback (never silent). `toggle` on a lens view answers the same shape. Whether this is a new operation or `scene` and
+  `overview` accept `lens` is an open question (Q3).
+
+### A4. How each rendering maps onto existing machinery
+
+The resolved lens is a pure function of the structure, the properties read and the lens (the order of ADR 0050 section 4, with `filter`
+after `subgraph` and `grouping` after `filter`). It is deterministic for any block order and thread count.
+
+- **Layered, containers.** The resolved groups become the layered view's `groups` (paths of steps, containers of kind `group`, ADR
+  0034's group ids). The view sets `liftEdges`, so every edge joins two siblings and the local toggle of ADR 0037 can continue the
+  drawing. A first view over the budget (`levelOfDetail.nodes`) opens with groups collapsed, as abstracting views do today.
+- **Layered, lanes.** A transient dimension is built for the layered pipeline's `memberships` option, `as: lanes`, from the same
+  resolved groups; the canonical graph is not touched and the dimension is not part of a snapshot of the source. Lane ids are the
+  group ids. Collapsible lanes (`hiddenCount`, edges aggregated with `weight`) are #727 part 3 and come in step 2.
+- **Overview.** Today's mapping: the groups are `options.groups` paths; `leafShape: "box"` is the lens's choice; `nodeBudget` and
+  `expand` are driven by the collapsed set (A5).
+- **Organic.** The fallback of decision 7: the overview's arrangement of groups as discs, the members of a group laid out with the
+  organic layout inside the disc. Routes, edge labels and the nodes of other aspects are not part of the fallback; the answer's `form`
+  says so. A real organic layout with containers replaces the fallback behind the same request when it exists (#724), and `form`
+  changes then.
+- **Same members, same ids.** All three read one resolved lens, so members, groups and references are equal in every rendering; only
+  geometry and the form of edges differ (routes, straight lines, aggregated with counts).
+
+### A5. `toggle`, `expand`, and what is kept
+
+- **The collapsed set** is state of the lens view (group ids), part of its descriptor and snapshot (as `focus` and `depth` are, ADR
+  0034 section 7). Absent means each rendering's default (layered: all open unless over the budget; overview: its `nodeBudget` cut);
+  after the first `toggle` the set is explicit and the answer's `collapsedIds` says it.
+- **Per rendering.** Layered: today's container toggle; a collapsed group is a scene node with `collapsed: true`, `hiddenCount` and
+  aggregated edges (`weight`). Overview and organic: the shut group is a disc, and `toggle` sets the overview's `expand` from the set.
+  A group switched in one rendering is switched in the others (criterion 4).
+- **Collapse all, expand all, by depth, a list** in one request (`toggle: {all: true}`, `{depth: n}` or `{ids: [...]}`; #727 part 2).
+  The answer equals the answer after the same toggles one by one.
+- **Places kept on toggle** (#727 part 1, `start: {carry: true}` as the overview has it): boxes outside the toggled group keep their
+  place within the stated tolerance (`start.carry.tolerance`; the number comes from the first measurement, not from this ADR), except
+  where the group's growth pushes a neighbour; the answer lists `kept` and `moved`. Where the local path declines (ADR 0037), the answer
+  says `declined: reason` and the places are those of a new layout, or, with `carry: "required"`, the request is refused. Route ends
+  still lie on their boxes (#720).
+- **Switching lens or grouping** (#721): carry is by id. Nodes and references present in both keep their place; a group in only one is
+  dropped (its members keep theirs) or, if new, is placed around the carried places of its members, and a group with no carried member
+  is placed fresh. Within one strategy the guarantee is the tolerance above. **Across strategies** (layered to overview and back) only
+  centres are carried, as seeds (`start.nodes`); the answer states what was kept. This is weaker on purpose (Q5).
+
+### A6. Operations on a layered lens view
+
+The refusal of ADR 0034 section 7 is lifted for `render.strategy: "layered"`. Overview and organic lens views keep it.
+
+| Operation | Layered lens view |
+|---|---|
+| `lens`, `scene`, `toggle` (including all, depth, list), `refine` | allowed; `refine` works on the derived graph and writes nothing |
+| `find`, `details`, `query` | allowed as today (lens terms; reference ids as in ADR 0034 section 15); `query` still reads the whole graph at the source's revision |
+| `filter` operation | refused, naming the lens: the lens's `filter` is the filter |
+| `patch`, `add`, `change`, direction, route edits | refused, naming operation and lens: edit the source. The lens view then falls behind (`caughtUp`, ADR 0034 section 7) and re-derives its groups, so groups that come from edges follow the edit |
+
+A `patch` into a lens whose groups derive from edges is therefore never a patch of the lens: the groups are recomputed from the source.
+
+### A7. Stale handling and revisions
+
+- A request carries `revision` (the source's) and, for edits of the view, `layoutVersion`, as `toggle` does today. A lens view also has a
+  `lensVersion` that counts changes of its definition and of its resolved groups. A request naming an older value of any of them is
+  refused with the old and the current value, never applied.
+- A lens view behind its source answers as ADR 0034 section 7 says: reads in the source's terms with `behind` and `viewRevision`;
+  `lens`, `scene` and `toggle` refused until the view has caught up, naming both revisions.
+- Registering a lens under a name that exists with another definition leaves open views as they are (ADR 0034 section 7).
+
+### A8. One scope per session; partial graphs
+
+- **Owner of the scope: the session (or source).** One scope per session (ADR 0043). A lens with `subgraph` is evaluated by the
+  session's scope: it opens or refreshes it (ADR 0050 decision log 5); a lens without one uses it. A layered rendering needs its
+  members resident, and the answer to "one scope per lens view" is no: it would multiply the resident structure by the number of open
+  lens views, the cost ADR 0034 section 9 measured and removed. Several lens views over one scope share it.
+- **Demand.** Grouping by a relation needs, per member, the adjacency of the relation's edge kind (ADR 0050 section 5, one round more
+  than the expansion) and the group nodes' labels. Members that are not resident, or whose relation edges are not, produce a demand
+  (ADR 0044) and the answer repeats after the blocks: same members, groups and scene as on the full graph. `by: "kind"` needs the
+  members' kinds only. A group node that is not a member (an institution outside the expansion) is demanded as a group, not added as a
+  leaf. An answer whose frontier is not loaded is flagged a subset, never complete (ADR 0050 section 5).
+- **Memory.** A layered rendering draws all members, so the budget of the first view applies (A4); over it the groups open collapsed and
+  the answer says how many members are hidden.
+
+### A9. Multiple membership: references, ownership, overlap (#464, #733)
+
+Three rules coexist today: lenses draw a primary place and a reference per other group (ADR 0034 section 15); memberships own a node in
+the first group by declared order and hold the rest softly, with no reference (ADR 0022); `membershipHulls` outline a second grouping in
+pieces. Recommendation: **a lens uses the lens rule in every rendering.** In layered containers a reference is a leaf of kind
+`reference` (`ref:<group id>:<node id>`) with no edges, inside its group, with `references: {reference, of}` in the answer; the first
+place of a node (order of the `grouping` step, then the target's id) is primary and owns the edges. `referenceEdges: "attributed"` and
+the refusal of a place in a group and in its ancestor carry over unchanged (accepted 2026-12-10). In lanes a reference is a box in each
+further lane; this is the least settled part (Q4). The memberships path of ADR 0022 is not changed: it keeps ownership. Overlapping
+regions (#733, 0.18) are an alternative form behind their own option and out of scope here.
+
+### A10. Out of scope
+
+Overlap regions (#733); a true organic layout inside containers (#724 as a layout, #156); routes and edge labels in the overview's form;
+writes into a lens view; set operations over subgraphs (ADR 0050 section 6); adding an aspect without moving the rest (#708: the lens
+`filter` drops members and keeps places by carry, which is not keeping room); details inside a box (GAPS 16); a second lane dimension
+as a grid; calibrating the carry tolerance (a measurement of step 2).
+
+### A11. Acceptance (requests and answers)
+
+Requests through `dispatch`, provisional keys, to hold in split, browser-only and backend-only mode and for any `threads` value. **The
+expected answer comes from outside the implementation:** a Python oracle (`examples/lens/oracle.py`, written first, on the pattern of
+`examples/cypher/oracle.py`) that reads the same graph file and computes the lens's members, group tree and places per member from the
+definition; and, for the subgraph, the same lens as a Cypher query on the full graph. Fixture `examples/lens/people.json`: persons p1 to
+p4, institutions i1 and i2, awards a1 and a2; `worksAt` edges p1 to i1, p1 to i2, p2 to i1, p3 to i2 (p4 has none); `award` edges p1 to
+a1 and p2 to a2.
+
+1. **Layered, containers, by relation.** `lens` with `grouping: [{by: {relation: "worksAt", container: "target"}}]`, `filter:
+   {nodeKinds: ["award"]}`, `render: {strategy: "layered", as: "containers"}`. Answer: the scene's leaves are the oracle's members
+   (p1 to p4); containers i1, i2 and `none:0`; no award node; every member inside its container; p1 is in i1 and has one reference in
+   i2; 0 line-node hits; every edge in logical direction; i1 is drawn once, with the label of node i1, and there is no leaf i1.
+2. **Nested groupings.** `grouping: [{by: {relation: "worksAt", container: "target"}}, {by: {relation: "award", container:
+   "target"}}]`: containers `i1`, `i2`, `none:0`, and inside them `i1/a1`, `i1/a2`, `i2/none:1`, `i2/a1`, and so on as the oracle's tree
+   says; p1 is primary in `i1/a1` with a reference in `i2/a1`. No `groupingPriority` is sent.
+3. **Lanes.** The same as 1 with `as: "lanes"`: one lane per group id of the oracle, each member in its lane; one reference box per
+   further lane of p1 (Q4). A second grouping step with lanes is refused naming ADR 0022's limit.
+4. **Switch rendering.** The same lens with `strategy` layered, organic, overview, layered: members, group ids and reference ids are
+   identical in every answer and equal the oracle's; `render.form` is `layered`, `overview`, `overview`, `layered`; the second layered
+   answer equals a fresh request's. After `toggle` of `i1` in layered, the overview shows disc `i1` shut.
+5. **Toggle keeps places.** `toggle` `i1` with `start: {carry: true}`: `collapsedIds` is `["i1"]`; `i1` is a scene node with `collapsed:
+   true` and `hiddenCount` 2 (p1 and p2 are primary there); every box outside `i1` that the answer does not list as moved lies within
+   the tolerance of its place before; route ends lie on their boxes; edges between `i1` and `i2` are aggregated with `weight`. A second
+   `toggle` restores the scene before, or says `declined` and why. In the overview rendering the same `toggle` shuts disc `i1` and
+   `cut.collapsed` names it.
+6. **Collapse all in one request.** `toggle: {all: true}` equals the toggles of every group one by one: one answer, one revision step.
+7. **Switch grouping or filter.** The request with only `grouping` (or only `filter`) changed and `start: {carry: true}`: every node and
+   reference present in both keeps its place within the tolerance or is listed as moved; a group in only one is dropped or placed
+   around its carried members; the cost is below that of a new import of the graph, recorded in `benchmarks/results/` with machine,
+   build and request (no figure before it exists).
+8. **Refusals.** Each is `ok: false` and changes nothing:
+   - `patch` on a layered lens view: names `patch` and the lens;
+   - `scene` on an overview or organic lens view: names `scene`, the lens and its `render.strategy`;
+   - `as: "lanes"` with `organic`: names both;
+   - `groups` and `grouping` together: "give it in one place", naming both;
+   - a `subgraph` with an unknown key: names the key; a relation kind the graph lacks: names the kind;
+   - explicit `groups` with a group id equal to a leaf node's id: names both (a derived group may equal the node it stands for);
+   - a place in a group and in its ancestor: names both, as ADR 0034 section 15;
+   - `filter` with `compact: true`: names the key.
+9. **Stale.** `lens` or `toggle` with `revision` 6 on a source at 7: refused naming 6 and 7, nothing applied. `toggle` with
+   `layoutVersion` 2 when it is 3: refused naming both. A lens view behind its source: `scene` refused naming both revisions, `find`
+   answered with `behind`. After a `patch` of the source that adds a `worksAt` edge p4 to i2, the next `lens` shows p4 in i2 and
+   `lensVersion` has advanced.
+10. **Partial graph.** On a scope session over the same data with only p1 resident: `lens` answers a demand for the `worksAt`
+    adjacency of the scope's members and for i1 and i2; after the blocks the answer equals the full-graph answer of 1 (same members,
+    groups, scene) and, while blocks are missing, says what it did not cover.
+11. **Container level as a lens.** The lens `subgraph: {seeds: {subtree: "i1"}}` rendered layered, with carry from the lens above,
+    gives the layered view of ADR 0034 level 4 for `i1`: the members of the subtree, places carried from the overview within the
+    weaker guarantee of A5.
+12. **Defaults unchanged.** A snapshot with memberships and no lens, and every lens without the new keys, answers byte for byte as
+    before (stored fingerprints, `benchmarks/results/fingerprints-20261210-default-0.15.0.jsonl`).
+
+### A12. Build order
+
+Acceptance tests first, then code. Each step ends green in all three modes and runs the criteria it covers.
+
+0. This amendment accepted; fixture `examples/lens/people.json` and the oracle; the criteria as failing tests (the runtime's `all.rs`
+   modules, `tools/platform-parity.mjs`, `server_test.py`).
+1. **Smallest useful step: layered rendering of a lens, grouping by kind and by relation, collapsible, places kept on toggle.** The
+   resolved lens (`grouping`, nesting, node as group, ungrouped group, `filter`; no `subgraph` yet: the lens applies to the resident
+   graph or the session's scope); `render: {strategy: "layered", as: "containers"}`; op `lens` and `toggle` on a layered lens view with
+   `start.carry` through the local toggle; references as leaves; the refusals. Criteria 1, 2, 5, 8, 9, 12.
+2. Lanes and collapsible lanes; collapse all and by depth; switching grouping and filter with carry, and its measurement (criteria 3,
+   6, 7; closes #727 and #721).
+3. Organic as the overview fallback, and switching between renderings with carry across strategies (criterion 4; #724 criteria 1 and 3).
+4. `subgraph` in the lens (waits for ADR 0050 step 1, #657), partial graphs and demand (criterion 10).
+5. Container levels 3 and 4 as lenses (criterion 11); `referenceEdges: "attributed"` in layered; a real organic layout in containers
+   when it exists.
+
+### A13. Open questions for the owner
+
+1. **Key name.** `grouping` (recommended) instead of the issue's `groups: {by}`, because `groups` is already a map keyed by node id.
+2. **Nested group ids.** `parentId/id` (recommended: a box is in one place) against the same id under two parents accepted as one
+   shared group (#464 limit 1). The first loses "this group is the node `i1`" in nested positions unless the answer maps it (`of`);
+   the second needs the engine to draw one group in two places.
+3. **One operation or two.** A new `lens` operation that answers by rendering (recommended), or `scene` and `overview` each accepting
+   `lens`, the host choosing the operation by strategy.
+4. **References in lanes.** A reference box in each further lane (as written), or the primary only with a count in the answer for step
+   2 and references later.
+5. **Carry across strategies.** Centres as seeds with a stated weaker guarantee (recommended), or only within one strategy and a fresh
+   drawing on a change of strategy.
+6. **Default collapse.** Layered opens all groups unless over the budget; is that wanted, or should a lens open with groups collapsed
+   as the overview does?
+7. **Step 1 and multiple membership.** The recommendation draws references from step 1, since 27 of 42 people with an employer in the
+   explorer's extract are in several groups. If that costs too much, step 1 could refuse a node with several places in a layered lens,
+   naming it.
+8. **Rendering in the request.** Only a lens key (recommended), or also a request override, which breaks ADR 0034's "give it in one
+   place" rule and needs an exception.
+9. **Group node outside the subgraph.** The institution outside the expansion is demanded and drawn as a group (as written), or a group
+   exists only when a member is in it and the node's label is demanded as content.

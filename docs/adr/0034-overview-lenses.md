@@ -559,6 +559,8 @@ refusals, including a node in a group and in that group's ancestor and in its de
 8. *Hub references and membership references.* Both are leaves of kind `reference`; recommend one id scheme and one `references` column (as built) and a test that a node that is both a hub and a multi-member gets no duplicate reference in one group.
 9. *Should `details` and `find` accept a reference id?* Recommend yes, answering for the node with `place` naming the reference, since a user who selects a reference should get the node's details without mapping the id first; it changes a built behaviour (they refuse a reference today). **Decided by the owner (2026-12-10): yes**, by analogy with `focus`.
 
+**Addendum (2026-12-13, proposed):** [ADR 0049](0049-lenses-over-partial-graphs.md), addendum "A lens rendered with any layout" (#726), proposes that a lens carry a `grouping` (by kind, by a relation, nested; a node as its own group) and a `render` (layered, organic, overview), and lifts the "no layered drawing" refusal of section 7 for a layered lens view. It would make levels 3 and 4 of section 14 lenses whose `subgraph` is the container's subtree. Nothing here changes until it is accepted.
+
 ## Provisional and open
 
 - All of it is provisional: names (`lenses`, `lens`), the replace-on-give rule of the registry, and the keys of a lens.
