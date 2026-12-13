@@ -3,6 +3,7 @@
 // and, where it takes a pattern from apps/playground, says so. Provisional.
 import {createEngineWorker} from './vendor/engine-client/engine.js';
 import {renderSvg} from './vendor/viewer/svg.js';
+import {STYLE_PRESETS} from './vendor/viewer/style.js';
 import {overviewModel, nameOf, clusterColour} from './vendor/viewer/overview.js';
 import {runRequests, checkStep, scopeModel} from './tour.js';
 
@@ -33,8 +34,10 @@ const [meta, tour, datasets] = await Promise.all(['meta.json', 'tour.json', 'dat
 const graphs = new Map();
 const graphOf = async record => {
   if (!graphs.has(record.id)) {
-    const response = await fetch(`data/${record.file}`);
-    if (!response.ok) throw Error(`the dataset ${record.id} could not be loaded (${response.status})`);
+    const response = await fetch(`data/${record.file}`).catch(() => {
+      throw Error(`the dataset file data/${record.file} could not be fetched: is the server that serves this page still running?`);
+    });
+    if (!response.ok) throw Error(`the dataset file data/${record.file} could not be loaded (HTTP ${response.status})`);
     graphs.set(record.id, await response.json());
   }
   return graphs.get(record.id);
@@ -52,6 +55,7 @@ const svgEl = (tag, attrs = {}, text) => {
   if (text !== undefined) e.textContent = text;
   return e;
 };
+const isDark = () => document.documentElement.dataset.theme === 'dark';
 const bytes = n => `${(n / 1e6).toFixed(1)} MB`;
 
 $('engine-version').textContent = `${meta.engineVersion} (this page is pinned to that release)`;
@@ -65,6 +69,8 @@ let token = 0;
 let answers = [];
 let choice = 0;
 let opened = [];
+// What is on screen, to draw it again when the theme changes (a failed or computing step has nothing to redraw).
+let drawn = null;
 
 const list = $('steps');
 tour.steps.forEach((step, i) => {
@@ -112,6 +118,7 @@ async function show(i) {
 
 // A step that failed, or one still computing, shows no drawing of an earlier step.
 function clearView() {
+  drawn = null;
   $('canvas').replaceChildren();
   $('canvas').removeAttribute('viewBox');
   $('controls').replaceChildren();
@@ -131,6 +138,7 @@ function showDataset(record) {
 }
 
 async function draw(step, record) {
+  drawn = {step, record};
   const view = step.view;
   const controls = $('controls');
   controls.replaceChildren();
@@ -143,7 +151,7 @@ async function draw(step, record) {
 function drawScene(step, view, record) {
   const scene = answers[view.scene].scene;
   const canvas = $('canvas');
-  renderSvg(canvas, scene, {document});
+  renderSvg(canvas, scene, {document, style: isDark() ? undefined : STYLE_PRESETS.light});
   canvas.removeAttribute('width'); canvas.removeAttribute('height');
   canvas.setAttribute('aria-label', `${step.title}: ${scene.nodes.length} boxes and ${scene.routes.length} edges`);
   const hits = view.highlight === undefined ? [] : Object.values(answers[view.highlight].shown?.nodes ?? {}).filter(Boolean);
@@ -213,14 +221,14 @@ async function drawOverview(step, view, record) {
     if (open) disc.addEventListener('click', () => openCluster(step, view, record, overview.ids[i]));
     canvas.append(disc);
   }
-  const edges = svgEl('g', {stroke: 'rgba(255,255,255,0.18)', 'stroke-width': R / 900, fill: 'none'});
+  const edges = svgEl('g', {class: 'overview-edges', 'stroke-width': R / 900, fill: 'none'});
   for (let k = 0; k + 1 < overview.edges.length; k += 2) {
     const a = overview.edges[k], b = overview.edges[k + 1];
     if (a !== b) edges.append(svgEl('line', {x1: overview.x[a], y1: overview.y[a], x2: overview.x[b], y2: overview.y[b]}));
   }
   canvas.append(edges);
   const labelled = order.filter(i => model.depth[i] === 0 || collapsed.has(i)).slice(0, 40);
-  for (const i of labelled) canvas.append(svgEl('text', {x: overview.x[i], y: overview.y[i], 'text-anchor': 'middle', 'font-size': R / 40, fill: '#e8edf4', 'pointer-events': 'none'},
+  for (const i of labelled) canvas.append(svgEl('text', {x: overview.x[i], y: overview.y[i], 'text-anchor': 'middle', 'font-size': R / 40, class: 'overview-label', 'pointer-events': 'none'},
     nameOf(model, i) + (collapsed.has(i) ? ` +${collapsed.get(i)}` : '')));
   const stats = overview.stats;
   $('summary').textContent = `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs.${view.expandable ? ' Click a disc with a count, or use the buttons below, to open it.' : ''}`;
@@ -261,7 +269,7 @@ function drawScope(step, view, record) {
   canvas.setAttribute('aria-label', `${step.title}: ${m.members.length} members and ${m.stubs.length} stubs`);
   const defs = svgEl('defs');
   const marker = svgEl('marker', {id: 'arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 8, markerHeight: 8, orient: 'auto-start-reverse'});
-  marker.append(svgEl('path', {d: 'M 0 0 L 10 5 L 0 10 z', fill: '#8a95a5'}));
+  marker.append(svgEl('path', {d: 'M 0 0 L 10 5 L 0 10 z', class: 'scope-arrow'}));
   defs.append(marker);
   canvas.append(defs);
   const at = new Map();
@@ -271,15 +279,15 @@ function drawScope(step, view, record) {
   const line = (source, target, dashed) => {
     const [x1, y1] = at.get(source), [x2, y2] = at.get(target);
     const d = Math.hypot(x2 - x1, y2 - y1) || 1, k = 30 / d;
-    canvas.append(svgEl('line', {x1: x1 + (x2 - x1) * k, y1: y1 + (y2 - y1) * k, x2: x2 - (x2 - x1) * k, y2: y2 - (y2 - y1) * k, stroke: '#8a95a5',
+    canvas.append(svgEl('line', {x1: x1 + (x2 - x1) * k, y1: y1 + (y2 - y1) * k, x2: x2 - (x2 - x1) * k, y2: y2 - (y2 - y1) * k, class: 'scope-edge',
       'stroke-width': 1.5, 'marker-end': 'url(#arrow)', ...(dashed ? {'stroke-dasharray': '5 4'} : {})}));
   };
   for (const e of m.inner) if (e.source !== e.target) line(e.source, e.target, false);
   for (const e of m.across) line(e.source, e.target, true);
   const box = (id, stub) => {
     const [x, y] = at.get(id);
-    canvas.append(svgEl('rect', {x: x - 52, y: y - 15, width: 104, height: 30, rx: 6, fill: stub ? '#0d1117' : '#2b3a4f', stroke: stub ? '#aab4c3' : '#8cc4ff', ...(stub ? {'stroke-dasharray': '5 4'} : {})}));
-    canvas.append(svgEl('text', {x, y: y + 5, 'text-anchor': 'middle', 'font-size': 13, fill: '#e8edf4'}, id));
+    canvas.append(svgEl('rect', {x: x - 52, y: y - 15, width: 104, height: 30, rx: 6, class: stub ? 'scope-stub' : 'scope-member', ...(stub ? {'stroke-dasharray': '5 4'} : {})}));
+    canvas.append(svgEl('text', {x, y: y + 5, 'text-anchor': 'middle', 'font-size': 13, class: 'scope-label'}, id));
   };
   m.stubs.forEach(id => box(id, true));
   m.members.forEach(id => box(id, false));
@@ -290,6 +298,8 @@ function drawScope(step, view, record) {
     el('p', {text: `Stubs (${m.stubs.length}): ${m.stubs.join(', ')}.`}),
     el('p', {text: `Edges across the frontier: ${m.across.map(b => `${b.source} to ${b.target}`).join('; ')}.`}));
 }
+
+document.addEventListener('themechange', () => { if (drawn) draw(drawn.step, drawn.record); });
 
 // --- Navigation: buttons and arrow keys ----------------------------------------------------------------------------------
 $('prev').addEventListener('click', () => show(current - 1));

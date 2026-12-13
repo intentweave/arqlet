@@ -10,7 +10,8 @@ const types = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.
   '.wasm': 'application/wasm', '.md': 'text/plain; charset=utf-8'};
 const port = Number(process.argv[2] ?? 8766);
 createServer(async (request, response) => {
-  const path = normalize(decodeURIComponent(new URL(request.url, 'http://x').pathname)).replace(/^([/\\])+/, '') || 'index.html';
+  let path;
+  try { path = normalize(decodeURIComponent(new URL(request.url, 'http://x').pathname)).replace(/^([/\\])+/, '') || 'index.html'; } catch { response.writeHead(400).end(); return; }
   if (path.startsWith('..')) { response.writeHead(403).end(); return; }
   try {
     const body = await readFile(join(dist, path));
