@@ -401,3 +401,223 @@ fn a_stub_that_is_loaded_becomes_a_member_and_loses_its_marker() {
     assert!(!stub_ids(&after).contains("d"));
     assert!(stub_ids(&after).contains("b"));
 }
+
+// ---- Review of PR #700: what the open ends do under edits and other operations -------------------------------------------
+
+fn imported(level_name: &str) -> EngineSession {
+    let mut s = EngineSession::default();
+    let answer = s.run_value(
+        &json!({"op": "import", "graph": graph(), "limit": 100, "options": level(level_name)}),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    s
+}
+
+/// The ids of the edges the snapshot keeps as open edges, and the `openEnds` of its scene as (node, end, count).
+fn kept(s: &mut EngineSession) -> (BTreeSet<String>, BTreeSet<String>) {
+    let exported = s.run_value(&json!({"op": "export"}));
+    let edges = exported["snapshot"]["openEdges"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|e| e["id"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let scene = s.run_value(&json!({"op": "scene"}));
+    let ends = scene["scene"]["openEnds"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|e| format!("{}:{}:{}", e["node"], e["end"], e["count"]))
+                .collect()
+        })
+        .unwrap_or_default();
+    (edges, ends)
+}
+
+#[test]
+fn every_operation_that_makes_a_snapshot_keeps_the_open_edges() {
+    let mut base = imported("unresolved");
+    let (edges, ends) = kept(&mut base);
+    assert_eq!(
+        edges,
+        BTreeSet::from(["ghost", "loose", "pghost"].map(String::from))
+    );
+    assert_eq!(ends.len(), 3, "{ends:?}");
+    let ops = [
+        json!({"op": "toggle", "nodeId": "pkg"}),
+        json!({"op": "strategy", "nodeId": null, "strategy": "auto"}),
+        json!({"op": "direction", "direction": "tb"}),
+        json!({"op": "routing", "nodeId": null, "routing": "orthogonal"}),
+        json!({"op": "configure", "options": {"appearance": {"showPorts": false, "openEnds": "unresolved"}}}),
+        json!({"op": "filter", "hide": {"edgeKinds": ["owns"]}}),
+        json!({"op": "reveal", "nodeIds": ["a"]}),
+        json!({"op": "settle"}),
+        json!({"op": "refine"}),
+        json!({"op": "refine", "threads": 2}),
+        json!({"op": "move", "gestureId": "g", "seq": 1, "phase": "begin", "node": "c", "position": {"x": 5.0, "y": 5.0}}),
+        json!({"op": "pin", "nodeId": "c"}),
+    ];
+    for op in ops {
+        let mut s = imported("unresolved");
+        let answer = s.run_value(&op);
+        assert_eq!(answer["ok"], true, "{op}: {answer}");
+        // A collapsed container takes the ends of what it holds, so the ends are compared by their number.
+        let (now, drawn) = kept(&mut s);
+        assert_eq!((&now, drawn.len()), (&edges, ends.len()), "after {op}");
+        // Through a snapshot that left the session and came back.
+        let exported = s.run_value(&json!({"op": "export"}))["snapshot"].clone();
+        let mut again = EngineSession::default();
+        let loaded = again.run_value(&json!({"op": "load", "snapshot": exported}));
+        assert_eq!(loaded["ok"], true, "{loaded}");
+        assert_eq!(
+            kept(&mut again),
+            (now, drawn),
+            "after {op} and export, load"
+        );
+    }
+}
+
+#[test]
+fn the_stateless_operations_carry_the_open_edges_too() {
+    let imported = call(
+        json!({"op": "import", "graph": graph(), "limit": 100, "options": level("unresolved")}),
+    );
+    let snapshot = imported["snapshot"].clone();
+    let (r, l) = (
+        snapshot["revision"].clone(),
+        snapshot["layoutVersion"].clone(),
+    );
+    let edit = |op: Value| {
+        let mut request =
+            json!({"snapshot": snapshot, "expectedRevision": r, "expectedLayoutVersion": l});
+        for (k, v) in op.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        call(request)
+    };
+    for op in [
+        json!({"op": "toggle", "nodeId": "pkg"}),
+        json!({"op": "direction", "direction": "tb"}),
+        json!({"op": "strategy", "nodeId": null, "strategy": "auto"}),
+        json!({"op": "configure", "options": {"appearance": {"showPorts": false, "openEnds": "unresolved"}}}),
+        json!({"op": "filter", "hide": {"edgeKinds": ["owns"]}}),
+        json!({"op": "refine"}),
+        json!({"op": "settle"}),
+    ] {
+        let answer = edit(op.clone());
+        assert_eq!(answer["ok"], true, "{op}: {answer}");
+        assert_eq!(
+            answer["snapshot"]["openEdges"].as_array().map(Vec::len),
+            Some(3),
+            "{op}"
+        );
+        let scene = call(json!({"op": "scene", "snapshot": answer["snapshot"]}));
+        assert_eq!(
+            scene["scene"]["openEnds"].as_array().map(Vec::len),
+            Some(3),
+            "{op}"
+        );
+    }
+}
+
+#[test]
+fn a_patch_that_touches_an_open_edge_is_refused_with_the_reason() {
+    let touching = [
+        json!({"removeEdges": ["ghost"]}),
+        json!({"removeEdges": ["loose"]}),
+        json!({"removeNodes": ["c"]}),
+        json!({"removeNodes": ["pkg"]}),
+        json!({"nodes": [node("nowhere", None)]}),
+        json!({"edges": [edge("ghost", "calls", "a", Some("b"))]}),
+        json!({"changeEdges": [{"id": "ghost", "target": "d"}]}),
+    ];
+    for patch in touching {
+        let mut s = imported("unresolved");
+        let before = kept(&mut s);
+        let answer = s.run_value(&json!({"op": "patch", "patch": patch}));
+        assert_eq!(answer["ok"], false, "{patch}: {answer}");
+        let message = answer["error"].to_string();
+        assert!(
+            message.contains("open edge") && message.contains("openEnds"),
+            "{patch}: the refusal names the reason: {answer}"
+        );
+        assert_eq!(
+            kept(&mut s),
+            before,
+            "{patch}: a refused patch changes nothing"
+        );
+    }
+}
+
+#[test]
+fn a_patch_that_touches_no_open_edge_applies_and_the_open_edges_stay() {
+    let mut s = imported("unresolved");
+    let before = kept(&mut s);
+    let answer = s.run_value(&json!({"op": "patch", "patch": {
+        "nodes": [node("e", None)], "edges": [edge("de", "calls", "d", Some("e"))], "removeEdges": ["cd"]}}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(kept(&mut s), before);
+}
+
+#[test]
+fn an_edge_with_neither_end_in_the_graph_is_refused_at_every_level() {
+    for l in ["hidden", "unresolved", "all"] {
+        let mut g = resolved_graph();
+        g["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(edge("orphan", "calls", "nobody", Some("nowhere")));
+        let answer = call(json!({"op": "import", "graph": g, "limit": 100, "options": level(l)}));
+        assert_eq!(answer["ok"], false, "{l}: {answer}");
+        assert!(
+            answer.to_string().contains("Missing source"),
+            "{l}: {answer}"
+        );
+        // Also with a source that is missing and no target: the same refusal as by default.
+        let mut g = resolved_graph();
+        g["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(edge("orphan", "calls", "nobody", None));
+        let answer = call(json!({"op": "import", "graph": g, "limit": 100, "options": level(l)}));
+        assert_eq!(answer["ok"], false, "{l}: {answer}");
+    }
+}
+
+#[test]
+fn the_boolean_form_names_the_levels_in_its_refusal() {
+    for bad in [json!(true), json!(false), json!(null), json!("all ")] {
+        let answer = call(
+            json!({"op": "import", "graph": resolved_graph(), "limit": 100,
+            "options": {"appearance": {"openEnds": bad}}}),
+        );
+        assert_eq!(answer["ok"], false, "{bad}: {answer}");
+        let text = answer.to_string();
+        assert!(
+            text.contains("openEnds")
+                && text.contains("hidden")
+                && text.contains("unresolved")
+                && text.contains("all"),
+            "{bad}: {text}"
+        );
+    }
+}
+
+#[test]
+fn export_and_load_round_trip_the_open_edges() {
+    let mut s = imported("all");
+    let before = kept(&mut s);
+    let exported = s.run_value(&json!({"op": "export"}))["snapshot"].clone();
+    assert_eq!(exported["openEdges"].as_array().map(Vec::len), Some(3));
+    let mut other = EngineSession::default();
+    let loaded = other.run_value(&json!({"op": "load", "snapshot": exported}));
+    assert_eq!(loaded["ok"], true, "{loaded}");
+    assert_eq!(kept(&mut other), before);
+    // Without the option nothing is added to the snapshot.
+    let mut plain = EngineSession::default();
+    plain.run_value(&json!({"op": "import", "graph": resolved_graph(), "limit": 100}));
+    let snapshot = plain.run_value(&json!({"op": "export"}))["snapshot"].clone();
+    assert!(snapshot.get("openEdges").is_none());
+}
