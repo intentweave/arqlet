@@ -1,0 +1,71 @@
+// The requests of the explorer (ADR 0047, section 9), built from explorer.json and the dataset. Shared by the page (an engine in a
+// worker) and by smoke.mjs (the module in Node), so that both send the same requests. Pure: nothing here lays anything out; every
+// position in a view comes from an engine answer. Where the engine lacks what a view needs, GAPS.md says so and the code that
+// stands in for it is marked WORKAROUND. Provisional.
+
+/** The edge and node kinds that the aspects switch, and the hide set of a state (the aspects that are on). */
+export function hideSet(aspects, on, compact) {
+  const edgeKinds = aspects.filter(a => !on.has(a.id)).flatMap(a => a.edgeKinds);
+  const used = new Set(aspects.filter(a => on.has(a.id)).flatMap(a => a.nodeKinds));
+  const nodeKinds = [...new Set(aspects.flatMap(a => a.nodeKinds))].filter(k => !used.has(k));
+  // An edge kind that two aspects could share is hidden only when none of them is on (none does today).
+  const shown = new Set(aspects.filter(a => on.has(a.id)).flatMap(a => a.edgeKinds));
+  return {edgeKinds: [...new Set(edgeKinds)].filter(k => !shown.has(k)), nodeKinds, ...(compact ? {compact: true} : {})};
+}
+
+/** The network view: the whole extract imported once; `filter` then shows the aspects that are on. */
+export const importRequest = (graph, extra = {}) => ({op: 'import', graph, limit: graph.nodes.length, ...extra});
+export const filterRequest = (snapshot, hide) => ({op: 'filter', snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion, hide});
+
+/** The lineage view: the metro style, the advisor edges as lines (the buses of the extract), everything else hidden. */
+export const lineageImport = graph => importRequest({...graph, defaultStrategy: 'octilinear', defaultRouting: 'straight'}, {options: {busStyle: 'lines', octilinearRefine: true}});
+
+// WORKAROUND (GAPS.md, "A lens cannot select what it shows"): the lens requests are sent the people and the edges among them
+// only. The engine's lens has no subgraph (ADR 0050 is proposed), and a node of the graph cannot be the group, so the
+// institutions, awards and fields would be loose leaves beside the groups that stand for them.
+export function peopleGraph(graph) {
+  const people = new Set(graph.nodes.filter(n => n.kind === 'person').map(n => n.id));
+  return {defaultDirection: graph.defaultDirection, containerDirections: {}, nodes: graph.nodes.filter(n => people.has(n.id)),
+    edges: graph.edges.filter(e => people.has(e.source) && people.has(e.target))};
+}
+
+// WORKAROUND (GAPS.md, "Groups are computed by the host"): the groups of a lens are data the host sends (ADR 0034); the page
+// reads them from the relation's edges. The first path of a person is its primary place; the others become references.
+export function lensGroups(graph, lens) {
+  const label = new Map(graph.nodes.map(n => [n.id, n.label]));
+  const kind = new Map(graph.nodes.map(n => [n.id, n.kind]));
+  const step = id => ({id: `g:${id}`, label: label.get(id)});
+  const groups = {};
+  const edges = graph.edges.filter(e => e.kind === lens.relation && kind.get(e.source) === 'person').sort((a, b) => (a.id < b.id ? -1 : 1));
+  if (lens.relation !== 'doctoral advisor') {
+    for (const e of edges) (groups[e.source] ??= []).push([step(e.target)]);
+    return groups;
+  }
+  // The lineage: for a person, the chain of advisors from the oldest known ancestor down to the advisor (a cycle in the data
+  // would stop at the first repeat). A person with several advisors has a chain for each; a chain that is the start of
+  // another is dropped, because the engine refuses a place in a group and in one of its ancestors.
+  const advisors = new Map();
+  for (const e of edges) advisors.set(e.source, [...(advisors.get(e.source) ?? []), e.target]);
+  const chains = (id, seen) => {
+    const up = (advisors.get(id) ?? []).filter(a => !seen.has(a));
+    return up.length === 0 ? [[]] : up.flatMap(a => chains(a, new Set([...seen, a])).map(c => [...c, a]));
+  };
+  for (const person of advisors.keys()) {
+    const all = chains(person, new Set([person])).filter(c => c.length);
+    const kept = all.filter(c => !all.some(o => o !== c && o.length > c.length && c.every((id, i) => o[i] === id)));
+    // A group's id is its whole chain (the engine refuses one id under two parents), its label the advisor's name.
+    groups[person] = kept.map(c => c.map((id, i) => ({id: `g:${c.slice(0, i + 1).join('/')}`, label: label.get(id)})));
+  }
+  return groups;
+}
+
+/** A lens: the overview of the people with their groups. In a session, `carry` continues from the places of its last overview and `focus` holds one person where they were. */
+export function lensRequest(graph, lens, {carry, focus} = {}) {
+  const people = peopleGraph(graph);
+  return {op: 'overview', graph: people, nodeBudget: 400, options: {communities: 0, groups: lensGroups(graph, lens), referenceEdges: 'attributed'},
+    ...(carry ? {start: {carry: true}} : {}), ...(focus ? {focus} : {})};
+}
+
+/** The people near one person: a scope session's first request (the engine asks for blocks until it can answer). */
+export const aroundRequest = (anchor, hops, edgeTypes) => ({op: 'openScope', open: true, scope: {kind: 'neighbourhood', anchors: [anchor], hops, ...(edgeTypes.length ? {edgeTypes} : {})},
+  options: {appearance: {openEnds: true}}});

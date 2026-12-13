@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Arqlet: a guided tour (provisional)</title>
+<title>Arqlet: a Wikidata explorer and a short tour (provisional)</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="demo.css">
 <script src="theme.js"></script>
@@ -15,29 +15,62 @@
     <h1>Arqlet</h1>
     <button id="theme-toggle" type="button" aria-pressed="false">Dark theme</button>
   </div>
-  <p class="lede">An incremental layout engine for nested graphs with cycles, running here in your browser as WebAssembly. A guided tour in six steps.</p>
+  <p class="lede">An incremental layout engine for nested graphs with cycles, running here in your browser as WebAssembly. Explore a Wikidata extract first, then take a short tour on other data.</p>
   <p class="status-line"><span class="badge">Provisional</span> This is a bounded correctness prototype. Every capability shown is provisional; the page makes no performance claim. Engine <span id="engine-version">&hellip;</span>.</p>
   <p id="small-screen" class="note">This page is made for a desktop screen. On a small screen the drawings are hard to read.</p>
 </header>
-<figure id="hero">
-<!--hero-->
-  <figcaption>Physicists in the academic family of Arnold Sommerfeld, an extract of the Wikidata knowledge graph (CC0, retrieved 2026-12-13; <a href="https://github.com/intentweave/arqlet/blob/main/apps/demo/datasets.json">the record</a>). Each station is a person, each line a chain of doctoral-advisor relations, and a person on several chains is an interchange; the grouping into lines is computed by <code>apps/demo/fetch-wikidata.mjs</code>, it is not part of Wikidata. The engine laid it out with its octilinear strategy (provisional) and the SVG viewer drew it in the metro style when this page was built. It is a static image, not a tour step.</figcaption>
-</figure>
+<section id="explorer" aria-labelledby="explorer-title">
+  <h2 id="explorer-title">Explore Wikidata with Arqlet</h2>
+  <p class="lede">A small extract of Wikidata (CC0): physicists in the academic family of Arnold Sommerfeld, with the institutions where they worked and studied, their fields, awards, notable works and discoveries. Every drawing below is an answer of the engine, which runs in your browser as WebAssembly; the page places nothing itself. Switch aspects on and off, regroup the people with lenses, or open the graph around one person. <span class="badge">Provisional</span></p>
+  <p class="note">Data: <span id="x-record"></span> Where the engine cannot do what a view needs, the page says so next to the view and in <a href="https://github.com/intentweave/arqlet/blob/main/apps/demo/GAPS.md">GAPS.md</a>; it does not fake it.</p>
+  <div id="x-views" class="views" role="group" aria-label="Explorer views"></div>
+  <div class="explorer-grid">
+    <section id="x-controls" aria-label="Controls"></section>
+    <section aria-labelledby="x-title">
+      <div class="stage-head">
+        <h3 id="x-title" tabindex="-1"></h3>
+        <span id="x-badge" class="badge" hidden>Provisional</span>
+      </div>
+      <p id="x-caption"></p>
+      <div id="x-workarounds"></div>
+      <div class="views" role="group" aria-label="Zoom">
+        <button id="x-zoom-out" type="button" aria-label="Zoom out">&minus;</button>
+        <button id="x-zoom-fit" type="button">Fit</button>
+        <button id="x-zoom-in" type="button" aria-label="Zoom in">+</button>
+      </div>
+      <div id="x-view" aria-busy="false">
+        <svg id="x-canvas" role="img" aria-label="Drawing of the current view" focusable="false"></svg>
+      </div>
+      <p id="x-status" role="status" aria-live="polite"></p>
+      <details id="x-text-view" open>
+        <summary>Result as text</summary>
+        <div id="x-text"></div>
+      </details>
+      <p id="x-doc"></p>
+    </section>
+    <aside aria-labelledby="x-detail-title">
+      <h3 id="x-detail-title">Selected</h3>
+      <div id="x-detail"><p class="note">Select a box (Enter or Space with the keyboard) to see its relations in the data.</p></div>
+      <h3>Legend</h3>
+      <div id="x-legend"></div>
+    </aside>
+  </div>
+</section>
 <section id="about" aria-labelledby="about-title">
   <h2 id="about-title">What Arqlet is</h2>
   <p>Arqlet is an incremental hierarchical graph-layout engine written in Rust. It runs natively and, as WebAssembly, in the browser. It imports a graph, lays out a bounded, nested view of it, and continues that layout when the graph changes instead of starting again. Around the layout it offers lenses over large and partial graphs and a read-only Cypher query layer. It is a bounded correctness prototype: interfaces are provisional, and this page makes no claim about speed or about the size of graphs it handles.</p>
   <h3>Main capabilities, and what this page shows</h3>
   <ul id="capabilities">
-    <li><strong>Layered layout with ports and routing.</strong> Nested containers, cycles, self-loops and parallel edges; edges keep their logical direction. <span class="shown">Shown: tour steps 1 and 2.</span> <a href="https://github.com/intentweave/arqlet/blob/main/docs/specification.md">Specification</a></li>
-    <li><strong>Stable incremental edits.</strong> A change lays out only what it touches, and an edit made on an old revision is refused. <span class="shown">Shown: tour step 2.</span> <a href="https://github.com/intentweave/arqlet/blob/main/docs/adr/0012-local-edits.md">ADR 0012</a></li>
-    <li><strong>Lenses and overview with drill-down.</strong> Several viewpoints on one graph, as discs, with a bounded cut that you open container by container. <span class="badge">Provisional</span> <span class="shown">Shown: tour steps 3 and 4.</span> <a href="https://github.com/intentweave/arqlet/blob/main/docs/adr/0034-overview-lenses.md">ADR 0034</a></li>
-    <li><strong>Partial graphs, loaded on demand.</strong> A scope holds part of a graph; the engine names the blocks it needs, and the edges across the frontier stay visible. <span class="badge">Provisional</span> <span class="shown">Shown: tour step 6, with the data supplied by the page.</span> <a href="https://github.com/intentweave/arqlet/blob/main/docs/adr/0043-partial-graph-sessions.md">ADR 0043</a></li>
-    <li><strong>A Cypher query layer.</strong> A supported, read-only subset of openCypher with limits on work and rows; it is not a graph database. <span class="badge">Provisional</span> <span class="shown">Shown: tour step 5 (one query).</span> <a href="https://github.com/intentweave/arqlet/blob/main/docs/adr/0021-cypher-query-layer.md">ADR 0021</a></li>
+    <li><strong>Layered layout with ports and routing.</strong> Nested containers, cycles, self-loops and parallel edges; edges keep their logical direction. <span class="shown">Shown: the explorer's network view, and tour steps 1 and 2.</span> <a href="https://github.com/intentweave/arqlet/blob/main/docs/specification.md">Specification</a></li>
+    <li><strong>Stable incremental edits.</strong> A change lays out only what it touches, and an edit made on an old revision is refused. <span class="shown">Shown: tour step 2, and the explorer's network view, where one option keeps every position when an aspect changes.</span> <a href="https://github.com/intentweave/arqlet/blob/main/docs/adr/0012-local-edits.md">ADR 0012</a></li>
+    <li><strong>Lenses and overview with drill-down.</strong> Several viewpoints on one graph, as discs, with a bounded cut that you open container by container. <span class="badge">Provisional</span> <span class="shown">Shown: the explorer's lenses (one set of people grouped five ways, a person in several groups, one person kept in place), and tour steps 3 and 4.</span> <a href="https://github.com/intentweave/arqlet/blob/main/docs/adr/0034-overview-lenses.md">ADR 0034</a></li>
+    <li><strong>Partial graphs, loaded on demand.</strong> A scope holds part of a graph; the engine names the blocks it needs, and the edges across the frontier stay visible. <span class="badge">Provisional</span> <span class="shown">Shown: the explorer's view around a person, with the data supplied by the page.</span> <a href="https://github.com/intentweave/arqlet/blob/main/docs/adr/0043-partial-graph-sessions.md">ADR 0043</a></li>
+    <li><strong>A Cypher query layer.</strong> A supported, read-only subset of openCypher with limits on work and rows; it is not a graph database. <span class="badge">Provisional</span> <span class="shown">Shown: the explorer's prepared questions.</span> <a href="https://github.com/intentweave/arqlet/blob/main/docs/adr/0021-cypher-query-layer.md">ADR 0021</a></li>
     <li><strong>Three deployment modes.</strong> Split (a backend precomputes, the browser continues), browser only, and backend only. <span class="shown not">Not shown: this page runs browser only, with no backend.</span> <a href="https://github.com/intentweave/arqlet/blob/main/docs/integration-guide.md">Integration guide</a></li>
   </ul>
-  <p class="note">The metro-style drawing above is a static image the engine produced when this page was built; it is not a tour step. Resident sessions, the native Node adapter, queries that load their frontier, and visitor-supplied graphs are not shown. <a href="https://github.com/intentweave/arqlet/blob/main/docs/architecture.md">Architecture</a> &middot; <a href="https://github.com/intentweave/arqlet/blob/main/README.md">README</a></p>
+  <p class="note">The explorer's lineage view draws in the metro style with the engine's octilinear strategy (provisional). The native Node adapter, a real store that loads the frontier (here the page plays the store), and visitor-supplied graphs are not shown. <a href="https://github.com/intentweave/arqlet/blob/main/docs/architecture.md">Architecture</a> &middot; <a href="https://github.com/intentweave/arqlet/blob/main/README.md">README</a></p>
 </section>
-<h2 id="tour-title" class="tour-heading">The tour</h2>
+<h2 id="tour-title" class="tour-heading">A short tour on other data</h2>
 <main>
   <nav aria-label="Tour steps">
     <ol id="steps"></ol>
@@ -74,6 +107,7 @@
   <p>Engine module <code id="module-name"></code>: <span id="module-size"></span>, built for size and served as it is built (one run of one build, not a benchmark; <a href="https://github.com/intentweave/arqlet/blob/main/benchmarks/results/demo-wasm-size-20261213.md">the record</a>). The engine runs in a worker, single-threaded, with no server and no request to a third party.</p>
   <p><a href="notices.html">Notices and licences</a> &middot; <a href="https://github.com/intentweave/arqlet/blob/main/docs/adr/0047-public-demo-page.md">How this page is decided (ADR 0047)</a> &middot; <a href="https://github.com/intentweave/arqlet/blob/main/docs/comparison.md">Comparison with other engines (links only)</a></p>
 </footer>
+<script type="module" src="explorer.js"></script>
 <script type="module" src="demo.js"></script>
 </body>
 </html>

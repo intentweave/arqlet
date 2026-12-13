@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Browser walk of the demo page (ADR 0047, section 7): opens the built folder in a real headless Chrome through the DevTools
 // protocol (the client of apps/playground/browser-checks, no npm dependency), once under `serve.mjs` and once under a plain
-// static server (`python3 -m http.server`), in both themes, and walks every tour step. It fails on any console error or warning,
+// static server (`python3 -m http.server`), in both themes, and walks every view of the explorer and every tour step. It fails on any console error or warning,
 // uncaught exception, CSP violation, failed or 4xx/5xx request, on a step whose result area says it failed or whose drawing is
 // empty, and when a step's controls (lens buttons, drill-down) do not work. Screenshots go to $OUT when it is set.
 // usage: node apps/demo/browser-walk.mjs      (CHROME=path to the browser when it is not found)
@@ -84,20 +84,100 @@ try {
       await send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: theme}]});
       await send('Page.navigate', {url: `http://127.0.0.1:${server.port}/`});
       await until(async () => evaluate(`document.readyState === 'complete' && document.querySelectorAll('#steps button').length > 0`), `${label}: the page loads`);
-      // The intro and the hero image: present, drawn by the engine, with alt text; the theme follows the setting.
-      const intro = await evaluate(`JSON.stringify({theme: document.documentElement.dataset.theme, hero: document.querySelectorAll('#hero svg.hero-svg path, #hero svg.hero-svg line, #hero svg.hero-svg polyline').length,
-        title: document.querySelector('#hero svg title')?.textContent ?? '', caption: document.querySelector('#hero figcaption')?.textContent.length ?? 0, items: document.querySelectorAll('#capabilities li').length,
-        links: [...document.querySelectorAll('#capabilities a')].length})`);
+      // The intro and the explorer: present, with its four views and its capabilities list; the theme follows the setting.
+      const intro = await evaluate(`JSON.stringify({theme: document.documentElement.dataset.theme, views: document.querySelectorAll('#x-views button').length,
+        items: document.querySelectorAll('#capabilities li').length, links: [...document.querySelectorAll('#capabilities a')].length})`);
       const info = JSON.parse(intro);
       if (info.theme !== theme) fail(`${label}: the page shows the ${info.theme} theme, the system asks for ${theme}`);
-      if (info.hero < 5) fail(`${label}: the hero image has ${info.hero} lines`); else if (!info.title || !info.caption) fail(`${label}: the hero image has no alt text or caption`);
+      if (info.views !== 4) fail(`${label}: the explorer offers ${info.views} views, expected 4`);
       else if (info.items < 6 || info.links < 6) fail(`${label}: the intro lists ${info.items} capabilities with ${info.links} links`);
-      else pass(`${label}: hero image (${info.hero} lines, alt text, caption) and intro (${info.items} capabilities)`);
+      else pass(`${label}: the explorer (${info.views} views) and the intro (${info.items} capabilities)`);
       await shot(`walk-${server.name.split(' ')[0].replace('.mjs', '')}-${theme}-top`);
       await needContrast(label, 'body', 'color', 'body', 4.5);
       await needContrast(label, '#about .note', 'color', 'body', 4.5);
       await needContrast(label, '.badge', 'color', '#stage', 4.5);
-      await needContrast(label, '#hero figcaption', 'color', 'body', 4.5);
+      await needContrast(label, '#explorer .note', 'color', 'body', 4.5);
+      // --- The explorer: every view draws, and its controls change the drawing.
+      const xShapes = () => evaluate(`document.getElementById('x-canvas').querySelectorAll('rect,circle,line,path,polyline,text').length`);
+      const xNodes = () => evaluate(`document.querySelectorAll('#x-canvas g[data-node-id]').length`);
+      const xReady = what => until(() => evaluate(`document.getElementById('x-view').getAttribute('aria-busy') === 'false' && document.getElementById('x-status').textContent.length > 0`), `${label}, explorer ${what}`, 90000);
+      const xStatus = () => evaluate(`document.getElementById('x-status').textContent`);
+      const tag = `${server.name.split(' ')[0].replace('.mjs', '')}-${theme}`;
+      const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+      for (const view of ['network', 'lineages', 'lenses', 'around']) {
+        try {
+          await click(`#x-views button[data-view=${view}]`);
+          await xReady(`${view}`);
+          const status = await xStatus();
+          if (/refused|could not/i.test(status)) { fail(`${label}, explorer ${view}: ${status}`); continue; }
+          const shapes = await xShapes();
+          if (shapes < 10) { fail(`${label}, explorer ${view}: nothing was drawn (${shapes} shapes)`); continue; }
+          if (!(await evaluate(`document.getElementById('x-text').textContent.length > 0`))) { fail(`${label}, explorer ${view}: the text view is empty`); continue; }
+          pass(`${label}, explorer ${view}: ${shapes} shapes, "${status.slice(0, 60)}..."`);
+          await shot(`explorer-${view}-${tag}`);
+          if (view === 'network') {
+            await needContrast(label, '.workaround strong', 'color', '.workaround', 4.5);
+            for (const kind of ['', '.k-institution', '.k-award', '.k-field', '.k-work', '.k-discovery']) await needContrast(label, `.swatch${kind}`, 'borderTopColor', '#x-view', 3);
+            // An aspect on adds nodes and edges; off takes them away again; every position kept changes what moves; a box can be selected with the keyboard.
+            const before = await xNodes();
+            await click('#x-aspect-workplace'); await xReady('workplace on');
+            const during = await xNodes();
+            if (!(during > before)) fail(`${label}, explorer network: switching on "where they worked" changed ${before} boxes to ${during}`);
+            else pass(`${label}, explorer network: an aspect on, ${before} to ${during} boxes`);
+            await shot(`explorer-network-workplace-${tag}`);
+            await click('#x-keep'); await xReady('keep positions');
+            await click('#x-aspect-awards'); await xReady('awards on');
+            if (!/kept their place/.test(await xStatus()) || !/keeps its room/.test(await xStatus())) fail(`${label}, explorer network: the status does not report the kept positions: ${await xStatus()}`);
+            const kept = /Of (\d+) boxes that were on screen before and still are, (\d+) kept/.exec(await xStatus());
+            if (!kept || kept[1] !== kept[2]) fail(`${label}, explorer network: with every position kept, ${kept?.[2]} of ${kept?.[1]} boxes stayed`);
+            else pass(`${label}, explorer network: every position kept (${kept[2]} of ${kept[1]} boxes stayed)`);
+            await click('#x-keep'); await xReady('close the gaps');
+            await click('#x-aspect-awards'); await xReady('awards off');
+            await click('#x-aspect-workplace'); await xReady('workplace off');
+            if ((await xNodes()) !== before) fail(`${label}, explorer network: with every aspect back to its start the drawing has ${await xNodes()} boxes, not ${before}`);
+            // A prepared question outlines its answer.
+            await evaluate(`(() => { const s = document.getElementById('x-query'); s.value = 'nobel'; s.dispatchEvent(new Event('change')); })()`);
+            await until(() => evaluate(`document.querySelectorAll('#x-canvas g.hit').length > 0`), `${label}, explorer network: the question's answer is outlined`);
+            pass(`${label}, explorer network: a question outlines ${await evaluate(`document.querySelectorAll('#x-canvas g.hit').length`)} boxes`);
+            await evaluate(`(() => { const s = document.getElementById('x-query'); s.value = ''; s.dispatchEvent(new Event('change')); })()`);
+            // Keyboard: focus a box, press Enter, the selection shows its relations.
+            await evaluate(`document.querySelector('#x-canvas g[data-node-id]').focus()`);
+            await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+            await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+            await until(() => evaluate(`document.querySelectorAll('#x-detail li').length > 0`), `${label}, explorer network: Enter selects a box`);
+            pass(`${label}, explorer network: Enter on a focused box lists its relations`);
+          }
+          if (view === 'lenses') {
+            const count = await evaluate(`document.querySelectorAll('#x-controls button').length`);
+            for (let k = 0; k < count; k++) {
+              await click(`#x-controls button:nth-of-type(${k + 1})`);
+              await xReady(`lens ${k}`);
+              const s = await xStatus();
+              if (/refused|could not/i.test(s) || (await xShapes()) < 20) fail(`${label}, explorer lens ${k}: ${s}`);
+              else if (k > 0 && !/stands at/.test(s)) fail(`${label}, explorer lens ${k}: the status does not say where the held person stands: ${s}`);
+              else {
+                const refs = await evaluate(`document.querySelectorAll('#x-canvas rect.ref').length`);
+                pass(`${label}, explorer lens ${k}: ${await xShapes()} shapes, ${refs} references`);
+                if (k === 0 && refs < 1) fail(`${label}, explorer lens 0: a person in several groups should have references`);
+              }
+            }
+            await click('#x-controls button:nth-of-type(1)'); await xReady('lens back');
+            await evaluate(`document.querySelector('#x-canvas g[role=button]').dispatchEvent(new MouseEvent('click', {bubbles: true}))`);
+            await until(() => evaluate(`document.querySelectorAll('#x-canvas rect.sel').length > 0`), `${label}, explorer lens: a person is selected`);
+            pass(`${label}, explorer lens: selecting a person marks ${await evaluate(`document.querySelectorAll('#x-canvas rect.sel').length`)} places`);
+          }
+          if (view === 'around') {
+            const before = await xNodes();
+            await click('#x-text ul button'); await xReady('open a neighbour');
+            const after = await xNodes();
+            if (!(after > before)) fail(`${label}, explorer around: opening an open end changed ${before} boxes to ${after}`);
+            else pass(`${label}, explorer around: opening an open end, ${before} to ${after} boxes`);
+            await shot(`explorer-around-opened-${tag}`);
+          }
+        } catch (error) {
+          fail(`${label}, explorer ${view}: ${error.message}`);
+        }
+      }
       for (const [i, step] of tour.steps.entries()) {
         const name = `${i + 1} ${step.id}`;
         try {
@@ -110,11 +190,6 @@ try {
           else if (!(await evaluate(`document.getElementById('text').textContent.length > 0`))) fail(`${label}, step ${name}: the text view is empty`);
           else pass(`${label}, step ${name}: ${await drawn()} shapes, "${summary.slice(0, 70)}..."`);
           await shot(`walk-${server.name.split(' ')[0].replace('.mjs', '')}-${theme}-step${i + 1}-${step.id}`);
-          if (step.view.type === 'scope') {
-            await needContrast(label, '#canvas .scope-label', 'fill', '#view', 4.5);
-            await needContrast(label, '#canvas .scope-edge', 'stroke', '#view', 3);
-            await needContrast(label, '#canvas .scope-stub', 'stroke', '#view', 3);
-          }
           // The controls of the step: every lens button, and the drill-down when the step has one.
           if (step.view.type === 'overview') {
             const count = await evaluate(`document.querySelectorAll('#controls button').length`);

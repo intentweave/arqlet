@@ -1,0 +1,37 @@
+# Query 1 finds the people; in the others, VALUES lists all of their ids (Q1 Q2 stand for them).
+
+# 1. the people
+SELECT DISTINCT ?p ?pLabel ?n WHERE {
+  ?p wdt:P184* wd:Q77078 . ?p wikibase:sitelinks ?n . FILTER(?n > 25)
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } }
+
+# P184 doctoral advisor
+SELECT DISTINCT ?p ?t WHERE { VALUES ?p { wd:Q1 wd:Q2 } ?p wdt:P184 ?t . VALUES ?t { wd:Q1 wd:Q2 } }
+
+# P737 influenced by
+SELECT DISTINCT ?p ?t ?tLabel ?n WHERE { VALUES ?p { wd:Q1 wd:Q2 } ?p wdt:P737 ?t . ?t wikibase:sitelinks ?n .
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } }
+
+# P108 employer
+SELECT DISTINCT ?p ?t ?tLabel ?n WHERE { VALUES ?p { wd:Q1 wd:Q2 } ?p wdt:P108 ?t . ?t wikibase:sitelinks ?n .
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } }
+
+# P69 educated at
+SELECT DISTINCT ?p ?t ?tLabel ?n WHERE { VALUES ?p { wd:Q1 wd:Q2 } ?p wdt:P69 ?t . ?t wikibase:sitelinks ?n .
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } }
+
+# P166 award received
+SELECT DISTINCT ?p ?t ?tLabel ?n WHERE { VALUES ?p { wd:Q1 wd:Q2 } ?p wdt:P166 ?t . ?t wikibase:sitelinks ?n .
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } }
+
+# P101 field of work
+SELECT DISTINCT ?p ?t ?tLabel ?n WHERE { VALUES ?p { wd:Q1 wd:Q2 } ?p wdt:P101 ?t . ?t wikibase:sitelinks ?n .
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } }
+
+# P800 notable work
+SELECT DISTINCT ?p ?t ?tLabel ?n WHERE { VALUES ?p { wd:Q1 wd:Q2 } ?p wdt:P800 ?t . ?t wikibase:sitelinks ?n .
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } }
+
+# P61 discovered by
+SELECT DISTINCT ?p ?t ?tLabel ?n WHERE { VALUES ?p { wd:Q1 wd:Q2 } ?t wdt:P61 ?p . ?t wikibase:sitelinks ?n .
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } }

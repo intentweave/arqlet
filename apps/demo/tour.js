@@ -22,32 +22,13 @@ function resolve(value, answers, graph) {
   return value;
 }
 
-// The demand loop of a scope request on the whole dataset (as the playground's `scopeStore`): the engine names the blocks it
-// needs, the page reads them from the dataset with `referenceBlocks`, and the request repeats with all blocks so far.
-async function runScope(run, request, graph, maxRounds = 20) {
-  const {driver: _driver, ...body} = request;
-  const revision = 1;
-  const blocks = [];
-  let round;
-  let answer;
-  for (let n = 1; n <= maxRounds; n++) {
-    answer = await run({...body, revision, ...(blocks.length ? {blocks: [...blocks]} : {}), ...(round === undefined ? {} : {round})});
-    if (answer.ok || answer.error !== 'demand') return {...answer, rounds: answer.rounds ?? n};
-    const more = await run({op: 'referenceBlocks', graph, revision, demands: answer.demand.blocks});
-    if (!more.ok) return more;
-    blocks.push(...more.blocks);
-    round = answer.demand.round;
-  }
-  return {ok: false, error: 'demandRounds'};
-}
-
 /** The answers of a step's requests, in order. A request that needs an answer that is not there fails with its own error. */
 export async function runRequests(run, step, graph, {only} = {}) {
   const answers = [];
   for (const [i, request] of step.requests.entries()) {
     if (only && !only.includes(i)) { answers.push(null); continue; }
     const body = resolve(request, answers, graph);
-    answers.push(request.driver === 'scope' ? await runScope(run, body, graph) : await run(body));
+    answers.push(await run(body));
   }
   return answers;
 }
@@ -61,17 +42,4 @@ export function checkStep(step, answers) {
     if ('min' in check && !(got >= check.min)) failed.push(`${step.id}: ${check.at} is ${JSON.stringify(got)}, expected at least ${check.min}`);
   }
   return failed;
-}
-
-/**
- * What a scope answer draws: its members, its stubs, the edges between members, and the edges across the frontier, each with the
- * member end and the other end. The page draws from this and the smoke test checks it, so the picture and the text list agree.
- */
-export function scopeModel(answer) {
-  return {
-    members: answer.graph.nodes.map(n => n.id),
-    stubs: answer.stubs.map(s => s.id),
-    inner: answer.graph.edges.map(e => ({id: e.id, source: e.source, target: e.target})),
-    across: answer.boundary.map(b => ({id: b.edge, source: b.source, target: b.target, member: b.member, other: b.other})),
-  };
 }
