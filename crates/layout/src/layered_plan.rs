@@ -248,7 +248,7 @@ impl<T: Clone + Ord + std::borrow::Borrow<str>> OrderId for T {}
 /// The crossings between neighbouring ranks of `ranks` (each in order) for the sections `links` (upper, lower). A section
 /// whose ends are not in neighbouring ranks is not counted. Two sections that share an end do not cross.
 pub fn order_crossings<S: OrderId>(ranks: &[Vec<S>], links: &[(S, S)]) -> usize {
-    let mut place: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut place: crate::id::FastMap<&str, (usize, usize)> = Default::default();
     for (r, ids) in ranks.iter().enumerate() {
         for (i, id) in ids.iter().enumerate() {
             place.insert(id.borrow(), (r, i));
@@ -368,7 +368,7 @@ pub fn improve_order_around<S: OrderId>(
     // The ranks in numbers: elements by index, their rank and place, their neighbours above and below (in the order of the
     // links), their group.
     let mut ids: Vec<S> = Vec::new();
-    let mut index: BTreeMap<S, u32> = BTreeMap::new();
+    let mut index: crate::id::FastMap<&str, u32> = Default::default();
     let mut order: Vec<Vec<u32>> = Vec::with_capacity(ranks.len());
     let (mut rank_of, mut pos) = (Vec::new(), Vec::new());
     for (r, rank) in ranks.iter().enumerate() {
@@ -376,7 +376,7 @@ pub fn improve_order_around<S: OrderId>(
         for (i, id) in rank.iter().enumerate() {
             let k = ids.len() as u32;
             ids.push(id.clone());
-            index.insert(id.clone(), k);
+            index.insert(id.borrow(), k);
             rank_of.push(r);
             pos.push(i);
             row.push(k);

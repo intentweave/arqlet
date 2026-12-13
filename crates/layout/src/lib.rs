@@ -2758,13 +2758,13 @@ fn channel_tracks_by_edges(
             (r.y, r.height)
         }
     };
-    let rank_of: std::collections::HashMap<&str, usize> = level_list
+    let rank_of: id::FastMap<&str, usize> = level_list
         .iter()
         .enumerate()
         .flat_map(|(k, ids)| ids.iter().map(move |id| (id.as_str(), k)))
         .collect();
     // The lanes by borrowed key, so that a lookup allocates nothing.
-    let border_lanes: std::collections::HashMap<(&str, &str), f64> = border_lanes
+    let border_lanes: id::FastMap<(&str, &str), f64> = border_lanes
         .iter()
         .map(|((element, edge), &offset)| ((element.as_str(), edge.as_str()), offset))
         .collect();
@@ -3259,7 +3259,7 @@ fn align_lanes(
         }
     };
     // The lanes by borrowed key, so that a lookup allocates nothing.
-    let lanes: std::collections::HashMap<(&str, &str), f64> = lanes
+    let lanes: id::FastMap<(&str, &str), f64> = lanes
         .iter()
         .map(|((element, edge), &offset)| ((element.as_str(), edge.as_str()), offset))
         .collect();
@@ -3327,7 +3327,7 @@ fn align_lanes(
     let low = if vertical { 24. } else { header };
     // The sweeps work on indices: every element of the ranks and the chains, with its place across the flow (when it is
     // placed) and its size; the places go back to `placed` after the sweeps.
-    let mut slot: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut slot: id::FastMap<&str, usize> = Default::default();
     for id in levels.values().flatten().map(id::Id::as_str).chain(
         meets
             .iter()
