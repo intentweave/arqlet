@@ -46,11 +46,11 @@ impl<T, const K: usize> ChunkedVec<T, K> {
         self.len == 0
     }
 
+    /// The entry at `at`. No separate check against `len`: every chunk but the last holds exactly `K` entries and the last holds the
+    /// rest, so the chunk's own length bounds the offset.
+    #[inline]
     pub fn get(&self, at: usize) -> Option<&T> {
-        if at >= self.len {
-            return None;
-        }
-        Some(&self.spine[at >> Self::SHIFT][at & (K - 1)])
+        self.spine.get(at >> Self::SHIFT)?.get(at & (K - 1))
     }
 
     /// The chunks in order, as slices (the way a whole-list pass reads: no division per entry).
@@ -287,6 +287,47 @@ mod tests {
                 assert_eq!(&c[i], v);
             }
             assert!(c.get(n).is_none());
+        }
+    }
+
+    /// Whole-list passes (#550): `iter`, `iter_from`, `chunks` and `get` yield exactly the entries in order across chunk boundaries
+    /// at the default chunk length, and `get` is `None` from the length on.
+    #[test]
+    fn whole_passes_yield_every_entry_in_order_across_chunk_boundaries() {
+        for n in [0usize, 1, 1023, 1024, 1025, 2049] {
+            let list: Vec<u32> = (0..n as u32).collect();
+            let c = ChunkedVec::<u32, CHUNK>::from_vec(list.clone());
+            assert_eq!(c.iter().copied().collect::<Vec<_>>(), list, "n = {n}");
+            assert_eq!(c.chunks().flatten().copied().collect::<Vec<_>>(), list);
+            assert_eq!(c.chunks().map(<[u32]>::len).sum::<usize>(), n);
+            assert!(c
+                .chunks()
+                .take(c.chunk_count().saturating_sub(1))
+                .all(|s| s.len() == CHUNK));
+            for from in [0, 1, 1023, 1024, 1025, 2048, n.saturating_sub(1), n] {
+                if from <= n {
+                    assert_eq!(
+                        c.iter_from(from).copied().collect::<Vec<_>>(),
+                        list[from..],
+                        "n = {n}, from = {from}"
+                    );
+                }
+            }
+            for at in [
+                0,
+                1,
+                1022,
+                1023,
+                1024,
+                1025,
+                2047,
+                2048,
+                n.saturating_sub(1),
+                n,
+                n + 1,
+            ] {
+                assert_eq!(c.get(at), list.get(at), "n = {n}, at = {at}");
+            }
         }
     }
 
