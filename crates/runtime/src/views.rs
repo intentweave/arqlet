@@ -968,7 +968,8 @@ pub struct View {
 /// - `direction` of container c and `direction` of container c': commute when c differs (the root, no `nodeId`, is a
 ///   container of its own): each lays the view out again from the source graph. Of the same container the last one wins.
 /// - `toggle` and `direction` do not commute: a toggle may continue the drawing the direction made, a direction lays out
-///   again, and the rebuilt-from-descriptor test (`a_view_rebuilt_from_its_descriptor_answers_like_the_original`) failed with them swapped.
+///   again, and `a_view_rebuilt_from_its_descriptor_answers_like_the_original` (toggle, direction, reveal, toggle) failed with
+///   the first two swapped. Toggles do not commute either when the list holds a `configure`, `filter`, `reveal` or `restore`.
 /// - Every other edit (`strategy`, `routing`, `move`, `reveal`, `filter`, `configure`, `port`, `settle`, `pin`, `restore`,
 ///   `shape`, `measure`, `refine`, `refineProgressive`, a toggle or direction with a field besides `op`, `nodeId` and
 ///   `direction`) is a barrier: it reads or changes what the toggles and directions act on, so nothing moves across it.
@@ -984,6 +985,16 @@ fn normalized_edits(
     toggles_commute: bool,
     parents: &dyn Fn(&str) -> Option<Option<String>>,
 ) -> Vec<Value> {
+    // `configure` can change the options a toggle ran under, and `filter`, `reveal` and `restore` the selection the rule
+    // estimates from (and a `reveal` leaves a partial container that a toggle then shows whole): with any of them in the
+    // list the toggles keep their order, as the final state cannot tell what each toggle ran under.
+    let toggles_commute = toggles_commute
+        && !edits.iter().any(|e| {
+            matches!(
+                e["op"].as_str(),
+                Some("configure" | "filter" | "reveal" | "restore")
+            )
+        });
     let mut out: Vec<Value> = Vec::with_capacity(edits.len());
     let mut run: Vec<&Value> = Vec::new();
     for edit in edits {
@@ -1074,6 +1085,7 @@ fn unrelated<'a>(
     parents: &dyn Fn(&str) -> Option<Option<String>>,
 ) -> bool {
     let ids: Vec<&str> = ids.collect();
+    let set: std::collections::HashSet<&str> = ids.iter().copied().collect();
     if ids.len() < 2 {
         // One node cannot contain another; it need not even be known.
         return true;
@@ -1086,7 +1098,7 @@ fn unrelated<'a>(
         // so the walk is bounded.
         let mut steps = 0usize;
         while let Some(parent) = at {
-            if ids.contains(&parent.as_str()) {
+            if set.contains(parent.as_str()) {
                 return false;
             }
             steps += 1;
@@ -2179,6 +2191,35 @@ impl View {
 
 #[cfg(test)]
 mod tests {
+    /// #425: with a `configure`, `filter`, `reveal` or `restore` anywhere in the list the toggles are not reordered and only
+    /// adjacent pairs cancel (the final state cannot tell what each toggle ran under, nor which container was partial).
+    #[test]
+    fn toggles_keep_their_order_around_configure_filter_reveal_restore() {
+        let toggle = |id: &str| json!({"op": "toggle", "nodeId": id});
+        let parents = |_: &str| Some(None);
+        let plain = normalized_edits(&[toggle("b"), toggle("a"), toggle("b")], true, &parents);
+        assert_eq!(plain, vec![toggle("a")]);
+        for op in [
+            json!({"op": "configure", "options": {"localToggle": false}}),
+            json!({"op": "filter", "hide": {"edgeKinds": ["calls"]}}),
+            json!({"op": "reveal", "nodeIds": ["x"], "partial": true}),
+            json!({"op": "restore"}),
+        ] {
+            for edits in [
+                vec![op.clone(), toggle("b"), toggle("a"), toggle("b")],
+                vec![toggle("b"), toggle("a"), toggle("b"), op.clone()],
+            ] {
+                assert_eq!(normalized_edits(&edits, true, &parents), edits, "{op}");
+            }
+            // Only adjacent pairs of one node cancel.
+            let edits = vec![op.clone(), toggle("a"), toggle("a"), toggle("b")];
+            assert_eq!(
+                normalized_edits(&edits, true, &parents),
+                vec![op.clone(), toggle("b")]
+            );
+        }
+    }
+
     use super::*;
 
     fn assert_send_sync<T: Send + Sync>() {}

@@ -400,3 +400,65 @@ fn commuted_edits_draw_the_same_scene() {
         scene_after(&[direction(Some("d1"), "tb"), direction(Some("d0"), "tb")])
     );
 }
+
+/// #425: a view opened from the normalized descriptor of a commuted toggle run and of a direction run draws what the original
+/// view (made in the other order) draws.
+#[test]
+fn a_view_rebuilt_from_a_normalized_descriptor_draws_the_original() {
+    for requests in [
+        vec![toggle("d1"), toggle("d0"), toggle("d2"), toggle("d2")],
+        vec![direction(Some("d1"), "tb"), direction(Some("d0"), "tb")],
+    ] {
+        let store = SharedViewStore::default();
+        let source = open_source(&store, &graph(DIRS, 24));
+        let mut key = first(&store, source)["viewKey"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut last = Value::Null;
+        for r in &requests {
+            last = ask(&store, source, 1, json!({"viewKey": key, "request": r}));
+            key = last["viewKey"].as_str().unwrap().to_string();
+        }
+        let d = ask(
+            &store,
+            source,
+            2,
+            json!({"viewKey": key, "request": {"op": "descriptor"}}),
+        );
+        // The descriptor lists the edits in the canonical order, not the order made.
+        assert_ne!(d["descriptor"]["edits"], json!(requests), "{d}");
+        let other = SharedViewStore::default();
+        let source2 = open_source(&other, &graph(DIRS, 24));
+        let opened = ask(
+            &other,
+            source2,
+            1,
+            json!({"descriptor": d["descriptor"], "request": {"op": "scene"}}),
+        );
+        assert_eq!(opened["ok"], json!(true), "{opened}");
+        let strip = |a: &Value| {
+            let mut s = a["scene"].clone();
+            s.as_object_mut().unwrap().remove("layoutVersion");
+            s
+        };
+        assert_eq!(strip(&last), strip(&opened));
+    }
+}
+
+/// #425: a `configure` in the list switches the toggle reduction off (the final state cannot tell what each toggle ran under):
+/// both toggles ran under `localToggle`, so the order stays in the key. (`filter`, `reveal` and `restore` are covered by the
+/// unit test `views::tests::toggles_keep_their_order_around_configure_filter_reveal_restore`.)
+#[test]
+fn toggles_keep_their_order_around_configure() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, &graph(DIRS, 24));
+    let key = |r: &[Value]| key_after_requests(&store, source, r).unwrap();
+    let on = json!({"op": "configure", "options": {"localToggle": true}});
+    let off = json!({"op": "configure", "options": {"localToggle": false}});
+    // A: both toggles ran under localToggle.
+    assert_ne!(
+        key(&[on.clone(), toggle("d1"), toggle("d0"), off.clone()]),
+        key(&[on.clone(), toggle("d0"), toggle("d1"), off.clone()])
+    );
+}
