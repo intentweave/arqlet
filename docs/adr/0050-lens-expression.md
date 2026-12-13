@@ -152,7 +152,7 @@ expression over the resident structure plus the blocks the host passed.
    as the query token carries the query's; a token of another expression is refused, one of another store revision answers `stale`.
 5. **What the answer says.** `completeness` as in ADR 0043 section 5: `complete`, `reason`, open ends. For a lens also
    `bound: {limit, reached, left}` (the candidates not taken) and, for an unfinished level, the token. A bound that cut is **not** an
-   incomplete graph: the members are exact for the rule, and the answer says the rule cut (`reason: "bound"`). An unloaded frontier
+   incomplete graph: the members are exact for the rule, and the answer says the rule cut in its own key `bound`, never as a `completeness` reason (decision log, 2026-12-13). An unloaded frontier
    is the other case (`reason: "boundary"`); such a lens is a **subset** (ADR 0044 section 6: exact, subset, lower bound), flagged,
    never `complete: true`.
 6. **Continuation in the store (ADR 0049 section 4).** A level step is a bounded step plan (frontier, direction, edge types, node
@@ -310,6 +310,24 @@ tests run through both spellings. `order` by property needs a property demand pe
 a partial graph. The step plan of section 5 is the input of the adapter capability that ADR 0049 section 4 leaves open. No change
 to the model, the layout or the three modes.
 
+## Decision log
+
+**2026-12-13 (owner).**
+
+1. **`bound` is its own key.** A result cut at the `limit` of the rule is reported as `bound: {limit, reached, left}`; `completeness`
+   stays about whether everything needed is loaded and never has `reason: "bound"`. Built in #665; pinned by
+   `a_bound_is_reported_apart_from_completeness`.
+2. **`order: degree`.** The degree counts the edges as stored: parallel edges each, a self-loop once, an unresolved edge (no target,
+   or a target the store lacks) not at all. `edgeTypes` and `direction` of the rule do not narrow it. Pinned by
+   `the_degree_counts_stored_edges_a_self_loop_once_and_no_unresolved_edge`.
+3. **No normalisation of `q`.** The hash of a lens token is of the expression as written, so two spellings of one rule give two
+   hashes and a token of the other spelling is refused. That costs a new token at worst and needs no normal form to maintain.
+4. **`labels` stays on its own path** until a golden test pins that the expression rewrite of section 3 answers byte for byte as
+   `labels` does. Follow-up; no code change now.
+5. **Step 2: the scope owns the subgraph definition; the lens (ADR 0034) references the scope.** The expression is not copied into
+   the lens as a second source of truth: a lens names the scope whose definition it shows, and switching grouping or rendering keeps
+   that reference (this refines section 4 and decision C, where the lens carried the expression as a value).
+
 ## Open questions
 
 - Search seeds (section 7): the keys passed through to the host, a common score scale or per mode, and paging of hits (the token).
@@ -327,5 +345,5 @@ to the model, the layout or the three modes.
 - **Several seeds in one lens** before sets exist. Left to the set operations, with the rule per seed and `expandScope` as a union.
 - **Does `limit` count seeds?** Here it does not; a bound on the whole lens (`maxMembers`) may be needed.
 - **Named scopes per lens** (decision C follow-up), if switching thrashes the resident part.
-- **Normal form of `q`:** the expression after the rewrite of section 3, so that both spellings give one hash.
+- **Normal form of `q`:** the expression after the rewrite of section 3, so that both spellings give one hash. (Decided 2026-12-13: not normalised, see the decision log.)
 - **The view descriptor** (ADR 0033): how it holds `subgraph` when a lens is saved.

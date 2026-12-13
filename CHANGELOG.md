@@ -12,6 +12,13 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   unchanged (a graph with a repeated node id reads through its edges in both cases). Building the index over a compact graph of 100,000
   nodes and 300,000 edges took 1.5 to 2.9 s before and 65 to 226 ms now (loaded Apple M3). No answer changes. **Upgrading:** nothing
   for an implementer of `GraphRead` (the method has a default); one that keeps O(1) columns overrides `indexed` to say so.
+- **Lens expression: `order: degree` leaves unresolved edges out; `sceneWithDemand` (ADR 0050, provisional).** The degree of a
+  candidate counts the edges as stored (parallel edges each, a self-loop once) and no longer counts an edge without a target or to an
+  id the store lacks, so an expression that orders by degree can take its members in another order than before (an expression without
+  `order: degree` is answered as before; `scope_golden` is unchanged). The `bound` of a cut stays its own key, never a `completeness`
+  reason (pinned by a test). The engine client's `session.sceneWithDemand({fields, round?})` gives `{scene, demand?, demandSize?}`
+  from one answer; `scene()` is unchanged. Docs: rule for structural against content demands (integration guide, ADR 0049), the
+  reserved key `weight`, and the decision log of ADR 0050 (`q` not normalised, `labels` on its own path, the scope owns the subgraph).
 
 - **`memory` counts the query index of a session in the shared store (#583, provisional).** `parts.queryCache` was missing from the
   `memory` answer of a session run by `SharedSessionStore` after its first read: readers build the index into the published revision,

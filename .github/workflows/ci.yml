@@ -163,6 +163,26 @@ jobs:
       - run: node --test tools/third-party-notices.test.mjs
         env:
           RUSTUP_TOOLCHAIN: stable
+  # The public demo page (ADR 0047, section 7): builds the static folder with the query engine in the wasm-size profile and runs
+  # its smoke test (every tour step through the module, links, figures, notices, no isolation, size budget).
+  demo:
+    needs: changes
+    if: needs.changes.outputs.wasm_js == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustup target add wasm32-unknown-unknown --toolchain stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: demo
+          cache-on-failure: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - run: sh apps/demo/build.sh
+        env:
+          RUSTUP_TOOLCHAIN: stable
   # The declared minimum Rust version (`rust-version` in Cargo.toml) must keep building the workspace.
   msrv:
     needs: changes
@@ -182,7 +202,7 @@ jobs:
   # The one result of this workflow, under its old job name `check`: a job that was skipped counts as passed, one that
   # failed or was cancelled does not.
   check:
-    needs: [changes, lint, rust-test, rust-test-query, wasm-query, wasm-js, msrv]
+    needs: [changes, lint, rust-test, rust-test-query, wasm-query, wasm-js, demo, msrv]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

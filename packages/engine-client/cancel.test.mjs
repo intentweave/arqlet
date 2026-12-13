@@ -184,3 +184,28 @@ test('a scope answer keeps the payload budget it was opened with', async () => {
   const answer = await session.openScope({kind: 'subtree', root: 'a'}, {payloadBudget: 4096});
   assert.equal(answer.payloadBudget, 4096);
 });
+
+// Decision of 2026-12-13: the scene together with the engine's demand for display fields; `scene()` stays as it was.
+test('sceneWithDemand gives the scene and the demand of an ok answer, asks afresh, and passes the round', async () => {
+  const seen = [];
+  const demand = {columns: [{on: 'nodes', key: 'owner', ids: ['a']}], rows: [], round: 1};
+  const run = () => { throw Error('plain run is not used by a resident session'); };
+  run.openSession = async () => ({
+    run: async request => {
+      seen.push(request);
+      if (request.op === 'import') return {ok: true, ...state};
+      if (request.fields && request.round === undefined) return {ok: true, scene: {nodes: []}, demand, demandSize: 1};
+      return {ok: true, scene: {nodes: []}};
+    },
+    close: async () => ({ok: true}),
+  });
+  const session = createSession(run);
+  await session.import({nodes: [], edges: []});
+  const fields = {nodes: {fn: ['owner']}};
+  assert.deepEqual(await session.sceneWithDemand({fields}), {scene: {nodes: []}, demand, demandSize: 1});
+  // Without a demand the keys are left out; the round of the demand goes into the request.
+  assert.deepEqual(await session.sceneWithDemand({fields, round: 1}), {scene: {nodes: []}});
+  assert.equal(seen.filter(r => r.op === 'scene').at(-1).round, 1);
+  // `scene()` is unchanged: the scene alone.
+  assert.deepEqual(await session.scene({fields}), {nodes: []});
+});
