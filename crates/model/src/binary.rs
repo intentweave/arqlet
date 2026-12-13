@@ -939,6 +939,14 @@ fn json<T: serde::de::DeserializeOwned>(section: &Section<'_>) -> Result<T, Bina
         .map_err(|e| BinaryError::bad(format!("JSON value: {e}")).at(section.tag))
 }
 
+/// How many elements a decoded column reserves at once. A node or an edge in memory takes several times the bytes it has in the
+/// file (about 6 times), so a file's counts must not size one allocation: the vector grows with what is really decoded.
+const RESERVE: u64 = 1 << 16;
+
+fn reserved<T>(count: u64) -> Vec<T> {
+    Vec::with_capacity(count.min(RESERVE) as usize)
+}
+
 fn get_graph(
     pool: &Pool<'_>,
     sections: &[Section<'_>],
@@ -976,7 +984,7 @@ fn get_graph(
         c.column(count, 1)?,
     );
     c.done()?;
-    let mut nodes = Vec::with_capacity(count as usize);
+    let mut nodes = reserved(count);
     for i in 0..count as usize {
         nodes.push(Node {
             id: pool.get(rd32(id, i * 4))?.to_string(),
@@ -1006,7 +1014,7 @@ fn get_graph(
     if count % 8 != 0 && valid[valid.len() - 1] >> (count % 8) != 0 {
         return Err(BinaryError::bad("validity bits past the count are set").at(EDGE));
     }
-    let mut edges = Vec::with_capacity(count as usize);
+    let mut edges = reserved(count);
     for i in 0..count as usize {
         let w = rd32(weight, i * 4);
         let has = valid[i / 8] >> (i % 8) & 1 == 1;
@@ -1186,6 +1194,26 @@ mod tests {
             "omittedUnresolvedEdges":0,"sourceBounded":0,"viewLimit":5}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_claimed_count_does_not_size_an_allocation() {
+        assert!(reserved::<Node>(41_000_000).capacity() <= RESERVE as usize);
+        assert!(reserved::<Node>(u64::MAX).capacity() <= RESERVE as usize);
+        assert_eq!(reserved::<Node>(0).capacity(), 0);
+    }
+
+    #[test]
+    fn a_non_finite_number_is_written_as_null_and_the_file_is_refused_on_reading() {
+        // JSON cannot carry a NaN: the layout state (`LAYR`) is written as JSON, so a NaN becomes `null`, as in the JSON `export`.
+        // The writer does not check for it (the serde serializer does not tell a NaN from another null); the reader refuses.
+        let mut s = snapshot();
+        s.boxes.get_mut("a").unwrap().x = f64::NAN;
+        let bytes = encode_snapshot(&s, None).unwrap();
+        let err = decode_snapshot(&bytes, &DecodeLimits::default())
+            .err()
+            .expect("a null is not a number");
+        assert_eq!(err.kind.name(), "badBinary");
     }
 
     #[test]

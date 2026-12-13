@@ -155,6 +155,8 @@ const readOnReadThreads = (engine, id, body, token) => new Promise((resolve, rej
 
 // Provisional (#353): the answer text of a call that was cancelled (the engine's own for one it stopped).
 const cancelledText = '{"cancelled":true,"error":"cancelled","ok":false}';
+// Provisional (ADR 0046, stage 1): what `session.framed` rejects with when the engine build has no framed requests.
+const noFramed = 'this engine build has no framed requests';
 
 // A call of text `body` through `send(body, token)` (the engine's call, with a `CancelToken` for a read), in the order `schedule`
 // keeps, with the `signal` of the call: see `NativeSession.run`.
@@ -218,6 +220,7 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
       // the snapshot file in `bytes`, `{op: 'load', bytes: true}` reads one from the `bytes` argument (read in place, not copied).
       // Resolves with `{answer, bytes?}`.
       framed: (request, bytes) => {
+        if (!engine.sessionRunFramed) return Promise.reject(Error(noFramed));
         const buffer = bytes === undefined ? undefined : asBuffer(bytes);
         return schedule(false, async () => {
           const {json, bytes: file} = await engine.sessionRunFramed(id, stringify(request), buffer);
@@ -350,15 +353,14 @@ export async function loadEngine({engine = process.env.ARQLET_ENGINE || 'auto', 
     run.openSession = (...args) => {
       const session = open(...args);
       session.bytes = viaString(request => session.run(request));
-      if (session.runFramed) {
-        session.framed = (request, bytes) => {
-          try {
-            return Promise.resolve(session.runFramed(request, bytes === undefined ? undefined : asBuffer(bytes)));
-          } catch (error) {
-            return Promise.reject(error);
-          }
-        };
-      }
+      session.framed = (request, bytes) => {
+        if (!session.runFramed) return Promise.reject(Error(noFramed));
+        try {
+          return Promise.resolve(session.runFramed(request, bytes === undefined ? undefined : asBuffer(bytes)));
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      };
       return session;
     };
   }

@@ -3,7 +3,7 @@
 // fallback write the same bytes, and a loaded file exports the JSON it came from.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {loadEngine, nativeAvailable, nativeLoadError} from './index.js';
+import {loadEngine, nativeAvailable, nativeBinding, nativeLoadError} from './index.js';
 
 const native = nativeAvailable();
 if (!native && (process.env.CI || process.env.ARQLET_REQUIRE_NATIVE)) throw nativeLoadError();
@@ -53,4 +53,19 @@ test('the native module writes and reads the snapshot file', {skip: !native && '
 test('the WASM engine writes and reads the snapshot file, the same bytes as the native module', async () => {
   const wasm = await roundTrip('wasm');
   if (native) assert.ok((await roundTrip('native')).equals(wasm));
+});
+
+test('framed rejects with a clear message when the engine build has no framed requests', {skip: !native && 'no native module'}, async () => {
+  const {NativeEngine} = nativeBinding();
+  const own = Object.getOwnPropertyDescriptor(NativeEngine.prototype, 'sessionRunFramed');
+  assert.ok(own, 'the module has sessionRunFramed');
+  delete NativeEngine.prototype.sessionRunFramed;
+  try {
+    const run = await loadEngine({engine: 'native'});
+    const session = await run.openSession();
+    await assert.rejects(session.framed({op: 'export', format: 'binary'}), {message: 'this engine build has no framed requests'});
+    await session.close();
+  } finally {
+    Object.defineProperty(NativeEngine.prototype, 'sessionRunFramed', own);
+  }
 });

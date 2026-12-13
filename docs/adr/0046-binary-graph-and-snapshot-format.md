@@ -186,8 +186,9 @@ on its reading side. **The assumptions, to be pinned by a test and a CI check on
 **without** `preserve_order` (else object keys follow insertion order, not bytewise order) and **without** `arbitrary_precision`
 (else a number is kept as text and the form differs). A formatter of the engine's own (as ADR 0045 I2 sketches for the hash) is not
 needed for the container and is not a stage 1 deliverable; if the content key of stage 3 needs a formatter that does not depend on
-`serde_json`'s version, that formatter is that stage's deliverable and the container keeps `serde_json`'s. The writer refuses a `NaN`
-or an infinity (`badBinary`; JSON cannot carry one either). Export always goes through the serde types, so every `skip_serializing_if`
+`serde_json`'s version, that formatter is that stage's deliverable and the container keeps `serde_json`'s. A `NaN` or an infinity cannot be carried (as in JSON): the layout state is written as JSON, so one becomes `null`, as in
+the JSON `export`, and the reader refuses the file (`badBinary`). The writer does not check for it (decided for stage 1: the serde
+serializer does not tell a `NaN` from another `null`, and a check of its own would be a second serializer; the layout produces none). Export always goes through the serde types, so every `skip_serializing_if`
 of the model is applied and defaults stay omitted exactly as in the JSON form.
 
 ### 2.1 Inventory: which section carries which field

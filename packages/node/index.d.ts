@@ -57,7 +57,7 @@ export interface NativeSession {
    * settles; with `source` for a lean file, `verifyCrc: false` to skip the section checksums, `maxFileBytes` to refuse a larger file).
    * A refused file answers `{ok: false, error: 'badBinary' | 'unsupportedFormat' | 'engineMismatch' | 'tooLarge', reason, section?,
    * offset?}` and leaves the session as it was; a buffer beside any other request is `unexpectedBytes`. The file is never a string, so
-   * V8's string limit does not apply. Ordered like any call that is not one of the reads. Not available with a native module older than this call.
+   * V8's string limit does not apply. Ordered like any call that is not one of the reads. With an engine build that has no framed requests (a native module older than this call, a WASM module without `lw_session_run_framed`) the promise rejects with "this engine build has no framed requests".
    */
   framed(request: EngineRequest, bytes?: Uint8Array): Promise<{answer: EngineResponse; bytes?: Uint8Array}>;
   /** Ends the session and frees its snapshot; `ok` is false if it was not open (closed, or dropped for the byte limit). */

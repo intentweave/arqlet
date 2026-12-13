@@ -467,7 +467,13 @@ fn counts_beyond_the_length_and_bad_offsets() {
     let (mut s, bytes) = target();
     let t = table(&bytes);
     // A node count of a billion in 100 bytes costs nothing and is refused (count x width against the bytes that are there).
-    for count in [1u64 << 30, u64::MAX, u64::MAX / 4 + 1, (1 << 32) + 5] {
+    for count in [
+        41_000_000u64,
+        1u64 << 30,
+        u64::MAX,
+        u64::MAX / 4 + 1,
+        (1 << 32) + 5,
+    ] {
         for tag in ["NODE", "EDGE", "STRS"] {
             let mut bad = bytes.clone();
             let e = t.entry(tag);

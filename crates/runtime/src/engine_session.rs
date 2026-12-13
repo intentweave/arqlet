@@ -1034,7 +1034,9 @@ impl EngineSession {
             limits.max_bytes = limits.max_bytes.min(max);
         }
         limits.verify_crc = head["verifyCrc"] != false;
-        if let Some(cap) = self.max_bytes {
+        // Without a cap of the session, a 32-bit build (WASM) still refuses a file whose counts claim more than its memory can hold.
+        let default_cap = cfg!(target_pointer_width = "32").then_some(1u64 << 31);
+        if let Some(cap) = self.max_bytes.or(default_cap) {
             let claim = arqlet_model::binary::claimed(bytes, &limits)
                 .map_err(|e| crate::binary::refusal(&e))?;
             let bound = crate::binary::claimed_model(&claim);
