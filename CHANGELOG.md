@@ -5,6 +5,14 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **Overlays without the whole model: `openOverlay` (#650, ADR 0049 section 5a, provisional).** A new stateless operation answers the
+  scene of an overlay (a layout of the whole model that the host made earlier: the grouping tree with a box per node, and the edges
+  lifted to the outermost differing containers with counts) from its top-level groups, at the overlay's places. The first demand
+  (`openScope`'s shape, answered by `referenceBlocks`) names the top-level ids only; `expand: [ids]` opens groups and demands their
+  children only. With `graph` in the request the content is the resident model and the answer is the same. A request or block of
+  another revision than the overlay's is `stale`; a block that contradicts the overlay is `blockMismatch`. Added fields and a new
+  operation only: every other answer is unchanged. Tests: `overlay_scene::` and "openOverlay" lines in `tools/platform-parity.mjs`.
+
 - **The query executor reads the index's CSR rows in place** (#314, provisional). A defaulted method on `GraphStore`,
   `edge_row(node, direction) -> Option<EdgeRow>` (a borrowed slice of edge ids plus the edge table), lets a store that
   keeps prebuilt rows for `Out` and `In` say so; `ModelStore` does (the CSR of `ModelIndex`, which a patch already carries over), and
