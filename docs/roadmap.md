@@ -124,6 +124,16 @@ marks the frontier as stubs with boundary counts, loads structural blocks throug
 answer whether it depends on an incomplete part. Gated by a measurement first: how far one full session reaches at 1M, 5M and
 10M nodes with #262, #304 and #314. Not built; non-goal: distributed queries across sessions or pods.
 
+### 0.17 status (2026-12-13)
+
+0.17 is prepared: lens latency over whole-graph layout. Built: the progressive lens and the smaller default budget for large scopes
+(ADR 0051, #692, #693), open ends and loading a reachable context (#447, #448), prebuilt traversal structures (#314), query
+continuation in the store (#651), the subgraph lens key (#740), lenses rendered layered with lanes (#641, #726), grouping by a
+relation and multiple membership (#711, #464), `toggle` that keeps places and collapses a set in one request (#727), and the
+explorer bugs (#716, #710, #731, #730, #713, #720, #721). Next is 0.18 (entry below). Issues of the 0.17 milestone that are still
+open (the lens expression #657, overlays #650, the payload cache #647, interning #605, the binary format #600, the end-to-end
+example #607) are not part of 0.17.0 and are triaged into 0.18 or the backlog.
+
 ### 0.16 status (2026-12-12)
 
 0.16 is prepared: partial-graph scope sessions as built (open without layout, budgets and eviction, hub paging with `autoPage` on by
