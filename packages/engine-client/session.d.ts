@@ -937,7 +937,7 @@ export interface Session {
   toggle(id: string, options?: ToggleOptions): Promise<ToggleResult>;
   /**
    * Provisional (#727): collapses or expands many containers in one layout (`'all'`, the containers at a depth counted from 0 at
-   * the top level, or a list of ids). The view is that of the same toggles one by one. A lane (`as: lanes`) is refused by name.
+   * the top level, or a list of ids). The view is that of the same toggles one by one. A container shown in part (`partial`) opens whole in a batch. A set that is in the state asked for already changes nothing and answers ok, also with `carry: 'required'` (nothing changes, nothing to carry). A lane (`as: lanes`) is refused by name.
    */
   toggleContainers(containers: 'all' | {depth: number} | string[], to: 'collapsed' | 'expanded', options?: ToggleOptions): Promise<ToggleResult>;
   /** Expands container `id` unless it is open. */

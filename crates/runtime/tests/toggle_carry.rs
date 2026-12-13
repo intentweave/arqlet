@@ -454,3 +454,61 @@ fn a_session_answers_the_same_kept_and_moved() {
     );
     assert_eq!(stale["ok"], false);
 }
+
+#[test]
+fn nothing_to_toggle_is_nothing_to_carry_also_when_carry_is_required() {
+    let open = open_view();
+    let a = ok(on(
+        &open,
+        json!({"op": "toggle", "containers": "all", "to": "expanded",
+            "start": {"carry": "required"}}),
+    ));
+    assert_eq!(a["snapshot"]["layoutVersion"], open["layoutVersion"]);
+    assert!(a["declined"].is_null());
+    assert!(a["moved"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_depth_beyond_the_index_is_not_truncated() {
+    let open = open_view();
+    // 2^32 would be 0 as a 32-bit index (wasm32), which is every top-level container: it is refused there, and here it names
+    // no container, so nothing changes.
+    let a = call(on(
+        &open,
+        json!({"op": "toggle", "containers": {"depth": 4294967296u64}, "to": "collapsed"}),
+    ));
+    if a["ok"] == true {
+        assert_eq!(a["snapshot"]["layoutVersion"], open["layoutVersion"]);
+    } else {
+        assert!(a["error"].as_str().unwrap().contains("containers"), "{a}");
+    }
+    let a = call(on(
+        &open,
+        json!({"op": "toggle", "containers": {"depth": 1.5}, "to": "collapsed"}),
+    ));
+    assert_eq!(a["ok"], false);
+}
+
+#[test]
+fn an_incremental_layout_under_a_node_budget_is_not_called_declined() {
+    let s = ok(json!({"op": "import", "graph": graph(), "limit": 100,
+        "options": {"levelOfDetail": {"depth": 0}, "visibleNodeBudget": 60}}))["snapshot"]
+        .clone();
+    let a = ok(on(
+        &s,
+        json!({"op": "toggle", "nodeId": "p0", "start": {"carry": true}}),
+    ));
+    let notes = a["snapshot"]["layoutDiagnostics"].to_string();
+    // Said one way or the other, and never both.
+    assert_eq!(
+        a["declined"].is_null(),
+        notes.contains("Local toggle:"),
+        "{notes} / {}",
+        a["declined"]
+    );
+    // The default answer (no `start`) does not carry the note.
+    let plain = ok(on(&s, json!({"op": "toggle", "nodeId": "p0"})));
+    assert!(!plain["snapshot"]["layoutDiagnostics"]
+        .to_string()
+        .contains("Local toggle: incremental"));
+}

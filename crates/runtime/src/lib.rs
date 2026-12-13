@@ -2871,7 +2871,8 @@ pub(crate) enum ContainerSet {
 
 /// Provisional (#727, ADR 0049 addendum A5): collapses (`collapse`) or expands the containers of `set` in one layout. A container
 /// already in the state asked for is left as it is, and nothing to do answers the snapshot as it was. The view is the same as
-/// after toggling the shown ones of the set one by one (the deepest first to collapse, the outermost first to expand). Expanding
+/// after toggling the shown ones of the set one by one (the deepest first to collapse, the outermost first to expand), except for a
+/// container shown in part (`LayoutOptions::partial`): the batch opens it whole, one toggle of its rest opens only the rest. Expanding
 /// `All` opens every container, also those a closed one hides.
 pub(crate) fn toggle_containers(
     snapshot: &Snapshot,
@@ -2999,6 +3000,12 @@ fn validated_structure(kept: &std::sync::Arc<ViewStructure>) -> std::sync::Arc<V
         base: kept.base.as_ref().map(validated_structure),
         cache: kept.cache.clone(),
     })
+}
+
+thread_local! {
+    /// Provisional (#727): set while a `toggle` that asked for `start.carry` runs (`toggle_carry`), so that a layout that continues
+    /// the earlier one without a note of its own says so. Never set for any other request: the default answers are unchanged.
+    pub(crate) static CARRY_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The view with `collapsed` as its collapsed containers, `opened` the ones that were expanded (`toggle`, `reveal`).
@@ -3138,7 +3145,14 @@ fn relayout_collapsed(
             }
         }
     } else if local {
-        attempt(opened, &options)?
+        let mut laid = attempt(opened, &options)?;
+        // Provisional (#727): a request that asked to keep the places (`toggle_carry`) is told that this layout continued the
+        // earlier one (only the opened area and those above it were laid out again, under `visibleNodeBudget`).
+        if CARRY_ASKED.with(std::cell::Cell::get) {
+            laid.layout_diagnostics
+                .push("Local toggle: incremental layout of the opened area".to_string());
+        }
+        laid
     } else {
         arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?
     };
@@ -6508,6 +6522,9 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
     // Provisional (#727): a `toggle` that keeps the places (`start`) or sets many containers (`containers`).
     if (input.contains("\"start\"") || input.contains("\"containers\""))
         && protocol::peek_op_early(input).as_deref() == Some("toggle")
+        // As a top-level key (a node id or a property of that name does not count).
+        && (protocol::peek_field(input, "containers").is_some()
+            || protocol::peek_field(input, "start").is_some_and(|s| !s.is_null()))
     {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(input) {
             if toggle_carry::wants(&v) {

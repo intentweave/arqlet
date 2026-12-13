@@ -5,7 +5,8 @@
 //!   `declined: reason` (or the request is refused with `"required"`). The keys and the report are those of the operation `lens`
 //!   (`lens_render`).
 //! - `containers: "all" | {depth: n} | [ids]` with `to: "collapsed" | "expanded"` sets many containers in one layout (`nodeId` is
-//!   not given then). The answer is the view of the same toggles one by one.
+//!   not given then). The answer is the view of the same toggles one by one, except for a container shown in part (`partial`):
+//!   a batch expand opens it whole, where one toggle of its rest opens only the rest.
 //!
 //! A request with neither key is the typed `toggle` of the protocol, answered as it always was. The answer of one with either is
 //! the snapshot (`ok`, `snapshot`) and, with `start.carry`, the report.
@@ -31,7 +32,8 @@ fn set_of(v: &Value) -> Result<Option<(ContainerSet, bool)>, String> {
         Value::Object(o) => ContainerSet::Depth(
             o.get("depth")
                 .and_then(Value::as_u64)
-                .ok_or("containers {depth} must be a whole number")? as usize,
+                .and_then(|d| usize::try_from(d).ok())
+                .ok_or("containers {depth} must be a whole number that fits the engine's index")?,
         ),
         Value::Array(ids) => ContainerSet::Ids(
             ids.iter()
@@ -49,8 +51,28 @@ fn set_of(v: &Value) -> Result<Option<(ContainerSet, bool)>, String> {
     Ok(Some((set, collapse)))
 }
 
+/// Sets `CARRY_ASKED` for the length of one request.
+struct Asked;
+impl Asked {
+    fn on() -> Self {
+        crate::CARRY_ASKED.with(|c| c.set(true));
+        Asked
+    }
+}
+impl Drop for Asked {
+    fn drop(&mut self) {
+        crate::CARRY_ASKED.with(|c| c.set(false));
+    }
+}
+
 /// The toggle the request asks for, on `snapshot`, with what it did to the places (when it asked for `start.carry`).
-pub(crate) fn run(snapshot: &Snapshot, v: &Value) -> Result<(Snapshot, Option<Report>), String> {
+/// `snapshot` is worked on in place (its options are set for the request and put back, also when the toggle is refused), not
+/// copied; a snapshot with bus lines is copied (the rule of `handle_keeping`). A set of containers that is in the state asked for
+/// already changes nothing, so there is nothing to carry: that answers ok also with `"required"`, with the snapshot as it was.
+pub(crate) fn run(
+    snapshot: &mut Snapshot,
+    v: &Value,
+) -> Result<(Snapshot, Option<Report>), String> {
     let (carry, tolerance) = carry_of(v)?;
     let set = set_of(v)?;
     let expected = v["expectedRevision"]
@@ -59,32 +81,47 @@ pub(crate) fn run(snapshot: &Snapshot, v: &Value) -> Result<(Snapshot, Option<Re
     let layout = v["expectedLayoutVersion"]
         .as_u64()
         .ok_or("Missing expectedLayoutVersion")?;
-    let mut from = snapshot.clone();
+    let was = if carry == Carry::Off {
+        None
+    } else {
+        Some(places(snapshot)?)
+    };
+    let before = snapshot.layout_version;
+    let mut copy;
+    let from: &mut Snapshot = if snapshot.graph.buses.is_empty() {
+        snapshot
+    } else {
+        copy = snapshot.clone();
+        &mut copy
+    };
     let asked = (from.options.local_toggle, from.options.local_toggle_widen);
-    if carry != Carry::Off {
+    let _asked = (carry != Carry::Off).then(|| {
         from.options.local_toggle = true;
         from.options.local_toggle_widen = true;
-    }
+        Asked::on()
+    });
     // As `protocol::handle` does for every operation: the layout sees a bus line as a node, the answers give the view.
-    arqlet_layout::expand_bus_lines(&mut from);
-    let mut after = match &set {
-        Some((set, collapse)) => toggle_containers(&from, expected, layout, set, *collapse)?,
-        None => toggle_container(
-            &from,
-            expected,
-            layout,
-            v["nodeId"].as_str().ok_or("Missing nodeId")?,
-        )?,
+    arqlet_layout::expand_bus_lines(from);
+    let done = match &set {
+        Some((set, collapse)) => toggle_containers(from, expected, layout, set, *collapse),
+        None => match v["nodeId"].as_str() {
+            Some(id) => toggle_container(from, expected, layout, id),
+            None => Err("Missing nodeId".into()),
+        },
     };
+    from.options.local_toggle = asked.0;
+    from.options.local_toggle_widen = asked.1;
+    let mut after = done?;
     arqlet_layout::apply_bus_lines(&mut after);
     // The options of the view are those it had; only this request changed them.
     after.options.local_toggle = asked.0;
     after.options.local_toggle_widen = asked.1;
-    if carry == Carry::Off {
+    let Some(was) = was else {
         return Ok((after, None));
-    }
-    // A snapshot handed back as it was (nothing to toggle) was not laid out again: nothing was declined.
-    let declined = (after.layout_version != snapshot.layout_version)
+    };
+    // A snapshot handed back as it was (nothing to toggle) was not laid out again: nothing was declined. A layout that
+    // continued the earlier one says so in a note ("Local toggle: ...", also under `visibleNodeBudget`, `CARRY_ASKED`).
+    let declined = (after.layout_version != before)
         .then(|| {
             let notes = &after.layout_diagnostics;
             notes
@@ -103,7 +140,7 @@ pub(crate) fn run(snapshot: &Snapshot, v: &Value) -> Result<(Snapshot, Option<Re
             "carry was required and the toggle did not keep the places: {reason}"
         ));
     }
-    let (was, now) = (places(snapshot)?, places(&after)?);
+    let now = places(&after)?;
     let mut report = Report {
         kept: Vec::new(),
         moved: Vec::new(),
@@ -150,9 +187,9 @@ pub(crate) fn insert_report(out: &mut Map<String, Value>, report: Report) {
 /// The answer of `dispatch` to such a request: the snapshot and the report.
 pub(crate) fn response(v: &Value) -> Value {
     let answer = || -> Result<Value, String> {
-        let snapshot: Snapshot =
+        let mut snapshot: Snapshot =
             serde_json::from_value(v["snapshot"].clone()).map_err(|e| format!("snapshot: {e}"))?;
-        let (after, report) = run(&snapshot, v)?;
+        let (after, report) = run(&mut snapshot, v)?;
         let mut out = Map::new();
         out.insert("ok".into(), json!(true));
         out.insert(

@@ -4046,9 +4046,19 @@ impl EngineSession {
         if v["expectedLayoutVersion"].is_null() {
             v["expectedLayoutVersion"] = json!(current.layout_version);
         }
-        let (after, report) = crate::toggle_carry::run(current, &v)?;
+        // As `edit_inner` (#248): the toggle works on the session's snapshot itself, not on a copy; a refusal gives it back.
+        let columns = self.columns.take();
+        let mut snapshot = self.snapshot.take().ok_or("The session has no view yet")?;
+        let (after, report) = match crate::toggle_carry::run(&mut snapshot, &v) {
+            Ok(done) => done,
+            Err(e) => {
+                self.snapshot = SnapSlot::from(snapshot);
+                self.columns = columns;
+                return Err(e);
+            }
+        };
+        drop(snapshot);
         self.snapshot.set(after);
-        self.columns = None;
         self.pending = None;
         let mut answer = self.summary(with_scene)?;
         if let (Some(report), Some(map)) = (report, answer.as_object_mut()) {
