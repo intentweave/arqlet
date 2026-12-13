@@ -324,6 +324,8 @@ mod structure_cache;
 mod structured_communities;
 #[path = "text_requests.rs"]
 mod text_requests;
+#[path = "toggle_carry.rs"]
+mod toggle_carry;
 #[path = "view_cache.rs"]
 mod view_cache;
 #[path = "view_catchup.rs"]
