@@ -113,6 +113,51 @@ pub unsafe extern "C" fn lw_session_run(id: u32, ptr: *const u8, len: usize) -> 
     (size << 32) | (address & 0xffffffff)
 }
 
+/// Provisional (ADR 0046, stage 1): `lw_session_run` with bytes beside the request and the answer. The input is a frame
+/// (`arqlet_runtime::frame`: `u32` length of the JSON, the JSON, zero padding to 8, then the bytes) and so is the answer (at most
+/// 4 GiB minus 1; a longer one is replaced by a `tooLarge` answer). `{"op":"export","format":"binary"}` answers the snapshot file as
+/// the bytes of the frame, `{"op":"load","bytes":true}` reads one from the frame's bytes.
+///
+/// # Safety
+/// As for `lw_session_run`: input must be a valid live allocation of `len` bytes, which the caller keeps; the answer is returned
+/// as pointer (low 32 bits) and length (high 32 bits) and freed by the caller with `lw_free`.
+#[no_mangle]
+pub unsafe extern "C" fn lw_session_run_framed(id: u32, ptr: *const u8, len: usize) -> u64 {
+    let input = std::slice::from_raw_parts(ptr, len);
+    let (json, bytes) = match arqlet_runtime::frame::split(input) {
+        Ok(parts) => parts,
+        Err(reason) => {
+            // The reasons are fixed texts without quotes or backslashes.
+            let answer = format!("{{\"ok\":false,\"error\":\"badFrame\",\"reason\":\"{reason}\"}}");
+            return hand_over(arqlet_runtime::frame::join(&answer, &[]).unwrap_or_default());
+        }
+    };
+    let (answer, out) = SESSIONS.with(|s| match s.borrow_mut().1.get_mut(&id) {
+        Some(session) => {
+            let (answer, out) = session.run_framed(json, bytes);
+            (with_heap(json, answer), out)
+        }
+        None => ("{\"ok\":false,\"error\":\"Unknown session\"}".into(), None),
+    });
+    let frame = arqlet_runtime::frame::join(&answer, out.as_deref().unwrap_or_default())
+        .or_else(|| {
+            arqlet_runtime::frame::join(
+                "{\"ok\":false,\"error\":\"tooLarge\",\"reason\":\"the answer does not fit a frame (4 GiB minus 1)\"}",
+                &[],
+            )
+        })
+        .unwrap_or_default();
+    hand_over(frame)
+}
+
+/// Hands a buffer to the host as `(length << 32) | pointer`; the host frees it with `lw_free`.
+fn hand_over(bytes: Vec<u8>) -> u64 {
+    let out = bytes.into_boxed_slice();
+    let size = out.len() as u64;
+    let address = Box::into_raw(out) as *mut u8 as u64;
+    (size << 32) | (address & 0xffffffff)
+}
+
 // Provisional (ADR 0033 step 2, #366): one source and its views in this module. WASM runs on one thread, so a thread-local
 // store is the whole store (the same `SharedViewStore` the native engine uses: its locks are never contended here); handles are
 // not reused while the module lives. Sources and views have a handle space each, from 1.

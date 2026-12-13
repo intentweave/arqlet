@@ -74,7 +74,29 @@ export async function createEngine(bytes,{onPublish}={}) {
         }
         return {...answer,overview:result};
       };
-      return {run,close:()=>api.lw_session_close(id),...(api.lw_session_column?{columns}:{}),...(api.lw_session_overview_column?{overview}:{})};
+      // Provisional (ADR 0046, stage 1): `run` with bytes beside the request and beside the answer, as one frame each way (a u32
+      // length of the JSON, the JSON, zero padding to 8, the bytes). `{op:'export',format:'binary'}` answers the snapshot file in
+      // `bytes`; `{op:'load',bytes:true}` reads one from the `bytes` argument. Returns `{answer, bytes?}`; `bytes` is a copy.
+      const runFramed=(input,bytes)=>{
+        const json=new TextEncoder().encode(JSON.stringify(input));
+        const at=Math.ceil((4+json.length)/8)*8,total=at+(bytes?bytes.length:0);
+        const ptr=api.lw_alloc(total);
+        let out=0,len=0;
+        try {
+          const view=new Uint8Array(api.memory.buffer,ptr,total);
+          new DataView(api.memory.buffer,ptr,4).setUint32(0,json.length,true);
+          view.set(json,4);
+          if(bytes) view.set(bytes,at);
+          const result=api.lw_session_run_framed(id,ptr,total);
+          out=Number(result & 0xffffffffn);len=Number(result >> 32n);
+          const frame=new Uint8Array(api.memory.buffer,out,len);
+          const jsonLength=new DataView(api.memory.buffer,out,4).getUint32(0,true);
+          const answer=JSON.parse(decoder.decode(frame.subarray(4,4+jsonLength)));
+          const from=Math.ceil((4+jsonLength)/8)*8;
+          return len>from?{answer,bytes:frame.slice(from)}:{answer};
+        } finally {api.lw_free(ptr,total);if(out)api.lw_free(out,len);}
+      };
+      return {run,close:()=>api.lw_session_close(id),...(api.lw_session_run_framed?{runFramed}:{}),...(api.lw_session_column?{columns}:{}),...(api.lw_session_overview_column?{overview}:{})};
     };
   }
   // Provisional (ADR 0033 step 2, #366): one source and its views in this module. The source holds the graph, its read
