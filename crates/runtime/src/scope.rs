@@ -45,13 +45,27 @@ pub const LARGE_SCOPE_NODE_BUDGET: usize = 1_500;
 /// `levelOfDetail: null`, a budget of its own; `visibleNodeBudget` and `crossingEdges` count as the request's choice too).
 /// Returns the report of what applied, `{members, threshold, liftEdges?, nodes?}` (the answer's `scopeDefault`), or `None`
 /// (below the threshold, or nothing left to default): then the import is untouched and its answer byte-identical to today's.
-pub(crate) fn apply_large_scope_default(import: &mut Value, members: usize) -> Option<Value> {
+/// Provisional (#693): which of the two defaulted choices an `options` object names, as `(lift, budget)`: a key that is present
+/// counts, whatever its value (`null` included). `prior` of `apply_large_scope_default` is what the session named earlier.
+pub(crate) fn named_view_options(options: &Value) -> (bool, bool) {
+    let named = |key: &str| options.get(key).is_some();
+    (
+        named("liftEdges") || named("crossingEdges"),
+        named("levelOfDetail") || named("visibleNodeBudget"),
+    )
+}
+
+pub(crate) fn apply_large_scope_default(
+    import: &mut Value,
+    members: usize,
+    prior: (bool, bool),
+) -> Option<Value> {
     if members < LARGE_SCOPE_MEMBERS {
         return None;
     }
-    let named = |key: &str| import["options"].get(key).is_some();
-    let lift = !named("liftEdges") && !named("crossingEdges");
-    let budget = !named("levelOfDetail") && !named("visibleNodeBudget");
+    let (lift_named, budget_named) = named_view_options(&import["options"]);
+    let lift = !lift_named && !prior.0;
+    let budget = !budget_named && !prior.1;
     if !lift && !budget {
         return None;
     }

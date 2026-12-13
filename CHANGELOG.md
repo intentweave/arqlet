@@ -12,7 +12,10 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   `scopeDefault: {members, threshold, liftEdges?, nodes?}` so a host can show "coarse" and offer the detail. To keep the old
   drawing send `options: {liftEdges: false, levelOfDetail: null}`. `expandScope` and `refreshScope` follow the rule: a scope that grows
   across the threshold (no `layout` named, no such option in the request or the session) is drawn again fresh with the default, and
-  a coarse scope's patches stay coarse. Scopes below 1,000 members and whole-graph imports are unchanged
+  a coarse scope's patches stay coarse; the applied defaults persist in the session's options. Fix: a fresh re-import of a scope
+  (`expandScope` or `refreshScope` with `layout: "fresh"`, or a refresh that is not a patch) used to start from the default options
+  and so dropped the session's other options (for example `selfLoopClearance`); it now starts from the session's options, the
+  request's `options` over them key by key. Scopes below 1,000 members and whole-graph imports are unchanged
   (the default fingerprints are identical). The threshold and the budget are provisional and to be checked against real data.
 
 - **Lens expression: `order: degree` leaves unresolved edges out; `sceneWithDemand` (ADR 0050, provisional).** The degree of a

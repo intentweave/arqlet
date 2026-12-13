@@ -1769,9 +1769,13 @@ and only when the default applied, so a host can show "coarse" and offer the det
   the options above in the request or the session is drawn again with the default (a fresh layout, `scopeDefault` in the
   answer). A request with `layout: "fresh"` (or a refresh that cannot be said as a patch) applies the rule by the resulting member count.
   A `layout` named in the request (`patch`, `defer`) is respected and no default is applied by crossing; an explicit option wins
-  as at the opening. A session that was opened below the threshold with `levelOfDetail: null` or `liftEdges: false` named is
-  not told apart from one that named nothing (the options are the plain ones), so a crossing applies the default there: name the
-  options again in the expansion.
+  as at the opening.
+- The options of the session persist: the defaults that applied are in the snapshot's options (`export` carries `liftEdges` and
+  `levelOfDetail`), so a coarse scope stays coarse through patches, `export` and `load`. A fresh re-import (`layout: "fresh"`, a
+  crossing, a refresh that is not a patch) starts from the session's current options, the request's `options` over them key by key,
+  and applies the default only to what neither the request nor the session named. A choice named at the opening (`null` and `false`
+  included) is remembered by the live session; after `load` of an export only what the snapshot's options hold remains, so name the
+  options again if you restore a session that opted out of the budget.
 
 ## 12. Checklist
 

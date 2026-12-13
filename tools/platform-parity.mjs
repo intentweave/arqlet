@@ -872,6 +872,9 @@ let scopeDefaultDiffer = 0;
     open(large, {scope: {...scope, depth: 1}}), expand(), {op: 'scene'},
     open(large, {scope: {...scope, depth: 1}}), expand({options: {liftEdges: false, levelOfDetail: null}}), {op: 'scene'},
     open(small), refresh(), {op: 'scene'},
+    // The choices of the session travel through a fresh re-import: an explicit off at the opening, and another option of the session.
+    open(large, {options: {liftEdges: false, levelOfDetail: null}}), refresh({layout: 'fresh'}), {op: 'scene'},
+    open(small, {options: {selfLoopClearance: 7}}), refresh(), {op: 'export'},
   ];
   const handle = wasmText.open();
   const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
@@ -885,12 +888,14 @@ let scopeDefaultDiffer = 0;
     for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
     await session.close();
   }
-  const [first, firstScene, own, , off, offScene, below, , , expanded, expandedScene, , expandedOff, , , refreshed] = wasmAnswers.slice(0, 16).map(text => JSON.parse(text));
+  const [first, firstScene, own, , off, offScene, below, , , expanded, expandedScene, , expandedOff, , , refreshed, , , keptOff, keptOffScene, , crossed, exported] = wasmAnswers.slice(0, 23).map(text => JSON.parse(text));
   const closed = scene => scene.scene.nodes.filter(n => n.collapsed).length;
   if (first.scopeDefault?.liftEdges !== true || first.scopeDefault?.nodes !== 1500 || closed(firstScene) < 1
     || own.scopeDefault?.nodes !== undefined || off.scopeDefault !== undefined || closed(offScene) !== 0 || below.scopeDefault !== undefined
     || expanded.scopeDefault?.members !== 1641 || closed(expandedScene) < 1 || expandedOff.ok !== true || expandedOff.scopeDefault !== undefined
-    || refreshed.scopeDefault?.members !== 1641) {
+    || refreshed.scopeDefault?.members !== 1641
+    || keptOff.ok !== true || keptOff.scopeDefault !== undefined || closed(keptOffScene) !== 0
+    || crossed.scopeDefault?.members !== 1641 || exported.snapshot?.options?.selfLoopClearance !== 7) {
     scopeDefaultDiffer++; console.error(`scope default: not as expected: ${JSON.stringify(first.scopeDefault)} ${closed(firstScene)}`);
   }
   script.forEach((request, i) => {

@@ -442,3 +442,65 @@ fn a_refresh_of_a_coarse_scope_stays_coarse() {
     let (nodes, inside) = reachable(&new, &drawn);
     assert_eq!(nodes + inside, 1642);
 }
+
+// ---- the choices of the session travel through a fresh re-import (review of #701) ----
+
+fn session_options(s: &mut EngineSession) -> Value {
+    let e = s.run_value(&json!({"op": "export"}));
+    assert_eq!(e["ok"], true, "{e}");
+    e["snapshot"]["options"].clone()
+}
+
+#[test]
+fn an_explicit_choice_at_open_survives_a_fresh_expansion() {
+    let g = with_grandchildren(40, 5);
+    let off = json!({"options": {"liftEdges": false, "levelOfDetail": null}});
+    let (mut s, opened) = open_depth(&g, 2, off);
+    assert!(opened.get("scopeDefault").is_none());
+    assert!(!any_collapsed(&scene(&mut s)));
+    let answer = expand(&mut s, &g, json!({"layout": "fresh"}));
+    assert!(answer.get("scopeDefault").is_none(), "{answer}");
+    assert!(!any_collapsed(&scene(&mut s)));
+}
+
+#[test]
+fn an_explicit_choice_at_open_survives_a_fresh_refresh() {
+    let old = graph(40, 40);
+    let mut new = graph(40, 40);
+    new["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "extra", "kind": "k", "label": "x", "parentId": "m3"}));
+    let off = json!({"options": {"liftEdges": false, "levelOfDetail": null}});
+    let (mut s, _) = open_depth(&old, 99, off);
+    let answer = refresh(&mut s, &new, json!({"layout": "fresh"}));
+    assert!(answer.get("scopeDefault").is_none(), "{answer}");
+    assert!(!any_collapsed(&scene(&mut s)));
+}
+
+#[test]
+fn the_other_options_of_the_session_travel_through_a_re_import() {
+    // 985 members, an option of the session, then an expansion to 1,005: the crossing draws again with the default.
+    let g = with_grandchildren(24, 20);
+    let (mut s, _) = open_depth(&g, 2, json!({"options": {"selfLoopClearance": 7}}));
+    let answer = expand(&mut s, &g, json!({}));
+    assert!(answer.get("scopeDefault").is_some(), "{answer}");
+    assert_eq!(session_options(&mut s)["selfLoopClearance"], json!(7.0));
+    // The request's own options override per key.
+    let (mut s, _) = open_depth(&g, 2, json!({"options": {"selfLoopClearance": 7}}));
+    expand(&mut s, &g, json!({"options": {"selfLoopClearance": 9}}));
+    assert_eq!(session_options(&mut s)["selfLoopClearance"], json!(9.0));
+    // An explicit fresh layout never kept them.
+    let (mut s, _) = open_depth(&g, 2, json!({"options": {"selfLoopClearance": 7}}));
+    expand(&mut s, &g, json!({"layout": "fresh"}));
+    assert_eq!(session_options(&mut s)["selfLoopClearance"], json!(7.0));
+}
+
+#[test]
+fn the_applied_defaults_persist_in_the_session() {
+    let g = with_grandchildren(40, 5);
+    let (mut s, _) = open_depth(&g, 2, json!({}));
+    let options = session_options(&mut s);
+    assert_eq!(options["liftEdges"], json!(true));
+    assert_eq!(options["levelOfDetail"]["nodes"], json!(1500));
+}
