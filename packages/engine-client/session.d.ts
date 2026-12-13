@@ -1082,7 +1082,7 @@ export interface Session {
    * `ok` answer: `{scene, demand?, demandSize?}`. The host loads `demand` with `payload` and asks again with `round: demand.round`.
    * Asked afresh every time; `scene()` is unchanged. Throws the engine's error.
    */
-  sceneWithDemand(init?: {fields?: SceneFieldsRequest; round?: number}): Promise<{scene: Scene; demand?: Demand; demandSize?: number}>;
+  sceneWithDemand(init?: {fields?: SceneFieldsRequest; round?: number}): Promise<{scene: Scene; demand?: Demand; demandSize?: number; maxDemand?: number}>;
   /**
    * Provisional (ADR 0019, step 4): the scene of the current snapshot as columns. In a resident WASM session called
    * directly, the arrays are views into the engine's memory, valid until the next request to the session (copy what

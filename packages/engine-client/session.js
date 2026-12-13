@@ -1347,7 +1347,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
 
     /**
      * Provisional (ADR 0049 section 3): the scene with display `fields` together with the engine's demand for the keys it marks
-     * missing (`{scene, demand?, demandSize?}`); `round` is the round of the demand answered. Asked afresh every time.
+     * missing (`{scene, demand?, demandSize?, maxDemand?}`; over `maxDemand` only the sizes); `round` is the round of the demand answered. Asked afresh every time.
      */
     async sceneWithDemand({fields, round} = {}) {
       const current = snapshot;
@@ -1359,7 +1359,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       }
       const answer = await call({op: 'scene', snapshot: current, ...(fields ? {fields} : {}), ...(round !== undefined ? {round} : {})});
       if (!answer.ok) throw Error(answer.error);
-      return {scene: answer.scene, ...(answer.demand ? {demand: answer.demand} : {}), ...(answer.demandSize !== undefined ? {demandSize: answer.demandSize} : {})};
+      return {scene: answer.scene, ...(answer.demand ? {demand: answer.demand} : {}), ...(answer.demandSize !== undefined ? {demandSize: answer.demandSize} : {}),
+        ...(answer.maxDemand !== undefined ? {maxDemand: answer.maxDemand} : {})};
     },
 
     /**
