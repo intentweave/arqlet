@@ -182,7 +182,7 @@ impl GraphStore for Spy<'_> {
     fn node_count(&self) -> usize {
         self.inner.node_count()
     }
-    fn node_label(&self, n: NodeId) -> &str {
+    fn node_label(&self, n: NodeId) -> std::borrow::Cow<'_, str> {
         self.inner.node_label(n)
     }
     fn node_property(&self, n: NodeId, k: &str) -> Value {
@@ -191,7 +191,7 @@ impl GraphStore for Spy<'_> {
     fn edge_count(&self) -> usize {
         self.inner.edge_count()
     }
-    fn edge_type(&self, e: EdgeId) -> &str {
+    fn edge_type(&self, e: EdgeId) -> std::borrow::Cow<'_, str> {
         self.inner.edge_type(e)
     }
     fn edge_property(&self, e: EdgeId, k: &str) -> Value {

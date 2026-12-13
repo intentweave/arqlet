@@ -146,8 +146,7 @@ later minor version of the format may add a front-coded section; until then the 
    (`crates/model/src/read.rs`): the flat and chunked types and the wrappers return exactly `&Node` and `&Edge`, so nothing
    changes for them, and a compact graph can later return an owned wrapper. `ids::Table` reads ids through `Deref<Target = str>`
    (a `&str` still works); `read::node_id` and `read::edge_id` give a position's id. Readers that must hand out a borrowed `&str`
-   of a node (`ModelStore` as a `GraphStore`, `query-json`) take `read::LendingRead` (`node_lent`, `edge_lent`), implemented for
-   every type that lends `&Node`; it goes when `GraphStore` lends through a closure (PR 3). The iterators (`node_iter`, ...) still yield
+   of a node (`ModelStore` as a `GraphStore`, `query-json`) took the provisional `read::LendingRead` until PR 3, which removed it. The iterators (`node_iter`, ...) still yield
    `&Node` (PR 2). No answer, snapshot or fingerprint changes.
    Plan, accepted 2026-12-12 (each a reviewable PR, flat form unchanged):
    2. **(built)** Implement `GraphRead` for `CompactGraph` (owned wrappers; iterators by value or a lending form), with differential tests that run
@@ -156,15 +155,31 @@ later minor version of the format may add a front-coded section; until then the 
       Built: the iterators yield `Self::NodeRef<'_>` and `Self::EdgeRef<'_>` (the smallest change: equal to `&Node` and `&Edge` for every flat
       or chunked type, so no implementer or caller of those changes; only a generic caller that needs a real `&Node` from an item
       must now go through `Deref`). `CompactGraph` implements `GraphRead` (`CompactNode`, `CompactEdge`: owned and decoded, one
-      allocation per item; the column methods route to the O(1) inherent ones) and not `LendingRead`, so `ModelStore`, `arqlet-query-json`
-      and everything else that takes `LendingRead` cannot read a compact graph yet (PR 3). Differential tests (flat is the oracle):
+      allocation per item; the column methods route to the O(1) inherent ones) and not `LendingRead`, so `ModelStore` and `arqlet-query-json`
+      could not read a compact graph until PR 3. Differential tests (flat is the oracle):
       `compact.rs` runs one generic reader (counts, `node`, `edge`, the iterators from several starts, the columns, ids through
       closures and `ids::Table`) over the flat and the compact form of the fixtures of stage 1 (awkward, nested with weights, parent cycles,
       unicode, 256 kinds, empty), also through `&T`, `Arc` and `Box`; `crates/query-model/tests/compact.rs` builds `ModelIndex` over both
       forms and compares the structure (`equivalent`, both ways), every lookup, the unresolved list, the rows, `ignored_payload`, and
       `apply_appended` and `apply_patch`. No session, answer, snapshot or fingerprint changes; nothing is wired into the runtime.
-   3. Move `ModelIndex`, `GraphIds`/`Positions` and the `GraphStore` of `ModelStore` to the column API and closures where they only follow
-      references or read ids; drop `LendingRead` where nothing needs it.
+   3. **(a built, b open)**
+      (a) `GraphStore` lends through `Cow<'_, str>`, not a closure (decision: the trait is used as `&dyn GraphStore`, which a generic
+      closure method would break, and `Cow` keeps the callers' shape: `Borrowed` for a store that holds the string, `Owned` for one that
+      decodes it). `GraphStore::node_label` and `edge_type` and `ModelStore::node_id` and `edge_id` return `Cow<'_, str>`; `GraphRead`
+      gets four methods with cloning defaults (`node_id_str`, `edge_id_str`, `node_kind_str`, `edge_kind_str`) that the flat types and
+      the wrappers override to borrow (pinned by a test that asserts `Cow::Borrowed`), and `CompactGraph` overrides to borrow kinds from
+      its kind tables and decode ids. `LendingRead` is removed; `ModelStore<G: GraphRead>` and every entry point of
+      `arqlet-query-json` take any `GraphRead`. Differential test (`crates/query-model/tests/fixtures.rs`): every supported oracle case
+      runs over a `ModelStore` of the flat graph and of `CompactGraph::build` of it, with identical results and rows. The upgrade
+      note is in the CHANGELOG (about 30 test stores in the workspace changed their two method signatures). No answer, snapshot or
+      fingerprint changes; no runtime reader changed.
+      (b) Open, as the next PR: `ModelIndex`, `GraphIds` and `Positions`. Findings: `GraphIds` and `Positions` serve flat and chunked
+      sessions only (`Arc<Graph>`, `SourceGraph`) and can move to `node_id_str` and `edge_id_str` (an `ids::Table` reads through
+      `Deref<Target = str>`, so a `Cow` fits) with no compact consumer yet, so they wait for PR 5. `ModelIndex::new` resolves ends by
+      id through an index it builds; moving it to `ends` and `parent_of` is right for a compact graph (no decode of a `Node` per
+      element) but would make a flat graph quadratic, because the flat types keep the scanning defaults (decision 2026-12-12): it
+      needs a switch on the implementer (an `indexed()` flag) or two build paths. It touches the runtime readers, so it brings the
+      fingerprint and parity gates with it.
    4. Make `scope/expand.rs`, `evict.rs` and `overlay.rs` generic over `GraphRead` (or columns plus a payload accessor).
    5. The option `graphForm: "flat" | "compact"` (default `flat`, omitted from serialized output), the environment switch for the
       default form of a test run, and the compact base in the structure-only session; the session tests once per form, and the
