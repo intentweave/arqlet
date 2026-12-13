@@ -1346,6 +1346,24 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     },
 
     /**
+     * Provisional (ADR 0049 section 3): the scene with display `fields` together with the engine's demand for the keys it marks
+     * missing (`{scene, demand?, demandSize?, maxDemand?}`; over `maxDemand` only the sizes); `round` is the round of the demand answered. Asked afresh every time.
+     */
+    async sceneWithDemand({fields, round} = {}) {
+      const current = snapshot;
+      if (!current) throw Error('Nothing imported yet.');
+      if (current.layoutPending) {
+        const laid = await this.layout();
+        if (!laid.ok) throw Error(laid.error);
+        return this.sceneWithDemand({fields, round});
+      }
+      const answer = await call({op: 'scene', snapshot: current, ...(fields ? {fields} : {}), ...(round !== undefined ? {round} : {})});
+      if (!answer.ok) throw Error(answer.error);
+      return {scene: answer.scene, ...(answer.demand ? {demand: answer.demand} : {}), ...(answer.demandSize !== undefined ? {demandSize: answer.demandSize} : {}),
+        ...(answer.maxDemand !== undefined ? {maxDemand: answer.maxDemand} : {})};
+    },
+
+    /**
      * Provisional (ADR 0019, step 4): the scene of the current snapshot as columns (`SceneColumns`): id tables and typed
      * arrays for bounds, parents, flags and route points. In a resident WASM session called directly, the arrays are
      * views into the engine's memory (no copy), valid until the next request to the session; through a worker they are

@@ -159,8 +159,8 @@ struct Order {
 
 #[derive(Clone)]
 enum OrderBy {
-    /// Provisional: the number of distinct edges in the candidate's adjacency, of every kind and direction (a self-loop once; an
-    /// edge without a target or to a missing id counts). `edgeTypes` and `direction` of the rule do not narrow it. The ADR's
+    /// Provisional: the number of distinct edges in the candidate's adjacency, of every kind and direction, as stored (parallel
+    /// edges each, a self-loop once, an unresolved edge, without a target or to an id the store lacks, not). `edgeTypes` and `direction` of the rule do not narrow it. The ADR's
     /// certified `counts` may replace this definition.
     Degree,
     /// The `weight` (1 when left out) of the edges that lead to the candidate: the best of them in the order's direction.
@@ -1397,7 +1397,15 @@ fn resolve(
             .into_iter()
             .map(|(id, weight)| {
                 let key = match rule.order.as_ref().map(|o| &o.by) {
-                    Some(OrderBy::Degree) => loaded.adjacency[&id].len() as u64,
+                    Some(OrderBy::Degree) => loaded.adjacency[&id]
+                        .iter()
+                        .filter(|eid| {
+                            let e = &loaded.edges[*eid];
+                            e.target.as_deref().is_some_and(|t| {
+                                !loaded.missing.contains(t) && !loaded.missing.contains(&e.source)
+                            })
+                        })
+                        .count() as u64,
                     Some(OrderBy::EdgeWeight) => u64::from(weight),
                     None => 0,
                 };

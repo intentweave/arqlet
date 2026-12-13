@@ -1,7 +1,7 @@
 # ADR 0049: Lenses over partial graphs: lens latency as the measure of 0.17
 
 Date: 2026-12-12.
-Status: proposed. A direction and a re-weighting, not a new mechanism; nothing in it is built. Provisional throughout.
+Status: accepted (owner decision 2026-12-12, refined 2026-12-13). A direction and a re-weighting, not a new mechanism; parts of it are built behind provisional options. Provisional throughout.
 Relates to: [ADR 0034](0034-overview-lenses.md) (lenses), [ADR 0041](0041-revisions-as-versions.md) (revisions, overlays),
 [ADR 0042](0042-storage-adapter.md) (storage adapter), [ADR 0043](0043-partial-graph-sessions.md) (scope sessions),
 [ADR 0044](0044-scope-demand-queries.md) (demand queries), [ADR 0048](0048-id-interning.md) (compact graph).
@@ -103,6 +103,9 @@ If the structure is large, lens latency is the load time of the structure. It mu
   a symbol, temporal information (valid from, changed at) and similar fields, for rendering and for reading the view. A lens names
   the fields it displays; they are demanded with its members and loaded progressively, like the rest of the payload, and fall
   under the same budget. Nothing is displayed from a field that is not loaded without saying so.
+  **Rule for demands (decided 2026-12-13):** a structural demand (the blocks a query needs to run) stays `ok: false, error:
+  "demand"`; a content demand for optional display (the fields a scene marks `missing`) comes in an `ok: true` answer, because the
+  answer is complete and usable without it.
 - **Access control and provenance are content for now.** Nodes and edges may carry an access list, provenance (where an element
   comes from, how it was produced or transformed) and variant and version metadata. They are content: in the payload lists, under
   the same cache. Access control is the candidate to move into the structure later, because it decides what a view may show at all.
@@ -245,8 +248,10 @@ on the full graph.
 
 ## Consequences for the 0.17 milestone
 
-Open issues of milestone 0.17 on 2026-12-12 (`gh issue list --milestone 0.17`), grouped under the lens focus as a proposal.
-This ADR does not change milestones, labels or issues. "To be filed" names work no issue covers yet.
+Open issues of milestone 0.17 on 2026-12-12 (`gh issue list --milestone 0.17`), grouped under the lens focus.
+This ADR does not change milestones, labels or issues. "To be filed" names work no issue covered when it was written.
+
+Note 2026-12-13: the items "to be filed" are filed: the baseline of lens latency #646, the payload cache #647, display fields #649, overlays without the whole model #650, continuation in the store #651, and the lens expression as ADR 0050 (#657). Group 4 is applied: #249 and #635 moved to the Layout backlog, #286 and #608 left the milestone, #326 and #446 closed against ADR 0043 and 0042.
 
 **1. Foundations (compact graph, payload, overlays; first, the rest runs on them)**
 - Baseline of lens latency (section 7): to be filed; the reference for everything below
