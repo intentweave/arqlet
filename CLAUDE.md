@@ -110,6 +110,7 @@ Status: all three modes are implemented in the demo and tested (`ui-regression.m
 ## Conventions
 
 - Rust edition 2021, workspace resolver 2, `lto = "thin"` for release.
+- Changelog: a change writes its entry to a new file `changes/unreleased/<issue>-<slug>.md` (one or more list entries in the changelog's style), never to `CHANGELOG.md` directly, so parallel pull requests do not conflict; `node tools/changelog.mjs` collects them at a release (`docs/releasing.md`).
 - Tests live in-file (`#[cfg(test)]`) for Rust, and as `*.test.mjs`/`*.test.ts`/`*_test.py` beside the JS/TS/Python code.
 - Public WASM functions document safety contracts in `/// # Safety` sections; follow that pattern for any new `unsafe` FFI.
 - Documentation is split by role: product requirements and status go in `docs/specification.md` (English; update its status table and next steps when a decision or capability changes), design in `docs/architecture.md`, milestones in `docs/roadmap.md`, decisions in `docs/adr/`. README stays in English.
