@@ -5,6 +5,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **`memory` counts the query index of a session in the shared store (#583, provisional).** `parts.queryCache` was missing from the
+  `memory` answer of a session run by `SharedSessionStore` after its first read: readers build the index into the published revision,
+  the writer takes it over, and the figure that leaves out what other holders share read the revision's hold as "not ours". `memory`
+  now names what the session's store holds (`heap_bytes`): 28.0 MB at 180,000 nodes and 400,000 edges after a `neighbourhood` read (the
+  live heap grew 32.0 MB; `benchmarks/results/first-view-rss-20261213.md`), so `total` grows by it (the store's byte limit counted it already, through `heap_estimate`). A session run
+  alone reported it already and is unchanged. The new key appears in `parts` only after a read; no other answer changes. The first
+  view's under-count (23.7 against 31.6 MB live) has no missing part: no field of the snapshot beyond the counted ones holds more than a few bytes, the
+  difference is in the JSON-length stand-ins of `layeredPlans` and `snapshotRest`. Also: the first view's peak and where it comes from
+  (`benchmarks/results/first-view-rss-20261213.md`; measured, not changed).
 - **A view's descriptor normalizes commuting edits** (#425; provisional). A run of `direction`s of a view is reduced to the last one per
   container, a run of `toggle`s of containers that do not contain one another to the nodes toggled an odd number of times (only
   where a toggle draws from the state alone: no `visibleNodeBudget` or `localToggle`, and with `localToggleAuto` (the default) only in a

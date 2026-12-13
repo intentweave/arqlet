@@ -894,3 +894,37 @@ fn memory_counts_the_query_index_unshared() {
     assert_eq!(named, s.cache_bytes(), "{m}");
     assert!(named <= s.cache_total_bytes(), "{m}");
 }
+
+/// (#583) A session of the shared store (the way hosts run sessions) reads through the lazily built query structures: `memory` names
+/// them too (`queryCache`), so that the total grows by the index's size after the first read, as the same session run alone
+/// counts it, and the other answers stay as they were.
+#[test]
+fn memory_counts_the_query_index_of_a_shared_store_session() {
+    use crate::shared_sessions::{SharedSessionStore, Writes};
+    let import = json!({"op": "import", "graph": graph(1400, 4, 2800, 3), "limit": 20, "scene": false, "layout": "defer"});
+    let read = json!({"op": "neighbourhood", "nodeId": "n7", "hops": 2});
+    let memory = |store: &SharedSessionStore, id: u64| -> Value {
+        serde_json::from_str(&store.run(id, r#"{"op":"memory"}"#)).unwrap()
+    };
+    let store = SharedSessionStore::with_limit(None);
+    let id = store.open_with(Writes::Copy);
+    assert!(store.run(id, &import.to_string()).contains("\"ok\":true"));
+    let before = memory(&store, id);
+    assert!(before["parts"].get("queryCache").is_none(), "{before}");
+    let answer: Value = serde_json::from_str(&store.run(id, &read.to_string())).unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    let after = memory(&store, id);
+    let named = after["parts"]["queryCache"].as_u64().unwrap_or(0);
+    // The reference: the same import and read in a session of its own.
+    let mut alone = EngineSession::new();
+    alone.run_value(&import);
+    alone.run_value(&read);
+    let reference = alone.cache_bytes() as u64;
+    assert!(reference > 0);
+    let (lo, hi) = (reference * 9 / 10, reference * 11 / 10);
+    assert!((lo..=hi).contains(&named), "{named} against {reference}");
+    // The total grew by what the part says, and by nothing else that the read does not hold (the first layout may add its own).
+    let grew = after["total"].as_u64().unwrap() - before["total"].as_u64().unwrap();
+    assert!(grew >= named, "{grew} < {named}");
+    store.close(id);
+}
