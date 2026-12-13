@@ -860,6 +860,87 @@ let scopeDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${scopeDiffer ? 'DIFFERENT' : 'same     '} scope session (${all.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// The default of a large scope (#693, ADR 0051 section 6, provisional): a subtree of 1,641 members opened with no options (lifted edges
+// and a budget by default, `scopeDefault` in the answer), with a budget of its own, with both named off, and one of 411 members (no
+// default). Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the
+// native Node module; the first answer must say that the default applied and the scene must hold closed containers.
+let scopeDefaultDiffer = 0;
+{
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const tree = (modules, per) => {
+    const nodes = [{id: 'root', kind: 'k', label: 'root'}];
+    const edges = [];
+    for (let m = 0; m < modules; m++) {
+      nodes.push({id: `m${m}`, kind: 'k', label: `m${m}`, parentId: 'root'});
+      for (let l = 0; l < per; l++) {
+        nodes.push({id: `m${m}l${l}`, kind: 'k', label: `m${m}l${l}`, parentId: `m${m}`});
+        if (l > 0) edges.push({id: `c${m}_${l}`, kind: 'calls', source: `m${m}l${l - 1}`, target: `m${m}l${l}`});
+      }
+      const next = (m + 1) % modules;
+      edges.push({id: `x${m}`, kind: 'calls', source: `m${m}l0`, target: `m${next}l1`}, {id: `y${m}`, kind: 'calls', source: `m${m}l0`, target: `m${next}l1`});
+    }
+    edges.push({id: 'loop', kind: 'calls', source: 'm0l0', target: 'm0l0'}, {id: 'back', kind: 'calls', source: 'm1l1', target: 'm0l0'});
+    return {nodes, edges};
+  };
+  const scope = {kind: 'subtree', root: 'root'};
+  const blocksFor = (base, revision = 1) => {
+    let blocks = [];
+    for (let round = 0; round < 40; round++) {
+      const answer = nativeCall({op: 'openScope', scope, revision, blocks, round});
+      if (answer.ok) return {blocks, round};
+      blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision, demands: answer.demand.blocks}).blocks];
+    }
+    throw new Error('the demand never ended');
+  };
+  const large = blocksFor(tree(40, 40));
+  const small = blocksFor(tree(10, 40));
+  const large2 = blocksFor(tree(40, 40), 2);
+  const expand = (extra = {}) => ({op: 'expandScope', moreDepth: 1, scene: false, blocks: large.blocks, round: large.round, ...extra});
+  const refresh = (extra = {}) => ({op: 'refreshScope', storeRevision: 2, scene: false, blocks: large2.blocks, round: large2.round, ...extra});
+  const open = (b, extra = {}) => ({op: 'openScope', open: true, scope, revision: 1, blocks: b.blocks, round: b.round, layout: 'defer', scene: false, ...extra});
+  const script = [
+    open(large), {op: 'scene'},
+    open(large, {options: {levelOfDetail: {nodes: 300}}}), {op: 'scene'},
+    open(large, {options: {liftEdges: false, levelOfDetail: null}}), {op: 'scene'},
+    open(small), {op: 'scene'},
+    // expandScope and refreshScope across the threshold: the default by the resulting member count, and an explicit choice that wins.
+    open(large, {scope: {...scope, depth: 1}}), expand(), {op: 'scene'},
+    open(large, {scope: {...scope, depth: 1}}), expand({options: {liftEdges: false, levelOfDetail: null}}), {op: 'scene'},
+    open(small), refresh(), {op: 'scene'},
+    // The choices of the session travel through a fresh re-import: an explicit off at the opening, and another option of the session.
+    open(large, {options: {liftEdges: false, levelOfDetail: null}}), refresh({layout: 'fresh'}), {op: 'scene'},
+    open(small, {options: {selfLoopClearance: 7}}), refresh(), {op: 'export'},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const [first, firstScene, own, , off, offScene, below, , , expanded, expandedScene, , expandedOff, , , refreshed, , , keptOff, keptOffScene, , crossed, exported] = wasmAnswers.slice(0, 23).map(text => JSON.parse(text));
+  const closed = scene => scene.scene.nodes.filter(n => n.collapsed).length;
+  if (first.scopeDefault?.liftEdges !== true || first.scopeDefault?.nodes !== 1500 || closed(firstScene) < 1
+    || own.scopeDefault?.nodes !== undefined || off.scopeDefault !== undefined || closed(offScene) !== 0 || below.scopeDefault !== undefined
+    || expanded.scopeDefault?.members !== 1641 || closed(expandedScene) < 1 || expandedOff.ok !== true || expandedOff.scopeDefault !== undefined
+    || refreshed.scopeDefault?.members !== 1641
+    || keptOff.ok !== true || keptOff.scopeDefault !== undefined || closed(keptOffScene) !== 0
+    || crossed.scopeDefault?.members !== 1641 || exported.snapshot?.options?.selfLoopClearance !== 7) {
+    scopeDefaultDiffer++; console.error(`scope default: not as expected: ${JSON.stringify(first.scopeDefault)} ${closed(firstScene)}`);
+  }
+  script.forEach((request, i) => {
+    const tag = `${request.op} #${i}`;
+    if (binary[i] !== wasmAnswers[i]) { scopeDefaultDiffer++; console.error(`scope default: native command and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { scopeDefaultDiffer++; console.error(`scope default: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${scopeDefaultDiffer ? 'DIFFERENT' : 'same     '} scope default (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // Open ends in the scene of a scope session (#447 step 3, provisional): the scene with `appearance.openEnds` (at the level `all`: the stubs as nodes, `scene.stubs`
 // and their bounds, from the layout of the members and the stubs) after the opening, after a collapse, after a restore, and the stateless
 // `scene` of the exported snapshot. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions`
@@ -1657,4 +1738,4 @@ let fieldsDiffer = 0;
   console.log(`${fieldsDiffer ? 'DIFFERENT' : 'same     '} display fields (${script.length} requests, ${missingFirst} fields missing at first)${digest ? `  ${hash}` : ''}`);
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer ? 1 : 0);

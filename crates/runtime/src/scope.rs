@@ -34,6 +34,57 @@ pub const MAX_DEPTH: u64 = 65_536;
 /// The most node ids one demand may name unless the request says otherwise (`maxDemand`); a larger one loads nothing.
 pub const DEFAULT_MAX_DEMAND: usize = 10_000;
 
+/// Provisional (ADR 0051 section 6, #693; owner decision 2026-12-13, to be checked against real data before release): a scope with
+/// this many members or more is drawn coarse by default, unless the request sets the options itself.
+pub const LARGE_SCOPE_MEMBERS: usize = 1_000;
+/// Provisional (ADR 0051 section 6, #693): the node budget (`levelOfDetail.nodes`) of the default of a large scope.
+pub const LARGE_SCOPE_NODE_BUDGET: usize = 1_500;
+
+/// Provisional (ADR 0051 section 6, #693): the default of a large scope, put into the `options` of the import that draws it.
+/// A scope of `LARGE_SCOPE_MEMBERS` members or more gets `liftEdges: true` and `levelOfDetail: {nodes: LARGE_SCOPE_NODE_BUDGET}`,
+/// each only when the request does not name the option (a key that is present wins, whatever its value: `liftEdges: false`,
+/// `levelOfDetail: null`, a budget of its own; `visibleNodeBudget` and `crossingEdges` count as the request's choice too).
+/// Returns the report of what applied, `{members, threshold, liftEdges?, nodes?}` (the answer's `scopeDefault`), or `None`
+/// (below the threshold, or nothing left to default): then the import is untouched and its answer byte-identical to today's.
+/// Provisional (#693): which of the two defaulted choices an `options` object names, as `(lift, budget)`: a key that is present
+/// counts, whatever its value (`null` included). `prior` of `apply_large_scope_default` is what the session named earlier.
+pub(crate) fn named_view_options(options: &Value) -> (bool, bool) {
+    let named = |key: &str| options.get(key).is_some();
+    (
+        named("liftEdges") || named("crossingEdges"),
+        named("levelOfDetail") || named("visibleNodeBudget"),
+    )
+}
+
+pub(crate) fn apply_large_scope_default(
+    import: &mut Value,
+    members: usize,
+    prior: (bool, bool),
+) -> Option<Value> {
+    if members < LARGE_SCOPE_MEMBERS {
+        return None;
+    }
+    let (lift_named, budget_named) = named_view_options(&import["options"]);
+    let lift = !lift_named && !prior.0;
+    let budget = !budget_named && !prior.1;
+    if !lift && !budget {
+        return None;
+    }
+    if !import["options"].is_object() {
+        import["options"] = json!({});
+    }
+    let mut report = json!({"members": members, "threshold": LARGE_SCOPE_MEMBERS});
+    if lift {
+        import["options"]["liftEdges"] = json!(true);
+        report["liftEdges"] = json!(true);
+    }
+    if budget {
+        import["options"]["levelOfDetail"] = json!({"nodes": LARGE_SCOPE_NODE_BUDGET});
+        report["nodes"] = json!(LARGE_SCOPE_NODE_BUDGET);
+    }
+    Some(report)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Block {

@@ -2060,10 +2060,16 @@ fn lens_run(h: &Synth, scope: &Value, members: &[u32], rep: usize) -> Value {
     let mut s = EngineSession::new();
     // First lens: the structure is not resident. Open without layout (the demand rounds are served by the host, whose block
     // building is timed apart), then the first scene (layout and scene).
-    let open_req = open_request(
-        scope.clone(),
-        json!({"layout": "defer", "scene": false, "maxDemand": 1_000_000}),
-    );
+    let mut open_extra = json!({"layout": "defer", "scene": false, "maxDemand": 1_000_000});
+    // `LENS_OPTIONS` (JSON): the `options` of the first lens, e.g. `{"liftEdges":false,"levelOfDetail":null}` for the drawing before
+    // the default of a large scope (#693).
+    if let Some(options) = std::env::var("LENS_OPTIONS")
+        .ok()
+        .and_then(|o| serde_json::from_str::<Value>(&o).ok())
+    {
+        open_extra["options"] = options;
+    }
+    let open_req = open_request(scope.clone(), open_extra);
     let opened = serve(&mut s, h, &open_req, Vec::new(), 0.);
     assert_ok(&opened.answer);
     let mem = mem_of(&mut s);
