@@ -85,6 +85,130 @@ fn the_index_over_a_compact_graph_is_the_one_over_the_flat_graph() {
     assert_eq!(ignored, b.ignored_payload(&c, &p));
 }
 
+// ---- (ADR 0048, stage 2, PR 3 part b) the index of an `indexed()` graph reads the columns -------------------------------------
+
+mod common;
+use common::Counting;
+
+fn tidy() -> Value {
+    json!({"nodes": [
+        {"id": "a", "kind": "mod", "label": "a"},
+        {"id": "b", "kind": "fn", "label": "b", "parentId": "a"},
+        {"id": "c", "kind": "fn", "label": "c", "parentId": "a"},
+        {"id": "d", "kind": "type", "label": "d"},
+        {"id": "e", "kind": "fn", "label": "e"},
+        {"id": "f", "kind": "fn", "label": "f"}],
+     "edges": [
+        {"id": "e0", "kind": "calls", "source": "a", "target": "b"},
+        {"id": "e1", "kind": "calls", "source": "b", "target": "c"},
+        {"id": "e2", "kind": "uses", "source": "c", "target": "d"},
+        {"id": "e3", "kind": "uses", "source": "d", "target": "e"},
+        {"id": "e4", "kind": "calls", "source": "e", "target": "f"},
+        {"id": "e5", "kind": "calls", "source": "ghost", "target": "a"},
+        {"id": "e6", "kind": "calls", "source": "b", "target": "f"},
+        {"id": "e7", "kind": "calls", "source": "c", "target": "c"},
+        {"id": "e8", "kind": "calls", "source": "c"}]})
+}
+
+#[test]
+fn an_indexed_graph_builds_its_index_without_decoding_a_node_or_an_edge() {
+    let flat: Graph = serde_json::from_value(tidy()).unwrap();
+    let c = compact(&flat);
+    let columns = Counting::new(&c, true);
+    let by_columns = ModelIndex::new(&columns);
+    assert_eq!(columns.decodes.get(), 0, "the columns were not enough");
+    // The control: the same data, `indexed()` false, goes through `node` and `edge`.
+    let tables = Counting::new(&c, false);
+    let by_tables = ModelIndex::new(&tables);
+    assert!(tables.decodes.get() > 0);
+    let want = ModelIndex::new(&flat);
+    want.equivalent(&by_columns, &flat).unwrap();
+    by_columns.equivalent(&want, &c).unwrap();
+    by_tables.equivalent(&by_columns, &c).unwrap();
+    assert_eq!(by_columns.unresolved_edges(), &[5, 8]);
+    // A repeated node id: the column gives the first node, the index the last, so it reads through the edge, and still agrees.
+    let dup: Graph = serde_json::from_value(awkward()).unwrap();
+    let dc = compact(&dup);
+    ModelIndex::new(&dup)
+        .equivalent(&ModelIndex::new(&Counting::new(&dc, true)), &dup)
+        .unwrap();
+}
+
+#[test]
+fn an_indexed_graph_carries_its_index_over_every_kind_of_patch_without_decoding() {
+    let patch: GraphPatch = serde_json::from_value(json!({
+        "changeNodes": [{"id": "c", "kind": "type"}],
+        "changeEdges": [{"id": "e1", "target": "d"}],
+        "removeNodes": ["f"],
+        "removeEdges": ["e4", "e6"],
+        "nodes": [{"id": "g", "kind": "fn", "label": "g", "parentId": "a"}],
+        "edges": [
+            {"id": "e9", "kind": "calls", "source": "g", "target": "a"},
+            {"id": "e10", "kind": "calls", "source": "g", "target": "ghost"}]}))
+    .unwrap();
+    // What the patch makes, written out.
+    let mut value = tidy();
+    value["nodes"].as_array_mut().unwrap().remove(5);
+    value["nodes"][2]["kind"] = json!("type");
+    value["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "g", "kind": "fn", "label": "g", "parentId": "a"}));
+    value["edges"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|e| e["id"] != "e4" && e["id"] != "e6");
+    value["edges"][1]["target"] = json!("d");
+    value["edges"].as_array_mut().unwrap().extend([
+        json!({"id": "e9", "kind": "calls", "source": "g", "target": "a"}),
+        json!({"id": "e10", "kind": "calls", "source": "g", "target": "ghost"}),
+    ]);
+    let old: Graph = serde_json::from_value(tidy()).unwrap();
+    let new: Graph = serde_json::from_value(value).unwrap();
+    let (old_c, new_c) = (compact(&old), compact(&new));
+
+    let (old_x, new_x) = (Counting::new(&old_c, true), Counting::new(&new_c, true));
+    let mut index = ModelIndex::new(&old_x);
+    let mut flat = ModelIndex::new(&old);
+    let (a, b) = (
+        index.apply_patch(&old_x, &new_x, &patch),
+        flat.apply_patch(&old, &new, &patch),
+    );
+    assert!(a.is_ok(), "{a:?}");
+    assert_eq!(a, b);
+    assert_eq!(old_x.decodes.get() + new_x.decodes.get(), 0);
+    ModelIndex::new(&new).equivalent(&index, &new).unwrap();
+    flat.equivalent(&index, &new).unwrap();
+    index.equivalent(&ModelIndex::new(&new_c), &new_c).unwrap();
+
+    // Only what is added (`apply_appended`), and the control of the table path.
+    let added: GraphPatch = serde_json::from_value(json!({
+        "nodes": [{"id": "g", "kind": "fn", "label": "g"}],
+        "edges": [{"id": "e9", "kind": "calls", "source": "g", "target": "a"}]}))
+    .unwrap();
+    let mut grown = tidy();
+    grown["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "g", "kind": "fn", "label": "g"}));
+    grown["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "e9", "kind": "calls", "source": "g", "target": "a"}));
+    let grown: Graph = serde_json::from_value(grown).unwrap();
+    let grown_c = compact(&grown);
+    let g_x = Counting::new(&grown_c, true);
+    let mut index = ModelIndex::new(&Counting::new(&old_c, true));
+    index.apply_appended(&g_x, &added).unwrap();
+    assert_eq!(g_x.decodes.get(), 0);
+    ModelIndex::new(&grown).equivalent(&index, &grown).unwrap();
+    let g_t = Counting::new(&grown_c, false);
+    let mut by_tables = ModelIndex::new(&Counting::new(&old_c, false));
+    by_tables.apply_appended(&g_t, &added).unwrap();
+    assert!(g_t.decodes.get() > 0);
+    by_tables.equivalent(&index, &grown).unwrap();
+}
+
 /// A patch that only adds (a node, a resolved and an unresolved edge), carried over the index of the flat graph and over that of
 /// the compact one. `apply_*` refuse a repeated node id, so the fixture loses its duplicate here.
 #[test]
