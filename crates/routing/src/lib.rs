@@ -432,16 +432,20 @@ struct RouteGrid {
     always: Vec<u32>,
     origin: [f64; 2],
     cell: [f64; 2],
+    /// Cells per axis.
+    side: usize,
 }
 
-/// Cells per axis of a `RouteGrid`.
+/// Most cells per axis of a `RouteGrid`; the grid has about three cells per axis for every square root of its routes.
 const GRID: usize = 128;
 /// A segment over more cells than this puts its route on the `always` list.
 const GRID_WIDE: usize = 1024;
 
 impl RouteGrid {
     /// A grid over the finite points of `extent_of` (the routes themselves are added with `insert`).
-    fn new<'a>(extent_of: impl Iterator<Item = &'a Route>) -> Self {
+    fn new<'a>(extent_of: impl Iterator<Item = &'a Route>, count: usize) -> Self {
+        // Small reroutes (an edit of a few routes) must not pay for a large grid.
+        let side = ((3. * (count as f64).sqrt()).ceil() as usize).clamp(1, GRID);
         let mut lo = [f64::INFINITY; 2];
         let mut hi = [f64::NEG_INFINITY; 2];
         for route in extent_of {
@@ -462,12 +466,13 @@ impl RouteGrid {
             active: Vec::new(),
             seen: Vec::new(),
             stamp: std::cell::Cell::new(0),
-            cells: vec![Vec::new(); GRID * GRID],
+            cells: vec![Vec::new(); side * side],
             always: Vec::new(),
             origin: lo,
+            side,
             cell: [
-                (hi[0] - lo[0]).max(1.) / GRID as f64,
-                (hi[1] - lo[1]).max(1.) / GRID as f64,
+                (hi[0] - lo[0]).max(1.) / side as f64,
+                (hi[1] - lo[1]).max(1.) / side as f64,
             ],
         }
     }
@@ -477,7 +482,7 @@ impl RouteGrid {
         if t.is_nan() {
             0
         } else {
-            t.clamp(0., (GRID - 1) as f64) as usize
+            t.clamp(0., (self.side - 1) as f64) as usize
         }
     }
 
@@ -504,7 +509,7 @@ impl RouteGrid {
             }
             for cy in y0..=y1 {
                 for cx in x0..=x1 {
-                    let cell = &mut self.cells[cy * GRID + cx];
+                    let cell = &mut self.cells[cy * self.side + cx];
                     if cell.last() != Some(&id) {
                         cell.push(id);
                     }
@@ -559,7 +564,7 @@ impl RouteGrid {
             let [x0, x1, y0, y1] = self.range(&w[0], &w[1]);
             for cy in y0..=y1 {
                 for cx in x0..=x1 {
-                    for slot in &self.cells[cy * GRID + cx] {
+                    for slot in &self.cells[cy * self.side + cx] {
                         take(*slot);
                     }
                 }
@@ -2371,7 +2376,7 @@ fn improve_pass(
 ) -> Result<Vec<Route>, channel::Stopped> {
     let edges: BTreeMap<_, _> = graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
     // Occupied: the routes placed before, the fixed ones, and (second pass) the ones still to come.
-    let mut grid = RouteGrid::new(routes.iter().chain(fixed));
+    let mut grid = RouteGrid::new(routes.iter().chain(fixed), routes.len() + fixed.len());
     for route in fixed {
         grid.insert(route.clone());
     }
@@ -4412,7 +4417,7 @@ pub fn improve_subset_counted(
     let parents = parent_map(graph);
     let cache = PassObstacles::new(rects, &parents, params);
     let mut result = routes.to_vec();
-    let mut grid = RouteGrid::new(routes.iter());
+    let mut grid = RouteGrid::new(routes.iter(), routes.len());
     let mut slots: Vec<usize> = routes.iter().map(|r| grid.insert(r.clone())).collect();
     for index in 0..result.len() {
         let original = result[index].clone();
@@ -5154,47 +5159,169 @@ mod route_grid_tests {
         Route::new(&format!("r{id}"), points)
     }
 
-    #[test]
-    fn the_grid_lists_every_route_that_shares_or_crosses() {
-        let mut state = 7_u64;
-        let routes: Vec<Route> = (0..300).map(|i| random_route(i, &mut state)).collect();
-        let mut grid = RouteGrid::new(routes.iter());
-        for r in &routes {
-            grid.insert(r.clone());
-        }
+    /// The pairs counted through the grid equal the pairs counted over all `active` routes; returns the number of pairs.
+    fn agree(grid: &RouteGrid, active: &[&Route], candidates: &[Route]) -> usize {
         let mut near = Vec::new();
-        let mut hits = 0;
-        for i in 0..300 {
-            let candidate = random_route(1000 + i, &mut state);
-            let p = probe(&candidate);
+        let mut pairs = 0;
+        for candidate in candidates {
+            let p = probe(candidate);
             grid.near(&candidate.points, &mut near);
-            let all_shared = routes
-                .iter()
-                .filter(|r| shares_probe(&p, &probe(r)))
-                .count();
-            let all_crossed = routes
-                .iter()
-                .filter(|r| crosses_probe(&p, &probe(r)))
-                .count();
-            let shared = near
-                .iter()
-                .filter(|s| shares_probe(&p, &grid.probe(**s)))
-                .count();
-            let crossed = near
-                .iter()
-                .filter(|s| crosses_probe(&p, &grid.probe(**s)))
-                .count();
-            assert_eq!((shared, crossed), (all_shared, all_crossed));
-            hits += all_shared + all_crossed;
+            let all =
+                |f: fn(&Probe, &Probe) -> bool| active.iter().filter(|r| f(&p, &probe(r))).count();
+            let via = |f: fn(&Probe, &Probe) -> bool| {
+                near.iter().filter(|s| f(&p, &grid.probe(**s))).count()
+            };
+            assert_eq!(
+                (via(shares_probe), via(crosses_probe)),
+                (all(shares_probe), all(crosses_probe))
+            );
+            pairs += all(shares_probe) + all(crosses_probe);
             let mut sorted = near.clone();
             sorted.sort_unstable();
             sorted.dedup();
             assert_eq!(sorted.len(), near.len(), "a route is listed once");
         }
-        assert!(hits > 100, "the test must see real shares and crossings");
+        pairs
+    }
+
+    fn routes_and_candidates(n: usize, state: &mut u64) -> (Vec<Route>, Vec<Route>) {
+        (
+            (0..n).map(|i| random_route(i, state)).collect(),
+            (0..n).map(|i| random_route(1000 + i, state)).collect(),
+        )
+    }
+
+    fn shifted(route: &Route, by: f64, scale: f64) -> Route {
+        let points = route
+            .points
+            .iter()
+            .map(|p| Point {
+                x: p.x * scale + by,
+                y: p.y * scale + by,
+            })
+            .collect();
+        Route::new(&route.id, points)
+    }
+
+    #[test]
+    fn the_grid_lists_every_route_that_shares_or_crosses() {
+        let mut state = 7_u64;
+        let (routes, candidates) = routes_and_candidates(300, &mut state);
+        for count in [1, 40, 300, 100_000] {
+            let mut grid = RouteGrid::new(routes.iter(), count);
+            for r in &routes {
+                grid.insert(r.clone());
+            }
+            let all: Vec<&Route> = routes.iter().collect();
+            assert!(
+                agree(&grid, &all, &candidates) > 100,
+                "real shares and crossings"
+            );
+        }
         // A route out of use is not listed.
+        let mut grid = RouteGrid::new(routes.iter(), 300);
+        for r in &routes {
+            grid.insert(r.clone());
+        }
+        let mut near = Vec::new();
         grid.deactivate(0);
         grid.near(&routes[0].points, &mut near);
         assert!(!near.contains(&0));
+    }
+
+    #[test]
+    fn routes_and_candidates_outside_the_bounds_are_clamped_not_lost() {
+        let mut state = 11_u64;
+        let (routes, candidates) = routes_and_candidates(200, &mut state);
+        // The grid spans the first routes; the others (and the candidates) lie far outside, on every side.
+        let mut grid = RouteGrid::new(routes[..50].iter(), 200);
+        let mut all = Vec::new();
+        for (i, r) in routes.iter().enumerate() {
+            let r = match i % 4 {
+                0 => r.clone(),
+                1 => shifted(r, -900., 1.),
+                2 => shifted(r, 400., 3.),
+                _ => shifted(r, -5000., 0.2),
+            };
+            grid.insert(r.clone());
+            all.push(r);
+        }
+        let candidates: Vec<Route> = candidates
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                shifted(
+                    c,
+                    [-900., 400., -5000., 0.][i % 4],
+                    [1., 3., 0.2, 1.][i % 4],
+                )
+            })
+            .collect();
+        let refs: Vec<&Route> = all.iter().collect();
+        assert!(agree(&grid, &refs, &candidates) > 20);
+    }
+
+    #[test]
+    fn routes_on_one_line_have_a_grid_of_zero_width() {
+        let mut state = 13_u64;
+        let line = |id: usize, state: &mut u64| {
+            let a = (next(state) % 40) as f64 * 10.;
+            let b = (next(state) % 40) as f64 * 10.;
+            Route::new(
+                &format!("l{id}"),
+                vec![Point { x: 5., y: a }, Point { x: 5., y: b }],
+            )
+        };
+        let routes: Vec<Route> = (0..100).map(|i| line(i, &mut state)).collect();
+        let candidates: Vec<Route> = (0..100).map(|i| line(500 + i, &mut state)).collect();
+        let mut grid = RouteGrid::new(routes.iter(), 100);
+        for r in &routes {
+            grid.insert(r.clone());
+        }
+        let refs: Vec<&Route> = routes.iter().collect();
+        assert!(agree(&grid, &refs, &candidates) > 20);
+    }
+
+    #[test]
+    fn a_segment_over_many_cells_is_listed_for_every_query() {
+        let mut state = 17_u64;
+        let (mut routes, candidates) = routes_and_candidates(100, &mut state);
+        // A diagonal over the whole extent covers every cell of a 128 x 128 grid.
+        routes.push(Route::new(
+            "long",
+            vec![Point { x: 0., y: 0. }, Point { x: 590., y: 590. }],
+        ));
+        let mut grid = RouteGrid::new(routes.iter(), 100_000);
+        for r in &routes {
+            grid.insert(r.clone());
+        }
+        assert!(
+            grid.always.contains(&100),
+            "the long route is on the always list"
+        );
+        let refs: Vec<&Route> = routes.iter().collect();
+        agree(&grid, &refs, &candidates);
+        // The long route crosses some candidates, and is found.
+        let found = candidates
+            .iter()
+            .any(|c| crosses_probe(&probe(c), &probe(routes.last().unwrap())));
+        assert!(found);
+    }
+
+    #[test]
+    fn a_route_taken_out_and_put_back_changed_is_found_where_it_is_now() {
+        let mut state = 19_u64;
+        let (routes, candidates) = routes_and_candidates(150, &mut state);
+        let mut grid = RouteGrid::new(routes.iter(), 150);
+        let mut slots: Vec<usize> = routes.iter().map(|r| grid.insert(r.clone())).collect();
+        let mut current = routes.clone();
+        for i in (0..150).step_by(3) {
+            grid.deactivate(slots[i]);
+            current[i] = shifted(&routes[i], 37., 1.);
+            slots[i] = grid.insert(current[i].clone());
+        }
+        let refs: Vec<&Route> = current.iter().collect();
+        assert!(agree(&grid, &refs, &candidates) > 20);
+        assert_eq!(grid.active_routes().count(), 150);
     }
 }

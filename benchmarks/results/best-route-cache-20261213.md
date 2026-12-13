@@ -46,3 +46,22 @@ That repair step is the next item of the routing profile (not touched here).
 - Default fingerprints (`fingerprint_compare.py` against `fingerprints-20261212-default-0.16.0.jsonl`; release `bench --features benchmark-timings`, `--limit 100 --reps 1 --threads 1,4`, 14 views): identical 14; layerweave-code not run.
 - Platform parity (`node tools/platform-parity.mjs`, release layout-command and WASM `--features query`): 105 of 105 identical. As an identity check against the base, the same run with the
   native `layout-command` built from the base `crates/routing/src/lib.rs` (and the WASM of the new code) also gives 105 of 105 identical, so the new code answers byte-for-byte like the base on these requests.
+
+## Follow-up: the grid is sized by the number of routes (review of PR #677)
+
+The first version always allocated 128 x 128 cells. `RouteGrid::new` now takes the number of routes and uses `side = clamp(ceil(3 * sqrt(routes)), 1, 128)`
+cells per axis (a small reroute gets a small grid); the counts are the same for any side, so the output does not change.
+
+Incremental case: `improve_subset` on a view of n nodes and about n edges (one L-shaped route each), 3 changed edges, 400 calls per run (a temporary example, not
+committed); `/usr/bin/time -l` instructions retired, n = 3 per cell (the three runs differ by under 0.4%), output hash identical in all three builds:
+
+| view | base (`1f87f9bf`) | grid always 128 x 128 (`f65a06af`) | grid sized by routes |
+|--|--:|--:|--:|
+| 30 nodes | 1.38 G | 1.86 G (+35%) | 1.20 G (-13%) |
+| 300 nodes | 8.11 G | 9.98 G (+23%) | 7.71 G (-5%) |
+
+First lens again (`ops 1 lens`, n = 3 interleaved, load 5.1 to 8.6): 122.26 G (128 x 128) against 122.34 G (sized by routes), +0.07%: no loss.
+
+Tests (`route_grid_tests`): routes and candidates far outside the grid's bounds on every side (clamping), routes on one line (zero width), a route over the whole 128 x 128 grid
+(the `always` list), and routes taken out and put back changed (deactivate then insert); each compares the counts through the grid with the counts over all routes, for several grid sizes.
+Checks after the change: fmt, `cargo check --workspace --locked`, `cargo test -p arqlet-routing --profile fast` (59 passed), default fingerprints identical 14, platform parity 107 of 107 identical (native and WASM, release, `--features query`).
