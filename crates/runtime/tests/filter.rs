@@ -391,3 +391,42 @@ fn options_hidden_refuses_unknown_keys_in_requests() {
     let again = call(json!({"op": "scene", "snapshot": snapshot}));
     assert_eq!(again["ok"], true, "{again}");
 }
+
+/// #710: a key of `hide` the filter does not know is refused, naming the key and the accepted ones; nothing is applied (the
+/// revision stays), in a stateless request and in a session. The accepted keys answer as before.
+#[test]
+fn a_key_of_hide_the_filter_does_not_know_is_refused() {
+    let snapshot = ok(call(
+        json!({"op": "import", "graph": catalog(), "limit": 100}),
+    ));
+    for (hide, key) in [
+        (json!({"edgeKinds": [], "where": {"since": 1930}}), "where"),
+        (json!({"edgeKind": ["calls"]}), "edgeKind"),
+        (json!({"nodeKind": ["test"]}), "nodeKind"),
+    ] {
+        let refused = filter(&snapshot, hide.clone());
+        assert_eq!(refused["ok"], false, "{refused}");
+        let message = refused["error"].as_str().unwrap();
+        assert!(message.contains(&format!("\"{key}\"")), "{message}");
+        for accepted in ["nodeKinds", "nodes", "edgeKinds", "compact"] {
+            assert!(message.contains(accepted), "{message}");
+        }
+        assert!(refused.get("snapshot").is_none(), "{refused}");
+
+        let mut session = arqlet_runtime::engine_session::EngineSession::new();
+        let opened = session.run_value(&json!({"op": "import", "graph": catalog(), "limit": 100}));
+        assert_eq!(opened["ok"], true, "{opened}");
+        let before = session.run_value(&json!({"op": "export"}))["snapshot"]["revision"].clone();
+        let refused = session.run_value(&json!({"op": "filter", "hide": hide}));
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert!(refused["error"].as_str().unwrap().contains(key));
+        let after = session.run_value(&json!({"op": "export"}))["snapshot"]["revision"].clone();
+        assert_eq!(before, after, "a refused filter changes nothing");
+    }
+    // The accepted keys, all four, still work.
+    let all = ok(filter(
+        &snapshot,
+        json!({"nodeKinds": ["test"], "nodes": ["e0/f1"], "edgeKinds": ["imports"], "compact": true}),
+    ));
+    assert_eq!(all["options"]["hidden"]["compact"], true, "{all}");
+}
