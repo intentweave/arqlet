@@ -2270,6 +2270,20 @@ pub struct OverviewSession {
     /// What this session's own lookups of the result cache found (the cache is shared, so its own counters are of every holder).
     cache_hits: u64,
     cache_misses: u64,
+    /// Provisional (#740, ADR 0050): the last restriction of a subgraph lens, with the derived data of the members.
+    subgraph: Option<SubgraphKept>,
+    subgraph_hits: u64,
+    subgraph_misses: u64,
+}
+
+/// A restriction a session keeps (#740): the members of the expression with hash `q` over `source`, which is that graph itself
+/// (compared by identity, so a new revision is never served), and what is derived from the members (so that the result cache hits).
+struct SubgraphKept {
+    source: std::sync::Arc<Graph>,
+    q: String,
+    members: std::sync::Arc<Graph>,
+    derived: std::sync::Arc<derived::RevisionDerived>,
+    report: arqlet_model::OverviewSubgraph,
 }
 
 impl OverviewSession {
@@ -2281,6 +2295,11 @@ impl OverviewSession {
     /// Provisional (#513): the derived data this session reads and fills (shared with the other views of its revision, when it was handed one).
     pub fn derived(&self) -> &std::sync::Arc<derived::RevisionDerived> {
         &self.derived
+    }
+
+    /// Provisional (#740): what this session's lookups of the kept restriction of a subgraph lens found: (hits, misses).
+    pub fn subgraph_cache_stats(&self) -> (u64, u64) {
+        (self.subgraph_hits, self.subgraph_misses)
     }
 
     /// Provisional (#513): what the result cache holds and has served: (entries, hits, misses).
@@ -2679,16 +2698,46 @@ impl OverviewSession {
         refuse_string_groups(v)?;
         // Provisional (ADR 0050): a lens with a subgraph lays out its members only. They are computed from the graph the session
         // holds, which stays as it is; the hierarchy key names the expression, and nothing derived from the whole graph is used.
-        let (restricted, subgraph_report) = match v.get("subgraph").filter(|s| !s.is_null()) {
-            Some(subgraph) => {
-                let (members, report) = crate::subgraph::restrict(graph, subgraph)?;
-                (Some(std::sync::Arc::new(members)), Some(report))
-            }
-            None => (None, None),
-        };
-        let members_derived = restricted
-            .as_ref()
-            .map(|_| std::sync::Arc::new(derived::RevisionDerived::default()));
+        let mut kept_now: Option<SubgraphKept> = None;
+        let (restricted, subgraph_report, members_derived) =
+            match v.get("subgraph").filter(|s| !s.is_null()) {
+                Some(subgraph) => {
+                    let q = crate::subgraph::hash(subgraph)?;
+                    match self
+                        .subgraph
+                        .as_ref()
+                        .filter(|k| k.q == q && std::sync::Arc::ptr_eq(&k.source, graph))
+                    {
+                        Some(k) => {
+                            self.subgraph_hits += 1;
+                            (
+                                Some(k.members.clone()),
+                                Some(k.report.clone()),
+                                Some(k.derived.clone()),
+                            )
+                        }
+                        None => {
+                            self.subgraph_misses += 1;
+                            let (members, report) = crate::subgraph::restrict(graph, subgraph)?;
+                            let kept = SubgraphKept {
+                                source: graph.clone(),
+                                q,
+                                members: std::sync::Arc::new(members),
+                                derived: std::sync::Arc::new(derived::RevisionDerived::default()),
+                                report,
+                            };
+                            let out = (
+                                Some(kept.members.clone()),
+                                Some(kept.report.clone()),
+                                Some(kept.derived.clone()),
+                            );
+                            kept_now = Some(kept);
+                            out
+                        }
+                    }
+                }
+                None => (None, None, None),
+            };
         let (layout_graph, layout_derived) = match (&restricted, &members_derived) {
             (Some(g), Some(d)) => (g, d),
             _ => (graph, &derived),
@@ -2896,6 +2945,18 @@ impl OverviewSession {
             self.restored = None;
         }
         let new_graph_given = new_graph.is_some();
+        // The kept restriction is of the graph the session holds after this request.
+        if kept_now.is_some() {
+            self.subgraph = kept_now;
+        }
+        if let Some(k) = &self.subgraph {
+            if new_graph
+                .as_ref()
+                .is_some_and(|g| !std::sync::Arc::ptr_eq(&k.source, g))
+            {
+                self.subgraph = None;
+            }
+        }
         if let Some(g) = new_graph {
             self.graph = Some(g);
             self.derived = derived;

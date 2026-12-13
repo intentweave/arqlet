@@ -376,3 +376,144 @@ fn a_lens_view_answers_what_a_session_answers() {
     .unwrap();
     assert_eq!(refused["ok"], false, "{refused}");
 }
+
+// #740: a session keeps the restricted graph and what is derived from it, keyed by the expression's hash and the graph it was
+// restricted from.
+fn sub_a() -> Value {
+    json!({"seeds": {"subtree": "g"}, "expand": {"hops": 1}})
+}
+
+fn sub_b() -> Value {
+    json!({"seeds": {"subtree": "p4"}, "expand": {"hops": 1}})
+}
+
+fn session_request(lens_name: &str) -> Value {
+    json!({"lens": lens_name, "options": {"communities": 0}, "edgeIds": true})
+}
+
+fn first_request(g: &Value, lens_name: &str) -> Value {
+    let mut r = session_request(lens_name);
+    r["graph"] = g.clone();
+    r["lenses"] =
+        json!({"a": {"subgraph": sub_a()}, "b": {"subgraph": sub_b()}, "all": {"options": {}}});
+    r
+}
+
+fn stateless(g: &Value, sub: Value) -> Value {
+    call(overview_request(g, lens(sub)))
+}
+
+#[test]
+fn the_same_subgraph_lens_twice_hits_the_result_cache_and_reuses_the_restriction() {
+    let g = graph();
+    let mut session = OverviewSession::default();
+    let first = session.run(&first_request(&g, "a"), 1);
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(session.result_cache_stats().1, 0);
+    assert_eq!(session.subgraph_cache_stats(), (0, 1));
+    let second = session.run(&session_request("a"), 1);
+    assert_eq!(second["ok"], true, "{second}");
+    assert_eq!(second["overview"], first["overview"]);
+    assert_eq!(first["overview"], stateless(&g, sub_a())["overview"]);
+    assert_eq!(
+        session.result_cache_stats().1,
+        1,
+        "the second request hits the cache"
+    );
+    assert_eq!(session.subgraph_cache_stats(), (1, 1));
+}
+
+#[test]
+fn another_expression_a_revision_and_no_subgraph_each_answer_as_the_stateless_request() {
+    let g = graph();
+    let mut session = OverviewSession::default();
+    let a = session.run(&first_request(&g, "a"), 1);
+    let b = session.run(&session_request("b"), 1);
+    let all = session.run(&session_request("all"), 1);
+    let a_again = session.run(&session_request("a"), 1);
+    assert_eq!(a["overview"], stateless(&g, sub_a())["overview"]);
+    assert_eq!(b["overview"], stateless(&g, sub_b())["overview"]);
+    assert_ne!(a["overview"]["ids"], b["overview"]["ids"]);
+    assert_eq!(ids_of(&all).len(), 11);
+    assert!(all["overview"].get("subgraph").is_none());
+    assert_eq!(a_again["overview"], a["overview"]);
+    // A new revision of the graph (a person more in the group): the old restriction is not served.
+    let mut g2 = g.clone();
+    g2["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(node("p7", "person", Some("g")));
+    g2["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(edge("c17", "cites", "p1", "p7"));
+    let mut request = session_request("a");
+    request["graph"] = g2.clone();
+    let revised = session.run(&request, 1);
+    assert_eq!(revised["overview"], stateless(&g2, sub_a())["overview"]);
+    assert!(ids_of(&revised).contains("p7"));
+    assert_eq!(
+        session.run(&session_request("a"), 1)["overview"],
+        revised["overview"]
+    );
+}
+
+#[test]
+fn switching_only_the_grouping_reuses_the_restriction() {
+    let g = graph();
+    let mut session = OverviewSession::default();
+    let plain = session.run(&first_request(&g, "a"), 1);
+    assert_eq!(session.subgraph_cache_stats(), (0, 1));
+    let groups = json!({"p1": ["team"], "p2": ["team"]});
+    let mut grouped = session_request("a");
+    grouped["lenses"] = json!({"a": {"subgraph": sub_a(), "groups": groups}});
+    let with_groups = session.run(&grouped, 1);
+    assert_eq!(with_groups["ok"], true, "{with_groups}");
+    assert_eq!(
+        session.subgraph_cache_stats(),
+        (1, 1),
+        "the restriction is reused"
+    );
+    let mut expected = lens(sub_a());
+    expected["groups"] = groups;
+    assert_eq!(
+        with_groups["overview"],
+        call(overview_request(&g, expected))["overview"]
+    );
+    assert_ne!(with_groups["overview"]["ids"], plain["overview"]["ids"]);
+}
+
+#[test]
+fn a_node_budget_cuts_a_subgraph_lens_and_answers_as_the_stateless_request() {
+    let g = graph();
+    let sub = json!({"seeds": {"subtree": "g"}, "expand": {"hops": 2}});
+    let whole = call(overview_request(&g, lens(sub.clone())));
+    assert!(ids_of(&whole).len() > 3, "{whole}");
+    let mut request = overview_request(&g, lens(sub));
+    request["nodeBudget"] = json!(3);
+    request.as_object_mut().unwrap().remove("edgeIds");
+    let cut = call(request.clone());
+    assert_eq!(cut["ok"], true, "{cut}");
+    assert!(ids_of(&cut).len() <= 3, "{cut}");
+    assert!(!ids_of(&cut).is_empty());
+    // No node of the whole graph outside the members, and a session gives the same cut, also from its caches.
+    let shown: BTreeSet<String> = ids_of(&cut)
+        .into_iter()
+        .filter(|i| i != "cut:rest")
+        .collect();
+    assert!(shown.is_subset(&ids_of(&whole)), "{shown:?}");
+    assert!(ids_of(&cut).contains("cut:rest"), "{cut}");
+    let mut session = OverviewSession::default();
+    let s1 = session.run(&request, 1);
+    let mut again = request.clone();
+    again.as_object_mut().unwrap().remove("graph");
+    let s2 = session.run(&again, 1);
+    // The layout version counts the session's answers; the rest is the same.
+    let bare = |a: &Value| {
+        let mut o = a["overview"].clone();
+        o.as_object_mut().unwrap().remove("version");
+        o
+    };
+    assert_eq!(bare(&s1), bare(&cut));
+    assert_eq!(bare(&s2), bare(&cut));
+}
