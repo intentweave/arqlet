@@ -5,6 +5,12 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
 
 ## Unreleased
 
+- **A session without an engine session reuses clusters only when the detection options are the same** (#265). `createOverviewSession`
+  (non-resident) took `communityAlgorithm` and `communityResolution` out of its decision to continue on the last clusters, which the
+  engine's hierarchy key includes; a request that changed only one continued as if the clusters were the same. It is now refused as
+  for any other cluster option (`The clusters changed since the last overview; lay out without start.`). The defaults written out
+  (`louvain`, 1) count as unset. Documented: a small `workBudget` can make the engine rebuild where the client converts.
+
 - **The open batch counts in the session's weight, and a batch can be limited** (#509; provisional, opt-in). The overlay of a
   batch (touched entities, payloads, net change) is part of `heap_estimate`, so the session store's and the shared book's byte limit
   and eviction see a long batch; it is updated per write from the entries that write changed (no recount), and `memory` names it

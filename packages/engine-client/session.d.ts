@@ -1217,7 +1217,9 @@ export function httpRun(
  * continues from the last overview, `start.nodes` (places by node id) from the places given, also on a new graph, and
  * keeps their clusters. Provisional (#241): a new graph (`open`) with `start: {}` continues from the session's own last
  * places by id; `start: {x, y, r}` by index after a continuation by id belongs to the clusters of that answer (the
- * session converts it to places by id where it keeps no engine session, and refuses arrays of another length); with
+ * session converts it to places by id where it keeps no engine session, and refuses arrays of another length). A typed-array
+ * `start.x` after such a continuation works in a non-resident session and with `columns`; a resident session without `columns`
+ * fails on it, because JSON turns typed arrays into objects (send plain arrays there). With
  * `edgeIds: true` the answer names its edges (`edgeIds`, aligned with `edges`; ask each time).
  */
 export type OverviewSessionRequest = Omit<OverviewRequest, 'graph'>;
@@ -1329,7 +1331,13 @@ export function overviewProgressively(
   init?: ProgressiveOverviewInit,
 ): Promise<OverviewAnswer>;
 
-/** Creates an overview session on an engine `run`; `resident` as for `createSession`. */
+/**
+ * Creates an overview session on an engine `run`; `resident` as for `createSession`. Without a resident session the client
+ * decides whether a continuation keeps the last clusters from the options that make them (`communities`,
+ * `communityAlgorithm`, `communityResolution`, `satellites`, `groups`, `hubs`, `compressGroups`, `containment`,
+ * `referenceEdges`, or the `lens`'s). Not among them: `workBudget`. A small `workBudget` can make the engine rebuild its
+ * hierarchy where the client keeps the clusters and converts the start to places by id, so the two sessions can then differ in the work they report.
+ */
 export function createOverviewSession(
   run: (Run | ((request: EngineRequest) => Promise<EngineResponse>)) & {
     openSession?: () => ResidentSession | Promise<ResidentSession>;

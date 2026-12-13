@@ -266,7 +266,9 @@ export const EXCERPT_EDGE_PREFIX: 'edge:';
 
 export interface ExcerptOfOptions {
   direction?: FlowDirection | null;
-  /** One edge per inner node, stand-in, direction and kind, weighted by the edges it stands for. Default false. */
+  /** One edge per inner node, stand-in, direction and kind, weighted by the edges it stands for. Default false.
+   * With `edgeIds` a bundled edge keeps only the first input edge's id (`ExcerptEdge.id`), so an `overviewTrace` or
+   * `overviewNeighbourhood` path cannot be mapped onto the other edges of the bundle: do not bundle where paths are mapped. */
   bundle?: boolean;
 }
 
