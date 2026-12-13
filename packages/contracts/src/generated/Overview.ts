@@ -17,6 +17,7 @@ import type { OverviewStats } from "./OverviewStats";
 import type { OverviewSubgraph } from "./OverviewSubgraph";
 import type { OverviewVersion } from "./OverviewVersion";
 import type { OverviewWork } from "./OverviewWork";
+import type { PlacedLabel } from "./PlacedLabel";
 
 /**
  * Provisional (ADR 0018): the answer of the `overview` operation, `{ok, overview}`. Arrays are indexed by node: the
@@ -182,6 +183,15 @@ version?: OverviewVersion,
  * the same as without the hint; no default changes.
  */
 hint?: OverviewHint,
+/**
+ * Provisional (#714), for a request with `options.edgeLabels`: a box per labelled edge that is drawn (edge id, text, absolute
+ * bounds; kind `edge`), in the order of the edges. Omitted without the option.
+ */
+placedLabels?: Array<PlacedLabel>,
+/**
+ * Provisional (#714): the ids of the labelled edges that are drawn and found no free place, ascending. Omitted when none.
+ */
+labelsOmitted?: Array<string>,
 /**
  * Provisional (ADR 0050, step 1, #657), when the request's lens has a `subgraph`: what its evaluation selected. The overview
  * holds the members and the edges among them only.

@@ -283,6 +283,29 @@ when visible. This is a conservative spacing heuristic, not a global joint
 label/route optimization. Custom texts are supplied through the options API;
 the demo toggles generate edge-kind and input/output captions with measured widths.
 
+Provisional (#714): a label the search cannot place is also named in the scene, `scene.labelsOmitted` (ids of the edges, buses and
+ports whose label was asked for, whose element is in the drawing, and that are not in `scene.labels`; ascending; absent when none).
+The same holds in a scope session (`openScope` with `open: true`, `expandScope`, `evictScope`, `refreshScope`): `options.edgeLabels` is
+kept with the session, a label for an edge that is not resident is kept and ignored until the edge is (it joins by an expansion or a
+refresh, and its label is placed then), and an id the graph never has is ignored. The columnar scene (`columns`) describes `labelsOmitted` too (only when
+non-empty), and the scene filter (`filter`) narrows it to what is drawn. The list holds ids only: an edge, a bus and a port that
+share an id are told apart when it is built (the label's kind and id), but appear as one id in it. Without any label option
+(`edgeLabels`, `portLabels`, bus labels) nothing is asked for and an answer is as it was; with `portLabels` or a bus label a
+default answer may now carry `labelsOmitted` when one of them is not placed.
+
+### Edge labels in an overview
+
+Provisional (#714): `overview` accepts `options.edgeLabels` (the same map, sizes up to 10,000). The answer then has `placedLabels`
+(`{id, kind: "edge", text, bounds}`, bounds absolute like `x`, `y`, `r`; in the order of the edges) and, when some found no place,
+`labelsOmitted` (edge ids, ascending). An edge is drawn as a straight line between its two discs. The box is centred on the middle of
+the visible segment (disc border to disc border); if that is taken it tries other points of the segment and then both sides of the
+line. A place is free when the box touches neither end's disc nor a label placed before it (edges in input order). Only the two
+ends' discs are checked, so a box may lie over a third node, as the line may. A self-loop's box goes above its disc, then below,
+right and left. A label with no visible segment (discs touching) or no free place is omitted. Labels of edges that are not drawn
+(unknown, unresolved, or folded into a collapsed container by `nodeBudget`) are neither placed nor listed. An aggregated edge has
+no label of its own yet, and no label stating how many edges it stands for (`edgeWeight` has the count). A request without
+`edgeLabels` is answered as before; with `edgeLabels` a `positionsOnly` request is answered whole.
+
 Explicitly bound edges are excluded from complete bundling, preserving their
 individual port contracts. Default automatic parallel edges may still bundle.
 

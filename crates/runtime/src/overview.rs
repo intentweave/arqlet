@@ -18,6 +18,7 @@ mod cache;
 mod carry;
 mod derived;
 mod export;
+mod labels;
 pub(crate) use carry::carry;
 pub use derived::RevisionDerived;
 pub use export::{DerivedExport, ExportReport, PICTURE_NODES};
@@ -71,6 +72,10 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             // Provisional (#296, section 17): read again by `lay_out`; labels only, so not in the hierarchy key.
             "colorBy" => {
                 color::source_of(v)?;
+            }
+            // Provisional (#714): read again by `lay_out`; labels only, so not in the hierarchy key.
+            "edgeLabels" => {
+                labels::of(v)?;
             }
             // Provisional (#296, section 17): purity of the clusters under the naming rule's partition.
             "purity" => {
@@ -1919,8 +1924,24 @@ fn lay_out(
         cut: None,
         version: None,
         hint: None,
+        placed_labels: None,
+        labels_omitted: None,
         subgraph: None,
     };
+    // Provisional (#714): the boxes of the labelled edges, before the cut folds edges (a folded edge is not drawn).
+    if let Some(specs) = labels::of(v)? {
+        let drawn: Vec<labels::Drawn> = graph
+            .resolved_edges()
+            .iter()
+            .zip(&h.edges)
+            .filter(|(_, &(a, b))| plan.as_ref().is_none_or(|p| p.shown(a) && p.shown(b)))
+            .map(|(e, &ends)| labels::Drawn { id: &e.id, ends })
+            .collect();
+        let (placed, omitted) =
+            labels::place(&specs, &drawn, &overview.x, &overview.y, &overview.r);
+        overview.placed_labels = Some(placed);
+        overview.labels_omitted = (!omitted.is_empty()).then_some(omitted);
+    }
     if let Some(samples) = ignored_samples {
         compact_ignored(&mut overview, samples);
     }
@@ -2062,6 +2083,8 @@ fn positions_only(v: &Value) -> bool {
         && v["shownBy"].as_bool() != Some(true)
         // The values depend on the request's source (section 17), as the mapping of `shownBy` does.
         && v["options"].get("colorBy").is_none_or(Value::is_null)
+        // Provisional (#714): the boxes follow the places.
+        && v["options"].get("edgeLabels").is_none_or(Value::is_null)
         && v["options"]
             .get("purity")
             .is_none_or(|p| p.is_null() || p == &Value::Bool(false))
