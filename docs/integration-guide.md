@@ -684,7 +684,9 @@ answer (with their parents) does, and the answer reports `continuation`. Without
 of that answer, which the session keeps: the arrays must have its length, and a different length is refused (`Overview
 start x has N values for M nodes; it must come from the same graph`). `createOverviewSession` without a resident session
 does the same: it converts them to places by id (and answers without `continuation`, as the resident session does) or
-refuses with that error. Other cluster options than the last answer's cluster again anew, in both. A plain `dispatch`
+refuses with that error. A typed-array `start.x` after such a continuation works in a non-resident session and with
+`columns`; a resident session without `columns` fails on it (JSON turns typed arrays into objects), so send plain arrays
+there. Other cluster options than the last answer's cluster again anew, in both. A plain `dispatch`
 request with a graph and `x`, `y`, `r` has no earlier clusters: they apply to the clustering of that graph. Entries of
 `start.nodes` accept `x`, `y`, `r` and `parent` only; any other key is refused (`Overview start nodes <id> has an unknown
 key`), as the typed `OverviewPlace` does.
