@@ -1,5 +1,7 @@
 //! The seam between the executor and the graph it reads (provisional, ADR 0021 item 3).
 
+use std::borrow::Cow;
+
 use crate::value::{EdgeId, NodeId, Value};
 
 /// Which edges of a node a step follows.
@@ -29,8 +31,8 @@ pub trait GraphStore {
     /// The number of nodes.
     fn node_count(&self) -> usize;
 
-    /// The single label of a node (its `kind`).
-    fn node_label(&self, node: NodeId) -> &str;
+    /// The single label of a node (its `kind`): borrowed from a store that holds it, owned from one that decodes it (ADR 0048, PR 3).
+    fn node_label(&self, node: NodeId) -> Cow<'_, str>;
 
     /// A property of a node: a virtual one (`id`, `kind`, `label`, `parentId`) or one of the payload. `Value::Null` when
     /// the node has none. The `id` is a string (or null for a store that has none): the executor relies on it to visit a
@@ -41,8 +43,8 @@ pub trait GraphStore {
     /// The number of edges.
     fn edge_count(&self) -> usize;
 
-    /// The type of an edge (its `kind`).
-    fn edge_type(&self, edge: EdgeId) -> &str;
+    /// The type of an edge (its `kind`); borrowed or owned as `node_label`.
+    fn edge_type(&self, edge: EdgeId) -> Cow<'_, str>;
 
     /// A property of an edge: a virtual one (`id`, `kind`, `weight`) or one of the payload. `Value::Null` when it has none.
     fn edge_property(&self, edge: EdgeId, key: &str) -> Value;

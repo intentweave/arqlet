@@ -19,7 +19,7 @@ fn fixture(path: &str) -> String {
 }
 
 fn to_json(
-    store: &ModelStore<'_, impl arqlet_model::read::LendingRead>,
+    store: &ModelStore<'_, impl arqlet_model::read::GraphRead>,
     v: &Value,
 ) -> serde_json::Value {
     match v {
@@ -166,7 +166,7 @@ fn payload_for_unknown_ids_is_ignored_and_counted_and_a_large_integer_is_refused
 }
 
 fn rows_of(
-    store: &ModelStore<'_, impl arqlet_model::read::LendingRead>,
+    store: &ModelStore<'_, impl arqlet_model::read::GraphRead>,
     rows: &[Vec<Value>],
 ) -> Vec<String> {
     rows.iter()
@@ -202,6 +202,40 @@ fn the_chunked_source_answers_the_oracle_cases_as_the_flat_graph_does() {
             assert_eq!(
                 rows_of(&flat_store, &a.rows),
                 rows_of(&chunked_store, &b.rows),
+                "{id}"
+            );
+        }
+        compared += 1;
+    }
+    assert!(compared >= MIN_PASSING, "{compared} cases compared");
+}
+
+/// (ADR 0048, stage 2, PR 3) A `ModelStore` over `CompactGraph::build` of the same graph answers every supported case as the flat
+/// graph (the oracle) does: the same result, rows and errors byte for byte, and the same ids when the rows are named.
+#[test]
+fn the_compact_graph_answers_the_oracle_cases_as_the_flat_graph_does() {
+    use arqlet_model::compact::CompactGraph;
+    let mut compared = 0;
+    for line in fixture("cases.jsonl").lines() {
+        let case: serde_json::Value = serde_json::from_str(line).unwrap();
+        if case["status"] != "supported" {
+            continue;
+        }
+        let (id, query) = (
+            case["id"].as_str().unwrap(),
+            case["query"].as_str().unwrap(),
+        );
+        let g = graph(case["graph"].as_str().unwrap());
+        let compact = CompactGraph::build(&g.nodes, &g.edges).unwrap();
+        let p = case["payload"].as_str().map(payload).unwrap_or_default();
+        let (flat_store, compact_store) = (ModelStore::new(&g, &p), ModelStore::new(&compact, &p));
+        let a = run(query, &flat_store, &BTreeMap::new(), Limits::default());
+        let b = run(query, &compact_store, &BTreeMap::new(), Limits::default());
+        assert_eq!(format!("{a:?}"), format!("{b:?}"), "{id}: {query}");
+        if let (Ok(a), Ok(b)) = (&a, &b) {
+            assert_eq!(
+                rows_of(&flat_store, &a.rows),
+                rows_of(&compact_store, &b.rows),
                 "{id}"
             );
         }

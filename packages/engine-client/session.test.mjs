@@ -308,6 +308,19 @@ test('lenses survive a release of the engine session\'s overview (resent with th
   await s.close();
 });
 
+test('a continuation without a graph is refused when only the detection options changed (#265)', {skip: !engine}, async () => {
+  for (const changed of [{communityResolution: 2}, {communityAlgorithm: 'leiden'}]) {
+    const s = createOverviewSession(engine, {resident: false});
+    assert.equal((await s.open(graph, {options: {communities: 0}})).ok, true);
+    const same = await s.layOut({options: {communities: 0, communityAlgorithm: 'louvain', communityResolution: 1}, start: {}});
+    assert.equal(same.ok, true, 'the defaults written out are the same clusters');
+    const other = await s.layOut({options: {communities: 0, ...changed}, start: {}});
+    assert.equal(other.ok, false, JSON.stringify(changed));
+    assert.match(other.error, /clusters changed/);
+    await s.close();
+  }
+});
+
 test('a focus keeps its node in place across a lens switch', {skip: !engine}, async () => {
   const ids = graph.nodes.map(n => n.id);
   const lenses = {a: {groups: Object.fromEntries(ids.map((id, i) => [id, [`a${i % 2}`]]))}, b: {groups: Object.fromEntries(ids.map((id, i) => [id, [`b${i % 3}`]]))}};
