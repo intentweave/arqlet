@@ -15,6 +15,15 @@ Arqlet is a prototype: every release may change the API, the JSON protocol and t
   bound and never exact; no times). Requests without `continuation: true` are answered byte for byte as before (a test compares them). New: `arqlet_query_cypher::reach`,
   `arqlet_query_json::progress`, the key `continued` of `session.query` and the types `ContinueStep`, `ContinuedRows`, `QueryProgress` in `session.d.ts`; the e2e harness gets
   the host loop `queryContinued`. No performance is claimed: nothing was measured. **Upgrading:** nothing without the opt-in.
+- **The query executor reads the index's CSR rows in place** (#314, provisional). A defaulted method on `GraphStore`,
+  `edge_row(node, direction) -> Option<EdgeRow>` (a borrowed slice of edge ids plus the edge table), lets a store that
+  keeps prebuilt rows for `Out` and `In` say so; `ModelStore` does (the CSR of `ModelIndex`, which a patch already carries over), and
+  the executor then neither allocates its per-run cache for those directions nor copies the edges of each node it meets. `Both`
+  stays on the per-run cache (the merged row is made per run), and so does every other store (the defaults answer `None`). Rows,
+  their order, errors and the steps counted are unchanged (`crates/query-model/tests/csr.rs`: random graphs with parallel edges,
+  self-loops, cycles and unresolved edges, and after random patches, against the per-run cache and a fresh index). Measurements:
+  `benchmarks/results/query-csr-20261213.md` (instructions retired against main: anchored typed walks 17 to 31 % fewer, hub expansions 4 to 9 % fewer, the two-hop over all nodes 4 % fewer).
+  **Upgrading:** nothing for an implementer of `GraphStore`; a wrapper that forwards the seeks should forward `edge_row` as well.
 - **Open ends in layout and scene: the levels of `appearance.openEnds` (#447, ADR 0032 addendum A1, provisional).** The boolean
   becomes `"hidden"` (default, omitted: every default scene, snapshot and fingerprint is unchanged), `"unresolved"` and `"all"`
   (`true`, `false` and `null` are refused, with an error that names the three levels). `"unresolved"` draws the edges without a target and the edges to an id the graph does not have as a short
