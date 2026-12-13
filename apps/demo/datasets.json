@@ -39,5 +39,19 @@
     "nodes": 3000,
     "edges": 4529,
     "note": "Synthetic, not a real code base: a generated graph with the shape of a code index."
+  },
+  {
+    "id": "wikidata-physicists",
+    "title": "Physicists in Sommerfeld's academic family (Wikidata extract)",
+    "origin": "public data",
+    "use": "hero image only (not a tour step)",
+    "source": "Wikidata (https://www.wikidata.org/), property P184 doctoral advisor, people with the ancestor Arnold Sommerfeld (Q77078) through P184, both ends with more than 30 Wikipedia pages; fetched by apps/demo/fetch-wikidata.mjs (the SPARQL query is in that file), retrieved 2026-12-13",
+    "licence": "CC0 1.0 (Wikidata structured data)",
+    "committed": "apps/demo/data/wikidata-physicists.json",
+    "file": "wikidata-physicists.json",
+    "sha256": "c1f600dee5684d0a925425e134e3eb951059df03821164920f3471a149664753",
+    "nodes": 20,
+    "edges": 21,
+    "note": "The grouping of the edges into metro lines (buses) is computed by the fetch script and is not part of Wikidata."
   }
 ]

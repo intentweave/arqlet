@@ -1,9 +1,20 @@
-/* The demo page's styles. System fonts only. Provisional. */
+/* The demo page's styles. System fonts only. Light by default; dark by the system setting or the toggle (theme.js sets data-theme).
+   Provisional. */
 :root {
-  --bg: #12161d; --panel: #1a2029; --raised: #232b37; --text: #e8edf4; --muted: #aab4c3; --accent: #8cc4ff;
-  --control: #4a586b; --hit: #ffb347; --focus: #ffd866;
-  color-scheme: dark;
+  color-scheme: light dark;
+  --bg: light-dark(#f4f6f9, #12161d); --panel: light-dark(#ffffff, #1a2029); --raised: light-dark(#eceff4, #232b37);
+  --text: light-dark(#17202b, #e8edf4); --muted: light-dark(#4a5667, #aab4c3); --accent: light-dark(#0b57a4, #8cc4ff);
+  --control: light-dark(#6f7d90, #4a586b); --hit: light-dark(#8f4a00, #ffb347); --focus: light-dark(#6b3fd4, #ffd866);
+  --canvas: light-dark(#ffffff, #0d1117); --rule: light-dark(#d3d9e2, #2c3645); --pressed: light-dark(#dbe8f8, #2b3a4f);
+  --edge: light-dark(#5b6878, #8a95a5); --edge-soft: light-dark(rgba(23, 32, 43, .22), rgba(255, 255, 255, .18));
+  --stub: light-dark(#eef1f5, #0d1117); --member: light-dark(#dbe8f8, #2b3a4f); --member-line: light-dark(#0b57a4, #8cc4ff);
+  --stub-line: light-dark(#5b6878, #aab4c3);
+  --hero-ink: light-dark(#17202b, #e8edf4); --hero-muted: light-dark(#8592a3, #5b6878); --hero-station: light-dark(#ffffff, #12161d);
+  --hero-line-1: light-dark(#c4321f, #ff7b6b); --hero-line-2: light-dark(#0a6fb5, #5db4f5); --hero-line-3: light-dark(#1f7a3d, #5fd08a);
+  --hero-line-4: light-dark(#8a3ea8, #c58df0); --hero-line-5: light-dark(#a8650a, #f0b45a); --hero-line-6: light-dark(#0b7f86, #5fd0d6);
 }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 a { color: var(--accent); }
@@ -21,13 +32,13 @@ nav button { width: 100%; text-align: left; }
 button { font: inherit; padding: 5px 12px; border: 1px solid var(--control); border-radius: 6px; background: var(--raised); color: var(--text); cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: .5; cursor: default; }
-button[aria-current="step"], button[aria-pressed="true"] { border-color: var(--accent); background: #2b3a4f; }
+button[aria-current="step"], button[aria-pressed="true"] { border-color: var(--accent); background: var(--pressed); }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 #stage, aside { background: var(--panel); border-radius: 8px; padding: 14px 16px; min-width: 0; }
 .stage-head { display: flex; align-items: center; gap: 10px; }
 #controls { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 #controls:empty { display: none; }
-#view { background: #0d1117; border-radius: 6px; min-height: 120px; overflow: auto; max-height: 62vh; text-align: center; }
+#view { background: var(--canvas); border: 1px solid var(--rule); border-radius: 6px; min-height: 120px; overflow: auto; max-height: 62vh; text-align: center; }
 #view[aria-busy="true"] { opacity: .5; }
 #canvas { max-width: 100%; height: auto; max-height: 60vh; }
 #canvas .hit rect, #canvas .hit ellipse, #canvas .hit path, #canvas .hit circle { stroke: var(--hit); stroke-width: 3; }
@@ -46,3 +57,22 @@ code { font-size: 13px; }
 @media (min-width: 1001px) { #small-screen { display: none; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 [hidden] { display: none !important; }
+.title-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+h3 { margin: 16px 0 6px; font-size: 16px; }
+#hero { margin: 0; padding: 8px 24px 0; }
+#hero .hero-svg { display: block; width: 100%; max-width: 1300px; max-height: 70vh; height: auto; margin: 0 auto; background: var(--canvas); border: 1px solid var(--rule); border-radius: 8px; }
+#hero figcaption { max-width: 100ch; margin: 8px auto 0; color: var(--muted); font-size: 13px; }
+#about { padding: 8px 24px 8px; max-width: 110ch; }
+#about p { max-width: 90ch; }
+#capabilities { padding-left: 20px; margin: 4px 0; }
+#capabilities li { margin: 6px 0; max-width: 100ch; }
+.shown { font-weight: 600; }
+.shown.not { color: var(--muted); font-weight: 400; font-style: italic; }
+.tour-heading { padding: 8px 24px 4px; }
+#canvas .scope-edge { stroke: var(--edge); }
+#canvas .scope-arrow { fill: var(--edge); }
+#canvas .scope-member { fill: var(--member); stroke: var(--member-line); }
+#canvas .scope-stub { fill: var(--stub); stroke: var(--stub-line); }
+#canvas .scope-label, #canvas .overview-label { fill: var(--text); }
+#canvas .overview-edges { stroke: var(--edge-soft); }
+#canvas .overview-label { paint-order: stroke; stroke: var(--canvas); stroke-width: 2px; stroke-linejoin: round; }

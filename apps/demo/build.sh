@@ -5,3 +5,4 @@ cd "$(dirname "$0")/../.."
 cargo build -p arqlet-wasm --target wasm32-unknown-unknown --profile wasm-size --features query --locked
 node apps/demo/build.mjs
 node apps/demo/smoke.mjs
+node apps/demo/browser-walk.mjs

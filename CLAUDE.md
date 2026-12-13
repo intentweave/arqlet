@@ -21,7 +21,7 @@ Arqlet (formerly the working name Layerweave) is an incremental hierarchical gra
 - `crates/arqlet` and `packages/arqlet`: the published facades (crate and npm entry point). Packaging and release steps: `docs/releasing.md`; npm `prepack` runs `tools/npm-prepack.mjs` (licenses, WASM, bundled types).
 - `tools/intentweave-export`: standalone Node 24+ TypeScript exporter (`node --test`, no npm deps, not yet typechecked).
 - `apps/playground`: demo UI, loopback refinement backend (`server.py`), build script, and tests.
-- `apps/demo`: the public demo page (ADR 0047, provisional): a static, browser-only tour on the query-enabled WASM engine; the tour is data (`tour.json`), `sh apps/demo/build.sh` builds `generated/` (git-ignored) and runs `smoke.mjs`.
+- `apps/demo`: the public demo page (ADR 0047, provisional): a static, browser-only tour on the query-enabled WASM engine; the tour is data (`tour.json`), `sh apps/demo/build.sh` builds `generated/` (git-ignored) and runs `smoke.mjs` and the browser walk `browser-walk.mjs` (headless Chrome).
 - `docs/`: `specification.md` (product requirements and implementation status, in English), `architecture.md`, `roadmap.md`, `adr/`.
 - `benchmarks/README.md`: measurement plan only. No harness or results exist yet.
 - `exports/`, `apps/playground/generated/`, `target/`: generated, git-ignored. Don't commit them.
