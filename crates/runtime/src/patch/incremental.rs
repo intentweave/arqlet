@@ -68,6 +68,9 @@ pub(crate) struct Applied {
     pub edges_dropped: Vec<String>,
     /// The structure of `source`, for the options of the snapshot.
     pub structure: Arc<ViewStructure>,
+    /// Provisional (#580): what the patch added to the view, when it only appends nodes and edges and changes nodes' fields in a
+    /// view without communities: the projection of the result is made from the one of the revision before it.
+    pub delta: Option<super::project_delta::Delta>,
 }
 
 /// Provisional (#292): what `changeNodes` and `changeEdges` do to the structure, resolved against the source (by old index).
@@ -358,7 +361,37 @@ pub(crate) fn apply(
         .filter(|&e| dropped.get(e).copied().unwrap_or(false))
         .map(|e| s.edges[e].id.clone())
         .collect();
+    let plain = gone_count == 0
+        && dropped_count == 0
+        && patch.remove_edges.is_empty()
+        && patch.change_edges.is_empty()
+        && changes.parents.is_empty()
+        && changes.ends.is_empty()
+        && changes.links.is_empty()
+        && !touches_memberships
+        && Arc::ptr_eq(&structure.view, &structure.source);
+    let delta = plain.then(|| {
+        let first_new = |p: &Node| match p.parent_id.as_deref().and_then(|id| idx.node.get(id)) {
+            // A parent of the source that was not a container becomes one; a new parent is a new container.
+            Some(i) => i >= real_old || !idx.container[i],
+            None => p.parent_id.is_some(),
+        };
+        super::project_delta::Delta {
+            first_node: real_old,
+            nodes: patch.nodes.len(),
+            first_edge: edges_old,
+            changed: patch
+                .change_nodes
+                .iter()
+                .filter_map(|c| idx.node.get(c.id.as_str()))
+                .collect(),
+            base_revision: 0,
+            flips: patch.nodes.iter().any(first_new),
+            ids_by_content: true,
+        }
+    });
     Ok(Some(Applied {
+        delta,
         source: structure.source.clone(),
         omitted,
         removed,

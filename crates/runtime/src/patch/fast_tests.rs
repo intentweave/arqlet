@@ -842,3 +842,54 @@ fn a_changed_configuration_between_in_place_writes_gives_the_old_answer() {
         strip(marked.run_value(&json!({"op": "export"})))
     );
 }
+
+/// #580: consecutive patches beside the published revision (the `copy` path) derive each projection from the one the last
+/// kept, and answer as the whole-graph path does, for any kind of write (removals, moves and refusals fall back).
+fn copy_stream(communities: usize, seed: u64, steps: usize) {
+    let mut cur = start_with(communities, true);
+    let mut reference = start_with(communities, true);
+    let mut ids: Vec<String> = cur
+        .source_graph
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .map(|n| n.id.clone())
+        .collect();
+    let mut rng = Rng(seed);
+    let made = MADE.with(|m| m.get());
+    for step in 0..steps {
+        let patch = patch_of(write(&mut rng, &mut ids, step));
+        let (r, l) = (cur.revision, cur.layout_version);
+        match (
+            super::patch_snapshot(&cur, r, l, &patch),
+            patch_snapshot_whole(&reference, r, l, &patch),
+        ) {
+            (Ok(a), Ok(b)) => {
+                assert_eq!(
+                    serde_json::to_string(&a).unwrap(),
+                    serde_json::to_string(&b).unwrap(),
+                    "step {step}: the answers differ"
+                );
+                cur = a;
+                reference = b;
+            }
+            (Err(a), Err(b)) => assert_eq!(a, b, "step {step}"),
+            (a, b) => panic!("step {step}: one path refuses, the other does not: {a:?} {b:?}"),
+        }
+    }
+    // With communities the view is rebuilt (not the plain case): equal answers are all that is checked.
+    if communities == 0 {
+        assert!(
+            MADE.with(|m| m.get()) > made + 5,
+            "copy patches derived projections from the last one"
+        );
+    }
+}
+
+#[test]
+fn copy_patches_give_the_answers_of_the_whole_path() {
+    copy_stream(0, 7, 100);
+    copy_stream(0, 8, 100);
+    copy_stream(20, 11, 60);
+}

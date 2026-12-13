@@ -22,6 +22,9 @@ pub(crate) struct Delta {
     pub base_revision: u64,
     /// Whether a node that was not a container became one (or a new node is one): the collapsed set may then grow.
     pub flips: bool,
+    /// The patch was applied beside the published revision (`copy` writes): the snapshot it starts from is a copy, so the list of
+    /// collapsed ids is not found at the address the base recorded, and is compared with the base's set instead.
+    pub ids_by_content: bool,
 }
 
 /// Whether `base` is the projection of `snapshot` as the patch finds it (the same revision, layout version, source sizes and
@@ -37,7 +40,15 @@ pub(crate) fn continues(
         && base.source_nodes == delta.first_node
         && base.source_edges == delta.first_edge
         && base.ids_len == snapshot.collapsed_ids.len()
-        && base.ids_at == snapshot.collapsed_ids.as_ptr() as usize
+        && if delta.ids_by_content {
+            base.collapsed.len() == snapshot.collapsed_ids.len()
+                && snapshot
+                    .collapsed_ids
+                    .iter()
+                    .all(|id| base.collapsed.contains(id))
+        } else {
+            base.ids_at == snapshot.collapsed_ids.as_ptr() as usize
+        }
 }
 
 #[cfg(test)]

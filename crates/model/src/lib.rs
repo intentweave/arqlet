@@ -2660,6 +2660,14 @@ pub struct PatchCache {
     pub projection: Option<Projection>,
 }
 
+impl PatchCache {
+    /// Whether the counts (children, degrees, communities) are made. A cache that only carries the projection of a patch applied
+    /// beside the published revision (`projection` set, the rest empty) is not: a patch in place makes them first.
+    pub fn counts_made(&self) -> bool {
+        !self.children.is_empty()
+    }
+}
+
 /// Provisional (#249): a projection of a view as the layout took it (`View::projected`, its aggregate weights), with what it
 /// was made under.
 #[derive(Debug, Clone)]
