@@ -158,6 +158,8 @@ mod option_defaults;
 mod organic_forces;
 #[path = "overlaps.rs"]
 mod overlaps;
+#[path = "overlay_scene.rs"]
+mod overlay_scene;
 #[path = "overview.rs"]
 mod overview;
 #[path = "overview_355.rs"]
