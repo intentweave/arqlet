@@ -245,6 +245,18 @@ pub struct SceneRow {
     pub bounds: Rect,
 }
 
+/// Provisional (ADR 0049 section 3, display fields of a lens): the fields a request named for the kind of a node or route.
+/// `values` holds each field that is loaded (null where the store has no value for the element); `missing` lists those not loaded
+/// yet, which the answer demands. Omitted unless the request names fields for the element's kind.
+#[derive(Clone, Debug, Default, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SceneFields {
+    #[cfg_attr(feature = "ts", ts(type = "Record<string, unknown>"))]
+    pub values: BTreeMap<String, serde_json::Value>,
+    pub missing: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -270,6 +282,10 @@ pub struct SceneNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub hidden_count: Option<usize>,
+    /// Provisional (ADR 0049 section 3): the display fields the request named for this node's kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub fields: Option<SceneFields>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -298,6 +314,10 @@ pub struct SceneRoute {
     /// Edges this drawn route stands for (a bundle leader's members). Absent when the route is one edge.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<String>,
+    /// Provisional (ADR 0049 section 3): the display fields the request named for this edge's kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub fields: Option<SceneFields>,
 }
 
 /// How far a polyline route keeps from the nodes it passes (layout units).
@@ -437,6 +457,7 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
             rows,
             child_count: None,
             hidden_count: None,
+            fields: None,
         });
     }
 
@@ -559,6 +580,7 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
             invalid: conflicted.contains(route.id.as_str()),
             rounded: rounds,
             members: Vec::new(),
+            fields: None,
         });
     }
     // Bundle members are not drawn; their leader's route names them so a selection can show what it carries.
