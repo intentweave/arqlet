@@ -1,4 +1,5 @@
 //! Portable graph and resumable scene contract for the first prototype.
+pub mod binary;
 pub mod chunked;
 #[doc(hidden)]
 pub mod compact;
@@ -4684,6 +4685,37 @@ pub struct OverviewIntent {
     )]
     pub decisions: BTreeMap<String, Representation>,
 }
+/// Provisional (#731): a line of the overview that stands for more than one edge: `edge` is its index (entry `k` of `edges`),
+/// `edgeIds` the ids of the edges it stands for (in the graph's order) and `kinds` their kinds, each once, in order of first
+/// use; `count` is `edgeIds.len()`, the number of edges (`edgeWeight` of the line adds up what those edges stand for, so it differs when an edge itself has a weight).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewMergedEdge {
+    pub edge: u32,
+    pub edge_ids: Vec<String>,
+    pub kinds: Vec<String>,
+    pub count: u32,
+}
+
+/// The edges of the graph (indices into its resolved edges) that each line of an overview stands for: the first of each line,
+/// and for a line that merged edges all of them. Made by the stages that merge lines, read once at the end.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverviewEdgeOrigins {
+    pub first: Vec<u32>,
+    pub more: BTreeMap<u32, Vec<u32>>,
+}
+
+impl OverviewEdgeOrigins {
+    /// The edges the line `k` stands for.
+    pub fn members(&self, k: usize) -> Vec<u32> {
+        self.more
+            .get(&(k as u32))
+            .cloned()
+            .unwrap_or_else(|| vec![self.first[k]])
+    }
+}
+
 /// Provisional (ADR 0018): the answer of the `overview` operation, `{ok, overview}`. Arrays are indexed by node: the
 /// graph's nodes in input order, then the clusters the overview added (communities, satellite groups).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -4756,6 +4788,16 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub edge_ids: Option<Vec<String>>,
+    /// Provisional (#731), for an answer whose lines stand for several edges (`leafShape: "box"`, a `nodeBudget` cut): the
+    /// lines that do, each with the ids and kinds of the edges it stands for. Omitted when no line merges edges, so an answer
+    /// without parallel edges is as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub merged_edges: Option<Vec<OverviewMergedEdge>>,
+    /// Which of the graph's edges each line stands for while the answer is made (not serialized).
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub edge_origins: Option<OverviewEdgeOrigins>,
     /// Provisional (#236), for a request with `containerStats`: how well each container holds its edges, and the
     /// modularity at each depth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4833,6 +4875,39 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub hint: Option<OverviewHint>,
+    /// Provisional (ADR 0050, step 1, #657), when the request's lens has a `subgraph`: what its evaluation selected. The overview
+    /// holds the members and the edges among them only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub subgraph: Option<OverviewSubgraph>,
+}
+
+/// Provisional (ADR 0050, step 1, #657): the report of a lens's `subgraph` (`Overview::subgraph`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewSubgraph {
+    /// The hash of the expression in its canonical form: what the continuation token of a paged evaluation names.
+    pub q: String,
+    /// The members of the subgraph, and the edges among them, as the overview holds them (before any grouping).
+    pub members: u32,
+    pub edges: u32,
+    /// The `limit` of the rule, when it has one, apart from anything unloaded: a rule that cut leaves the members exact for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub bound: Option<OverviewSubgraphBound>,
+}
+
+/// Provisional (ADR 0050 section 5): `{limit, reached, left}` of a rule's `limit`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewSubgraphBound {
+    pub limit: u32,
+    /// Whether the expansion took `limit` members.
+    pub reached: bool,
+    /// The candidates of the level that the limit cut, which are not members.
+    pub left: u32,
 }
 
 /// Overviews with at least this many nodes (and no `nodeBudget`) carry an `OverviewHint` (#555, provisional).
@@ -5835,6 +5910,18 @@ pub struct LensDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub depth: Option<u32>,
+    /// Provisional (ADR 0050, step 1, #657): the subgraph the lens shows, a seed set and an expansion rule. Evaluated first; the
+    /// grouping and the rendering then see the members and the edges among them only. Read by the engine from the request's JSON
+    /// (`Overview::subgraph` reports it); `community` and `search` seeds and set operations are later steps and refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "ts",
+        ts(
+            optional,
+            type = "{ seeds: { subtree: string, depth?: number } | { query: string, params?: { [key in string]: unknown }, column?: string }, expand?: { hops?: number, direction?: \"out\" | \"in\" | \"both\", edgeTypes?: Array<string>, nodeKinds?: Array<string>, order?: { by: \"degree\" | { edgeProperty: \"weight\" }, dir: \"asc\" | \"desc\" }, limit?: number } }"
+        )
+    )]
+    pub subgraph: Option<serde_json::Value>,
 }
 
 /// Provisional (ADR 0034, #376): where a node is in the overview option `groups`: one path of steps (as before), or, for

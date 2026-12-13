@@ -6,6 +6,8 @@
 mod abstract_pipeline;
 #[path = "batch.rs"]
 mod batch;
+#[path = "binary_snapshot.rs"]
+mod binary_snapshot;
 #[path = "bookmark.rs"]
 mod bookmark;
 #[path = "bounded_import.rs"]
@@ -120,6 +122,8 @@ mod lens_expression;
 mod lens_fields;
 #[path = "lens_render.rs"]
 mod lens_render;
+#[path = "lens_subgraph.rs"]
+mod lens_subgraph;
 #[path = "lens_views.rs"]
 mod lens_views;
 #[path = "level_budget.rs"]
@@ -188,6 +192,8 @@ mod overview_index_carry;
 mod overview_leftovers;
 #[path = "overview_lenses.rs"]
 mod overview_lenses;
+#[path = "overview_merged_edges.rs"]
+mod overview_merged_edges;
 #[path = "overview_naming.rs"]
 mod overview_naming;
 #[path = "overview_parallel.rs"]
@@ -220,6 +226,8 @@ mod pinned_overlap;
 mod pins;
 #[path = "query.rs"]
 mod query;
+#[path = "query_continuation.rs"]
+mod query_continuation;
 #[path = "query_exists_bench.rs"]
 mod query_exists_bench;
 #[path = "query_shape_matrix.rs"]

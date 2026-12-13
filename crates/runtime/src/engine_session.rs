@@ -165,6 +165,17 @@ pub struct EngineSession {
     model_memo: Option<((u64, u64, u64, u64, bool, usize, u64), u64)>,
     /// A batch that a commit applied, kept (while the session has a cap) in case the commit is undone.
     spent_batch: Option<crate::batch::Batch>,
+    /// Provisional (ADR 0046, stage 1): the bytes beside a framed request (`run_framed`).
+    framed: Framed,
+}
+
+/// The buffer of a framed call: the snapshot file a `load` reads (already decoded and checked), and the one an `export` wrote.
+#[derive(Default)]
+struct Framed {
+    /// Set while `run_framed` runs; only then may `bytes: true` and `format: "binary"` be used.
+    active: bool,
+    decoded: Option<arqlet_model::binary::Decoded>,
+    out: Option<Vec<u8>>,
 }
 
 /// What a capped request puts back when it is refused after it ran (#590): the parts it changes that are shared or cheap to hold.
@@ -984,6 +995,69 @@ impl EngineSession {
             }
         }
         self.run_plain(input)
+    }
+
+    /// Provisional (ADR 0046, stage 1): `run` with bytes beside the request and bytes beside the answer. The request is JSON as
+    /// always; `{"op": "load", "bytes": true}` reads the snapshot file in `bytes`, `{"op": "export", "format": "binary"}` answers
+    /// `"bytes": true` and the file as the second part. A request that does not use the buffer is refused when it has one (a stray
+    /// buffer is never ignored). A file that is refused (`badBinary`, `unsupportedFormat`, `engineMismatch`, `tooLarge`) leaves the
+    /// session as it was.
+    pub fn run_framed(&mut self, request: &str, bytes: &[u8]) -> (String, Option<Vec<u8>>) {
+        let head: Value = serde_json::from_str(request).unwrap_or(Value::Null);
+        let loads = head["op"] == "load" && head["bytes"] == true;
+        if !bytes.is_empty() && !loads {
+            return (
+                json!({"ok": false, "error": "unexpectedBytes",
+                    "reason": "only {\"op\": \"load\", \"bytes\": true} takes a buffer"})
+                .to_string(),
+                None,
+            );
+        }
+        if loads {
+            if bytes.is_empty() {
+                return (
+                    json!({"ok": false, "error": "badBinary", "reason": "load with bytes: true needs the snapshot file"})
+                        .to_string(),
+                    None,
+                );
+            }
+            match self.read_snapshot_file(&head, bytes) {
+                Ok(decoded) => self.framed.decoded = Some(decoded),
+                Err(refusal) => return (refusal.to_string(), None),
+            }
+        }
+        self.framed.active = true;
+        let answer = self.run(request);
+        self.framed.active = false;
+        self.framed.decoded = None;
+        (answer, self.framed.out.take())
+    }
+
+    /// The snapshot file of a framed `load`, checked and decoded; `tooLarge` before the first column is decoded when the file's
+    /// own counts (a lower bound) already pass the session's cap (ADR 0046, section 5, step 2).
+    fn read_snapshot_file(
+        &mut self,
+        head: &Value,
+        bytes: &[u8],
+    ) -> Result<arqlet_model::binary::Decoded, Value> {
+        let mut limits = arqlet_model::binary::DecodeLimits::default();
+        if let Some(max) = head["maxFileBytes"].as_u64() {
+            limits.max_bytes = limits.max_bytes.min(max);
+        }
+        limits.verify_crc = head["verifyCrc"] != false;
+        // Without a cap of the session, a 32-bit build (WASM) still refuses a file whose counts claim more than its memory can hold.
+        let default_cap = cfg!(target_pointer_width = "32").then_some(1u64 << 31);
+        if let Some(cap) = self.max_bytes.or(default_cap) {
+            let claim = arqlet_model::binary::claimed(bytes, &limits)
+                .map_err(|e| crate::binary::refusal(&e))?;
+            let bound = crate::binary::claimed_model(&claim);
+            let held = self.model_total();
+            if bound > cap && bound > held {
+                return Err(crate::cap::refusal(bound, cap, held));
+            }
+        }
+        arqlet_model::binary::decode_snapshot(bytes, &limits)
+            .map_err(|e| crate::binary::refusal(&e))
     }
 
     fn run_plain(&mut self, input: &str) -> String {
@@ -2321,42 +2395,7 @@ impl EngineSession {
         if answer["ok"].as_bool() != Some(true) {
             return Err(answer);
         }
-        let columns = answer["columns"].as_array().cloned().unwrap_or_default();
-        let at = match column {
-            Some(c) => columns
-                .iter()
-                .position(|x| x.as_str() == Some(c))
-                .ok_or_else(|| refuse("scope", format!("the query has no column {c:?}")))?,
-            None if columns.len() == 1 => 0,
-            None => {
-                return Err(refuse(
-                    "scope",
-                    "the query returns several columns: name one with `column`".into(),
-                ))
-            }
-        };
-        // Every cell of the column is a node (or null, which seeds nothing): a column of values or of a mix is not a seed set.
-        let name = columns[at].as_str().unwrap_or_default();
-        let mut ids = std::collections::BTreeSet::new();
-        let mut others = 0usize;
-        for row in answer["rows"].as_array().into_iter().flatten() {
-            match (row[at]["node"].as_str(), row[at].is_null()) {
-                (Some(id), _) => {
-                    ids.insert(id.to_string());
-                }
-                (None, true) => {}
-                (None, false) => others += 1,
-            }
-        }
-        if others > 0 {
-            let what = if ids.is_empty() {
-                format!("the column {name:?} of the query holds no nodes")
-            } else {
-                format!("the column {name:?} of the query holds {others} cells that are not nodes among {} nodes", ids.len())
-            };
-            return Err(refuse("scope", what));
-        }
-        Ok(ids.into_iter().collect())
+        crate::scope::seed_ids_of_answer(&answer, column)
     }
 
     /// Provisional (#344, item 7): builds the property indexes the session was configured with (`index`), now. Nothing
@@ -2870,30 +2909,33 @@ impl EngineSession {
                 if v.get("keys").is_some() {
                     return Err("content keys needs nodeIds".into());
                 }
-                let mut answer = json!({"ok": true, "contentRevision": self.content.revision,
-                    "sequence": self.log.sequence, "nodes": self.content.side(true), "edges": self.content.side(false)});
-                // Provisional (#278): only a session that loads on demand has marks to hand over.
-                if let Some(loaded) = &self.content.loaded {
-                    answer["loaded"] = loaded.to_json();
-                }
-                // Provisional (#250): `marks: true` adds the counter of `keep`'s marks, which `load` takes as `nextMark`.
-                if v.get("marks").and_then(Value::as_bool) == Some(true) {
-                    answer["nextMark"] = json!(self.next_mark);
-                }
-                Ok(answer)
+                Ok(self.content_answer(v.get("marks").and_then(Value::as_bool) == Some(true)))
             }
             Some("load") => {
-                // A missing or null snapshot is a host's mistake (typically the answer of an `export` that was refused, or a
-                // client that had nothing to export): say so instead of a serde message about a struct.
-                if !v["snapshot"].is_object() {
-                    return Err(
-                        "load needs `snapshot`: the whole snapshot that `export` answered (it is missing or not an object; was the export refused?)"
-                            .into(),
-                    );
-                }
-                crate::scope::check_partial_shape(&v["snapshot"])?;
-                let mut snapshot: Snapshot =
-                    serde_json::from_value(v["snapshot"].clone()).map_err(|e| e.to_string())?;
+                // Provisional (ADR 0046, stage 1): `bytes: true` loads the snapshot file that came beside the request
+                // (`run_framed`); the file's content (`PAYL`), when it has one, stands for the request's `content`.
+                let binary = v["bytes"].as_bool() == Some(true);
+                let mut packed: Option<Value> = None;
+                let mut snapshot: Snapshot = if binary {
+                    let decoded = self.framed.decoded.take().ok_or(
+                        "load with bytes: true needs the snapshot file beside the request (a framed call)",
+                    )?;
+                    if let Some(text) = decoded.content {
+                        packed = Some(serde_json::from_slice(&text).map_err(|e| e.to_string())?);
+                    }
+                    decoded.snapshot
+                } else {
+                    // A missing or null snapshot is a host's mistake (typically the answer of an `export` that was refused, or a
+                    // client that had nothing to export): say so instead of a serde message about a struct.
+                    if !v["snapshot"].is_object() {
+                        return Err(
+                            "load needs `snapshot`: the whole snapshot that `export` answered (it is missing or not an object; was the export refused?)"
+                                .into(),
+                        );
+                    }
+                    crate::scope::check_partial_shape(&v["snapshot"])?;
+                    serde_json::from_value(v["snapshot"].clone()).map_err(|e| e.to_string())?
+                };
                 let source = match v.get("source").filter(|g| !g.is_null()) {
                     Some(g) => Some(
                         serde_json::from_value::<arqlet_model::Graph>(g.clone())
@@ -2904,7 +2946,10 @@ impl EngineSession {
                 attach_lean_source(&mut snapshot, source)?;
                 // Provisional (ADR 0023, R7): a recycled engine takes over the content as it was (with its revision) and
                 // the change log's number; the log's groups stay behind, so a replica behind that number resyncs.
-                let content = match v.get("content").filter(|c| !c.is_null()) {
+                let content = match packed
+                    .as_ref()
+                    .or(v.get("content").filter(|c| !c.is_null()))
+                {
                     Some(c) => Some(crate::content::Content::from_answer(c)?),
                     None => None,
                 };
@@ -2928,13 +2973,22 @@ impl EngineSession {
                 }
                 // Marks are never reused (#250): a session continued from a checkpoint takes the counter of the one it
                 // continues (`content` with `marks: true` gives it); the snapshots kept before are not carried.
-                if let Some(next) = v.get("nextMark").and_then(Value::as_u64) {
+                let from_file = |key: &str| packed.as_ref().and_then(|p| p[key].as_u64());
+                if let Some(next) = v
+                    .get("nextMark")
+                    .and_then(Value::as_u64)
+                    .or_else(|| from_file("nextMark"))
+                {
                     self.next_mark = self.next_mark.max(next);
                 }
                 if let Some(content) = content {
                     self.content = content;
                 }
-                match v.get("sequence").and_then(Value::as_u64) {
+                match v
+                    .get("sequence")
+                    .and_then(Value::as_u64)
+                    .or_else(|| from_file("sequence"))
+                {
                     Some(sequence) => self.log = crate::changes::ChangeLog::starting_at(sequence),
                     None => self.log.clear(),
                 }
@@ -4578,15 +4632,51 @@ impl EngineSession {
         }
     }
 
+    /// The answer of `content` for the whole session (`marks`: with the counter of `keep`'s marks, as `nextMark`).
+    fn content_answer(&self, marks: bool) -> Value {
+        let mut answer = json!({"ok": true, "contentRevision": self.content.revision,
+            "sequence": self.log.sequence, "nodes": self.content.side(true), "edges": self.content.side(false)});
+        // Provisional (#278): only a session that loads on demand has marks to hand over.
+        if let Some(loaded) = &self.content.loaded {
+            answer["loaded"] = loaded.to_json();
+        }
+        // Provisional (#250): `marks: true` adds the counter of `keep`'s marks, which `load` takes as `nextMark`.
+        if marks {
+            answer["nextMark"] = json!(self.next_mark);
+        }
+        answer
+    }
+
     /// `export`: the whole snapshot. With `omitSource` (provisional, #250) the source graph is left out and its digest
     /// (`sourceDigest`) is given, when the host says it holds that graph: without `haveDigest` it is trusted, with it the
     /// snapshot is lean only if the digest matches (`lean: true`), otherwise whole. A view of a bounded import (`sourceBounded`:
     /// the source graph is the selection, and `fullGraph` the whole graph, #349) is always whole, `fullGraph` included: the
     /// host cannot hold what the selection kept, and a lean snapshot of it would need a second digest and a second graph.
-    fn export(&self, v: &Value) -> Result<Value, String> {
+    fn export(&mut self, v: &Value) -> Result<Value, String> {
+        let (answer, bytes) = self.export_parts(v)?;
+        if bytes.is_some() {
+            self.framed.out = bytes;
+        }
+        Ok(answer)
+    }
+
+    /// `export` without touching the session: the answer, and the snapshot file when `format` is `binary` (provisional, ADR 0046
+    /// stage 1: the snapshot as a file, which goes beside the answer; `content: true` adds the session's content, `PAYL`, the
+    /// answer of `content` with the marks). The decisions of `omitSource` are the same for both forms.
+    fn export_parts(&self, v: &Value) -> Result<(Value, Option<Vec<u8>>), String> {
+        let binary = v["format"].as_str() == Some("binary");
+        if binary && !self.framed.active {
+            return Err(
+                "export with format binary answers bytes: make a framed call (run_framed, lw_session_run_framed, sessionRunFramed)"
+                    .into(),
+            );
+        }
+        if !binary && v.get("format").is_some_and(|f| f.as_str() != Some("json")) {
+            return Err("export format must be \"json\" or \"binary\"".into());
+        }
         // A scoped session hands its scope out inside the snapshot, so that a replica restored from it knows it is partial.
         let stamped;
-        let snapshot = match &self.partial {
+        let mut snapshot = match &self.partial {
             Some(partial) => {
                 let mut copy = self.current()?.clone();
                 copy.partial = Some(partial.clone());
@@ -4595,27 +4685,53 @@ impl EngineSession {
             }
             None => self.current()?,
         };
-        if v["omitSource"].as_bool() != Some(true) {
-            return Ok(json!({"ok": true, "snapshot": snapshot}));
+        // What the answer says besides the snapshot: `lean` and the digest of the source graph (`omitSource`, provisional, #250).
+        // Without `haveDigest` the host is trusted to hold the graph, with it the snapshot is lean only if the digest matches. A
+        // view of a bounded import (`sourceBounded`: the source graph is the selection, and `fullGraph` the whole graph, #349) is
+        // always whole, `fullGraph` included: the host cannot hold what the selection kept.
+        let mut extra: Option<(bool, Option<String>)> = None;
+        let lean_snapshot;
+        if v["omitSource"].as_bool() == Some(true) {
+            extra = Some((false, None));
+            if let Some(source) = snapshot.source_graph.as_deref() {
+                let digest = arqlet_model::source_digest(source);
+                let held = match v.get("haveDigest").and_then(Value::as_str) {
+                    Some(have) => have == digest,
+                    None => true,
+                };
+                if !held || snapshot.source_bounded.is_some() {
+                    extra = Some((false, Some(digest)));
+                } else {
+                    // The shared source graph and structure are not copied; the rest of the snapshot is the view's size.
+                    let mut lean = snapshot.clone();
+                    lean.source_graph = None;
+                    lean.source_digest = Some(digest.clone());
+                    lean_snapshot = lean;
+                    snapshot = &lean_snapshot;
+                    extra = Some((true, Some(digest)));
+                }
+            }
         }
-        let Some(source) = snapshot.source_graph.as_deref() else {
-            return Ok(json!({"ok": true, "snapshot": snapshot, "lean": false}));
-        };
-        let digest = arqlet_model::source_digest(source);
-        let held = match v.get("haveDigest").and_then(Value::as_str) {
-            Some(have) => have == digest,
-            None => true,
-        };
-        if !held || snapshot.source_bounded.is_some() {
-            return Ok(
-                json!({"ok": true, "snapshot": snapshot, "lean": false, "sourceDigest": digest}),
-            );
+        let mut answer = json!({"ok": true});
+        if let Some((lean, digest)) = extra {
+            answer["lean"] = json!(lean);
+            if let Some(digest) = digest {
+                answer["sourceDigest"] = json!(digest);
+            }
         }
-        // The shared source graph and structure are not copied; the rest of the snapshot is the view's size.
-        let mut lean = snapshot.clone();
-        lean.source_graph = None;
-        lean.source_digest = Some(digest.clone());
-        Ok(json!({"ok": true, "snapshot": lean, "lean": true, "sourceDigest": digest}))
+        if !binary {
+            answer["snapshot"] = serde_json::to_value(snapshot).map_err(|e| e.to_string())?;
+            return Ok((answer, None));
+        }
+        let content = (v["content"].as_bool() == Some(true))
+            .then(|| self.content_answer(true).to_string().into_bytes());
+        match arqlet_model::binary::encode_snapshot(snapshot, content.as_deref()) {
+            Ok(bytes) => {
+                answer["bytes"] = json!(true);
+                Ok((answer, Some(bytes)))
+            }
+            Err(e) => Ok((crate::binary::refusal(&e), None)),
+        }
     }
 
     /// Provisional (ADR 0049 addendum, #726): the operation `lens` of a session. Without `toggle` it draws the lens over the

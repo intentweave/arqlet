@@ -1,12 +1,14 @@
-// Query continuation in the store (ADR 0052, proposed, #651). The store side is tested now: the reference adapter's `continue` runs a
+// Query continuation in the store (ADR 0052, accepted; provisional). The store side: the reference adapter's `continue` runs a
 // "reach" step plan as one recursive SQL query, and its rows must equal `reachOracle`, a plain walk over the graph the store was loaded
-// from. The engine side (the demand answer `demand.continue`, `continued`, the checks of the token) is not built: its scenarios are
-// `test.todo`, with the request and the expected answer in ADR 0052 section 5.
+// from. The engine side (acceptance 6 to 13: the demand answer `demand.continue`, `continued`, the checks of the token, the progress
+// record) runs through the host loop `queryContinued` of host.mjs on a scope session; it needs an engine with the cargo feature `query`.
 //
 //   node --test examples/e2e-store/continuation.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {World} from './host.mjs';
+import {createSession} from '../../packages/engine-client/session.js';
+import {World, openEngine, queryCapable, queryContinued} from './host.mjs';
+import {byteOrder} from './adapter.mjs';
 import {GraphStore} from './store.mjs';
 import {SQL, MAX_HOPS} from './continuation.mjs';
 import {reachOracle} from './oracle.mjs';
@@ -156,16 +158,241 @@ test('the statements read indexes: no scan of a base table, no sort of one', () 
   } finally { store.close(); }
 });
 
-// ---- the engine's part (not built): requests and expected answers are in ADR 0052 section 5 ----
 
-const engineTodo = 'engine part of ADR 0052 not built (query demand `continue`, `continued`, token checks)';
-test.todo(`continuing a query: the engine answers demand.continue, the host's rows give the full-graph rows, blocks only for the rows (ADR 0052 acceptance 6; ${engineTodo})`);
-test.todo(`the same host without the capability, or with "unsupported": same rows by block loading, continuation.used false (acceptance 7; ${engineTodo})`);
-test.todo(`a continued token of an older revision answers stale, one of another query or plan is refused, neither changes the session (acceptance 8; ${engineTodo})`);
-test.todo(`a query outside the subset (-[*2..3]->, a path returned) demands blocks only, no continue (acceptance 9; ${engineTodo})`);
+// ---- the engine's part (ADR 0052 section 5, acceptance 6 to 13): the host's loop `queryContinued` over a scope session ----
+// The expected rows never come from the engine or the adapter: `reachOracle` (a plain walk over the graph the store was loaded from) for
+// the walks of the subset, and an enumeration of trails (`trailRows`) for the queries outside it.
 
-// The progress record (ADR 0052 section 6): what a UI shows without reading the internals of a demand.
-test.todo(`progress while blocks load: phase "blocks", reason "frontier", round and pending.blocks equal demandSize on each demand, "done" on the last; the same on native and WASM (acceptance 10; ${engineTodo})`);
-test.todo(`progress while the store continues: phase "store", reason "continuation", no pending.rows and no estimate; then blocks for the row ids and store as the store reported it (acceptance 11; ${engineTodo})`);
-test.todo(`progress of a page: reason "page", estimate {kind: "blocks", bound: "atLeast", exact: false} and never exact: true, no field holds a time (acceptance 12; ${engineTodo})`);
-test.todo(`progress without the capability: the same record with reason "frontier"; continuation.used false (acceptance 13; ${engineTodo})`);
+const engine = await openEngine({query: true});
+const canQuery = await queryCapable(engine);
+const requireQuery = process.env.E2E_REQUIRE_QUERY === '1';
+const queryReason = 'the engine has no operation `query` (needs the cargo feature `query`: sh apps/playground/build.sh builds arqlet-engine-query.wasm); E2E_REQUIRE_QUERY=1 makes this a failure';
+const skip = canQuery || requireQuery ? false : queryReason;
+
+const WALK = 'MATCH (a {id: $a})-[:calls*1..3]->(b) RETURN DISTINCT b.id ORDER BY b.id';
+
+const scenario = (name, body) => test(name, {skip}, async () => {
+  const world = fresh();
+  try { await body(world); } finally { world.close(); }
+});
+
+// A scope session with the anchors as its only members (the neighbours are stubs).
+async function openAt(world, anchors) {
+  const session = createSession(engine);
+  const opened = await session.openScopeWith({kind: 'neighbourhood', anchors, hops: 0}, world.storeLoader(), {revision: world.revision()});
+  assert.equal(opened.ok, true, JSON.stringify(opened).slice(0, 300));
+  return session;
+}
+
+const sorted = ids => [...new Set(ids)].sort(byteOrder);
+const walkRows = (world, anchor, {direction = 'out', types = ['calls'], hops = 3} = {}) =>
+  sorted(reachOracle(world.graph, {op: 'reach', from: [{id: anchor, level: 0}], direction, types, hops}).rows.map(r => r.id)).map(id => [id]);
+
+// The trails (no edge twice) of `calls` edges out of `anchor` with `min` to `max` edges: [end id, length] per trail, in the order of the engine's `ORDER BY`.
+function trailRows(world, anchor, min, max) {
+  const known = new Set(world.graph.nodes.map(n => n.id));
+  const out = new Map();
+  for (const e of world.graph.edges) if (e.kind === 'calls' && e.target !== null && known.has(e.target) && known.has(e.source)) out.set(e.source, [...out.get(e.source) ?? [], e]);
+  const rows = [];
+  const walk = (at, used, length) => {
+    if (length >= min) rows.push([at, length]);
+    if (length === max) return;
+    for (const e of out.get(at) ?? []) if (!used.has(e.id)) walk(e.target, new Set([...used, e.id]), length + 1);
+  };
+  walk(anchor, new Set(), 0);
+  return rows;
+}
+
+const asked = (world, from) => world.demands.slice(from).flatMap(d => d.blocks.flatMap(b => b.ids));
+
+scenario('acceptance 6: the engine answers demand.continue, the rows the store gives are the full graph\'s, blocks are loaded for the row ids only', async world => {
+  const anchor = world.landmarks.triangle[0];
+  const session = await openAt(world, [anchor]);
+  const members = (await session.exportSnapshot()).graph.nodes.map(n => n.id);
+  const before = world.demands.length;
+  const {answer, log} = await queryContinued(session, world, WALK, {params: {a: anchor}});
+  const expected = walkRows(world, anchor);
+  assert.ok(expected.length >= 3, 'the walk finds something');
+  assert.deepEqual(answer.rows, expected);
+  assert.equal(answer.completeness.complete, true);
+  // The demand named the plan and a token beside the blocks.
+  const first = log.answers[0].demand;
+  assert.deepEqual(first.continue.plan, {op: 'reach', from: [{id: anchor, level: 0}], direction: 'out', types: ['calls'], hops: 3});
+  assert.equal(first.continue.token.storeRevision, world.revision());
+  assert.ok(Array.isArray(first.blocks), 'the fallback stays');
+  // One continue; its rows are the oracle's; the blocks loaded afterwards are for the row ids only.
+  assert.equal(log.ran.length, 1);
+  const wanted = reachOracle(world.graph, first.continue.plan);
+  assert.deepEqual(log.ran[0].answer.rows, wanted.rows);
+  assert.deepEqual(log.ran[0].answer.ran, {statements: 1, levels: wanted.levels});
+  const rowIds = new Set(wanted.rows.map(r => r.id));
+  const loaded = asked(world, before);
+  assert.ok(loaded.length > 0 && loaded.every(id => rowIds.has(id)), `blocks for ${loaded} but rows ${[...rowIds]}`);
+  assert.deepEqual(loaded, sorted(loaded), 'each id once, sorted');
+  // The session's nodes are the anchor and its ancestors: within the rows, the anchor and their ancestors.
+  const parent = new Map(world.graph.nodes.map(n => [n.id, n.parentId]));
+  const allowed = new Set([...rowIds, anchor]);
+  for (const id of [...allowed]) for (let p = parent.get(id); p; p = parent.get(p)) allowed.add(p);
+  assert.ok(members.every(id => allowed.has(id)), 'the session holds no walked node');
+  assert.deepEqual(answer.continuation, {used: true});
+  await session.close();
+});
+
+scenario('acceptance 6: a walk against the direction, with an end label and a LIMIT, is lifted and equals the oracle', async world => {
+  const anchor = world.landmarks.triangle[1];
+  const session = await openAt(world, [anchor]);
+  const query = 'MATCH (a {id: $a})<-[:calls|uses*1..2]-(b:fn) RETURN DISTINCT b.id ORDER BY b.id';
+  const {answer, log} = await queryContinued(session, world, query, {params: {a: anchor}});
+  const plan = log.answers[0].demand.continue.plan;
+  assert.deepEqual([plan.direction, plan.types, plan.hops, plan.endKinds], ['in', ['calls', 'uses'], 2, ['fn']]);
+  assert.deepEqual(answer.rows, sorted(reachOracle(world.graph, plan).rows.map(r => r.id)).map(id => [id]));
+  await session.close();
+});
+
+scenario('acceptance 7: the same host without the capability (or with "unsupported") loads blocks and gets the same rows; continuation.used is false', async world => {
+  const anchor = world.landmarks.triangle[0];
+  const expected = walkRows(world, anchor);
+  for (const [what, host] of [['no capability', world], ['unsupported', Object.assign(Object.create(world), {adapter: {...world.adapter, continue: () => ({ok: false, error: 'unsupported', reason: 'this store walks nothing'})}})]]) {
+    const session = await openAt(world, [anchor]);
+    const {answer, log} = await queryContinued(session, host, WALK, {params: {a: anchor}, capability: what !== 'no capability'});
+    assert.deepEqual(answer.rows, expected, what);
+    assert.deepEqual(answer.continuation, {used: false, reason: 'blocks'}, what);
+    assert.ok(log.answers.slice(1, -1).every(a => a.demand.continue === undefined), 'the engine stops offering once the host chose blocks');
+    await session.close();
+  }
+});
+
+scenario('acceptance 8: a token of an older revision is stale, one of another query or plan is refused, neither changes the session', async world => {
+  const anchor = world.landmarks.triangle[0];
+  const session = await openAt(world, [anchor]);
+  const first = await session.query(WALK, {params: {a: anchor}, demand: {structure: true, continuation: true}, round: 0, storeRevision: world.revision()});
+  const {token, plan} = first.demand.continue;
+  const rows = world.adapter.continue(plan, {revision: world.revision()});
+  const continued = {token, rows: rows.rows, ran: rows.ran};
+  const ask = (query, c, params = {a: anchor}) => session.query(query, {params, demand: {structure: true, continuation: true}, round: 1, storeRevision: world.revision(), continued: c});
+  const before = JSON.parse(JSON.stringify(await session.exportSnapshot()));
+  assert.equal((await ask(WALK, continued)).error, 'demand', 'the right token is answered');
+  const stale = await ask(WALK, {...continued, token: {...token, storeRevision: world.revision() - 1}});
+  assert.deepEqual([stale.ok, stale.error, stale.storeRevision, stale.rows], [false, 'stale', world.revision(), undefined]);
+  const foreign = await ask('MATCH (a {id: $a})-[:calls*1..2]->(b) RETURN DISTINCT b.id', continued);
+  assert.equal(foreign.ok, false);
+  assert.match(foreign.error, /demand\.continued is of another query/);
+  const forged = await ask(WALK, {...continued, token: {...token, p: '0000000000000000'}});
+  assert.equal(forged.error, 'continuationMismatch');
+  const unordered = await ask(WALK, {...continued, rows: [...continued.rows].reverse()});
+  assert.equal(unordered.error, 'continuationMismatch');
+  assert.deepEqual(JSON.parse(JSON.stringify(await session.exportSnapshot())), before);
+  await session.close();
+});
+
+scenario('acceptance 8: a write between the plan and the rows makes the store answer stale; the host starts again at the new revision', async world => {
+  const anchor = world.landmarks.triangle[0];
+  const session = await openAt(world, [anchor]);
+  const old = world.revision();
+  const first = await session.query(WALK, {params: {a: anchor}, demand: {structure: true, continuation: true}, round: 0, storeRevision: old});
+  world.insertEdge({id: 'e-late', kind: 'calls', source: anchor, target: 'app'});
+  const answer = world.adapter.continue(first.demand.continue.plan, {revision: first.demand.continue.token.storeRevision});
+  assert.deepEqual(answer, {ok: false, error: 'stale', storeRevision: world.revision()});
+  // The session reads the old revision: the engine refuses the new one as stale, never merging.
+  const again = await session.query(WALK, {params: {a: anchor}, demand: {structure: true, continuation: true}, round: 0, storeRevision: world.revision()});
+  assert.equal(again.error, 'stale');
+  await session.close();
+});
+
+scenario('acceptance 9: a query outside the subset demands blocks only and is answered as before', async world => {
+  const anchor = world.landmarks.triangle[0];
+  const cases = [
+    ['a minimum above 1', 'MATCH (a {id: $a})-[:calls*2..3]->(b) RETURN DISTINCT b.id ORDER BY b.id',
+      sorted(trailRows(world, anchor, 2, 3).map(r => r[0])).map(id => [id])],
+    ['a path returned', 'MATCH p = (a {id: $a})-[:calls*1..3]->(b) RETURN b.id, length(p) AS n ORDER BY b.id, n',
+      trailRows(world, anchor, 1, 3).sort((x, y) => byteOrder(x[0], y[0]) || x[1] - y[1])],
+    ['one row per path', 'MATCH (a {id: $a})-[:calls*1..3]->(b) RETURN b.id ORDER BY b.id',
+      trailRows(world, anchor, 1, 3).map(r => [r[0]]).sort((x, y) => byteOrder(x[0], y[0]))],
+  ];
+  for (const [what, query, expected] of cases) {
+    const session = await openAt(world, [anchor]);
+    const {answer, log} = await queryContinued(session, world, query, {params: {a: anchor}});
+    assert.deepEqual(answer.rows, expected, what);
+    assert.equal(log.ran.length, 0, what);
+    assert.ok(log.answers.every(a => a.demand?.continue === undefined), what);
+    assert.deepEqual(answer.continuation, {used: false, reason: 'notLifted'}, what);
+    await session.close();
+  }
+});
+
+// The progress record (section 6): the same values on the native and the WASM engine are checked by tools/platform-parity.mjs.
+scenario('acceptance 10: progress while blocks load: phase, round and pending.blocks on each demand, done on the last', async world => {
+  const anchor = world.landmarks.triangle[0];
+  const session = await openAt(world, [anchor]);
+  const {answer, log} = await queryContinued(session, world, 'MATCH (a {id: $a})-[:calls*1..4]->(b) RETURN DISTINCT b.id ORDER BY b.id', {params: {a: anchor}, capability: false});
+  const demands = log.answers.filter(a => a.error === 'demand');
+  assert.ok(demands.length >= 2, 'needs two rounds of blocks');
+  demands.forEach((d, i) => {
+    assert.equal(d.progress.round, i + 1);
+    assert.equal(d.progress.pending.blocks, d.demandSize);
+    assert.equal(d.progress.pending.rows, undefined);
+    assert.equal(d.progress.estimate, undefined);
+    assert.equal(d.progress.phase, i === 0 ? 'store' : 'blocks', 'the first demand offers the store; the host that ignores it then loads blocks');
+    assert.equal(d.progress.reason, i === 0 ? 'continuation' : 'frontier');
+  });
+  assert.equal(answer.progress.phase, 'done');
+  assert.equal(answer.progress.reason, undefined);
+  assert.equal(answer.progress.round, demands.length);
+  // The same request twice gives the same record.
+  const again = await openAt(world, [anchor]);
+  const second = await queryContinued(again, world, 'MATCH (a {id: $a})-[:calls*1..4]->(b) RETURN DISTINCT b.id ORDER BY b.id', {params: {a: anchor}, capability: false});
+  assert.deepEqual(second.log.answers.map(a => a.progress), log.answers.map(a => a.progress));
+  await session.close(); await again.close();
+});
+
+scenario('acceptance 11: progress while the store continues: phase store, no pending.rows or estimate; then blocks for the row ids and the store\'s report', async world => {
+  const anchor = world.landmarks.triangle[0];
+  const session = await openAt(world, [anchor]);
+  const {answer, log} = await queryContinued(session, world, WALK, {params: {a: anchor}});
+  const [first, second] = log.answers;
+  assert.deepEqual(first.progress, {phase: 'store', reason: 'continuation', round: 1, pending: {blocks: first.demandSize}});
+  assert.equal(second.progress.phase, 'blocks');
+  assert.equal(second.progress.pending.blocks, second.demandSize);
+  assert.equal(second.progress.pending.rows, undefined);
+  assert.deepEqual(second.progress.store, log.ran[0].answer.ran);
+  assert.equal(answer.progress.phase, 'done');
+  assert.deepEqual(answer.progress.store, log.ran[0].answer.ran);
+  await session.close();
+});
+
+scenario('acceptance 12: progress of a page: reason page, estimate atLeast and never exact, no time', async world => {
+  const hub = world.landmarks.hub;
+  const session = await openAt(world, [hub]);
+  const answer = await session.query('MATCH (a {id: $a})-[*1..2]-(b) RETURN DISTINCT b.id ORDER BY b.id', {params: {a: hub},
+    demand: {structure: true, continuation: true, maxDemand: 10, onTooLarge: 'page'}, round: 0, storeRevision: world.revision()});
+  assert.equal(answer.error, 'demand');
+  const left = answer.demand.leftOut.ids.length;
+  assert.ok(left > 0);
+  assert.deepEqual(answer.progress, {phase: 'blocks', reason: 'page', round: 1, pending: {blocks: 10},
+    estimate: {kind: 'blocks', value: left, bound: 'atLeast', exact: false}});
+  assert.ok(!/"(ms|seconds|duration|rate|eta)/.test(JSON.stringify(answer.progress)), 'no field is a time');
+  await session.close();
+});
+
+scenario('acceptance 13: without the capability the record is the same and the path is told: continuation.used false', async world => {
+  const anchor = world.landmarks.triangle[0];
+  const withHost = await openAt(world, [anchor]);
+  const withoutHost = await openAt(world, [anchor]);
+  const a = await queryContinued(withHost, world, WALK, {params: {a: anchor}});
+  const b = await queryContinued(withoutHost, world, WALK, {params: {a: anchor}, capability: false});
+  assert.deepEqual(b.log.answers[0].progress, a.log.answers[0].progress, 'the first record is the same: the engine cannot know the host');
+  assert.deepEqual(b.answer.rows, a.answer.rows);
+  assert.equal(a.answer.continuation.used, true);
+  assert.equal(b.answer.continuation.used, false);
+  for (const later of b.log.answers.slice(1, -1)) assert.deepEqual([later.progress.phase, later.progress.reason], ['blocks', 'frontier']);
+  await withHost.close(); await withoutHost.close();
+});
+
+scenario('without the opt-in nothing changes: no continue, no progress, no continuation', async world => {
+  const anchor = world.landmarks.triangle[0];
+  const session = await openAt(world, [anchor]);
+  const plain = await session.query(WALK, {params: {a: anchor}, demand: {structure: true}, round: 0, storeRevision: world.revision()});
+  assert.equal(plain.error, 'demand');
+  assert.deepEqual([plain.demand.continue, plain.progress], [undefined, undefined]);
+  await session.close();
+});

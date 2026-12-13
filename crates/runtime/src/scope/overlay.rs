@@ -62,11 +62,13 @@ pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Over
         }
     }
     // A cursor or a left-out set of the first page (ADR 0044 addendum) is of the revision it was made at.
-    for key in ["leftOut", "after"] {
-        if let Some(r) = v["demand"][key]
-            .get("storeRevision")
-            .filter(|r| !r.is_null())
-        {
+    for token in [
+        &v["demand"]["leftOut"],
+        &v["demand"]["after"],
+        // The token of the rows the store gave for a walk (ADR 0052, provisional).
+        &v["continued"]["token"],
+    ] {
+        if let Some(r) = token.get("storeRevision").filter(|r| !r.is_null()) {
             if *r != p.store_revision {
                 return Err(stale(p, r));
             }

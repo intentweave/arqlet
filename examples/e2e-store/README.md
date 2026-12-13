@@ -46,6 +46,8 @@ fallback. CI runs it on the WASM engine that `build.sh` built.
   session with `payloadBudget`) from the JSON `properties`: a column is a key of the nodes or edges of some kinds or ids (`json_extract`, by the kind and id
   indexes), a row is every property of some ids, minus the keys the payload reserves. The answer is `{ok, revision, set, loaded}`, to be given to
   `session.payload`; a key with no value is left out of `set` and marked loaded, so the engine reads it as null. One transaction, and a stale revision is refused as for blocks.
+- `continuation.mjs` and `host.mjs`'s `queryContinued` (ADR 0052, provisional): the store's `continue` runs a "reach" step plan as one recursive query, and the host loop runs the engine's `demand.continue` in it
+  (`continuation.test.mjs`, acceptance 6 to 13, expected rows from `reachOracle`); a host without the capability loads blocks.
 - `host.mjs`: opens the engine; `World` keeps the graph the store was loaded from beside the store (writes go to both); `Pair` runs
   every step on two sessions of `@arqlet/engine-client`, one over the adapter and one over `referenceBlocks` on the whole graph,
   through `openScopeWith` and `expandScopeWith`, and compares the answers, the exported snapshot (members, edges, stubs, boundary,

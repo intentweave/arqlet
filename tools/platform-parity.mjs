@@ -24,6 +24,7 @@ import {createHash} from 'node:crypto';
 import {join} from 'node:path';
 import {createEngine} from '../packages/engine-client/wasm-client.js';
 import {loadNativeEngine} from '../packages/node/index.js';
+import {reachOracle} from '../examples/e2e-store/oracle.mjs';
 
 // Every child process gets a timeout (a hung native process once blocked a CI step for 35 minutes, #643): on expiry the
 // last printed line (the case before the hanging one) and the request's start are reported, and the run exits 1.
@@ -400,6 +401,11 @@ const changed = {
 requests.push(['overview with edge data', {op: 'overview', graph: changed, edgeData: true}]);
 // Leaves as boxes (#532, ADR 0034 section 14): the half diagonal as radius, merged parallel edges with counts, the same natively and in WASM.
 requests.push(['overview with boxes', {op: 'overview', graph: changed, leafShape: 'box'}]);
+// A line that merges parallel edges of different kinds names them (#731): `mergedEdges`, the same natively and in WASM.
+requests.push(['overview with boxes, parallel edges of two kinds named', {op: 'overview', leafShape: 'box', options: {communities: 0}, graph: {
+  nodes: ['a', 'b', 'c'].map(id => ({id, kind: 'fn', label: id})),
+  edges: [['p1', 'calls', 'a', 'b'], ['p2', 'imports', 'a', 'b'], ['p3', 'calls', 'a', 'b'], ['q', 'calls', 'b', 'a'], ['s1', 'calls', 'a', 'a'], ['s2', 'imports', 'a', 'a']]
+    .map(([id, kind, source, target]) => ({id, kind, source, target}))}}]);
 requests.push(['overview with boxes of another size, 4 threads', {op: 'overview', graph: changed, leafShape: 'box', options: {boxWidth: 60, boxHeight: 10}, threads: 4}]);
 requests.push(['overview with boxes, cut by a node budget', {op: 'overview', graph: changed, leafShape: 'box', nodeBudget: 300}]);
 // Level 3 (#532, ADR 0034 section 14, second step): boxes sized by rows, declared ports on their sides, edges attached to ports.
@@ -501,6 +507,15 @@ requests.push(
   ['overview with a lens cut to depth 1', {op: 'overview', graph: large, options: {communities: 0}, lenses: {deep: {groups: Object.fromEntries(leaves.map((n, i) => [n.id, [`d${i % 3}`, `e${i % 5}`]])), depth: 1}}, lens: 'deep'}],
   ['overview switching a lens with a focus', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified: {groups: identified}, chained: {groups: chained, options: {compressGroups: true}}}, lens: 'chained',
     start: {nodes: fromA, carry: true}, focus: leaves[0].id}],
+);
+// A lens with a subgraph (ADR 0050 step 1, #657, provisional): the members of a subtree seed and an ordered, bounded expansion
+// (the degree and the id order decide, so every platform takes the same members), then the same lens with a node-kind filter.
+const subgraphRoot = [...containers].find(c => typeof c === 'string');
+requests.push(
+  ['overview with a lens over a subgraph', {op: 'overview', graph: large, options: {communities: 0}, lens: 'sub',
+    lenses: {sub: {subgraph: {seeds: {subtree: subgraphRoot}, expand: {hops: 2, order: {by: 'degree', dir: 'desc'}, limit: 40}}}}}],
+  ['overview with a lens over a subgraph by node kind', {op: 'overview', graph: large, options: {communities: 0}, lens: 'sub',
+    lenses: {sub: {subgraph: {seeds: {subtree: subgraphRoot, depth: 1}, expand: {hops: 1, nodeKinds: [leaves[0].kind]}}}}}],
 );
 // Multiple membership (#376): every third leaf is also in a second group, drawn as a reference.
 const shared = Object.fromEntries(leaves.map((n, i) => [n.id, i % 3 === 0 ? [[`s${i % 2}`], [`s${(i + 1) % 2}`, 'x']] : [`s${i % 2}`]]));
@@ -818,6 +833,54 @@ let scopeDiffer = 0;
     }
     wasmText.close(probe);
   }
+  // ADR 0052 (provisional), query continuation and the progress record: the same walk with `continuation: true`, driven by a probe
+  // session: the first demand with its plan and token, the rows a store gives (a plain walk, `reachOracle`), the demand for the row
+  // ids, the answer; a token of another revision and of another plan, rows out of order; and the host that loads blocks instead.
+  // Every answer carries `progress`, so the records must be the same bytes in every engine.
+  const walkRequests = [];
+  {
+    const probe = wasmText.open();
+    wasmText.session(probe, JSON.stringify({op: 'openScope', open: true, scope, revision: 1, blocks, round: 3}));
+    const drive = request => {
+      walkRequests.push(request);
+      return JSON.parse(wasmText.session(probe, JSON.stringify(request)));
+    };
+    const referenceOf = demands => nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands}).blocks;
+    const opt = {structure: true, continuation: true};
+    const first = drive({...pageQuery, demand: opt, round: 0});
+    if (first.error !== 'demand' || first.demand.continue?.plan?.op !== 'reach') {
+      scopeDiffer++;
+      console.error(`scope session: the walk was not offered to the store (${pageStub}): ${JSON.stringify(first).slice(0, 300)}`);
+    } else {
+      const {token, plan} = first.demand.continue;
+      const walked = reachOracle(base, plan);
+      const continued = {token, rows: walked.rows, ran: {statements: 1, levels: walked.levels}};
+      let answer = drive({...pageQuery, demand: opt, round: 1, continued});
+      let loaded = [];
+      for (let round = 2; round < 8 && answer.error === 'demand'; round++) {
+        loaded = [...loaded, ...referenceOf(answer.demand.blocks)];
+        answer = drive({...pageQuery, demand: opt, blocks: loaded, round, continued});
+      }
+      if (answer.ok !== true || answer.continuation?.used !== true || answer.progress?.phase !== 'done') {
+        scopeDiffer++;
+        console.error(`scope session: the continued walk did not answer (${pageStub}): ${JSON.stringify(answer).slice(0, 300)}`);
+      }
+      drive({...pageQuery, demand: opt, round: 1, continued: {...continued, token: {...token, storeRevision: 2}}});
+      drive({...pageQuery, demand: opt, round: 1, continued: {...continued, token: {...token, p: '0000000000000000'}}});
+      drive({...pageQuery, demand: opt, round: 1, continued: {...continued, rows: [...continued.rows].reverse()}});
+      // The host without the capability: the blocks of every demand, the record of each.
+      let plain = drive({...pageQuery, demand: opt, round: 0});
+      let blocksOnly = [];
+      for (let round = 1; round < 12 && plain.error === 'demand'; round++) {
+        blocksOnly = [...blocksOnly, ...referenceOf(plain.demand.blocks)];
+        plain = drive({...pageQuery, demand: opt, blocks: blocksOnly, round});
+      }
+      // A paged demand of a walk the store cannot run: the record of a page.
+      drive({op: 'query', query: `MATCH (n {id: '${pageStub}'})-[*1..2]-(m) RETURN DISTINCT m.id ORDER BY m.id`, storeRevision: 1,
+        demand: {...opt, maxDemand: 1, onTooLarge: 'page'}, round: 0});
+    }
+    wasmText.close(probe);
+  }
   {
     const cut = pageAnswers.some(a => a.demand?.leftOut?.ids?.length > 0);
     const marked = pageAnswers.find(a => a.ok === true && a.completeness?.complete === false);
@@ -840,6 +903,7 @@ let scopeDiffer = 0;
     {...frontierQuery, blocks: stubBlocks, round: 1},
     {...frontierQuery, blocks: stubBlocks.map(b => ({...b, revision: 2})), round: 1},
     ...pageRequests,
+    ...walkRequests,
     {op: 'find', query: anchor, storeRevision: 2},
     {op: 'patch', patch: {removeNodes: [anchor]}, expectedRevision: 0},
     {op: 'batch', action: 'begin'},
@@ -1759,5 +1823,41 @@ let fieldsDiffer = 0;
   const hash = createHash('sha256').update(texts.map((t, i) => script[i].op === 'memory' ? JSON.stringify(JSON.parse(t).payload) : t).join('\n')).digest('hex').slice(0, 16);
   console.log(`${fieldsDiffer ? 'DIFFERENT' : 'same     '} display fields (${script.length} requests, ${missingFirst} fields missing at first)${digest ? `  ${hash}` : ''}`);
 }
+// The binary snapshot (ADR 0046, stage 1, provisional): the file `export` writes is the same bytes in the WASM engine and in the native
+// Node module (with --node), and loading it gives the JSON export it came from. The native `layout-command` has no framed mode yet.
+let binaryDiffer = 0;
+{
+  for (const [name, file, extra] of [['small', 'examples/fixtures/small.json', {}], ['cloud', 'benchmarks/datasets/cloud-architecture.json', {content: true}]]) {
+    const base = graph(file);
+    const importRequest = {op: 'import', graph: base, limit: 400, scene: false};
+    const wasmSession = run.openSession();
+    wasmSession.run(importRequest);
+    if (extra.content) wasmSession.run({op: 'payload', set: {nodes: {[base.nodes[0].id]: {loc: 3, note: 'ä'}}, edges: {}}});
+    const json = JSON.stringify(wasmSession.run({op: 'export'}));
+    const exported = wasmSession.runFramed({op: 'export', format: 'binary', ...extra});
+    const wasmBytes = Buffer.from(exported.bytes);
+    const again = run.openSession();
+    const loaded = again.runFramed({op: 'load', bytes: true, scene: false}, exported.bytes);
+    const restored = JSON.stringify(again.run({op: 'export'}));
+    let verdict = loaded.answer.ok && restored === json ? '' : ' (WASM: the loaded file does not export the same JSON)';
+    if (node) {
+      const session = await node.openSession();
+      await session.run(importRequest);
+      if (extra.content) await session.run({op: 'payload', set: {nodes: {[base.nodes[0].id]: {loc: 3, note: 'ä'}}, edges: {}}});
+      const viaNode = await session.framed({op: 'export', format: 'binary', ...extra});
+      if (!viaNode.bytes || !wasmBytes.equals(Buffer.from(viaNode.bytes))) verdict += ' (native Node module and WASM write different bytes)';
+      const other = await node.openSession();
+      const nodeLoaded = await other.framed({op: 'load', bytes: true, scene: false}, wasmBytes);
+      if (!nodeLoaded.answer.ok || JSON.stringify(await other.run({op: 'export'})) !== json) verdict += ' (native Node module: the WASM file does not load to the same JSON)';
+      await session.close();
+      await other.close();
+    }
+    if (verdict) { binaryDiffer++; console.error(`binary snapshot ${name}:${verdict}`); }
+    const hash = createHash('sha256').update(wasmBytes).digest('hex').slice(0, 16);
+    console.log(`${verdict ? 'DIFFERENT' : 'same     '} binary snapshot ${name} (${wasmBytes.length} bytes)${digest ? `  ${hash}` : ''}`);
+    wasmSession.close();
+    again.close();
+  }
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer ? 1 : 0);

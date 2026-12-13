@@ -7,12 +7,14 @@ import type { OverviewCut } from "./OverviewCut";
 import type { OverviewFill } from "./OverviewFill";
 import type { OverviewHint } from "./OverviewHint";
 import type { OverviewIgnoredCounts } from "./OverviewIgnoredCounts";
+import type { OverviewMergedEdge } from "./OverviewMergedEdge";
 import type { OverviewMovement } from "./OverviewMovement";
 import type { OverviewPorts } from "./OverviewPorts";
 import type { OverviewPurity } from "./OverviewPurity";
 import type { OverviewReferences } from "./OverviewReferences";
 import type { OverviewRepresentation } from "./OverviewRepresentation";
 import type { OverviewStats } from "./OverviewStats";
+import type { OverviewSubgraph } from "./OverviewSubgraph";
 import type { OverviewVersion } from "./OverviewVersion";
 import type { OverviewWork } from "./OverviewWork";
 
@@ -98,6 +100,12 @@ edgeWeight?: number[],
  */
 edgeIds?: Array<string>,
 /**
+ * Provisional (#731), for an answer whose lines stand for several edges (`leafShape: "box"`, a `nodeBudget` cut): the
+ * lines that do, each with the ids and kinds of the edges it stands for. Omitted when no line merges edges, so an answer
+ * without parallel edges is as before.
+ */
+mergedEdges?: Array<OverviewMergedEdge>,
+/**
  * Provisional (#236), for a request with `containerStats`: how well each container holds its edges, and the
  * modularity at each depth.
  */
@@ -173,4 +181,9 @@ version?: OverviewVersion,
  * that a budget would give a first picture much sooner (the time of an overview grows with its node count). The answer itself is
  * the same as without the hint; no default changes.
  */
-hint?: OverviewHint, };
+hint?: OverviewHint,
+/**
+ * Provisional (ADR 0050, step 1, #657), when the request's lens has a `subgraph`: what its evaluation selected. The overview
+ * holds the members and the edges among them only.
+ */
+subgraph?: OverviewSubgraph, };
