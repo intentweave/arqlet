@@ -1,15 +1,18 @@
-//! #314: the executor reads the index's CSR rows in place (`GraphStore::edge_row_len` / `edge_at`) instead of copying the
+//! #314: the executor reads the index's CSR rows in place (`GraphStore::edge_row`) instead of copying the
 //! edges of each node it meets into a per-run cache. The answers must not change: rows, their order, the error class and the
 //! steps counted. Every query runs over seeded random graphs (parallel edges, self-loops, cycles, unresolved edges) and over
 //! graphs after random patches (an index carried over each patch, its overlay rows included) three ways: the rows read in
 //! place, the same store with the rows hidden (the per-run cache, what the executor did before), and a store with an index
-//! built from scratch for the patched graph.
+//! built from scratch for the patched graph. The rows are also checked against an oracle computed from the raw graph JSON, and
+//! the frontier of a partial graph (open ends) read through `Watching` is the same with either adjacency.
 use arqlet_model::{Graph, GraphPatch};
+use arqlet_query::demand::Watching;
 use arqlet_query::{
-    execute_counted, Direction, EdgeId, EdgeRef, GraphStore, Limits, NodeId, Value,
+    execute_counted, execute_frontier, Direction, EdgeId, EdgeRef, GraphStore, Limits, NodeId,
+    Value,
 };
 use arqlet_query_cypher::lower;
-use arqlet_query_model::{ModelIndex, ModelStore, Payload};
+use arqlet_query_model::{Applied, ModelIndex, ModelStore, Payload};
 use serde_json::{json, Value as J};
 use std::collections::BTreeMap;
 
@@ -38,6 +41,9 @@ impl GraphStore for Cached<'_> {
     fn edges_of(&self, node: NodeId, direction: Direction) -> Vec<EdgeRef> {
         self.0.edges_of(node, direction)
     }
+    fn open_end(&self, node: NodeId, direction: Direction) -> bool {
+        self.0.open_end(node, direction)
+    }
 }
 
 /// The same, with the rows of the inner store read in place.
@@ -64,6 +70,9 @@ impl GraphStore for InPlace<'_> {
     }
     fn edges_of(&self, node: NodeId, direction: Direction) -> Vec<EdgeRef> {
         self.0.edges_of(node, direction)
+    }
+    fn open_end(&self, node: NodeId, direction: Direction) -> bool {
+        self.0.open_end(node, direction)
     }
     fn edge_row(&self, node: NodeId, direction: Direction) -> Option<arqlet_query::EdgeRow<'_>> {
         self.0.edge_row(node, direction)
@@ -172,6 +181,53 @@ fn compare(graph: &Graph, index: &ModelIndex, fresh: &ModelIndex, what: &str) ->
     answered
 }
 
+/// The rows of every node, computed from the raw graph JSON without the index: the store holds the edges whose source and
+/// target are nodes, numbered in graph order; a row lists them in ascending number with the node at the far end.
+type Rows = Vec<Vec<(u32, u32)>>;
+
+fn oracle(json: &J) -> (Rows, Rows) {
+    let ids: Vec<&str> = json["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    let at = |id: &str| ids.iter().position(|n| *n == id).map(|p| p as u32);
+    let mut out: Rows = vec![Vec::new(); ids.len()];
+    let mut incoming: Rows = vec![Vec::new(); ids.len()];
+    let mut number = 0u32;
+    for e in json["edges"].as_array().unwrap() {
+        let ends = (
+            e["source"].as_str().and_then(at),
+            e["target"].as_str().and_then(at),
+        );
+        if let (Some(s), Some(t)) = ends {
+            out[s as usize].push((number, t));
+            incoming[t as usize].push((number, s));
+            number += 1;
+        }
+    }
+    (out, incoming)
+}
+
+/// `edge_row` of every node and direction is the oracle's rows; `edges_of` lists the same for `Out` and `In`.
+fn check_rows(store: &ModelStore<'_, Graph>, json: &J, what: &str) {
+    let (out, incoming) = oracle(json);
+    assert_eq!(store.node_count(), out.len(), "{what}");
+    for n in 0..out.len() {
+        for (d, want) in [(Direction::Out, &out[n]), (Direction::In, &incoming[n])] {
+            let row = store.edge_row(NodeId(n as u32), d).unwrap();
+            let got: Vec<(u32, u32)> = (0..row.len())
+                .map(|k| {
+                    let e = row.get(k);
+                    (e.edge.0, e.other.0)
+                })
+                .collect();
+            assert_eq!(&got, want, "{what}: node {n} {d:?}");
+        }
+    }
+}
+
 #[test]
 fn rows_read_in_place_give_the_answers_of_the_per_run_cache() {
     let mut answered = 0;
@@ -180,8 +236,14 @@ fn rows_read_in_place_give_the_answers_of_the_per_run_cache() {
             continue; // no node to anchor on; the empty graph is in the other tests
         }
         let json = random_graph(seed, n, edges);
-        let graph: Graph = serde_json::from_value(json).unwrap();
+        let graph: Graph = serde_json::from_value(json.clone()).unwrap();
         let index = ModelIndex::new(&graph);
+        let payload = Payload::default();
+        check_rows(
+            &ModelStore::with_index(&graph, &index, &payload, 0),
+            &json,
+            &format!("seed {seed}"),
+        );
         answered += compare(&graph, &index, &index, &format!("seed {seed}"));
     }
     assert!(answered > 80, "only {answered} queries gave rows");
@@ -195,6 +257,31 @@ fn patches(graph: &J, rng: &mut u64, serial: &mut usize) -> J {
         .unwrap()
         .iter()
         .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect();
+    // Removals first (nodes with the edges at them, edges), then everything else picks among what stays.
+    let mut gone_nodes: Vec<String> = Vec::new();
+    let mut gone_edges: Vec<String> = Vec::new();
+    if nodes.len() > 10 {
+        for _ in 0..next(rng) % 3 {
+            let id = nodes[next(rng) as usize % nodes.len()].clone();
+            if !gone_nodes.contains(&id) {
+                gone_nodes.push(id);
+            }
+        }
+        let all = graph["edges"].as_array().unwrap();
+        for _ in 0..next(rng) % 4 {
+            let id = all[next(rng) as usize % all.len()]["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            if !gone_edges.contains(&id) {
+                gone_edges.push(id);
+            }
+        }
+    }
+    let nodes: Vec<String> = nodes
+        .into_iter()
+        .filter(|n| !gone_nodes.contains(n))
         .collect();
     let pick = |rng: &mut u64| nodes[next(rng) as usize % nodes.len()].clone();
     *serial += 1;
@@ -222,11 +309,20 @@ fn patches(graph: &J, rng: &mut u64, serial: &mut usize) -> J {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|e| e["target"].as_str().is_some_and(|t| t != "ghost"))
+        .filter(|e| {
+            let end = |k: &str| e[k].as_str().unwrap().to_string();
+            e["target"].as_str().is_some_and(|t| t != "ghost")
+                && !gone_edges.contains(&end("id"))
+                && !gone_nodes.contains(&end("source"))
+                && !gone_nodes.contains(&end("target"))
+        })
         .collect();
     let mut changes = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for _ in 0..1 + next(rng) % 3 {
+        if moved.is_empty() {
+            break;
+        }
         let e = moved[next(rng) as usize % moved.len()];
         let id = e["id"].as_str().unwrap().to_string();
         if !seen.insert(id.clone()) {
@@ -243,13 +339,13 @@ fn patches(graph: &J, rng: &mut u64, serial: &mut usize) -> J {
         }
         changes.push(c);
     }
-    json!({"nodes": [{"id": fresh, "kind": "k1", "label": "x"}], "edges": edges, "changeEdges": changes})
+    json!({"nodes": [{"id": fresh, "kind": "k1", "label": "x"}], "edges": edges, "changeEdges": changes,
+        "removeNodes": gone_nodes, "removeEdges": gone_edges})
 }
 
 fn applied(graph: &J, patch: &J) -> J {
     let mut nodes = graph["nodes"].as_array().unwrap().clone();
     let mut edges = graph["edges"].as_array().unwrap().clone();
-    nodes.extend(patch["nodes"].as_array().unwrap().iter().cloned());
     for c in patch["changeEdges"].as_array().unwrap() {
         let e = edges.iter_mut().find(|e| e["id"] == c["id"]).unwrap();
         for k in ["source", "target"] {
@@ -258,6 +354,15 @@ fn applied(graph: &J, patch: &J) -> J {
             }
         }
     }
+    let names = |key: &str| -> Vec<J> { patch[key].as_array().unwrap().clone() };
+    let (gone_nodes, gone_edges) = (names("removeNodes"), names("removeEdges"));
+    nodes.retain(|n| !gone_nodes.contains(&n["id"]));
+    edges.retain(|e| {
+        !gone_edges.contains(&e["id"])
+            && !gone_nodes.contains(&e["source"])
+            && !gone_nodes.contains(&e["target"])
+    });
+    nodes.extend(patch["nodes"].as_array().unwrap().iter().cloned());
     edges.extend(patch["edges"].as_array().unwrap().iter().cloned());
     json!({"nodes": nodes, "edges": edges})
 }
@@ -265,7 +370,7 @@ fn applied(graph: &J, patch: &J) -> J {
 #[test]
 fn rows_of_an_index_carried_over_patches_give_the_answers_of_the_per_run_cache() {
     let mut answered = 0;
-    let mut carried = 0;
+    let (mut carried, mut compacted, mut overlay) = (0, 0, 0);
     let mut serial = 0;
     for seed in 0..12u64 {
         let mut rng = 500 + seed;
@@ -279,10 +384,24 @@ fn rows_of_an_index_carried_over_patches_give_the_answers_of_the_per_run_cache()
             let next: Box<Graph> = Box::new(serde_json::from_value(next_json.clone()).unwrap());
             let parsed: GraphPatch = serde_json::from_value(patch).unwrap();
             match index.apply_patch(&graph, &next, &parsed) {
-                Ok(_) => carried += 1,
+                Ok(how) => {
+                    carried += 1;
+                    match how {
+                        Applied::Compacted => compacted += 1,
+                        Applied::Overlay => overlay += 1,
+                    }
+                }
                 Err(_) => index = ModelIndex::new(&next),
             }
             let fresh = ModelIndex::new(&next);
+            let payload = Payload::default();
+            for (name, i) in [("carried", &index), ("fresh", &fresh)] {
+                check_rows(
+                    &ModelStore::with_index(&next, i, &payload, 0),
+                    &next_json,
+                    &format!("seed {seed} step {step} ({name})"),
+                );
+            }
             answered += compare(&next, &index, &fresh, &format!("seed {seed} step {step}"));
             json = next_json;
             graph = next;
@@ -292,6 +411,10 @@ fn rows_of_an_index_carried_over_patches_give_the_answers_of_the_per_run_cache()
     assert!(
         carried > 40,
         "only {carried} of 72 patches were carried over"
+    );
+    assert!(
+        compacted > 0 && overlay > 0,
+        "compacted {compacted}, overlay {overlay}: both ways of keeping the rows must be met"
     );
 }
 
@@ -321,4 +444,52 @@ fn a_self_loop_and_parallel_edges_are_in_the_rows_of_both_directions_once() {
     );
     assert_eq!(row(Direction::In).len(), 1);
     assert!(store.edge_row(NodeId(0), Direction::Both).is_none());
+}
+
+/// A partial graph: some nodes are open ends (the store holds them as stubs whose edges are not all loaded). The executor
+/// records every node it reads through an open end, also one it reads again, so the frontier a host gets must be the same
+/// whether the rows are read in place or from the per-run cache, directly and through `Watching`.
+#[test]
+fn the_frontier_of_open_ends_is_the_same_in_place_and_from_the_cache() {
+    let mut nonempty = 0;
+    for (seed, n, edges) in [(11, 8, 30), (12, 20, 90), (13, 40, 200)] {
+        let json = random_graph(seed, n, edges);
+        let graph: Graph = serde_json::from_value(json).unwrap();
+        let payload = Payload::default();
+        let open: std::collections::BTreeSet<String> =
+            (0..n).step_by(3).map(|i| format!("n{i}")).collect();
+        let store = ModelStore::new(&graph, &payload).with_open_ends(&open);
+        let (cached, in_place) = (Cached(&store), InPlace(&store));
+        let known = |_: NodeId, _: &str| true;
+        let known_edge = |_: EdgeId, _: &str| true;
+        let (watch_cached, watch_in_place) = (
+            Watching::new(&cached, &known, &known_edge),
+            Watching::new(&in_place, &known, &known_edge),
+        );
+        for q in queries(n) {
+            let plan = lower(&q).unwrap();
+            let limits = Limits::default();
+            let run = |s: &dyn GraphStore| {
+                let (result, steps, frontier) =
+                    execute_frontier(&plan, s, &BTreeMap::new(), limits, false);
+                let shown = match result {
+                    Ok((set, _, _)) => format!("{:?}", set.rows),
+                    Err(e) => format!("{:?}", e.class),
+                };
+                (shown, steps, frontier)
+            };
+            let want = run(&cached);
+            assert_eq!(run(&in_place), want, "seed {seed}: {q}");
+            assert_eq!(run(&watch_cached), want, "seed {seed} (Watching): {q}");
+            assert_eq!(
+                run(&watch_in_place),
+                want,
+                "seed {seed} (Watching, in place): {q}"
+            );
+            if !want.2.is_empty() {
+                nonempty += 1;
+            }
+        }
+    }
+    assert!(nonempty > 20, "only {nonempty} runs read an open end");
 }
