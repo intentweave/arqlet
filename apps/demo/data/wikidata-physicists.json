@@ -1,0 +1,345 @@
+{
+ "defaultDirection": "auto",
+ "containerDirections": {},
+ "nodes": [
+  {
+   "id": "q103835",
+   "kind": "person",
+   "label": "Peter Debye",
+   "parentId": null
+  },
+  {
+   "id": "q107405",
+   "kind": "person",
+   "label": "Lars Onsager",
+   "parentId": null
+  },
+  {
+   "id": "q115462",
+   "kind": "person",
+   "label": "Fritz Zwicky",
+   "parentId": null
+  },
+  {
+   "id": "q123022",
+   "kind": "person",
+   "label": "Felix Bloch",
+   "parentId": null
+  },
+  {
+   "id": "q123029",
+   "kind": "person",
+   "label": "Heinrich Rohrer",
+   "parentId": null
+  },
+  {
+   "id": "q153210",
+   "kind": "person",
+   "label": "Jack Steinberger",
+   "parentId": null
+  },
+  {
+   "id": "q155794",
+   "kind": "person",
+   "label": "Hans Bethe",
+   "parentId": null
+  },
+  {
+   "id": "q1700920",
+   "kind": "person",
+   "label": "J. Michael Kosterlitz",
+   "parentId": null
+  },
+  {
+   "id": "q179201",
+   "kind": "person",
+   "label": "Jayant Narlikar",
+   "parentId": null
+  },
+  {
+   "id": "q181369",
+   "kind": "person",
+   "label": "Chen-ning Yang",
+   "parentId": null
+  },
+  {
+   "id": "q183397",
+   "kind": "person",
+   "label": "Fred Hoyle",
+   "parentId": null
+  },
+  {
+   "id": "q189741",
+   "kind": "person",
+   "label": "Melvin Schwartz",
+   "parentId": null
+  },
+  {
+   "id": "q370077",
+   "kind": "person",
+   "label": "John Stewart Bell",
+   "parentId": null
+  },
+  {
+   "id": "q40904",
+   "kind": "person",
+   "label": "Werner Heisenberg",
+   "parentId": null
+  },
+  {
+   "id": "q61735",
+   "kind": "person",
+   "label": "Rudolf Peierls",
+   "parentId": null
+  },
+  {
+   "id": "q65350",
+   "kind": "person",
+   "label": "Carl Friedrich von Weizsäcker",
+   "parentId": null
+  },
+  {
+   "id": "q65989",
+   "kind": "person",
+   "label": "Wolfgang Pauli",
+   "parentId": null
+  },
+  {
+   "id": "q6733",
+   "kind": "person",
+   "label": "Edward Teller",
+   "parentId": null
+  },
+  {
+   "id": "q726394",
+   "kind": "person",
+   "label": "David J. Thouless",
+   "parentId": null
+  },
+  {
+   "id": "q77078",
+   "kind": "person",
+   "label": "Arnold Sommerfeld",
+   "parentId": null
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "kind": "doctoral advisor",
+   "source": "q179201",
+   "target": "q183397"
+  },
+  {
+   "id": "e2",
+   "kind": "doctoral advisor",
+   "source": "q183397",
+   "target": "q61735"
+  },
+  {
+   "id": "e3",
+   "kind": "doctoral advisor",
+   "source": "q61735",
+   "target": "q103835"
+  },
+  {
+   "id": "e4",
+   "kind": "doctoral advisor",
+   "source": "q103835",
+   "target": "q77078"
+  },
+  {
+   "id": "e5",
+   "kind": "doctoral advisor",
+   "source": "q189741",
+   "target": "q153210"
+  },
+  {
+   "id": "e6",
+   "kind": "doctoral advisor",
+   "source": "q153210",
+   "target": "q6733"
+  },
+  {
+   "id": "e7",
+   "kind": "doctoral advisor",
+   "source": "q6733",
+   "target": "q40904"
+  },
+  {
+   "id": "e8",
+   "kind": "doctoral advisor",
+   "source": "q40904",
+   "target": "q77078"
+  },
+  {
+   "id": "e9",
+   "kind": "doctoral advisor",
+   "source": "q1700920",
+   "target": "q726394"
+  },
+  {
+   "id": "e10",
+   "kind": "doctoral advisor",
+   "source": "q726394",
+   "target": "q155794"
+  },
+  {
+   "id": "e11",
+   "kind": "doctoral advisor",
+   "source": "q155794",
+   "target": "q77078"
+  },
+  {
+   "id": "e12",
+   "kind": "doctoral advisor",
+   "source": "q123029",
+   "target": "q65989"
+  },
+  {
+   "id": "e13",
+   "kind": "doctoral advisor",
+   "source": "q65989",
+   "target": "q77078"
+  },
+  {
+   "id": "e14",
+   "kind": "doctoral advisor",
+   "source": "q370077",
+   "target": "q61735"
+  },
+  {
+   "id": "e15",
+   "kind": "doctoral advisor",
+   "source": "q61735",
+   "target": "q40904"
+  },
+  {
+   "id": "e16",
+   "kind": "doctoral advisor",
+   "source": "q107405",
+   "target": "q103835"
+  },
+  {
+   "id": "e17",
+   "kind": "doctoral advisor",
+   "source": "q115462",
+   "target": "q103835"
+  },
+  {
+   "id": "e18",
+   "kind": "doctoral advisor",
+   "source": "q123022",
+   "target": "q103835"
+  },
+  {
+   "id": "e19",
+   "kind": "doctoral advisor",
+   "source": "q123022",
+   "target": "q40904"
+  },
+  {
+   "id": "e20",
+   "kind": "doctoral advisor",
+   "source": "q181369",
+   "target": "q6733"
+  },
+  {
+   "id": "e21",
+   "kind": "doctoral advisor",
+   "source": "q65350",
+   "target": "q40904"
+  }
+ ],
+ "defaultStrategy": "octilinear",
+ "defaultRouting": "straight",
+ "buses": [
+  {
+   "id": "line-1",
+   "label": "Line 1: from Jayant Narlikar to Arnold Sommerfeld",
+   "edges": [
+    "e1",
+    "e2",
+    "e3",
+    "e4"
+   ]
+  },
+  {
+   "id": "line-2",
+   "label": "Line 2: from Melvin Schwartz to Arnold Sommerfeld",
+   "edges": [
+    "e5",
+    "e6",
+    "e7",
+    "e8"
+   ]
+  },
+  {
+   "id": "line-3",
+   "label": "Line 3: from J. Michael Kosterlitz to Arnold Sommerfeld",
+   "edges": [
+    "e9",
+    "e10",
+    "e11"
+   ]
+  },
+  {
+   "id": "line-4",
+   "label": "Line 4: from Heinrich Rohrer to Arnold Sommerfeld",
+   "edges": [
+    "e12",
+    "e13"
+   ]
+  },
+  {
+   "id": "line-5",
+   "label": "Line 5: from John Stewart Bell to Werner Heisenberg",
+   "edges": [
+    "e14",
+    "e15"
+   ]
+  },
+  {
+   "id": "line-6",
+   "label": "Line 6: from Lars Onsager to Peter Debye",
+   "edges": [
+    "e16"
+   ]
+  },
+  {
+   "id": "line-7",
+   "label": "Line 7: from Fritz Zwicky to Peter Debye",
+   "edges": [
+    "e17"
+   ]
+  },
+  {
+   "id": "line-8",
+   "label": "Line 8: from Felix Bloch to Peter Debye",
+   "edges": [
+    "e18"
+   ]
+  },
+  {
+   "id": "line-9",
+   "label": "Line 9: from Felix Bloch to Werner Heisenberg",
+   "edges": [
+    "e19"
+   ]
+  },
+  {
+   "id": "line-10",
+   "label": "Line 10: from Chen-ning Yang to Edward Teller",
+   "edges": [
+    "e20"
+   ]
+  },
+  {
+   "id": "line-11",
+   "label": "Line 11: from Carl Friedrich von Weizsäcker to Werner Heisenberg",
+   "edges": [
+    "e21"
+   ]
+  }
+ ]
+}

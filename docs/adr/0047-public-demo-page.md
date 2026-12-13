@@ -173,10 +173,20 @@ other end among the stubs; no `SharedArrayBuffer` and no isolation headers in th
 the size budget; internal links, links into `docs/` and `benchmarks/results/`, and the dataset hashes (at build); the figures
 allowlist (rule 7). The page carries a Content Security Policy as a `<meta>` tag, written to need only its own origin.
 
-Not built, follow-ups: a browser walk of the tour that fails on any console error (version 1 was walked by hand in Chrome); a test
-that the page is served with `.wasm` as `application/wasm` and that the Content Security Policy holds under a real server (only the
-local `serve.mjs` serves it, and nothing tests it); the non-blocking check of external links; a contrast check; a lens-expression
-step (ADR 0050 step 1 is built, but a query seed needs a resident session holding the graph, and version 1 runs stateless requests).
+Built after version 1 (polish pass): a browser walk (`apps/demo/browser-walk.mjs`, run by `build.sh` and so by the CI job `demo`) that
+opens the built folder in a real headless Chrome through the DevTools protocol (the client of `apps/playground/browser-checks`, no new
+dependency), under `serve.mjs` and under `python3 -m http.server`, in the light and the dark theme, walks every step with its lens
+buttons and drill-down, and fails on a console error or warning, an exception, a CSP violation, a failed or 4xx/5xx request, a
+step that reports a failure or draws nothing, a missing hero image or intro, a broken theme toggle, and contrast below 4.5 (text) or 3
+(stub boxes, edges) in the computed styles. This also covers "the Content Security Policy holds in a real browser" and `.wasm` served
+by two different servers. It reproduced no failure of steps 2 to 4 on a freshly built folder; with a dataset file missing it fails
+as it should. A light theme (default) with a dark one by `prefers-color-scheme` or a remembered toggle; an intro with the capabilities,
+links and what the tour shows; a hero image (a Wikidata extract, CC0, laid out by the engine in the metro style and inlined at build
+time; record in `datasets.json`, fetched once by `apps/demo/fetch-wikidata.mjs`).
+
+Not built, follow-ups: a test that the page is served with `.wasm` as `application/wasm` by the real host (only two local servers are
+walked); the non-blocking check of external links; a lens-expression step (ADR 0050 step 1 is built, but a query seed needs a resident
+session holding the graph, and version 1 runs stateless requests); a browser other than Chrome.
 
 ## 8. Decisions on the open questions (owner, 2026-12-13)
 
