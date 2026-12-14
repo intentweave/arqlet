@@ -10,6 +10,7 @@ sh apps/playground/build.sh examples/fixtures/small.json   # builds packages/eng
 node examples/e2e-store/run.mjs                            # everything; ARQLET_ENGINE=wasm|native chooses the engine
 node --test examples/e2e-store/scenarios.test.mjs          # only the acceptance scenarios of the structure
 node --test examples/e2e-store/payload.test.mjs            # only the payload scenarios (display fields, queries with rows)
+node --test examples/e2e-store/writes.test.mjs             # only the write scenarios (commit protocol, refresh)
 E2E_REQUIRE_VIEW_LIMIT=1 node examples/e2e-store/run.mjs   # the viewLimit scenario must run and fail without the capability
 ```
 
@@ -102,11 +103,29 @@ opened on the whole graph (with `layout: 'fresh'`, the scene byte for byte).
 `adapter.test.mjs` checks the parts: the generator (determinism, coverage), the revision, that every statement is answered from an
 index (`EXPLAIN QUERY PLAN`), and the adapter's blocks against `referenceBlocks` demand by demand, and its payload columns and rows against the same answer computed from the graph.
 
-## Not in 0.16, the next slices
+## The write path (`writes.mjs`, `writes.test.mjs`; provisional)
+
+`createWriter(store).commit(change, {expectedRevision, requestId})` is the commit of ADR 0042 section 5 over SQLite: one change (a `GraphPatch`
+and a property `payload`) in one transaction, applied in the engine's order (changes, removals with the subtree and every edge that names a removed node,
+additions). The revision moves by exactly one for the whole commit (the row triggers move it once per row; the commit sets it back to `before + 1`), and
+stays when no row is written. A commit at another `expectedRevision` is `{ok: false, reason: 'conflict', current}`; a store constraint (a duplicate id, an unknown id,
+a parent that is no node or lies inside the moved subtree, a reserved payload key) is `rejected` with the violations; both write nothing. Every commit has a
+`requestId`, recorded in the same transaction: a retry of a commit whose answer was lost is `{ok: true, replayed: true}` and writes nothing, and
+`commitStatus(requestId)` answers a host that timed out. The engine's own door stays shut: a scope session refuses `patch` (ADR 0043), so the host commits to
+the store and brings the session to the new revision with `refreshScope`.
+
+The scenarios (`writes.test.mjs`, run by `run.mjs`) take the expected state from outside the writer: the same patch given to a session over the whole graph (the store's rows must equal
+its graph), the oracle's walk over that graph for the scope, and facts stated by hand. They cover: a mixed patch equal to the engine's, in one revision; commit, then
+`refreshScope` equals the oracle (and the stale refusal in between); a commit outside the scope (`changed: false`); two writers (conflict, then success after reading
+again); rejections (all or nothing); a lost answer and the retry; an empty change; a property change loaded as a display field after a refresh. Not covered: a
+change stream from the store (`changesSince`), concurrent processes on one file, the writes of `queryWrite` (a Cypher write gives the same change; it needs the cargo feature `query`),
+and a check that a change touches only members and stubs (ADR 0043: "refused before commit"; the example's writer accepts any change the store's constraints accept).
+
+## Not yet, the next slices
 
 - **Refresh by diff** (#585) is covered by scenarios (see below): after store writes `Pair.refresh` brings both sessions to the new revision, and the oracle and a scope opened afresh are the expected state.
 - **Queries with demand** (#582, ADR 0044): a query on a scope session that loads its frontier from the store (`test.todo`): it needs an engine built with the cargo feature `query`, which the harness and its CI do not build.
-- Writes through the engine, ingest (ADR 0045) and binary file sets (ADR 0046).
+- Ingest (ADR 0045) and binary file sets (ADR 0046). Writes are above (tabular `patch` and `payload`); lens latencies against the store are not measured yet.
 
 ## Findings the harness works around
 
