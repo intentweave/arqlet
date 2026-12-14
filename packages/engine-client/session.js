@@ -338,6 +338,17 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
         request = replay;
       } else if (asked.action !== 'properties') return;
     }
+    // Provisional (#588): the build buffer lives in the engine session only. A seal makes the session what the batches made it;
+    // nothing is kept to replay them from, so recovery says so instead of rebuilding something else.
+    if (asked.op === 'build') {
+      if (asked.action === 'seal') {
+        rec.base = null;
+        rec.journal = [];
+        rec.bytes = 0;
+        rec.failed = 'A session built with the build buffer cannot be recovered yet: build it again';
+      }
+      return;
+    }
     const op = request.op;
     if (NEVER_CHANGE.has(op) || (READS.has(op) && answer.laidOut !== true)) return;
     if (op === 'layoutMode') {
@@ -544,6 +555,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     else if (action === 'commit' || action === 'abort') openBatch = null;
     return answer;
   });
+  const buildRun = (action, init = {}) => enqueue(() => resident
+    ? call({...init, op: 'build', action})
+    : {ok: false, error: 'build needs a resident session'});
   const call = async (request, {signal} = {}) => {
     // Provisional (#353): a call whose signal is aborted before it is sent is not sent. Aborted while it runs, a native session
     // stops a read between its steps (`@arqlet/node`), a worker or a backend drops the answer; every one answers
@@ -574,6 +588,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       ...Object.fromEntries(['moved', 'added', 'removed', 'declined'].filter(k => answer[k] !== undefined).map(k => [k, answer[k]])),
       // Provisional (#497): what a `batch` request answers (the commit's net change, the open batch's counts).
       ...(answer.batch !== undefined ? {batch: answer.batch} : {}),
+      // Provisional (#588): what a sealed build says it was made of.
+      ...(answer.build !== undefined ? {build: answer.build} : {}),
       // Provisional (#448, ADR 0043): what `openScope` (with `open`) and `expandScope` answer besides the state.
       ...(answer.scopeKey !== undefined || answer.expanded !== undefined || answer.refreshed !== undefined
         || answer.evicted !== undefined ? scopeFieldsOf(answer) : {})};
@@ -1051,6 +1067,27 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     release(parts, {keys} = {}) {
       if (!resident) return Promise.resolve({ok: false, error: 'release needs a resident session'});
       return enqueue(() => call({op: 'release', parts, ...(keys ? {keys} : {})}));
+    },
+
+    /**
+     * Provisional (#588, ADR 0045 I1 and I3): the build buffer, a bulk load in batches. `begin({budget?: {bytes}})` opens it (only
+     * these calls run until it is sealed or aborted); `append({seq, nodes?, edges?, payload?})` adds one batch (`seq` from 0 without
+     * gaps; a repeated one is answered `build.duplicate`, a later one `sequenceGap`, one over the budget `tooLarge` with the buffer
+     * unchanged); `seal({limit, options?, layout?})` makes the first revision, as `import` of the whole graph does (nodes and edges
+     * in id order); `abort()` drops the buffer. A resident session only. A sealed session cannot be recovered (the batches are not
+     * kept).
+     */
+    build: {
+      begin: (init = {}) => buildRun('begin', init),
+      append: batch => buildRun('append', batch),
+      abort: () => buildRun('abort'),
+      seal(init = {}) {
+        if (!resident) return Promise.resolve({ok: false, error: 'build needs a resident session'});
+        generation++;
+        queue = indexInit;
+        kept = [];
+        return enqueue(() => call({op: 'build', action: 'seal', ...init}));
+      },
     },
 
     /**

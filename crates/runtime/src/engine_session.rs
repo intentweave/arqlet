@@ -148,6 +148,8 @@ pub struct EngineSession {
     staging_out: Option<Vec<std::sync::Arc<crate::patch::Staged>>>,
     /// Provisional (#493, ADR 0041 section 6, MVP): the open batch, if any; see `crate::batch`.
     batch: Option<crate::batch::Batch>,
+    /// Provisional (#588, ADR 0045): the open build buffer, if any; see `crate::build`. While it is open only `build` runs.
+    build: Option<crate::build::Build>,
     /// Provisional (#448, ADR 0043 addendum, step 2): the scope this session was opened on (`openScope` with `open: true`), or that a
     /// `load` restored: the part of the graph it does not hold (stubs, boundary edges), the store revision it was read at. Beside
     /// the snapshot, never in it (an `export` stamps it into the snapshot it hands out, `load` takes it out again). `None` for every
@@ -971,7 +973,7 @@ impl EngineSession {
     pub fn run(&mut self, input: &str) -> String {
         if let Some(cap) = self.max_bytes.filter(|_| !self.in_cap) {
             let op = crate::protocol::peek_op_early(input);
-            let action = (op.as_deref() == Some("batch"))
+            let action = matches!(op.as_deref(), Some("batch" | "build"))
                 .then(|| {
                     crate::protocol::peek_field(input, "action")
                         .as_ref()
@@ -1233,7 +1235,7 @@ impl EngineSession {
     /// (not `view: true`) or a read that `answer` gives from the placeholder of a deferred first layout (`reads_from_placeholder`).
     /// Anything else with a layout pending makes the layout first, which only the exclusive way may do.
     fn shared_allowed(&self, input: &str) -> bool {
-        if !Self::is_shared_read(input) {
+        if self.build.is_some() || !Self::is_shared_read(input) {
             return false;
         }
         if self.pending.is_none() {
@@ -1379,6 +1381,14 @@ impl EngineSession {
 
     /// `run` without the timings of a request; `strip_timings` reads the request as if it had no `timings` field.
     fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
+        // Provisional (#588): the text paths below read a graph or answer a read before `answer` could refuse them.
+        if self.build.is_some() {
+            let op = crate::protocol::peek_field(input, "op");
+            if op.as_ref().and_then(Value::as_str) != Some("build") {
+                return json!({"ok": false, "error": Self::build_open(op.as_ref().and_then(Value::as_str))})
+                    .to_string();
+            }
+        }
         if input.len() > 1 << 16
             || self.pending.is_some()
             || !keeps_weight(
@@ -2758,8 +2768,114 @@ impl EngineSession {
         result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
     }
 
+    /// The part of `import` after the request is read: the cap, the layout (or its deferral), and a session that starts again.
+    fn import_request(
+        &mut self,
+        request: Request,
+        defer: bool,
+        next_mark: Option<u64>,
+        with_scene: bool,
+    ) -> Result<Value, String> {
+        if let Request::Import { graph, .. } = &request {
+            if self.import_over_cap(graph).is_some() {
+                return Err("tooLarge".into());
+            }
+        }
+        let mut answer = if defer {
+            self.import_deferred(request, with_scene)?
+        } else {
+            self.apply(handle(request), with_scene)?
+        };
+        self.content = Default::default();
+        self.log.clear();
+        self.kept.clear();
+        self.partial = None;
+        self.add_import_counts(&mut answer);
+        if let Some(next) = next_mark {
+            self.next_mark = self.next_mark.max(next);
+        }
+        Ok(answer)
+    }
+
+    fn build_open(op: Option<&str>) -> String {
+        format!(
+            "A build is open: {} is refused until it is sealed or aborted (only build requests run)",
+            op.unwrap_or("")
+        )
+    }
+
+    /// Provisional (#588, ADR 0045, `crate::build`): `build` with `begin`, `append`, `seal` and `abort`.
+    fn build_op(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
+        match v["action"].as_str() {
+            Some("begin") => {
+                if self.build.is_some() {
+                    return Err("A build is already open".into());
+                }
+                if self.batch.is_some() {
+                    return Err(
+                        "A batch is open: build begin is refused until it is committed or aborted"
+                            .into(),
+                    );
+                }
+                let build = crate::build::Build::begin(v)?;
+                let answer = build.open_answer();
+                self.build = Some(build);
+                Ok(answer)
+            }
+            Some("append") => self.build.as_mut().ok_or("No build is open")?.append(v),
+            Some("abort") => {
+                let build = self.build.take().ok_or("No build is open")?;
+                Ok(build.abort_answer())
+            }
+            Some("seal") => {
+                if self.build.is_none() {
+                    return Err("No build is open".into());
+                }
+                // Read before the buffer is taken: a request that is refused for its fields leaves it open.
+                let limit = v["limit"].as_u64().ok_or("Missing limit")?;
+                usize::try_from(limit).map_err(|e| e.to_string())?;
+                let defer = self.wants_defer(v)?;
+                let mut build = self.build.take().ok_or("No build is open")?;
+                let graph = match build.seal() {
+                    Ok(graph) => graph,
+                    Err(error) => {
+                        self.build = Some(build);
+                        return Err(error);
+                    }
+                };
+                let (nodes, edges) = (graph.nodes.len(), graph.edges.len());
+                if self.import_over_cap(&graph).is_some() {
+                    build.unseal(graph);
+                    self.build = Some(build);
+                    return Err("tooLarge".into());
+                }
+                let request = Request::Import {
+                    graph: Box::new(graph),
+                    limit,
+                    options: v.get("options").cloned(),
+                };
+                self.release_structure();
+                let mut answer = self.import_request(request, defer, None, with_scene)?;
+                if let Some(payload) = build.payload() {
+                    let request = json!({"op": "payload", "set": payload});
+                    let (_, log) = self.payload_apply(&request)?;
+                    if log {
+                        self.log.push(json!({"payload": payload_part(&request)}))?;
+                    }
+                }
+                answer["build"] = build.sealed_answer(nodes, edges);
+                Ok(answer)
+            }
+            _ => Err("build needs `action`: begin, append, seal or abort".into()),
+        }
+    }
+
     fn answer(&mut self, v: &Value) -> Result<Value, String> {
         let with_scene = v["scene"].as_bool() != Some(false);
+        // Provisional (#588): while a build buffer is open nothing but `build` runs, a read included: nothing is sealed yet.
+        if self.build.is_some() && v["op"].as_str() != Some("build") {
+            return Err(Self::build_open(v["op"].as_str()));
+        }
         // Provisional (#493): while a batch is open, only reads and `batch` run: every other request may change the source, the
         // snapshot or the revision the batch was begun at (an allow-list, so that a new operation is refused until it is judged).
         if self.batch.is_some()
@@ -2909,25 +3025,7 @@ impl EngineSession {
                 } else {
                     Request::from_value(v)?
                 };
-                if let Request::Import { graph, .. } = &request {
-                    if self.import_over_cap(graph).is_some() {
-                        return Err("tooLarge".into());
-                    }
-                }
-                let mut answer = if defer {
-                    self.import_deferred(request, with_scene)?
-                } else {
-                    self.apply(handle(request), with_scene)?
-                };
-                self.content = Default::default();
-                self.log.clear();
-                self.kept.clear();
-                self.partial = None;
-                self.add_import_counts(&mut answer);
-                if let Some(next) = next_mark {
-                    self.next_mark = self.next_mark.max(next);
-                }
-                Ok(answer)
+                self.import_request(request, defer, next_mark, with_scene)
             }
             // Provisional (ADR 0023, R1): set, unset or clear properties of nodes and edges, as one change.
             Some("payload") => {
@@ -2939,6 +3037,7 @@ impl EngineSession {
                 Ok(answer)
             }
             Some("batch") => self.batch_op(v, with_scene),
+            Some("build") => self.build_op(v, with_scene),
             Some("patch") => {
                 let mut answer = self.edit(v, with_scene)?;
                 self.structure_changed(&v["patch"]);

@@ -775,3 +775,33 @@ of I2 for node and edge rows with properties). Differences from the design above
 - Each page scans the graph (a partial selection, `O(n)` per page, `O(page)` answer); no measurement exists, so no claim is made.
 - The expected answers come from `tools/row-diff-oracle.py` (hashlib, its own encoding, a naive diff); the test is
   `crates/runtime/tests/row_diff.rs`. Not built: the build buffer (`begin`, `append`, `seal`), `rowsToChange`, the binary frame.
+
+## Addendum: as built, first slice of stage 2 (#588)
+
+Built, provisional: the operation `build` with `action` `begin`, `append`, `seal`, `abort` on a resident session (`crates/runtime/src/build.rs`,
+`EngineSession::build_op`), `session.build.*` in `@arqlet/engine-client`, `server.py` `OPERATIONS`, a platform parity line. The tests are
+`crates/runtime/tests/ingest_build.rs` (expected answer: `import` of the same graph sorted by id, then `payload`, compared by answer, `export`,
+`exportRows` and `content`) and `apps/playground/server_test.py`. Differences from the design above:
+
+- **No chunked build.** The buffer is two `Vec`s (and the payload as maps); `seal` sorts them by id (bytes), moves them into one `Graph`,
+  checks it with `validate` (so a refused seal leaves the buffer open), and runs the ordinary `import` on it, then applies the payload. So the
+  sealed session is an `import` session (not a bounded session over a `SourceGraph`), `layout` and `scene` go as for `import` (`layout: "defer"`
+  is how a writer skips the drawing), and the answer is the import's answer with `build: {sealed, batches, nodes, edges, bytes}`. No
+  `index`, `strictEdges`, progress or cancel.
+- **Parents may come later.** The design wants a parent before its child (I1); here any order is accepted and the parent is checked at `seal`
+  by `validate` (a missing parent, a cycle), which is what makes batches of any order and size give one result. Unresolved edges (no target)
+  are accepted and, as in `import`, left out of the revision and counted (`omittedUnresolvedEdges`), not kept as rows of kind `unresolved`.
+- **Sequence.** `seq` counts from 0. The next number is taken; a smaller one is a retry, accepted once when its node and edge counts equal the
+  taken batch's (otherwise refused), and nothing is applied; a larger one answers `{ok: false, error: "sequenceGap", expected, got}`.
+- **Budget.** `begin {budget: {bytes}}`; an `append` that would take the buffer's size over it answers `tooLarge` with `scope: "build"`, `cap`,
+  `held`, `wanted`, `bytes` and changes nothing. The size is the portable model of `crate::cap` for nodes and edges (with the 32-byte index
+  entry) and the text length of the payload. The id sets of `seal`, the sort and the import's own copy are not in it, so it is not a heap cap.
+  The session's own cap (`sessionLimit`) is checked at `seal` as for `import` and refuses with `tooLarge` (without `scope`), leaving the buffer open.
+  No process-wide cap.
+- **While a build is open every request but `build` is refused** (`A build is open: ... is refused until it is sealed or aborted`), reads
+  included, on the value path and on the text path; the ADR's "reads from the last sealed revision" is not built. An engine client's session
+  that was sealed cannot be recovered (no base to replay from).
+- **Measurement** (`benchmarks/results/ingest-build-20261214.md`): at 114 thousand nodes and 306 thousand edges, release build, peak RSS of the
+  process is 0.94 of `import`'s and the instructions retired are 1.84 times. The stage 2 gate (60 % of the baseline's peak at 500 thousand
+  entities with payload) is not met by this slice and not measured at that size; the chunked lists and the one-pass reading of a batch are the
+  steps that would move it.

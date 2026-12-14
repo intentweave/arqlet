@@ -782,6 +782,57 @@ let batchDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${batchDiffer ? 'DIFFERENT' : 'same     '} batch session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// The build buffer (#588, ADR 0045, provisional) in a session: begin, batches (edges before their ends, a retried batch, a gap, a
+// batch over the budget, a read refused on the open buffer), seal, and the rows of the result. Every answer text must be the
+// same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.
+let buildDiffer = 0;
+{
+  const mixed = graph('benchmarks/datasets/mixed-layouts.json');
+  const half = Math.floor(mixed.nodes.length / 2);
+  const batches = [{seq: 0, edges: mixed.edges}, {seq: 1, nodes: mixed.nodes.slice(0, half)}, {seq: 2, nodes: mixed.nodes.slice(half)}];
+  const append = batch => ({op: 'build', action: 'append', ...batch});
+  const script = [
+    {op: 'build', action: 'begin', budget: {bytes: 2000}},
+    append(batches[0]),
+    {op: 'build', action: 'abort'},
+    {op: 'build', action: 'begin'},
+    append(batches[0]),
+    append(batches[0]),
+    append({...batches[2], seq: 2}),
+    {op: 'scene'},
+    append(batches[1]),
+    append(batches[2]),
+    {op: 'build', action: 'seal', limit: 200, scene: false},
+    {op: 'exportRows', limit: 7},
+    {op: 'export'},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const expect = (i, check, what) => { if (!check(JSON.parse(wasmAnswers[i]))) { buildDiffer++; console.error(`build: ${what}: ${wasmAnswers[i].slice(0, 200)}`); } };
+  expect(1, a => a.error === 'tooLarge' && a.scope === 'build', 'the batch over the budget was not refused');
+  expect(5, a => a.ok === true && a.build?.duplicate === true, 'the retried batch was not taken once');
+  expect(6, a => a.error === 'sequenceGap', 'the gap was not refused');
+  expect(7, a => a.ok === false && /build is open/.test(a.error), 'a read was not refused on the open buffer');
+  expect(10, a => a.ok === true && a.build?.sealed === true, 'the seal did not apply');
+  script.forEach((request, i) => {
+    const tag = `${request.op}${request.action ? ` ${request.action}` : ''} #${i}`;
+    const where = other => { let k = 0; while (other[k] === wasmAnswers[i][k]) k++; return ` at byte ${k}: ${JSON.stringify(other.slice(Math.max(0, k - 40), k + 60))} against ${JSON.stringify(wasmAnswers[i].slice(Math.max(0, k - 40), k + 60))}`; };
+    if (binary[i] !== wasmAnswers[i]) { buildDiffer++; console.error(`build session: native command and WASM differ: ${tag}${where(binary[i])}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { buildDiffer++; console.error(`build session: native Node module and WASM differ: ${tag}${where(viaNode[i])}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${buildDiffer ? 'DIFFERENT' : 'same     '} build session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // The byte cap of a session (#590, provisional): the portable model must give the same figure and the same refusals on every
 // platform, and a refusal changes nothing. Every answer text must be the same bytes in WASM, in the native `layout-command
 // --sessions` and, with --node, in the native Node module. The cap is given on open natively and in band (`sessionLimit`) in WASM.
@@ -1951,4 +2002,4 @@ let graphFileDiffer = 0;
   }
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || graphFileDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || graphFileDiffer ? 1 : 0);
