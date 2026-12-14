@@ -373,7 +373,7 @@ impl TryFrom<GraphWire> for Graph {
             container_routing,
             ports: wire.ports,
             edge_ports: wire.edge_ports,
-            nodes: wire.nodes,
+            nodes: wire.nodes.into(),
             edges: wire.edges.into(),
             buses: wire.buses,
             memberships: wire.memberships,
@@ -447,7 +447,8 @@ pub struct Graph {
     #[cfg_attr(feature = "ts", ts(rename = "edgePorts"))]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<EdgePorts>>", optional))]
     pub edge_ports: Vec<EdgePorts>,
-    pub nodes: Vec<Node>,
+    #[cfg_attr(feature = "ts", ts(as = "Vec<Node>"))]
+    pub nodes: SharedVec<Node>,
     #[cfg_attr(feature = "ts", ts(as = "Vec<Edge>"))]
     pub edges: SharedVec<Edge>,
     /// Provisional: explicit buses (ADR 0005): each groups edges drawn on one shared trunk with branches. Membership is never
@@ -474,7 +475,7 @@ impl Graph {
             container_routing: self.container_routing.clone(),
             ports: Vec::new(),
             edge_ports: Vec::new(),
-            nodes: Vec::new(),
+            nodes: SharedVec::default(),
             edges: SharedVec::default(),
             buses: self.buses.clone(),
             memberships: self.memberships.clone(),
@@ -483,7 +484,7 @@ impl Graph {
 
     /// Provisional (#260): a copy of the graph with `nodes` in place of its own (which are not copied): a view of the
     /// same edges, ports, buses and memberships with other nodes.
-    pub fn clone_with_nodes(&self, nodes: Vec<Node>) -> Graph {
+    pub fn clone_with_nodes(&self, nodes: impl Into<SharedVec<Node>>) -> Graph {
         Graph {
             default_direction: self.default_direction.clone(),
             container_directions: self.container_directions.clone(),
@@ -493,7 +494,7 @@ impl Graph {
             container_routing: self.container_routing.clone(),
             ports: self.ports.clone(),
             edge_ports: self.edge_ports.clone(),
-            nodes,
+            nodes: nodes.into(),
             edges: self.edges.clone(),
             buses: self.buses.clone(),
             memberships: self.memberships.clone(),
@@ -2101,7 +2102,7 @@ impl StrategyConstraint {
 impl Graph {
     /// Trims every list of the graph to its length (after reading it from text, where lists grow by doubling).
     pub fn shrink_to_fit(&mut self) {
-        self.nodes.shrink_to_fit();
+        self.nodes.shrink_to_fit_if_unshared();
         self.edges.shrink_to_fit_if_unshared();
         self.ports.shrink_to_fit();
         self.edge_ports.shrink_to_fit();
@@ -7117,7 +7118,7 @@ pub fn follow_source(before: &Graph, after: &Graph, full: &Graph) -> Graph {
     // Nodes.
     let was: HashMap<&str, &Node> = before.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let now: HashMap<&str, &Node> = after.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    out.nodes = Vec::with_capacity(full.nodes.len());
+    out.nodes = Vec::with_capacity(full.nodes.len()).into();
     for n in &full.nodes {
         match (was.get(n.id.as_str()), now.get(n.id.as_str())) {
             (Some(_), None) => {}

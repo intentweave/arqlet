@@ -296,6 +296,27 @@ fn main() {
             }
         }
     }
+    // #521: writes that leave the node list alone (new edges between existing nodes, edge changes, removed edges) beside the
+    // published revision.
+    for layout in ["now", "defer"] {
+        if want("edges") {
+            let name = format!("edges_add_10_{layout}");
+            measure(&name, reps, |r| {
+                let e: Vec<String> = (0..10)
+                    .map(|i| {
+                        format!("{{\"id\":\"w{layout}{r}_{i}\",\"kind\":\"uses\",\"source\":\"n{}\",\"target\":\"n{}\"}}", 200 + i * 7, 900 + i * 11)
+                    })
+                    .collect();
+                run(
+                    &mut s,
+                    &format!("{{\"op\":\"patch\",\"patch\":{{\"edges\":[{}]}},\"layout\":\"{layout}\",\"scene\":{scene}}}", e.join(",")),
+                );
+            });
+            if layout == "defer" {
+                run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+            }
+        }
+    }
     if want("memory") {
         // #580: a session that keeps its revisions (`keep` after each write, as a client with history does): the heap the session
         // reports (`memory`; its `patchCache` part is the head's) and the resident set of the process, after each kept revision.

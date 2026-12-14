@@ -744,7 +744,8 @@ mod tests {
                     parent_id: None,
                     shape: NodeShape::Rect,
                 })
-                .to_vec(),
+                .to_vec()
+                .into(),
             edges: [("moving", "a", "b"), ("fixed", "c", "d")]
                 .map(|(id, source, target)| Edge {
                     id: id.into(),

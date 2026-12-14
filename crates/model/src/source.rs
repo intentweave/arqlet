@@ -41,7 +41,7 @@ impl SourceGraph {
     /// The source made from a shared graph: its flat form is that graph while another holder keeps it (the source does not hold it,
     /// #583: the structure is held once, in the chunks, when the others have let go), the chunks are a copy.
     pub fn from_arc(graph: Arc<Graph>) -> SourceGraph {
-        let nodes = ChunkedVec::from_vec(graph.nodes.clone());
+        let nodes = ChunkedVec::from_vec(graph.nodes.to_vec());
         let edges = ChunkedVec::from_vec(graph.edges.to_vec());
         let mut rest = graph.shell();
         rest.ports = graph.ports.clone();
@@ -132,7 +132,7 @@ impl SourceGraph {
     /// A copy as a plain `Graph` (O(N)).
     pub fn to_graph(&self) -> Graph {
         let mut graph = self.rest.clone();
-        graph.nodes = self.nodes.to_vec();
+        graph.nodes = self.nodes.to_vec().into();
         graph.edges = self.edges.to_vec().into();
         graph
     }

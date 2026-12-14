@@ -3620,7 +3620,7 @@ mod tests {
             container_routing: Default::default(),
             ports: vec![],
             edge_ports: vec![],
-            nodes,
+            nodes: nodes.into(),
             edges: edges
                 .into_iter()
                 .map(|(id, s, t)| Edge {

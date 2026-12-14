@@ -298,7 +298,7 @@ mod tests {
             container_strategies: Default::default(),
             default_routing: Default::default(),
             container_routing: Default::default(),
-            nodes,
+            nodes: nodes.into(),
             edges: edges.into(),
             ports: vec![],
             edge_ports: vec![],

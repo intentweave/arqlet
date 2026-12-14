@@ -293,7 +293,8 @@ mod graph_tests {
                 node("y", Some("c")),
                 node("z", Some("y")),
                 node("solo", None),
-            ],
+            ]
+            .into(),
             edges: vec![edge("1", "z", "x")].into(),
             default_direction: arqlet_model::DirectionConstraint::Fixed(
                 arqlet_model::Orientation::Lr,
