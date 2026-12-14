@@ -487,6 +487,10 @@ fn repair_impl(
                 .filter(|(id, _)| *id == &edge.source || edge.target.as_ref() == Some(*id))
                 .map(|(id, r)| {
                     let c = params.own_clearance;
+                    if let Some(corners) = corners_in(&info, id) {
+                        return Outline::of_corners(shape_in(&info, id), Some(&corners), r)
+                            .grown(c);
+                    }
                     Outline::of(
                         shape_in(&info, id),
                         &Rect {

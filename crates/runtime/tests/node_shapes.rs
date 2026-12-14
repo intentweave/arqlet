@@ -164,6 +164,12 @@ fn check(graph: &Value, label: &str) {
     let imported = import(graph);
     let snapshot = &imported["snapshot"];
     let scene = ok(json!({"op": "scene", "snapshot": snapshot}))["scene"].clone();
+    check_scene(&scene, label, 8);
+}
+
+/// The criteria on a scene: ports of shaped nodes on the outline (at least `least` of them), routes end on the end nodes'
+/// outlines and enter no node's outline.
+fn check_scene(scene: &Value, label: &str, least: usize) {
     let nodes = scene["nodes"].as_array().unwrap();
     let outlines: Vec<(String, Outline)> = nodes
         .iter()
@@ -201,7 +207,7 @@ fn check(graph: &Value, label: &str) {
         checked += 1;
     }
     assert!(
-        checked >= 8,
+        checked >= least,
         "{label}: the shaped nodes have ports ({checked})"
     );
 
@@ -218,6 +224,15 @@ fn check(graph: &Value, label: &str) {
             route["target"].as_str().unwrap(),
         );
         let (first, last) = (pts[0], *pts.last().unwrap());
+        // A route may run inside the containers of its own ends.
+        let mut ancestors = std::collections::BTreeSet::new();
+        for end in [source, target] {
+            let mut at = nodes.iter().find(|n| n["id"] == end).unwrap()["parentId"].as_str();
+            while let Some(parent) = at {
+                ancestors.insert(parent);
+                at = nodes.iter().find(|n| n["id"] == parent).unwrap()["parentId"].as_str();
+            }
+        }
         assert!(
             of(source).boundary_distance(first) < tolerance,
             "{label}: route {} starts off the outline of {source}",
@@ -236,6 +251,9 @@ fn check(graph: &Value, label: &str) {
                     w[0].1 + t * (w[1].1 - w[0].1),
                 );
                 for (id, o) in &outlines {
+                    if ancestors.contains(id.as_str()) {
+                        continue;
+                    }
                     assert!(
                         !o.strictly_inside(p, 1e-3),
                         "{label}: route {} enters the outline of {id} at {p:?}\nroute {pts:?}\nnodes {}\nports {}",
@@ -378,4 +396,285 @@ fn explicit_ports_anchor_on_the_outline_at_their_side() {
             assert_eq!(port["side"], side, "{apex}: {id}");
         }
     }
+}
+
+fn refused(answer: &Value) -> String {
+    assert_eq!(answer["ok"], json!(false), "{answer}");
+    answer["error"].as_str().unwrap_or_default().to_string()
+}
+
+/// The ends of a scene's routes.
+fn directions(scene: &Value) -> std::collections::BTreeSet<(String, String)> {
+    scene["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["source"].as_str().unwrap().into(),
+                r["target"].as_str().unwrap().into(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_binary_export_of_a_graph_with_apex_or_points_is_refused_cleanly() {
+    use arqlet_runtime::engine_session::EngineSession;
+    let g = graph("up", "orthogonal", "lr");
+    // The graph as a file, from the object.
+    let mut s = EngineSession::new();
+    let (answer, bytes) = s.run_framed(
+        &json!({"op": "export", "format": "binary", "graph": g}).to_string(),
+        &[],
+    );
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["ok"], json!(false), "{answer}");
+    assert!(
+        answer["reason"].as_str().unwrap().contains("apex"),
+        "{answer}"
+    );
+    assert!(bytes.is_none());
+    // The snapshot of a session that holds such a graph.
+    let imported = s.run_value(&json!({"op": "import", "graph": g, "limit": 10000}));
+    assert_eq!(imported["ok"], json!(true), "{imported}");
+    let (answer, bytes) = s.run_framed(
+        &json!({"op": "export", "format": "binary"}).to_string(),
+        &[],
+    );
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["ok"], json!(false), "{answer}");
+    assert!(bytes.is_none());
+    // The session still answers.
+    assert_eq!(s.run_value(&json!({"op": "scene"}))["ok"], json!(true));
+}
+
+#[test]
+fn a_route_keeps_the_own_clearance_from_the_slanted_side() {
+    // The middle of every route of a triangle's edges keeps the clearance from its outline (ADR 0005: required clearance,
+    // 6, as for a box), not from its box.
+    for apex in ["right", "up", "down", "left"] {
+        let imported = import(&graph(apex, "orthogonal", "lr"));
+        let scene = ok(json!({"op": "scene", "snapshot": imported["snapshot"]}))["scene"].clone();
+        let nodes = scene["nodes"].as_array().unwrap();
+        let tri = nodes.iter().find(|n| n["id"] == "gain").unwrap();
+        let o = outline(tri, &tri["bounds"]);
+        let required = 6.0;
+        let mut judged = 0;
+        for route in scene["routes"].as_array().unwrap() {
+            if route["source"] != "gain" && route["target"] != "gain" {
+                continue;
+            }
+            let pts: Vec<Pt> = route["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p["x"].as_f64().unwrap(), p["y"].as_f64().unwrap()))
+                .collect();
+            if pts.len() < 4 {
+                continue;
+            }
+            for w in pts[1..pts.len() - 1].windows(2) {
+                for k in 0..=20 {
+                    let t = k as f64 / 20.;
+                    let p = (
+                        w[0].0 + t * (w[1].0 - w[0].0),
+                        w[0].1 + t * (w[1].1 - w[0].1),
+                    );
+                    let d = o.boundary_distance(p);
+                    judged += 1;
+                    assert!(
+                        d >= required - 1e-6,
+                        "{apex}: route {} comes {d} from the triangle at {p:?}",
+                        route["id"]
+                    );
+                }
+            }
+        }
+        assert!(judged > 0, "{apex}: some route has a middle to judge");
+    }
+}
+
+#[test]
+fn a_triangle_or_polygon_cannot_be_a_container() {
+    let mut g = graph("right", "orthogonal", "lr");
+    g["nodes"][0]["parentId"] = json!("gain");
+    let e = refused(&ask(json!({"op": "import", "graph": g, "limit": 10000})));
+    assert!(
+        e.contains("cannot hold children") && e.contains("gain"),
+        "{e}"
+    );
+    let mut g = graph("right", "orthogonal", "lr");
+    g["nodes"][0]["parentId"] = json!("poly");
+    assert!(refused(&ask(json!({"op": "import", "graph": g, "limit": 10000}))).contains("poly"));
+    // A container turned into a triangle through `shape` is refused as well.
+    let mut g = graph("right", "orthogonal", "lr");
+    g["nodes"][0]["parentId"] = json!("sum");
+    let snapshot = import(&g)["snapshot"].clone();
+    let e = refused(&ask(
+        json!({"op": "shape", "snapshot": snapshot, "nodeId": "sum", "shape": "triangle",
+        "expectedRevision": snapshot["revision"], "expectedLayoutVersion": snapshot["layoutVersion"]}),
+    ));
+    assert!(e.contains("holds children"), "{e}");
+}
+
+#[test]
+fn set_shape_takes_apex_and_points_and_clears_what_the_old_shape_kept() {
+    let snapshot = import(&graph("right", "orthogonal", "lr"))["snapshot"].clone();
+    let shape = |snapshot: &Value, node: &str, shape: &str, extra: Value| {
+        let mut r = json!({"op": "shape", "snapshot": snapshot, "nodeId": node, "shape": shape,
+            "expectedRevision": snapshot["revision"], "expectedLayoutVersion": snapshot["layoutVersion"]});
+        for (k, v) in extra.as_object().unwrap() {
+            r[k] = v.clone();
+        }
+        ask(r)
+    };
+    let node_of = |a: &Value, id: &str| -> Value {
+        a["snapshot"]["graph"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    // A box becomes a triangle with an apex, then a polygon with points; each leaves nothing of the one before.
+    let a = shape(&snapshot, "in", "triangle", json!({"apex": "down"}));
+    assert_eq!(a["ok"], json!(true), "{a}");
+    assert_eq!(node_of(&a, "in")["apex"], json!("down"));
+    let b = shape(
+        &a["snapshot"],
+        "in",
+        "polygon",
+        json!({"points": [[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]}),
+    );
+    assert_eq!(b["ok"], json!(true), "{b}");
+    assert!(
+        node_of(&b, "in").get("apex").is_none(),
+        "{}",
+        node_of(&b, "in")
+    );
+    assert_eq!(node_of(&b, "in")["points"].as_array().unwrap().len(), 3);
+    let c = shape(&b["snapshot"], "in", "rect", json!({}));
+    assert_eq!(c["ok"], json!(true), "{c}");
+    let n = node_of(&c, "in");
+    assert!(n.get("points").is_none() && n.get("apex").is_none(), "{n}");
+    // Triangle to rect clears the apex.
+    let d = shape(&snapshot, "gain", "rect", json!({}));
+    assert_eq!(d["ok"], json!(true), "{d}");
+    assert!(node_of(&d, "gain").get("apex").is_none());
+    // Refusals: a polygon needs points; apex and points belong to their shapes.
+    let e = refused(&shape(&snapshot, "in", "polygon", json!({})));
+    assert!(e.contains("points"), "{e}");
+    assert!(refused(&shape(&snapshot, "in", "rect", json!({"apex": "up"}))).contains("apex"));
+    assert!(refused(&shape(
+        &snapshot,
+        "in",
+        "triangle",
+        json!({"points": [[0, 0], [1, 0], [0, 1]]})
+    ))
+    .contains("points"));
+    // The result lays out on the outline.
+    let scene = ok(json!({"op": "scene", "snapshot": b["snapshot"]}))["scene"].clone();
+    check_scene(&scene, "set shape", 1);
+}
+
+#[test]
+fn degenerate_polygons_are_refused() {
+    let with = |points: Value| {
+        let mut g = graph("right", "orthogonal", "lr");
+        g["nodes"][3]["points"] = points;
+        ask(json!({"op": "import", "graph": g, "limit": 10000}))
+    };
+    for (name, points, word) in [
+        (
+            "a line",
+            json!([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]]),
+            "folds",
+        ),
+        (
+            "a sliver",
+            json!([[0.0, 0.0], [1.0, 0.0], [0.5, 0.0000001]]),
+            "no area",
+        ),
+        (
+            "a repeated point",
+            json!([[0.0, 0.0], [0.0, 0.0], [1.0, 0.0], [0.5, 1.0]]),
+            "repeats",
+        ),
+        (
+            "a bow tie",
+            json!([[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]]),
+            "crosses",
+        ),
+        (
+            "a spike",
+            json!([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [1.0, 0.5], [0.0, 1.0]]),
+            "folds",
+        ),
+    ] {
+        let e = refused(&with(points));
+        assert!(e.contains("polygon") && e.contains(word), "{name}: {e}");
+    }
+    // A plain concave polygon is fine.
+    let a = with(json!([
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [0.5, 0.4],
+        [1.0, 1.0],
+        [0.0, 1.0]
+    ]));
+    assert_eq!(a["ok"], json!(true), "{a}");
+}
+
+#[test]
+fn patch_and_toggle_keep_routes_on_the_outline_and_in_direction() {
+    let mut g = graph("up", "orthogonal", "lr");
+    // The triangle and polygon inside a container, so that toggle has something to collapse and expand.
+    g["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(node("grp", json!({})));
+    g["nodes"][1]["parentId"] = json!("grp");
+    g["nodes"][3]["parentId"] = json!("grp");
+    let snapshot = import(&g)["snapshot"].clone();
+    let edit = |snapshot: &Value, mut request: Value| {
+        request["snapshot"] = snapshot.clone();
+        request["expectedRevision"] = snapshot["revision"].clone();
+        request["expectedLayoutVersion"] = snapshot["layoutVersion"].clone();
+        ok(request)["snapshot"].clone()
+    };
+    let scene_of = |s: &Value| ok(json!({"op": "scene", "snapshot": s}))["scene"].clone();
+    // Patch: a new triangle and a new polygon, wired to the old nodes.
+    let patched = edit(
+        &snapshot,
+        json!({"op": "patch", "patch": {
+        "nodes": [
+            node("t2", json!({"shape": "triangle", "apex": "left"})),
+            node("p2", json!({"shape": "polygon", "points": [[0.0, 0.0], [1.0, 0.2], [0.8, 1.0], [0.1, 0.8]]})),
+        ],
+        "edges": [
+            {"id": "n1", "kind": "signal", "source": "out", "target": "t2"},
+            {"id": "n2", "kind": "signal", "source": "t2", "target": "p2"},
+            {"id": "n3", "kind": "signal", "source": "p2", "target": "in"},
+        ]}}),
+    );
+    let scene = scene_of(&patched);
+    check_scene(&scene, "patch", 8);
+    let ends = directions(&scene);
+    for (a, b) in [("out", "t2"), ("t2", "p2"), ("p2", "in"), ("in", "gain")] {
+        assert!(
+            ends.contains(&(a.into(), b.into())),
+            "patch: {a} to {b} keeps its direction"
+        );
+    }
+    // Toggle: collapse the container and expand it again; the expanded view lies on the outlines again.
+    let collapsed = edit(&patched, json!({"op": "toggle", "nodeId": "grp"}));
+    for (a, b) in directions(&scene_of(&collapsed)) {
+        assert_ne!((a.as_str(), b.as_str()), ("gain", "in"), "no reversed edge");
+    }
+    let expanded = edit(&collapsed, json!({"op": "toggle", "nodeId": "grp"}));
+    let scene = scene_of(&expanded);
+    check_scene(&scene, "toggle", 8);
+    assert!(directions(&scene).contains(&("in".into(), "gain".into())));
 }

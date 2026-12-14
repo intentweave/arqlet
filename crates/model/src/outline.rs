@@ -351,6 +351,43 @@ impl Outline {
         best.1
     }
 
+    /// Provisional (#771): a polygon outline grown by `margin` on every side: each edge moves out by `margin` and corners are
+    /// mitred (the clearance of ADR 0005 from a slanted side is `margin` too). Any other outline is returned as it is.
+    pub fn grown(&self, margin: f64) -> Outline {
+        let Outline::Poly(p) = self else {
+            return self.clone();
+        };
+        let n = p.len();
+        let area: f64 = (0..n)
+            .map(|i| p[i].0 * p[(i + 1) % n].1 - p[(i + 1) % n].0 * p[i].1)
+            .sum();
+        // The outward normal of an edge: to the right of its direction for a counter-clockwise polygon (y down flips it).
+        let normal = |a: (f64, f64), b: (f64, f64)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = dx.p_hypot(dy);
+            let s = if area > 0. { 1. } else { -1. };
+            (s * dy / len, -s * dx / len)
+        };
+        Outline::Poly(
+            (0..n)
+                .map(|i| {
+                    let (a, b, c) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+                    let (n1, n2) = (normal(a, b), normal(b, c));
+                    let k = 1. + n1.0 * n2.0 + n1.1 * n2.1;
+                    // A corner turned back on itself has no mitre: keep the plain offset of the incoming edge.
+                    if k < 1e-9 {
+                        (b.0 + n1.0 * margin, b.1 + n1.1 * margin)
+                    } else {
+                        (
+                            b.0 + (n1.0 + n2.0) / k * margin,
+                            b.1 + (n1.1 + n2.1) / k * margin,
+                        )
+                    }
+                })
+                .collect(),
+        )
+    }
+
     /// The parameters `t` of the segment `a` + `t` (`b` - `a`) at which it crosses an edge of a polygon outline.
     fn crossings(&self, ax: f64, ay: f64, bx: f64, by: f64) -> Vec<f64> {
         let Outline::Poly(p) = self else {

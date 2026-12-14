@@ -2333,6 +2333,10 @@ fn best_route(
             .filter(|(id, _)| *id == &edge.source || edge.target.as_ref() == Some(*id))
             .map(|(id, r)| {
                 let c = params.own_clearance;
+                // A triangle or polygon keeps the clearance from its outline, not from its box (#771).
+                if let Some(corners) = corners_in(parents, id) {
+                    return Outline::of_corners(shape_in(parents, id), Some(&corners), r).grown(c);
+                }
                 let zone = Rect {
                     x: r.x - c,
                     y: r.y - c,

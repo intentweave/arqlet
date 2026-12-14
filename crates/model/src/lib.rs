@@ -78,7 +78,7 @@ impl Node {
                         .flatten()
                         .all(|v| v.is_finite() && (0. ..=1.).contains(v)) =>
             {
-                Ok(())
+                polygon_problem(points).map_or(Ok(()), |why| Err(format!("Node {id}: polygon {why}")))
             }
             (NodeShape::Polygon, _) => Err(format!(
                 "Node {id}: shape polygon needs `points`: at least three [x, y] in unit space (0 to 1)"
@@ -87,6 +87,70 @@ impl Node {
             _ => Ok(()),
         }
     }
+}
+
+/// Provisional (#771): what is wrong with the corners of a polygon whose points are in range: no area (under 1e-6 of the unit
+/// square), a corner repeated next to itself, a spike (an edge folded back onto the one before it), or edges that cross or
+/// touch each other.
+fn polygon_problem(p: &[[f64; 2]]) -> Option<&'static str> {
+    let n = p.len();
+    let at = |i: usize| p[i % n];
+    if (0..n).any(|i| at(i) == at(i + 1)) {
+        return Some("repeats a point next to itself");
+    }
+    let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    for i in 0..n {
+        let (a, b, c) = (at(i), at(i + 1), at(i + 2));
+        let dot = (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]);
+        if cross(a, b, c).abs() < 1e-12 && dot < 0. {
+            return Some("folds an edge back onto the one before it");
+        }
+    }
+    // Two edges that are not neighbours must not meet, not even at a point.
+    let on = |a: [f64; 2], b: [f64; 2], q: [f64; 2]| {
+        q[0] >= a[0].min(b[0])
+            && q[0] <= a[0].max(b[0])
+            && q[1] >= a[1].min(b[1])
+            && q[1] <= a[1].max(b[1])
+    };
+    for i in 0..n {
+        for j in i + 2..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let (a, b, c, d) = (at(i), at(i + 1), at(j), at(j + 1));
+            let (d1, d2, d3, d4) = (
+                cross(c, d, a),
+                cross(c, d, b),
+                cross(a, b, c),
+                cross(a, b, d),
+            );
+            let proper = ((d1 > 0.) != (d2 > 0.))
+                && ((d3 > 0.) != (d4 > 0.))
+                && d1 != 0.
+                && d2 != 0.
+                && d3 != 0.
+                && d4 != 0.;
+            let touch = (d1 == 0. && on(c, d, a))
+                || (d2 == 0. && on(c, d, b))
+                || (d3 == 0. && on(a, b, c))
+                || (d4 == 0. && on(a, b, d));
+            if proper || touch {
+                return Some("crosses or touches itself");
+            }
+        }
+    }
+    let area = (0..n)
+        .map(|i| at(i)[0] * at(i + 1)[1] - at(i + 1)[0] * at(i)[1])
+        .sum::<f64>()
+        .abs()
+        / 2.;
+    if area < 1e-6 {
+        return Some("has no area");
+    }
+    None
 }
 
 /// The corners of an outline in unit space for a shape that has them (`Node::unit_outline`).
@@ -1374,6 +1438,30 @@ fn validate_with(graph: &Graph, collect: bool) -> Result<Option<Resolved>, Strin
         .filter(|n| n.shape == NodeShape::Polygon || n.points.is_some())
     {
         n.check_shape()?;
+    }
+    // Provisional (#771): a triangle or polygon is a leaf; its children would lie in its box, which is not its outline.
+    if graph
+        .nodes
+        .iter()
+        .any(|n| matches!(n.shape, NodeShape::Triangle | NodeShape::Polygon))
+    {
+        let shaped: BTreeSet<&str> = graph
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.shape, NodeShape::Triangle | NodeShape::Polygon))
+            .map(|n| n.id.as_str())
+            .collect();
+        if let Some(n) = graph
+            .nodes
+            .iter()
+            .find(|n| n.parent_id.as_deref().is_some_and(|p| shaped.contains(p)))
+        {
+            return Err(format!(
+                "Node {}: its parent {} has shape triangle or polygon, which cannot hold children; use rect, square or circle for a container",
+                n.id,
+                n.parent_id.as_deref().unwrap_or_default()
+            ));
+        }
     }
     let nodes = ids::IdIndex::unique(graph.nodes.iter().map(|n| n.id.as_str()))
         .map_err(|_| "Empty or duplicate node ID".to_string())?;

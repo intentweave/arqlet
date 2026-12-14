@@ -303,7 +303,7 @@ pub fn reroute(value: &Value) -> Result<ReferenceDocument, String> {
         return Err("Input hash mismatch: the input does not match its hash".into());
     }
     check_identities(&document.input.graph, &document.curated)?;
-    ports::sync(&mut document.curated)?;
+    ports::sync(&mut document.curated, &document.input.graph)?;
     ports::reroute(&mut document.curated, &document.input.graph)?;
     finish(&mut document)?;
     Ok(document)
@@ -314,8 +314,8 @@ pub fn reroute(value: &Value) -> Result<ReferenceDocument, String> {
 fn finish(document: &mut ReferenceDocument) -> Result<(), String> {
     check_labels_and_notes(document)?;
     check_identities(&document.input.graph, &document.curated)?;
-    ports::sync(&mut document.curated)?;
-    ports::check(&document.curated, &document.baseline)?;
+    ports::sync(&mut document.curated, &document.input.graph)?;
+    ports::check(&document.curated, &document.baseline, &document.input.graph)?;
     let metrics = measure(&drawing(&document.input.graph, &document.curated)?)?;
     document.validation = Some(ValidationRecord { metrics });
     seal(document)
@@ -345,7 +345,7 @@ pub fn validate(value: &Value) -> Result<Report, String> {
         return Err("The baseline graph differs from the input graph".into());
     }
     check_identities(&document.input.graph, &document.curated)?;
-    ports::check(&document.curated, &document.baseline)?;
+    ports::check(&document.curated, &document.baseline, &document.input.graph)?;
 
     let metrics = measure(&drawing(&document.input.graph, &document.curated)?)?;
     let current_validation = document
@@ -752,7 +752,7 @@ mod tests {
             .filter(|id| document.curated.routes.contains_key(id))
             .collect();
         document.curated.pending_routes.extend(touching);
-        ports::sync(&mut document.curated).unwrap();
+        ports::sync(&mut document.curated, &document.input.graph).unwrap();
     }
 
     #[test]
