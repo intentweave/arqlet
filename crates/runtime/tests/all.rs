@@ -125,6 +125,8 @@ mod interactive_continuation;
 mod isolated_grid_from;
 #[path = "lanes.rs"]
 mod lanes;
+#[path = "layer_hints.rs"]
+mod layer_hints;
 #[path = "layered_construction.rs"]
 mod layered_construction;
 #[path = "lens_expression.rs"]

@@ -13,6 +13,7 @@ import type { Hidden } from "./Hidden";
 import type { HullShape } from "./HullShape";
 import type { HybridCriterion } from "./HybridCriterion";
 import type { LabelSpec } from "./LabelSpec";
+import type { LayerHint } from "./LayerHint";
 import type { LevelOfDetail } from "./LevelOfDetail";
 import type { NodeSize } from "./NodeSize";
 import type { Objective } from "./Objective";
@@ -671,4 +672,12 @@ pins?: { [key in string]: Point },
  * Provisional: orders the user chose by a drag in a layered area, keyed by node id. The node stands in its rank right
  * after the named sibling, or first. A hint whose sibling is in another rank has no effect. Omitted when empty.
  */
-orderHints?: { [key in string]: OrderHint }, };
+orderHints?: { [key in string]: OrderHint },
+/**
+ * Provisional (#773): leaves that stand in the first or the last layer of their container, keyed by node id, in
+ * layered containers (the strategy is not `layered` elsewhere: the hint is ignored and named in the layout
+ * diagnostics). `first` and `last` follow the flow, in every direction. Several nodes with a hint share a layer; a
+ * link between two nodes with the same hint puts the later one in the next layer. A link against the hints is
+ * turned for the layout and keeps its direction in the output. Omitted when empty.
+ */
+layerHints?: { [key in string]: LayerHint }, };

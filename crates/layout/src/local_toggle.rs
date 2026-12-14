@@ -453,6 +453,7 @@ pub(crate) fn applies(
     if options.fixed_blocks
         || options.bundling != arqlet_model::Bundling::None
         || !options.pins.is_empty()
+        || !options.layer_hints.is_empty()
         || !graph.buses.is_empty()
         || options.trunks != arqlet_model::Trunks::Off
         || !graph.ports.is_empty()

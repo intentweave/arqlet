@@ -3700,6 +3700,13 @@ pub struct LayoutOptions {
     /// after the named sibling, or first. A hint whose sibling is in another rank has no effect. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub order_hints: BTreeMap<String, OrderHint>,
+    /// Provisional (#773): leaves that stand in the first or the last layer of their container, keyed by node id, in
+    /// layered containers (the strategy is not `layered` elsewhere: the hint is ignored and named in the layout
+    /// diagnostics). `first` and `last` follow the flow, in every direction. Several nodes with a hint share a layer; a
+    /// link between two nodes with the same hint puts the later one in the next layer. A link against the hints is
+    /// turned for the layout and keeps its direction in the output. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layer_hints: BTreeMap<String, LayerHint>,
 }
 
 /// Provisional (ADR 0022): the membership dimensions of a graph. A node has one container (`Node::parent_id`); a
@@ -3988,6 +3995,15 @@ pub struct HubRef {
     pub outgoing: bool,
 }
 
+/// Provisional (#773): the layer of a container a node stands in (`LayoutOptions::layer_hints`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum LayerHint {
+    First,
+    Last,
+}
+
 /// Where a node stands in its rank, chosen by the user (`LayoutOptions::order_hints`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -4123,6 +4139,7 @@ impl Default for LayoutOptions {
             placement_search: 0,
             pins: BTreeMap::new(),
             order_hints: BTreeMap::new(),
+            layer_hints: BTreeMap::new(),
         }
     }
 }

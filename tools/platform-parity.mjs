@@ -166,6 +166,27 @@ for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100
   const netted = JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString()).snapshot;
   requests.push([`scene of ${name}, nets`, {op: 'scene', snapshot: netted}]);
 }
+// Layer hints (#773, `layerHints`): nodes in the first or last layer of their container, in every direction, with a cycle, a
+// back edge into a first node and one out of a last node; the ranks of the plan must be the same natively and in WASM.
+{
+  const leaf = (id, parentId) => ({id, kind: 'symbol', label: id, parentId});
+  const link = (id, source, target) => ({id, kind: 'flow', source, target});
+  const hinted = direction => ({
+    defaultDirection: direction,
+    nodes: [{...leaf('m', null)}, ...['in1', 'in2', 'a', 'b', 'c', 'o1', 'o2'].map(id => leaf(id, 'm'))],
+    edges: [link('e1', 'in1', 'a'), link('e2', 'in2', 'a'), link('e3', 'a', 'b'), link('e4', 'a', 'b'), link('e5', 'b', 'c'),
+      link('e6', 'c', 'a'), link('e7', 'c', 'o1'), link('e8', 'b', 'o2'), link('e9', 'c', 'in1'), link('e10', 'o1', 'a'), link('e11', 'b', 'b')],
+  });
+  const layerHints = {in1: 'first', in2: 'first', o1: 'last', o2: 'last'};
+  for (const direction of ['tb', 'lr', 'bt', 'rl']) {
+    requests.push([`import layerHints ${direction}`, {op: 'import', graph: hinted(direction), limit: 100, options: {layerHints}}]);
+  }
+  const laid = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: hinted('tb'), limit: 100, options: {layerHints}}), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push(['refine layerHints', {op: 'refine', snapshot: laid, expectedRevision: laid.revision, expectedLayoutVersion: laid.layoutVersion, threads: 1}]);
+  requests.push(['patch layerHints', {op: 'patch', snapshot: laid, expectedRevision: laid.revision, expectedLayoutVersion: laid.layoutVersion,
+    patch: {nodes: [leaf('extra', 'm')], edges: [link('e12', 'b', 'extra')]}}]);
+  requests.push(['configure layerHints refused', {op: 'configure', snapshot: laid, expectedRevision: laid.revision, expectedLayoutVersion: laid.layoutVersion, options: {layerHints: {m: 'first'}}}]);
+}
 // The operation `query` (ADR 0021, M5b) on a snapshot and its content, without a session: the rows must be the same
 // natively and in WASM. (Without the cargo feature both engines answer the same refusal, which also compares equal.)
 const imported = JSON.parse(execFileSync(native, {
