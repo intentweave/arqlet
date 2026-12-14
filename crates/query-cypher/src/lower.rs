@@ -112,12 +112,19 @@ fn single(hir: &HirQuery) -> Result<Plan, QueryError> {
 /// near end of an edge does not use the edge, or `r` is the same edge seen from the node before it, so relationship
 /// uniqueness does not change the set (checked against the oracle, `edges-14` to `edges-18`).
 fn fuse_last_hop(ops: &mut Vec<Op>) {
+    // Only the set of ids is the same, not the number of rows: the projected ids must be made distinct right after.
     let Some(i) = (0..ops.len().saturating_sub(2)).find(|&i| {
-        let (Op::Expand(x), Op::Expand(y), Op::Project { items, .. }) =
+        let (Op::Expand(x), Op::Expand(y), Op::Project { items, distinct }) =
             (&ops[i], &ops[i + 1], &ops[i + 2])
         else {
             return false;
         };
+        let made_distinct = *distinct
+            || matches!(ops.get(i + 3), Some(Op::Distinct(kept))
+                if kept.len() == items.len() && items.iter().all(|(_, slot)| kept.contains(slot)));
+        if !made_distinct {
+            return false;
+        }
         matches!(x.hops, Some((0, _)))
             && y.hops.is_none()
             && !x.rel_bound

@@ -186,6 +186,8 @@ fn a_prefix_and_one_hop_that_differ_or_read_more_keep_the_walk() {
         "MATCH (a)-[*0..3]-(b)-[r]-(c) RETURN DISTINCT id(r) AS i, c.id AS t",
         "MATCH (a)-[*0..3]-(b)-[r]-(c) WHERE b.id <> 'n1' RETURN DISTINCT id(r) AS i",
         "MATCH (a)-[*1..3]-(b)-[r]-(c) RETURN DISTINCT id(r) AS i",
+        "MATCH (a)-[*0..3]-(b)-[r]-(c) RETURN id(r) AS i",
+        "MATCH (a)-[*0..3]-(b)-[r]-(c) WITH id(r) AS i RETURN count(i) AS n",
     ] {
         let plan = explain(&lower(text).unwrap(), &store, &BTreeMap::new());
         assert!(
