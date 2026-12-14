@@ -115,3 +115,97 @@ fn a_spelling_that_reads_more_than_the_edge_keeps_the_walk() {
         assert!(plan.contains("path walk"), "{text}\n{plan}");
     }
 }
+
+/// The prefix and one more hop, as a host writes it (`{p}` is the prefix's maximum, h - 1).
+const LAST_HOP: [&str; 3] = [
+    "MATCH (a)-[*0..{p}]-(b)-[r]-(c) RETURN DISTINCT id(r) AS i ORDER BY i",
+    "MATCH (a)-[*0..{p}]->(b)-[r]->(c) RETURN DISTINCT id(r) AS i ORDER BY i",
+    "MATCH (a)<-[*0..{p}]-(b)<-[r]-(c) RETURN DISTINCT id(r) AS i ORDER BY i",
+];
+
+#[test]
+fn a_prefix_and_one_hop_take_the_plan_of_the_edges_of_a_reach_set_and_give_its_rows() {
+    let graph = graph(300, 3, 11);
+    let payload = Payload::default();
+    let store = ModelStore::new(&graph, &payload);
+    let unwind = |h: &str, l: &str, r: &str| {
+        format!("MATCH (a){l}[r*1..{h}]{r}(b) UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i")
+    };
+    for h in [1u32, 6, 8] {
+        let (p, hs) = ((h - 1).to_string(), h.to_string());
+        for (text, (l, r)) in LAST_HOP.iter().zip([("-", "-"), ("-", "->"), ("<-", "-")]) {
+            let text = text.replace("{p}", &p);
+            let plan = explain(&lower(&text).unwrap(), &store, &BTreeMap::new());
+            assert!(
+                plan.contains("breadth-first reach of the edges"),
+                "{text}\n{plan}"
+            );
+            let want = rows(&store, &unwind(&hs, l, r), 10_000_000).unwrap();
+            assert!(!want.is_empty());
+            assert_eq!(rows(&store, &text, 10_000_000).unwrap(), want, "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_prefix_and_one_hop_stay_below_the_step_limit_where_the_walk_runs_out() {
+    let graph = graph(300, 3, 11);
+    let payload = Payload::default();
+    let store = ModelStore::new(&graph, &payload);
+    let steps = 2_000_000;
+    for h in [6, 8] {
+        let p = (h - 1).to_string();
+        // The walk (a condition on the prefix's list of edges keeps it) runs out; the host's spelling does not.
+        let walk = rows(
+            &store,
+            &format!("MATCH (a)-[l*0..{p}]-(b)-[r]-(c) WHERE size(l) >= 0 RETURN DISTINCT id(r) AS i ORDER BY i"),
+            steps,
+        );
+        assert!(walk.is_err_and(|m| m.contains("steps")), "h = {h}");
+        let text = LAST_HOP[0].replace("{p}", &p);
+        let got = rows(&store, &text, steps).expect("fits");
+        let want = rows(
+            &store,
+            &format!(
+                "MATCH (a)-[r*1..{h}]-(b) UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i"
+            ),
+            steps,
+        )
+        .expect("the unwind form fits");
+        assert_eq!(got, want);
+    }
+}
+
+#[test]
+fn a_prefix_and_one_hop_that_differ_or_read_more_keep_the_walk() {
+    let graph = graph(30, 2, 3);
+    let payload = Payload::default();
+    let store = ModelStore::new(&graph, &payload);
+    for text in [
+        "MATCH (a)-[:K*0..3]-(b)-[r:K]->(c) RETURN DISTINCT id(r) AS i",
+        "MATCH (a)-[*0..3]-(b)-[r]-(c) RETURN DISTINCT id(r) AS i, c.id AS t",
+        "MATCH (a)-[*0..3]-(b)-[r]-(c) WHERE b.id <> 'n1' RETURN DISTINCT id(r) AS i",
+        "MATCH (a)-[*1..3]-(b)-[r]-(c) RETURN DISTINCT id(r) AS i",
+    ] {
+        let plan = explain(&lower(text).unwrap(), &store, &BTreeMap::new());
+        assert!(
+            !plan.contains("breadth-first reach of the edges"),
+            "{text}\n{plan}"
+        );
+    }
+}
+
+#[test]
+fn the_id_of_a_list_of_edges_is_refused_with_the_spelling_that_runs() {
+    for text in [
+        "MATCH (a)-[r*1..6]-(b) RETURN DISTINCT id(r)",
+        "MATCH (a)-[r*1..6]->(b) RETURN id(r) AS i",
+    ] {
+        let e = lower(text).unwrap_err();
+        assert!(
+            e.message.contains("UNWIND r AS e RETURN DISTINCT id(e)"),
+            "{}",
+            e.message
+        );
+    }
+}

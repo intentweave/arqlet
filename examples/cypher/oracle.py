@@ -804,6 +804,24 @@ def cases():
     add("edges-11", "spike", "MATCH p = (a)-[:KNOWS*1..3]->(b) WITH relationships(p) AS rs UNWIND rs AS e RETURN DISTINCT id(e) AS i ORDER BY i", "supported", ids3, ["i"], ordered=True, payload=P, note="#768: the relationships of the path named first")
     add("edges-12", "spike", "MATCH (a)-[r:KNOWS*1..3]->(b) WITH r AS rs UNWIND rs AS e RETURN DISTINCT id(e) AS i ORDER BY i", "supported", ids3, ["i"], ordered=True, payload=P, note="#768: the list r named first")
     add("edges-13", "layerweave-code", "MATCH p = (a)-[:calls*1..3]->(b) UNWIND [x IN relationships(p) | id(x)] AS i RETURN DISTINCT i ORDER BY i", "supported", lambda g: [[i] for i in sorted(edge_ids_of(["calls"], 1, 3)(g))], ["i"], ordered=True, note="#768: a graph with cycles, self-loops and a parallel edge")
+    # #768: `(a)-[*0..m]-(b)-[r]-(c) RETURN DISTINCT id(r)`, read as written: the edges after a trail of 0..m edges that do
+    # not repeat an edge of the trail (not as the reach set they equal).
+    def last_hop_ids(kinds, hi, direction="out", starts=None):
+        def f(g):
+            ids = set()
+            for _, at, used in trail_ends(g, kinds, 0, hi, direction, starts):
+                for e in g.of_kind(*kinds):
+                    leaves = (direction in ("out", "both") and e["source"] == at) or (direction in ("in", "both") and e["target"] == at)
+                    if leaves and e["id"] not in used:
+                        ids.add(e["id"])
+            return [[i] for i in sorted(ids)]
+        return f
+
+    add("edges-14", "spike", "MATCH (a)-[:KNOWS*0..2]-(b)-[r:KNOWS]-(c) RETURN DISTINCT id(r) AS i ORDER BY i", "supported", last_hop_ids(["KNOWS"], 2, "both"), ["i"], ordered=True, payload=P, note="#768: a prefix and one more relationship, undirected: the distinct ids of the last hop (cycles, a self-loop, parallel edges)")
+    add("edges-15", "spike", "MATCH (a)-[:KNOWS*0..2]->(b)-[r:KNOWS]->(c) RETURN DISTINCT id(r) AS i ORDER BY i", "supported", last_hop_ids(["KNOWS"], 2), ["i"], ordered=True, payload=P, note="#768: the same, directed")
+    add("edges-16", "spike", "MATCH (a)-[:KNOWS*0..0]-(b)-[r:KNOWS]-(c) RETURN DISTINCT id(r) AS i ORDER BY i", "supported", last_hop_ids(["KNOWS"], 0, "both"), ["i"], ordered=True, payload=P, note="#768: an empty prefix")
+    add("edges-17", "layerweave-code", "MATCH (a)-[:calls*0..2]->(b)-[r:calls]->(c) RETURN DISTINCT id(r) AS i ORDER BY i", "supported", last_hop_ids(["calls"], 2), ["i"], ordered=True, note="#768: a graph with cycles, self-loops and a parallel edge")
+    add("edges-18", "layerweave-code", "MATCH (a)-[:calls*0..2]-(b)-[r:calls]-(c) RETURN DISTINCT id(r) AS i ORDER BY i", "supported", last_hop_ids(["calls"], 2, "both"), ["i"], ordered=True, note="#768: the same, undirected")
 
     # #415: EXISTS with a variable-length step, answered for all start nodes by one search from the targets once the
     # per-start searches cost more than that (the spike graph is small enough that the switch happens within the query).
