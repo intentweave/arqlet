@@ -1463,6 +1463,39 @@ mod tests {
         assert_eq!(store.exclusive_reads(), 0);
     }
 
+    /// #767: while a build is open every read is refused, as the exclusive way refuses it: a shared read must not answer from the
+    /// committed revision. After the build is aborted the reads answer again.
+    #[test]
+    fn an_open_build_refuses_the_shared_reads_too() {
+        let (store, id, mut alone) = opened(20);
+        let mut reads = vec![
+            r#"{"op":"exportRows","limit":5}"#.to_string(),
+            r#"{"op":"diffRows"}"#.to_string(),
+            r#"{"op":"content"}"#.to_string(),
+        ];
+        #[cfg(feature = "query")]
+        reads.push(r#"{"op":"query","query":"MATCH (n) RETURN count(n) AS c"}"#.to_string());
+        for r in &reads {
+            assert_eq!(store.run(id, r), alone.run(r));
+        }
+        let begin = r#"{"op":"build","action":"begin"}"#;
+        assert!(store.run(id, begin).contains("\"ok\":true"));
+        alone.run(begin);
+        for r in &reads {
+            let a = store.run(id, r);
+            assert!(a.contains("A build is open"), "{r}: {a}");
+            assert_eq!(a, alone.run(r), "{r}");
+        }
+        let abort = r#"{"op":"build","action":"abort","buildId":1}"#;
+        store.run(id, abort);
+        alone.run(abort);
+        for r in &reads {
+            let a = store.run(id, r);
+            assert!(a.contains("\"ok\":true"), "{r}: {a}");
+            assert_eq!(a, alone.run(r));
+        }
+    }
+
     // ADR 0041, steps a and b.
 
     fn change(name: &str) -> String {

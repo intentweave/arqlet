@@ -294,3 +294,24 @@ test('rows, content and queries in flight with a write answer as serial reads at
   assert.equal(stale.ok, false);
   assert.match(stale.error, /^Stale cursor/);
 });
+
+// Provisional (#767): while a build is open every read is refused, as the exclusive way refuses it; a shared read must not answer
+// from the committed revision.
+test('an open build refuses the rows, the content and the queries of the shared reads (#767)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const session = await engine.openSession();
+  await session.run({op: 'import', graph: graph(200), limit: 100, scene: false});
+  const reads = [{op: 'exportRows', limit: 5}, {op: 'diffRows'}, {op: 'content'}];
+  if (await withQuery(session)) reads.push({op: 'query', query: 'MATCH (n) RETURN count(n) AS c'});
+  const texts = reads.map(r => JSON.stringify(r));
+  const plain = await Promise.all(texts.map(t => session.text(t)));
+  assert.ok(plain.every(a => JSON.parse(a).ok === true));
+  const opened = await session.run({op: 'build', action: 'begin'});
+  assert.ok(opened.ok);
+  for (const a of await Promise.all(texts.map(t => session.text(t)))) {
+    assert.equal(JSON.parse(a).ok, false);
+    assert.match(JSON.parse(a).error, /^A build is open/);
+  }
+  assert.ok((await session.run({op: 'build', action: 'abort', buildId: opened.build.buildId})).ok);
+  assert.deepEqual(await Promise.all(texts.map(t => session.text(t))), plain);
+});

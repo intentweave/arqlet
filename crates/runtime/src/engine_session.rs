@@ -1357,6 +1357,8 @@ impl EngineSession {
             snapshot: self.snapshot.clone(),
             content: self.content.clone(),
             partial: self.partial.clone(),
+            // Only whether one is open (`shared_allowed` declines then, and the exclusive way refuses).
+            build: self.build.as_ref().map(|_| crate::build::Build::default()),
             // Provisional (#767): only the number of the last change (the rows' cursors and `content` say it), not the groups.
             log: crate::changes::ChangeLog::starting_at(self.log.sequence),
             // Readers only ask whether a layout is pending.
@@ -1399,7 +1401,10 @@ impl EngineSession {
             self.log.sequence,
             self.pending.is_some(),
             self.snapshot.address(),
-            self.scope_stamp(),
+            // (#767) An open build refuses every read but `build`: a revision made while one is open (and the one after it is sealed
+            // or aborted) is another revision, so that readers never answer for a session that would refuse them.
+            self.scope_stamp()
+                .wrapping_add(u64::from(self.build.is_some())),
         )
     }
 
