@@ -58,8 +58,10 @@ jobs:
           reason="a pull request without platform-sensitive changes"
           if [ "$EVENT" != pull_request ]; then full=yes; reason="$EVENT"; fi
           if echo "$LABELS" | grep -q '"all-platforms"'; then full=yes; reason="label all-platforms"; fi
+          # Examples count: their measurement helpers call Unix functions (getrusage, getloadavg) that only the Windows job
+          # fails to link.
           if [ "$EVENT" = pull_request ] && git diff --name-only "$BASE...$HEAD" \
-              | grep -qE '^(crates/model/src/math\.rs|Cargo\.lock|\.github/workflows/platforms\.yml|tools/platform-parity\.mjs)$'; then
+              | grep -qE '^(crates/model/src/math\.rs|Cargo\.lock|\.github/workflows/platforms\.yml|tools/platform-parity\.mjs|crates/[^/]+/examples/.+\.rs)$'; then
             full=yes; reason="platform-sensitive files changed"
           fi
           if [ "$full" = yes ]; then m="$all"; profile=release; else m="$one"; fi
