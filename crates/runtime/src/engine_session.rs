@@ -130,6 +130,9 @@ pub struct EngineSession {
     /// while only requests ran that leave the source graph and the content alone (`reads_only`, with no layout pending), so
     /// that weighing a session after a read does not pass over the graph again. Reset by every other entry that may change it.
     weight_rest: WeightRest,
+    /// Provisional (ADR 0053, slice 4): the deferred writes that took the flat path since the last layout or other read of the
+    /// source graph; the chunked state starts after `CHUNK_AFTER` of them (`enter_chunks`).
+    flat_deferred: u32,
     /// Provisional (#304): the ids of the source graph as hash tables, for the count of content that names ids the graph lacks;
     /// made for one graph (not kept alive by it), made again when the source graph is another.
     graph_ids: Option<crate::content::GraphIds>,
@@ -307,6 +310,34 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn disable_chunks_for_tests(off: bool) {
     CHUNKS_OFF.with(|c| c.set(off));
+}
+
+/// Provisional (ADR 0053, slice 4): the deferred writes of a stretch that take the flat path before the chunked state starts. The
+/// chunks cost about 1,400 Minstr (180k nodes, `benchmarks/results/node-writes-chunks-20261214.md`) on the first write and the first
+/// flat read, a flat deferred write about 330: starting after four of them bounds the loss of a stretch that ends there at about
+/// two times, and a stretch of one write per layout costs what it did.
+const CHUNK_AFTER: u32 = 4;
+
+#[cfg(test)]
+thread_local! {
+    static CHUNK_AFTER_TEST: std::cell::Cell<u32> = const { std::cell::Cell::new(CHUNK_AFTER) };
+}
+
+/// Tests: the number of flat deferred writes before the chunks start (0: with the first write).
+#[cfg(test)]
+pub(crate) fn set_chunk_after_for_tests(n: u32) {
+    CHUNK_AFTER_TEST.with(|c| c.set(n));
+}
+
+fn chunk_after() -> u32 {
+    #[cfg(test)]
+    {
+        CHUNK_AFTER_TEST.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        CHUNK_AFTER
+    }
 }
 
 fn chunks_disabled() -> bool {
@@ -2800,6 +2831,7 @@ impl EngineSession {
         // any other request finds the flat source graph.
         if !matches!(v["op"].as_str(), Some("patch" | "change" | "query")) {
             self.materialise_chunks(false);
+            self.flat_deferred = 0;
         }
         let with_scene = v["scene"].as_bool() != Some(false);
         // Provisional (#493): while a batch is open, only reads and `batch` run: every other request may change the source, the
@@ -3523,6 +3555,7 @@ impl EngineSession {
             return Ok(None);
         }
         // ADR 0053, slice 4: the layout reads the flat source graph.
+        self.flat_deferred = 0;
         if self
             .snapshot
             .as_ref()
@@ -3772,6 +3805,11 @@ impl EngineSession {
             || snapshot.revision.checked_add(1).is_none()
             || !crate::patch::builds_on_structure(snapshot)
         {
+            return false;
+        }
+        // The first writes of a stretch stay on the flat path: one write per layout costs what it did.
+        if self.flat_deferred < chunk_after() {
+            self.flat_deferred += 1;
             return false;
         }
         let Some(source) = snapshot.source_graph.clone() else {

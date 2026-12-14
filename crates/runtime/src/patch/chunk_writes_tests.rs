@@ -4,10 +4,12 @@
 //! (`engine_session::disable_chunks_for_tests`): the whole-graph path of deferred writes. Both give, request by request, the same
 //! answers (a refusal included), and after the next layout the same snapshot, scene, rows and content.
 use super::bounded_tests::{graph, write, Rng};
-use crate::engine_session::{disable_chunks_for_tests, EngineSession};
+use crate::engine_session::{disable_chunks_for_tests, set_chunk_after_for_tests, EngineSession};
 use serde_json::{json, Value};
 
+/// A session whose deferred writes start the chunks with the first one (the switch point has a test of its own).
 fn session(g: &Value, extra: Value) -> EngineSession {
+    set_chunk_after_for_tests(0);
     let mut s = EngineSession::new();
     let mut request = json!({"op": "import", "graph": g, "limit": 10000, "scene": false});
     for (k, v) in extra.as_object().unwrap() {
@@ -262,6 +264,52 @@ fn alternating_deferred_and_immediate_writes_agree() {
             fast.chunked_whole().is_some(),
             layout == "defer",
             "step {step}"
+        );
+    }
+    assert_eq!(state(&mut fast), state(&mut flat));
+}
+
+/// The switch (ADR 0053, slice 4): the first deferred writes of a stretch take the flat path, the chunks start after them, and a
+/// layout (or any other read of the source graph) ends the stretch. Both regimes and the switch point give the twin's answers
+/// and states, for stretches of every length around the point.
+#[test]
+fn the_chunks_start_after_a_few_flat_deferred_writes_and_agree_with_the_twin() {
+    let g = graph(80, 4, 160, 3);
+    let mut fast = session(&g, json!({}));
+    let mut flat = session(&g, json!({}));
+    set_chunk_after_for_tests(4);
+    let mut n = 0;
+    for stretch in [1usize, 2, 4, 5, 6, 12, 1, 5] {
+        for i in 0..stretch {
+            n += 1;
+            let request = json!({"op": "patch", "layout": "defer", "scene": false, "patch": {
+                "nodes": [{"id": format!("x{n}"), "kind": "fn", "label": "x", "parentId": format!("r{}", n % 4)}],
+                "edges": [{"id": format!("xe{n}"), "kind": "calls", "source": format!("x{n}"), "target": format!("n{}", n % 50)}]}});
+            let (a, b) = (fast.run_value(&request), flat_twin(&mut flat, &request));
+            assert_eq!(a, b, "stretch {stretch}, write {i}");
+            // Four writes stay flat; the fifth and the ones after it are on chunks.
+            assert_eq!(
+                fast.chunked_whole().is_some(),
+                i >= 4,
+                "stretch {stretch}, write {i}"
+            );
+            fast.verify_graph_ids().unwrap();
+        }
+        assert_eq!(reads(&mut fast), reads(&mut flat), "stretch {stretch}");
+        assert_eq!(state(&mut fast), state(&mut flat), "stretch {stretch}");
+    }
+    // A removal at the switch point.
+    for i in 0..6 {
+        let patch = if i == 4 {
+            json!({"removeNodes": ["x1"]})
+        } else {
+            json!({"nodes": [{"id": format!("y{i}"), "kind": "fn", "label": "y", "parentId": "r1"}]})
+        };
+        let request = json!({"op": "patch", "layout": "defer", "scene": false, "patch": patch});
+        assert_eq!(
+            fast.run_value(&request),
+            flat_twin(&mut flat, &request),
+            "write {i}"
         );
     }
     assert_eq!(state(&mut fast), state(&mut flat));

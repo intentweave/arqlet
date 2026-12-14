@@ -1,4 +1,4 @@
-# Node writes on chunks, deferred (ADR 0053 slice 4, #521/#528/#580)
+# Node writes on chunks, deferred (ADR 0053 slice 4, #521/#528/#580), adaptive switch
 
 Machine: Apple M3, 18 GB, macOS (Darwin 27.2), heavily shared (load average 20 to 80 during the runs), so instructions retired
 (`proc_pid_rusage`) are the figure and CPU ms are only context.
@@ -9,6 +9,52 @@ Graph: `regress_551` synthetic graph, 180,000 nodes / 400,000 edges (3 interleav
 p50 per call), and 1,000,000 / 2,200,000 (one round, 3 reps). Sessions: the shared store (what `createSession` runs on) and,
 marked "direct", an `EngineSession` without the store's weighing after each request.
 Raw rows: `/tmp/rounds2_180k.jsonl` (not kept in the repository); the tables below carry the numbers.
+
+## Adaptive switch (the result that counts)
+
+The first version entered the chunked state with the first deferred write of a stretch; one write per layout then cost 4 to 5
+times what it did (tables further down, "always chunked"). The shipped version keeps the first `CHUNK_AFTER = 4` deferred writes
+of a stretch on the flat path (a stretch ends at a layout or any other read of the source graph) and starts the chunks with the
+fifth. Why 4: entering plus the first flat read costs about 1,400 Minstr at 180k, a flat deferred write about 330, a chunked one
+saves about 250 to 270, so the chunks pay back after about 5 or 6 chunked writes; four flat writes first bound the loss of a
+stretch that ends at the switch to about 2 times, and stretches of up to 4 writes are unchanged.
+
+Whole stretch (W deferred writes of 10 nodes, then one layout), 180k nodes / 400k edges, release, Apple M3 (loaded), Minstr p50,
+3 interleaved rounds (base = origin/main `b3608eed` + the same driver; new = this change). Driver scenario `stretch`.
+
+| writes per layout | base (3 rounds) | new (3 rounds) | change |
+|---|---|---|---|
+| 1 | 1050 / 1055 / 1055 | 1054 / 1051 / 1053 | unchanged |
+| 2 | 1380 / 1379 / 1379 | 1381 / 1372 / 1378 | unchanged |
+| 10 | 4005 / 4003 / 4002 | 4239 / 4008 / 4146 | +4 % (inside the noise of the loaded machine; direct session +7 %) |
+| 100 | 33731 / 33688 / 33827 | 9697 / 9844 / 9826 | -71 % |
+
+Direct session (no store weighing): 1 write 1015 against 1016, 2 writes 1323 against 1324, 10 writes 3794 against 4047 (+7 %),
+100 writes 31600 against 7198 (-77 %).
+
+Single operations with the switch (store mode, per call): first write of a stretch 212 / 212 / 224 against 226 / 227 / 218, layout
+after one write 841 against 841, first flat read 175 against 166 to 315: all unchanged within noise. After the switch (add 1,000
+or change 10, with the chunks entered by the earlier writes of the run): add 1,000 357 against 91, change 10 labels 329 against 64,
+remove 10 395 against 208. `write_add_10_defer` in this table is 3 reps behind a layout, so it is still on the flat path (writes 2
+to 4): 313 against 311; it is not a measure of the chunked write, which the stretch of 100 shows.
+
+The 10-write stretch is the weak point of the threshold: it sits at the break-even (4 flat writes, then the switch and 5 chunked
+writes). A lower threshold would win there and lose on stretches of 3 or 4 writes; a higher one loses less on 10 but gains less on
+100. 4 was kept because stretches of 1 to 4 writes are unchanged, which was the requirement.
+
+1M nodes / 2.2M edges, store mode, one round of 2 reps (p50, Minstr), same stretch scenario:
+
+| writes per layout | base | new | change |
+|---|---|---|---|
+| 1 | 11,830 | 11,727 | unchanged |
+| 2 | 13,337 | 13,278 | unchanged |
+| 10 | 27,659 | 28,509 | +3 % |
+| 100 | 190,757 | 61,940 | -68 % |
+
+Removal is not tombstoned: it stays O(N) (the node and edge lists are scanned for the subtree and renumbered). 400 down to 208
+Minstr here is only the saving of the flat copy. It gets its own issue.
+
+## Always chunked (the first version, kept for comparison)
 
 ## 180k / 400k, store mode, Minstr p50 per call (round 1 / 2 / 3)
 

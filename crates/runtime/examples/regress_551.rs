@@ -420,6 +420,34 @@ fn main() {
             run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
         });
     }
+    // #521, ADR 0053 slice 4: a stretch of W deferred writes of 10 nodes and the layout that follows (the whole cost of the stretch).
+    if want("stretch") {
+        let mut id = 0usize;
+        for w in [1usize, 2, 10, 100] {
+            measure_after(
+                &format!("stretch_{w}_writes_then_layout"),
+                reps,
+                |_, start| {
+                    run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+                    start();
+                    for _ in 0..w {
+                        id += 1;
+                        let nodes: Vec<String> = (0..10)
+                        .map(|i| format!("{{\"id\":\"s{id}_{i}\",\"kind\":\"fn\",\"label\":\"q\",\"parentId\":\"n{}\"}}", (i * 37) % 50))
+                        .collect();
+                        run(
+                        &mut s,
+                        &format!(
+                            "{{\"op\":\"patch\",\"patch\":{{\"nodes\":[{}]}},\"layout\":\"defer\",\"scene\":false}}",
+                            nodes.join(",")
+                        ),
+                    );
+                    }
+                    run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+                },
+            );
+        }
+    }
     if want("memory") {
         // #580: a session that keeps its revisions (`keep` after each write, as a client with history does): the heap the session
         // reports (`memory`; its `patchCache` part is the head's) and the resident set of the process, after each kept revision.
