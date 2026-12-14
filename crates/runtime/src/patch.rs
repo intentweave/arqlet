@@ -1520,7 +1520,7 @@ pub(crate) fn check_patch_ids(
     patch: &GraphPatch,
 ) -> Result<(), String> {
     if let Some(ids) = ids {
-        if bounded::plan(snapshot, ids, None, patch, false).is_some() {
+        if bounded::plan(snapshot, ids, None, patch, false, None).is_some() {
             return Ok(());
         }
     }

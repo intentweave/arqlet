@@ -22,6 +22,11 @@ pub struct SourceGraph {
     /// The shared graph this source was made from (`from_arc`), lent and not held (#583): while another holder keeps that graph
     /// alive, `flat` takes it instead of making a copy; when the last holder lets go, the source holds the structure once.
     lent: Mutex<Weak<Graph>>,
+    /// Identifies the positions of the lists (#778): clones share it, a source made from a graph or compacted has its own. What is
+    /// keyed by positions (an index of what is at a node) is valid for the sources of one lineage.
+    lineage: Arc<()>,
+    /// The compact form of a source with tombstones, made by the first reader by position (`dense`).
+    dense: OnceLock<Arc<SourceGraph>>,
 }
 
 impl SourceGraph {
@@ -35,6 +40,8 @@ impl SourceGraph {
             edges,
             flat: OnceLock::new(),
             lent: Mutex::new(Weak::new()),
+            lineage: Arc::new(()),
+            dense: OnceLock::new(),
         }
     }
 
@@ -52,6 +59,8 @@ impl SourceGraph {
             edges,
             flat: OnceLock::new(),
             lent: Mutex::new(Arc::downgrade(&graph)),
+            lineage: Arc::new(()),
+            dense: OnceLock::new(),
         }
     }
 
@@ -87,8 +96,70 @@ impl SourceGraph {
         &mut ChunkedVec<Edge, EDGE_CHUNK>,
     ) {
         self.flat = OnceLock::new();
+        self.dense = OnceLock::new();
         *self.lent.get_mut().unwrap_or_else(|e| e.into_inner()) = Weak::new();
         (&mut self.rest, &mut self.nodes, &mut self.edges)
+    }
+
+    /// Whether `other` has the positions of this source (a clone of it, or of a clone, with no compaction between).
+    pub fn same_lineage(&self, other: &SourceGraph) -> bool {
+        Arc::ptr_eq(&self.lineage, &other.lineage)
+    }
+
+    /// The identity of the lineage, weakly held (see `same_lineage`).
+    pub fn lineage(&self) -> Weak<()> {
+        Arc::downgrade(&self.lineage)
+    }
+
+    /// Whether `lineage` is this source's.
+    pub fn in_lineage(&self, lineage: &Weak<()>) -> bool {
+        std::ptr::eq(lineage.as_ptr(), Arc::as_ptr(&self.lineage))
+    }
+
+    /// Provisional (#778): whether removed entries are still in the lists as tombstones (the lists then have positions that hold
+    /// nothing; every reader that counts or iterates by position needs the compact form, `compact`).
+    pub fn has_tombstones(&self) -> bool {
+        self.nodes.has_dead() || self.edges.has_dead()
+    }
+
+    /// What a reader by position (`GraphRead`) sees: this source, or, with tombstones, its compact form (the live entries numbered
+    /// from 0), made on the first call (O(N) from the first dead chunk) and kept with this revision. The positions of the lists
+    /// themselves (`nodes()`, `edges()`, the id tables of a session) are those with the tombstones in.
+    ///
+    /// Not moved from `self` (a shared reference cannot give its strings away): the twin clones the live entries behind the first dead
+    /// chunk, so a held revision with tombstones holds them twice once it is read by position. `EngineSession::compact_chunks` moves
+    /// them instead where the session is the only holder.
+    pub fn dense(&self) -> &SourceGraph {
+        if !self.has_tombstones() {
+            return self;
+        }
+        self.dense.get_or_init(|| {
+            let mut compact = self.clone();
+            compact.compact();
+            Arc::new(compact)
+        })
+    }
+
+    /// The number of live nodes and edges (the lists' lengths are their positions, tombstones included).
+    pub fn live_nodes(&self) -> usize {
+        self.nodes.live_len()
+    }
+    pub fn live_edges(&self) -> usize {
+        self.edges.live_len()
+    }
+
+    /// Drops the tombstones: the live entries are numbered from 0 again, as the flat form numbers them, and the source is a new
+    /// lineage. Returns the dead positions of the nodes and of the edges (ascending), from which a table of positions is renumbered.
+    pub fn compact(&mut self) -> (Vec<usize>, Vec<usize>) {
+        let nodes = self.nodes.compact();
+        let edges = self.edges.compact();
+        self.flat = OnceLock::new();
+        self.dense = OnceLock::new();
+        *self.lent.get_mut().unwrap_or_else(|e| e.into_inner()) = Weak::new();
+        if !nodes.is_empty() || !edges.is_empty() {
+            self.lineage = Arc::new(());
+        }
+        (nodes, edges)
     }
 
     /// The graph as a `Graph`, shared: the graph this source was made from while another holder keeps it, else made from the
@@ -153,6 +224,8 @@ impl Clone for SourceGraph {
             edges: self.edges.clone(),
             flat: OnceLock::new(),
             lent: Mutex::new(Weak::new()),
+            lineage: Arc::clone(&self.lineage),
+            dense: OnceLock::new(),
         }
     }
 }

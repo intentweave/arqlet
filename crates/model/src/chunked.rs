@@ -3,7 +3,10 @@
 //! (d1) of the plan, with the tests of the properties the design relies on (sharing, copy on write, byte-identical serialization) and
 //! the measurements of `crates/runtime/examples/chunked_cost.rs`.
 //!
-//! Append-and-modify only: there is no `remove` (removals renumber in the owner's list until tombstones, ADR 0041 decision C).
+//! Append-and-modify, with two ways to remove: `take_sorted` renumbers the entries behind a removal (O(N) at the worst, ADR 0041
+//! decision C), and `kill` marks entries dead (tombstones, ADR 0053 slice 5, #778): positions stay where they are, a write costs the
+//! chunks of the bits it sets, and the passes (`iter`, `iter_from`, `to_vec`, serialization, equality) skip the dead. `len` is the
+//! number of positions (live and dead); `live_len` the number of live entries. `get` of a dead position is `None`.
 //!
 //! Shape: a spine (`Arc<Vec<Arc<Vec<T>>>>`) of chunks of exactly `K` entries (the last may hold fewer). `K` is a power of two, so a
 //! position `i` is chunk `i >> SHIFT`, offset `i & (K - 1)`. Cloning is one count. A write copies the spine (one pointer per `K`
@@ -27,6 +30,68 @@ pub const EDGE_CHUNK: usize = 2048;
 pub struct ChunkedVec<T, const K: usize = CHUNK> {
     spine: Arc<Vec<Arc<Vec<T>>>>,
     len: usize,
+    /// Tombstones (#778): per chunk, the bits of its dead offsets (`None`: none dead there). Shared between clones like the chunks.
+    dead: Option<Arc<Vec<Option<Arc<Vec<u64>>>>>>,
+    dead_n: usize,
+}
+
+/// The passes over a list of chunks: the live entries from a position on, with their positions (`positions`) or without.
+pub struct Iter<'a, T, const K: usize> {
+    chunks: std::slice::Iter<'a, Arc<Vec<T>>>,
+    current: std::slice::Iter<'a, T>,
+    /// The position of the next entry of `current`.
+    at: usize,
+    dead: Option<&'a Vec<Option<Arc<Vec<u64>>>>>,
+}
+
+impl<'a, T, const K: usize> Iter<'a, T, K> {
+    #[inline]
+    fn is_dead(&self, at: usize) -> bool {
+        match self.dead {
+            None => false,
+            Some(d) => dead_bit(d, at, K),
+        }
+    }
+    /// The next live entry with its position.
+    #[inline]
+    pub fn next_at(&mut self) -> Option<(usize, &'a T)> {
+        loop {
+            match self.current.next() {
+                Some(x) => {
+                    let at = self.at;
+                    self.at += 1;
+                    if !self.is_dead(at) {
+                        return Some((at, x));
+                    }
+                }
+                None => {
+                    let chunk = self.chunks.next()?;
+                    self.current = chunk.iter();
+                    // Every chunk before the last is full, so the position of its first entry is a multiple of `K`.
+                    self.at = self.at.div_ceil(K) * K;
+                }
+            }
+        }
+    }
+}
+
+impl<'a, T, const K: usize> Iterator for Iter<'a, T, K> {
+    type Item = &'a T;
+    #[inline]
+    fn next(&mut self) -> Option<&'a T> {
+        self.next_at().map(|(_, x)| x)
+    }
+}
+
+#[inline]
+fn dead_bit(dead: &[Option<Arc<Vec<u64>>>], at: usize, k: usize) -> bool {
+    match dead.get(at / k) {
+        Some(Some(bits)) => {
+            let within = at % k;
+            bits[within >> 6] >> (within & 63) & 1 == 1
+        }
+        _ => false,
+    }
 }
 
 impl<T, const K: usize> ChunkedVec<T, K> {
@@ -40,11 +105,92 @@ impl<T, const K: usize> ChunkedVec<T, K> {
         ChunkedVec {
             spine: Arc::new(Vec::new()),
             len: 0,
+            dead: None,
+            dead_n: 0,
         }
     }
 
+    /// The number of positions, dead ones included (see `live_len`).
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    /// The number of live entries.
+    pub fn live_len(&self) -> usize {
+        self.len - self.dead_n
+    }
+
+    /// The number of dead positions (tombstones).
+    pub fn dead_len(&self) -> usize {
+        self.dead_n
+    }
+
+    pub fn has_dead(&self) -> bool {
+        self.dead_n > 0
+    }
+
+    /// Whether the position holds a tombstone.
+    #[inline]
+    pub fn is_dead(&self, at: usize) -> bool {
+        self.dead.as_ref().is_some_and(|d| dead_bit(d, at, K))
+    }
+
+    /// The dead positions, ascending.
+    pub fn dead_positions(&self) -> Vec<usize> {
+        let mut out = Vec::with_capacity(self.dead_n);
+        if let Some(d) = &self.dead {
+            for (c, bits) in d.iter().enumerate() {
+                let Some(bits) = bits else { continue };
+                for (w, &word) in bits.iter().enumerate() {
+                    let mut word = word;
+                    while word != 0 {
+                        let b = word.trailing_zeros() as usize;
+                        out.push(c * K + w * 64 + b);
+                        word &= word - 1;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The bytes of the tombstone bits (their spine and the chunks that hold any).
+    pub fn dead_bytes(&self) -> usize {
+        self.dead.as_ref().map_or(0, |d| {
+            d.capacity() * std::mem::size_of::<Option<Arc<Vec<u64>>>>()
+                + d.iter()
+                    .flatten()
+                    .map(|b| b.capacity() * std::mem::size_of::<u64>())
+                    .sum::<usize>()
+        })
+    }
+
+    /// Marks the entries at `positions` dead (each live and in range; a position twice is an error). O(positions): the spine of the
+    /// bits and the bit chunks it touches are copied where another revision holds them; the entries stay where they are.
+    pub fn kill(&mut self, positions: &[usize]) {
+        if positions.is_empty() {
+            return;
+        }
+        let words = K.div_ceil(64);
+        let chunks = self.spine.len();
+        let dead = Arc::make_mut(
+            self.dead
+                .get_or_insert_with(|| Arc::new(vec![None; chunks])),
+        );
+        if dead.len() < chunks {
+            dead.resize(chunks, None);
+        }
+        for &at in positions {
+            assert!(at < self.len, "a position in range");
+            let bits = Arc::make_mut(
+                dead[at >> Self::SHIFT].get_or_insert_with(|| Arc::new(vec![0u64; words])),
+            );
+            let within = at & (K - 1);
+            let (w, b) = (within >> 6, within & 63);
+            assert!(bits[w] >> b & 1 == 0, "a live position");
+            bits[w] |= 1 << b;
+            self.dead_n += 1;
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -61,27 +207,43 @@ impl<T, const K: usize> ChunkedVec<T, K> {
             at < self.len,
             "chunks are full but the last"
         );
+        if self.dead.is_some() && self.is_dead(at) {
+            return None;
+        }
         found
     }
 
-    /// The chunks in order, as slices (the way a whole-list pass reads: no division per entry).
+    /// The entry at `at` whether it is live or a tombstone (its text is still there; for a reader of ids that asks `is_dead` itself).
+    #[inline]
+    pub fn raw(&self, at: usize) -> &T {
+        &self.spine[at >> Self::SHIFT][at & (K - 1)]
+    }
+
+    /// The chunks in order, as slices (the way a whole-list pass reads: no division per entry). Raw: the dead entries are in them
+    /// (`is_dead`); `iter` skips them.
     pub fn chunks(&self) -> impl Iterator<Item = &[T]> {
         self.spine.iter().map(|c| c.as_slice())
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &T> {
-        self.spine.iter().flat_map(|c| c.iter())
+    /// The live entries in order.
+    pub fn iter(&self) -> Iter<'_, T, K> {
+        self.iter_from(0)
     }
 
-    /// The entries from position `from` on (`from` at most the length): O(1) to start, then one chunk slice after the other.
-    pub fn iter_from(&self, from: usize) -> impl Iterator<Item = &T> {
+    /// The live entries from position `from` on (`from` at most the length): O(1) to start, then one chunk slice after the other.
+    pub fn iter_from(&self, from: usize) -> Iter<'_, T, K> {
         let (chunk, within) = (from >> Self::SHIFT, from & (K - 1));
         let rest = self.spine.get(chunk..).unwrap_or(&[]);
-        let (first, others) = match rest.split_first() {
-            Some((first, others)) => (&first[within.min(first.len())..], others),
-            None => (&[][..], &[][..]),
+        let (current, others, at) = match rest.split_first() {
+            Some((first, others)) => (first[within.min(first.len())..].iter(), others.iter(), from),
+            None => ([].iter(), [].iter(), from),
         };
-        first.iter().chain(others.iter().flat_map(|c| c.iter()))
+        Iter {
+            chunks: others,
+            current,
+            at,
+            dead: self.dead.as_deref(),
+        }
     }
 
     /// Whether both lists hold the same spine (nothing written to either since one was cloned from the other).
@@ -125,15 +287,32 @@ impl<T: Clone, const K: usize> ChunkedVec<T, K> {
         ChunkedVec {
             spine: Arc::new(spine),
             len,
+            dead: None,
+            dead_n: 0,
         }
     }
 
+    /// The live entries, in order (a list with tombstones gives its compact form).
     pub fn to_vec(&self) -> Vec<T> {
-        let mut out = Vec::with_capacity(self.len);
-        for c in self.chunks() {
-            out.extend_from_slice(c);
+        let mut out = Vec::with_capacity(self.live_len());
+        if self.dead_n == 0 {
+            for c in self.chunks() {
+                out.extend_from_slice(c);
+            }
+        } else {
+            out.extend(self.iter().cloned());
         }
         out
+    }
+
+    /// Drops the tombstones: the live entries move down and are numbered from 0 (the chunks before the first dead position stay
+    /// as they are, shared). O(entries behind the first dead position). Returns the dead positions it removed, ascending.
+    pub fn compact(&mut self) -> Vec<usize> {
+        let positions = self.dead_positions();
+        self.dead = None;
+        self.dead_n = 0;
+        self.take_sorted(&positions);
+        positions
     }
 
     /// Appends `value`. Copies the spine if another list holds it, and the last chunk if another holds that; a full last chunk is
@@ -165,6 +344,7 @@ impl<T: Clone, const K: usize> ChunkedVec<T, K> {
         let Some(&first) = positions.first() else {
             return Vec::new();
         };
+        assert!(self.dead_n == 0, "compact the tombstones first");
         assert!(positions.windows(2).all(|w| w[0] < w[1]));
         assert!(positions[positions.len() - 1] < self.len);
         let spine = Arc::make_mut(&mut self.spine);
@@ -201,7 +381,7 @@ impl<T: Clone, const K: usize> ChunkedVec<T, K> {
 
     /// The entry at `at`, to change: copies the spine and the chunk of `at` where another list holds them.
     pub fn get_mut(&mut self, at: usize) -> Option<&mut T> {
-        if at >= self.len {
+        if at >= self.len || self.is_dead(at) {
             return None;
         }
         let spine = Arc::make_mut(&mut self.spine);
@@ -215,6 +395,8 @@ impl<T, const K: usize> Clone for ChunkedVec<T, K> {
         ChunkedVec {
             spine: Arc::clone(&self.spine),
             len: self.len,
+            dead: self.dead.clone(),
+            dead_n: self.dead_n,
         }
     }
 }
@@ -240,7 +422,7 @@ impl<T: std::fmt::Debug, const K: usize> std::fmt::Debug for ChunkedVec<T, K> {
 
 impl<T: PartialEq, const K: usize> PartialEq for ChunkedVec<T, K> {
     fn eq(&self, other: &Self) -> bool {
-        self.len == other.len && self.iter().zip(other.iter()).all(|(a, b)| a == b)
+        self.live_len() == other.live_len() && self.iter().zip(other.iter()).all(|(a, b)| a == b)
     }
 }
 
@@ -473,5 +655,102 @@ mod tests {
             list.push("tail".into());
             assert_eq!(list.get(kept.len()).map(String::as_str), Some("tail"));
         }
+    }
+
+    /// Tombstones (#778): `kill` marks positions dead without moving anything; the passes skip them, `get` is `None`, `len` still counts
+    /// the positions, another revision keeps its own bits, and `compact` numbers the live entries from 0 again.
+    #[test]
+    fn dead_entries_are_skipped_by_every_pass_and_compact_drops_them() {
+        for dead in [
+            vec![],
+            vec![0],
+            vec![9],
+            vec![3, 4, 5],
+            vec![0, 4, 8],
+            vec![2, 5, 9],
+            (0..10).collect::<Vec<_>>(),
+        ] {
+            let all = strings(10);
+            let before = C::from_vec(all.clone());
+            let mut list = before.clone();
+            list.kill(&dead);
+            let live: Vec<String> = all
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !dead.contains(i))
+                .map(|(_, v)| v.clone())
+                .collect();
+            assert_eq!(list.len(), 10);
+            assert_eq!(list.live_len(), live.len());
+            assert_eq!(list.dead_len(), dead.len());
+            assert_eq!(list.dead_positions(), dead);
+            assert_eq!(list.to_vec(), live, "{dead:?}");
+            assert_eq!(list.iter().cloned().collect::<Vec<_>>(), live);
+            for at in 0..10 {
+                assert_eq!(list.is_dead(at), dead.contains(&at));
+                assert_eq!(list.get(at).is_none(), dead.contains(&at));
+                assert_eq!(list.raw(at), &all[at]);
+            }
+            for from in 0..=10 {
+                let want: Vec<&String> = all
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i >= from && !dead.contains(i))
+                    .map(|(_, v)| v)
+                    .collect();
+                assert_eq!(
+                    list.iter_from(from).collect::<Vec<_>>(),
+                    want,
+                    "from {from}"
+                );
+            }
+            let mut positions = Vec::new();
+            let mut it = list.iter();
+            while let Some((at, _)) = it.next_at() {
+                positions.push(at);
+            }
+            assert_eq!(
+                positions,
+                (0..10).filter(|i| !dead.contains(i)).collect::<Vec<_>>()
+            );
+            // The revision the list was cloned from has no tombstones, and equality is by the live entries.
+            assert_eq!(before.dead_len(), 0);
+            assert_eq!(before.to_vec(), all);
+            assert_eq!(list == C::from_vec(live.clone()), true);
+            // An append lands at the end of the positions.
+            list.push("tail".into());
+            assert_eq!(list.get(10).map(String::as_str), Some("tail"));
+            assert_eq!(list.live_len(), live.len() + 1);
+            // Compacting numbers the live entries from 0 and says which positions went.
+            let mut compact = list.clone();
+            assert_eq!(compact.compact(), dead);
+            let mut want = live.clone();
+            want.push("tail".into());
+            assert_eq!(compact.to_vec(), want);
+            assert_eq!(compact.len(), want.len());
+            assert_eq!(compact.dead_len(), 0);
+            assert_eq!(
+                list.dead_len(),
+                dead.len(),
+                "the list it was cloned from keeps its bits"
+            );
+        }
+    }
+
+    #[test]
+    fn killing_copies_the_bits_of_the_touched_chunks_only() {
+        let before = C::from_vec(strings(40));
+        let mut a = before.clone();
+        a.kill(&[1]);
+        let mut b = a.clone();
+        b.kill(&[2, 33]);
+        assert_eq!(a.dead_positions(), vec![1]);
+        assert_eq!(b.dead_positions(), vec![1, 2, 33]);
+        assert!(
+            a.shared_chunks(&before) == 10 && b.shared_chunks(&before) == 10,
+            "no chunk of entries is copied"
+        );
+        assert!(b.dead_bytes() > a.dead_bytes());
+        assert_eq!(before.dead_bytes(), 0);
     }
 }

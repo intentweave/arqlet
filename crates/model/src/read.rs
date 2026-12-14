@@ -225,6 +225,10 @@ impl GraphRead for Graph {
     }
 }
 
+// Two position spaces (#778): `GraphRead` (below) numbers the live entries from 0 (a source with tombstones is read through
+// `SourceGraph::dense`), while `ChunkedVec` positions, `Positions` (crates/runtime `content.rs`) and the id tables of a session number
+// the lists with their tombstones. A position from `ids.node_position` must not be given to `node(p)` of a source that has tombstones
+// without compacting first (`EngineSession::compact_chunks`).
 impl GraphRead for SourceGraph {
     type NodeRef<'a>
         = &'a Node
@@ -234,17 +238,18 @@ impl GraphRead for SourceGraph {
         = &'a Edge
     where
         Self: 'a;
+    // By position, a source with tombstones is read in its compact form (`SourceGraph::dense`).
     fn node_count(&self) -> usize {
-        self.nodes().len()
+        self.dense().nodes().len()
     }
     fn edge_count(&self) -> usize {
-        self.edges().len()
+        self.dense().edges().len()
     }
     fn node(&self, at: usize) -> Self::NodeRef<'_> {
-        &self.nodes()[at]
+        &self.dense().nodes()[at]
     }
     fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
-        &self.edges()[at]
+        &self.dense().edges()[at]
     }
     fn node_iter(&self) -> impl Iterator<Item = Self::NodeRef<'_>> {
         self.nodes().iter()
@@ -253,10 +258,10 @@ impl GraphRead for SourceGraph {
         self.edges().iter()
     }
     fn node_iter_from(&self, from: usize) -> impl Iterator<Item = Self::NodeRef<'_>> {
-        self.nodes().iter_from(from)
+        self.dense().nodes().iter_from(from)
     }
     fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = Self::EdgeRef<'_>> {
-        self.edges().iter_from(from)
+        self.dense().edges().iter_from(from)
     }
     fn address(&self) -> usize {
         self as *const SourceGraph as usize
@@ -490,13 +495,13 @@ impl<'a> GraphRef<'a> {
     pub fn node(self, at: usize) -> &'a Node {
         match self {
             GraphRef::Flat(g) => &g.nodes[at],
-            GraphRef::Chunked(g) => &g.nodes()[at],
+            GraphRef::Chunked(g) => &g.dense().nodes()[at],
         }
     }
     pub fn edge(self, at: usize) -> &'a Edge {
         match self {
             GraphRef::Flat(g) => &g.edges[at],
-            GraphRef::Chunked(g) => &g.edges()[at],
+            GraphRef::Chunked(g) => &g.dense().edges()[at],
         }
     }
 }
@@ -513,25 +518,25 @@ impl GraphRead for GraphRef<'_> {
     fn node_count(&self) -> usize {
         match self {
             GraphRef::Flat(g) => g.nodes.len(),
-            GraphRef::Chunked(g) => g.nodes().len(),
+            GraphRef::Chunked(g) => g.node_count(),
         }
     }
     fn edge_count(&self) -> usize {
         match self {
             GraphRef::Flat(g) => g.edges.len(),
-            GraphRef::Chunked(g) => g.edges().len(),
+            GraphRef::Chunked(g) => g.edge_count(),
         }
     }
     fn node(&self, at: usize) -> Self::NodeRef<'_> {
         match self {
             GraphRef::Flat(g) => &g.nodes[at],
-            GraphRef::Chunked(g) => &g.nodes()[at],
+            GraphRef::Chunked(g) => &g.dense().nodes()[at],
         }
     }
     fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         match self {
             GraphRef::Flat(g) => &g.edges[at],
-            GraphRef::Chunked(g) => &g.edges()[at],
+            GraphRef::Chunked(g) => &g.dense().edges()[at],
         }
     }
     fn node_iter(&self) -> impl Iterator<Item = Self::NodeRef<'_>> {
@@ -543,7 +548,7 @@ impl GraphRead for GraphRef<'_> {
     fn node_iter_from(&self, from: usize) -> impl Iterator<Item = Self::NodeRef<'_>> {
         let (flat, chunked) = match self {
             GraphRef::Flat(g) => (Some(g.nodes[from..].iter()), None),
-            GraphRef::Chunked(g) => (None, Some(g.nodes().iter_from(from))),
+            GraphRef::Chunked(g) => (None, Some(g.dense().nodes().iter_from(from))),
         };
         flat.into_iter()
             .flatten()
@@ -552,7 +557,7 @@ impl GraphRead for GraphRef<'_> {
     fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         let (flat, chunked) = match self {
             GraphRef::Flat(g) => (Some(g.edges[from..].iter()), None),
-            GraphRef::Chunked(g) => (None, Some(g.edges().iter_from(from))),
+            GraphRef::Chunked(g) => (None, Some(g.dense().edges().iter_from(from))),
         };
         flat.into_iter()
             .flatten()
@@ -665,13 +670,13 @@ impl GraphRead for Whole {
     fn node(&self, at: usize) -> Self::NodeRef<'_> {
         match self {
             Whole::Flat(g) => &g.nodes[at],
-            Whole::Chunked(g) => &g.nodes()[at],
+            Whole::Chunked(g) => &g.dense().nodes()[at],
         }
     }
     fn edge(&self, at: usize) -> Self::EdgeRef<'_> {
         match self {
             Whole::Flat(g) => &g.edges[at],
-            Whole::Chunked(g) => &g.edges()[at],
+            Whole::Chunked(g) => &g.dense().edges()[at],
         }
     }
     fn node_iter(&self) -> impl Iterator<Item = Self::NodeRef<'_>> {
@@ -683,7 +688,7 @@ impl GraphRead for Whole {
     fn node_iter_from(&self, from: usize) -> impl Iterator<Item = Self::NodeRef<'_>> {
         let (flat, chunked) = match self {
             Whole::Flat(g) => (Some(g.nodes[from..].iter()), None),
-            Whole::Chunked(g) => (None, Some(g.nodes().iter_from(from))),
+            Whole::Chunked(g) => (None, Some(g.dense().nodes().iter_from(from))),
         };
         flat.into_iter()
             .flatten()
@@ -692,7 +697,7 @@ impl GraphRead for Whole {
     fn edge_iter_from(&self, from: usize) -> impl Iterator<Item = Self::EdgeRef<'_>> {
         let (flat, chunked) = match self {
             Whole::Flat(g) => (Some(g.edges[from..].iter()), None),
-            Whole::Chunked(g) => (None, Some(g.edges().iter_from(from))),
+            Whole::Chunked(g) => (None, Some(g.dense().edges().iter_from(from))),
         };
         flat.into_iter()
             .flatten()

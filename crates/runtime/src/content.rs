@@ -44,6 +44,13 @@ pub struct GraphIds {
 pub(crate) trait Positions {
     fn node_id(&self, at: usize) -> Cow<'_, str>;
     fn edge_id(&self, at: usize) -> Cow<'_, str>;
+    /// Whether the position holds an element (false: a tombstone of a chunked source, #778; its id is no longer in the graph).
+    fn node_live(&self, _at: usize) -> bool {
+        true
+    }
+    fn edge_live(&self, _at: usize) -> bool {
+        true
+    }
 }
 
 /// The flat and chunked lists lend their ids (`Cow::Borrowed`, no allocation) through the column API of `GraphRead`.
@@ -58,19 +65,43 @@ impl Positions for Graph {
 
 impl Positions for arqlet_model::GraphRef<'_> {
     fn node_id(&self, at: usize) -> Cow<'_, str> {
-        self.node_id_str(at)
+        match self {
+            arqlet_model::GraphRef::Chunked(g) => Positions::node_id(*g, at),
+            _ => self.node_id_str(at),
+        }
     }
     fn edge_id(&self, at: usize) -> Cow<'_, str> {
-        self.edge_id_str(at)
+        match self {
+            arqlet_model::GraphRef::Chunked(g) => Positions::edge_id(*g, at),
+            _ => self.edge_id_str(at),
+        }
+    }
+    fn node_live(&self, at: usize) -> bool {
+        match self {
+            arqlet_model::GraphRef::Flat(_) => true,
+            arqlet_model::GraphRef::Chunked(g) => !g.nodes().is_dead(at),
+        }
+    }
+    fn edge_live(&self, at: usize) -> bool {
+        match self {
+            arqlet_model::GraphRef::Flat(_) => true,
+            arqlet_model::GraphRef::Chunked(g) => !g.edges().is_dead(at),
+        }
     }
 }
 
 impl Positions for arqlet_model::SourceGraph {
     fn node_id(&self, at: usize) -> Cow<'_, str> {
-        self.node_id_str(at)
+        Cow::Borrowed(&self.nodes().raw(at).id)
     }
     fn edge_id(&self, at: usize) -> Cow<'_, str> {
-        self.edge_id_str(at)
+        Cow::Borrowed(&self.edges().raw(at).id)
+    }
+    fn node_live(&self, at: usize) -> bool {
+        !self.nodes().is_dead(at)
+    }
+    fn edge_live(&self, at: usize) -> bool {
+        !self.edges().is_dead(at)
     }
 }
 
@@ -89,10 +120,17 @@ impl GraphIds {
         GraphIds {
             graph: Weak::new(),
             source: Arc::downgrade(source),
-            nodes: arqlet_model::ids::Table::first(source.nodes().len(), |i| source.node_id_str(i))
-                .0,
-            edges: arqlet_model::ids::Table::first(source.edges().len(), |i| source.edge_id_str(i))
-                .0,
+            // The positions of the lists, tombstones (#778) left out of the table.
+            nodes: arqlet_model::ids::Table::first_live(
+                source.nodes().len(),
+                |i| Positions::node_id(&**source, i),
+                |i| !source.nodes().is_dead(i),
+            ),
+            edges: arqlet_model::ids::Table::first_live(
+                source.edges().len(),
+                |i| Positions::edge_id(&**source, i),
+                |i| !source.edges().is_dead(i),
+            ),
         }
     }
 
@@ -153,9 +191,9 @@ impl GraphIds {
 
     fn has<G: Positions + ?Sized>(&self, nodes: bool, graph: &G, id: &str) -> bool {
         if nodes {
-            self.nodes.get(id, |p| graph.node_id(p)).is_some()
+            self.node_position(graph, id).is_some()
         } else {
-            self.edges.get(id, |p| graph.edge_id(p)).is_some()
+            self.edge_position(graph, id).is_some()
         }
     }
 
@@ -164,7 +202,8 @@ impl GraphIds {
         graph: &G,
         id: &str,
     ) -> Option<usize> {
-        self.nodes.get(id, |p| graph.node_id(p))
+        self.nodes
+            .get_live(id, |p| graph.node_id(p), |p| graph.node_live(p))
     }
 
     pub(crate) fn edge_position<G: Positions + ?Sized>(
@@ -172,7 +211,8 @@ impl GraphIds {
         graph: &G,
         id: &str,
     ) -> Option<usize> {
-        self.edges.get(id, |p| graph.edge_id(p))
+        self.edges
+            .get_live(id, |p| graph.edge_id(p), |p| graph.edge_live(p))
     }
 
     /// Tests: whether the tables are those of a fresh `GraphIds::new` for `graph` (every id at its position, and no other id).
@@ -195,6 +235,60 @@ impl GraphIds {
         for (i, e) in graph.edges.iter().enumerate() {
             if self.edge_position(graph, &e.id) != Some(i) {
                 return Err(format!("edge {} is not at {i}", e.id));
+            }
+        }
+        Ok(())
+    }
+
+    /// Tests: the tables are those of a fresh build for a chunked `source` with tombstones (#778): every live id at its position, no
+    /// dead position found, and as many ids as live entries.
+    #[cfg(test)]
+    pub(crate) fn agrees_with_source(
+        &self,
+        source: &arqlet_model::SourceGraph,
+    ) -> Result<(), String> {
+        let (live_nodes, live_edges) = (source.live_nodes(), source.live_edges());
+        let found = |nodes: bool| {
+            let n = if nodes {
+                source.nodes().len()
+            } else {
+                source.edges().len()
+            };
+            (0..n)
+                .filter(|&p| {
+                    if nodes {
+                        !source.nodes().is_dead(p)
+                    } else {
+                        !source.edges().is_dead(p)
+                    }
+                })
+                .count()
+        };
+        if found(true) != live_nodes || found(false) != live_edges {
+            return Err("live counts of the lists disagree".into());
+        }
+        for p in 0..source.nodes().len() {
+            let id = Positions::node_id(source, p);
+            let at = self.node_position(source, &id);
+            match (source.nodes().is_dead(p), at) {
+                (false, Some(q)) if q == p => {}
+                (true, Some(q)) if q == p => return Err(format!("dead node {id} found at {p}")),
+                (true, _) => {}
+                (false, other) => {
+                    return Err(format!("node {id} is at {p}, the tables say {other:?}"))
+                }
+            }
+        }
+        for p in 0..source.edges().len() {
+            let id = Positions::edge_id(source, p);
+            let at = self.edge_position(source, &id);
+            match (source.edges().is_dead(p), at) {
+                (false, Some(q)) if q == p => {}
+                (true, Some(q)) if q == p => return Err(format!("dead edge {id} found at {p}")),
+                (true, _) => {}
+                (false, other) => {
+                    return Err(format!("edge {id} is at {p}, the tables say {other:?}"))
+                }
             }
         }
         Ok(())
