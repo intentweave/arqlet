@@ -64,6 +64,7 @@ export function sceneOfColumns(c) {
     ports: c.portIds.map((id, i) => ({
       id, nodeId: nodeAt(c.portNode[i]) ?? '', edgeId: c.edgeIds[c.portEdge[i]], endpoint: c.portFlags[i] & 2 ? 'target' : 'source',
       side: SIDES[c.portSide[i]], position: point(c.portPosition, i), explicit: !!(c.portFlags[i] & 1),
+      ...(c.portStandsFor?.[i]?.length ? {standsFor: c.portStandsFor[i]} : {}),
     })),
     labels: c.labelIds.map((id, i) => ({id, kind: c.labelKinds[c.labelKind[i]], text: c.labelTexts[i], bounds: rect(c.labelBounds, i)})),
     crossings: range(c.crossingEdge.length).map(i => ({

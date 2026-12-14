@@ -107,23 +107,22 @@ pub fn project_indexed(
         .collect();
     if !source.edge_ports.is_empty() {
         let (old_edges, new_edges) = (first_by_id(&source.edges), first_by_id(&graph.edges));
-        let feeds = feeds(source, index, &shown);
-        let on_node: BTreeMap<&str, &str> = source
-            .ports
-            .iter()
-            .map(|p| (p.id.as_str(), p.node_id.as_str()))
-            .collect();
-        // The port of the container that an end moved to it keeps (#769): the one that feeds the member port the end was
-        // bound to, when it is the container's own. The member port is named either way.
-        let moved = |port: &Option<String>, container: &str| -> (Option<String>, Vec<String>) {
+        // Only when a collapsed container declares ports is there anything to match (the rule stays in `Feeds`).
+        let feeds = if source.ports.iter().any(|p| collapsed.contains(&p.node_id)) {
+            Feeds::of(source, index)
+        } else {
+            Feeds::default()
+        };
+        // The port of the container that an end moved to it keeps (#769), when the rule finds one; the member port the
+        // end was bound to is named either way. A target end is an inward end, a source end an outward one.
+        let moved = |port: &Option<String>, inward: bool, container: &str| {
             let Some(member) = port else {
                 return (None, Vec::new());
             };
-            let kept = feeds
-                .get(member.as_str())
-                .filter(|q| on_node.get(*q) == Some(&container))
-                .map(|q| (*q).to_string());
-            (kept, vec![member.clone()])
+            (
+                feeds.port_for(member, inward, container),
+                vec![member.clone()],
+            )
         };
         graph.edge_ports = source
             .edge_ports
@@ -134,11 +133,14 @@ pub fn project_indexed(
                 let mut binding = b.clone();
                 if old.source != new.source {
                     (binding.source_port, binding.source_stands_for) =
-                        moved(&b.source_port, &new.source);
+                        moved(&b.source_port, false, &new.source);
                 }
                 if old.target != new.target {
-                    (binding.target_port, binding.target_stands_for) =
-                        moved(&b.target_port, new.target.as_deref().unwrap_or_default());
+                    (binding.target_port, binding.target_stands_for) = moved(
+                        &b.target_port,
+                        true,
+                        new.target.as_deref().unwrap_or_default(),
+                    );
                 }
                 Some(binding)
             })
@@ -148,35 +150,72 @@ pub fn project_indexed(
     Ok(graph)
 }
 
-/// Provisional (#769): which port of a visible container feeds a port of a node it hides. An edge between the container
-/// (bound to one of its ports) and a node inside it (bound to one of its ports) joins the two; the first such edge, in
-/// the graph's order, decides for a member port. Keyed by the member port.
-fn feeds<'a>(source: &'a Graph, index: &GraphIndex, shown: &[usize]) -> BTreeMap<&'a str, &'a str> {
-    let by_edge: BTreeMap<&str, &EdgePorts> = source
-        .edge_ports
-        .iter()
-        .map(|b| (b.edge_id.as_str(), b))
-        .collect();
-    let mut feeds = BTreeMap::new();
-    for (e, &(s, t)) in source.edges.iter().zip(&index.ends) {
-        let (Some(s), Some(t), Some(b)) = (s, t, by_edge.get(e.id.as_str())) else {
-            continue;
+/// Provisional (#769): which port of a container feeds a port of a node inside it. This is the one place of the matching
+/// rule between a container's declared port and a member port (the owner has not yet decided between this rule and an
+/// explicit field; swap `of` and `port_for` only).
+///
+/// The rule: an edge between a container (bound to one of its ports) and a node inside it, at any depth (bound to one of
+/// its ports), joins the two. Its direction matters: from the container is an inward feed (it matches lifted edges that
+/// end at the member port), to the container an outward one (edges that start there). For a member port with several
+/// feeds the first edge, in the graph's order, decides. A feed whose other end is unresolved or has no port is not one.
+/// A chain of feeds through containers in between (a collapsed container around an expanded one) is followed.
+#[derive(Default)]
+struct Feeds<'a> {
+    /// (member port, inward) -> the port of the node that feeds it.
+    by: BTreeMap<(&'a str, bool), &'a str>,
+    /// Port -> its node.
+    node: BTreeMap<&'a str, &'a str>,
+}
+
+impl<'a> Feeds<'a> {
+    fn of(source: &'a Graph, index: &GraphIndex) -> Self {
+        let by_edge: BTreeMap<&str, &EdgePorts> = source
+            .edge_ports
+            .iter()
+            .map(|b| (b.edge_id.as_str(), b))
+            .collect();
+        let inside = |mut at: usize, outer: usize| {
+            while let Some(p) = index.parent[at] {
+                if p == outer {
+                    return true;
+                }
+                at = p;
+            }
+            false
         };
-        for (outer, inner, outer_port, inner_port) in [
-            (s, t, &b.source_port, &b.target_port),
-            (t, s, &b.target_port, &b.source_port),
-        ] {
-            if let (true, true, Some(q), Some(p)) = (
-                outer != inner,
-                shown[inner] == outer && shown[outer] == outer,
-                outer_port,
-                inner_port,
-            ) {
-                feeds.entry(p.as_str()).or_insert(q.as_str());
+        let mut by = BTreeMap::new();
+        for (e, &(s, t)) in source.edges.iter().zip(&index.ends) {
+            let (Some(s), Some(t), Some(b)) = (s, t, by_edge.get(e.id.as_str())) else {
+                continue;
+            };
+            let (Some(from), Some(to)) = (&b.source_port, &b.target_port) else {
+                continue;
+            };
+            if inside(t, s) {
+                by.entry((to.as_str(), true)).or_insert(from.as_str());
+            } else if inside(s, t) {
+                by.entry((from.as_str(), false)).or_insert(to.as_str());
             }
         }
+        let node = source
+            .ports
+            .iter()
+            .map(|p| (p.id.as_str(), p.node_id.as_str()))
+            .collect();
+        Feeds { by, node }
     }
-    feeds
+
+    /// The port of `container` that feeds `member` (inward or outward), directly or through the feeds in between.
+    fn port_for(&self, member: &str, inward: bool, container: &str) -> Option<String> {
+        let mut at = *self.by.get(&(member, inward))?;
+        for _ in 0..=self.by.len() {
+            if self.node.get(at) == Some(&container) {
+                return Some(at.to_string());
+            }
+            at = *self.by.get(&(at, inward))?;
+        }
+        None
+    }
 }
 
 /// The projection's graph without edges: the visible nodes only, in their order, and what is carried unchanged.
@@ -404,8 +443,28 @@ pub fn merge_aggregated_pairs(
     let aggregated = |at: usize, e: &Edge| {
         original[at].is_some_and(|(s, t)| s != e.source || t != e.target.as_deref())
     };
-    // The pair of every aggregated edge, unordered; the first edge of a pair represents it.
-    let mut representative: BTreeMap<(String, String), String> = BTreeMap::new();
+    // Provisional (#769): the binding of each edge by id, found once; an end that kept a declared container port is held
+    // by it (edges that end at different ports of a container stay apart), any other end by nothing.
+    let mut binding_at: BTreeMap<String, usize> = projected
+        .edge_ports
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.edge_id.clone(), i))
+        .collect();
+    let held = |b: Option<&EdgePorts>| -> (Option<String>, Option<String>) {
+        let Some(b) = b else { return (None, None) };
+        (
+            b.source_port
+                .clone()
+                .filter(|_| !b.source_stands_for.is_empty()),
+            b.target_port
+                .clone()
+                .filter(|_| !b.target_stands_for.is_empty()),
+        )
+    };
+    // The pair of every aggregated edge, unordered, with the held ports at its ends; the first edge represents it.
+    type Pair = ((String, String), (Option<String>, Option<String>));
+    let mut representative: BTreeMap<Pair, String> = BTreeMap::new();
     let mut weights: BTreeMap<String, AggregateWeight> = BTreeMap::new();
     let mut endpoints: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut stands: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
@@ -418,10 +477,11 @@ pub fn merge_aggregated_pairs(
         if !aggregated(at - 1, e) || &e.source == target {
             return true;
         }
+        let ports = held(binding_at.get(&e.id).map(|&i| &projected.edge_ports[i]));
         let key = if e.source <= *target {
-            (e.source.clone(), target.clone())
+            ((e.source.clone(), target.clone()), ports)
         } else {
-            (target.clone(), e.source.clone())
+            ((target.clone(), e.source.clone()), (ports.1, ports.0))
         };
         match representative.get(&key) {
             None => {
@@ -446,7 +506,7 @@ pub fn merge_aggregated_pairs(
                     weight.backward = weight.backward.saturating_add(e.count());
                 }
                 // Provisional (#769): the representative's ends also stand for the member ports of the merged edge's ends.
-                if let Some(merged) = projected.edge_ports.iter().find(|b| b.edge_id == e.id) {
+                if let Some(merged) = binding_at.get(&e.id).map(|&i| &projected.edge_ports[i]) {
                     let (from, to) = (
                         merged.source_stands_for.clone(),
                         merged.target_stands_for.clone(),
@@ -461,17 +521,14 @@ pub fn merge_aggregated_pairs(
         }
     });
     for (representative, from, to) in stands {
-        let at = match projected
-            .edge_ports
-            .iter()
-            .position(|b| b.edge_id == representative)
-        {
-            Some(at) => at,
+        let at = match binding_at.get(&representative) {
+            Some(&at) => at,
             None => {
                 projected.edge_ports.push(EdgePorts {
-                    edge_id: representative,
+                    edge_id: representative.clone(),
                     ..Default::default()
                 });
+                binding_at.insert(representative, projected.edge_ports.len() - 1);
                 projected.edge_ports.len() - 1
             }
         };
@@ -502,7 +559,8 @@ pub fn merge_aggregated_pairs(
 /// outermost containers in which they differ (the children of their lowest common container on either side), so that
 /// `merge_aggregated_pairs` then draws one weighted edge for every such pair of containers. Edges between siblings, and
 /// edges between a container and a node inside it, keep their ends; directions are kept (source stays source). A moved end
-/// loses its explicit port. Pure: the canonical graph is unchanged.
+/// loses its explicit port, and does not name the member ports it stood on (`EdgePorts::source_stands_for`: that is for
+/// the ends a collapsed container takes, #769). Pure: the canonical graph is unchanged.
 pub fn lift_edges(mut projected: Graph) -> Graph {
     let parent: BTreeMap<&str, Option<&str>> = projected
         .nodes
@@ -1438,5 +1496,187 @@ mod bounded_tests {
             neighbourhood_bounded(&g, &["a"], 4, Reach::Both, all, &stopped).unwrap_err(),
             CANCELLED
         );
+    }
+}
+
+#[cfg(test)]
+mod host_port_tests {
+    //! Provisional (#769): the ports a collapsed container keeps, and the member ports its ends stand for.
+    use super::*;
+    use serde_json::json;
+
+    fn graph(
+        nodes: &[(&str, Option<&str>)],
+        edges: &[(&str, &str, Option<&str>)],
+        ports: &[(&str, &str)],
+        bindings: &[(&str, Option<&str>, Option<&str>)],
+    ) -> Graph {
+        serde_json::from_value(json!({
+            "nodes": nodes.iter().map(|(id, p)| json!({"id": id, "kind": "n", "label": id, "parentId": p})).collect::<Vec<_>>(),
+            "edges": edges.iter().map(|(id, s, t)| json!({"id": id, "kind": "k", "source": s, "target": t})).collect::<Vec<_>>(),
+            "ports": ports.iter().map(|(id, n)| json!({"id": id, "nodeId": n, "side": "left", "offset": 0.5})).collect::<Vec<_>>(),
+            "edgePorts": bindings.iter().map(|(e, s, t)| json!({"edgeId": e, "sourcePort": s, "targetPort": t})).collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    }
+
+    fn view(g: &Graph, collapsed: &[&str]) -> Graph {
+        let set = collapsed.iter().map(|s| s.to_string()).collect();
+        project(g, &set).unwrap()
+    }
+
+    fn binding<'a>(g: &'a Graph, edge: &str) -> &'a EdgePorts {
+        g.edge_ports.iter().find(|b| b.edge_id == edge).unwrap()
+    }
+
+    #[test]
+    fn merged_edges_that_end_at_different_container_ports_stay_apart() {
+        let g = graph(
+            &[
+                ("ext", None),
+                ("m", None),
+                ("a", Some("m")),
+                ("b", Some("m")),
+            ],
+            &[
+                ("f1", "m", Some("a")),
+                ("f2", "m", Some("b")),
+                ("e1", "ext", Some("a")),
+                ("e2", "ext", Some("b")),
+                ("e3", "ext", Some("a")),
+            ],
+            &[("m.in", "m"), ("m.ctl", "m"), ("a.in", "a"), ("b.i", "b")],
+            &[
+                ("f1", Some("m.in"), Some("a.in")),
+                ("f2", Some("m.ctl"), Some("b.i")),
+                ("e1", None, Some("a.in")),
+                ("e2", None, Some("b.i")),
+                ("e3", None, Some("a.in")),
+            ],
+        );
+        let (merged, weights) = merge_aggregated_pairs(&g, view(&g, &["m"]));
+        let ids: Vec<&str> = merged.edges.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["e1", "e2"], "e3 joins e1, e2 keeps its own port");
+        assert_eq!(weights["e1"].forward, 2);
+        assert_eq!(binding(&merged, "e1").target_port.as_deref(), Some("m.in"));
+        assert_eq!(binding(&merged, "e1").target_stands_for, ["a.in"]);
+        assert_eq!(binding(&merged, "e2").target_port.as_deref(), Some("m.ctl"));
+        assert_eq!(binding(&merged, "e2").target_stands_for, ["b.i"]);
+    }
+
+    #[test]
+    fn merged_automatic_ends_name_all_member_ports() {
+        let g = graph(
+            &[
+                ("ext", None),
+                ("m", None),
+                ("a", Some("m")),
+                ("b", Some("m")),
+            ],
+            &[("e1", "ext", Some("a")), ("e2", "ext", Some("b"))],
+            &[("a.in", "a"), ("b.i", "b")],
+            &[("e1", None, Some("a.in")), ("e2", None, Some("b.i"))],
+        );
+        let (merged, _) = merge_aggregated_pairs(&g, view(&g, &["m"]));
+        assert_eq!(merged.edges.len(), 1);
+        assert_eq!(binding(&merged, "e1").target_port, None);
+        assert_eq!(binding(&merged, "e1").target_stands_for, ["a.in", "b.i"]);
+    }
+
+    #[test]
+    fn a_graph_without_ports_names_nothing() {
+        let g = graph(
+            &[("ext", None), ("m", None), ("a", Some("m"))],
+            &[("e1", "ext", Some("a")), ("e2", "a", Some("ext"))],
+            &[],
+            &[],
+        );
+        let p = view(&g, &["m"]);
+        assert!(p.edge_ports.is_empty());
+        let (merged, _) = merge_aggregated_pairs(&g, p);
+        assert!(merged.edge_ports.is_empty());
+    }
+
+    #[test]
+    fn a_collapsed_container_around_an_expanded_one_follows_the_chain() {
+        let g = graph(
+            &[
+                ("ext", None),
+                ("c", None),
+                ("m", Some("c")),
+                ("a", Some("m")),
+            ],
+            &[
+                ("f1", "c", Some("m")),
+                ("f2", "m", Some("a")),
+                ("e1", "ext", Some("a")),
+                ("e2", "a", Some("ext")),
+            ],
+            &[("c.in", "c"), ("m.in", "m"), ("a.p", "a")],
+            &[
+                ("f1", Some("c.in"), Some("m.in")),
+                ("f2", Some("m.in"), Some("a.p")),
+                ("e1", None, Some("a.p")),
+                ("e2", Some("a.p"), None),
+            ],
+        );
+        let p = view(&g, &["c"]);
+        // Inward through the chain; the outward end has no outward feed.
+        assert_eq!(binding(&p, "e1").target_port.as_deref(), Some("c.in"));
+        assert_eq!(binding(&p, "e1").target_stands_for, ["a.p"]);
+        assert_eq!(binding(&p, "e2").source_port, None);
+        assert_eq!(binding(&p, "e2").source_stands_for, ["a.p"]);
+        // Collapsing only the inner container: its own port.
+        assert_eq!(
+            binding(&view(&g, &["m"]), "e1").target_port.as_deref(),
+            Some("m.in")
+        );
+    }
+
+    #[test]
+    fn the_direction_of_the_feed_edge_decides() {
+        let g = graph(
+            &[("ext", None), ("m", None), ("a", Some("m"))],
+            &[
+                ("in1", "m", Some("a")),
+                ("in2", "m", Some("a")),
+                ("out", "a", Some("m")),
+                ("e1", "ext", Some("a")),
+                ("e2", "a", Some("ext")),
+            ],
+            &[("q.in", "m"), ("q.in2", "m"), ("q.out", "m"), ("a.io", "a")],
+            &[
+                ("in1", Some("q.in"), Some("a.io")),
+                ("in2", Some("q.in2"), Some("a.io")),
+                ("out", Some("a.io"), Some("q.out")),
+                ("e1", None, Some("a.io")),
+                ("e2", Some("a.io"), None),
+            ],
+        );
+        let p = view(&g, &["m"]);
+        // One member port feeds two container ports: the first edge decides. Inward and outward are told apart.
+        assert_eq!(binding(&p, "e1").target_port.as_deref(), Some("q.in"));
+        assert_eq!(binding(&p, "e2").source_port.as_deref(), Some("q.out"));
+    }
+
+    #[test]
+    fn a_feed_edge_that_is_unresolved_or_unbound_is_no_feed() {
+        let g = graph(
+            &[("ext", None), ("m", None), ("a", Some("m"))],
+            &[
+                ("f1", "m", None),
+                ("f2", "m", Some("a")),
+                ("e1", "ext", Some("a")),
+            ],
+            &[("q", "m"), ("a.p", "a")],
+            &[
+                ("f1", Some("q"), None),
+                ("f2", Some("q"), None),
+                ("e1", None, Some("a.p")),
+            ],
+        );
+        let p = view(&g, &["m"]);
+        assert_eq!(binding(&p, "e1").target_port, None);
+        assert_eq!(binding(&p, "e1").target_stands_for, ["a.p"]);
     }
 }

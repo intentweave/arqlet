@@ -130,6 +130,7 @@ export function columnsOfScene(scene) {
     routeIds: routes.map(r => r.id),
     routeKinds: routeKinds.items,
     portIds: ports.map(p => p.id),
+    ...(ports.some(p => p.standsFor?.length) ? {portStandsFor: ports.map(p => p.standsFor ?? [])} : {}),
     edgeIds: edges.items,
     labelIds: labels.map(l => l.id),
     labelTexts: labels.map(l => l.text),

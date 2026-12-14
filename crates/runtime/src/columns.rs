@@ -148,6 +148,8 @@ pub struct SceneColumns {
     pub route_points: Vec<f32>,
     /// Port ids by port index; the other port columns are indexed alike.
     pub port_ids: Vec<String>,
+    /// Provisional (#769): by port, the member ports it stands for (`ResolvedPort::stands_for`); not described when none has any.
+    pub port_stands_for: Vec<Vec<String>>,
     /// The port's node (index, `NONE` if not in the scene) and its edge (index into `edge_ids`).
     pub port_node: Vec<u32>,
     pub port_edge: Vec<u32>,
@@ -281,6 +283,7 @@ impl SceneColumns {
         let mut edges = Table::default();
         for p in &scene.ports {
             c.port_ids.push(p.id.clone());
+            c.port_stands_for.push(p.stands_for.clone());
             c.port_node.push(at(&p.node_id));
             c.port_edge.push(edges.id(&p.edge_id));
             c.port_flags.push(
@@ -453,6 +456,9 @@ impl SceneColumns {
             "showPorts": self.show_ports,
             "columns": columns,
         });
+        if self.port_stands_for.iter().any(|s| !s.is_empty()) {
+            answer["portStandsFor"] = serde_json::json!(self.port_stands_for);
+        }
         if !self.open_ends.is_empty() {
             answer["openEnds"] = serde_json::json!(self.open_ends);
         }

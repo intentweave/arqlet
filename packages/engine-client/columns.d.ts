@@ -48,6 +48,8 @@ export interface SceneColumns {
 
   /** Port ids by port index. */
   portIds: string[];
+  /** Provisional (#769): by port, the member ports it stands for; absent when no port stands for any. */
+  portStandsFor?: string[][];
   /** The edges that ports and boundary crossings name, each once. */
   edgeIds: string[];
   /** Node index of each port's node. */

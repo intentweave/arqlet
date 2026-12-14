@@ -180,3 +180,38 @@ fn without_declared_container_ports_nothing_is_named_by_a_container_port() {
         (Some("auto:l1:target"), Some(false))
     );
 }
+
+#[test]
+fn a_graph_without_any_port_has_no_stands_for_anywhere() {
+    let mut g = graph();
+    g["ports"] = json!([]);
+    g["edgePorts"] = json!([]);
+    let collapsed = toggled(&import(&g), "m");
+    let text = scene(&collapsed).to_string();
+    assert!(!text.contains("standsFor"), "{text}");
+    assert!(!collapsed.to_string().contains("StandsFor"));
+    let built = arqlet_scene::build_scene(&serde_json::from_value(collapsed).unwrap()).unwrap();
+    let columns = arqlet_runtime::columns::SceneColumns::from_scene(&built).describe();
+    assert!(columns.get("portStandsFor").is_none());
+}
+
+#[test]
+fn the_columnar_scene_agrees_with_the_json_scene() {
+    let collapsed = toggled(&import(&graph()), "m");
+    let json_ports = scene_ports(&collapsed);
+    let built = arqlet_scene::build_scene(&serde_json::from_value(collapsed).unwrap()).unwrap();
+    let columns = arqlet_runtime::columns::SceneColumns::from_scene(&built).describe();
+    let by_port = columns["portStandsFor"].as_array().unwrap();
+    assert_eq!(by_port.len(), json_ports.len());
+    for (i, p) in json_ports.iter().enumerate() {
+        assert_eq!(columns["portIds"][i], p["id"]);
+        assert_eq!(
+            by_port[i],
+            p.get("standsFor").cloned().unwrap_or(json!([])),
+            "{p}"
+        );
+    }
+    assert!(by_port
+        .iter()
+        .any(|s| s.as_array().is_some_and(|s| !s.is_empty())));
+}

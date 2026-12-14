@@ -73,6 +73,16 @@ for (const [name, scene] of [['state-tcp', load('state-tcp')], ['bpmn-pools', lo
   });
 }
 
+test('the member ports a port stands for survive the columns, and are absent when no port has any (#769)', () => {
+  assert.equal(columnsOfScene(rich).portStandsFor, undefined);
+  assert.ok(sceneOfColumns(columnsOfScene(rich)).ports.every(p => p.standsFor === undefined));
+  const ports = rich.ports.map((p, i) => i === 1 ? {...p, standsFor: ['a.in', 'b.i']} : p);
+  const columns = columnsOfScene({...rich, ports});
+  assert.deepEqual(columns.portStandsFor, ports.map(p => p.standsFor ?? []));
+  const back = sceneOfColumns(columns);
+  assert.deepEqual(back.ports.map(p => p.standsFor), ports.map(p => p.standsFor));
+});
+
 test('a conflict leaves out a party outside the scene, and a bundle keeps its members', () => {
   const scene = {...rich, conflicts: [{kind: 'route-through-node', nodes: ['c', 'missing'], routes: ['e2', 'unknown'], reason: 'e2 runs through c'}]};
   const back = sceneOfColumns(columnsOfScene(scene));
