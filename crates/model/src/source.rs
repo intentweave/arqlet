@@ -125,6 +125,10 @@ impl SourceGraph {
     /// What a reader by position (`GraphRead`) sees: this source, or, with tombstones, its compact form (the live entries numbered
     /// from 0), made on the first call (O(N) from the first dead chunk) and kept with this revision. The positions of the lists
     /// themselves (`nodes()`, `edges()`, the id tables of a session) are those with the tombstones in.
+    ///
+    /// Not moved from `self` (a shared reference cannot give its strings away): the twin clones the live entries behind the first dead
+    /// chunk, so a held revision with tombstones holds them twice once it is read by position. `EngineSession::compact_chunks` moves
+    /// them instead where the session is the only holder.
     pub fn dense(&self) -> &SourceGraph {
         if !self.has_tombstones() {
             return self;

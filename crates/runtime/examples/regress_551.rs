@@ -507,6 +507,27 @@ fn main() {
             );
         }
     }
+    // #778: a removal that is refused (an id that is not there) inside a stretch, after 6 valid deferred writes (chunked): three in a row.
+    if want("refused_removal") {
+        let mut id = 0usize;
+        measure_after("refused_removal_after_6_writes", reps, |_, start| {
+            run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+            for _ in 0..6 {
+                id += 1;
+                run(
+                    &mut s,
+                    &format!("{{\"op\":\"patch\",\"patch\":{{\"nodes\":[{{\"id\":\"w{id}\",\"kind\":\"fn\",\"label\":\"q\",\"parentId\":\"n1\"}}]}},\"layout\":\"defer\",\"scene\":false}}"),
+                );
+            }
+            start();
+            for _ in 0..3 {
+                let answer = s.run(
+                    "{\"op\":\"patch\",\"patch\":{\"removeNodes\":[\"nobody\"]},\"layout\":\"defer\",\"scene\":false}",
+                );
+                assert!(answer.contains("\"ok\":false"), "{answer}");
+            }
+        });
+    }
     // #521, ADR 0053 slice 4: a deferred write that is refused (an id that exists) inside a stretch: after 4 valid writes (where the
     // chunks would start) and after 6 (chunked); each is the cost of one refused write.
     if want("refused") {

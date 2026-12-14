@@ -4189,15 +4189,17 @@ impl EngineSession {
         {
             return;
         }
-        let Some(full) = snapshot.full_graph.as_mut() else {
+        let Some(full) = snapshot.full_graph.take() else {
             return;
         };
         let (before_nodes, before_edges) = (full.nodes().len(), full.edges().len());
         let described = self
             .graph_ids
             .as_ref()
-            .is_some_and(|i| i.describes_source(full));
-        let mut owned = (**full).clone();
+            .is_some_and(|i| i.describes_source(&full));
+        // Moved, not cloned, when no revision is held: the strings of the live entries behind the first dead chunk are moved into
+        // the new chunks and memory does not double meanwhile. A held revision (a clone, a published one) makes the clone.
+        let mut owned = std::sync::Arc::try_unwrap(full).unwrap_or_else(|held| (*held).clone());
         let (dead_nodes, dead_edges) = owned.compact();
         let compact = std::sync::Arc::new(owned);
         if described {
@@ -4216,7 +4218,7 @@ impl EngineSession {
         } else {
             self.graph_ids = None;
         }
-        *full = compact;
+        snapshot.full_graph = Some(compact);
         self.chunk_adj = None;
         self.columns = None;
     }
@@ -4241,7 +4243,15 @@ impl EngineSession {
         }
         if self.chunk_adj.is_none() && !patch.remove_nodes.is_empty() {
             if let Some(ids) = self.graph_ids.as_ref().filter(|i| i.describes_source(full)) {
-                self.chunk_adj = Some(crate::patch::bounded::Adjacency::build(full, ids));
+                // A removal that names an id that is not there, or twice, is refused whatever the index says: it does not pay for one.
+                let mut seen = std::collections::HashSet::new();
+                let named_ok = patch
+                    .remove_nodes
+                    .iter()
+                    .all(|id| ids.node_position(&**full, id).is_some() && seen.insert(id.as_str()));
+                if named_ok {
+                    self.chunk_adj = Some(crate::patch::bounded::Adjacency::build(full, ids));
+                }
             }
         }
     }

@@ -677,3 +677,56 @@ fn a_refusal_after_removals_and_a_held_revision_with_tombstones() {
     assert_eq!(fast.run_value(&more), flat_twin(&mut flat, &more));
     assert_eq!(state(&mut fast), state(&mut flat));
 }
+
+/// Shared reads (#767) of a revision published while the chunks hold tombstones, and held while later writes go on: `exportRows`,
+/// `diffRows`, `content` and `query` give the bytes of the exclusive way on the flat twin at the same revision.
+#[test]
+fn shared_reads_of_a_revision_with_tombstones_equal_the_exclusive_path() {
+    let mut fast = session(&removal_graph(), json!({}));
+    let mut flat = session(&removal_graph(), json!({}));
+    let mut asks: Vec<Value> = vec![
+        json!({"op": "exportRows", "limit": 100000}),
+        json!({"op": "diffRows", "base": null}),
+        json!({"op": "content"}),
+    ];
+    #[cfg(feature = "query")]
+    asks.push(
+        json!({"op": "query", "query": "MATCH (a)-[e]->(b) RETURN a.id, b.id ORDER BY e.id"}),
+    );
+    let mut held = Vec::new();
+    for patch in [
+        json!({"nodes": [{"id": "q", "kind": "fn", "label": "q", "parentId": "a"}]}),
+        json!({"removeNodes": ["c", "m1", "m2"]}),
+        json!({"nodes": [{"id": "c", "kind": "dir", "label": "again"}], "removeEdges": ["me4"]}),
+        json!({"removeNodes": ["m5", "b"]}),
+    ] {
+        let r = defer(patch);
+        assert_eq!(fast.run_value(&r), flat_twin(&mut flat, &r));
+        assert!(fast.chunked_whole().is_some());
+        // Published beside the writer, which goes on.
+        let revision = fast.read_revision();
+        // The flat twin at this revision, read the exclusive way.
+        let want: Vec<String> = asks.iter().map(|a| flat.run(&a.to_string())).collect();
+        held.push((revision, want));
+    }
+    assert!(tombstones(&fast) != (0, 0));
+    let mut shared = 0;
+    for (i, (revision, want)) in held.iter().enumerate() {
+        for (ask, want) in asks.iter().zip(want) {
+            if let Some(got) = revision.run_shared(&ask.to_string()) {
+                assert_eq!(&got, want, "revision {i}: {ask}");
+                shared += 1;
+            }
+        }
+    }
+    assert!(shared >= 8, "shared reads ran: {shared}");
+    // The writer's own answers, compacting, agree too.
+    for ask in &asks {
+        assert_eq!(
+            fast.run(&ask.to_string()),
+            flat.run(&ask.to_string()),
+            "{ask}"
+        );
+    }
+    assert_eq!(state(&mut fast), state(&mut flat));
+}

@@ -58,3 +58,16 @@ Default fingerprints (`benchmarks/fingerprint_compare.py`, `bench` of the base a
 (13 datasets at limit 100, layerweave-code 25 / 50 / 100, synthetic-2k 25 / 50 / 100), one repetition, threads 1 and 4): 19 of 19
 identical. The tombstones are only on the deferred-write path, which `bench` does not take: the check shows that the shared types
 (`ChunkedVec`, `Table`, `SourceGraph`) did not change what layout reads.
+
+## Review follow-ups (PR #791)
+
+- `compact_chunks` takes the source out of the snapshot and moves its strings (`Arc::try_unwrap`, a clone only when a revision is held).
+  Peak resident set of a whole `removal` run at 180k/400k (`/usr/bin/time -l`, one repetition, release, loaded machine; the largest
+  stretch is 1,000 x 100): 1,605 MB before, 1,591 MB after (-0.9 %), instructions of that stretch 22,357 against 22,372 Minstr. The
+  scenario ends each stretch with the layout, whose flat form (`SourceGraph::flat`, `to_graph`) is a copy that this change does not touch,
+  and which sets the peak; the move saves memory where `compact_chunks` runs (a query, payload or content request after removals), which this
+  driver does not do. `SourceGraph::dense` cannot move out of a shared reference and still clones.
+- A removal that names an id that is not there (or twice) no longer builds the index before it is refused. Driver scenario
+  `refused_removal` (6 valid deferred writes behind a layout, then three refused removals): 678 Minstr for the three at 180k/400k with this
+  change; that is the copying path of a refusal while chunked (one flat copy per revision, unchanged, see above), not the index. Not
+  measured against the version before this change (it needs a build of the earlier commit).

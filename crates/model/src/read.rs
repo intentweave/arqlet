@@ -225,6 +225,10 @@ impl GraphRead for Graph {
     }
 }
 
+// Two position spaces (#778): `GraphRead` (below) numbers the live entries from 0 (a source with tombstones is read through
+// `SourceGraph::dense`), while `ChunkedVec` positions, `Positions` (crates/runtime `content.rs`) and the id tables of a session number
+// the lists with their tombstones. A position from `ids.node_position` must not be given to `node(p)` of a source that has tombstones
+// without compacting first (`EngineSession::compact_chunks`).
 impl GraphRead for SourceGraph {
     type NodeRef<'a>
         = &'a Node
