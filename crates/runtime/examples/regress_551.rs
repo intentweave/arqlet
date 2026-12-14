@@ -448,6 +448,34 @@ fn main() {
             );
         }
     }
+    // #521, ADR 0053 slice 4: a deferred write that is refused (an id that exists) inside a stretch: after 4 valid writes (where the
+    // chunks would start) and after 6 (chunked); each is the cost of one refused write.
+    if want("refused") {
+        let mut id = 0usize;
+        for (name, valid) in [
+            ("refused_after_4_writes", 4usize),
+            ("refused_after_6_writes", 6),
+        ] {
+            measure_after(name, reps, |_, start| {
+                run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+                for _ in 0..valid {
+                    id += 1;
+                    run(
+                        &mut s,
+                        &format!("{{\"op\":\"patch\",\"patch\":{{\"nodes\":[{{\"id\":\"u{id}\",\"kind\":\"fn\",\"label\":\"q\",\"parentId\":\"n1\"}}]}},\"layout\":\"defer\",\"scene\":false}}"),
+                    );
+                }
+                start();
+                // Three refusals in a row: the cost of the first and of the ones after it together.
+                for _ in 0..3 {
+                    let answer = s.run(
+                        "{\"op\":\"patch\",\"patch\":{\"nodes\":[{\"id\":\"n1\",\"kind\":\"fn\",\"label\":\"q\"}]},\"layout\":\"defer\",\"scene\":false}",
+                    );
+                    assert!(answer.contains("\"ok\":false"), "{answer}");
+                }
+            });
+        }
+    }
     if want("memory") {
         // #580: a session that keeps its revisions (`keep` after each write, as a client with history does): the heap the session
         // reports (`memory`; its `patchCache` part is the head's) and the resident set of the process, after each kept revision.

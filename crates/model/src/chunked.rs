@@ -55,7 +55,13 @@ impl<T, const K: usize> ChunkedVec<T, K> {
     /// rest, so the chunk's own length bounds the offset.
     #[inline]
     pub fn get(&self, at: usize) -> Option<&T> {
-        self.spine.get(at >> Self::SHIFT)?.get(at & (K - 1))
+        let found = self.spine.get(at >> Self::SHIFT)?.get(at & (K - 1));
+        debug_assert_eq!(
+            found.is_some(),
+            at < self.len,
+            "chunks are full but the last"
+        );
+        found
     }
 
     /// The chunks in order, as slices (the way a whole-list pass reads: no division per entry).

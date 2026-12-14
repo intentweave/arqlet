@@ -2829,7 +2829,10 @@ impl EngineSession {
     fn answer(&mut self, v: &Value) -> Result<Value, String> {
         // ADR 0053, slice 4: only a write and a read of the whole graph (`query`) run on the chunked source of an unbounded session;
         // any other request finds the flat source graph.
-        if !matches!(v["op"].as_str(), Some("patch" | "change" | "query")) {
+        if !matches!(
+            v["op"].as_str(),
+            Some("patch" | "change" | "query" | "payload" | "content")
+        ) {
             self.materialise_chunks(false);
             self.flat_deferred = 0;
         }
@@ -3786,7 +3789,7 @@ impl EngineSession {
     /// so that this write and the ones that follow cost the chunks they touch (`bounded_apply`). O(N) once (the chunks are a copy of
     /// the lists; the id tables are kept, their positions are the same). Only for a source that passed `validate` and a view that is
     /// the source (`builds_on_structure`, no communities); `false` (nothing changed) for any other session.
-    fn enter_chunks(&mut self) -> bool {
+    fn enter_chunks(&mut self, patch: &arqlet_model::GraphPatch) -> bool {
         if chunks_disabled()
             || self.staging_in.is_some()
             || self.staging_out.is_some()
@@ -3812,7 +3815,20 @@ impl EngineSession {
             self.flat_deferred += 1;
             return false;
         }
-        let Some(source) = snapshot.source_graph.clone() else {
+        // A patch the plan does not take (a refusal, or a shape it leaves to the whole-graph path) makes no chunks: the copy would
+        // be for nothing. The check is the plan's own, on the flat graph (it only says whether the whole-graph path would accept).
+        self.refresh_graph_ids();
+        let planned = match (self.snapshot.as_ref(), self.graph_ids.as_ref()) {
+            (Some(snapshot), Some(ids)) => {
+                crate::patch::bounded::plan(snapshot, ids, self.pending.as_ref(), patch, false)
+                    .is_some()
+            }
+            _ => false,
+        };
+        if !planned {
+            return false;
+        }
+        let Some(source) = self.snapshot.as_ref().and_then(|s| s.source_graph.clone()) else {
             return false;
         };
         let full = std::sync::Arc::new(arqlet_model::SourceGraph::from_arc(source.clone()));
@@ -3962,7 +3978,8 @@ impl EngineSession {
         }
         self.release_structure_unless_patchable(true);
         // ADR 0053, slice 4: a deferred write to an unbounded session edits the whole graph in chunks (the first one makes them).
-        let entered = defer && self.enter_chunks();
+        let counted = self.flat_deferred;
+        let entered = defer && self.enter_chunks(&patch);
         let chunked = self
             .snapshot
             .as_ref()
@@ -4000,8 +4017,11 @@ impl EngineSession {
                 match staged {
                     Ok(staged) => staged,
                     Err(error) => {
-                        // Refused before anything changed: the chunks this request made are taken back.
+                        // Refused before anything changed: the chunks this request made are taken back, and the refusal does
+                        // not count toward the stretch. One that made the chunks (O(N)) is not made again by the next
+                        // refusals: the stretch starts over, so a run of refused writes costs what it did on the flat path.
                         self.leave_chunks(entered);
+                        self.flat_deferred = if entered { 0 } else { counted };
                         return Err(error);
                     }
                 }

@@ -57,6 +57,11 @@ fn reads(s: &mut EngineSession) -> Vec<Value> {
             &json!({"op": "query", "query": "MATCH (a)-[e]->(b) RETURN a.id, b.id ORDER BY e.id"}),
         ));
     }
+    // Content and payload read the whole graph in chunks too (they do not make the flat form).
+    out.push(s.run_value(&json!({"op": "content"})));
+    out.push(s.run_value(
+        &json!({"op": "payload", "set": {"nodes": {"zz": {"uid": 0}}}, "scene": false}),
+    ));
     out.push(s.run_value(&json!({"op": "exportRows", "limit": 10000})));
     out
 }
@@ -121,6 +126,12 @@ fn script() -> Vec<Value> {
         // A patch that the chunked path leaves to the whole-graph path (a move beside a removal).
         defer(json!({"removeNodes": ["f"], "changeNodes": [{"id": "h", "parentId": "b"}]})),
         defer(json!({"nodes": [{"id": "k", "kind": "fn", "label": "k", "parentId": "a"}]})),
+        // A parent cycle (refused), an edge to a node that was removed (refused or kept as unresolved, as the flat path does), and
+        // the removed node added again.
+        defer(json!({"changeNodes": [{"id": "a", "parentId": "d"}]})),
+        defer(json!({"removeNodes": ["k"]})),
+        defer(json!({"edges": [{"id": "e14", "kind": "calls", "source": "h", "target": "k"}]})),
+        defer(json!({"nodes": [{"id": "k", "kind": "fn", "label": "k again", "parentId": "b"}]})),
     ]
 }
 
@@ -313,4 +324,71 @@ fn the_chunks_start_after_a_few_flat_deferred_writes_and_agree_with_the_twin() {
         );
     }
     assert_eq!(state(&mut fast), state(&mut flat));
+}
+
+/// A refused write does not count toward the stretch (it changed nothing), and it makes no chunks (the plan is asked before the copy),
+/// however many refusals come at the point where the chunks would start.
+#[test]
+fn refused_deferred_writes_do_not_count_toward_the_stretch() {
+    let g = graph(80, 4, 160, 3);
+    let mut s = session(&g, json!({}));
+    set_chunk_after_for_tests(4);
+    let refused = json!({"op": "patch", "layout": "defer", "scene": false, "patch": {
+        "nodes": [{"id": "r0", "kind": "fn", "label": "again", "parentId": "r1"}]}});
+    let valid = |i: usize| {
+        json!({"op": "patch", "layout": "defer", "scene": false, "patch": {
+        "nodes": [{"id": format!("v{i}"), "kind": "fn", "label": "v", "parentId": "r1"}]}})
+    };
+    for _ in 0..4 {
+        assert_eq!(s.run_value(&refused)["ok"], false);
+    }
+    assert_eq!(s.run_value(&valid(0))["ok"], true);
+    assert!(s.chunked_whole().is_none(), "the first valid write is flat");
+    // Four valid flat writes, then refusals at the point where the chunks would start.
+    for i in 1..4 {
+        assert_eq!(s.run_value(&valid(i))["ok"], true);
+    }
+    for _ in 0..5 {
+        assert_eq!(s.run_value(&refused)["ok"], false);
+        assert!(s.chunked_whole().is_none(), "a refusal leaves no chunks");
+    }
+    // The refusals counted for nothing: the next valid write is the fifth of the stretch and makes the chunks.
+    assert_eq!(s.run_value(&valid(4))["ok"], true);
+    assert!(s.chunked_whole().is_some());
+    for i in 5..8 {
+        assert_eq!(s.run_value(&valid(i))["ok"], true);
+    }
+    // Refusals while chunked leave them as they are and count for nothing.
+    for _ in 0..3 {
+        assert_eq!(s.run_value(&refused)["ok"], false);
+        assert!(s.chunked_whole().is_some());
+    }
+}
+
+/// A reader that holds the chunked whole graph (a published revision) does not send the writes after it through the copying path
+/// (`stage_bounded`, which makes the flat form of the whole graph): they go through `plan` and `apply` beside it, as without it.
+#[test]
+fn a_held_revision_does_not_send_writes_through_the_copying_path() {
+    let g = graph(200, 4, 400, 3);
+    let mut s = session(&g, json!({}));
+    let calls = || crate::patch::STAGE_BOUNDED_CALLS.with(std::cell::Cell::get);
+    let write = |s: &mut EngineSession, i: usize| {
+        let r = s.run_value(
+            &json!({"op": "patch", "layout": "defer", "scene": false, "patch": {
+            "nodes": [{"id": format!("h{i}"), "kind": "fn", "label": "h", "parentId": "r1"}]}}),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+    };
+    write(&mut s, 0);
+    let before = calls();
+    let _held = s.read_revision();
+    for i in 1..12 {
+        write(&mut s, i);
+        assert!(s.chunked_whole().is_some());
+    }
+    assert_eq!(
+        calls(),
+        before,
+        "the copying path ran beside a held revision"
+    );
 }

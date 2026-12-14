@@ -51,6 +51,14 @@ writes). A lower threshold would win there and lose on stretches of 3 or 4 write
 | 10 | 27,659 | 28,509 | +3 % |
 | 100 | 190,757 | 61,940 | -68 % |
 
+Refused deferred writes (review follow-up; driver scenario `refused`: 4 or 6 valid writes behind a layout, then three refused writes
+in a row, 180k/400k, 3 interleaved rounds, Minstr p50 for the three): after 4 valid writes (where the chunks would start) store mode
+173 against 245, direct 41 against 114 (the first version of the switch made the chunks for the refusal and took them back: about
+1,000); after 6 valid writes (chunked) store 173 against 571, direct 41 against 508: the first refusal makes the flat form of the
+chunked whole graph (O(N), about 470 Minstr, memoised for that revision and reused by the layout), the others are cheap. Stretch
+numbers re-measured with the same build (store: 1 write 1,054 against 1,052, 2 writes 1,381 against 1,376, 10 writes 3,922 against
+4,166 (+6 %), 100 writes 33,112 against 9,813 (-70 %)).
+
 Removal is not tombstoned: it stays O(N) (the node and edge lists are scanned for the subtree and renumbered). 400 down to 208
 Minstr here is only the saving of the flat copy. It gets its own issue.
 
