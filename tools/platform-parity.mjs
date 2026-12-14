@@ -1576,7 +1576,7 @@ let subtreeBlocksDiffer = 0;
   const announce = request => ({...request, subtreeBlocks: true});
   const first = nativeCall(announce({op: 'openScope', scope, revision: 1}));
   const demanded = JSON.stringify(first.demand?.blocks);
-  if (first.error !== 'demand' || demanded !== JSON.stringify([{on: 'subtree', root, depth: 1}])) { subtreeBlocksDiffer++; console.error(`scope subtree blocks: the first demand is not one subtree block: ${JSON.stringify(first).slice(0, 200)}`); }
+  if (first.error !== 'demand' || demanded !== JSON.stringify([{depth: 1, on: 'subtree', root}])) { subtreeBlocksDiffer++; console.error(`scope subtree blocks: the first demand is not one subtree block: ${JSON.stringify(first).slice(0, 200)}`); }
   const opening = resolve(announce({op: 'openScope', scope, revision: 1}), nativeCall);
   if (opening.round !== 1) { subtreeBlocksDiffer++; console.error(`scope subtree blocks: the open took ${opening.round} demand rounds, not 1`); }
   const open = announce({op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, options: {appearance: {openEnds: 'unresolved'}}});
