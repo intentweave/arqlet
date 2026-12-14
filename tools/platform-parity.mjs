@@ -653,6 +653,11 @@ if (node) {
       edges: [...mixed.edges, {id: 'revision-edge', kind: 'added', source: 'revision-added', target: mixed.nodes[0].id}]},
       payload: {nodes: {[mixed.nodes[0].id]: {tag: 'x', extra: 1}}}, apply: true},
     {op: 'changesSince', sequence: 0},
+    // #592: the rows with content hashes (the hash is the same on every platform), a page, its cursor refused after a write,
+    // and the rows that differ from a base of one wrong hash and one row the session lacks.
+    {op: 'exportRows', limit: 7},
+    {op: 'diffRows', limit: 7, base: {hashVersion: 1, rows: [{kind: 'node', id: mixed.nodes[0].id, hash: '0'.repeat(32)}, {kind: 'edge', id: 'gone', hash: '1'.repeat(32)}]}},
+    refusal({op: 'diffRows', base: null, limit: 1, cursor: 'r1.0.0.n.stale'}),
     {op: 'export'},
     {op: 'overview', graph: organic},
     // #241: a new graph with `start: {}` continues from the session's own places by id; edge ids in the answer.

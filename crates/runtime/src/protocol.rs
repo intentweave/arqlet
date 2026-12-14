@@ -989,7 +989,7 @@ impl Request {
                 return Ok(Request::Diff { body: body() });
             }
             Some(
-                op @ ("payload" | "change" | "batch" | "changesSince" | "content" | "memory" | "release" | "layout"
+                op @ ("payload" | "change" | "batch" | "changesSince" | "exportRows" | "diffRows" | "content" | "memory" | "release" | "layout"
                 | "layoutMode" | "index"),
             ) => {
                 return Err(format!(

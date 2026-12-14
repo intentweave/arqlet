@@ -201,7 +201,7 @@ const RECOVERY_ATTEMPTS = 3;
 const NO_VIEW = /^The session has no view yet/;
 const isUnknown = answer => answer?.ok === false && answer.error === UNKNOWN_SESSION;
 // Requests that never change the session; and reads that change it only when they made a pending layout (`laidOut`).
-const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content']);
+const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content', 'exportRows', 'diffRows']);
 const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', 'details', 'find', 'peek', 'digest',
   'compactBookmark', 'readBookmark', 'query']);
 // Requests that change the source graph itself (a lean checkpoint then needs the new graph, see `checkpoint`).
@@ -1051,6 +1051,19 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     release(parts, {keys} = {}) {
       if (!resident) return Promise.resolve({ok: false, error: 'release needs a resident session'});
       return enqueue(() => call({op: 'release', parts, ...(keys ? {keys} : {})}));
+    },
+
+    /**
+     * Provisional (#592, ADR 0045 I2, read only): a page of the source graph's rows with content hashes (`exportRows`), or of the
+     * rows that differ from `base` (`diffRows`), in id order; `next` is the cursor of the following page.
+     */
+    async exportRows(init = {}) {
+      if (!resident) return {ok: false, error: 'exportRows needs a resident session'};
+      return call({...init, op: 'exportRows'});
+    },
+    async diffRows(init = {}) {
+      if (!resident) return {ok: false, error: 'diffRows needs a resident session'};
+      return call({...init, op: 'diffRows'});
     },
 
     /** Provisional (ADR 0023, R2, read only): the whole content and the log's sequence, for a replica that resyncs. */

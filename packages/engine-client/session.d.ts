@@ -1057,6 +1057,20 @@ export interface Session {
    * refused (error text "Unknown revisionKey: …") otherwise. A resident session only.
    */
   revisionKey(key?: string): Promise<{ok: true; revisionKey: string | null} | {ok: false; error?: string}>;
+  /**
+   * Provisional (#592, ADR 0045 I2, read only): a page of the source graph's rows, nodes then edges in id (byte) order, each with
+   * its content hash (`hashVersion` 1: the first 128 bits of SHA-256 over a canonical encoding, 32 hex digits) and the row a store
+   * writes (the entity's fields and its `properties`). `limit` is 1 to 10000 (default 1000); `cursor` is the `next` of the page
+   * before; a cursor of another revision is refused ("Stale cursor"). `expectedRevision` and `expectedContentRevision` refuse a
+   * stale session. A resident session only; refused on a scope session, a bounded import and on-demand content.
+   */
+  exportRows(init?: RowPageRequest): Promise<RowPage<RowExport> | {ok: false; error?: string}>;
+  /**
+   * Provisional (#592): the rows that differ from `base`, the `{kind, id, hash}` rows the host's store holds (`null`: none, so every
+   * row is an add). Rows at or before the cursor are ignored in `base`, so only the rest of it need be sent. An add and a change
+   * carry the new `row`; a change also `from`, the hash the base held; a remove carries the base's hash.
+   */
+  diffRows(init: RowPageRequest & {base: {rows: RowKey[]; hashVersion: 1} | null}): Promise<RowPage<RowDiff> | {ok: false; error?: string}>;
   /** Provisional (ADR 0023, R2): the change groups after `sequence`, or `resync` when the log no longer has them. */
   changesSince(sequence: number): Promise<{ok: true; sequence: number; changes?: Array<ChangeGroup & {sequence: number}>; resync?: true} | {ok: false; error?: string}>;
   /**
@@ -1500,3 +1514,19 @@ export interface QueryProgress {
   estimate?: {kind: 'blocks' | 'rows'; value: number; bound: 'atLeast'; exact: false};
 }
 
+
+/** Provisional (#592): the request fields of `exportRows` and `diffRows`. */
+export interface RowPageRequest {
+  limit?: number;
+  cursor?: string | null;
+  expectedRevision?: number;
+  expectedContentRevision?: number;
+}
+/** Provisional (#592): a row's key and content hash. */
+export interface RowKey {kind: 'node' | 'edge'; id: string; hash: string}
+export interface RowExport extends RowKey {row: Record<string, unknown>}
+export type RowDiff =
+  | (RowExport & {op: 'add'})
+  | (RowExport & {op: 'change'; from: string})
+  | (RowKey & {op: 'remove'});
+export interface RowPage<R> {ok: true; hashVersion: 1; revision: number; contentRevision: number; rows: R[]; next: string | null}
