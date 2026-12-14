@@ -1563,6 +1563,20 @@ pub struct Port {
 pub const NODE_TEXT_TOP: f64 = 40.;
 pub const NODE_TEXT_PAD: f64 = 8.;
 
+/// Where a node's text block starts below the top of its box: under the title, or under the last row when the node has rows
+/// (ADR 0011), which the block must not overlap.
+pub fn node_text_top(rows: Option<&Vec<Row>>) -> f64 {
+    match rows.filter(|r| !r.is_empty()) {
+        Some(rows) => {
+            ROW_PADDING
+                + rows.iter().map(|r| r.height).sum::<f64>()
+                + ROW_GAP * (rows.len() - 1) as f64
+                + NODE_TEXT_PAD
+        }
+        None => NODE_TEXT_TOP,
+    }
+}
+
 /// The rectangles of a node's rows, stacked from the top inside the padding, as wide as the node's inner width. The
 /// scene and the port placement both use this, so a row port meets the row the viewer draws.
 pub fn row_bounds(node: &Rect, rows: &[Row]) -> Vec<(String, Rect)> {

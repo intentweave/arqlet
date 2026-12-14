@@ -50,6 +50,8 @@ export interface SceneColumns {
   portIds: string[];
   /** Provisional (#769): by port, the member ports it stands for; absent when no port stands for any. */
   portStandsFor?: string[][];
+  /** Provisional (#772): by label, its anchor `[x, y]` on the route or null; absent when no label has one. */
+  labelAnchors?: Array<[number, number] | null>;
   /** The edges that ports and boundary crossings name, each once. */
   edgeIds: string[];
   /** Node index of each port's node. */

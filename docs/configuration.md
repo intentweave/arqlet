@@ -315,16 +315,16 @@ All default to nothing, and a request without them is answered byte for byte as 
   the host's measured block, up to 10,000, like the label sizes). The box of a leaf grows to hold the block under its title (at
   least `width + 16` wide and `40 + height + 8` high; `NODE_TEXT_TOP`, `NODE_TEXT_PAD` in `arqlet-model`). The scene lists the block
   in `labels` as `{id: <node id>, kind: "node", text, bounds}` inside the box (absolute bounds). A node the graph lacks is ignored;
-  a container or a circle gets none, and a box a layout did not size for it (only the layered placement does) gets none; a routing
-  issue says so, never an overlap. Not for the separate-containers pipeline (it falls back, like for other labels) or the columnar
-  scene's anchors (see below).
+  an open container or a circle gets none (a collapsed container is a leaf in the view and holds a block), and a box a layout did not size for it (only the layered placement does) gets none; a routing
+  issue says so, never an overlap. A node with `nodeRows` gets the block below its last row. Entries for unknown ids are ignored, as for
+  `edgeLabels`; removing a node drops its entry. Not for the separate-containers pipeline (it falls back, like for other labels).
 - `edgeLabels[id].anchor: true` (an edge label asks for it): the placed label has `anchor`, the point of its route nearest to the
   middle of the label, which a renderer joins to the label with a leader line. Labels without it have no `anchor`. The text may have
-  several lines, as above. The columnar scene (`columns`) does not carry anchors yet.
+  several lines, as above. The columnar scene (`columns`) carries them as `labelAnchors` (`[x, y]` or null per label; absent when no label has one).
 - `options.appearance.declaredPorts: true`: the scene's `ports` also lists every port the graph declares (`ports` of the graph)
   that no drawn edge is bound to, in the order of the declaration, at its declared side and offset (a row port at the middle of its
   row, a port of a circle on the arc of its side). Such a port has an empty `edgeId` and `endpoint` (the columnar scene marks it with
-  the flag `unbound`, 4), and it can take a `portLabels` entry by its id like any port. Ports are drawn when `showPorts` is on.
+  the flag `unbound`, 4), and it can take a `portLabels` entry by its id like any port. These ports take no room in a layout, and `configure` with `appearance.declaredPorts` renews them without a relayout, so the option at import or by `configure` gives the same drawing. Unbound ports on one row and side are spread evenly over the row. Ports are drawn when `showPorts` is on.
 
 The viewer (`@arqlet/viewer`) draws all three: node text without a cut, edge labels at their anchor with a leader line, unbound ports
 as hollow dots with the label placed beside them. `@arqlet/viewer/measure.js` measures text so a host need not: `createMeasurer()`

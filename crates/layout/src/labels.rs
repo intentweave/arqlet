@@ -149,6 +149,31 @@ impl OutlineGrid {
     }
 }
 
+/// Provisional (#772): the unbound declared ports of `snapshot.resolved_ports` are renewed: dropped, and made again when
+/// `appearance.declaredPorts` is on. They take no room in a layout (`port_demand_of` skips them).
+pub(super) fn sync_declared_ports(snapshot: &mut Snapshot) {
+    snapshot.resolved_ports.retain(|p| !p.endpoint.is_empty());
+    if snapshot.options.appearance.declared_ports {
+        let unbound = ports::unbound_declared(
+            &snapshot.graph,
+            &snapshot.boxes,
+            &snapshot.options.node_rows,
+            &snapshot.resolved_ports,
+        );
+        snapshot.resolved_ports.extend(unbound);
+    }
+}
+
+/// Provisional (#772): `snapshot` after a change of `appearance.declaredPorts` alone (no relayout): the unbound ports follow the
+/// option, and the labels are placed again when port labels are asked for, so that they find (or lose) their ports.
+pub(super) fn refresh_declared_ports(snapshot: &mut Snapshot) {
+    if snapshot.options.port_labels.is_empty() {
+        sync_declared_ports(snapshot);
+    } else {
+        labels::decorate(snapshot);
+    }
+}
+
 pub(super) fn decorate(snapshot: &mut Snapshot) {
     snapshot.labels.clear();
     // What `apply_straight_edges` found about the drawn segments stays: it is not derived here.
@@ -170,16 +195,7 @@ pub(super) fn decorate(snapshot: &mut Snapshot) {
     snapshot.route_conflicts.clear();
     // Provisional (#772, `appearance.declaredPorts`): the declared ports no edge is bound to join the resolved ports (marked by
     // an empty `endpoint`), before port labels look for their port. A drawing made earlier has its own list renewed.
-    if snapshot.options.appearance.declared_ports {
-        snapshot.resolved_ports.retain(|p| !p.endpoint.is_empty());
-        let unbound = ports::unbound_declared(
-            &snapshot.graph,
-            &snapshot.boxes,
-            &snapshot.options.node_rows,
-            &snapshot.resolved_ports,
-        );
-        snapshot.resolved_ports.extend(unbound);
-    }
+    sync_declared_ports(snapshot);
     let graph = &snapshot.graph;
     let rects = absolute_all(graph, &snapshot.boxes);
     let containers: BTreeSet<_> = graph
@@ -225,15 +241,14 @@ pub(super) fn decorate(snapshot: &mut Snapshot) {
             continue;
         };
         let pad = arqlet_model::NODE_TEXT_PAD;
+        let top = arqlet_model::node_text_top(snapshot.options.node_rows.get(id));
         if containers.contains(id)
             || shapes.get(id.as_str()) == Some(&arqlet_model::NodeShape::Circle)
         {
             snapshot.routing_issues.push(format!(
-                "The text of node {id} is not placed: only a leaf that is not a circle holds a text block"
+                "The text of node {id} is not placed: only a leaf (a collapsed container is one) that is not a circle holds a text block"
             ));
-        } else if r.width < text.width + 2. * pad
-            || r.height < arqlet_model::NODE_TEXT_TOP + text.height + pad
-        {
+        } else if r.width < text.width + 2. * pad || r.height < top + text.height + pad {
             snapshot.routing_issues.push(format!(
                 "The text of node {id} does not fit its box ({} x {}); this layout did not size the box for it",
                 r.width, r.height
@@ -245,7 +260,7 @@ pub(super) fn decorate(snapshot: &mut Snapshot) {
                 text: text.text.clone(),
                 bounds: Rect {
                     x: r.x + pad,
-                    y: r.y + arqlet_model::NODE_TEXT_TOP,
+                    y: r.y + top,
                     width: text.width,
                     height: text.height,
                 },

@@ -68,6 +68,7 @@ test('the table measurer is deterministic and sizes one or several lines', () =>
   const m = createMeasurer({document: null});
   assert.equal(m.kind, 'table');
   assert.equal(m.width('', 12), 0);
+  assert.equal(m.width('ab\r\t', 12), m.width('ab', 12));
   assert.equal(m.width('iii', 10), 3 * 2.22);
   const one = measureText('Hello', m);
   const two = measureText('Hello\nHello, world', m);
@@ -106,4 +107,15 @@ test('measureLabels gives the maps the engine takes, edge labels with an anchor'
   assert.equal(out.edgeLabels.ab.height, 2 * LINE_HEIGHT + 8);
   assert.equal(out.nodeText.a.anchor, undefined);
   assert.deepEqual(measureLabels({}, m), {});
+});
+
+test('a columnar scene keeps the anchors of its labels', async () => {
+  const {columnsOfScene} = await import('../engine-client/columns.js');
+  const {sceneOfColumns} = await import('./scene-columns.js');
+  const scene = fixture();
+  scene.labels = [{id: 'e1', kind: 'edge', text: 'u', bounds: {x: 1, y: 2, width: 3, height: 4}, anchor: {x: 5, y: 6}},
+    {id: 'e2', kind: 'edge', text: 'v', bounds: {x: 1, y: 2, width: 3, height: 4}}];
+  const back = sceneOfColumns(columnsOfScene(scene));
+  assert.deepEqual(back.labels[0].anchor, {x: 5, y: 6});
+  assert.equal(back.labels[1].anchor, undefined);
 });

@@ -279,3 +279,143 @@ fn a_container_gets_no_text_block_and_the_issue_says_so() {
     let issues = imported["snapshot"]["routingIssues"].to_string();
     assert!(issues.contains("text of node g is not placed"), "{issues}");
 }
+
+fn import_snapshot(options: Value) -> Value {
+    let imported = run(json!({"op": "import", "graph": graph(), "limit": 40, "options": options}));
+    assert_eq!(imported["ok"], true, "{imported}");
+    imported["snapshot"].clone()
+}
+
+fn configured(snapshot: &Value, options: Value) -> Value {
+    let answer = run(json!({"op": "configure", "snapshot": snapshot,
+        "expectedRevision": snapshot["revision"],
+        "expectedLayoutVersion": snapshot["layoutVersion"].as_u64().unwrap_or(0),
+        "options": options}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer["snapshot"].clone()
+}
+
+fn drawing(snapshot: &Value) -> (Value, Value, Value) {
+    let scene = run(json!({"op": "scene", "snapshot": snapshot}))["scene"].clone();
+    (
+        scene["nodes"].clone(),
+        scene["ports"].clone(),
+        scene["labels"].clone(),
+    )
+}
+
+#[test]
+fn declared_ports_set_at_import_or_by_configure_give_the_same_drawing_and_take_no_room() {
+    let on = json!({"appearance": {"showPorts": true, "declaredPorts": true},
+        "portLabels": {"a.en": text("enable", 44., 14.)}});
+    let off = json!({"appearance": {"showPorts": true, "declaredPorts": false},
+        "portLabels": {"a.en": text("enable", 44., 14.)}});
+    let imported_on = drawing(&import_snapshot(on.clone()));
+    let imported_off = drawing(&import_snapshot(off.clone()));
+    let turned_on = drawing(&configured(&import_snapshot(off), on.clone()));
+    let turned_off = drawing(&configured(
+        &import_snapshot(on),
+        json!({"appearance": {"declaredPorts": false}}),
+    ));
+    assert_eq!(imported_on.to_owned(), turned_on, "off, then configure on");
+    assert_eq!(imported_off, turned_off, "on, then configure off");
+    // The boxes are the same with and without them: they take no room.
+    assert_eq!(imported_on.0, imported_off.0);
+    assert!(imported_on.1.as_array().unwrap().len() > imported_off.1.as_array().unwrap().len());
+}
+
+#[test]
+fn many_declared_ports_do_not_grow_the_box() {
+    let mut g = graph();
+    for i in 0..14 {
+        g["ports"].as_array_mut().unwrap().push(
+            json!({"id": format!("a.r{i}"), "nodeId": "a", "side": "right", "offset": i as f64 / 14.}),
+        );
+    }
+    let boxes = |declared: bool| {
+        let r = run(json!({"op": "import", "graph": g, "limit": 40,
+            "options": {"minPortSpacing": 20, "appearance": {"declaredPorts": declared}}}));
+        assert_eq!(r["ok"], true, "{r}");
+        r["snapshot"]["boxes"].clone()
+    };
+    assert_eq!(boxes(true), boxes(false));
+}
+
+#[test]
+fn label_anchors_are_the_same_in_the_json_and_the_columnar_scene() {
+    let mut session = arqlet_runtime::engine_session::EngineSession::default();
+    let imported = session.run_value(&json!({"op": "import", "graph": graph(), "limit": 40,
+        "options": text_options()}));
+    assert_eq!(imported["ok"], true, "{imported}");
+    let scene = session.run_value(&json!({"op": "scene"}))["scene"].clone();
+    let columns = session.run_value(&json!({"op": "columns"}));
+    assert_eq!(columns["ok"], true, "{columns}");
+    let described = columns.to_string();
+    let anchors = columns["columns"]["labelAnchors"]
+        .as_array()
+        .or_else(|| columns["labelAnchors"].as_array())
+        .unwrap_or_else(|| panic!("no labelAnchors: {described}"));
+    let labels = scene["labels"].as_array().unwrap();
+    assert_eq!(anchors.len(), labels.len());
+    for (label, anchor) in labels.iter().zip(anchors) {
+        match label.get("anchor") {
+            Some(a) => {
+                assert_eq!(anchor[0], a["x"]);
+                assert_eq!(anchor[1], a["y"]);
+            }
+            None => assert!(anchor.is_null()),
+        }
+    }
+    assert!(labels.iter().any(|l| l.get("anchor").is_some()));
+}
+
+#[test]
+fn node_text_goes_with_a_removed_node() {
+    let s = import_snapshot(json!({"nodeText": {"c": text("p = 1", 40., 15.)}}));
+    let patch = |s: &Value, patch: Value| {
+        let r = run(json!({"op": "patch", "snapshot": s, "patch": patch,
+            "expectedRevision": s["revision"],
+            "expectedLayoutVersion": s["layoutVersion"].as_u64().unwrap_or(0)}));
+        assert_eq!(r["ok"], true, "{r}");
+        r["snapshot"].clone()
+    };
+    let removed = patch(&s, json!({"removeNodes": ["c"]}));
+    let again = patch(
+        &removed,
+        json!({"nodes": [{"id": "c", "kind": "block", "label": "Sink"}]}),
+    );
+    assert!(
+        again["options"].get("nodeText").is_none(),
+        "{}",
+        again["options"]
+    );
+    let (_, _, labels) = drawing(&again);
+    assert!(labels.as_array().unwrap().is_empty(), "{labels}");
+}
+
+#[test]
+fn node_text_lies_below_the_rows_of_a_node() {
+    let rows = json!([{"id": "r1", "label": "r1", "width": 80, "height": 20},
+                      {"id": "r2", "label": "r2", "width": 80, "height": 20}]);
+    let scene = scene_of(json!({"nodeRows": {"a": rows},
+        "nodeText": {"a": text("k = 3", 60., 15.)}}));
+    let label = scene["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["kind"] == "node")
+        .unwrap_or_else(|| panic!("no node text: {scene}"));
+    let node = scene["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "a")
+        .unwrap();
+    assert!(inside(rect(&label["bounds"]), rect(&node["bounds"])));
+    for row in node["rows"].as_array().unwrap() {
+        assert!(
+            !overlap(rect(&label["bounds"]), rect(&row["bounds"])),
+            "{row}"
+        );
+    }
+}

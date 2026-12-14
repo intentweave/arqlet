@@ -23,6 +23,8 @@ function tableWidth(text, fontSize) {
   let units = 0;
   for (const ch of text) {
     const c = ch.codePointAt(0);
+    // Control characters (a stray `\r`, a tab) take no room.
+    if (c < 32 || (c >= 127 && c < 160)) continue;
     // Wide (CJK, fullwidth) characters take a full em; other characters outside ASCII take a typical letter's width.
     units += c >= 32 && c <= 126 ? TABLE[c - 32] : c >= 0x2e80 ? 1000 : 556;
   }

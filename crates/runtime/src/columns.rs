@@ -152,6 +152,8 @@ pub struct SceneColumns {
     pub port_ids: Vec<String>,
     /// Provisional (#769): by port, the member ports it stands for (`ResolvedPort::stands_for`); not described when none has any.
     pub port_stands_for: Vec<Vec<String>>,
+    /// Provisional (#772): by label, its anchor on the route (`PlacedLabel::anchor`) as `[x, y]`; not described when none has one.
+    pub label_anchors: Vec<Option<[f64; 2]>>,
     /// The port's node (index, `NONE` if not in the scene) and its edge (index into `edge_ids`).
     pub port_node: Vec<u32>,
     pub port_edge: Vec<u32>,
@@ -322,6 +324,7 @@ impl SceneColumns {
         for l in &scene.labels {
             c.label_ids.push(l.id.clone());
             c.label_texts.push(l.text.clone());
+            c.label_anchors.push(l.anchor.as_ref().map(|a| [a.x, a.y]));
             c.label_kind.push(kinds.id(&l.kind));
             let b = &l.bounds;
             c.label_bounds
@@ -459,6 +462,9 @@ impl SceneColumns {
             "showPorts": self.show_ports,
             "columns": columns,
         });
+        if self.label_anchors.iter().any(Option::is_some) {
+            answer["labelAnchors"] = serde_json::json!(self.label_anchors);
+        }
         if self.port_stands_for.iter().any(|s| !s.is_empty()) {
             answer["portStandsFor"] = serde_json::json!(self.port_stands_for);
         }

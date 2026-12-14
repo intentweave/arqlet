@@ -135,6 +135,7 @@ export function columnsOfScene(scene) {
     labelIds: labels.map(l => l.id),
     labelTexts: labels.map(l => l.text),
     labelKinds: labelKinds.items,
+    ...(labels.some(l => l.anchor) ? {labelAnchors: labels.map(l => (l.anchor ? [l.anchor.x, l.anchor.y] : null))} : {}),
     rowIds: rows.map(r => r.row.id),
     rowLabels: rows.map(r => r.row.label),
     conflictKinds: conflictKinds.items,

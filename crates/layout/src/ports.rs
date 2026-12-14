@@ -1100,6 +1100,9 @@ pub(crate) fn unbound_declared(
         .map(|n| (n.id.as_str(), n.shape))
         .collect();
     let mut out = Vec::new();
+    // Unbound ports of one row and side are spread evenly over the row, in the order of the declaration, as bound ones are.
+    let mut on_row: BTreeMap<(&str, &str, u8), Vec<usize>> = BTreeMap::new();
+    let mut row_of: Vec<Option<Rect>> = Vec::new();
     for port in &graph.ports {
         let Some(r) = rects.get(&port.node_id) else {
             continue;
@@ -1133,7 +1136,7 @@ pub(crate) fn unbound_declared(
                 x: r.x + r.width / 2. + radius * angle.p_cos(),
                 y: r.y + r.height / 2. + radius * angle.p_sin(),
             }
-        } else if let Some(row) = row {
+        } else if let Some(row) = row.as_ref() {
             Point {
                 x: if port.side == PortSide::Left {
                     r.x
@@ -1162,6 +1165,19 @@ pub(crate) fn unbound_declared(
                 },
             }
         };
+        if let (Some(row_id), Some(row), false) = (
+            port.row.as_deref(),
+            row.as_ref(),
+            shapes.get(port.node_id.as_str()) == Some(&NodeShape::Circle),
+        ) {
+            on_row
+                .entry((port.node_id.as_str(), row_id, port.side as u8))
+                .or_default()
+                .push(out.len());
+            row_of.push(Some(row.clone()));
+        } else {
+            row_of.push(None);
+        }
         out.push(ResolvedPort {
             id: port.id.clone(),
             node_id: port.node_id.clone(),
@@ -1172,6 +1188,14 @@ pub(crate) fn unbound_declared(
             explicit: true,
             stands_for: Vec::new(),
         });
+    }
+    for indices in on_row.values() {
+        let count = indices.len() as f64;
+        for (n, at) in indices.iter().enumerate() {
+            if let Some(row) = &row_of[*at] {
+                out[*at].position.y = row.y + row.height * (n as f64 + 1.) / (count + 1.);
+            }
+        }
     }
     out
 }

@@ -1246,6 +1246,7 @@ fn lay_out_with(
         options.container_sizing.remove(id);
         options.node_sizes.remove(id);
         options.node_rows.remove(id);
+        options.node_text.remove(id);
         options.groups.remove(id);
         options.partial.remove(id);
     }
