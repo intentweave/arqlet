@@ -392,3 +392,288 @@ fn a_held_revision_does_not_send_writes_through_the_copying_path() {
         "the copying path ran beside a held revision"
     );
 }
+
+// Tombstones (#778): a removal on the chunked source marks entries dead and leaves the positions alone. The twin is the flat path.
+
+fn defer(patch: Value) -> Value {
+    json!({"op": "patch", "patch": patch, "layout": "defer", "scene": false})
+}
+
+/// What the session holds as tombstones now (nodes, edges); `(0, 0)` when it is not chunked.
+fn tombstones(s: &EngineSession) -> (usize, usize) {
+    s.chunked_whole()
+        .map_or((0, 0), |g| (g.nodes().dead_len(), g.edges().dead_len()))
+}
+
+/// A graph for removals: containers with descendants (`a` > `c` > `d`, `e`; `b` > `f`), a cycle (`d` and `e`), a self-loop (`d`),
+/// parallel edges (`e4`, `e5` from `d` to `f`) and an unresolved edge, and more nodes to remove in numbers.
+fn removal_graph() -> Value {
+    let mut g = small();
+    for i in 0..12 {
+        g["nodes"].as_array_mut().unwrap().push(
+            json!({"id": format!("m{i}"), "kind": "fn", "label": format!("m{i}"), "parentId": if i % 3 == 0 { "b" } else { "a" }}),
+        );
+        g["edges"].as_array_mut().unwrap().push(
+            json!({"id": format!("me{i}"), "kind": "calls", "source": format!("m{i}"), "target": format!("m{}", (i + 1) % 12)}),
+        );
+        g["edges"].as_array_mut().unwrap().push(
+            json!({"id": format!("mf{i}"), "kind": "calls", "source": format!("m{i}"), "target": "d"}),
+        );
+    }
+    g
+}
+
+/// Acceptance (#778): removals on the chunked source (single nodes on a cycle, with a self-loop and with parallel edges at them,
+/// containers with their descendants, several at once, an id added again, a second removal of the added id, an edge removed beside)
+/// give the twin's answers, reads and states, with tombstones in the chunks in between and the id tables agreeing with them.
+#[test]
+fn removals_as_tombstones_equal_the_flat_twin() {
+    let mut fast = session(&removal_graph(), json!({}));
+    let mut flat = session(&removal_graph(), json!({}));
+    let held = {
+        let first =
+            defer(json!({"nodes": [{"id": "q0", "kind": "fn", "label": "q", "parentId": "b"}]}));
+        assert_eq!(fast.run_value(&first), flat_twin(&mut flat, &first));
+        fast.chunked_whole().expect("chunked")
+    };
+    let held_text = serde_json::to_string(&held).unwrap();
+    let script = vec![
+        // A node on the cycle, with the self-loop and a parallel edge at it, and the edges of the others at it.
+        defer(json!({"removeNodes": ["d"]})),
+        // A container with its descendants (`e` is below `c`).
+        defer(json!({"removeNodes": ["c"]})),
+        // Several at once, one of them a container.
+        defer(json!({"removeNodes": ["m1", "m2", "b"]})),
+        // Removed ids added again: `d` and `c`, and edges of the same ids as ones that went with them.
+        defer(json!({"nodes": [
+            {"id": "d", "kind": "fn", "label": "d again", "parentId": "a"},
+            {"id": "c", "kind": "dir", "label": "c again"}],
+            "edges": [{"id": "e1", "kind": "calls", "source": "d", "target": "c"},
+            {"id": "e3", "kind": "calls", "source": "d", "target": "d"}]})),
+        // Removed a second time (the same id, another position), with an edge the last write added.
+        defer(json!({"removeNodes": ["d"], "removeEdges": ["e1"]})),
+        // Refusals: an id that is gone, one that is there, an end that went, an edge that went.
+        defer(json!({"removeNodes": ["m1"]})),
+        defer(json!({"nodes": [{"id": "a", "kind": "fn", "label": "twice"}]})),
+        defer(json!({"edges": [{"id": "ex", "kind": "calls", "source": "m2", "target": "a"}]})),
+        defer(json!({"removeEdges": ["e2"]})),
+        defer(json!({"changeNodes": [{"id": "e", "label": "gone"}]})),
+        // A node moved under another, which is removed with it.
+        defer(json!({"changeNodes": [{"id": "m4", "parentId": "c"}]})),
+        defer(json!({"removeNodes": ["c"]})),
+        // New nodes and edges after the removals, and the removal of a node added since.
+        defer(
+            json!({"nodes": [{"id": "n1", "kind": "fn", "label": "n1", "parentId": "a"},
+            {"id": "n2", "kind": "fn", "label": "n2", "parentId": "n1"}],
+            "edges": [{"id": "ne1", "kind": "calls", "source": "n1", "target": "n2"},
+            {"id": "ne2", "kind": "calls", "source": "n2", "target": "m5"}]}),
+        ),
+        defer(json!({"removeNodes": ["n1"]})),
+        defer(json!({"removeNodes": ["m5", "m6", "m7", "m8", "m9", "m10", "m11", "m0"]})),
+    ];
+    let mut with_tombstones = 0;
+    for (step, request) in script.into_iter().enumerate() {
+        let a = fast.run_value(&request);
+        let b = flat_twin(&mut flat, &request);
+        assert_eq!(a, b, "step {step}: {request}");
+        with_tombstones += usize::from(tombstones(&fast) != (0, 0));
+        fast.verify_graph_ids()
+            .unwrap_or_else(|e| panic!("step {step}: {e}"));
+        assert_eq!(
+            serde_json::to_string(&held).unwrap(),
+            held_text,
+            "step {step}: the held revision changed"
+        );
+        if step % 3 == 2 {
+            // Reads that ask the session to compact, and the writes after them start tombstoning again.
+            assert_eq!(reads(&mut fast), reads(&mut flat), "step {step}");
+            assert_eq!(state(&mut fast), state(&mut flat), "step {step}");
+        }
+    }
+    assert!(
+        with_tombstones >= 6,
+        "tombstones were held: {with_tombstones}"
+    );
+    assert_eq!(state(&mut fast), state(&mut flat));
+}
+
+/// The memory answer counts the tombstones (their strings, records and bits stay until the lists are compact) and its categories
+/// still add up to the total.
+#[test]
+fn tombstones_count_in_the_memory_breakdown() {
+    let mut s = session(&removal_graph(), json!({}));
+    let sum = |m: &Value| -> u64 {
+        m["breakdown"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_u64().unwrap())
+            .sum()
+    };
+    let first = defer(json!({"nodes": [{"id": "q", "kind": "fn", "label": "q", "parentId": "a"}]}));
+    assert_eq!(s.run_value(&first)["ok"], true);
+    let before = s.run_value(&json!({"op": "memory"}));
+    assert_eq!(sum(&before), before["total"].as_u64().unwrap());
+    assert!(before.get("tombstones").is_none());
+    let a = s.run_value(&defer(json!({"removeNodes": ["c", "m1", "m2"]})));
+    assert_eq!(a["ok"], true, "{a}");
+    assert!(tombstones(&s).0 >= 3);
+    let after = s.run_value(&json!({"op": "memory"}));
+    assert_eq!(sum(&after), after["total"].as_u64().unwrap(), "{after}");
+    assert!(after["tombstones"]["nodes"].as_u64().unwrap() >= 3);
+    assert!(after["tombstones"]["edges"].as_u64().unwrap() >= 1);
+    // The removed entries are still in the chunks, so the weight did not fall.
+    assert!(after["total"].as_u64().unwrap() >= before["total"].as_u64().unwrap());
+    // A read that needs the lists compact drops them: the answer no longer lists tombstones.
+    let _ = s.run_value(&json!({"op": "exportRows", "limit": 100}));
+    let compact = s.run_value(&json!({"op": "memory"}));
+    assert!(compact.get("tombstones").is_none());
+    assert_eq!(sum(&compact), compact["total"].as_u64().unwrap());
+}
+
+/// Removal at the switch point (the chunks start with the removal itself, or the removal is the write before them) and after it.
+#[test]
+fn removals_at_the_switch_point_equal_the_flat_twin() {
+    for removal_at in [0usize, 3, 4, 5, 6] {
+        let g = removal_graph();
+        let mut fast = session(&g, json!({}));
+        let mut flat = session(&g, json!({}));
+        set_chunk_after_for_tests(4);
+        for i in 0..8 {
+            let patch = if i == removal_at {
+                json!({"removeNodes": ["c", "m3"]})
+            } else if i == removal_at + 2 {
+                json!({"nodes": [{"id": "c", "kind": "dir", "label": "back"}]})
+            } else {
+                json!({"nodes": [{"id": format!("y{i}"), "kind": "fn", "label": "y", "parentId": "a"}]})
+            };
+            let request = defer(patch);
+            assert_eq!(
+                fast.run_value(&request),
+                flat_twin(&mut flat, &request),
+                "removal at {removal_at}, write {i}"
+            );
+            fast.verify_graph_ids()
+                .unwrap_or_else(|e| panic!("removal at {removal_at}, write {i}: {e}"));
+        }
+        assert_eq!(
+            reads(&mut fast),
+            reads(&mut flat),
+            "removal at {removal_at}"
+        );
+        assert_eq!(
+            state(&mut fast),
+            state(&mut flat),
+            "removal at {removal_at}"
+        );
+    }
+}
+
+/// A removal-heavy random stream (adds, removals of what is there, of what was added, of what is gone, edges removed, ids added
+/// again, now and then an immediate write or a read): answers, reads and states agree with the twin, and the tables and the index
+/// agree with the chunks at every step.
+#[test]
+fn random_removal_streams_equal_the_flat_twin() {
+    let mut tombstoned_steps = 0;
+    for seed in 1..=8u64 {
+        let n = 50;
+        let g = graph(n, 4, n * 2, seed);
+        let mut fast = session(&g, json!({}));
+        let mut flat = session(&g, json!({}));
+        let mut rng = Rng(seed * 104_729);
+        for step in 0..70 {
+            let pick = |rng: &mut Rng| format!("n{}", rng.below(n + step));
+            let layout = if rng.below(12) == 0 { "now" } else { "defer" };
+            let patch = match rng.below(9) {
+                0 | 1 => json!({"removeNodes": [pick(&mut rng)]}),
+                2 => {
+                    json!({"removeNodes": [pick(&mut rng), pick(&mut rng), format!("r{}", rng.below(5))]})
+                }
+                3 => {
+                    json!({"nodes": [{"id": pick(&mut rng), "kind": "fn", "label": "again", "parentId": format!("r{}", rng.below(4))}]})
+                }
+                4 | 5 => {
+                    json!({"nodes": [{"id": format!("a{step}"), "kind": "fn", "label": "a", "parentId": format!("r{}", rng.below(4))}],
+                    "edges": [{"id": format!("ae{step}"), "kind": "calls", "source": format!("a{step}"), "target": pick(&mut rng)}]})
+                }
+                6 => {
+                    json!({"removeEdges": [format!("e{}", rng.below(2 * n)), format!("ae{}", rng.below(step + 1))]})
+                }
+                7 => {
+                    json!({"edges": [{"id": format!("e{}", rng.below(2 * n)), "kind": "calls", "source": pick(&mut rng), "target": pick(&mut rng)}]})
+                }
+                _ => {
+                    json!({"changeNodes": [{"id": pick(&mut rng), "parentId": format!("r{}", rng.below(4))}]})
+                }
+            };
+            let request = json!({"op": "patch", "layout": layout, "scene": false, "patch": patch});
+            let a = fast.run_value(&request);
+            let b = flat_twin(&mut flat, &request);
+            assert_eq!(a, b, "seed {seed} step {step}: {request}");
+            tombstoned_steps += usize::from(tombstones(&fast) != (0, 0));
+            fast.verify_graph_ids()
+                .unwrap_or_else(|e| panic!("seed {seed} step {step}: {e}: {request}"));
+            if step % 11 == 10 {
+                assert_eq!(
+                    reads(&mut fast),
+                    reads(&mut flat),
+                    "seed {seed} step {step}"
+                );
+                assert_eq!(
+                    state(&mut fast),
+                    state(&mut flat),
+                    "seed {seed} step {step}"
+                );
+            }
+        }
+        assert_eq!(state(&mut fast), state(&mut flat), "seed {seed}");
+        fast.verify_query_index().unwrap();
+    }
+    assert!(tombstoned_steps > 100, "tombstones ran: {tombstoned_steps}");
+}
+
+/// A refusal while the chunks hold tombstones leaves them as they were, and a revision held with tombstones is read compact
+/// (`SourceGraph::dense`).
+#[test]
+fn a_refusal_after_removals_and_a_held_revision_with_tombstones() {
+    let mut fast = session(&removal_graph(), json!({}));
+    let mut flat = session(&removal_graph(), json!({}));
+    for patch in [
+        json!({"removeNodes": ["c", "m1"]}),
+        json!({"nodes": [{"id": "z", "kind": "fn", "label": "z", "parentId": "a"}]}),
+    ] {
+        let r = defer(patch);
+        assert_eq!(fast.run_value(&r), flat_twin(&mut flat, &r));
+    }
+    let held = fast.chunked_whole().expect("chunked");
+    assert!(held.has_tombstones());
+    let text = serde_json::to_string(&held).unwrap();
+    {
+        use arqlet_model::GraphRead;
+        let whole = arqlet_model::Whole::Chunked(held.clone());
+        assert_eq!(whole.node_count(), held.live_nodes());
+        assert_eq!(whole.edge_count(), held.live_edges());
+        let ids: Vec<String> = (0..whole.node_count())
+            .map(|i| whole.node_id_str(i).into_owned())
+            .collect();
+        let flat_ids: Vec<String> = held.to_graph().nodes.iter().map(|n| n.id.clone()).collect();
+        assert_eq!(ids, flat_ids);
+    }
+    for refused in [
+        defer(json!({"removeNodes": ["c"]})),
+        defer(json!({"nodes": [{"id": "z", "kind": "fn", "label": "twice"}]})),
+        defer(json!({"nodes": [{"id": "w", "kind": "fn", "label": "w", "parentId": "c"}]})),
+        defer(json!({"edges": [{"id": "ex", "kind": "calls", "source": "m1", "target": "a"}]})),
+    ] {
+        let (a, b) = (fast.run_value(&refused), flat_twin(&mut flat, &refused));
+        assert_eq!(a["ok"], false, "{refused}");
+        assert_eq!(a, b, "{refused}");
+        fast.verify_graph_ids().unwrap();
+    }
+    assert_eq!(serde_json::to_string(&held).unwrap(), text);
+    // The writes after the refusals still go through, on the chunks.
+    let more =
+        defer(json!({"removeNodes": ["z"], "nodes": [{"id": "c", "kind": "dir", "label": "c2"}]}));
+    assert_eq!(fast.run_value(&more), flat_twin(&mut flat, &more));
+    assert_eq!(state(&mut fast), state(&mut flat));
+}

@@ -761,7 +761,7 @@ impl Snapshot {
     /// The node count of `whole_graph`, without making the flat form of a chunked whole graph (#583).
     pub fn whole_node_count(&self) -> usize {
         match self.full_graph.as_ref() {
-            Some(full) => full.nodes().len(),
+            Some(full) => full.live_nodes(),
             None => self.whole_graph().nodes.len(),
         }
     }

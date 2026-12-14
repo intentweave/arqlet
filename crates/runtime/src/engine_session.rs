@@ -133,6 +133,9 @@ pub struct EngineSession {
     /// Provisional (ADR 0053, slice 4): the deferred writes that took the flat path since the last layout or other read of the
     /// source graph; the chunked state starts after `CHUNK_AFTER` of them (`enter_chunks`).
     flat_deferred: u32,
+    /// Provisional (#778): what is at a node of the chunked source of an unbounded session while it holds tombstones, made by the
+    /// first removal of a stretch of writes and kept up by each write after it; dropped when the chunks are made flat or compact.
+    chunk_adj: Option<crate::patch::bounded::Adjacency>,
     /// Provisional (#304): the ids of the source graph as hash tables, for the count of content that names ids the graph lacks;
     /// made for one graph (not kept alive by it), made again when the source graph is another.
     graph_ids: Option<crate::content::GraphIds>,
@@ -447,6 +450,16 @@ impl EngineSession {
         };
         // The tables of a chunked whole graph describe the chunks (positions are those of the flat form).
         let chunked = self.snapshot.as_ref().and_then(|s| s.full_graph.as_ref());
+        if let Some(full) = chunked.filter(|f| f.has_tombstones() && ids.describes_source(f)) {
+            // With tombstones (#778) the positions are those of the lists, the dead ones included.
+            ids.agrees_with_source(full)?;
+            if let Some(adj) = &self.chunk_adj {
+                if adj.describes(full) {
+                    adj.verify(full, ids)?;
+                }
+            }
+            return Ok(());
+        }
         if chunked.is_some_and(|full| ids.describes_source(full)) {
             return ids.agrees_with(arc);
         }
@@ -1405,7 +1418,7 @@ impl EngineSession {
     /// 0041 step e), or `0` for a session without a view.
     pub(crate) fn in_place_nodes(&self) -> usize {
         self.snapshot.as_ref().map_or(0, |s| match &s.full_graph {
-            Some(full) => full.nodes().len(),
+            Some(full) => full.live_nodes(),
             None => s.source_graph.as_ref().map_or(0, |g| g.nodes.len()),
         })
     }
@@ -2794,6 +2807,8 @@ impl EngineSession {
 
     /// `payload`: applies it and says whether it goes into the change log (a change of the content, or of what is loaded).
     fn payload_apply(&mut self, v: &Value) -> Result<(Value, bool), String> {
+        // A payload reads the whole graph by position (#778).
+        self.compact_chunks();
         let before = self.content.revision;
         self.refresh_graph_ids();
         let graph = self.snapshot.as_ref().map(|s| s.whole_ref());
@@ -2973,6 +2988,10 @@ impl EngineSession {
         ) {
             self.materialise_chunks(false);
             self.flat_deferred = 0;
+        } else if !matches!(v["op"].as_str(), Some("patch" | "change" | "memory")) {
+            // Removed entries are tombstones in the chunks (#778); a reader that counts or walks the lists by position needs them
+            // compact.
+            self.compact_chunks();
         }
         let with_scene = v["scene"].as_bool() != Some(false);
         // Provisional (#588): while a build buffer is open nothing but `build` runs, a read included: nothing is sealed yet.
@@ -3455,6 +3474,7 @@ impl EngineSession {
             + self.overview.heap_estimate_beside(shared)
             + self.kept_estimate()
             + self.graph_ids.as_ref().map_or(0, |i| i.heap_bytes())
+            + self.chunk_adj.as_ref().map_or(0, |a| a.heap_bytes())
             + self.pending.as_ref().map_or(0, Pending::heap_estimate)
             + self.partial.as_ref().map_or(0, |p| memory::partial(p));
         if let Some(s) = self.snapshot.as_ref() {
@@ -3607,6 +3627,12 @@ impl EngineSession {
             indexes += bytes;
             parts.insert("contentIds".into(), json!(bytes));
         }
+        // Provisional (#778): what is at a node of the chunked source, kept while it holds tombstones.
+        if let Some(adj) = &self.chunk_adj {
+            let bytes = adj.heap_bytes();
+            adjacency += bytes;
+            parts.insert("chunkIndex".into(), json!(bytes));
+        }
         let columns = self.columns.as_ref().map_or(0, memory::columns);
         let overview = self.overview.heap_estimate();
         layout_state += columns + overview;
@@ -3649,6 +3675,20 @@ impl EngineSession {
             "adjacency": adjacency, "indexes": indexes, "layoutState": layout_state, "changeLog": change_log,
             "caches": caches, "content": content, "other": other + by.other,
         });
+        // Provisional (#778): the removed entries the chunked source still holds as tombstones (their strings and records are in
+        // `ids`, `idCopies`, `kindsAndLabels` and `records` until the lists are compact, their bits in `records`).
+        if let Some(full) = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.full_graph.as_ref())
+            .filter(|f| f.has_tombstones())
+        {
+            answer["tombstones"] = json!({
+                "nodes": full.nodes().dead_len(),
+                "edges": full.edges().dead_len(),
+                "bytes": full.nodes().dead_bytes() + full.edges().dead_bytes(),
+            });
+        }
         // Provisional (ADR 0049 section 3): the payload apart, in the portable model (not the heap: `parts.content` is that, and
         // already in `total`), for a session that loads it on demand.
         if let Some(payload) = self.content.payload_stats() {
@@ -3990,10 +4030,15 @@ impl EngineSession {
         // be for nothing. The check is the plan's own, on the flat graph (it only says whether the whole-graph path would accept).
         self.refresh_graph_ids();
         let planned = match (self.snapshot.as_ref(), self.graph_ids.as_ref()) {
-            (Some(snapshot), Some(ids)) => {
-                crate::patch::bounded::plan(snapshot, ids, self.pending.as_ref(), patch, false)
-                    .is_some()
-            }
+            (Some(snapshot), Some(ids)) => crate::patch::bounded::plan(
+                snapshot,
+                ids,
+                self.pending.as_ref(),
+                patch,
+                false,
+                None,
+            )
+            .is_some(),
             _ => false,
         };
         if !planned {
@@ -4041,6 +4086,16 @@ impl EngineSession {
         let Some(full) = snapshot.full_graph.take() else {
             return;
         };
+        // The flat form of a source with tombstones is its compact form (`to_graph`), numbered from 0: the id tables follow.
+        let renumber = full.has_tombstones().then(|| {
+            (
+                full.nodes().dead_positions(),
+                full.edges().dead_positions(),
+                full.nodes().len(),
+                full.edges().len(),
+            )
+        });
+        self.chunk_adj = None;
         let flat = full.flat().clone();
         snapshot.source_graph = Some(flat.clone());
         if !keep_structure {
@@ -4065,10 +4120,89 @@ impl EngineSession {
         if let Some(ids) = self.graph_ids.take() {
             self.graph_ids = Some(if ids.describes_source(&full) {
                 let (nodes, edges) = ids.into_tables();
-                crate::content::GraphIds::from_tables(&flat, nodes, edges)
+                match &renumber {
+                    Some((dead_nodes, dead_edges, n, e)) => crate::content::GraphIds::from_tables(
+                        &flat,
+                        renumbered(nodes, dead_nodes, *n, |i| flat.nodes[i].id.as_str()),
+                        renumbered(edges, dead_edges, *e, |i| flat.edges[i].id.as_str()),
+                    ),
+                    None => crate::content::GraphIds::from_tables(&flat, nodes, edges),
+                }
             } else {
                 ids
             });
+        }
+    }
+
+    /// Provisional (#778): the chunked source of an unbounded session without its tombstones: the live entries are numbered from 0
+    /// again, as in the flat form, and the id tables are renumbered with them (their slots keep their place, no id is hashed). O(N)
+    /// at the worst; a no-op for a source with none. A reader that counts or walks the lists by position calls it first.
+    fn compact_chunks(&mut self) {
+        let Some(snapshot) = self.snapshot.as_mut() else {
+            return;
+        };
+        if !snapshot.chunked_pending()
+            || !snapshot
+                .full_graph
+                .as_ref()
+                .is_some_and(|f| f.has_tombstones())
+        {
+            return;
+        }
+        let Some(full) = snapshot.full_graph.as_mut() else {
+            return;
+        };
+        let (before_nodes, before_edges) = (full.nodes().len(), full.edges().len());
+        let described = self
+            .graph_ids
+            .as_ref()
+            .is_some_and(|i| i.describes_source(full));
+        let mut owned = (**full).clone();
+        let (dead_nodes, dead_edges) = owned.compact();
+        let compact = std::sync::Arc::new(owned);
+        if described {
+            if let Some(ids) = self.graph_ids.take() {
+                let (nodes, edges) = ids.into_tables();
+                self.graph_ids = Some(crate::content::GraphIds::from_source_tables(
+                    &compact,
+                    renumbered(nodes, &dead_nodes, before_nodes, |i| {
+                        compact.nodes().raw(i).id.as_str()
+                    }),
+                    renumbered(edges, &dead_edges, before_edges, |i| {
+                        compact.edges().raw(i).id.as_str()
+                    }),
+                ));
+            }
+        } else {
+            self.graph_ids = None;
+        }
+        *full = compact;
+        self.chunk_adj = None;
+        self.columns = None;
+    }
+
+    /// Provisional (#778): the index of what is at a node of the chunked source, made when a patch removes nodes (one pass over the
+    /// lists, once for the run of writes after it) and dropped when it is not the index of this source's positions. Only for the
+    /// chunked source of an unbounded session, which holds tombstones; a bounded view renumbers.
+    fn refresh_chunk_adjacency(&mut self, patch: &arqlet_model::GraphPatch) {
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return;
+        };
+        let Some(full) = snapshot
+            .full_graph
+            .as_ref()
+            .filter(|_| snapshot.chunked_pending())
+        else {
+            self.chunk_adj = None;
+            return;
+        };
+        if self.chunk_adj.as_ref().is_some_and(|a| !a.describes(full)) {
+            self.chunk_adj = None;
+        }
+        if self.chunk_adj.is_none() && !patch.remove_nodes.is_empty() {
+            if let Some(ids) = self.graph_ids.as_ref().filter(|i| i.describes_source(full)) {
+                self.chunk_adj = Some(crate::patch::bounded::Adjacency::build(full, ids));
+            }
         }
     }
 
@@ -4086,10 +4220,18 @@ impl EngineSession {
         snapshot.full_graph.as_ref()?;
         snapshot.revision.checked_add(1)?;
         self.refresh_graph_ids();
+        self.refresh_chunk_adjacency(patch);
         let plan = {
             let snapshot = self.snapshot.as_ref()?;
             let ids = self.graph_ids.as_ref()?;
-            crate::patch::bounded::plan(snapshot, ids, self.pending.as_ref(), patch, true)?
+            crate::patch::bounded::plan(
+                snapshot,
+                ids,
+                self.pending.as_ref(),
+                patch,
+                true,
+                self.chunk_adj.as_ref(),
+            )?
         };
         let ids = self.graph_ids.take()?;
         let unknown = self.content.unknown_counts(&ids);
@@ -4097,7 +4239,14 @@ impl EngineSession {
         // the patch touches, not a copy of the graph. The snapshot itself is not changed here.
         let snapshot = self.snapshot.as_ref()?;
         let omitted = snapshot.omitted_unresolved_edges;
-        let mut applied = crate::patch::bounded::apply(snapshot, ids, plan, patch, omitted);
+        let mut applied = crate::patch::bounded::apply(
+            snapshot,
+            ids,
+            plan,
+            patch,
+            omitted,
+            self.chunk_adj.as_mut(),
+        );
         let ids = std::mem::replace(&mut applied.ids, crate::content::GraphIds::empty());
         self.content.carry_unknown(
             unknown,
@@ -4174,7 +4323,7 @@ impl EngineSession {
                 let given = self.staging_in.take();
                 let current = self.current()?;
                 let edges = match &current.full_graph {
-                    Some(full) => Some(full.edges().len()),
+                    Some(full) => Some(full.live_edges()),
                     None => current.source_graph.as_deref().map(|w| w.edges.len()),
                 };
                 let staged = match given {
@@ -6282,4 +6431,28 @@ fn payload_part(v: &Value) -> Value {
         }
     }
     part
+}
+
+/// The id table of a chunked source after its tombstones were dropped (#778): `dead` the dead positions (ascending) of a list of
+/// `len` positions, `id_of` the ids of the compact list. The slots keep their place; a table with a tail is made anew.
+fn renumbered<'a>(
+    table: arqlet_model::ids::Table,
+    dead: &[usize],
+    len: usize,
+    id_of: impl Fn(usize) -> &'a str,
+) -> arqlet_model::ids::Table {
+    let kept = len - dead.len();
+    table.renumbered(
+        kept,
+        kept,
+        |p| {
+            let below = dead.partition_point(|&d| d < p);
+            if dead.get(below) == Some(&p) {
+                None
+            } else {
+                Some(p - below)
+            }
+        },
+        id_of,
+    )
 }

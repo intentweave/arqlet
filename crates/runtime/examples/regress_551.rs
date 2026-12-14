@@ -448,6 +448,65 @@ fn main() {
             );
         }
     }
+    // #778 (tombstones): a stretch of W deferred writes that each remove K nodes (leaves added beforehand, each with two edges that go with
+    // it) and the layout that follows. The setup (the nodes added in one write, a layout) is outside the figure.
+    if want("removal") {
+        let mut id = 0usize;
+        for (k, w) in [
+            (10usize, 1usize),
+            (10, 10),
+            (10, 100),
+            (1000, 1),
+            (1000, 10),
+            (1000, 100),
+        ] {
+            if std::env::var("MAX_REMOVED")
+                .is_ok_and(|m| m.parse::<usize>().is_ok_and(|m| k * w > m))
+            {
+                continue;
+            }
+            measure_after(
+                &format!("removal_{k}_x{w}_writes_then_layout"),
+                reps,
+                |_, start| {
+                    id += 1;
+                    run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+                    let total = k * w;
+                    let nodes: Vec<String> = (0..total)
+                    .map(|i| format!("{{\"id\":\"t{id}_{i}\",\"kind\":\"fn\",\"label\":\"t\",\"parentId\":\"n{}\"}}", (i * 37) % 50))
+                    .collect();
+                    let edges: Vec<String> = (0..total)
+                    .flat_map(|i| {
+                        [
+                            format!("{{\"id\":\"te{id}_{i}\",\"kind\":\"calls\",\"source\":\"t{id}_{i}\",\"target\":\"n{}\"}}", (i * 91) % 1000),
+                            format!("{{\"id\":\"tf{id}_{i}\",\"kind\":\"calls\",\"source\":\"t{id}_{}\",\"target\":\"t{id}_{i}\"}}", (i + 1) % total),
+                        ]
+                    })
+                    .collect();
+                    run(
+                    &mut s,
+                    &format!(
+                        "{{\"op\":\"patch\",\"patch\":{{\"nodes\":[{}],\"edges\":[{}]}},\"layout\":\"defer\",\"scene\":false}}",
+                        nodes.join(","),
+                        edges.join(",")
+                    ),
+                );
+                    run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+                    start();
+                    for j in 0..w {
+                        let ids: Vec<String> =
+                            (0..k).map(|i| format!("\"t{id}_{}\"", j * k + i)).collect();
+                        let answer = s.run(&format!(
+                        "{{\"op\":\"patch\",\"patch\":{{\"removeNodes\":[{}]}},\"layout\":\"defer\",\"scene\":false}}",
+                        ids.join(",")
+                    ));
+                        assert!(answer.contains("\"ok\":true"), "{answer}");
+                    }
+                    run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+                },
+            );
+        }
+    }
     // #521, ADR 0053 slice 4: a deferred write that is refused (an id that exists) inside a stretch: after 4 valid writes (where the
     // chunks would start) and after 6 (chunked); each is the cost of one refused write.
     if want("refused") {

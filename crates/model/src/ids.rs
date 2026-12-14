@@ -188,6 +188,25 @@ impl Table {
         id_of: impl Fn(usize) -> S,
         keep: Keep,
     ) -> (Table, Option<usize>) {
+        Self::build_keep_live(len, id_of, keep, |_| true)
+    }
+
+    /// `build_keep` over the positions for which `live` holds (#778: a tombstone holds no id).
+    /// `first` over the positions for which `live` holds (a chunked source with tombstones, #778).
+    pub fn first_live<S: std::ops::Deref<Target = str>>(
+        len: usize,
+        id_of: impl Fn(usize) -> S,
+        live: impl Fn(usize) -> bool,
+    ) -> Table {
+        Self::build_keep_live(len, id_of, Keep::First, live).0
+    }
+
+    fn build_keep_live<S: std::ops::Deref<Target = str>>(
+        len: usize,
+        id_of: impl Fn(usize) -> S,
+        keep: Keep,
+        live: impl Fn(usize) -> bool,
+    ) -> (Table, Option<usize>) {
         assert!(len <= MAX_IDS, "more ids than an index holds");
         let mut repr = empty_slots(len);
         let Repr::Hashed { slots, mask } = &mut repr else {
@@ -196,6 +215,9 @@ impl Table {
         let mut repeat: Option<usize> = None;
         let mut flooded = false;
         for at in 0..len {
+            if !live(at) {
+                continue;
+            }
             match place(slots, *mask, &id_of, at as u32, keep == Keep::Last) {
                 Ok(None) => {}
                 Ok(Some(_)) => repeat = repeat.or(Some(at)),
@@ -210,7 +232,7 @@ impl Table {
             flooded = true;
         }
         if flooded {
-            let (sorted, first_repeat) = sort_positions(len, &id_of, keep);
+            let (sorted, first_repeat) = sort_positions(len, &id_of, keep, &live);
             return (
                 Table {
                     repr: std::sync::Arc::new(Repr::Sorted(sorted)),
@@ -237,6 +259,18 @@ impl Table {
         from: usize,
         id_of: impl Fn(usize) -> S,
     ) -> Table {
+        self.extended_live(len, from, id_of, |_| true)
+    }
+
+    /// `extended` for a list with tombstones (#778): the positions for which `live` is false hold no id, in the tail and in a table
+    /// built anew. (The base keeps pointing at a tombstone; `get_live` passes it by.)
+    pub fn extended_live<S: std::ops::Deref<Target = str>>(
+        &self,
+        len: usize,
+        from: usize,
+        id_of: impl Fn(usize) -> S,
+        live: impl Fn(usize) -> bool,
+    ) -> Table {
         assert!(len <= MAX_IDS, "more ids than an index holds");
         debug_assert!(from <= len);
         let covered = self.tail.as_ref().map_or(from, |(f, _)| *f);
@@ -244,7 +278,12 @@ impl Table {
             && (len - covered) * 4 <= covered
             && matches!(*self.repr, Repr::Hashed { .. })
         {
-            let (tail, _) = Self::build_keep(len - covered, |i| id_of(covered + i), Keep::First);
+            let (tail, _) = Self::build_keep_live(
+                len - covered,
+                |i| id_of(covered + i),
+                Keep::First,
+                |i| live(covered + i),
+            );
             if matches!(*tail.repr, Repr::Hashed { .. }) {
                 return Table {
                     repr: self.repr.clone(),
@@ -252,7 +291,7 @@ impl Table {
                 };
             }
         }
-        Self::build_keep(len, id_of, Keep::First).0
+        Self::build_keep_live(len, id_of, Keep::First, live).0
     }
 
     /// The table of a list derived from the one this table was built from by dropping nodes and renumbering the rest
@@ -307,11 +346,22 @@ impl Table {
         id: &str,
         id_of: impl Fn(usize) -> S,
     ) -> Option<usize> {
-        if let Some(p) = repr_get(&self.repr, id, &id_of) {
+        self.get_live(id, id_of, |_| true)
+    }
+
+    /// `get`, where a position for which `live` is false (a tombstone, #778) does not hold its id: the probe goes on past it, and the
+    /// ids added after the table was built (the tail) are asked next, so an id removed and added again is found at its new position.
+    pub fn get_live<S: std::ops::Deref<Target = str>>(
+        &self,
+        id: &str,
+        id_of: impl Fn(usize) -> S,
+        live: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        if let Some(p) = repr_get(&self.repr, id, &id_of, &live) {
             return Some(p);
         }
         let (from, tail) = self.tail.as_ref()?;
-        repr_get(tail, id, &|i| id_of(from + i)).map(|p| from + p)
+        repr_get(tail, id, &|i| id_of(from + i), &|i| live(from + i)).map(|p| from + p)
     }
 
     /// Whether the table is a hash table (false: the ids collided and a sorted list stands in).
@@ -345,7 +395,7 @@ impl Table {
         len: usize,
         id_of: impl Fn(usize) -> S,
     ) -> Vec<usize> {
-        let (sorted, _) = sort_positions(len, &id_of, Keep::First);
+        let (sorted, _) = sort_positions(len, &id_of, Keep::First, &|_| true);
         sorted.into_iter().map(|p| p as usize).collect()
     }
 }
@@ -354,6 +404,7 @@ fn repr_get<S: std::ops::Deref<Target = str>>(
     repr: &Repr,
     id: &str,
     id_of: &impl Fn(usize) -> S,
+    live: &impl Fn(usize) -> bool,
 ) -> Option<usize> {
     match repr {
         Repr::Hashed { slots, mask } => {
@@ -365,7 +416,7 @@ fn repr_get<S: std::ops::Deref<Target = str>>(
                 if p == EMPTY {
                     return None;
                 }
-                if p != GONE && t == tag && *id_of(p as usize) == *id {
+                if p != GONE && t == tag && *id_of(p as usize) == *id && live(p as usize) {
                     return Some(p as usize);
                 }
                 at = (at + 1) & mask;
@@ -374,7 +425,8 @@ fn repr_get<S: std::ops::Deref<Target = str>>(
         Repr::Sorted(order) => order
             .binary_search_by(|&p| (*id_of(p as usize)).cmp(id))
             .ok()
-            .map(|k| order[k] as usize),
+            .map(|k| order[k] as usize)
+            .filter(|&p| live(p)),
     }
 }
 
@@ -432,8 +484,9 @@ fn sort_positions<S: std::ops::Deref<Target = str>>(
     len: usize,
     id_of: &impl Fn(usize) -> S,
     keep: Keep,
+    live: &impl Fn(usize) -> bool,
 ) -> (Vec<u32>, Option<usize>) {
-    let mut order: Vec<u32> = (0..len as u32).collect();
+    let mut order: Vec<u32> = (0..len as u32).filter(|&p| live(p as usize)).collect();
     order.sort_unstable_by(|&a, &b| {
         (*id_of(a as usize))
             .cmp(&*id_of(b as usize))
@@ -702,5 +755,70 @@ mod tests {
         assert_ne!(hash_id("a"), hash_id("b"));
         assert_ne!(hash_id("abcdefgh"), hash_id("abcdefgi"));
         assert_ne!(hash_id("abcdefgh1"), hash_id("abcdefgh2"));
+    }
+
+    /// Tombstones (#778): an id at a position that is not live is not found, the id added again after it is (in the tail, or in a
+    /// table built anew), also when the table was built over a list that has dead positions.
+    #[test]
+    fn a_dead_position_holds_no_id_and_the_id_added_again_is_found() {
+        let mut ids: Vec<String> = (0..20).map(|i| format!("id{i}")).collect();
+        let mut dead: Vec<usize> = Vec::new();
+        let (table, _) = Table::first(ids.len(), |i| ids[i].clone().into_boxed_str());
+        // Remove id3 and id4.
+        dead.extend([3, 4]);
+        let live = |d: &Vec<usize>| {
+            let d = d.clone();
+            move |p: usize| !d.contains(&p)
+        };
+        for gone in ["id3", "id4"] {
+            let at = table.get(gone, |i| ids[i].clone().into_boxed_str());
+            assert!(at.is_some());
+            assert_eq!(
+                table.get_live(gone, |i| ids[i].clone().into_boxed_str(), live(&dead)),
+                None
+            );
+        }
+        // id3 is added again at the end, then removed, then added again.
+        ids.push("id3".into());
+        let t2 = table.extended_live(
+            ids.len(),
+            20,
+            |i| ids[i].clone().into_boxed_str(),
+            live(&dead),
+        );
+        assert_eq!(
+            t2.get_live("id3", |i| ids[i].clone().into_boxed_str(), live(&dead)),
+            Some(20)
+        );
+        assert_eq!(
+            t2.get_live("id4", |i| ids[i].clone().into_boxed_str(), live(&dead)),
+            None
+        );
+        dead.push(20);
+        ids.push("id3".into());
+        let t3 = t2.extended_live(
+            ids.len(),
+            21,
+            |i| ids[i].clone().into_boxed_str(),
+            live(&dead),
+        );
+        assert_eq!(
+            t3.get_live("id3", |i| ids[i].clone().into_boxed_str(), live(&dead)),
+            Some(21)
+        );
+        // A table built anew over the list with dead positions skips them.
+        let t4 = Table::first_live(ids.len(), |i| ids[i].clone().into_boxed_str(), live(&dead));
+        assert_eq!(
+            t4.get_live("id3", |i| ids[i].clone().into_boxed_str(), live(&dead)),
+            Some(21)
+        );
+        assert_eq!(
+            t4.get_live("id4", |i| ids[i].clone().into_boxed_str(), live(&dead)),
+            None
+        );
+        assert_eq!(
+            t4.get_live("id5", |i| ids[i].clone().into_boxed_str(), live(&dead)),
+            Some(5)
+        );
     }
 }

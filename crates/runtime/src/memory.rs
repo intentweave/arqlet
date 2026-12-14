@@ -108,12 +108,13 @@ pub fn source_graph_split(
     shared: Option<&std::sync::Arc<arqlet_model::Graph>>,
 ) -> Split {
     let mut s = Split::default();
-    for n in g.nodes().iter() {
+    // Every entry in the chunks, the tombstones too (#778): a removed entry keeps its strings until the lists are compact.
+    for n in g.nodes().chunks().flatten() {
         s.ids += n.id.capacity();
         s.id_copies += opt_string(&n.parent_id);
         s.kinds_and_labels += n.kind.capacity() + n.label.capacity();
     }
-    for e in g.edges().iter() {
+    for e in g.edges().chunks().flatten() {
         s.ids += e.id.capacity();
         s.id_copies += e.source.capacity() + opt_string(&e.target);
         s.kinds_and_labels += e.kind.capacity();
@@ -125,7 +126,9 @@ pub fn source_graph_split(
     s.records = g.nodes().chunk_count() * node_chunk * size_of::<arqlet_model::Node>()
         + g.nodes().spine_bytes()
         + g.edges().chunk_count() * edge_chunk * size_of::<arqlet_model::Edge>()
-        + g.edges().spine_bytes();
+        + g.edges().spine_bytes()
+        + g.nodes().dead_bytes()
+        + g.edges().dead_bytes();
     s.add(graph_split_beside(g.rest(), None));
     if let Some(flat) = g.pinned_flat() {
         if !shared.is_some_and(|x| std::sync::Arc::ptr_eq(x, flat)) {

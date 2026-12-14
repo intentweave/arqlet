@@ -97,8 +97,17 @@ fn rest_model(g: &Graph) -> u64 {
 
 /// A whole graph (flat or chunked) in the model.
 pub(crate) fn graph_ref_model(g: GraphRef<'_>) -> u64 {
-    let nodes: u64 = g.node_iter().map(|n| node_bytes(n) + INDEX).sum();
-    let edges: u64 = g.edge_iter().map(|e| edge_bytes(e) + INDEX).sum();
+    // The live entries of a chunked source, in place (a source with tombstones, #778, is not made compact for a weight).
+    let (nodes, edges): (u64, u64) = match g {
+        GraphRef::Chunked(c) => (
+            c.nodes().iter().map(|n| node_bytes(n) + INDEX).sum(),
+            c.edges().iter().map(|e| edge_bytes(e) + INDEX).sum(),
+        ),
+        _ => (
+            g.node_iter().map(|n| node_bytes(n) + INDEX).sum(),
+            g.edge_iter().map(|e| edge_bytes(e) + INDEX).sum(),
+        ),
+    };
     let rest = match g {
         GraphRef::Flat(f) => rest_model(f),
         GraphRef::Chunked(c) => rest_model(c.rest()),

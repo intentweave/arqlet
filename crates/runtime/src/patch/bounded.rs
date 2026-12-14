@@ -133,13 +133,18 @@ impl<'a> Src<'a> {
             Src::Chunked(g) => g.edges().len(),
         }
     }
+    /// The live nodes with their positions (a tombstone is skipped).
     fn nodes_iter(&self) -> impl Iterator<Item = (usize, &'a Node)> {
         let s = *self;
-        (0..s.n_nodes()).map(move |p| (p, s.node(p)))
+        (0..s.n_nodes())
+            .filter(move |&p| crate::content::Positions::node_live(&s, p))
+            .map(move |p| (p, s.node(p)))
     }
     fn edges_iter(&self) -> impl Iterator<Item = (usize, &'a Edge)> {
         let s = *self;
-        (0..s.n_edges()).map(move |p| (p, s.edge(p)))
+        (0..s.n_edges())
+            .filter(move |&p| crate::content::Positions::edge_live(&s, p))
+            .map(move |p| (p, s.edge(p)))
     }
     fn rest(&self) -> &'a Graph {
         match self {
@@ -163,17 +168,261 @@ impl<'a> Src<'a> {
 
 impl crate::content::Positions for Src<'_> {
     fn node_id(&self, at: usize) -> std::borrow::Cow<'_, str> {
-        std::borrow::Cow::Borrowed(self.node(at).id.as_str())
+        match self {
+            Src::Flat(g) => std::borrow::Cow::Borrowed(g.nodes[at].id.as_str()),
+            Src::Chunked(g) => crate::content::Positions::node_id(*g, at),
+        }
     }
     fn edge_id(&self, at: usize) -> std::borrow::Cow<'_, str> {
-        std::borrow::Cow::Borrowed(self.edge(at).id.as_str())
+        match self {
+            Src::Flat(g) => std::borrow::Cow::Borrowed(g.edges[at].id.as_str()),
+            Src::Chunked(g) => crate::content::Positions::edge_id(*g, at),
+        }
+    }
+    fn node_live(&self, at: usize) -> bool {
+        match self {
+            Src::Flat(_) => true,
+            Src::Chunked(g) => !g.nodes().is_dead(at),
+        }
+    }
+    fn edge_live(&self, at: usize) -> bool {
+        match self {
+            Src::Flat(_) => true,
+            Src::Chunked(g) => !g.edges().is_dead(at),
+        }
+    }
+}
+
+/// Provisional (#778): what is at a node of a chunked source with tombstones, so that a removal finds the subtree and the edges at
+/// the removed nodes without a pass over the lists. The positions of the source are stable while it only gains tombstones, and
+/// the index only grows: a list holds every position that was ever a child of the node, or had an edge at it, since the index was
+/// made (the base, from a pass over the lists, and the additions of each write). A reader checks every candidate against the entry
+/// itself (live, and its parent or ends still name the node), so an entry that has since gone, moved or been rolled back with a
+/// refused request does no harm, and a missing one cannot happen. Valid for one lineage of the source (`SourceGraph::in_lineage`).
+pub(crate) struct Adjacency {
+    lineage: std::sync::Weak<()>,
+    /// Positions below this have the lists of the base, from `child_start` and `edge_start`.
+    base: usize,
+    child_start: Vec<u32>,
+    children: Vec<u32>,
+    edge_start: Vec<u32>,
+    edges: Vec<u32>,
+    more_children: HashMap<u32, Vec<u32>>,
+    more_edges: HashMap<u32, Vec<u32>>,
+}
+
+/// The lists of `n` keys from `(key, value)` pairs: starts (`n + 1`) and values, the values of a key in the order of the pairs.
+fn grouped(n: usize, pairs: &[(u32, u32)]) -> (Vec<u32>, Vec<u32>) {
+    let mut start = vec![0u32; n + 1];
+    for &(k, _) in pairs {
+        start[k as usize + 1] += 1;
+    }
+    for i in 0..n {
+        start[i + 1] += start[i];
+    }
+    let mut at = start.clone();
+    let mut values = vec![0u32; pairs.len()];
+    for &(k, v) in pairs {
+        values[at[k as usize] as usize] = v;
+        at[k as usize] += 1;
+    }
+    (start, values)
+}
+
+impl Adjacency {
+    /// The index of a chunked source: one pass over its lists (O(N), once for a run of writes).
+    pub(crate) fn build(source: &Arc<SourceGraph>, ids: &GraphIds) -> Adjacency {
+        let graph = Src::Chunked(source);
+        let n = graph.n_nodes();
+        let mut children = Vec::new();
+        for (p, node) in graph.nodes_iter() {
+            if let Some(parent) = node.parent_id.as_deref() {
+                if let Some(at) = ids.node_position(&graph, parent) {
+                    children.push((at as u32, p as u32));
+                }
+            }
+        }
+        let mut at_node = Vec::new();
+        for (p, e) in graph.edges_iter() {
+            let s = ids.node_position(&graph, &e.source);
+            if let Some(s) = s {
+                at_node.push((s as u32, p as u32));
+            }
+            if let Some(t) = e
+                .target
+                .as_deref()
+                .and_then(|t| ids.node_position(&graph, t))
+            {
+                if Some(t) != s {
+                    at_node.push((t as u32, p as u32));
+                }
+            }
+        }
+        let (child_start, children) = grouped(n, &children);
+        let (edge_start, edges) = grouped(n, &at_node);
+        Adjacency {
+            lineage: source.lineage(),
+            base: n,
+            child_start,
+            children,
+            edge_start,
+            edges,
+            more_children: HashMap::new(),
+            more_edges: HashMap::new(),
+        }
+    }
+
+    /// Whether the index is of `source`'s positions.
+    pub(crate) fn describes(&self, source: &SourceGraph) -> bool {
+        source.in_lineage(&self.lineage)
+    }
+
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let more =
+            |m: &HashMap<u32, Vec<u32>>| m.values().map(|v| v.capacity() * 4 + 48).sum::<usize>();
+        (self.child_start.capacity()
+            + self.children.capacity()
+            + self.edge_start.capacity()
+            + self.edges.capacity())
+            * 4
+            + more(&self.more_children)
+            + more(&self.more_edges)
+    }
+
+    /// Tests: every live child and every live edge at a live node is among the candidates (the index only grows, so it holds at least
+    /// what a fresh pass over the lists finds).
+    #[cfg(test)]
+    pub(crate) fn verify(&self, source: &Arc<SourceGraph>, ids: &GraphIds) -> Result<(), String> {
+        let graph = Src::Chunked(source);
+        let fresh = Adjacency::build(source, ids);
+        for (p, node) in graph.nodes_iter() {
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            fresh.children_of(graph, p, |c| want.push(c));
+            self.children_of(graph, p, |c| got.push(c));
+            if let Some(missing) = want.iter().find(|c| !got.contains(c)) {
+                return Err(format!("{}: child at {missing} missing", node.id));
+            }
+            let (mut want, mut got) = (Vec::new(), Vec::new());
+            fresh.edges_at(graph, p, |e| want.push(e));
+            self.edges_at(graph, p, |e| got.push(e));
+            if let Some(missing) = want.iter().find(|e| !got.contains(e)) {
+                return Err(format!("{}: edge at {missing} missing", node.id));
+            }
+        }
+        Ok(())
+    }
+
+    fn candidates<'a>(
+        start: &'a [u32],
+        items: &'a [u32],
+        more: &'a HashMap<u32, Vec<u32>>,
+        base: usize,
+        p: usize,
+    ) -> impl Iterator<Item = u32> + 'a {
+        let own = if p < base {
+            &items[start[p] as usize..start[p + 1] as usize]
+        } else {
+            &[][..]
+        };
+        own.iter()
+            .copied()
+            .chain(more.get(&(p as u32)).into_iter().flatten().copied())
+    }
+
+    /// The live nodes whose parent is the node at `p`, each possibly more than once.
+    fn children_of(&self, graph: Src<'_>, p: usize, mut found: impl FnMut(usize)) {
+        let id = graph.node(p).id.as_str();
+        for c in Self::candidates(
+            &self.child_start,
+            &self.children,
+            &self.more_children,
+            self.base,
+            p,
+        ) {
+            let c = c as usize;
+            if c < graph.n_nodes()
+                && crate::content::Positions::node_live(&graph, c)
+                && graph.node(c).parent_id.as_deref() == Some(id)
+            {
+                found(c);
+            }
+        }
+    }
+
+    /// The live edges that have the node at `p` as an end, each possibly more than once.
+    fn edges_at(&self, graph: Src<'_>, p: usize, mut found: impl FnMut(usize)) {
+        let id = graph.node(p).id.as_str();
+        for e in Self::candidates(
+            &self.edge_start,
+            &self.edges,
+            &self.more_edges,
+            self.base,
+            p,
+        ) {
+            let e = e as usize;
+            if e < graph.n_edges() && crate::content::Positions::edge_live(&graph, e) {
+                let edge = graph.edge(e);
+                if edge.source == id || edge.target.as_deref() == Some(id) {
+                    found(e);
+                }
+            }
+        }
+    }
+
+    /// Records what a write added to `source` (the lists as they are after it, `ids` its tables): the new nodes under their parents,
+    /// the nodes moved to another parent, the new edges and the edges with new ends. Positions that are not live are left out.
+    fn note(
+        &mut self,
+        source: &Arc<SourceGraph>,
+        ids: &GraphIds,
+        new_nodes: std::ops::Range<usize>,
+        moved: &[usize],
+        new_edges: std::ops::Range<usize>,
+        re_ended: &[usize],
+    ) {
+        let graph = Src::Chunked(source);
+        let mut child = |c: usize| {
+            if let Some(parent) = graph.node(c).parent_id.as_deref() {
+                if let Some(at) = ids.node_position(&graph, parent) {
+                    self.more_children
+                        .entry(at as u32)
+                        .or_default()
+                        .push(c as u32);
+                }
+            }
+        };
+        for c in new_nodes.filter(|&c| crate::content::Positions::node_live(&graph, c)) {
+            child(c);
+        }
+        for &c in moved {
+            child(c);
+        }
+        let mut edge = |e: usize| {
+            let edge = graph.edge(e);
+            for end in std::iter::once(edge.source.as_str()).chain(edge.target.as_deref()) {
+                if let Some(at) = ids.node_position(&graph, end) {
+                    self.more_edges.entry(at as u32).or_default().push(e as u32);
+                }
+            }
+        };
+        for e in new_edges.filter(|&e| crate::content::Positions::edge_live(&graph, e)) {
+            edge(e);
+        }
+        for &e in re_ended {
+            edge(e);
+        }
     }
 }
 
 /// The positions of the nodes `named` and of everything below them, ascending; `None` for an id that is not a node, a name twice
 /// and a subtree deeper than `MAX_LEVELS`. One pass over the node list a level: a node is below a removed one when its parent
 /// is (the graph is acyclic, it passed `validate`).
-fn subtrees(graph: Src<'_>, ids: &GraphIds, named: &[String]) -> Option<Vec<usize>> {
+fn subtrees(
+    graph: Src<'_>,
+    ids: &GraphIds,
+    named: &[String],
+    adj: Option<&Adjacency>,
+) -> Option<Vec<usize>> {
     let mut all: Vec<usize> = Vec::with_capacity(named.len());
     let mut seen: HashSet<usize> = HashSet::with_capacity(named.len());
     for id in named {
@@ -185,11 +434,22 @@ fn subtrees(graph: Src<'_>, ids: &GraphIds, named: &[String]) -> Option<Vec<usiz
     }
     let mut frontier = all.clone();
     for _ in 0..MAX_LEVELS {
-        let index = IdIndex::first(frontier.iter().map(|&p| graph.node(p).id.as_str()));
         let mut next = Vec::new();
-        for (p, n) in graph.nodes_iter() {
-            if n.parent_id.as_deref().is_some_and(|x| index.contains(x)) && seen.insert(p) {
-                next.push(p);
+        if let Some(adj) = adj {
+            // Through the index (#778): what is below the frontier, with no pass over the list.
+            for &p in &frontier {
+                adj.children_of(graph, p, |c| {
+                    if seen.insert(c) {
+                        next.push(c);
+                    }
+                });
+            }
+        } else {
+            let index = IdIndex::first(frontier.iter().map(|&p| graph.node(p).id.as_str()));
+            for (p, n) in graph.nodes_iter() {
+                if n.parent_id.as_deref().is_some_and(|x| index.contains(x)) && seen.insert(p) {
+                    next.push(p);
+                }
             }
         }
         if next.is_empty() {
@@ -207,13 +467,15 @@ fn subtrees(graph: Src<'_>, ids: &GraphIds, named: &[String]) -> Option<Vec<usiz
 /// (the net change of the edge set would forget it, and the view with it).
 ///
 /// With `exclusive` the plan is for an edit in place (the whole graph is a bounded view's and nothing else holds it); without it the
-/// plan only says that the whole-graph path would accept the patch (`check_patch_ids`), for any session.
+/// plan only says that the whole-graph path would accept the patch (`check_patch_ids`), for any session. `adj` (#778): the index of a
+/// chunked source with tombstones, which a removal reads in place of passes over the lists.
 pub(crate) fn plan<'p>(
     snapshot: &Snapshot,
     ids: &GraphIds,
     pending: Option<&Pending>,
     patch: &'p GraphPatch,
     exclusive: bool,
+    adj: Option<&Adjacency>,
 ) -> Option<Plan<'p>> {
     // (#447) A snapshot with open edges takes the whole-graph path, which refuses a patch that touches them.
     if !snapshot.open_edges.is_empty() {
@@ -246,7 +508,7 @@ pub(crate) fn plan<'p>(
         if !graph.edge_ports().is_empty() || !graph.buses().is_empty() {
             return None;
         }
-        removed_nodes = subtrees(graph, ids, &patch.remove_nodes)?;
+        removed_nodes = subtrees(graph, ids, &patch.remove_nodes, adj)?;
         if !graph.ports().is_empty() {
             let gone = IdIndex::first(removed_nodes.iter().map(|&p| graph.node(p).id.as_str()));
             if graph.ports().iter().any(|p| gone.contains(&p.node_id)) {
@@ -313,10 +575,17 @@ pub(crate) fn plan<'p>(
     }
     let named_edges = removed.len();
     if !removed_nodes.is_empty() {
-        let gone = IdIndex::first(removed_nodes.iter().map(|&p| graph.node(p).id.as_str()));
-        for (p, e) in graph.edges_iter() {
-            if gone.contains(&e.source) || e.target.as_deref().is_some_and(|t| gone.contains(t)) {
-                removed.push(p);
+        if let Some(adj) = adj {
+            for &p in &removed_nodes {
+                adj.edges_at(graph, p, |e| removed.push(e));
+            }
+        } else {
+            let gone = IdIndex::first(removed_nodes.iter().map(|&p| graph.node(p).id.as_str()));
+            for (p, e) in graph.edges_iter() {
+                if gone.contains(&e.source) || e.target.as_deref().is_some_and(|t| gone.contains(t))
+                {
+                    removed.push(p);
+                }
             }
         }
     }
@@ -463,12 +732,18 @@ pub(crate) struct Applied {
 /// is checked by `plan` (what it touches, through the id tables), so nothing validates the whole graph (decision E). A removal
 /// renumbers the entries behind it (`ChunkedVec::take_sorted`: O(N) at the worst, decision C); additions and changes cost the chunks
 /// they touch. `ids` describe the graph before; they are consumed and made again for the next revision.
+///
+/// Tombstones (#778): the graph of an unbounded session in chunks (`Snapshot::chunked_pending`) does not renumber for a removal: the
+/// removed entries are marked dead in their chunks (`ChunkedVec::kill`), their ids stay in the tables and are passed by (`get_live`),
+/// and `adj` (the index of what is at a node, kept by the session) learns what the write added. A removal then costs the entries
+/// removed and the chunks they sit in.
 pub(crate) fn apply(
     snapshot: &Snapshot,
     ids: GraphIds,
     plan: Plan<'_>,
     patch: &GraphPatch,
     omitted_before: usize,
+    adj: Option<&mut Adjacency>,
 ) -> Applied {
     let before = snapshot
         .full_graph
@@ -487,7 +762,10 @@ pub(crate) fn apply(
         });
     }
     let reads_view = plan.reads_view();
-    let (nodes_before, edges_before) = (before.nodes().len(), before.edges().len());
+    let tombstones = snapshot.chunked_pending() || before.has_tombstones();
+    // The positions (tombstones included) and the live counts: the pending layout counts the edges there are.
+    let (nodes_before, edges_before) = (before.nodes().len(), before.edges().live_len());
+    let edge_positions_before = before.edges().len();
     // What the staged patch names, by the positions of the graph before the edit (the order of the whole-graph path: the lists of the
     // graph).
     let ids_at = |list: &[usize], nodes: bool| -> Vec<String> {
@@ -542,6 +820,14 @@ pub(crate) fn apply(
     }
     let dropped: Vec<String> = if plan.removed.is_empty() {
         Vec::new()
+    } else if tombstones {
+        let dropped = plan
+            .removed
+            .iter()
+            .map(|&p| edges.raw(p).id.clone())
+            .collect();
+        edges.kill(&plan.removed);
+        dropped
     } else {
         edges
             .take_sorted(&plan.removed)
@@ -550,7 +836,11 @@ pub(crate) fn apply(
             .collect()
     };
     if !plan.removed_nodes.is_empty() {
-        nodes.take_sorted(&plan.removed_nodes);
+        if tombstones {
+            nodes.kill(&plan.removed_nodes);
+        } else {
+            nodes.take_sorted(&plan.removed_nodes);
+        }
     }
     for node in plan.new_nodes {
         nodes.push(node.clone());
@@ -565,7 +855,18 @@ pub(crate) fn apply(
     // The slots of a table keep their place (a slot depends on the id only): the removed ids are marked gone and the positions
     // behind them move down, with no id hashed but the new ones.
     let source = Arc::new(next);
-    let nodes = if !plan.removed_nodes.is_empty() {
+    let nodes = if tombstones {
+        if n_nodes == nodes_before {
+            node_table
+        } else {
+            node_table.extended_live(
+                n_nodes,
+                nodes_before,
+                |i| source.nodes().raw(i).id.as_str(),
+                |i| !source.nodes().is_dead(i),
+            )
+        }
+    } else if !plan.removed_nodes.is_empty() {
         let kept = n_nodes - plan.new_nodes.len();
         node_table.renumbered(
             n_nodes,
@@ -585,7 +886,18 @@ pub(crate) fn apply(
     } else {
         node_table.extended(n_nodes, nodes_before, |i| source.nodes()[i].id.as_str())
     };
-    let edges = if !plan.removed.is_empty() {
+    let edges = if tombstones {
+        if n_edges == edge_positions_before {
+            edge_table
+        } else {
+            edge_table.extended_live(
+                n_edges,
+                edge_positions_before,
+                |i| source.edges().raw(i).id.as_str(),
+                |i| !source.edges().is_dead(i),
+            )
+        }
+    } else if !plan.removed.is_empty() {
         let kept = n_edges - plan.new_edges.len();
         edge_table.renumbered(
             n_edges,
@@ -606,6 +918,16 @@ pub(crate) fn apply(
         edge_table.extended(n_edges, edges_before, |i| source.edges()[i].id.as_str())
     };
     let ids = GraphIds::from_source_tables(&source, nodes, edges);
+    if let Some(adj) = adj {
+        adj.note(
+            &source,
+            &ids,
+            nodes_before..n_nodes,
+            &plan.moved,
+            edge_positions_before..n_edges,
+            &plan.re_ended,
+        );
+    }
     let staged = Staged {
         source: Arc::new(source.rest().clone()),
         whole: Some(source),
