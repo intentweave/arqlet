@@ -367,3 +367,24 @@ test('a lens view opened from another keeps the focus node where it stood; focus
   assert.equal(kept.depth, 0);
   assert.equal(kept.overview.focus, undefined);
 });
+
+// Provisional (#767): the rows and the content describe the source, which a view does not hold: the engine refuses them on a view,
+// also while a write to the view and one to the source are in flight. (The loader schedules them as reads of the view.)
+test('rows and content are refused on a view, beside writes (#767)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const source = await engine.openSource(graph(120));
+  const view = await source.openView({limit: 20});
+  const reads = [{op: 'exportRows', limit: 30}, {op: 'diffRows', limit: 30}, {op: 'content'}];
+  const write = {op: 'patch', scene: false, patch: {nodes: [{id: 'extra', kind: 'file', label: 'extra', parentId: 'd0'}]}};
+  const early = reads.flatMap(r => [view.run(r), view.run(r)]);
+  const toggled = view.run({op: 'toggle', nodeId: 'd0'});
+  const written = source.write(write);
+  const late = reads.flatMap(r => [view.run(r), view.run(r)]);
+  for (const a of [...await Promise.all(early), ...await Promise.all(late)]) {
+    assert.equal(a.ok, false);
+    assert.match(a.error, /which a view does not hold$/);
+  }
+  assert.ok((await toggled).ok);
+  assert.ok((await written).ok);
+});
+

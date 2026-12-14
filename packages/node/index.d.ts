@@ -32,6 +32,11 @@ export interface NativeSession {
    * before the call is sent, or while it still waits for an earlier write, answers so without running it. A call that is not
    * one of these reads ignores the signal once it is sent (it runs to its end). A read may finish before it notices the abort;
    * its answer is then the real one.
+   *
+   * Provisional (#767): the reads of a session (`query`, `neighbourhood`, `details`, `find`, `trace` and the plain forms of
+   * `exportRows`, `diffRows` and `content`) run at the same time on the engine's read threads, each against the revision it was
+   * sent at: it waits for the writes sent before it, and a write sent after it waits for it. A write that is running does not
+   * change what a read answers that was sent before it. `memory`, `export`, `scene` and the other calls run alone.
    */
   run(request: EngineRequest, init?: CallInit): Promise<EngineResponse>;
   /** A request as JSON text, answered as the engine's JSON text (unparsed). `init` as for `run`. */
