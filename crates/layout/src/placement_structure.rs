@@ -38,6 +38,8 @@ pub(crate) struct Input {
     /// Single pass (ADR 0017, amendment A3): what decides which edges cross the parent beside this area (`through_edges`):
     /// whether this area stands first or last in its rank in the parent's plan, and the parent's side nodes.
     through: Option<(bool, bool, Vec<String>)>,
+    /// `layerHints` (#773) of the children: they decide the ranks.
+    layers: Vec<(String, arqlet_model::LayerHint)>,
 }
 
 /// The reversed-link sets that inputs share: equal sets are kept once, so that the inputs of the areas below an ancestor do not
@@ -151,7 +153,12 @@ impl Input {
                 ))
             })
             .flatten();
+        let layers = children
+            .iter()
+            .filter_map(|n| Some((n.id.clone(), *options.layer_hints.get(&n.id)?)))
+            .collect();
         Self {
+            layers,
             through,
             children: children.iter().map(|n| n.id.clone()).collect(),
             layered,

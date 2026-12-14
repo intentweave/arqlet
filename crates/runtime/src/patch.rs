@@ -1243,6 +1243,7 @@ fn lay_out_with(
     for id in &removed {
         options.pins.remove(id);
         options.order_hints.remove(id);
+        options.layer_hints.remove(id);
         options.container_sizing.remove(id);
         options.node_sizes.remove(id);
         options.node_rows.remove(id);

@@ -1762,6 +1762,20 @@ fn compute_requested(
         compute_mode_selected(graph, previous, dirty, optimize, &selected_options, run)?;
     snapshot.options = requested_options.clone();
     snapshot.layout_diagnostics.extend(layout_diagnostics);
+    // Provisional (#773): a layer hint in an area that is not laid out in layers has no effect, and the answer says so.
+    for id in requested_options.layer_hints.keys() {
+        let Some(node) = graph.nodes.iter().find(|n| &n.id == id) else {
+            continue;
+        };
+        if !matches!(
+            direction_for(graph, node.parent_id.as_deref()),
+            Mode::Orientation(_) | Mode::Chooser(_)
+        ) {
+            snapshot.layout_diagnostics.push(format!(
+                "Layer hint of {id} ignored: its container is not laid out in layers"
+            ));
+        }
+    }
     if pinned_nodes {
         snapshot
             .layout_diagnostics
@@ -7528,9 +7542,35 @@ fn area_ranks(
         .map(|id| phase.get(id.as_str()).copied().unwrap_or(0))
         .collect();
     let phased = !phase.is_empty();
+    // Provisional (#773, `layerHints`): a node hinted `first` is taken before every other, one hinted `last` after every other,
+    // so that a link against that order is turned and every other link is oriented along it. Not with phases, in a flattened
+    // area, or when no child of the area has a hint (then nothing here runs and the ranks are those of before).
+    let tier_of: Vec<usize> = ids
+        .iter()
+        .map(|id| match options.layer_hints.get(id.as_str()) {
+            Some(arqlet_model::LayerHint::First) => 0,
+            Some(arqlet_model::LayerHint::Last) => 2,
+            None => 1,
+        })
+        .collect();
+    let hinted = !phased && !flattened && tier_of.iter().any(|&t| t != 1);
     let mut floor = vec![0usize; ids.len()];
     while let Some(&first) = remaining.first() {
-        let next = if phased {
+        let next = if hinted {
+            let current = remaining.iter().map(|&i| tier_of[i]).min().unwrap_or(0);
+            let open = |i: usize| {
+                incoming[i]
+                    .iter()
+                    .all(|&j| !remaining.contains(&j) || tier_of[j] != current)
+            };
+            remaining
+                .iter()
+                .copied()
+                .filter(|&i| tier_of[i] == current)
+                .find(|&i| open(i))
+                .or_else(|| remaining.iter().copied().find(|&i| tier_of[i] == current))
+                .unwrap_or(first)
+        } else if phased {
             let current = remaining.iter().map(|&i| phase_of[i]).min().unwrap_or(0);
             let open = |i: usize| {
                 incoming[i]
@@ -7576,7 +7616,7 @@ fn area_ranks(
     // took first would stay inside one rank. The order the nodes were taken in is a topological order once every link
     // against it is reversed; the ranks are the longest paths along it, so that no link lies inside a rank. The single pass
     // needs the same: a link inside a rank has no chain, so its edge could not be constructed.
-    if flattened || options.single_pass {
+    if flattened || options.single_pass || hinted {
         let mut position = vec![0usize; ids.len()];
         for (p, &i) in kahn_slots.iter().enumerate() {
             position[i] = p;
@@ -7593,12 +7633,21 @@ fn area_ranks(
                 before[to].push(from);
             }
         }
+        // The deepest rank of the nodes not hinted `last`: a node hinted `last` stands in it or after it.
+        let mut deepest = 0;
         for &id in &kahn_slots {
             rank_of[id] = before[id]
                 .iter()
                 .map(|&from| rank_of[from] + 1)
                 .max()
                 .unwrap_or(0);
+            if hinted {
+                if tier_of[id] == 2 {
+                    rank_of[id] = rank_of[id].max(deepest);
+                } else {
+                    deepest = deepest.max(rank_of[id]);
+                }
+            }
             if phased {
                 let start = kahn_slots
                     .iter()
@@ -7611,6 +7660,23 @@ fn area_ranks(
             }
         }
     }
+    // The nodes hinted `last` that no other such node follows all stand in the deepest rank.
+    if hinted {
+        let deepest = rank_of.iter().copied().max().unwrap_or(0);
+        let mut followed = vec![false; ids.len()];
+        for i in 0..ids.len() {
+            followed[i] = tier_of[i] == 2
+                && outgoing[i]
+                    .iter()
+                    .chain(&incoming[i])
+                    .any(|&j| tier_of[j] == 2 && rank_of[j] > rank_of[i]);
+        }
+        for i in 0..ids.len() {
+            if tier_of[i] == 2 && !followed[i] {
+                rank_of[i] = deepest;
+            }
+        }
+    }
     let mut ranks: BTreeMap<String, usize> = ids
         .iter()
         .enumerate()
@@ -7619,7 +7685,12 @@ fn area_ranks(
     let kahn_order: Vec<String> = kahn_slots.iter().map(|&i| ids[i].clone()).collect();
     // Experimental (consistent layered pipeline, option `simplexRanks`): the ranks minimise the summed spans of the links,
     // weighted by their edges (network simplex), for the links oriented as the cycle break took the nodes.
-    if options.hierarchical_ordering && options.simplex_ranks && !flattened && !links.is_empty() {
+    if options.hierarchical_ordering
+        && options.simplex_ranks
+        && !flattened
+        && !hinted
+        && !links.is_empty()
+    {
         let position: BTreeMap<&String, usize> = kahn_order
             .iter()
             .enumerate()
@@ -7646,7 +7717,9 @@ fn area_ranks(
             ranks.insert(id.clone(), solved[i]);
         }
     }
-    if let Some(pack) = options.pack_components.as_ref().filter(|_| !flattened) {
+    if hinted {
+        // The hints decide the ranks: no packing, no grid of isolated children, no pins.
+    } else if let Some(pack) = options.pack_components.as_ref().filter(|_| !flattened) {
         pack_ranks(
             &ids,
             &outgoing,
@@ -7661,7 +7734,7 @@ fn area_ranks(
     {
         spread_isolated(&ids, &outgoing, &incoming, isolated_pitch, &mut ranks);
     }
-    if !flattened {
+    if !flattened && !hinted {
         pinned::rank(&mut ranks, &links, pins);
     }
     (child_position, links, ranks)
@@ -7959,6 +8032,7 @@ fn place(
             .all(|c| boxes.contains_key(&c.id) || index.children_of(Some(&c.id)).is_empty())
         && children.iter().all(|c| !options.pins.contains_key(&c.id))
         && options.order_hints.is_empty()
+        && options.layer_hints.is_empty()
     {
         let area = parent.and_then(|p| index.index_of(p));
         let new: BTreeSet<&str> = children
