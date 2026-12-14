@@ -514,6 +514,7 @@ fn drawing(graph: &Graph, curated: &CuratedScene) -> Result<Drawing, String> {
             y: bounds.y,
             width: bounds.width,
             height: bounds.height,
+            corners: node.unit_outline(),
             shape: node.shape,
         });
     }

@@ -8,7 +8,7 @@
 //   hysteresis.
 // - `sceneExcerpt`: the part of a scene in a rectangle, which the near layer hands to `renderSvg`.
 import {isSceneColumns, sceneOfColumns} from './scene-columns.js';
-import {createStyle, glyphOf, orientGlyphs, routeToGlyphs} from './style.js';
+import {createStyle, glyphOf, orientGlyphs, outlineOf, routeToGlyphs} from './style.js';
 
 /** Floats per box instance: x, y, width, height, corner radius, kind (0 rect, 1 circle), stroke width, dash (0/1),
  * fill RGBA, stroke RGBA (premultiplied later in the shader). */
@@ -322,7 +322,17 @@ export function sceneBuffers(input, state = {}) {
       box(leafLayer, n.id, {x, y, width: Math.abs(glyph.x2 - glyph.cx), height: Math.abs(glyph.y2 - glyph.cy)}, 0, 0, 0, NONE, NONE);
     } else if (glyph) box(leafLayer, n.id, {x: glyph.cx - glyph.r, y: glyph.cy - glyph.r, width: 2 * glyph.r, height: 2 * glyph.r}, glyph.r, 1, strokeWidth, fill, stroke, dash);
     else if (!attribute) {
-      if (n.shape === 'circle') { const rad = Math.min(r.width, r.height) / 2; box(leafLayer, n.id, {x: cx - rad, y: cy - rad, width: 2 * rad, height: 2 * rad}, rad, 1, strokeWidth, fill, stroke, dash); }
+      const outline = outlineOf(n);
+      if (outline) {
+        // Provisional (#771): a triangle or polygon as filled triangles (ear clipping), its outline as segments, and an empty
+        // box over it that carries the node's id.
+        for (const [a, b, c] of triangulate(outline)) leafLayer.triangles.push(...[outline[a], outline[b], outline[c]].flatMap(p => [p.x, p.y, 0, ...fill]));
+        for (let i = 0; i < outline.length; i++) {
+          const a = outline[i], b = outline[(i + 1) % outline.length];
+          leafLayer.segments.push(a.x, a.y, b.x, b.y, strokeWidth, 0, dash ? 6 : 0, dash ? 4 : 0, 0, ...stroke);
+        }
+        box(leafLayer, n.id, r, 0, 0, 0, NONE, NONE);
+      } else if (n.shape === 'circle') { const rad = Math.min(r.width, r.height) / 2; box(leafLayer, n.id, {x: cx - rad, y: cy - rad, width: 2 * rad, height: 2 * rad}, rad, 1, strokeWidth, fill, stroke, dash); }
       else box(leafLayer, n.id, r, radiusOf(look, r, 7), 0, strokeWidth, fill, stroke, dash);
     }
     // A pinned leaf: renderSvg's dot (drawn there when the host has no pin control, which the far layer never has).
@@ -402,7 +412,11 @@ export function hoverBuffers(scene, id, styleSheet) {
   const n = id == null ? null : scene.nodes.find(m => m.id === id) ?? scene.busLines?.find(b => b.id === id);
   if (n && n.kind !== 'attribute') {
     const r = n.bounds, bar = !scene.nodes.includes(n), round = !bar && n.shape === 'circle' && !(n.rows?.length && !n.container);
-    if (round) { const rad = Math.min(r.width, r.height) / 2, cx = r.x + r.width / 2, cy = r.y + r.height / 2; out.boxes.push(cx - rad, cy - rad, 2 * rad, 2 * rad, rad, 1, 2, 0, ...NONE, ...COLOURS.hover); }
+    const outline = bar || n.container ? null : outlineOf(n);
+    if (outline) {
+      for (let i = 0; i < outline.length; i++) { const a = outline[i], b = outline[(i + 1) % outline.length]; out.segments.push(a.x, a.y, b.x, b.y, 2, 0, 0, 0, 0, ...COLOURS.hover); }
+      out.boxes.push(r.x, r.y, r.width, r.height, 0, 0, 0, 0, ...NONE, ...NONE);
+    } else if (round) { const rad = Math.min(r.width, r.height) / 2, cx = r.x + r.width / 2, cy = r.y + r.height / 2; out.boxes.push(cx - rad, cy - rad, 2 * rad, 2 * rad, rad, 1, 2, 0, ...NONE, ...COLOURS.hover); }
     else {
       const own = bar ? {} : style.bind(scene).node(n), radius = bar || own.radius === 'pill' ? Math.min(r.width, r.height) / 2 : own.radius ?? (n.container ? 10 : 7);
       out.boxes.push(r.x, r.y, r.width, r.height, radius, 0, 2, 0, ...NONE, ...COLOURS.hover);

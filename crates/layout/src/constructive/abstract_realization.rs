@@ -1201,6 +1201,8 @@ mod tests {
             nodes: nodes
                 .iter()
                 .map(|(id, parent)| Node {
+                    apex: Default::default(),
+                    points: None,
                     id: id.to_string(),
                     kind: "node".into(),
                     label: id.to_string(),

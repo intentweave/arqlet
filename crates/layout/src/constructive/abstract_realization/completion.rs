@@ -388,6 +388,7 @@ fn run_impl(
     let fixed_ids: BTreeSet<_> = fixed.iter().map(|r| r.id.as_str()).collect();
     let seeds: Vec<_> = crate::route_from_ports(
         &snapshot.graph,
+        &snapshot.boxes,
         &ports,
         snapshot.options.self_loop_clearance,
     )

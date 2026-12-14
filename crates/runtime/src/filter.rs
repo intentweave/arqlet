@@ -162,6 +162,8 @@ fn with_stubs(snapshot: &Snapshot, p: &PartialScope) -> Result<Snapshot, String>
             continue;
         };
         graph.nodes.push(arqlet_model::Node {
+            apex: Default::default(),
+            points: None,
             id,
             kind: text("kind").unwrap_or_default(),
             label: text("label").unwrap_or_default(),

@@ -1,5 +1,5 @@
 import {isSceneColumns,sceneOfColumns} from './scene-columns.js';
-import {createStyle, glyphOf, orientGlyphs, routeToGlyphs} from './style.js';
+import {createStyle, glyphOf, orientGlyphs, outlineOf, routeToGlyphs} from './style.js';
 let viewerId=0;
 const markerIds=new WeakMap();
 /** Paint a scene. Selection is an event; this module never mutates or computes layout. */
@@ -325,16 +325,18 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  // The hit area is at least 18 screen pixels, so a small node is as easy to press as a container's ring (ADR 0009).
  const hitW=Math.max(r.width,18/scale),hitH=Math.max(r.height,18/scale),cx=r.x+r.width/2,cy=r.y+r.height/2;
  // A circle node: its label is centred in the disc, and the pin control sits on the disc's upper right, not in the box corner.
- const round=n.shape==='circle'&&n.kind!=='attribute'&&!n.rows?.length,rad=Math.min(r.width,r.height)/2;
+ const round=(n.shape==='circle'||n.shape==='triangle'||n.shape==='polygon')&&n.kind!=='attribute'&&!n.rows?.length,rad=Math.min(r.width,r.height)/2;
  g.append(element('rect',{x:cx-hitW/2,y:cy-hitH/2,width:hitW,height:hitH,fill:'transparent',class:'lw-hit'}));
  // Entity-relationship notation: an attribute is a row of text in its entity; relationships are labelled edges.
  const attribute=n.kind==='attribute';
  const glyph=glyphs.get(n.id);
+ // Provisional (#771): a triangle or polygon is drawn as its outline, the points the engine puts its ports on.
+ const outline=attribute||glyph?null:outlineOf({...n,bounds:r});
  const shape=attribute?element('rect',{...r,rx:4,fill:'transparent',stroke:'transparent'})
   :glyph?.kind==='pill'?element('rect',{x:glyph.cx-glyph.length/2,y:glyph.cy-glyph.thickness/2,width:glyph.length,height:glyph.thickness,rx:glyph.thickness/2,transform:`rotate(${Math.round(Math.atan2(glyph.ny,glyph.nx)*180/Math.PI*1e6)/1e6} ${glyph.cx} ${glyph.cy})`,...look,'stroke-width':glyph.width})
   :glyph?.kind==='tick'?element('line',{x1:glyph.cx,y1:glyph.cy,x2:glyph.x2,y2:glyph.y2,stroke:look.stroke,'stroke-width':glyph.width,'stroke-linecap':'butt'})
   :glyph?element('circle',{cx:glyph.cx,cy:glyph.cy,r:glyph.r,...look})
-  :n.shape==='circle'?element('circle',{cx,cy,r:Math.min(r.width,r.height)/2,...look}):element('rect',{...r,rx:radiusOf(own,r,7),...look});
+  :n.shape==='circle'?element('circle',{cx,cy,r:Math.min(r.width,r.height)/2,...look}):outline?element('polygon',{points:outline.map(p=>`${p.x},${p.y}`).join(' '),...look}):element('rect',{...r,rx:radiusOf(own,r,7),...look});
  g.append(shape);
  g.onpointerenter=()=>shape.setAttribute('stroke',HOVER_STROKE);
  g.onpointerleave=()=>shape.setAttribute('stroke',attribute?'transparent':look.stroke);if(pinned.has(n.id)){g.setAttribute('data-pinned-id',n.id);if(!onPin){const pin=element('circle',{cx:round?cx+rad*.62:r.x+r.width-10,cy:round?cy-rad*.62:r.y+10,r:4,fill:T.pin,'pointer-events':'none'});pin.append(element('title',{},'Pinned: layout keeps this position'));g.append(pin);}}

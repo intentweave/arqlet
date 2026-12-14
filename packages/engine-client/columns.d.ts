@@ -22,6 +22,8 @@ export interface SceneColumns {
   nodeKind: Uint32Array;
   /** Values of `SHAPES`. */
   nodeShape: Uint32Array;
+  /** Provisional (#771): the `apex` of a triangle and the `points` of a polygon, by node index; only nodes that have them. */
+  nodeGeometry?: Record<number, {apex?: 'right' | 'left' | 'up' | 'down'; points?: [number, number][]}>;
   /** Provisional: each node's `childCount` and `hiddenCount`, `NONE` when absent. */
   nodeChildCount: Uint32Array;
   nodeHiddenCount: Uint32Array;
@@ -112,7 +114,7 @@ export const NODE_FLAGS: {readonly container: 1; readonly aggregate: 2; readonly
 export const ROUTE_FLAGS: {readonly invalid: 1; readonly rounded: 2};
 export const PORT_FLAGS: {readonly explicit: 1; readonly target: 2};
 export const SIDES: {readonly left: 0; readonly right: 1; readonly top: 2; readonly bottom: 3};
-export const SHAPES: {readonly rect: 0; readonly square: 1; readonly circle: 2; readonly busLine: 3};
+export const SHAPES: {readonly rect: 0; readonly square: 1; readonly circle: 2; readonly busLine: 3; readonly triangle: 4; readonly polygon: 5};
 
 /** The columns of a scene object, as the engine builds them (`f32` coordinates). Provisional. */
 export function columnsOfScene(scene: Scene): SceneColumns;

@@ -262,6 +262,13 @@ fn put_graph<'a>(
         (vec![], vec![], vec![], vec![], vec![]);
     let mut n = 0u64;
     for node in nodes {
+        if node.apex != crate::Apex::default() || node.points.is_some() {
+            return Err(BinaryError::bad(format!(
+                "node {}: apex and polygon points are not part of the binary form yet",
+                node.id
+            ))
+            .at(NODE));
+        }
         put32(&mut id, strings.intern(&node.id)?);
         put32(&mut kind, strings.intern(&node.kind)?);
         put32(&mut label, strings.intern(&node.label)?);
@@ -1053,6 +1060,12 @@ fn get_graph(
     c.done()?;
     let mut nodes = reserved(count);
     for i in 0..count as usize {
+        if NodeShape::from_number(shape[i]) == Some(NodeShape::Polygon) {
+            return Err(BinaryError::bad(
+                "shape polygon needs points, which the binary form does not carry yet",
+            )
+            .at(NODE));
+        }
         nodes.push(Node {
             id: pool.get(rd32(id, i * 4))?.to_string(),
             kind: pool.get(rd32(kind, i * 4))?.to_string(),
@@ -1061,6 +1074,8 @@ fn get_graph(
             shape: NodeShape::from_number(shape[i]).ok_or_else(|| {
                 BinaryError::bad(format!("shape number {} is not defined", shape[i])).at(NODE)
             })?,
+            apex: Default::default(),
+            points: None,
         });
     }
     let mut c = Columns {

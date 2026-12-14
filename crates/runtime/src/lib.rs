@@ -722,6 +722,8 @@ fn with_rests(
             parent[i] = Some(place);
         }
         added.push(Node {
+            apex: Default::default(),
+            points: None,
             id: rest,
             kind: REST_KIND.into(),
             label: format!("+{} more", hidden.len()),
@@ -2686,6 +2688,8 @@ pub fn add_node(
         .find(|n| n.id == source_id)
         .map_or_else(|| source.parent_id.clone(), |n| n.parent_id.clone());
     graph.nodes.push(Node {
+        apex: Default::default(),
+        points: None,
         id: id.clone(),
         kind: "symbol".into(),
         label: label.chars().take(80).collect(),
@@ -3775,6 +3779,11 @@ pub fn set_shape(
         return Ok(snapshot.clone());
     }
     target.shape = shape;
+    // Provisional (#771): the corners belong to a polygon only; a polygon without corners is refused.
+    if shape != NodeShape::Polygon {
+        target.points = None;
+    }
+    target.check_shape()?;
     let dirty = uses_organic(&source).then(|| dirty_with_ancestors(&source, [node.to_string()]));
     let mut changed = snapshot.clone();
     changed.source_graph = Some(source.into());
@@ -8668,6 +8677,7 @@ mod tests {
                     width: rect.width,
                     height: rect.height,
                     shape: n.shape,
+                    corners: n.unit_outline(),
                 }
             })
             .collect();
@@ -9690,6 +9700,8 @@ mod tests {
             nodes: ["a", "b", "c", "d"]
                 .iter()
                 .map(|id| Node {
+                    apex: Default::default(),
+                    points: None,
                     id: (*id).into(),
                     kind: "symbol".into(),
                     label: (*id).into(),

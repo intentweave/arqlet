@@ -2435,6 +2435,8 @@ mod tests {
         };
         for i in 0..(MAX_NODES + 1) {
             graph.nodes.push(arqlet_model::Node {
+                apex: Default::default(),
+                points: None,
                 id: format!("n{i}"),
                 kind: "symbol".into(),
                 label: "n".into(),
@@ -2448,6 +2450,8 @@ mod tests {
         assert!(check_organic_areas(&graph, true, false).is_ok());
         for i in (MAX_NODES + 1)..SPARSE_MAX_NODES {
             graph.nodes.push(arqlet_model::Node {
+                apex: Default::default(),
+                points: None,
                 id: format!("n{i}"),
                 kind: "symbol".into(),
                 label: "n".into(),
@@ -2457,6 +2461,8 @@ mod tests {
         }
         assert!(check_organic_areas(&graph, true, false).is_ok());
         graph.nodes.push(arqlet_model::Node {
+            apex: Default::default(),
+            points: None,
             id: "overflow".into(),
             kind: "symbol".into(),
             label: "n".into(),

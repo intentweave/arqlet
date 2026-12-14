@@ -1076,6 +1076,8 @@ pub(crate) fn expand(view: &Graph) -> Option<Graph> {
         .filter(|b| !b.taps.is_empty() && b.edges.is_empty())
     {
         graph.nodes.push(Node {
+            apex: Default::default(),
+            points: None,
             id: bus.id.clone(),
             kind: bus.kind.clone().unwrap_or_else(|| "bus".into()),
             label: bus.label.clone().unwrap_or_else(|| bus.id.clone()),

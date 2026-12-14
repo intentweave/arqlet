@@ -27,9 +27,84 @@ pub struct Node {
     pub label: String,
     pub parent_id: Option<String>,
     /// The outline of the node. `rect` (the default, omitted) uses its size as it is; `square` and `circle` use the larger
-    /// of its two sizes on both axes. Collision and routing still use the bounding rectangle in this version.
+    /// of its two sizes on both axes. A `triangle` and a `polygon` (#771, provisional) keep the requested size and are drawn
+    /// inside their box; their ports lie on the outline. Collision between nodes still uses the bounding rectangle.
     #[serde(default, skip_serializing_if = "NodeShape::is_default")]
     pub shape: NodeShape,
+    /// Provisional (#771): the side of its box the apex of a `triangle` lies on, so the way it points (`right` when left out). Read only for a triangle.
+    #[serde(default, skip_serializing_if = "Apex::is_default")]
+    pub apex: Apex,
+    /// Provisional (#771): the corners of a `polygon`, in unit space (x and y in 0 to 1 over the node's box, y down), at
+    /// least three, in order around the outline. Required for a polygon, refused for any other shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "Array<[number, number]>"))]
+    pub points: Option<Box<Vec<[f64; 2]>>>,
+}
+
+/// Provisional (#771): the side of the box where a `triangle` has its apex (in the middle of that side): the way it points.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum Apex {
+    #[default]
+    Right,
+    Left,
+    Up,
+    Down,
+}
+
+impl Apex {
+    pub fn is_default(&self) -> bool {
+        *self == Apex::Right
+    }
+}
+
+impl Node {
+    /// Provisional (#771): the corners of the node's outline in unit space, when it is neither a box nor a disc: a triangle
+    /// (by its apex) or a polygon (its points). `None` for the other shapes.
+    pub fn unit_outline(&self) -> Option<Vec<(f64, f64)>> {
+        unit_outline(self.shape, self.apex, self.points.as_deref())
+    }
+
+    /// Provisional (#771): the refusal of a shape whose geometry does not fit it: a polygon needs at least three finite
+    /// points inside the unit square, and only a polygon has points.
+    pub fn check_shape(&self) -> Result<(), String> {
+        let id = &self.id;
+        match (self.shape, self.points.as_deref()) {
+            (NodeShape::Polygon, Some(points))
+                if points.len() >= 3
+                    && points
+                        .iter()
+                        .flatten()
+                        .all(|v| v.is_finite() && (0. ..=1.).contains(v)) =>
+            {
+                Ok(())
+            }
+            (NodeShape::Polygon, _) => Err(format!(
+                "Node {id}: shape polygon needs `points`: at least three [x, y] in unit space (0 to 1)"
+            )),
+            (_, Some(_)) => Err(format!("Node {id}: `points` belong to shape polygon only")),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The corners of an outline in unit space for a shape that has them (`Node::unit_outline`).
+pub fn unit_outline(
+    shape: NodeShape,
+    apex: Apex,
+    points: Option<&Vec<[f64; 2]>>,
+) -> Option<Vec<(f64, f64)>> {
+    match shape {
+        NodeShape::Triangle => Some(match apex {
+            Apex::Right => vec![(0., 0.), (1., 0.5), (0., 1.)],
+            Apex::Left => vec![(1., 0.), (0., 0.5), (1., 1.)],
+            Apex::Up => vec![(0., 1.), (0.5, 0.), (1., 1.)],
+            Apex::Down => vec![(0., 0.), (1., 0.), (0.5, 1.)],
+        }),
+        NodeShape::Polygon => points.map(|p| p.iter().map(|q| (q[0], q[1])).collect()),
+        _ => None,
+    }
 }
 
 /// A row of a leaf node's content (ADR 0011): a piece of the content with its own size, stacked from the top in the order
@@ -105,17 +180,23 @@ pub enum NodeShape {
     /// edges attach, with the edges as taps onto it (`Snapshot::bus_lines`).
     #[serde(rename = "busLine")]
     BusLine,
+    /// Provisional (#771): a triangle in the node's box, pointing as `Node::apex` says; ports lie on its outline.
+    Triangle,
+    /// Provisional (#771): a polygon with the corners `Node::points`, in unit space over the node's box.
+    Polygon,
 }
 
 impl NodeShape {
     /// Provisional: the stable number of the shape (the `u8` of the column forms, ADR 0046 `NODE.shape` and ADR 0048): Rect 0, Square 1,
-    /// Circle 2, BusLine 3. New shapes get new numbers; none is reused.
+    /// Circle 2, BusLine 3, Triangle 4, Polygon 5. New shapes get new numbers; none is reused.
     pub fn number(self) -> u8 {
         match self {
             Self::Rect => 0,
             Self::Square => 1,
             Self::Circle => 2,
             Self::BusLine => 3,
+            Self::Triangle => 4,
+            Self::Polygon => 5,
         }
     }
 
@@ -126,6 +207,8 @@ impl NodeShape {
             1 => Some(Self::Square),
             2 => Some(Self::Circle),
             3 => Some(Self::BusLine),
+            4 => Some(Self::Triangle),
+            5 => Some(Self::Polygon),
             _ => None,
         }
     }
@@ -137,7 +220,7 @@ impl NodeShape {
     /// The size of a node of this shape from its requested size: square and circle take the larger side on both axes.
     pub fn fit(self, width: f64, height: f64) -> (f64, f64) {
         match self {
-            Self::Rect | Self::BusLine => (width, height),
+            Self::Rect | Self::BusLine | Self::Triangle | Self::Polygon => (width, height),
             Self::Square | Self::Circle => {
                 let side = width.max(height);
                 (side, side)
@@ -1284,6 +1367,13 @@ fn validate_with(graph: &Graph, collect: bool) -> Result<Option<Resolved>, Strin
     }
     if graph.nodes.iter().any(|n| n.id.is_empty()) {
         return Err("Empty or duplicate node ID".into());
+    }
+    for n in graph
+        .nodes
+        .iter()
+        .filter(|n| n.shape == NodeShape::Polygon || n.points.is_some())
+    {
+        n.check_shape()?;
     }
     let nodes = ids::IdIndex::unique(graph.nodes.iter().map(|n| n.id.as_str()))
         .map_err(|_| "Empty or duplicate node ID".to_string())?;
@@ -4424,7 +4514,10 @@ impl Contour {
         matches!(
             (self, shape),
             (Self::Circle { .. }, NodeShape::Circle)
-                | (Self::Rect { .. }, NodeShape::Rect | NodeShape::Square)
+                | (
+                    Self::Rect { .. },
+                    NodeShape::Rect | NodeShape::Square | NodeShape::Triangle | NodeShape::Polygon
+                )
         )
     }
 }

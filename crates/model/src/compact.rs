@@ -25,6 +25,8 @@ pub enum CompactError {
     TooManyKinds,
     /// More than `MAX_IDS` entries, or an arena past `u32::MAX` bytes.
     TooLarge,
+    /// Provisional (#771): a node has an apex or polygon points, which the compact form does not carry.
+    ShapeGeometry,
 }
 
 /// Provisional: the nodes and edges of one graph, interned.
@@ -101,6 +103,12 @@ impl CompactGraph {
     pub fn build(nodes: &[Node], edges: &[Edge]) -> Result<CompactGraph, CompactError> {
         if nodes.len() > MAX_IDS || edges.len() > MAX_IDS {
             return Err(CompactError::TooLarge);
+        }
+        if nodes
+            .iter()
+            .any(|n| n.apex != crate::Apex::default() || n.points.is_some())
+        {
+            return Err(CompactError::ShapeGeometry);
         }
         let by_id = IdIndex::first(nodes.iter().map(|n| n.id.as_str()));
         let mut g = CompactGraph::default();
@@ -352,6 +360,8 @@ impl CompactGraph {
             parent_id: self.reference(self.node_parent[at]),
             shape: NodeShape::from_number(self.node_shape[at])
                 .expect("the builder wrote a shape number"),
+            apex: Default::default(),
+            points: None,
         }
     }
 
@@ -508,6 +518,8 @@ mod tests {
 
     fn node(id: &str, parent: Option<&str>) -> Node {
         Node {
+            apex: Default::default(),
+            points: None,
             id: id.into(),
             kind: "k".into(),
             label: format!("label of {id}"),
@@ -670,7 +682,8 @@ mod tests {
             assert_eq!(NodeShape::from_number(s.number()), Some(s));
         }
         assert_eq!(NodeShape::BusLine.number(), 3);
-        assert_eq!(NodeShape::from_number(4), None);
+        assert_eq!(NodeShape::Triangle.number(), 4);
+        assert_eq!(NodeShape::from_number(6), None);
     }
 
     #[test]

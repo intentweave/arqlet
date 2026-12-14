@@ -1075,6 +1075,31 @@ impl<'g> PortContext<'g> {
                 }
             }
         }
+        // Provisional (#771): a port of a triangle or polygon lies on the outline, where the line through its place on the
+        // side of the box meets it first (the bounding box is only where the slots were counted).
+        for port in result.iter_mut() {
+            let Some(&at) = self.node_index.get(port.node_id.as_str()) else {
+                continue;
+            };
+            let node = &self.graph.nodes[at];
+            if !matches!(node.shape, NodeShape::Triangle | NodeShape::Polygon) {
+                continue;
+            }
+            let outline = arqlet_model::outline::Outline::of_corners(
+                node.shape,
+                node.unit_outline().as_deref(),
+                rect_for(port.node_id.as_str()),
+            );
+            let (horizontal, far, along) = match port.side {
+                PortSide::Left => (true, false, port.position.y),
+                PortSide::Right => (true, true, port.position.y),
+                PortSide::Top => (false, false, port.position.x),
+                PortSide::Bottom => (false, true, port.position.x),
+            };
+            if let Some((x, y)) = outline.side_anchor(horizontal, far, along) {
+                port.position = Point { x, y };
+            }
+        }
     }
 }
 
@@ -1671,6 +1696,8 @@ mod tests {
             nodes: ["a", "b"]
                 .iter()
                 .map(|id| Node {
+                    apex: Default::default(),
+                    points: None,
                     id: (*id).into(),
                     kind: "symbol".into(),
                     label: (*id).into(),

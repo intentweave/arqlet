@@ -507,7 +507,14 @@ fn repair_impl(
                         (endpoint || !skip.contains(id))
                             && hits_outline(
                                 route,
-                                &obstacle(id, r, shape_in(&info, id), edge, params),
+                                &obstacle_corners(
+                                    id,
+                                    r,
+                                    shape_in(&info, id),
+                                    corners_in(&info, id).as_deref(),
+                                    edge,
+                                    params,
+                                ),
                             )
                     })
                     .map(|(i, _)| i)
@@ -738,6 +745,8 @@ mod tests {
             edge_ports: vec![],
             nodes: ["a", "b", "c", "d"]
                 .map(|id| Node {
+                    apex: Default::default(),
+                    points: None,
                     id: id.into(),
                     kind: "node".into(),
                     label: id.into(),
@@ -929,6 +938,8 @@ mod tests {
     fn new_obstacle_hits_are_rejected_and_required_own_clearance_is_kept() {
         let (mut graph, mut rects, moving, fixed) = fixture();
         graph.nodes.push(Node {
+            apex: Default::default(),
+            points: None,
             id: "obstacle".into(),
             kind: "node".into(),
             label: "".into(),

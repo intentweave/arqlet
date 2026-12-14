@@ -955,6 +955,8 @@ fn build_container(
         for unit in list {
             let id = port_node(&name(unit[0]));
             sub.nodes.push(Node {
+                apex: Default::default(),
+                points: None,
                 id: id.clone(),
                 kind: "port".into(),
                 label: String::new(),
@@ -1110,6 +1112,8 @@ fn build_container(
             let joint = format!("\u{2}junction:{unit_id}");
             if junction {
                 sub.nodes.push(Node {
+                    apex: Default::default(),
+                    points: None,
                     id: joint.clone(),
                     kind: "port".into(),
                     label: String::new(),

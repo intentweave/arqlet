@@ -205,6 +205,8 @@ pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Over
     }
     for (id, s) in &stubs {
         let node = Node {
+            apex: Default::default(),
+            points: None,
             id: id.clone(),
             kind: text(s, "kind").unwrap_or_default(),
             label: text(s, "label").unwrap_or_default(),

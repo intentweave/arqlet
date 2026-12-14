@@ -13,7 +13,7 @@ export const PORT_FLAGS = {explicit: 1, target: 2};
 /** Values of `portSide` and `crossingSide`. */
 export const SIDES = {left: 0, right: 1, top: 2, bottom: 3};
 /** Values of `nodeShape` (an unknown shape counts as `rect`). */
-export const SHAPES = {rect: 0, square: 1, circle: 2, busLine: 3};
+export const SHAPES = {rect: 0, square: 1, circle: 2, busLine: 3, triangle: 4, polygon: 5};
 
 // Strings kept once, numbered in the order they first occur.
 const table = () => {
@@ -56,6 +56,7 @@ export function columnsOfScene(scene) {
   const nodeFlags = new Uint32Array(nodes.length);
   const nodeKind = new Uint32Array(nodes.length);
   const nodeShape = new Uint32Array(nodes.length);
+  const nodeGeometry = {};
   const nodeChildCount = new Uint32Array(nodes.length);
   const nodeHiddenCount = new Uint32Array(nodes.length);
   const nodeKinds = table();
@@ -64,6 +65,7 @@ export function columnsOfScene(scene) {
     nodeFlags[i] = (n.container ? 1 : 0) | (n.aggregate ? 2 : 0) | (n.collapsed ? 4 : 0) | (n.invalid ? 8 : 0);
     nodeKind[i] = nodeKinds.id(n.kind);
     nodeShape[i] = SHAPES[n.shape] ?? 0;
+    if (n.apex || n.points) nodeGeometry[i] = {...(n.apex ? {apex: n.apex} : {}), ...(n.points ? {points: n.points} : {})};
     nodeChildCount[i] = n.childCount ?? NONE;
     nodeHiddenCount[i] = n.hiddenCount ?? NONE;
   });
@@ -131,6 +133,7 @@ export function columnsOfScene(scene) {
     routeKinds: routeKinds.items,
     portIds: ports.map(p => p.id),
     ...(ports.some(p => p.standsFor?.length) ? {portStandsFor: ports.map(p => p.standsFor ?? [])} : {}),
+    ...(Object.keys(nodeGeometry).length ? {nodeGeometry} : {}),
     edgeIds: edges.items,
     labelIds: labels.map(l => l.id),
     labelTexts: labels.map(l => l.text),

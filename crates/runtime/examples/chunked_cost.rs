@@ -78,6 +78,8 @@ impl Rng {
 
 fn node(i: usize) -> Node {
     Node {
+        apex: Default::default(),
+        points: None,
         id: format!("n{i}"),
         kind: format!("kind{}", i % 10),
         label: format!("node {i}"),

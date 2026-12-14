@@ -2,6 +2,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {renderSvg} from './svg.js';
+import {outlineOf} from './style.js';
+import {sceneBuffers, TRIANGLE_STRIDE, SEGMENT_STRIDE} from './scene-buffers.js';
 
 class Element {
   constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; }
@@ -98,4 +100,48 @@ test('a press on the pin starts a drag that fixes the position; a press on the n
   body.onpointerdown({});
   assert.equal(starts.length, 2);
   assert.equal(starts[1].opts, undefined, 'a press on the node itself is a plain move');
+});
+
+// Provisional (#771): a triangle (by its apex) and a polygon (points in unit space) are drawn as their outline.
+const outlined = (id, shape, bounds, extra = {}) => ({...node(id, shape, bounds), ...extra});
+const shaped = () => ({
+  schemaVersion: 1,
+  bounds: {x: 0, y: 0, width: 400, height: 120},
+  nodes: [
+    outlined('t', 'triangle', {x: 10, y: 10, width: 100, height: 60}),
+    outlined('u', 'triangle', {x: 120, y: 10, width: 100, height: 60}, {apex: 'up'}),
+    outlined('p', 'polygon', {x: 240, y: 10, width: 100, height: 60}, {points: [[0, 0], [1, 0], [0.5, 1]]}),
+    node('box', undefined, {x: 350, y: 10, width: 40, height: 60}),
+  ],
+  routes: [], ports: [], crossings: [], labels: [], showPorts: false,
+});
+
+test('outlineOf gives the corners of a triangle by its apex and of a polygon by its points, and nothing for a box or a disc', () => {
+  const b = {x: 10, y: 20, width: 100, height: 60};
+  assert.deepEqual(outlineOf({shape: 'triangle', bounds: b}), [{x: 10, y: 20}, {x: 110, y: 50}, {x: 10, y: 80}], 'right by default');
+  assert.deepEqual(outlineOf({shape: 'triangle', apex: 'up', bounds: b}), [{x: 10, y: 80}, {x: 60, y: 20}, {x: 110, y: 80}]);
+  assert.deepEqual(outlineOf({shape: 'triangle', apex: 'left', bounds: b}), [{x: 110, y: 20}, {x: 10, y: 50}, {x: 110, y: 80}]);
+  assert.deepEqual(outlineOf({shape: 'triangle', apex: 'down', bounds: b}), [{x: 10, y: 20}, {x: 110, y: 20}, {x: 60, y: 80}]);
+  assert.deepEqual(outlineOf({shape: 'polygon', points: [[0, 0], [1, 0], [0.5, 1]], bounds: b}), [{x: 10, y: 20}, {x: 110, y: 20}, {x: 60, y: 80}]);
+  assert.equal(outlineOf({shape: 'polygon', bounds: b}), null, 'a polygon without points');
+  assert.equal(outlineOf({shape: 'polygon', points: [[0, 0], [1, 1]], bounds: b}), null, 'fewer than three points');
+  for (const shape of [undefined, 'rect', 'square', 'circle', 'busLine']) assert.equal(outlineOf({shape, bounds: b}), null);
+});
+
+test('the SVG draws a triangle and a polygon as polygons over their points, and a box as before', () => {
+  const svg = new Element('svg');
+  renderSvg(svg, shaped(), {document});
+  const polygons = svg.find('polygon');
+  assert.equal(polygons.length, 3);
+  assert.equal(polygons[0].attrs.points, '10,10 110,40 10,70', 'a triangle with its apex right');
+  assert.equal(polygons[1].attrs.points, '120,70 170,10 220,70', 'a triangle with its apex up');
+  assert.equal(polygons[2].attrs.points, '240,10 340,10 290,70');
+  assert.equal(svg.find('rect').filter(r => r.attrs.rx === 7).length, 1, 'the box is still a rectangle');
+});
+
+test('the scene buffers fill a triangle and a polygon with triangles and stroke them with one segment per side', () => {
+  const [, , , leaves] = sceneBuffers(shaped()).layers;
+  assert.equal(leaves.triangles.length / TRIANGLE_STRIDE, 3 * 1 * 3, 'three outlines of one triangle each (3 vertices)');
+  assert.equal(leaves.segments.length / SEGMENT_STRIDE, 9, 'three sides each');
+  assert.equal(leaves.ids.length, 4, 'every node carries its id');
 });

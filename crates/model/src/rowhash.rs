@@ -220,6 +220,8 @@ fn shape_name(shape: NodeShape) -> &'static str {
         NodeShape::Square => "square",
         NodeShape::Circle => "circle",
         NodeShape::BusLine => "busLine",
+        NodeShape::Triangle => "triangle",
+        NodeShape::Polygon => "polygon",
     }
 }
 
@@ -231,6 +233,15 @@ pub fn node_hash(node: &Node, payload: Option<&BTreeMap<String, Value>>) -> Stri
     put_str(&mut out, &node.label);
     put_opt(&mut out, node.parent_id.as_deref());
     put_str(&mut out, shape_name(node.shape));
+    // Provisional (#771): the geometry of a triangle or polygon joins the hash only when present, so other rows keep theirs.
+    if node.apex != crate::Apex::default() {
+        put_str(&mut out, &format!("{:?}", node.apex));
+    }
+    if let Some(points) = &node.points {
+        for v in points.iter().flatten() {
+            out.extend_from_slice(&v.to_bits().to_le_bytes());
+        }
+    }
     put_payload(&mut out, payload);
     hash_hex(&out)
 }
@@ -311,6 +322,8 @@ mod tests {
 
     fn node(parent: Option<&str>) -> Node {
         Node {
+            apex: Default::default(),
+            points: None,
             id: "n1".into(),
             kind: "k".into(),
             label: "L".into(),

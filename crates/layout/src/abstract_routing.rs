@@ -1254,6 +1254,8 @@ mod tests {
     fn nested_cycle_reversal_and_multiple_boundary_levels_keep_the_edge() {
         let (mut graph, mut plans) = nested();
         graph.nodes.push(arqlet_model::Node {
+            apex: Default::default(),
+            points: None,
             id: "inner".into(),
             kind: "container".into(),
             label: "inner".into(),

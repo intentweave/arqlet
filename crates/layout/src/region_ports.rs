@@ -378,7 +378,7 @@ fn towards(from: &Point, centre: &Point, rect: &Rect, shape: arqlet_model::NodeS
             x: x + dx / length * radius,
             y: y + dy / length * radius,
         },
-        Outline::Rect(_) => {
+        Outline::Rect(_) | Outline::Poly(_) => {
             // The smaller scale that reaches a side of the box.
             let sx = if dx.abs() > 1e-9 {
                 rect.width / 2. / dx.abs()

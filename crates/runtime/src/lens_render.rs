@@ -491,6 +491,8 @@ fn lane_graph(
             let group = last(path);
             let id = reference_id(&group, member);
             graph.nodes.push(Node {
+                apex: Default::default(),
+                points: None,
                 id: id.clone(),
                 kind: REFERENCE_KIND.into(),
                 label: labels.get(member).cloned().unwrap_or_default(),

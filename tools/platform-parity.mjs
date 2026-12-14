@@ -166,6 +166,21 @@ for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100
   const netted = JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString()).snapshot;
   requests.push([`scene of ${name}, nets`, {op: 'scene', snapshot: netted}]);
 }
+// Node shapes (#771): triangles of every apex, a polygon and a circle with ports on their outlines (explicit and automatic),
+// and the routes that end there, drawn and read as a scene, must be the same natively and in WASM (the outlines use portable math).
+for (const [apex, direction, routing] of [['right', 'lr', 'orthogonal'], ['up', 'tb', 'orthogonal'], ['left', 'tb', 'straight'], ['down', 'lr', 'straight']]) {
+  const block = (id, extra = {}) => ({id, kind: 'block', label: id, parentId: null, ...extra});
+  const shapes = {
+    nodes: [block('in'), block('gain', {shape: 'triangle', apex}), block('sum', {shape: 'circle'}),
+      block('poly', {shape: 'polygon', points: [[0, 0], [0.7, 0], [1, 0.5], [0.7, 1], [0, 1], [0.2, 0.5]]}), block('out')],
+    edges: [['e1', 'in', 'gain'], ['e2', 'gain', 'sum'], ['e3', 'sum', 'poly'], ['e4', 'poly', 'out'], ['e5', 'out', 'sum'], ['e6', 'in', 'sum'], ['e7', 'gain', 'poly']]
+      .map(([id, source, target]) => ({id, kind: 'signal', source, target})),
+    ports: [{id: 'gain.in', nodeId: 'gain', side: 'left', offset: 0.3}, {id: 'poly.up', nodeId: 'poly', side: 'top', offset: 0.5}],
+    edgePorts: [{edgeId: 'e1', sourcePort: null, targetPort: 'gain.in'}, {edgeId: 'e7', sourcePort: null, targetPort: 'poly.up'}],
+    defaultDirection: direction, defaultRouting: routing,
+  };
+  requests.push([`import node shapes, apex ${apex} ${direction} ${routing}`, {op: 'import', graph: shapes, limit: 100}]);
+}
 // The operation `query` (ADR 0021, M5b) on a snapshot and its content, without a session: the rows must be the same
 // natively and in WASM. (Without the cargo feature both engines answer the same refusal, which also compares equal.)
 const imported = JSON.parse(execFileSync(native, {

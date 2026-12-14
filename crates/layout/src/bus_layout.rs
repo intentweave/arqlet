@@ -112,6 +112,8 @@ pub(crate) fn expand(
             continue;
         }
         let virtual_node = Node {
+            apex: Default::default(),
+            points: None,
             id: node.clone(),
             kind: "bus".into(),
             label: bus.id.clone(),
