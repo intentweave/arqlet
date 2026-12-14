@@ -727,3 +727,33 @@ test('details of a deferred import wait for the layout instead of reading as hid
   assert.ok(focused.focus.bounds, 'the camera has a box');
   assert.equal((await session.layout({compute: false})).layoutPending, false);
 });
+
+test('backDepth counts undo entries, and hide comes back in one form (#795)', {skip: !engine}, async () => {
+  const view = createViewController(createSession(engine), {page: 10});
+  assert.equal((await view.import(graph(), {limit: 100, options: {levelOfDetail: {depth: 0}}})).ok, true);
+  const depth = () => view.getState().backDepth;
+  const hideOf = () => JSON.stringify(view.getState().hide);
+  const canonical = JSON.stringify({edgeKinds: ['k', 'z'], nodeKinds: ['a', 'odd']});
+  assert.equal(depth(), 0);
+  const hide = {nodeKinds: ['odd', 'a'], edgeKinds: ['z', 'k']};
+  await view.filter(hide);
+  assert.equal(depth(), 1, 'a filter that changes the view');
+  assert.equal(hideOf(), canonical, 'filter hands hide back in the canonical form');
+  await view.filter(hide);
+  assert.equal(depth(), 1, 'the same filter');
+  await view.reveal(['c05', 'c07']);
+  assert.equal(depth(), 2, 'new ids revealed');
+  await view.reveal(['c05', 'c07']);
+  assert.equal(depth(), 2, 'ids already shown');
+  await view.select({nodeId: 'c05'});
+  assert.equal(depth(), 2, 'select');
+  await view.back();
+  assert.equal(depth(), 1, 'back');
+  assert.equal(hideOf(), canonical, 'hide after back equals the hide that was set');
+  await view.filter({nodeKinds: ['odd']});
+  await view.filter(hide);
+  await view.back();
+  assert.equal(hideOf(), JSON.stringify({nodeKinds: ['odd']}));
+  await view.back();
+  assert.equal(hideOf(), canonical);
+});

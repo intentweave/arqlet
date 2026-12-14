@@ -72,7 +72,7 @@ and no framework; in React the binding is `useSyncExternalStore`:
 import {createViewController} from 'arqlet';
 
 const view = createViewController(createSession(await loadEngine()), {page: 12});
-const state = useSyncExternalStore(view.subscribe, view.getState);   // {scene, diff, busy, error, highlight, hide, canBack, canForward}
+const state = useSyncExternalStore(view.subscribe, view.getState);   // {scene, diff, busy, error, highlight, hide, canBack, backDepth, canForward}
 await view.import(graph, {options: {levelOfDetail: {depth: 0}}});
 await view.open('group-1');                       // close, toggle, reveal(nodes)
 await view.showRest('group-1');                   // the next page of its `+N more` box
