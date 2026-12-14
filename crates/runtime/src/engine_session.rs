@@ -148,6 +148,10 @@ pub struct EngineSession {
     staging_out: Option<Vec<std::sync::Arc<crate::patch::Staged>>>,
     /// Provisional (#493, ADR 0041 section 6, MVP): the open batch, if any; see `crate::batch`.
     batch: Option<crate::batch::Batch>,
+    /// Provisional (#588, ADR 0045): the open build buffer, if any; see `crate::build`. While it is open only `build` runs.
+    build: Option<crate::build::Build>,
+    /// The builds this session has begun (the `buildId` of the next is one more).
+    builds: u64,
     /// Provisional (#448, ADR 0043 addendum, step 2): the scope this session was opened on (`openScope` with `open: true`), or that a
     /// `load` restored: the part of the graph it does not hold (stubs, boundary edges), the store revision it was read at. Beside
     /// the snapshot, never in it (an `export` stamps it into the snapshot it hands out, `load` takes it out again). `None` for every
@@ -971,7 +975,7 @@ impl EngineSession {
     pub fn run(&mut self, input: &str) -> String {
         if let Some(cap) = self.max_bytes.filter(|_| !self.in_cap) {
             let op = crate::protocol::peek_op_early(input);
-            let action = (op.as_deref() == Some("batch"))
+            let action = matches!(op.as_deref(), Some("batch" | "build"))
                 .then(|| {
                     crate::protocol::peek_field(input, "action")
                         .as_ref()
@@ -1233,7 +1237,7 @@ impl EngineSession {
     /// (not `view: true`) or a read that `answer` gives from the placeholder of a deferred first layout (`reads_from_placeholder`).
     /// Anything else with a layout pending makes the layout first, which only the exclusive way may do.
     fn shared_allowed(&self, input: &str) -> bool {
-        if !Self::is_shared_read(input) {
+        if self.build.is_some() || !Self::is_shared_read(input) {
             return false;
         }
         if self.pending.is_none() {
@@ -1379,6 +1383,14 @@ impl EngineSession {
 
     /// `run` without the timings of a request; `strip_timings` reads the request as if it had no `timings` field.
     fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
+        // Provisional (#588): the text paths below read a graph or answer a read before `answer` could refuse them.
+        if self.build.is_some() {
+            let op = crate::protocol::peek_field(input, "op");
+            if op.as_ref().and_then(Value::as_str) != Some("build") {
+                return json!({"ok": false, "error": Self::build_open(op.as_ref().and_then(Value::as_str))})
+                    .to_string();
+            }
+        }
         if input.len() > 1 << 16
             || self.pending.is_some()
             || !keeps_weight(
@@ -2758,8 +2770,138 @@ impl EngineSession {
         result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
     }
 
+    /// The part of `import` after the request is read: the cap, the layout (or its deferral), and a session that starts again.
+    fn import_request(
+        &mut self,
+        request: Request,
+        defer: bool,
+        next_mark: Option<u64>,
+        with_scene: bool,
+    ) -> Result<Value, String> {
+        if let Request::Import { graph, .. } = &request {
+            if self.import_over_cap(graph).is_some() {
+                return Err("tooLarge".into());
+            }
+        }
+        let mut answer = if defer {
+            self.import_deferred(request, with_scene)?
+        } else {
+            self.apply(handle(request), with_scene)?
+        };
+        self.content = Default::default();
+        self.log.clear();
+        self.kept.clear();
+        self.partial = None;
+        self.add_import_counts(&mut answer);
+        if let Some(next) = next_mark {
+            self.next_mark = self.next_mark.max(next);
+        }
+        Ok(answer)
+    }
+
+    fn build_open(op: Option<&str>) -> String {
+        format!(
+            "A build is open: {} is refused until it is sealed or aborted (only build requests run)",
+            op.unwrap_or("")
+        )
+    }
+
+    /// Provisional (#588, ADR 0045, `crate::build`): `build` with `begin`, `append`, `seal` and `abort`.
+    fn build_op(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
+        match v["action"].as_str() {
+            Some("begin") => {
+                if self.build.is_some() {
+                    return Err("A build is already open".into());
+                }
+                if self.batch.is_some() {
+                    return Err(
+                        "A batch is open: build begin is refused until it is committed or aborted"
+                            .into(),
+                    );
+                }
+                let build = crate::build::Build::begin(v, self.builds + 1)?;
+                self.builds += 1;
+                let answer = build.open_answer();
+                self.build = Some(build);
+                Ok(answer)
+            }
+            Some("append") => {
+                let build = self.build.as_mut().ok_or("No build is open")?;
+                build.check_id(v)?;
+                build.append(v)
+            }
+            Some("abort") => {
+                self.build.as_ref().ok_or("No build is open")?.check_id(v)?;
+                let build = self.build.take().ok_or("No build is open")?;
+                Ok(build.abort_answer())
+            }
+            Some("seal") => {
+                self.build.as_ref().ok_or("No build is open")?.check_id(v)?;
+                // Everything `import` refuses for its request's sake (`limit`, `options`, `layout`) and the payload is checked
+                // before the buffer is taken: such a refusal leaves it open. (The graph's own faults are checked by `build.seal`.)
+                let limit = v["limit"].as_u64().ok_or("Missing limit")?;
+                usize::try_from(limit).map_err(|e| e.to_string())?;
+                let defer = self.wants_defer(v)?;
+                let options = match v.get("options").filter(|o| !o.is_null()) {
+                    Some(patch) => crate::options_from_patch(patch)?,
+                    None => arqlet_model::LayoutOptions::default(),
+                };
+                {
+                    let probe: arqlet_model::Graph = serde_json::from_value(
+                        json!({"nodes": [{"id": "probe", "kind": "probe", "label": "probe", "parentId": null}], "edges": []}),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    crate::prepare_import(probe, limit as usize, &options)?;
+                }
+                if let Some(payload) = self.build.as_ref().and_then(|b| b.payload_preview()) {
+                    crate::content::Content::default().apply(
+                        &json!({"op": "payload", "set": payload}),
+                        None,
+                        None,
+                    )?;
+                }
+                let mut build = self.build.take().ok_or("No build is open")?;
+                let graph = match build.seal() {
+                    Ok(graph) => graph,
+                    Err(error) => {
+                        self.build = Some(build);
+                        return Err(error);
+                    }
+                };
+                let (nodes, edges) = (graph.nodes.len(), graph.edges.len());
+                if self.import_over_cap(&graph).is_some() {
+                    build.unseal(graph);
+                    self.build = Some(build);
+                    return Err("tooLarge".into());
+                }
+                // Past this point `import` consumes the graph; what it can still refuse is a layout that fails (not a request).
+                let request = Request::Import {
+                    graph: Box::new(graph),
+                    limit,
+                    options: v.get("options").cloned(),
+                };
+                self.release_structure();
+                let mut answer = self.import_request(request, defer, None, with_scene)?;
+                if let Some(payload) = build.payload() {
+                    let request = json!({"op": "payload", "set": payload});
+                    let (_, log) = self.payload_apply(&request)?;
+                    if log {
+                        self.log.push(json!({"payload": payload_part(&request)}))?;
+                    }
+                }
+                answer["build"] = build.sealed_answer(nodes, edges);
+                Ok(answer)
+            }
+            _ => Err("build needs `action`: begin, append, seal or abort".into()),
+        }
+    }
+
     fn answer(&mut self, v: &Value) -> Result<Value, String> {
         let with_scene = v["scene"].as_bool() != Some(false);
+        // Provisional (#588): while a build buffer is open nothing but `build` runs, a read included: nothing is sealed yet.
+        if self.build.is_some() && v["op"].as_str() != Some("build") {
+            return Err(Self::build_open(v["op"].as_str()));
+        }
         // Provisional (#493): while a batch is open, only reads and `batch` run: every other request may change the source, the
         // snapshot or the revision the batch was begun at (an allow-list, so that a new operation is refused until it is judged).
         if self.batch.is_some()
@@ -2909,25 +3051,7 @@ impl EngineSession {
                 } else {
                     Request::from_value(v)?
                 };
-                if let Request::Import { graph, .. } = &request {
-                    if self.import_over_cap(graph).is_some() {
-                        return Err("tooLarge".into());
-                    }
-                }
-                let mut answer = if defer {
-                    self.import_deferred(request, with_scene)?
-                } else {
-                    self.apply(handle(request), with_scene)?
-                };
-                self.content = Default::default();
-                self.log.clear();
-                self.kept.clear();
-                self.partial = None;
-                self.add_import_counts(&mut answer);
-                if let Some(next) = next_mark {
-                    self.next_mark = self.next_mark.max(next);
-                }
-                Ok(answer)
+                self.import_request(request, defer, next_mark, with_scene)
             }
             // Provisional (ADR 0023, R1): set, unset or clear properties of nodes and edges, as one change.
             Some("payload") => {
@@ -2939,6 +3063,7 @@ impl EngineSession {
                 Ok(answer)
             }
             Some("batch") => self.batch_op(v, with_scene),
+            Some("build") => self.build_op(v, with_scene),
             Some("patch") => {
                 let mut answer = self.edit(v, with_scene)?;
                 self.structure_changed(&v["patch"]);
@@ -3217,6 +3342,10 @@ impl EngineSession {
         self.batch
             .as_ref()
             .map_or(0, crate::batch::Batch::heap_bytes)
+            + self
+                .build
+                .as_ref()
+                .map_or(0, crate::build::Build::heap_bytes)
     }
 
     /// `heap_estimate` made again from the session's parts, whatever was kept (tests).
@@ -3302,20 +3431,29 @@ impl EngineSession {
     fn memory(&self) -> Value {
         use crate::memory;
         let mut parts = serde_json::Map::new();
+        // Provisional (#766): the same bytes by what they hold. Every part below goes into exactly one category, so the categories
+        // add up to `total`; the graphs are split (`memory::Split`), the other parts are whole.
+        let mut by = memory::Split::default();
+        let (mut adjacency, mut indexes, mut layout_state, mut caches) =
+            (0usize, 0usize, 0usize, 0usize);
+        let mut other = 0usize;
         let mut nodes = 0usize;
         if let Some(s) = self.snapshot.as_ref() {
             let source = s.source_graph.as_deref().unwrap_or(&s.graph);
             nodes = s.whole_node_count();
-            parts.insert("sourceGraph".into(), json!(memory::graph(source)));
+            let split = memory::graph_split_beside(source, None);
+            by.add(split);
+            parts.insert("sourceGraph".into(), json!(split.total()));
             // Provisional (#349): the whole graph of a bounded import, beside the selection the view is derived from.
             if let Some(full) = &s.full_graph {
-                parts.insert(
-                    "fullGraph".into(),
-                    json!(memory::source_graph_beside(full, s.source_graph.as_ref())),
-                );
+                let split = memory::source_graph_split(full, s.source_graph.as_ref());
+                by.add(split);
+                parts.insert("fullGraph".into(), json!(split.total()));
             }
             if s.source_graph.is_some() {
-                parts.insert("viewGraph".into(), json!(memory::graph(&s.graph)));
+                let split = memory::graph_split_beside(&s.graph, None);
+                by.add(split);
+                parts.insert("viewGraph".into(), json!(split.total()));
             }
             if let Some(structure) = &s.structure {
                 let shared = s
@@ -3323,17 +3461,18 @@ impl EngineSession {
                     .as_ref()
                     .is_some_and(|src| std::sync::Arc::ptr_eq(src, &structure.view));
                 if !shared {
-                    parts.insert(
-                        "structureView".into(),
-                        json!(memory::graph_beside(&structure.view, Some(source))),
-                    );
+                    let split = memory::graph_split_beside(&structure.view, Some(source));
+                    by.add(split);
+                    parts.insert("structureView".into(), json!(split.total()));
                 }
-                parts.insert(
-                    "structureIndex".into(),
-                    json!(memory::index(&structure.index)),
-                );
+                let (table, vectors) = memory::index_split(&structure.index);
+                indexes += table;
+                adjacency += vectors;
+                parts.insert("structureIndex".into(), json!(table + vectors));
                 if let Some(cache) = &structure.cache {
-                    parts.insert("patchCache".into(), json!(memory::patch_cache(cache)));
+                    let bytes = memory::patch_cache(cache);
+                    caches += bytes;
+                    parts.insert("patchCache".into(), json!(bytes));
                 }
                 if let Some(base) = &structure.base {
                     let shared = s
@@ -3341,27 +3480,35 @@ impl EngineSession {
                         .as_ref()
                         .is_some_and(|src| std::sync::Arc::ptr_eq(src, &base.view));
                     let view = if shared {
-                        0
+                        memory::Split::default()
                     } else {
-                        memory::graph_beside(&base.view, Some(source))
+                        memory::graph_split_beside(&base.view, Some(source))
                     };
+                    by.add(view);
+                    let (table, vectors) = memory::index_split(&base.index);
+                    indexes += table;
+                    adjacency += vectors;
                     parts.insert(
                         "structureBase".into(),
-                        json!(view + memory::index(&base.index)),
+                        json!(view.total() + table + vectors),
                     );
                 }
             }
-            parts.insert("boxes".into(), json!(memory::boxes(&s.boxes)));
-            parts.insert(
-                "routes".into(),
-                json!(memory::routes(&s.routes, s.routes.capacity())),
-            );
-            parts.insert("layeredPlans".into(), json!(memory::layered_plans(s)));
-            parts.insert("snapshotRest".into(), json!(memory::snapshot_rest(s)));
+            let boxes = memory::boxes(&s.boxes);
+            let routes = memory::routes(&s.routes, s.routes.capacity());
+            let plans = memory::layered_plans(s);
+            let rest = memory::snapshot_rest(s);
+            layout_state += boxes + routes + plans + rest;
+            parts.insert("boxes".into(), json!(boxes));
+            parts.insert("routes".into(), json!(routes));
+            parts.insert("layeredPlans".into(), json!(plans));
+            parts.insert("snapshotRest".into(), json!(rest));
         }
         // The record of a scope session (#583): the stubs and boundary entries, JSON values; not counted before.
         if let Some(partial) = &self.partial {
-            parts.insert("partialScope".into(), json!(memory::partial(partial)));
+            let bytes = memory::partial(partial);
+            other += bytes;
+            parts.insert("partialScope".into(), json!(bytes));
         }
         // The whole graph a pending first layout holds beside the placeholder's (#583: none since the import lets it go).
         if let Some(whole) = self
@@ -3370,37 +3517,61 @@ impl EngineSession {
             .and_then(|p| p.initial.as_ref())
             .and_then(|i| i.prepared.held_whole())
         {
-            parts.insert("pendingImport".into(), json!(memory::graph(whole)));
+            let split = memory::graph_split_beside(whole, None);
+            by.add(split);
+            parts.insert("pendingImport".into(), json!(split.total()));
         }
-        parts.insert("content".into(), json!(self.content.heap_bytes()));
-        parts.insert("changeLog".into(), json!(self.log.heap_estimate()));
+        let content = self.content.heap_bytes();
+        let change_log = self.log.heap_estimate();
+        parts.insert("content".into(), json!(content));
+        parts.insert("changeLog".into(), json!(change_log));
         if let Some(ids) = &self.graph_ids {
-            parts.insert("contentIds".into(), json!(ids.heap_bytes()));
+            let bytes = ids.heap_bytes();
+            indexes += bytes;
+            parts.insert("contentIds".into(), json!(bytes));
         }
-        parts.insert(
-            "columns".into(),
-            json!(self.columns.as_ref().map_or(0, memory::columns)),
-        );
-        parts.insert("overview".into(), json!(self.overview.heap_estimate()));
+        let columns = self.columns.as_ref().map_or(0, memory::columns);
+        let overview = self.overview.heap_estimate();
+        layout_state += columns + overview;
+        parts.insert("columns".into(), json!(columns));
+        parts.insert("overview".into(), json!(overview));
         // The kept query index (built by the first `find` or `neighbourhood`; #583), whole: what this session's store holds, also
         // when its published revision holds the same index (readers build into the revision, the writer takes it over, and the
         // `Arc` counts then say "shared", which the unshared figure read as "not ours": the part was missing, +55 B per element).
         // The structure's own index (`structureIndex`) is another object, counted apart.
         let query = self.query_cache.heap_bytes();
         if query > 0 {
+            caches += query;
             parts.insert("queryCache".into(), json!(query));
         }
-        parts.insert("kept".into(), json!(self.kept_estimate()));
+        let kept = self.kept_estimate();
+        layout_state += kept;
+        parts.insert("kept".into(), json!(kept));
         // Provisional (#509): the open batch's overlay; left out while no batch is open.
         if self.batch.is_some() {
-            parts.insert("batch".into(), json!(self.batch_heap()));
+            let bytes = self.batch_heap();
+            other += bytes;
+            parts.insert("batch".into(), json!(bytes));
         }
         if let Some(pending) = &self.pending {
-            parts.insert("pendingLayout".into(), json!(pending.heap_estimate()));
+            let bytes = pending.heap_estimate();
+            layout_state += bytes;
+            parts.insert("pendingLayout".into(), json!(bytes));
         }
         let total: u64 = parts.values().filter_map(Value::as_u64).sum();
         let mut answer = json!({"ok": true, "estimated": true, "parts": parts, "total": total, "nodes": nodes,
             "perNode": if nodes == 0 { 0 } else { total / nodes as u64 }});
+        // Provisional (#766): `total` by what the bytes hold, beside `parts` (not in it), so `parts` and `total` are what they were.
+        // `ids`: the id strings of nodes and edges; `idCopies`: `parentId`, `source` and `target`, which name another element by a
+        // copy of its id; `kindsAndLabels`; `records`: the node and edge structs; `adjacency`: the parent, container and edge-end
+        // vectors of the structure's index; `indexes`: id lookups; `layoutState`: boxes, routes, plans, columns, overview, kept
+        // revisions and a pending layout; `changeLog`; `caches`: the query index and the patch cache; `content`: properties;
+        // `other`: ports, buses and memberships, the scope record and a batch. The categories add up to `total`.
+        answer["breakdown"] = json!({
+            "ids": by.ids, "idCopies": by.id_copies, "kindsAndLabels": by.kinds_and_labels, "records": by.records,
+            "adjacency": adjacency, "indexes": indexes, "layoutState": layout_state, "changeLog": change_log,
+            "caches": caches, "content": content, "other": other + by.other,
+        });
         // Provisional (ADR 0049 section 3): the payload apart, in the portable model (not the heap: `parts.content` is that, and
         // already in `total`), for a session that loads it on demand.
         if let Some(payload) = self.content.payload_stats() {

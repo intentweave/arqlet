@@ -167,6 +167,28 @@ export interface SessionMemory {
   nodes: number;
   perNode: number;
   /**
+   * Provisional (#766): `total` by what the bytes hold, beside `parts` (not in it). The eleven figures add up to `total` to the
+   * byte. `ids`: the id strings of nodes and edges; `idCopies`: `parentId`, `source` and `target`, which name another element by a
+   * copy of its id; `kindsAndLabels`; `records`: the node and edge structs; `adjacency`: the parent, container and edge-end vectors
+   * of the structure's index; `indexes`: id lookups; `layoutState`: boxes, routes, plans, columns, overview, kept revisions and a
+   * pending layout; `changeLog`; `caches`: the query index and the patch cache; `content`: properties; `other`: ports, buses and
+   * memberships, the scope record and an open batch. Heap bytes as estimated, not RSS: it does not count the allocator's slack, the
+   * import's transient copies or pages the process keeps (`benchmarks/results/memory-breakdown-20261214.md`).
+   */
+  breakdown?: {
+    ids: number;
+    idCopies: number;
+    kindsAndLabels: number;
+    records: number;
+    adjacency: number;
+    indexes: number;
+    layoutState: number;
+    changeLog: number;
+    caches: number;
+    content: number;
+    other: number;
+  };
+  /**
    * Provisional (ADR 0049 section 3): the payload (properties of nodes and edges) of a session that loads it on demand, apart, in the
    * portable model (not the heap; `parts.content` is that and is already in `total`). `budget` and `evicted` (elements evicted since
    * the budget was set) only with a payload budget.
@@ -1167,6 +1189,28 @@ export interface Session {
    * carry the new `row`; a change also `from`, the hash the base held; a remove carries the base's hash.
    */
   diffRows(init: RowPageRequest & {base: {rows: RowKey[]; hashVersion: 1} | null}): Promise<RowPage<RowDiff> | {ok: false; error?: string}>;
+  /**
+   * Provisional (#588, ADR 0045 I1 and I3): the build buffer of a resident session, a bulk load in batches that ends in the first
+   * revision, as `import` of the same graph (nodes and edges in id order) makes it. While it is open, every other request is refused,
+   * reads included. A session sealed this way cannot be recovered (the batches are not kept).
+   */
+  build: {
+    /**
+     * Opens the buffer; `budget.bytes` is its cap in the portable model of the byte cap (#590); without it the buffer is bounded only by
+     * the session's own cap, at `seal`. The answer's `build.buildId` is carried by every later request of this build by the session
+     * (`buildId` in an argument overrides it); a request of an earlier build is refused (`Stale build id`).
+     */
+    begin(init?: {budget?: {bytes: number}}): Promise<BuildAnswer>;
+    /**
+     * One batch, all of it or nothing. `seq` counts the batches from 0 without gaps: a repeated number with the same counts is
+     * taken once (`build.duplicate`), a later one is refused (`sequenceGap`), a batch over the budget too (`tooLarge`, `scope: 'build'`).
+     * Edge ends and parents may arrive in a later batch; an edge with no target is left out at the seal, as `import` does.
+     */
+    append(batch: BuildBatch): Promise<BuildAnswer | {ok: false; error: string; expected?: number; got?: number; cap?: number; held?: number; wanted?: number; bytes?: number; scope?: 'build'}>;
+    /** Checks the whole graph, makes the first revision and closes the buffer; a seal that is refused (for its request or for the graph) leaves the buffer open and the session as it was; only `abort` clears it. */
+    seal(init: {limit: number; options?: Record<string, unknown>; layout?: 'defer' | 'now'; scene?: boolean}): Promise<SessionResult & {build?: {sealed: true; batches: number; nodes: number; edges: number; bytes: number}}>;
+    abort(): Promise<{ok: true; build: {aborted: true; batches: number; nodes: number; edges: number}} | {ok: false; error?: string}>;
+  };
   /** Provisional (ADR 0023, R2): the change groups after `sequence`, or `resync` when the log no longer has them. */
   changesSince(sequence: number): Promise<{ok: true; sequence: number; changes?: Array<ChangeGroup & {sequence: number}>; resync?: true} | {ok: false; error?: string}>;
   /**
@@ -1610,6 +1654,19 @@ export interface QueryProgress {
   estimate?: {kind: 'blocks' | 'rows'; value: number; bound: 'atLeast'; exact: false};
 }
 
+
+/** Provisional (#588): one batch of the build buffer. */
+export interface BuildBatch {
+  seq: number;
+  buildId?: number;
+  nodes?: Array<{id: string; kind: string; label: string; parentId: string | null; shape?: string}>;
+  edges?: Array<{id: string; kind: string; source: string; target: string | null; weight?: number}>;
+  /** Properties by entity id; a later batch's value of a key wins. */
+  payload?: {nodes?: Record<string, Record<string, unknown>>; edges?: Record<string, Record<string, unknown>>};
+}
+export type BuildAnswer =
+  | {ok: true; build: {open: true; buildId: number; next: number; nodes: number; edges: number; bytes: number; cap?: number; duplicate?: true}}
+  | {ok: false; error?: string};
 
 /** Provisional (#592): the request fields of `exportRows` and `diffRows`. */
 export interface RowPageRequest {
