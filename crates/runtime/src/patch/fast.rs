@@ -16,6 +16,7 @@ use arqlet_layout::overview::COMMUNITY_PREFIX;
 use arqlet_model::ids::Table;
 use arqlet_model::{
     Edge, Graph, GraphIndex, GraphPatch, Node, NodeLookup, PatchCache, Snapshot, ViewStructure,
+    Whole,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -145,7 +146,7 @@ pub(crate) fn unshared(snapshot: &Snapshot, cache_holds: usize) -> bool {
     if super::incremental::base_of(snapshot).is_none()
         || kept.base.is_some()
         || !kept.partial.is_empty()
-        || !Arc::ptr_eq(&kept.source, source)
+        || !Arc::ptr_eq(kept.source.flat(), source)
         || Arc::strong_count(kept) != 1
         || Arc::strong_count(&kept.index) != 1
         || Arc::weak_count(kept) != 0
@@ -309,7 +310,7 @@ impl Detached {
             // Excluded above.
             NodeLookup::Owned(_) => Table::default(),
         };
-        let separate = !Arc::ptr_eq(&view, &source);
+        let separate = !Arc::ptr_eq(&view, source.flat());
         drop(source);
         let mut view_arc = separate.then_some(view);
         let mut source_arc = snapshot.source_graph.take();
@@ -376,7 +377,7 @@ impl Detached {
         };
         let unwrap =
             |arc: Arc<Graph>| Arc::try_unwrap(arc).unwrap_or_else(|shared| (*shared).clone());
-        let separate = !Arc::ptr_eq(&view, &s_source);
+        let separate = !Arc::ptr_eq(&view, s_source.flat());
         drop(s_source);
         let view = if separate {
             let mut view = unwrap(view);
@@ -441,7 +442,7 @@ impl Detached {
             ends,
         };
         let structure = Arc::new(ViewStructure {
-            source: source.clone(),
+            source: Whole::Flat(source.clone()),
             key,
             view,
             validated,

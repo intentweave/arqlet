@@ -465,7 +465,7 @@ fn patch_with(
                 .as_ref()
                 .zip(snapshot.source_graph.as_ref())
                 .is_some_and(|(kept, source)| {
-                    Arc::ptr_eq(&kept.source, source) && kept.source_validated
+                    Arc::ptr_eq(kept.source.flat(), source) && kept.source_validated
                 });
         if checked {
             graph.memberships.validate()?;
@@ -1062,7 +1062,7 @@ fn stage_with(
     };
     let (source, omitted, removed, structure, edges_dropped, delta) = match fast {
         Some(done) => (
-            done.source,
+            done.source.flat().clone(),
             done.omitted,
             done.removed.into_iter().collect::<BTreeSet<String>>(),
             Some(done.structure),

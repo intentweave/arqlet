@@ -20,7 +20,7 @@ use arqlet_layout::overview::{
     container_clusters, Budget, Container, ContainerClusters, ContainerOutcome, COMMUNITY_PREFIX,
 };
 use arqlet_model::{
-    Edge, EdgeChange, Graph, GraphIndex, GraphPatch, Node, Snapshot, ViewStructure,
+    Edge, EdgeChange, Graph, GraphIndex, GraphPatch, Node, Snapshot, ViewStructure, Whole,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -60,7 +60,7 @@ const NONE: usize = usize::MAX;
 
 /// What a patch made of the source graph.
 pub(crate) struct Applied {
-    pub source: Arc<Graph>,
+    pub source: Whole,
     pub omitted: usize,
     /// The ids of the removed nodes.
     pub removed: Vec<String>,
@@ -93,7 +93,7 @@ pub(crate) fn base_of(snapshot: &Snapshot) -> Option<Arc<ViewStructure>> {
     let source = snapshot.source_graph.as_ref()?;
     let kept = snapshot.structure.as_ref()?;
     let options = &snapshot.options;
-    if !Arc::ptr_eq(&kept.source, source)
+    if !Arc::ptr_eq(kept.source.flat(), source)
         || !kept.source_validated
         || kept.key != crate::structure_key(options)
         || !options.groups.is_empty()
@@ -129,7 +129,7 @@ pub(crate) fn apply(
     base: &Arc<ViewStructure>,
     patch: &GraphPatch,
 ) -> Result<Option<Applied>, String> {
-    let s: &Graph = &base.source;
+    let s: &Graph = base.source.flat();
     let idx: &GraphIndex = &base.index;
     let real_old = s.nodes.len();
     let edges_old = s.edges.len();
@@ -372,7 +372,7 @@ pub(crate) fn apply(
         && changes.ends.is_empty()
         && changes.links.is_empty()
         && !touches_memberships
-        && Arc::ptr_eq(&structure.view, &structure.source);
+        && Arc::ptr_eq(&structure.view, structure.source.flat());
     let delta = plain.then(|| {
         let first_new = |p: &Node| match p.parent_id.as_deref().and_then(|id| idx.node.get(id)) {
             // A parent of the source that was not a container becomes one; a new parent is a new container.
@@ -584,7 +584,7 @@ fn restructure(
     stays: &dyn Fn(&str) -> bool,
 ) -> Result<Option<Arc<ViewStructure>>, String> {
     phases::lap("r.begin");
-    let s: &Graph = &base.source;
+    let s: &Graph = base.source.flat();
     let idx: &GraphIndex = &base.index;
     let real_old = s.nodes.len();
     let added = patch.nodes.len();
@@ -1136,7 +1136,7 @@ fn restructure(
     };
     phases::lap("r.view_lookup");
     Ok(Some(Arc::new(ViewStructure {
-        source,
+        source: Whole::Flat(source),
         key: base.key.clone(),
         view,
         validated: true,
@@ -1251,7 +1251,7 @@ pub(crate) mod tests {
     pub(crate) fn assert_structure_is_whole(s: &arqlet_model::Snapshot) {
         let kept = s.structure.as_ref().expect("a structure is kept");
         let source = s.source_graph.as_ref().unwrap();
-        assert!(Arc::ptr_eq(&kept.source, source));
+        assert!(Arc::ptr_eq(kept.source.flat(), source));
         let base = kept.base.as_ref().unwrap_or(kept);
         let mut o = s.options.clone();
         o.partial.clear();
@@ -1315,12 +1315,15 @@ pub(crate) mod tests {
     fn a_patch_without_new_edges_shares_the_edge_list() {
         let s = start();
         let base = base_of(&s).expect("a base");
-        let kept = base.source.edges.clone();
+        let kept = base.source.flat().edges.clone();
         let applied = apply(&s, &base, &patch_of(symbols("d0/f0", "ps", 3, 0)))
             .unwrap()
             .expect("applied");
-        assert_eq!(applied.source.nodes.len(), base.source.nodes.len() + 3);
-        assert!(applied.source.edges.ptr_eq(&kept));
+        assert_eq!(
+            applied.source.flat().nodes.len(),
+            base.source.flat().nodes.len() + 3
+        );
+        assert!(applied.source.flat().edges.ptr_eq(&kept));
         let applied = apply(
             &s,
             &base,
@@ -1328,7 +1331,7 @@ pub(crate) mod tests {
         )
         .unwrap()
         .expect("applied");
-        assert!(applied.source.edges.ptr_eq(&kept));
+        assert!(applied.source.flat().edges.ptr_eq(&kept));
     }
 
     /// #521: a patch that adds, changes or removes edges only does not copy the node list a revision still holds (the list is
@@ -1337,15 +1340,15 @@ pub(crate) mod tests {
     fn an_edge_only_patch_shares_the_node_list() {
         let s = start();
         let base = base_of(&s).expect("a base");
-        let kept = base.source.nodes.clone();
+        let kept = base.source.flat().nodes.clone();
         for patch in [
             json!({"edges": [{"id": "x521", "kind": "c", "source": "d0/f0", "target": "d0/f0/s1"}]}),
-            json!({"removeEdges": [base.source.edges[0].id.clone()]}),
+            json!({"removeEdges": [base.source.flat().edges[0].id.clone()]}),
         ] {
             let applied = apply(&s, &base, &patch_of(patch))
                 .unwrap()
                 .expect("applied");
-            assert!(applied.source.nodes.ptr_eq(&kept));
+            assert!(applied.source.flat().nodes.ptr_eq(&kept));
         }
     }
 

@@ -80,3 +80,24 @@ Slices, each with its acceptance check:
 3. **The chunk size of the unbounded edge list** is chosen by a sweep of K, measured before slice 4, not kept at 1,024 by assumption.
 4. **Removal uses tombstones first**, so a removal stays O(change); compaction (renumbering) comes later, behind its own measurement.
 5. **The goal of #521 is deferred writes first.** `layout: now` on a view with communities follows afterwards.
+
+## As built: slices 0 and 1 (the reader count) and slice 2 (the source as `Whole`), 2026-12-14
+
+Counts are at the head of `source-split-0053` (non-test code under `crates`; `examples` and tests left out). Reproduce with the commands.
+
+**What the unbounded source is.** Three holders: `ViewStructure.source` (and `Applied.source`, `fast::Done`), the shared graph the structure is valid for; `Snapshot.source_graph` (`Option<Arc<Graph>>`, the field serialized with a snapshot); and the lent/flat forms behind `Snapshot::whole*`.
+
+| Reader group | Count | Command |
+|---|---|---|
+| `ViewStructure.source` / `Applied.source` (all now `.flat()`) | 18 | `grep -rnE --include='*.rs' '\.source\.flat\(\)' crates \| grep -v tests` |
+| `Snapshot.source_graph` | 157 in 27 files | `grep -rnE --include='*.rs' '\bsource_graph\b' crates \| grep -vE 'tests/\|_tests.rs\|examples/'` |
+| `whole_arc`, `whole_graph`, `whole`, `whole_ref` (already read the chunked whole of a bounded session) | 50 | `grep -rnE --include='*.rs' 'whole_arc\(\)\|whole_graph\(\)\|\.whole\(\)\|whole_ref\(\)' crates \| grep -vE 'tests/\|_tests.rs\|examples/'` |
+| `ViewStructure.view` | not moved: the view stays a flat `Graph` in this slice | `grep -rnE --include='*.rs' 'structure\.view\|\.view\b' crates/runtime/src` |
+
+Classification of the `source_graph` readers, by file, from the call site (not every site was proven; the move in the next slice checks each):
+
+- **Needs the flat `Graph`** (hands `&Graph` to layout, routing, scene, view, projection or the patch path): `runtime/src/lib.rs` (29), `patch.rs` (14), `patch/incremental.rs` (8), `patch/fast.rs` (4), `views.rs` (4), `filter.rs` (4), `estimate.rs` (3), `bookmark.rs` (4), `history.rs` (3), `port_edit.rs` (2), `settle.rs`, `reproduce.rs`, `scene/src/scene.rs` (6), `scene/src/open_ends.rs`, `layout/src/lib.rs` (one struct literal). `engine_session.rs` (44) and `protocol.rs` (7) store, compare or ship the `Arc` and hand it to the groups above.
+- **Can read through `GraphRead`** (by id, by position or by scan; no slice needed): `query.rs` (3, plus 13 `whole*`), `trace.rs` (2), `find.rs` (1), `cap.rs` (2), `peek.rs` (1), `diff.rs`, `reads.rs`, `memory.rs` (counts only), `lens_render.rs` (5 `whole_graph`; to be checked: it may feed the view). `details` reads through `whole()` already.
+- **Neither** (identity or digest only): `find.rs` and `protocol.rs` digest lines, `binary.rs` and `model/src/lib.rs` (the field and `inherit_bounds`).
+
+Slice 2 as built: `ViewStructure.source` and `Applied.source` are `Whole` (always `Whole::Flat(Arc<Graph>)`: no chunked source is made yet); the 18 readers call `.flat()`, which for `Whole::Flat` is the held `Arc`. `Snapshot.source_graph` stays `Arc<Graph>` (serialized form; moving it is slice 3 together with the node-writing patch). `Staged.source` stays `Arc<Graph>`. No behaviour change.

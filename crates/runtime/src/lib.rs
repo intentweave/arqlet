@@ -795,7 +795,7 @@ pub(crate) fn structure_of_parts(
     let wanted = if derive { &options.partial } else { &none };
     let mut base = None;
     if let Some(kept) = kept_structure
-        .filter(|kept| std::sync::Arc::ptr_eq(&kept.source, source) && kept.key == key)
+        .filter(|kept| std::sync::Arc::ptr_eq(kept.source.flat(), source) && kept.key == key)
     {
         if kept.partial == *wanted {
             return Ok((kept.view.clone(), Some(kept.clone()), kept.validated));
@@ -822,13 +822,13 @@ pub(crate) fn structure_of_parts(
                 std::borrow::Cow::Owned(view) => std::sync::Arc::new(view),
             };
             std::sync::Arc::new(ViewStructure {
-                source: source.clone(),
+                source: arqlet_model::Whole::Flat(source.clone()),
                 key,
                 index: std::sync::Arc::new(GraphIndex::of_shared(view.clone())),
                 view,
                 validated: false,
                 source_validated: kept_structure.is_some_and(|kept| {
-                    std::sync::Arc::ptr_eq(&kept.source, source) && kept.source_validated
+                    std::sync::Arc::ptr_eq(kept.source.flat(), source) && kept.source_validated
                 }),
                 partial: BTreeMap::new(),
                 base: None,
@@ -842,7 +842,7 @@ pub(crate) fn structure_of_parts(
     // The rests are made on the structure's view: the same graph `structured` makes with `partial`, and its index.
     let (view, index) = with_rests(&base, &options.partial)?;
     let kept = std::sync::Arc::new(ViewStructure {
-        source: source.clone(),
+        source: arqlet_model::Whole::Flat(source.clone()),
         key: base.key.clone(),
         index: std::sync::Arc::new(index),
         view: view.clone(),
@@ -2575,7 +2575,7 @@ fn finish_layout(
             let shown_in_part = !options.partial.is_empty() && !options.hidden.compacts();
             snapshot.structure = (!shown_in_part).then(|| {
                 std::sync::Arc::new(ViewStructure {
-                    source,
+                    source: arqlet_model::Whole::Flat(source),
                     key,
                     index,
                     view: shared,
