@@ -57,6 +57,7 @@ fn instructions() -> u64 {
     0
 }
 
+#[cfg(unix)]
 fn thread_cpu_ns() -> u64 {
     #[repr(C)]
     struct Ts {
@@ -72,7 +73,12 @@ fn thread_cpu_ns() -> u64 {
     unsafe { clock_gettime(id, &mut t) };
     t.s as u64 * 1_000_000_000 + t.ns as u64
 }
+#[cfg(not(unix))]
+fn thread_cpu_ns() -> u64 {
+    0
+}
 
+#[cfg(unix)]
 fn load() -> f64 {
     extern "C" {
         fn getloadavg(a: *mut f64, n: i32) -> i32;
@@ -80,6 +86,10 @@ fn load() -> f64 {
     let mut a = [0f64; 3];
     unsafe { getloadavg(a.as_mut_ptr(), 3) };
     a[0]
+}
+#[cfg(not(unix))]
+fn load() -> f64 {
+    0.0
 }
 
 /// (instructions, cpu ns) of one run of `f`, median of `reps` for each.
