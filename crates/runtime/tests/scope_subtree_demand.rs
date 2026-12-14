@@ -182,7 +182,7 @@ fn without_the_announcement_the_demand_is_by_level() {
     );
     assert_eq!(
         b["demand"]["blocks"],
-        json!([{"on": "subtree", "root": "app"}])
+        json!([{"on": "subtree", "root": "app", "limit": 10000}])
     );
     let c = t.run_value(
         &json!({"op": "openScope", "open": true, "scope": scope("app", Some(2)), "revision": 7,
@@ -190,7 +190,7 @@ fn without_the_announcement_the_demand_is_by_level() {
     );
     assert_eq!(
         c["demand"]["blocks"],
-        json!([{"on": "subtree", "root": "app", "depth": 2}])
+        json!([{"on": "subtree", "root": "app", "depth": 2, "limit": 10000}])
     );
     // A host that only answers level blocks to an announced demand is not served: the demand does not change.
     let _ = g;
@@ -256,34 +256,114 @@ fn an_incomplete_subtree_block_is_a_block_mismatch() {
     }
 }
 
-/// A block with fewer levels than asked for leaves the deeper levels to a further demand: no wrong members.
+fn refused_with(g: &Value, scope: Value, cut: &dyn Fn(&mut Value)) -> (String, Value) {
+    let mut s = EngineSession::default();
+    let request = json!({"op": "openScope", "open": true, "scope": scope, "revision": 7});
+    let (a, _) = serve(&mut s, request, g, true, &|b| cut(first_subtree(b)));
+    (a["error"].as_str().unwrap_or("").to_string(), a)
+}
+
+fn block_of(g: &Value, demand: Value) -> Value {
+    call(json!({"op": "referenceBlocks", "graph": g, "revision": 7, "demands": [demand]}))["blocks"]
+        [0]
+    .clone()
+}
+
+/// Each answered block is tied to a demand: another root, a shallower or a deeper block, a depth the block lies about.
 #[test]
-fn a_shallower_block_is_asked_again_below() {
-    let g = chain(6);
-    let (s1, a1, _) = open(&g, &scope("n0", None), false);
-    let mut s2 = EngineSession::default();
+fn a_block_that_answers_no_demand_is_a_block_mismatch() {
+    let g = graph();
+    let other = block_of(&g, json!({"on": "subtree", "root": "mod1"}));
+    let shallow = block_of(&g, json!({"on": "subtree", "root": "app", "depth": 1}));
+    let deep = block_of(&g, json!({"on": "subtree", "root": "app"}));
+    let cases: [(&str, Value, Option<u64>, &Value); 3] = [
+        ("another root", scope("app", None), None, &other),
+        ("a shallower block", scope("app", None), None, &shallow),
+        ("a deeper block", scope("app", Some(1)), Some(1), &deep),
+    ];
+    for (what, scope, _, answer) in cases {
+        let (error, a) = refused_with(&g, scope, &|b| *b = answer.clone());
+        assert_eq!(error, "blockMismatch", "{what}: {a}");
+    }
+    // The block of the right root and depth is answered along with a stray one: the stray one is refused too.
+    let mut s = EngineSession::default();
     let request =
-        json!({"op": "openScope", "open": true, "scope": scope("n0", None), "revision": 7});
-    let (a2, rounds) = serve(&mut s2, request, &g, true, &|b| {
-        // The host answers two levels at most.
-        let n = first_subtree(b);
-        if n["root"] == "n0" {
-            *b = vec![call(
-                json!({"op": "referenceBlocks", "graph": chain(6), "revision": 7,
-                "demands": [{"on": "subtree", "root": "n0", "depth": 2}]}),
-            )["blocks"][0]
-                .clone()];
-        } else {
-            let r = n["root"].clone();
-            *b = vec![call(
-                json!({"op": "referenceBlocks", "graph": chain(6), "revision": 7,
-                "demands": [{"on": "subtree", "root": r, "depth": 2}]}),
-            )["blocks"][0]
-                .clone()];
-        }
-    });
-    assert!(rounds > 1);
-    assert_same(&mut (s1, a1), &mut (s2, a2), "shallow");
+        json!({"op": "openScope", "open": true, "scope": scope("app", None), "revision": 7});
+    let (a, _) = serve(&mut s, request, &g, true, &|b| b.push(other.clone()));
+    assert_eq!(a["error"], "blockMismatch", "{a}");
+}
+
+/// What a block says of its own shape is checked: extra ids, a depth it lies about, a child of another parent, a parent cycle.
+#[test]
+fn a_subtree_block_that_lies_about_its_shape_is_refused() {
+    let g = graph();
+    let cases: [(&str, Value, &dyn Fn(&mut Value)); 5] = [
+        ("an extra id", scope("app", None), &|b| {
+            b["ids"].as_array_mut().unwrap().push(json!("x"))
+        }),
+        ("a depth it lies about", scope("app", Some(2)), &|b| {
+            b["depth"] = json!(1)
+        }),
+        ("a child of another parent", scope("app", None), &|b| {
+            for n in b["nodes"].as_array_mut().unwrap() {
+                if n["id"] == "f3" {
+                    n["parentId"] = json!("mod1");
+                }
+            }
+        }),
+        ("a parent cycle", scope("app", None), &|b| {
+            for n in b["nodes"].as_array_mut().unwrap() {
+                if n["id"] == "app" {
+                    n["parentId"] = json!("mod1");
+                }
+            }
+        }),
+        ("the root unnamed", scope("app", None), &|b| {
+            b["root"] = json!("mod2");
+        }),
+    ];
+    for (what, scope, cut) in cases {
+        let (error, a) = refused_with(&g, scope, cut);
+        assert_eq!(error, "blockMismatch", "{what}: {a}");
+    }
+}
+
+/// The demand carries the most ids a block may have (the budget's nodes); a host over it says so, and a block over it that the
+/// host answers anyway is refused by the engine with the cap's own refusal. Nothing is applied.
+#[test]
+fn a_subtree_block_is_bounded_by_the_demands_limit() {
+    let g = graph();
+    let mut s = EngineSession::default();
+    let request = json!({"op": "openScope", "open": true, "scope": scope("app", None), "revision": 7,
+        "budget": {"nodes": 3}, "subtreeBlocks": true});
+    let demand = s.run_value(&request);
+    assert_eq!(demand["error"], "demand", "{demand}");
+    assert_eq!(demand["demand"]["blocks"][0]["limit"], 3);
+    // The reference host honours the limit.
+    let answer = call(
+        json!({"op": "referenceBlocks", "graph": g, "revision": 7, "demands": demand["demand"]["blocks"]}),
+    );
+    assert_eq!(answer["error"], "tooLarge", "{answer}");
+    // A host that does not is refused by the engine.
+    let mut unbounded = demand["demand"]["blocks"].clone();
+    unbounded[0].as_object_mut().unwrap().remove("limit");
+    let blocks =
+        call(json!({"op": "referenceBlocks", "graph": g, "revision": 7, "demands": unbounded}))
+            ["blocks"]
+            .clone();
+    let mut r = request.clone();
+    r["blocks"] = blocks;
+    r["round"] = json!(1);
+    let refused = s.run_value(&r);
+    assert_eq!(
+        (refused["ok"].clone(), refused["error"].clone()),
+        (json!(false), json!("budget")),
+        "{refused}"
+    );
+    // Without a bound the demand has no limit.
+    let mut t = EngineSession::default();
+    let free = t.run_value(&json!({"op": "openScope", "scope": scope("app", None), "revision": 7, "subtreeBlocks": true}));
+    assert!(free["demand"]["blocks"][0].get("limit").is_none(), "{free}");
 }
 
 #[test]

@@ -234,6 +234,18 @@ scenario('subtree blocks: a block that is stale or incomplete is refused and not
   }
 });
 
+scenario('subtree blocks: the demand carries the size bound and the adapter refuses a subtree over it', async world => {
+  const session = createSession(engine);
+  try {
+    const refused = await session.openScopeWith({kind: 'subtree', root: world.landmarks.deepRoot}, world.storeLoader(),
+      {revision: world.revision(), subtreeBlocks: true, budget: {nodes: 5}});
+    assert.equal(refused.ok, false);
+    assert.equal(refused.error, 'tooLarge', JSON.stringify(refused).slice(0, 200));
+    assert.equal(world.demands.at(-1).blocks[0].limit, 5);
+    assert.equal(await session.exportSnapshot(), null, 'nothing was applied');
+  } finally { await session.close(); }
+}, {layers: 19});
+
 scenario('subtree blocks: the adapter answers one recursive query for the subtree', async world => {
   const queries = [];
   const original = world.store.prepare.bind(world.store);

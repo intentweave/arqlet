@@ -720,6 +720,8 @@ struct Loaded {
     node_block: BTreeMap<String, usize>,
     /// Step 5b: what the blocks `on: "kind"` say of each kind.
     kinds: BTreeMap<String, KindSet>,
+    /// #765: the blocks `on: "subtree"` by `(root, depth)`, with the block's index and its number of ids.
+    subtrees: BTreeMap<(String, Option<u64>), (usize, usize)>,
 }
 
 /// The nodes of one kind that blocks `on: "kind"` list, with the host's count.
@@ -893,6 +895,12 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
         }
         if b.on == "subtree" {
             certify_subtree_block(i, b, &ids, &declared, &child_sets)?;
+            if let Some(root) = &b.root {
+                loaded
+                    .subtrees
+                    .entry((root.clone(), b.depth))
+                    .or_insert((i, ids.len()));
+            }
         }
         for (id, set) in child_sets {
             if let Some(known) = loaded.children.get(id) {
@@ -1481,13 +1489,51 @@ pub(crate) fn subtree_blocks_announced(v: &Value) -> bool {
     v["subtreeBlocks"].as_bool() == Some(true)
 }
 
+/// Provisional (#765): the subtree block for `(root, rest)` that the traversal reads, marked as matched; it must not be over the cap.
+/// The block of another root or another depth than the one demanded is never marked, and `unmatched_subtree` refuses it.
+pub(crate) fn match_subtree(
+    loaded: &Loaded,
+    id: &str,
+    rest: Option<usize>,
+    matched: &mut BTreeSet<(String, Option<u64>)>,
+    cap: &Cap,
+) -> Result<(), Value> {
+    let key = (id.to_string(), rest.map(|k| k as u64));
+    if let Some((_, size)) = loaded.subtrees.get(&key) {
+        cap.check(*size)?;
+        matched.insert(key);
+    }
+    Ok(())
+}
+
+/// Provisional (#765): a block `on: "subtree"` that answers no demand of this traversal is `blockMismatch` (not ignored, so a host
+/// cannot keep the engine asking until `maxRounds` with answers for something else).
+pub(crate) fn unmatched_subtree(
+    loaded: &Loaded,
+    matched: &BTreeSet<(String, Option<u64>)>,
+) -> Result<(), Value> {
+    match loaded.subtrees.iter().find(|(k, _)| !matched.contains(*k)) {
+        None => Ok(()),
+        Some(((root, depth), (index, _))) => Err(mismatch(
+            *index,
+            format!("the subtree block for root {root}, depth {depth:?} answers no demand"),
+        )),
+    }
+}
+
+/// The most ids a subtree block may have: the tightest bound the session knows.
+pub(crate) fn subtree_limit(cap: &Cap) -> Option<usize> {
+    [cap.view, cap.budget_nodes].into_iter().flatten().min()
+}
+
 /// Provisional (#765): the demand for the whole subtree below each of `roots` (`depth` levels below each; all when `None`), one
 /// block per root, in one round. Like the adjacency demand, over `max_demand` roots it loads nothing.
+/// `limit` (when the session has a view limit or a node budget) is the most ids a block may have; a host must not answer one over it.
 pub(crate) fn subtree_demand(
     roots: &[String],
     depth: Option<usize>,
     round: u64,
-    max_demand: usize,
+    (max_demand, limit): (usize, Option<usize>),
 ) -> Result<(), Value> {
     if roots.is_empty() {
         return Ok(());
@@ -1503,6 +1549,9 @@ pub(crate) fn subtree_demand(
             let mut b = json!({"on": "subtree", "root": r});
             if let Some(k) = depth {
                 b["depth"] = json!(k);
+            }
+            if let Some(l) = limit {
+                b["limit"] = json!(l);
             }
             b
         })
@@ -1695,6 +1744,7 @@ fn resolve_subtree(
     let mut depth: BTreeMap<String, usize> = BTreeMap::from([(scope.root.clone(), 0)]);
     let mut frontier: Vec<String> = vec![scope.root.clone()];
     let mut d = 0usize;
+    let mut matched = BTreeSet::new();
     loop {
         if d == 0 && loaded.missing.contains(&scope.root) {
             return Err(refusal(
@@ -1709,7 +1759,11 @@ fn resolve_subtree(
             .collect();
         if subtree_blocks {
             let rest = scope.depth.map(|k| k - d);
-            subtree_demand(&missing, rest, round, max_demand)?;
+            for id in &frontier {
+                match_subtree(loaded, id, rest, &mut matched, cap)?;
+            }
+            unmatched_subtree(loaded, &matched)?;
+            subtree_demand(&missing, rest, round, (max_demand, subtree_limit(cap)))?;
         } else {
             adjacency_demand(missing, true, round, max_demand)?;
         }
@@ -2191,6 +2245,21 @@ fn subtree_block(
         }
         frontier = next;
         level += 1;
+    }
+    // A host must not answer a block over the demand's `limit`: it says so instead (the engine would refuse the block anyway).
+    if let Some(limit) = d["limit"].as_u64() {
+        if ids.len() as u64 > limit {
+            let mut refused = refusal(
+                "tooLarge",
+                format!(
+                    "the subtree of {root} has {} nodes, over the limit of {limit}",
+                    ids.len()
+                ),
+            );
+            refused["size"] = json!(ids.len());
+            refused["limit"] = json!(limit);
+            return Err(refused);
+        }
     }
     let mut block = adjacency_block(graph, nodes, revision, &ids, true)?;
     block["on"] = json!("subtree");

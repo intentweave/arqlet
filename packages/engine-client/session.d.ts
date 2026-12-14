@@ -725,6 +725,11 @@ export interface ScopeSubtreeDemandBlock {
   on: 'subtree';
   root: string;
   depth?: number;
+  /**
+   * The most ids the block may have (the tighter of the view limit and the budget's nodes; absent: no bound). A host must not answer
+   * a block over it: it answers `{ok: false, error: 'tooLarge'}`; one that arrives anyway is refused (`viewLimit`, `budget`).
+   */
+  limit?: number;
 }
 
 /**
@@ -766,7 +771,9 @@ export interface ScopeInit {
   revision?: number | string;
   /**
    * Provisional (#765): the host answers blocks `on: 'subtree'`. The engine then demands a whole subtree (`depth` levels) in one round
-   * instead of one containment level a round; without it the demand is the level-by-level one, unchanged.
+   * instead of one containment level a round; without it the demand is the level-by-level one, unchanged. Send it on every request:
+   * the engine keeps nothing between them, so an `expandScope` without it demands level by level. A block must answer exactly the
+   * `root` and `depth` demanded (another is `blockMismatch`).
    */
   subtreeBlocks?: boolean;
   /** The revision the host knows to be current; another than the session's is refused as `stale`. */

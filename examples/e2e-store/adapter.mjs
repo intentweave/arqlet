@@ -71,6 +71,9 @@ const sortedIds = list => [...new Set(list)].sort(byteOrder);
 const nodeOf = r => ({id: r.id, kind: r.kind, label: r.label, parentId: r.parent, ...JSON.parse(r.properties)});
 const edgeOf = r => ({id: r.id, kind: r.kind, source: r.source, target: r.target, ...JSON.parse(r.properties)});
 
+/** A subtree over the demand's `limit` (#765): the call answers `{ok: false, error: 'tooLarge'}`. */
+class TooLarge extends Error {}
+
 /** @param {import('./store.mjs').GraphStore} store */
 export function createAdapter(store) {
   const all = (sql, ...args) => store.prepare(sql).all(...args);
@@ -116,6 +119,8 @@ export function createAdapter(store) {
     if (typeof d.root !== 'string') throw Error('a subtree demand names its root');
     if (d.depth !== undefined && !(Number.isInteger(d.depth) && d.depth >= 0)) throw Error(`depth must be a whole number, got ${JSON.stringify(d.depth)}`);
     const rows = d.depth === undefined ? all(SQL.subtree, d.root) : all(SQL.subtreeTo, d.root, d.depth);
+    // The demand's `limit` binds the host: a subtree over it is not answered (the engine would refuse the block, after it was loaded).
+    if (d.limit !== undefined && rows.length > d.limit) throw new TooLarge(`the subtree of ${d.root} has ${rows.length} nodes, over the limit of ${d.limit}`);
     const block = adjacency({ids: rows.map(r => r.id), children: true});
     return {...block, on: 'subtree', root: d.root, ...(d.depth === undefined ? {} : {depth: d.depth})};
   }
@@ -181,6 +186,7 @@ export function createAdapter(store) {
       if (revision !== undefined && revision !== current) return {ok: false, error: 'stale', storeRevision: current};
       return {ok: true, revision: current, ...work(current)};
     } catch (error) {
+      if (error instanceof TooLarge) return {ok: false, error: 'tooLarge', message: error.message};
       return {ok: false, error: `adapter: ${error.message}`};
     } finally {
       if (began) store.db.exec('COMMIT');
