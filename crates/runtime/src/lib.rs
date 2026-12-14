@@ -7805,6 +7805,7 @@ mod tests {
             edge_id: "e2".into(),
             source_port: Some("out".into()),
             target_port: None,
+            ..Default::default()
         });
         let snapshot = import_graph(graph, 10).unwrap();
         let bundled = configure_snapshot(

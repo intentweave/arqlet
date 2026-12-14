@@ -518,6 +518,7 @@ fn with_ports(
                     edge_id: edge_id.clone(),
                     source_port: None,
                     target_port: None,
+                    ..Default::default()
                 });
                 derived.edge_ports.len() - 1
             }

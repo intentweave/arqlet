@@ -1273,6 +1273,7 @@ mod tests {
                     side,
                     position: Point { x, y },
                     explicit: false,
+                    stands_for: Vec::new(),
                 })
             })
             .collect()

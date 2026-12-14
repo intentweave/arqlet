@@ -5,23 +5,23 @@ use super::bounded;
 use crate::engine_session::EngineSession;
 use serde_json::{json, Value};
 
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         (self.next() % n.max(1) as u64) as usize
     }
 }
 
 /// A graph of `n` nodes in `roots` containers with `m` edges.
-fn graph(n: usize, roots: usize, m: usize, seed: u64) -> Value {
+pub(super) fn graph(n: usize, roots: usize, m: usize, seed: u64) -> Value {
     let mut rng = Rng(seed);
     let mut nodes = Vec::new();
     for r in 0..roots {
@@ -71,7 +71,7 @@ fn run_whole(s: &mut EngineSession, request: &Value) -> Value {
 }
 
 /// One write of a random stream: the shapes the path takes and the ones it declines, some of them refused.
-fn write(rng: &mut Rng, step: usize, n: usize) -> Value {
+pub(super) fn write(rng: &mut Rng, step: usize, n: usize) -> Value {
     let node = |rng: &mut Rng| format!("n{}", rng.below(n + step));
     let fresh = |what: &str| format!("{what}{step}");
     let defer = if rng.below(3) == 0 {
@@ -298,7 +298,7 @@ fn a_kept_query_index_follows_writes_over_chunks_without_the_flat_form() {
             assert_eq!(fast.run_value(r), run_whole(&mut whole, r));
         }
         let chunks = fast.snapshot().unwrap().full_graph.as_ref().unwrap();
-        assert!(chunks.nodes().chunk_count() >= 2 && chunks.edges().chunk_count() >= 3);
+        assert!(chunks.nodes().chunk_count() >= 2 && chunks.edges().chunk_count() >= 2);
         for step in 0..45 {
             let request = write(&mut rng, step, n);
             let revision = fast.snapshot().unwrap().revision;

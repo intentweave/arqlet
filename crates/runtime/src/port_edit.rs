@@ -70,6 +70,7 @@ pub fn set_port(
                         edge_id: edge_id.to_string(),
                         source_port: None,
                         target_port: None,
+                        ..Default::default()
                     };
                     set(&mut binding, Some(id));
                     source.edge_ports.push(binding);

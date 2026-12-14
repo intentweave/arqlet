@@ -643,6 +643,18 @@ impl<'g> PortContext<'g> {
                         }
                     })
                     .and_then(|id| explicit.get(id).copied());
+                // Provisional (#769): the member ports a lifted end stands for (set by the view, empty otherwise).
+                let stands_for = bindings
+                    .get(edge.id.as_str())
+                    .map(|b| {
+                        if endpoint == "source" {
+                            &b.source_stands_for
+                        } else {
+                            &b.target_stands_for
+                        }
+                    })
+                    .cloned()
+                    .unwrap_or_default();
                 let self_loop = edge.source == edge.target.as_deref().unwrap();
                 let (source_side, target_side) = match loop_corner.get(edge.source.as_str()) {
                     Some(&corner) if self_loop => corner,
@@ -805,6 +817,7 @@ impl<'g> PortContext<'g> {
                         side,
                         position,
                         explicit: configured.is_some(),
+                        stands_for,
                     });
                     continue;
                 }
@@ -848,6 +861,7 @@ impl<'g> PortContext<'g> {
                             side,
                             position: Point { x, y },
                             explicit: true,
+                            stands_for,
                         });
                         continue;
                     }
@@ -880,6 +894,7 @@ impl<'g> PortContext<'g> {
                     side,
                     position,
                     explicit: configured.is_some(),
+                    stands_for,
                 });
             }
         }
@@ -1155,6 +1170,7 @@ pub(crate) fn unbound_declared(
             side: port.side,
             position,
             explicit: true,
+            stands_for: Vec::new(),
         });
     }
     out
@@ -1747,6 +1763,7 @@ mod tests {
                 edge_id: "ab".into(),
                 source_port: Some("out".into()),
                 target_port: None,
+                ..Default::default()
             }],
             nodes: ["a", "b"]
                 .iter()

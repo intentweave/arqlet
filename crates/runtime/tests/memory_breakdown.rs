@@ -172,3 +172,45 @@ fn the_breakdown_adds_up_after_a_write() {
     check(&m, "after a write");
     assert!(m["breakdown"]["changeLog"].as_u64().unwrap() > 0, "{m}");
 }
+
+/// ADR 0053, slice 4: an unbounded session in the chunked state of deferred node writes (no layout since), and after the layout
+/// has made the flat graph again: the breakdown adds up to the total in both.
+#[test]
+fn the_breakdown_adds_up_in_the_chunked_state_of_deferred_node_writes() {
+    let mut s = EngineSession::new();
+    let a = s.run_value(&json!({"op": "import", "graph": graph(), "scene": false, "limit": 10000}));
+    assert_eq!(a["ok"], true, "{a}");
+    // One immediate write: the session keeps the structure the chunked state builds on.
+    let w = s.run_value(
+        &json!({"op": "patch", "layout": "now", "scene": false, "patch": {
+        "nodes": [{"id": "warm", "kind": "file", "label": "", "parentId": "root-0"}]}}),
+    );
+    assert_eq!(w["ok"], true, "{w}");
+    for i in 0..8 {
+        let w = s.run_value(&json!({"op": "patch", "layout": "defer", "scene": false, "patch": {
+            "nodes": [{"id": format!("c{i}"), "kind": "file", "label": "", "parentId": "root-0"}],
+            "edges": [{"id": format!("ce{i}"), "kind": "calls", "source": format!("c{i}"), "target": "root-1"}]}}));
+        assert_eq!(w["ok"], true, "{w}");
+    }
+    assert!(
+        s.snapshot_copy_for_measurement()
+            .is_some_and(|x| x.full_graph.is_some()),
+        "the session is in the chunked state"
+    );
+    let m = s.run_value(&json!({"op": "memory"}));
+    let chunked = check(&m, "chunked state");
+    assert!(
+        s.snapshot_copy_for_measurement()
+            .is_some_and(|x| x.full_graph.is_some()),
+        "the memory request leaves the chunked state as it is"
+    );
+    assert!(m["breakdown"]["records"].as_u64().unwrap() > 0, "{m}");
+    // The first request that needs the flat lists makes them again.
+    assert_eq!(
+        s.run_value(&json!({"op": "layout", "scene": false}))["ok"],
+        true
+    );
+    assert!(s.snapshot().is_some_and(|x| x.full_graph.is_none()));
+    let flat = check(&s.run_value(&json!({"op": "memory"})), "after the layout");
+    assert!(flat > 0 && chunked > 0);
+}

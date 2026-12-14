@@ -7,6 +7,8 @@
 pub(crate) mod bounded;
 #[cfg(test)]
 mod bounded_tests;
+#[cfg(test)]
+mod chunk_writes_tests;
 mod fast;
 #[cfg(test)]
 mod fast_tests;
@@ -887,9 +889,17 @@ pub(crate) fn stage(snapshot: &Snapshot, patch: &GraphPatch) -> Result<Staged, S
     stage_with(snapshot, patch, true)
 }
 
+// Tests: how many patches took the copying path of a chunked whole graph (it makes the flat form: O(N)).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static STAGE_BOUNDED_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Provisional (#349): the patch applied to the whole graph of a bounded view (`Staged::source` is the new whole graph).
 /// The whole-graph path: the structure the snapshot keeps is the selection's.
 fn stage_bounded(snapshot: &Snapshot, patch: &GraphPatch) -> Result<Staged, String> {
+    #[cfg(test)]
+    STAGE_BOUNDED_CALLS.with(|c| c.set(c.get() + 1));
     let mut whole = phases::time("stage.snapshot_clone", || snapshot.clone());
     whole.source_graph = whole.full_graph.take().map(|full| full.flat().clone());
     whole.structure = None;
