@@ -125,6 +125,8 @@ mod interactive_continuation;
 mod isolated_grid_from;
 #[path = "lanes.rs"]
 mod lanes;
+#[path = "layer_hints.rs"]
+mod layer_hints;
 #[path = "layered_construction.rs"]
 mod layered_construction;
 #[path = "lens_expression.rs"]
@@ -339,6 +341,8 @@ mod straight_detours;
 mod structure_cache;
 #[path = "structured_communities.rs"]
 mod structured_communities;
+#[path = "text_ports_labels.rs"]
+mod text_ports_labels;
 #[path = "text_requests.rs"]
 mod text_requests;
 #[path = "toggle_carry.rs"]

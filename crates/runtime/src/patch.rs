@@ -579,6 +579,7 @@ pub(crate) fn property_only_applies(snapshot: &Snapshot, patch: &GraphPatch) -> 
     // the node, are geometry: they are measured again for a new label.
     let sized = |id: &str| {
         o.node_sizes.contains_key(id)
+            || o.node_text.contains_key(id)
             || o.collapsed_sizes.contains_key(id)
             || o.edge_labels
                 .keys()
@@ -1243,9 +1244,11 @@ fn lay_out_with(
     for id in &removed {
         options.pins.remove(id);
         options.order_hints.remove(id);
+        options.layer_hints.remove(id);
         options.container_sizing.remove(id);
         options.node_sizes.remove(id);
         options.node_rows.remove(id);
+        options.node_text.remove(id);
         options.groups.remove(id);
         options.partial.remove(id);
     }

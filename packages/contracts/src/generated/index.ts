@@ -54,6 +54,7 @@ export * from './HybridCriterion';
 export * from './Integrity';
 export * from './Intent';
 export * from './LabelSpec';
+export * from './LayerHint';
 export * from './LayoutConfig';
 export * from './LayoutOptions';
 export * from './LayoutStrategy';

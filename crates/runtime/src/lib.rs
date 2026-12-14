@@ -3595,6 +3595,10 @@ fn recompute_for(
     if geometry_options == snapshot.options {
         let mut result = snapshot.clone();
         result.options = options.clone();
+        // Provisional (#772): the declared ports without an edge follow the option, which is no geometry input.
+        if options.appearance.declared_ports != snapshot.options.appearance.declared_ports {
+            arqlet_layout::refresh_declared_ports(&mut result);
+        }
         result.base_revision = Some(snapshot.revision);
         result.layout_version = snapshot
             .layout_version
@@ -3964,6 +3968,7 @@ pub fn configure_snapshot(
     )?;
     validate_pins(&snapshot.graph, &options.pins)?;
     validate_order_hints(&snapshot.graph, &options.order_hints)?;
+    validate_layer_hints(&snapshot.graph, &options.layer_hints)?;
     recompute_with(snapshot, &options)
 }
 
@@ -4310,6 +4315,31 @@ pub fn validate_order_hints(
                     "Order hint of {id} must name a sibling, not {after}"
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// A layer hint names a leaf of the graph (`LayoutOptions::layer_hints`); a container or an unknown node is refused.
+pub fn validate_layer_hints(
+    graph: &Graph,
+    hints: &BTreeMap<String, arqlet_model::LayerHint>,
+) -> Result<(), String> {
+    if hints.is_empty() {
+        return Ok(());
+    }
+    let parents: BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| n.parent_id.as_deref())
+        .collect();
+    let ids: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    for id in hints.keys() {
+        if !ids.contains(id.as_str()) {
+            return Err(format!("Layer hint names an unknown node: {id}"));
+        }
+        if parents.contains(id.as_str()) {
+            return Err(format!("Layer hint names a container: {id}"));
         }
     }
     Ok(())

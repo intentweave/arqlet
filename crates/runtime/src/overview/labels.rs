@@ -86,6 +86,7 @@ pub(super) fn place(
                 kind: "edge".into(),
                 text: spec.text.clone(),
                 bounds,
+                anchor: None,
             }),
             None => omitted.push(edge.id.to_string()),
         }

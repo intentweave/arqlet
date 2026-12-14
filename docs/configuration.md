@@ -16,6 +16,7 @@ The historical execution options below live in `LayoutOptions`. Authored regiona
 | `singlePassMixed` | bool | `false` (omitted) | provisional: graphs with areas of no fixed flow (organic, tree, radial) or straight routing stay in single pass instead of falling back; those areas keep their own placement, their edges go to the completing router, and channel growth moves their overlapping children apart. Better on `can-bus`, equal on two views, worse on `mixed-large`; off. See [results](../benchmarks/results/single-pass-mixed-20261109.md). |
 | `orderSeed` | integer | `0` (omitted) | provisional, for measurement: the seed of the shuffled starts of the hierarchical order (its runs from the fourth on). 0 keeps the order used before the option existed. `benchmarks/eval/single-pass.mjs --seeds N` averages each metric over seeds 0..N-1, as the gate of ADR 0016 asks. |
 | `orderHints` | map node → `{after}` | empty (omitted) | provisional: the node stands after the named sibling in its rank, or first with `after: null`; set by a released drag on a single-pass drawing. See [results](../benchmarks/results/single-pass-drag-20261107.md). |
+| `layerHints` | map node → `"first"` or `"last"` | empty (omitted) | provisional (#773): a leaf stands in the first or the last layer of its container in a layered area, in every direction (`first` follows the flow: left for `lr`, bottom for `bt`). Several nodes with a hint share a layer. The nodes taken first or last are ranked ahead of or behind all others, so an edge into a `first` node or out of a `last` node is turned for the ranking (a back edge) and keeps its logical direction in the output; cycles, parallel edges and self-loops work as before. A link between two nodes with the same hint puts the later one in the next layer. `last` nodes stand in the deepest layer of the container, or one after a node that links to them. In an area with hints the options `simplexRanks`, `packComponents`, `isolatedGrid` and pins do not shape the ranks, and a flattened area (global layering) or a container with phases ignores them. A hint on a container, an unknown node, or a value other than `first`/`last` is refused by `configure`; a hint in a container that is not laid out in layers (tree, radial, organic, ...) is ignored and named in `layoutDiagnostics`. A node can have only one hint, so `first` and `last` together cannot be written. Local patch and toggle paths decline while hints are set and take the full layout. |
 | `holdMemberships` | boolean | `false` (omitted) | provisional (ADR 0022 M3b): keep soft membership groups inside one container together within a budget; needs `groupingPriority`. See [results](../benchmarks/results/memberships-20261125-hold.md) |
 | `pinsInSinglePass` | bool | `false` (omitted) | provisional (ADR 0016 amendment, steps P1 and P2): a pinned node, leaf or container, of a layered area that flows `lr` or `tb` no longer takes the view off single pass or off the hierarchical pipeline it falls back to. The pin chooses the node's rank (the rank whose band holds it along the flow, or the nearest) and its order there, and holds its place across the flow; along the flow the node stands in its rank's band, and `layoutDiagnostics` says how far from the pin (`Pin x: held across the flow, N along it`). A pinned container is one element of its parent's area; its inside is laid out as without the pin. Pins in areas of other strategies or of reversed flows, global layering and a view budget: as without the option, for all pins of the view. A pin set before there is a drawing costs a second layout (the one that gives the bands). Measured: [leaves](../benchmarks/results/pins-single-pass-20261125.md), [containers](../benchmarks/results/pins-containers-20261125.md). |
 | `nodeSpacing` | number ≥ 0 | 24 (omitted) | provisional: the base gap between neighbours of a rank, across the flow; label room and the clearance minimum are added as before. The ELK adapter maps `elk.spacing.nodeNode` to it. 16 measured: 10 % less area, fewer crossings, a few more bends on the layered views in one direction, but lines through nodes on views with mixed directions or organic areas (see *Spacing and area* below), so the default stays 24. |
@@ -306,6 +307,32 @@ right and left. A label with no visible segment (discs touching) or no free plac
 (unknown, unresolved, or folded into a collapsed container by `nodeBudget`) are neither placed nor listed. An aggregated edge has
 no label of its own yet, and no label stating how many edges it stands for (`edgeWeight` has the count). A request without
 `edgeLabels` is answered as before; with `edgeLabels` a `positionsOnly` request is answered whole.
+
+### Block diagrams: node text, anchors, declared ports
+
+Provisional (#772). Three opt-in additions for diagrams whose boxes carry parameters and whose ports matter even without an edge.
+All default to nothing, and a request without them is answered byte for byte as before.
+
+- `options.nodeText` maps node IDs to `{text, width, height}` (`text` of one or more lines separated by `\n`; `width` and `height`
+  the host's measured block, up to 10,000, like the label sizes). The box of a leaf grows to hold the block under its title (at
+  least `width + 16` wide and `40 + height + 8` high; `NODE_TEXT_TOP`, `NODE_TEXT_PAD` in `arqlet-model`). The scene lists the block
+  in `labels` as `{id: <node id>, kind: "node", text, bounds}` inside the box (absolute bounds). A node the graph lacks is ignored;
+  an open container or a circle gets none (a collapsed container is a leaf in the view and holds a block), and a box a layout did not size for it (only the layered placement does) gets none; a routing
+  issue says so, never an overlap. A node with `nodeRows` gets the block below its last row. Entries for unknown ids are ignored, as for
+  `edgeLabels`; removing a node drops its entry. Not for the separate-containers pipeline (it falls back, like for other labels).
+- `edgeLabels[id].anchor: true` (an edge label asks for it): the placed label has `anchor`, the point of its route nearest to the
+  middle of the label, which a renderer joins to the label with a leader line. Labels without it have no `anchor`. The text may have
+  several lines, as above. The columnar scene (`columns`) carries them as `labelAnchors` (`[x, y]` or null per label; absent when no label has one).
+- `options.appearance.declaredPorts: true`: the scene's `ports` also lists every port the graph declares (`ports` of the graph)
+  that no drawn edge is bound to, in the order of the declaration, at its declared side and offset (a row port at the middle of its
+  row, a port of a circle on the arc of its side). Such a port has an empty `edgeId` and `endpoint` (the columnar scene marks it with
+  the flag `unbound`, 4), and it can take a `portLabels` entry by its id like any port. These ports take no room in a layout, and `configure` with `appearance.declaredPorts` renews them without a relayout, so the option at import or by `configure` gives the same drawing. Unbound ports on one row and side are spread evenly over the row. Ports are drawn when `showPorts` is on.
+
+The viewer (`@arqlet/viewer`) draws all three: node text without a cut, edge labels at their anchor with a leader line, unbound ports
+as hollow dots with the label placed beside them. `@arqlet/viewer/measure.js` measures text so a host need not: `createMeasurer()`
+(canvas text metrics, else SVG `getBBox`, else a deterministic width table that gives the same size on every machine) and
+`measureLabels({edges, ports, nodes})`, which returns `{edgeLabels, portLabels, nodeText}` to pass as options. The engine never
+measures; it reads only the sizes it is given.
 
 Explicitly bound edges are excluded from complete bundling, preserving their
 individual port contracts. Default automatic parallel edges may still bundle.

@@ -134,10 +134,12 @@ pub fn prepare(
         || options.hub_refs.is_some()
         || !options.pins.is_empty()
         || !options.order_hints.is_empty()
+        || !options.layer_hints.is_empty()
         || !options.container_sizing.is_empty()
         || !options.collapsed_sizes.is_empty()
         || !options.edge_labels.is_empty()
         || !options.port_labels.is_empty()
+        || !options.node_text.is_empty()
         || !options.node_rows.is_empty()
         || options.bundling != arqlet_model::Bundling::None
         || options.continue_patch
