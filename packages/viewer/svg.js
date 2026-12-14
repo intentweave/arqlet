@@ -230,7 +230,14 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  for(const n of nodes.values())if(!parents.has(n.id)&&n.kind!=='attribute'&&!n.rows?.length&&!n.propertyLines?.length){const gl=glyphOf(looks.node(n),n.bounds);if(gl)glyphs.set(n.id,gl);}
  // A tick (a station on one line) or a pill (an interchange) stands across its lines.
  orientGlyphs(glyphs,scene);
+ // Provisional (#770, `trunks`): the edges of a net are drawn as their tree, each line once (trunk and branches, in one look),
+ // and the junctions as dots below. A net is drawn per edge instead (its routes are whole) when its edges differ in look, stand for
+ // several edges, or end at a glyph.
+ const byRoute=new Map(scene.routes.map(r=>[r.id,r])),netOf=new Map();
+ for(const net of scene.nets??[]){const members=net.edges.map(m=>byRoute.get(m.edge)),sig=r=>{const l=looks.edge(r);return JSON.stringify([l.stroke,l.width,l.opacity,l.dash,l.arrow]);};
+  if(members.every(r=>r&&(r.weight??1)===1&&(r.backWeight===undefined||r.backWeight===null)&&!r.members?.length&&!glyphs.has(r.source)&&!glyphs.has(r.target))&&new Set(members.map(sig)).size===1)for(const r of members)netOf.set(r.id,net);}
  for(const route of scene.routes){const weight=route.weight??1,isActive=route===active,dim=!!active&&!isActive;
+  if(netOf.has(route.id)){if(onSelectRoute){const hit=element('polyline',{points:route.points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'transparent','stroke-width':10,'pointer-events':'stroke',class:'route-hit','data-route-id':route.id});hit.onclick=()=>onSelectRoute(route.id);svg.append(hit);}continue;}
   // The engine's points already contain the arcs of a rounded route (crates/scene realize.rs); they are drawn as given.
   const points=routeToGlyphs(route.points,glyphs.get(route.source),glyphs.get(route.target)).map(p=>`${p.x},${p.y}`).join(' ');
   // A route that stands for collapsed content (communities) carries its edges in both directions: it grows wider and
@@ -247,6 +254,17 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   svg.append(line);
   if(onSelectRoute){const hit=element('polyline',{points,fill:'none',stroke:'transparent','stroke-width':10,'pointer-events':'stroke',class:'route-hit','data-route-id':route.id});hit.onclick=()=>onSelectRoute(route.id);svg.append(hit);}
  }
+  for(const net of new Set(netOf.values())){
+   const look=looks.edge(byRoute.get(net.edges[0].edge)),width=look.width??1.6,opacity=look.opacity??.75,arrow=look.arrow==='none'?null:markerFor(look.arrow);
+   const ids=new Set(net.edges.map(m=>m.edge)),dim=!!active&&!ids.has(active.id);
+   // The branch each edge ends on (the trunk, -1, for an edge that ends where the trunk does) carries the arrow.
+   const ends=new Set(net.edges.map(m=>m.branches.length?m.branches[m.branches.length-1]:-1));
+   const part=(index,points,edges)=>{if(points.length<2)return;const isActive=!!active&&edges.includes(active.id),bad=edges.some(id=>{const r=byRoute.get(id);return r.invalid||conflictedRoutes.has(id);});
+    const line=element('polyline',{'data-net':net.id,'data-net-part':index<0?'trunk':String(index),'data-route-ids':edges.join(' '),...(edges.length===1?{'data-route-id':edges[0]}:{}),points:points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:bad?T.invalid:isActive?T.activeRoute:look.stroke??T.route,'stroke-width':width+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow&&ends.has(index)?{'marker-end':`url(#${arrow})`}:{}),'pointer-events':'none','stroke-linejoin':'round'});
+    svg.append(line);};
+   part(-1,net.trunk,[...ids]);
+   net.branches.forEach((b,i)=>part(i,b.points,b.edges));
+  }
   // Provisional: bus lines (a bus kept as a node of shape busLine in the source graph): a bar past the nodes it attaches, with
   // one tap per edge of the bus in the edge's direction. The bar answers to the bus's id as a node does (selection, trace),
   // each tap to its edge's id as a route does.

@@ -68,6 +68,26 @@ impl RowPortOrder {
     }
 }
 
+/// Provisional (#770): which edges are drawn as one net, a trunk with branches and junction points. `off` draws every edge on
+/// its own route (and the explicit and `bus`-style buses as before). `sourcePort` also draws the edges that leave one source
+/// port as a net: the edges of one source that name the same explicit source port, and the edges of a source that name none
+/// (the node's one implicit output), each group from two edges up. Edges in an explicit bus, self-loops and edges without a
+/// target stay out. Omitted when `off`.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum Trunks {
+    #[default]
+    Off,
+    SourcePort,
+}
+
+impl Trunks {
+    pub fn is_default(&self) -> bool {
+        *self == Trunks::Off
+    }
+}
+
 /// Inner padding of a node around its rows, and the gap between two rows.
 pub const ROW_PADDING: f64 = 10.;
 pub const ROW_GAP: f64 = 4.;
@@ -2239,9 +2259,20 @@ impl Graph {
     /// without a target stay out. Choosing `bus` for an area is the explicit request; `auto` and lists never pick it. The
     /// graph is not changed.
     pub fn effective_buses(&self) -> std::borrow::Cow<'_, [Bus]> {
+        self.effective_buses_with(Trunks::Off)
+    }
+
+    /// `effective_buses`, and with `Trunks::SourcePort` (#770) also the nets of one source port: in every area drawn
+    /// orthogonally (the default, or a requirement that picks only orthogonal styles), the edges of one source that name the
+    /// same explicit source port form a bus `net:<source>:<port>`, and those that name none one `net:<source>`, each from
+    /// two edges up. They come after the explicit buses and before the fans of the `bus` style. `Trunks::Off` is
+    /// `effective_buses`.
+    pub fn effective_buses_with(&self, trunks: Trunks) -> std::borrow::Cow<'_, [Bus]> {
         let picks_bus =
             |c: &Option<RoutingConstraint>| c.as_ref().is_some_and(|c| c.picks(RoutingStyle::Bus));
-        if !picks_bus(&self.default_routing)
+        let nets = trunks == Trunks::SourcePort;
+        if !nets
+            && !picks_bus(&self.default_routing)
             && !self
                 .container_routing
                 .values()
@@ -2254,8 +2285,9 @@ impl Graph {
             .iter()
             .flat_map(|b| b.edges.iter().map(String::as_str))
             .collect();
-        let mut areas: BTreeMap<Option<String>, bool> = BTreeMap::new();
+        let mut areas: BTreeMap<Option<String>, (bool, bool)> = BTreeMap::new();
         let mut candidates: Vec<(&str, &str, &str)> = Vec::new();
+        let mut net_candidates: Vec<(&str, &str)> = Vec::new();
         for edge in &self.edges {
             let Some(target) = edge.target.as_deref() else {
                 continue;
@@ -2264,15 +2296,50 @@ impl Graph {
                 continue;
             }
             let area = self.edge_area(&edge.source, target);
-            let on = *areas
-                .entry(area.clone())
-                .or_insert_with(|| picks_bus(&self.routing_constraint(area.as_deref())));
-            if on {
+            let (bus, net) = *areas.entry(area.clone()).or_insert_with(|| {
+                let constraint = self.routing_constraint(area.as_deref());
+                let net = nets
+                    && constraint
+                        .as_ref()
+                        .map_or(true, RoutingConstraint::orthogonal_only);
+                (picks_bus(&constraint), net)
+            });
+            if bus {
                 candidates.push((edge.id.as_str(), edge.source.as_str(), target));
+            } else if net {
+                net_candidates.push((edge.id.as_str(), edge.source.as_str()));
             }
         }
         let mut out = self.buses.clone();
         let mut taken: BTreeSet<&str> = BTreeSet::new();
+        if !net_candidates.is_empty() {
+            let source_port: BTreeMap<&str, &str> = self
+                .edge_ports
+                .iter()
+                .filter_map(|p| Some((p.edge_id.as_str(), p.source_port.as_deref()?)))
+                .collect();
+            let mut by_port: BTreeMap<(&str, Option<&str>), Vec<&str>> = BTreeMap::new();
+            for &(id, source) in &net_candidates {
+                by_port
+                    .entry((source, source_port.get(id).copied()))
+                    .or_default()
+                    .push(id);
+            }
+            for ((source, port), edges) in by_port {
+                if edges.len() < 2 {
+                    continue;
+                }
+                taken.extend(edges.iter().copied());
+                out.push(Bus {
+                    id: match port {
+                        Some(port) => format!("net:{source}:{port}"),
+                        None => format!("net:{source}"),
+                    },
+                    edges: edges.into_iter().map(str::to_string).collect(),
+                    ..Bus::default()
+                });
+            }
+        }
         for by_target in [false, true] {
             let mut fans: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
             for &(id, source, target) in &candidates {
@@ -2981,6 +3048,10 @@ pub struct LayoutOptions {
     /// How row ports on one row and side are placed (ADR 0011). The default `peer` is omitted from the output.
     #[serde(default, skip_serializing_if = "RowPortOrder::is_default")]
     pub row_port_order: RowPortOrder,
+    /// Provisional (#770): draws the edges of one source port as a net, a trunk with branches and junction points (see
+    /// `Trunks`; the scene's `nets`). The default `off` is omitted from the output.
+    #[serde(default, skip_serializing_if = "Trunks::is_default")]
+    pub trunks: Trunks,
     /// Minimum distance between neighbouring ports on one node side. Zero keeps the prototype sizing.
     /// When set, leaf sizes grow until every side has room for its ports.
     pub min_port_spacing: f64,
@@ -3880,6 +3951,7 @@ impl Default for LayoutOptions {
             min_port_spacing: 0.,
             self_loop_clearance: 0.,
             row_port_order: RowPortOrder::Peer,
+            trunks: Trunks::Off,
             placement_grid: 0.,
             port_placement: PortPlacement::Symmetric,
             flat_region: false,

@@ -161,6 +161,8 @@ mod move_only;
 mod neighbourhood;
 #[path = "nested_edges_by_detour.rs"]
 mod nested_edges_by_detour;
+#[path = "nets.rs"]
+mod nets;
 #[path = "objectives.rs"]
 mod objectives;
 #[path = "open_end_levels.rs"]

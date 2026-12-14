@@ -454,6 +454,7 @@ pub(crate) fn applies(
         || options.bundling != arqlet_model::Bundling::None
         || !options.pins.is_empty()
         || !graph.buses.is_empty()
+        || options.trunks != arqlet_model::Trunks::Off
         || !graph.ports.is_empty()
         || !graph.edge_ports.is_empty()
         || !previous.straight_edges.is_empty()

@@ -644,6 +644,7 @@ fn local_patch_layout(
         || !before.straight_edges.is_empty()
         || !before.bus_lines.is_empty()
         || !options.pins.is_empty()
+        || options.trunks != arqlet_model::Trunks::Off
         || options.bundling != arqlet_model::Bundling::None
     {
         return Err("pins, bundles, buses, hubs or straight edges".into());
@@ -1425,7 +1426,10 @@ fn lay_out_with(
             incremental_patch: false,
             ..layout_options.clone()
         };
-        let mut full = if abstracts(&layout_options) || has_buses(&projected) {
+        let mut full = if abstracts(&layout_options)
+            || has_buses(&projected)
+            || layout_options.trunks != arqlet_model::Trunks::Off
+        {
             phases::time("layout", || {
                 arqlet_layout::compute(&projected, None, &BTreeSet::new(), &plain)
             })?
