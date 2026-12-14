@@ -68,7 +68,7 @@ pub fn graph(g: &Graph) -> usize {
     graph_beside(g, None)
 }
 
-/// The heap of a chunked whole graph (#521): its small fields, its chunks (a chunk is allocated for `CHUNK` entries) and every string in
+/// The heap of a chunked whole graph (#521): its small fields, its chunks (a chunk is allocated for `NODE_CHUNK` or `EDGE_CHUNK` entries) and every string in
 /// them, and the flat form when it has been made. Chunks that another revision shares are counted here as well.
 pub fn source_graph(g: &arqlet_model::SourceGraph) -> usize {
     source_graph_beside(g, None)
@@ -93,12 +93,15 @@ pub fn source_graph_beside(
         .iter()
         .map(|e| e.id.capacity() + e.kind.capacity() + e.source.capacity() + opt_string(&e.target))
         .sum();
-    let chunk = arqlet_model::chunked::CHUNK;
+    let (node_chunk, edge_chunk) = (
+        arqlet_model::chunked::NODE_CHUNK,
+        arqlet_model::chunked::EDGE_CHUNK,
+    );
     graph(g.rest())
-        + g.nodes().chunk_count() * chunk * size_of::<arqlet_model::Node>()
+        + g.nodes().chunk_count() * node_chunk * size_of::<arqlet_model::Node>()
         + g.nodes().spine_bytes()
         + node_strings
-        + g.edges().chunk_count() * chunk * size_of::<arqlet_model::Edge>()
+        + g.edges().chunk_count() * edge_chunk * size_of::<arqlet_model::Edge>()
         + g.edges().spine_bytes()
         + edge_strings
         + match g.pinned_flat() {

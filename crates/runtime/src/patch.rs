@@ -7,6 +7,8 @@
 pub(crate) mod bounded;
 #[cfg(test)]
 mod bounded_tests;
+#[cfg(test)]
+mod chunk_writes_tests;
 mod fast;
 #[cfg(test)]
 mod fast_tests;
