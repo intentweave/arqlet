@@ -4709,6 +4709,13 @@ pub(crate) fn edge_reach_shape(plan: &Plan, i: usize) -> Option<(usize, Vec<Slot
             {
                 lists.push(*slot);
             }
+            // A rename of the list or of the path (`WITH r AS rs`, `WITH p`, `WITH relationships(p) AS rs`, #768).
+            Expr::Slot(s) if lists.contains(s) => lists.push(*slot),
+            Expr::Slot(s) if paths.contains(s) => paths.push(*slot),
+            Expr::Call(Function::Relationships, args) if matches!(args.as_slice(), [Expr::Slot(p)] if paths.contains(p)) =>
+            {
+                lists.push(*slot);
+            }
             Expr::Call(Function::PathOf, args) => {
                 let [Expr::Slot(from), Expr::Slot(rel), Expr::Literal(Value::Bool(_))] =
                     args.as_slice()
@@ -4964,7 +4971,7 @@ fn decide_rest(
                         && ((props && !mentions(e, &rels))
                             || is_end_id(e, end)
                             || matches!(id_of(e), Some(s) if s != end && !tainted.contains(&s) && !rels.contains(&s))
-                            || matches!(e, Expr::Slot(s) if *s == end || (!tainted.contains(s) && !rels.contains(s))))
+                            || matches!(e, Expr::Slot(s) if *s == end || ids.contains(s) || (!tainted.contains(s) && !rels.contains(s))))
                 });
                 // Without a sort (#405) the rows keep the order the step finds them in: breadth first (by input row, then
                 // by distance from the start, then by the order of the edges), deterministic but not the walk's order. The

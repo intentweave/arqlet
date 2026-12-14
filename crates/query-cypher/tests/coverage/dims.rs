@@ -325,6 +325,10 @@ pub struct Tweak {
     pub count_node: bool,
     /// The edges of a path as `relationships(p)` for `UNWIND r`.
     pub rels_via_path: bool,
+    /// The ids of the edges as `UNWIND [x IN list | id(x)] AS w` for `UNWIND list AS e` (#768).
+    pub ids_listed: bool,
+    /// The list of edges named again before the `UNWIND`: `WITH list AS rs UNWIND rs AS e` (#768).
+    pub list_renamed: bool,
     /// Without `SKIP` and `LIMIT`.
     pub no_limit: bool,
     /// The bound end of a shortest path as `WHERE b.id = 'n3'` instead of `{id: 'n3'}` (#429).
@@ -558,6 +562,14 @@ impl Case {
             "reach" => format!(
                 "RETURN a.id AS s, collect({distinct}b.id) AS l, count({distinct}b.id) AS n{}",
                 order(&["s"])
+            ),
+            "edges" if t.ids_listed => format!(
+                "UNWIND [x IN {list} | id(x)] AS w RETURN {distinct}w AS v{}",
+                order(&["v"])
+            ),
+            "edges" if t.list_renamed => format!(
+                "WITH {list} AS rs UNWIND rs AS e RETURN {distinct}e.id AS v{}",
+                order(&["v"])
             ),
             "edges" => format!(
                 "UNWIND {list} AS e RETURN {distinct}e.id AS v{}",

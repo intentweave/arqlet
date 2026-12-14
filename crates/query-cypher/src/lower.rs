@@ -462,6 +462,33 @@ impl Lowering<'_> {
                 let expr = self.expr(u.expression)?;
                 let slot = u.variable.0;
                 self.bound.insert(slot);
+                // `UNWIND [x IN list | id(x)] AS i` (#768): the ids of the items one row each, the same rows as `UNWIND list AS x`
+                // and a projection of `id(x)`; so spelled, the edges of a path go the way of the edges of a reach set.
+                if let Expr::Comprehension {
+                    slot: item,
+                    list,
+                    filter: None,
+                    map: Some(map),
+                } = &expr
+                {
+                    if matches!(map.as_ref(), Expr::Call(Function::Id, a) if matches!(a.as_slice(), [Expr::Slot(s)] if s == item))
+                        && matches!(
+                            list.as_ref(),
+                            Expr::Slot(_) | Expr::Call(Function::Relationships, _)
+                        )
+                    {
+                        let (item, list, map) = (*item, (**list).clone(), (**map).clone());
+                        self.ops.push(Op::Unwind {
+                            expr: list,
+                            slot: item,
+                        });
+                        self.ops.push(Op::Project {
+                            items: vec![(map, slot)],
+                            distinct: false,
+                        });
+                        return Ok(());
+                    }
+                }
                 // `OPTIONAL MATCH` whose list of edges is unwound at once (#411): a start that reaches nothing gets null for the
                 // list, and `UNWIND null` gives no row, so the rows are those of the plain `MATCH`; the pattern is spelled as
                 // that one, and the plan is the plan of the plain match.

@@ -178,6 +178,11 @@ fn applicable(case: &Case) -> Vec<(&'static str, Tweak, Cmp)> {
             Cmp::Same,
         ));
     }
+    if matches!(pat, "var" | "pathvar") && proj == "edges" && case.get(CLAUSE) == "match" {
+        // The plain spellings of the edge ids of a path (#768): the ids by a comprehension, and the list named first.
+        out.push(("edge-ids-listed", t(&|t| t.ids_listed = true), Cmp::Same));
+        out.push(("list-renamed", t(&|t| t.list_renamed = true), Cmp::Same));
+    }
     if !(pat == "shortest" && proj == "edges") {
         out.push(("reversed-direction", t(&|t| t.reverse = true), Cmp::Same));
     }

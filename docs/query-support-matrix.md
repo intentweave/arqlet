@@ -24,7 +24,7 @@ A shape is one query of the grammar in `crates/query-cypher/tests/coverage/dims.
 | not linear, listed | 4 |
 | not linear, of these a fast plan | 0 |
 | regression corpus | 58 |
-| spelling instances (families) | 342 |
+| spelling instances (families) | 364 |
 | spelling instances with a cost out of bound, listed | 2 |
 
 ## Generated shapes
@@ -93,13 +93,15 @@ A shape is one query of the grammar in `crates/query-cypher/tests/coverage/dims.
 
 ## Spellings (metamorphic families)
 
-Each instance runs two spellings of one question: the rows must be the same (small random graphs) and the steps within 4x (plus 200 steps) of each other on the graph of 1000 nodes. `limit-is-a-prefix` asks that the `LIMIT` spelling costs no more than the one without. A cost out of bound is listed in `allow.txt` or fails.
+Each instance runs two spellings of one question: the rows must be the same (small random graphs) and the steps within 4x (plus 200 steps) of each other on the graph of 1000 nodes. `limit-is-a-prefix` asks that the `LIMIT` spelling costs no more than the one without. `edge-ids-listed` (`UNWIND [x IN r | id(x)] AS w`, also over `relationships(p)`) and `list-renamed` (`WITH r AS rs UNWIND rs AS e`) are the plain spellings of the edge ids of a variable-length path (#768): they take the breadth-first plan of `UNWIND r AS e` (`bfs-edges`), checked by the cost bound here. A cost out of bound is listed in `allow.txt` or fails.
 
 | family | instances | cost within bound | cost out of bound, listed |
 |---|---|---|---|
 | count-node-vs-id | 19 | 19 | 0 |
+| edge-ids-listed | 11 | 11 | 0 |
 | end-in-where | 13 | 13 | 0 |
 | limit-is-a-prefix | 24 | 24 | 0 |
+| list-renamed | 11 | 11 | 0 |
 | redundant-where | 93 | 93 | 0 |
 | reversed-direction | 100 | 100 | 0 |
 | shortest-vs-order-limit-1 | 4 | 2 | 2 |

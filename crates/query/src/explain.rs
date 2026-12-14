@@ -918,7 +918,7 @@ fn expr(e: &Expr) -> String {
 /// Whether `plan.ops[i]` is a projection of a path or an `UNWIND` that the breadth-first reach of the edges takes into the
 /// variable-length step before it (#404, #313).
 fn fused_into_step(plan: &Plan, i: usize) -> bool {
-    (1..=2).any(|back| {
+    (1..=4).any(|back| {
         i >= back
             && matches!(plan.ops[i - back], Op::Expand(_))
             && edge_reach_shape(plan, i - back).is_some_and(|(at, _)| at >= i)

@@ -227,6 +227,11 @@ ok:029e1affd27fa126	MATCH (a)-[r:KNOWS*2..3]->(b) UNWIND r AS e RETURN DISTINCT 
 ok:d5e6501f70da1f7d	MATCH (a)-[r:KNOWS*1..3]->(b) WHERE b.name = 'Bob' UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i
 ok:c996d537c76be3a7	MATCH (a)-[r:`reports to`*1..2]-(b) UNWIND r AS e RETURN count(DISTINCT e) AS c
 ok:07dd3888da592416	MATCH (a)-[r:calls*1..3]->(b) UNWIND r AS e RETURN DISTINCT id(e) AS i ORDER BY i
+ok:b53cfa94a3d09015	MATCH p = (a)-[:KNOWS*1..3]->(b) UNWIND [x IN relationships(p) | id(x)] AS i RETURN DISTINCT i ORDER BY i
+ok:c651a26daf1d13dc	MATCH (a)-[r:KNOWS*1..3]->(b) UNWIND [x IN r | id(x)] AS i RETURN DISTINCT i ORDER BY i
+ok:ca2095c74692843b	MATCH p = (a)-[:KNOWS*1..3]->(b) WITH relationships(p) AS rs UNWIND rs AS e RETURN DISTINCT id(e) AS i ORDER BY i
+ok:b3ae8b6f67679e6a	MATCH (a)-[r:KNOWS*1..3]->(b) WITH r AS rs UNWIND rs AS e RETURN DISTINCT id(e) AS i ORDER BY i
+ok:660080cb8a779400	MATCH p = (a)-[:calls*1..3]->(b) UNWIND [x IN relationships(p) | id(x)] AS i RETURN DISTINCT i ORDER BY i
 ok:09a55170bd264544	MATCH (n:Person) WHERE EXISTS { (n)-[:KNOWS*1..3]->(:Person {name: 'Bob'}) } RETURN n.name
 ok:0250f050de4e1656	MATCH (n:Person) WHERE EXISTS { (n)<-[:KNOWS*1..2]-(:Person {name: 'Ann'}) } RETURN n.name
 ok:0371cd606e032919	MATCH (n:Person) WHERE NOT EXISTS { (n)-[:KNOWS*1..3]->(:Person {name: 'Dee'}) } RETURN n.name
