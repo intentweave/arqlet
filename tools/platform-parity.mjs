@@ -790,11 +790,12 @@ let buildDiffer = 0;
   const mixed = graph('benchmarks/datasets/mixed-layouts.json');
   const half = Math.floor(mixed.nodes.length / 2);
   const batches = [{seq: 0, edges: mixed.edges}, {seq: 1, nodes: mixed.nodes.slice(0, half)}, {seq: 2, nodes: mixed.nodes.slice(half)}];
-  const append = batch => ({op: 'build', action: 'append', ...batch});
+  // The first build of a session is number 1, the second 2 (`buildId`).
+  const append = (batch, buildId = 2) => ({op: 'build', action: 'append', buildId, ...batch});
   const script = [
     {op: 'build', action: 'begin', budget: {bytes: 2000}},
-    append(batches[0]),
-    {op: 'build', action: 'abort'},
+    append(batches[0], 1),
+    {op: 'build', action: 'abort', buildId: 1},
     {op: 'build', action: 'begin'},
     append(batches[0]),
     append(batches[0]),
@@ -802,7 +803,10 @@ let buildDiffer = 0;
     {op: 'scene'},
     append(batches[1]),
     append(batches[2]),
-    {op: 'build', action: 'seal', limit: 200, scene: false},
+    // A refused seal (a limit the import refuses) leaves the buffer open; a late request of the aborted build is refused.
+    {op: 'build', action: 'seal', limit: 0, buildId: 2},
+    append(batches[0], 1),
+    {op: 'build', action: 'seal', limit: 200, scene: false, buildId: 2},
     {op: 'exportRows', limit: 7},
     {op: 'export'},
   ];
@@ -823,7 +827,9 @@ let buildDiffer = 0;
   expect(5, a => a.ok === true && a.build?.duplicate === true, 'the retried batch was not taken once');
   expect(6, a => a.error === 'sequenceGap', 'the gap was not refused');
   expect(7, a => a.ok === false && /build is open/.test(a.error), 'a read was not refused on the open buffer');
-  expect(10, a => a.ok === true && a.build?.sealed === true, 'the seal did not apply');
+  expect(10, a => a.ok === false && /View limit/.test(a.error), 'the seal with a bad limit was not refused');
+  expect(11, a => a.ok === false && /Stale build id/.test(a.error), 'a request of the aborted build was not refused');
+  expect(12, a => a.ok === true && a.build?.sealed === true, 'the seal did not apply');
   script.forEach((request, i) => {
     const tag = `${request.op}${request.action ? ` ${request.action}` : ''} #${i}`;
     const where = other => { let k = 0; while (other[k] === wasmAnswers[i][k]) k++; return ` at byte ${k}: ${JSON.stringify(other.slice(Math.max(0, k - 40), k + 60))} against ${JSON.stringify(wasmAnswers[i].slice(Math.max(0, k - 40), k + 60))}`; };

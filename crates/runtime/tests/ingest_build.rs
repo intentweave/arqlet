@@ -4,6 +4,29 @@
 use arqlet_runtime::engine_session::EngineSession;
 use serde_json::{json, Value};
 
+thread_local! {
+    static BUILD_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// `run_value` of a `build` request that carries the `buildId` the last `begin` answered (unless the request names one).
+trait RunBuild {
+    fn run_build(&mut self, request: &Value) -> Value;
+}
+
+impl RunBuild for EngineSession {
+    fn run_build(&mut self, request: &Value) -> Value {
+        let mut request = request.clone();
+        if request.get("buildId").is_none() && request["action"] != "begin" {
+            request["buildId"] = json!(BUILD_ID.get());
+        }
+        let answer = self.run_value(&request);
+        if let Some(id) = answer["build"]["buildId"].as_u64() {
+            BUILD_ID.set(id);
+        }
+        answer
+    }
+}
+
 fn node(id: &str, label: &str, parent: Option<&str>) -> Value {
     json!({"id": id, "kind": "fn", "label": label, "parentId": parent})
 }
@@ -88,15 +111,15 @@ fn append(
     edges: &[Value],
     payload: Value,
 ) -> Value {
-    s.run_value(&json!({"op": "build", "action": "append", "seq": seq, "nodes": nodes, "edges": edges, "payload": payload}))
+    s.run_build(&json!({"op": "build", "action": "append", "seq": seq, "nodes": nodes, "edges": edges, "payload": payload}))
 }
 
 fn seal(s: &mut EngineSession) -> Value {
-    s.run_value(&json!({"op": "build", "action": "seal", "limit": 100, "scene": false}))
+    s.run_build(&json!({"op": "build", "action": "seal", "limit": 100, "scene": false}))
 }
 
 fn begin(s: &mut EngineSession) {
-    ok(s.run_value(&json!({"op": "build", "action": "begin"})));
+    ok(s.run_build(&json!({"op": "build", "action": "begin"})));
 }
 
 /// Every row of `exportRows` (small pages, so the cursor is part of the comparison).
@@ -158,7 +181,7 @@ fn a_sealed_build_equals_the_import_of_the_same_graph() {
     same_as_import(&mut s, &answer, &mut whole);
     // The buffer is gone: the session is an ordinary one.
     refused(
-        &s.run_value(&json!({"op": "build", "action": "append", "seq": 2})),
+        &s.run_build(&json!({"op": "build", "action": "append", "seq": 2})),
         "No build is open",
     );
 }
@@ -227,7 +250,7 @@ fn a_retried_batch_is_taken_once_and_a_gap_is_refused() {
     );
     // No number at all is refused.
     refused(
-        &s.run_value(&json!({"op": "build", "action": "append", "nodes": []})),
+        &s.run_build(&json!({"op": "build", "action": "append", "nodes": []})),
         "seq",
     );
     ok(append(&mut s, 1, &n[4..], &e, Value::Null));
@@ -242,13 +265,13 @@ fn a_retried_batch_is_taken_once_and_a_gap_is_refused() {
 fn a_batch_over_the_budget_is_refused_and_nothing_is_applied() {
     let n = nodes();
     let mut probe = EngineSession::new();
-    ok(probe.run_value(&json!({"op": "build", "action": "begin", "budget": {"bytes": 1_000_000}})));
+    ok(probe.run_build(&json!({"op": "build", "action": "begin", "budget": {"bytes": 1_000_000}})));
     let one = ok(append(&mut probe, 0, &n[..2], &[], Value::Null))["build"]["bytes"]
         .as_u64()
         .unwrap();
     let mut s = EngineSession::new();
     let begun =
-        ok(s.run_value(&json!({"op": "build", "action": "begin", "budget": {"bytes": one + 10}})));
+        ok(s.run_build(&json!({"op": "build", "action": "begin", "budget": {"bytes": one + 10}})));
     assert_eq!(begun["build"]["cap"], one + 10);
     ok(append(&mut s, 0, &n[..2], &[], Value::Null));
     let big = append(&mut s, 1, &n[2..], &edges(), Value::Null);
@@ -276,7 +299,7 @@ fn a_batch_over_the_budget_is_refused_and_nothing_is_applied() {
     assert_eq!(answer["build"]["nodes"], 2);
     // A budget that is not a number of bytes is refused.
     refused(
-        &s.run_value(&json!({"op": "build", "action": "begin", "budget": {"bytes": 0}})),
+        &s.run_build(&json!({"op": "build", "action": "begin", "budget": {"bytes": 0}})),
         "budget",
     );
 }
@@ -316,7 +339,7 @@ fn nothing_but_build_runs_on_an_unsealed_buffer() {
             assert_eq!(by_text, by_value);
         }
     }
-    ok(earlier.run_value(&json!({"op": "build", "action": "abort"})));
+    ok(earlier.run_build(&json!({"op": "build", "action": "abort"})));
     assert_eq!(earlier.run_value(&json!({"op": "export"})), before);
     // A fresh session answers a read with the refusal of a session with no layout, not with a result.
     begin(&mut s);
@@ -365,7 +388,7 @@ fn a_seal_follows_the_rules_of_import() {
     ok(append(&mut dup, 0, &n, &[], Value::Null));
     ok(append(&mut dup, 1, &n[..1], &[], Value::Null));
     refused(&seal(&mut dup), "duplicate");
-    ok(dup.run_value(&json!({"op": "build", "action": "abort"})));
+    ok(dup.run_build(&json!({"op": "build", "action": "abort"})));
 
     let mut orphan = EngineSession::new();
     begin(&mut orphan);
@@ -401,33 +424,33 @@ fn a_seal_over_the_session_cap_is_refused_and_the_buffer_stays() {
         ),
         (json!(2), json!(8))
     );
-    ok(s.run_value(&json!({"op": "build", "action": "abort"})));
+    ok(s.run_build(&json!({"op": "build", "action": "abort"})));
     ok(s.run_value(&json!({"op": "sessionLimit", "maxBytes": null})));
 }
 
 #[test]
 fn an_empty_or_unknown_action_is_refused() {
     let mut s = EngineSession::new();
-    refused(&s.run_value(&json!({"op": "build"})), "action");
+    refused(&s.run_build(&json!({"op": "build"})), "action");
     refused(
-        &s.run_value(&json!({"op": "build", "action": "seal", "limit": 10})),
+        &s.run_build(&json!({"op": "build", "action": "seal", "limit": 10})),
         "No build is open",
     );
     refused(
-        &s.run_value(&json!({"op": "build", "action": "abort"})),
+        &s.run_build(&json!({"op": "build", "action": "abort"})),
         "No build is open",
     );
     begin(&mut s);
     refused(
-        &s.run_value(&json!({"op": "build", "action": "seal"})),
+        &s.run_build(&json!({"op": "build", "action": "seal"})),
         "limit",
     );
     refused(
-        &s.run_value(&json!({"op": "build", "action": "append", "seq": 0, "nodes": [{"id": ""}]})),
+        &s.run_build(&json!({"op": "build", "action": "append", "seq": 0, "nodes": [{"id": ""}]})),
         "nodes",
     );
     refused(
-        &s.run_value(
+        &s.run_build(
             &json!({"op": "build", "action": "append", "seq": 0, "payload": {"nodes": {"a": 1}}}),
         ),
         "properties",
@@ -435,4 +458,100 @@ fn an_empty_or_unknown_action_is_refused() {
     // An empty buffer seals to an empty graph, as an import of one does.
     let sealed = ok(seal(&mut s));
     assert_eq!(sealed["build"]["nodes"], 0);
+}
+
+#[test]
+fn a_refused_seal_for_its_request_leaves_the_buffer_open() {
+    let (n, e) = (nodes(), edges());
+    let mut s = EngineSession::new();
+    begin(&mut s);
+    ok(append(&mut s, 0, &n, &e, payload()));
+    for bad in [
+        json!({"limit": 0}),
+        json!({"limit": 1_000_000_000_000u64}),
+        json!({"limit": 100, "options": "zzz"}),
+        json!({"limit": 100, "options": 5}),
+        json!({"limit": 100, "layout": "sideways"}),
+        json!({"limit": "ten"}),
+    ] {
+        let mut request = json!({"op": "build", "action": "seal", "scene": false});
+        for (k, v) in bad.as_object().unwrap() {
+            request[k] = v.clone();
+        }
+        let answer = s.run_build(&request);
+        assert_eq!(answer["ok"], false, "{bad}: {answer}");
+        // The buffer is open: the batch is known (a retry), and a valid seal gives the import of the graph.
+        let state = ok(append(&mut s, 0, &n, &e, payload()));
+        assert_eq!(state["build"]["duplicate"], true, "{bad}: {state}");
+    }
+    let mut whole = imported(n.clone(), e.clone(), &payload());
+    let answer = ok(seal(&mut s));
+    same_as_import(&mut s, &answer, &mut whole);
+}
+
+#[test]
+fn a_retry_with_other_contents_is_refused_and_a_late_request_of_an_aborted_build_too() {
+    let n = nodes();
+    let mut s = EngineSession::new();
+    begin(&mut s);
+    ok(append(&mut s, 0, &n[..2], &[], Value::Null));
+    // The same number and counts, other nodes: refused, naming the sequence number.
+    let other = [node("x", "x", None), node("y", "y", None)];
+    refused(&append(&mut s, 0, &other, &[], Value::Null), "Batch 0");
+    // The same retry is taken once.
+    assert_eq!(
+        ok(append(&mut s, 0, &n[..2], &[], Value::Null))["build"]["duplicate"],
+        true
+    );
+    // A batch of properties only: the same rule.
+    ok(append(
+        &mut s,
+        1,
+        &[],
+        &[],
+        json!({"nodes": {"a": {"k": 1}}}),
+    ));
+    refused(
+        &append(&mut s, 1, &[], &[], json!({"nodes": {"a": {"k": 2}}})),
+        "Batch 1",
+    );
+    assert_eq!(
+        ok(append(
+            &mut s,
+            1,
+            &[],
+            &[],
+            json!({"nodes": {"a": {"k": 1}}})
+        ))["build"]["duplicate"],
+        true
+    );
+    // A late request of an aborted build does not reach the next one.
+    let first = BUILD_ID.get();
+    ok(s.run_build(&json!({"op": "build", "action": "abort"})));
+    ok(s.run_build(&json!({"op": "build", "action": "begin"})));
+    assert_eq!(BUILD_ID.get(), first + 1);
+    let late = s.run_build(
+        &json!({"op": "build", "action": "append", "seq": 0, "nodes": [], "buildId": first}),
+    );
+    refused(&late, "Stale build id");
+    refused(
+        &s.run_build(&json!({"op": "build", "action": "seal", "limit": 10, "buildId": first})),
+        "Stale build id",
+    );
+    refused(
+        &s.run_build(&json!({"op": "build", "action": "abort", "buildId": first})),
+        "Stale build id",
+    );
+    let missing = s.run_value(&json!({"op": "build", "action": "append", "seq": 0}));
+    refused(&missing, "buildId");
+    ok(s.run_build(&json!({"op": "build", "action": "abort"})));
+}
+
+#[test]
+fn an_open_buffer_is_in_the_session_weight() {
+    let mut s = EngineSession::new();
+    let before = s.heap_estimate_fresh();
+    begin(&mut s);
+    ok(append(&mut s, 0, &nodes(), &edges(), Value::Null));
+    assert!(s.heap_estimate_fresh() > before);
 }

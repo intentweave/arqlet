@@ -4,8 +4,8 @@ process each. Standard library only; macOS `/usr/bin/time -l` (maximum resident 
 
     python3 benchmarks/ingest_build.py GRAPH.json [--batch 10000] [--runs 3] [--bin target/release/layout-command] [--out FILE.jsonl]
 
-Both modes sort nodes and edges by id (what a seal does), use `limit` = all nodes (an unbounded session, which `exportRows` reads) and `layout: "defer"` so that the measure is the construction of the
-revision and not a layout, and end with the first page of `exportRows`, whose answers must be the same bytes (checked). The requests are
+Both modes sort nodes and edges by id (what a seal does), use `limit` 10000 (the most an import takes; the session is a bounded one, as for any graph of this size) and `layout: "defer"` so that the measure is the construction of the
+revision and not a layout, and the answer of `import` and of `seal` (without its `build` field) must be `ok` and the same bytes (checked). The requests are
 written to files in a temporary folder first, so the driver's own memory is not in the figure; the process reads them as lines.
 """
 import argparse
@@ -48,16 +48,16 @@ def main():
     graph = json.loads(Path(a.graph).read_text(encoding="utf-8"))
     by_id = lambda r: r["id"].encode("utf-8")
     nodes, edges = sorted(graph["nodes"], key=by_id), sorted(graph["edges"], key=by_id)
-    options = {"limit": len(nodes), "layout": "defer", "scene": False}
-    tail = [{"op": "exportRows", "limit": 50}]
+    options = {"limit": 10000, "layout": "defer", "scene": False}
+    tail = []
     imp = [{"op": "import", "graph": {**graph, "nodes": nodes, "edges": edges}, **options}] + tail
-    build = [{"op": "build", "action": "begin"}]
+    build = [{"op": "build", "action": "begin"}]  # the first build of a session is number 1
     seq = 0
     for rows, key in ((nodes, "nodes"), (edges, "edges")):
         for i in range(0, len(rows), a.batch):
-            build.append({"op": "build", "action": "append", "seq": seq, key: rows[i:i + a.batch]})
+            build.append({"op": "build", "action": "append", "buildId": 1, "seq": seq, key: rows[i:i + a.batch]})
             seq += 1
-    build += [{"op": "build", "action": "seal", **{k: v for k, v in options.items()}}] + tail
+    build += [{"op": "build", "action": "seal", "buildId": 1, **options}] + tail
     results = []
     with tempfile.TemporaryDirectory() as folder:
         files = {}
@@ -70,13 +70,16 @@ def main():
                 load_before = os.getloadavg()[0]
                 m, answers = measure(a.bin, files[name])
                 load_after = os.getloadavg()[0]
-                rows = hashlib.sha256(answers[-1].encode()).hexdigest()[:16]
+                last = json.loads(answers[-1])
+                assert last.get("ok") is True, answers[-1][:300]
+                last.pop("build", None)
+                rows = hashlib.sha256(json.dumps(last, sort_keys=True).encode()).hexdigest()[:16]
                 seen.setdefault(name, set()).add(rows)
                 results.append({"mode": name, "run": run, "graph": os.path.basename(a.graph), "nodes": len(nodes), "edges": len(edges),
                                 "batch": a.batch if name == "build" else None, "load1mBefore": load_before, "load1mAfter": load_after,
-                                "exportRowsPageSha": rows, **m})
+                                "answerSha": rows, **m})
                 print(json.dumps(results[-1]), flush=True)
-    assert seen["import"] == seen["build"] and len(seen["import"]) == 1, f"the first page of rows differs: {seen}"
+    assert seen["import"] == seen["build"] and len(seen["import"]) == 1, f"the answers differ: {seen}"
     if a.out:
         Path(a.out).write_text("".join(json.dumps(r) + "\n" for r in results), encoding="utf-8")
 

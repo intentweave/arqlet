@@ -150,6 +150,8 @@ pub struct EngineSession {
     batch: Option<crate::batch::Batch>,
     /// Provisional (#588, ADR 0045): the open build buffer, if any; see `crate::build`. While it is open only `build` runs.
     build: Option<crate::build::Build>,
+    /// The builds this session has begun (the `buildId` of the next is one more).
+    builds: u64,
     /// Provisional (#448, ADR 0043 addendum, step 2): the scope this session was opened on (`openScope` with `open: true`), or that a
     /// `load` restored: the part of the graph it does not hold (stubs, boundary edges), the store revision it was read at. Beside
     /// the snapshot, never in it (an `export` stamps it into the snapshot it hands out, `load` takes it out again). `None` for every
@@ -2817,24 +2819,47 @@ impl EngineSession {
                             .into(),
                     );
                 }
-                let build = crate::build::Build::begin(v)?;
+                let build = crate::build::Build::begin(v, self.builds + 1)?;
+                self.builds += 1;
                 let answer = build.open_answer();
                 self.build = Some(build);
                 Ok(answer)
             }
-            Some("append") => self.build.as_mut().ok_or("No build is open")?.append(v),
+            Some("append") => {
+                let build = self.build.as_mut().ok_or("No build is open")?;
+                build.check_id(v)?;
+                build.append(v)
+            }
             Some("abort") => {
+                self.build.as_ref().ok_or("No build is open")?.check_id(v)?;
                 let build = self.build.take().ok_or("No build is open")?;
                 Ok(build.abort_answer())
             }
             Some("seal") => {
-                if self.build.is_none() {
-                    return Err("No build is open".into());
-                }
-                // Read before the buffer is taken: a request that is refused for its fields leaves it open.
+                self.build.as_ref().ok_or("No build is open")?.check_id(v)?;
+                // Everything `import` refuses for its request's sake (`limit`, `options`, `layout`) and the payload is checked
+                // before the buffer is taken: such a refusal leaves it open. (The graph's own faults are checked by `build.seal`.)
                 let limit = v["limit"].as_u64().ok_or("Missing limit")?;
                 usize::try_from(limit).map_err(|e| e.to_string())?;
                 let defer = self.wants_defer(v)?;
+                let options = match v.get("options").filter(|o| !o.is_null()) {
+                    Some(patch) => crate::options_from_patch(patch)?,
+                    None => arqlet_model::LayoutOptions::default(),
+                };
+                {
+                    let probe: arqlet_model::Graph = serde_json::from_value(
+                        json!({"nodes": [{"id": "probe", "kind": "probe", "label": "probe", "parentId": null}], "edges": []}),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    crate::prepare_import(probe, limit as usize, &options)?;
+                }
+                if let Some(payload) = self.build.as_ref().and_then(|b| b.payload_preview()) {
+                    crate::content::Content::default().apply(
+                        &json!({"op": "payload", "set": payload}),
+                        None,
+                        None,
+                    )?;
+                }
                 let mut build = self.build.take().ok_or("No build is open")?;
                 let graph = match build.seal() {
                     Ok(graph) => graph,
@@ -2849,6 +2874,7 @@ impl EngineSession {
                     self.build = Some(build);
                     return Err("tooLarge".into());
                 }
+                // Past this point `import` consumes the graph; what it can still refuse is a layout that fails (not a request).
                 let request = Request::Import {
                     graph: Box::new(graph),
                     limit,
@@ -3316,6 +3342,10 @@ impl EngineSession {
         self.batch
             .as_ref()
             .map_or(0, crate::batch::Batch::heap_bytes)
+            + self
+                .build
+                .as_ref()
+                .map_or(0, crate::build::Build::heap_bytes)
     }
 
     /// `heap_estimate` made again from the session's parts, whatever was kept (tests).

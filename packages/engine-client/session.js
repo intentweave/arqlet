@@ -555,9 +555,16 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     else if (action === 'commit' || action === 'abort') openBatch = null;
     return answer;
   });
-  const buildRun = (action, init = {}) => enqueue(() => resident
-    ? call({...init, op: 'build', action})
-    : {ok: false, error: 'build needs a resident session'});
+  // The open build's number (`begin` answers it; every other `build` request carries it, unless the caller names one).
+  let buildId = null;
+  const buildRun = (action, init = {}, after = answer => answer) => enqueue(async () => {
+    if (!resident) return {ok: false, error: 'build needs a resident session'};
+    const answer = await call({...(action !== 'begin' && buildId !== null ? {buildId} : {}), ...init, op: 'build', action});
+    if (!answer.ok) return answer;
+    if (action === 'begin') buildId = answer.build?.buildId ?? null;
+    else if (action === 'abort' || action === 'seal') buildId = null;
+    return after(answer);
+  });
   const call = async (request, {signal} = {}) => {
     // Provisional (#353): a call whose signal is aborted before it is sent is not sent. Aborted while it runs, a native session
     // stops a read between its steps (`@arqlet/node`), a worker or a backend drops the answer; every one answers
@@ -1081,13 +1088,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       begin: (init = {}) => buildRun('begin', init),
       append: batch => buildRun('append', batch),
       abort: () => buildRun('abort'),
-      seal(init = {}) {
-        if (!resident) return Promise.resolve({ok: false, error: 'build needs a resident session'});
-        generation++;
-        queue = indexInit;
-        kept = [];
-        return enqueue(() => call({op: 'build', action: 'seal', ...init}));
-      },
+      // The session is a new view only once the seal has succeeded: a refused seal leaves the buffer, the view and the changes
+      // under way as they were.
+      seal: (init = {}) => buildRun('seal', init, answer => { generation++; kept = []; return answer; }),
     },
 
     /**

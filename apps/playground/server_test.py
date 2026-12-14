@@ -227,16 +227,16 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(self.session({"session":whole_key,"request":{"op":"import","graph":{**graph,"nodes":nodes,"edges":edges},"limit":100,"scene":False}})[0],200)
         status,opened=self.session({"session":"open"});key=opened["session"]
         run=lambda request:self.session({"session":key,"request":request})
-        self.assertEqual(run({"op":"build","action":"begin"})[0],200)
-        self.assertEqual(run({"op":"build","action":"append","seq":0,"edges":edges})[0],200)
-        status,again=run({"op":"build","action":"append","seq":0,"edges":edges})
+        status,begun=run({"op":"build","action":"begin"});self.assertEqual(status,200);bid=begun["build"]["buildId"]
+        self.assertEqual(run({"op":"build","buildId":bid,"action":"append","seq":0,"edges":edges})[0],200)
+        status,again=run({"op":"build","buildId":bid,"action":"append","seq":0,"edges":edges})
         self.assertEqual((status,again["build"]["duplicate"]),(200,True))
-        status,gap=run({"op":"build","action":"append","seq":2,"nodes":nodes})
+        status,gap=run({"op":"build","buildId":bid,"action":"append","seq":2,"nodes":nodes})
         self.assertEqual(gap["error"],"sequenceGap")
-        self.assertEqual(run({"op":"build","action":"append","seq":1,"nodes":nodes[:half]})[0],200)
-        self.assertEqual(run({"op":"build","action":"append","seq":2,"nodes":nodes[half:]})[0],200)
+        self.assertEqual(run({"op":"build","buildId":bid,"action":"append","seq":1,"nodes":nodes[:half]})[0],200)
+        self.assertEqual(run({"op":"build","buildId":bid,"action":"append","seq":2,"nodes":nodes[half:]})[0],200)
         self.assertEqual(run({"op":"scene"})[0],400,"nothing is sealed yet")
-        self.assertEqual(run({"op":"build","action":"seal","limit":100,"scene":False})[0],200)
+        self.assertEqual(run({"op":"build","buildId":bid,"action":"seal","limit":100,"scene":False})[0],200)
         got=run({"op":"export"})[1]["snapshot"]
         want=self.session({"session":whole_key,"request":{"op":"export"}})[1]["snapshot"]
         self.assertEqual(got,want)

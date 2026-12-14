@@ -791,8 +791,13 @@ Built, provisional: the operation `build` with `action` `begin`, `append`, `seal
 - **Parents may come later.** The design wants a parent before its child (I1); here any order is accepted and the parent is checked at `seal`
   by `validate` (a missing parent, a cycle), which is what makes batches of any order and size give one result. Unresolved edges (no target)
   are accepted and, as in `import`, left out of the revision and counted (`omittedUnresolvedEdges`), not kept as rows of kind `unresolved`.
-- **Sequence.** `seq` counts from 0. The next number is taken; a smaller one is a retry, accepted once when its node and edge counts equal the
-  taken batch's (otherwise refused), and nothing is applied; a larger one answers `{ok: false, error: "sequenceGap", expected, got}`.
+- **Sequence.** `seq` counts from 0. The next number is taken; a smaller one is a retry, accepted once when its node and edge counts and a
+  64-bit hash of its content equal the taken batch's (otherwise refused, naming the number), and nothing is applied; a larger one answers `{ok: false, error: "sequenceGap", expected, got}`.
+- **Build id.** `begin` answers `buildId` (1, 2, ... per session); `append`, `seal` and `abort` must carry it, so a late request of an aborted build
+  cannot reach the next one (`Stale build id`).
+- **Refused seals.** A seal refused for its request (`limit`, `options`, `layout`, the payload: checked before the buffer is handed over) or for the
+  graph (dangling end, duplicate id, parent cycle, the session's cap) leaves the buffer open; only `abort` clears it. Without `budget` the buffer
+  is bounded by nothing until `seal`; the open buffer is in the session's heap estimate. The budget counts payload text per batch (an upper bound).
 - **Budget.** `begin {budget: {bytes}}`; an `append` that would take the buffer's size over it answers `tooLarge` with `scope: "build"`, `cap`,
   `held`, `wanted`, `bytes` and changes nothing. The size is the portable model of `crate::cap` for nodes and edges (with the 32-byte index
   entry) and the text length of the payload. The id sets of `seal`, the sort and the import's own copy are not in it, so it is not a heap cap.
@@ -802,6 +807,6 @@ Built, provisional: the operation `build` with `action` `begin`, `append`, `seal
   included, on the value path and on the text path; the ADR's "reads from the last sealed revision" is not built. An engine client's session
   that was sealed cannot be recovered (no base to replay from).
 - **Measurement** (`benchmarks/results/ingest-build-20261214.md`): at 114 thousand nodes and 306 thousand edges, release build, peak RSS of the
-  process is 0.94 of `import`'s and the instructions retired are 1.84 times. The stage 2 gate (60 % of the baseline's peak at 500 thousand
+  process is 0.87 of `import`'s and the instructions retired are 1.43 times (a first version of the file measured two refused requests and is replaced). The stage 2 gate (60 % of the baseline's peak at 500 thousand
   entities with payload) is not met by this slice and not measured at that size; the chunked lists and the one-pass reading of a batch are the
   steps that would move it.

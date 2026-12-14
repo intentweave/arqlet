@@ -2,18 +2,23 @@
 //! `seal` and `abort` loads a graph in batches that a host sends one after the other, and publishes it as the first revision
 //! at `seal`, exactly as `import` of the whole graph would.
 //!
-//! - `begin {budget?: {bytes}}`: opens the buffer. While it is open, every other operation is refused (a read as well: nothing is
+//! - `begin {budget?: {bytes}}`: opens the buffer and answers its `buildId`; `append`, `seal` and `abort` carry it, and a request of an
+//!   earlier (aborted or sealed) build is refused. Without a `budget` the buffer is bounded by nothing until `seal`, where the session's own
+//!   cap (`sessionLimit`) applies; the open buffer is in the session's heap estimate (`memory`, the session weight), not in the cap's model.
+//!   The size counted for the budget is an upper bound: a payload is counted by the text of each batch, not merged (a key set twice
+//!   counts twice). While it is open, every other operation is refused (a read as well: nothing is
 //!   sealed yet), so the session's last revision is neither read nor changed until `seal` or `abort`.
 //! - `append {seq, nodes?, edges?, payload?}`: one batch, all of it or nothing. `seq` numbers the batches from 0 without gaps:
 //!   the next one is taken, an earlier one is a retry (answered `duplicate: true`, nothing applied; a retry that differs in its
-//!   counts is refused), a later one is a gap (`sequenceGap`). Edge ends and parents may name entities that arrive in a later
+//!   content (counts and a hash) is refused, naming the number), a later one is a gap (`sequenceGap`). Edge ends and parents may name entities that arrive in a later
 //!   batch, so the contents of the batches may come in any order; they are checked at `seal`, where an edge with no target
 //!   (unresolved) is left out and counted as `import` does. A batch that would take the buffer over its budget is refused with
 //!   `tooLarge` and the buffer stays as it was. The size is the portable model of `crate::cap` (what the entities and the
 //!   payload text would weigh in a session).
 //! - `seal {limit, options?, layout?, scene?}`: sorts nodes and edges by id (bytes), so that the result does not depend on the
-//!   order of the batches, checks the graph as `import` does, runs `import` on it, then applies the payload. A refused seal
-//!   (a dangling end, a duplicate id, a cycle of parents, the session's cap) leaves the buffer open and the last revision as it was.
+//!   order of the batches, checks the graph as `import` does, runs `import` on it, then applies the payload. A seal refused for its request (`limit`, `options`, `layout`,
+//!   the payload) or for the graph (a dangling end, a duplicate id, a cycle of parents, the session's cap) leaves the buffer open and the
+//!   last revision as it was; only `abort` clears it. What can still refuse after the buffer is handed to `import` is a failing layout.
 //! - `abort`: drops the buffer.
 //!
 //! Not built: the chunked node and edge lists (the buffer is plain vectors and `seal` moves them into one graph, so its peak is
@@ -30,18 +35,19 @@ const PAYLOAD_ROW: u64 = 48;
 
 #[derive(Default)]
 pub(crate) struct Build {
+    id: u64,
     cap: Option<u64>,
     bytes: u64,
     nodes: Vec<Node>,
     edges: Vec<Edge>,
     payload_nodes: Map<String, Value>,
     payload_edges: Map<String, Value>,
-    /// Entities per batch taken, by sequence number: a retry has to say the same.
-    batches: Vec<(u64, u64)>,
+    /// Per batch taken, by sequence number: its node and edge counts and a hash of its content. A retry has to say the same.
+    batches: Vec<(u64, u64, u64)>,
 }
 
 impl Build {
-    pub(crate) fn begin(v: &Value) -> Result<Build, String> {
+    pub(crate) fn begin(v: &Value, id: u64) -> Result<Build, String> {
         let cap = match v.get("budget").filter(|b| !b.is_null()) {
             None => None,
             Some(b) => Some(
@@ -52,18 +58,36 @@ impl Build {
             ),
         };
         Ok(Build {
+            id,
             cap,
             ..Default::default()
         })
     }
 
     pub(crate) fn open_answer(&self) -> Value {
-        let mut state = json!({"open": true, "next": self.batches.len(), "nodes": self.nodes.len(),
+        let mut state = json!({"open": true, "buildId": self.id, "next": self.batches.len(), "nodes": self.nodes.len(),
             "edges": self.edges.len(), "bytes": self.bytes});
         if let Some(cap) = self.cap {
             state["cap"] = json!(cap);
         }
         json!({"ok": true, "build": state})
+    }
+
+    /// A request of this build carries its `buildId` (`begin` answered it): one of an earlier build, aborted or sealed, is refused.
+    pub(crate) fn check_id(&self, v: &Value) -> Result<(), String> {
+        match v.get("buildId").and_then(Value::as_u64) {
+            Some(id) if id == self.id => Ok(()),
+            Some(id) => Err(format!(
+                "Stale build id {id}: the open build is {} (a request of an earlier build is refused)",
+                self.id
+            )),
+            None => Err("A build request needs `buildId`, the number `begin` answered".into()),
+        }
+    }
+
+    /// What the buffer holds, in the heap estimate of the session (the entities, the payload, the batch table).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.bytes as usize
     }
 
     pub(crate) fn abort_answer(&self) -> Value {
@@ -113,13 +137,13 @@ impl Build {
         if nodes.iter().any(|n| n.id.is_empty()) || edges.iter().any(|e| e.id.is_empty()) {
             return Err("Empty node or edge ID".into());
         }
-        let counts = (nodes.len() as u64, edges.len() as u64);
+        let counts = (nodes.len() as u64, edges.len() as u64, content_hash(v));
         let next = self.batches.len() as u64;
         if seq < next {
             let taken = self.batches[seq as usize];
             if taken != counts {
                 return Err(format!(
-                    "Batch {seq} was taken with other contents ({} nodes, {} edges); a retry must send the same batch",
+                    "Batch {seq} was taken with other contents ({} nodes, {} edges); a retry of a sequence number must send the same batch",
                     taken.0, taken.1
                 ));
             }
@@ -182,6 +206,14 @@ impl Build {
         json!({"sealed": true, "batches": self.batches.len(), "nodes": nodes, "edges": edges, "bytes": self.bytes})
     }
 
+    /// The payload `payload` would give, to check it before the buffer is taken.
+    pub(crate) fn payload_preview(&self) -> Option<Value> {
+        if self.payload_nodes.is_empty() && self.payload_edges.is_empty() {
+            return None;
+        }
+        Some(json!({"nodes": self.payload_nodes, "edges": self.payload_edges}))
+    }
+
     /// The payload to apply after the import, `None` when no batch had any.
     pub(crate) fn payload(&mut self) -> Option<Value> {
         if self.payload_nodes.is_empty() && self.payload_edges.is_empty() {
@@ -193,6 +225,18 @@ impl Build {
 }
 
 use serde::Deserialize;
+
+/// FNV-1a over the text of what a batch brings (`nodes`, `edges`, `payload`): the same batch gives the same number on every platform.
+fn content_hash(v: &Value) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for key in ["nodes", "edges", "payload"] {
+        let text = v.get(key).map_or_else(String::new, Value::to_string);
+        for b in key.bytes().chain(text.bytes()).chain([0xff]) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h
+}
 
 /// A later batch's value of a property wins; the other properties of the entity stay.
 fn merge(into: &mut Map<String, Value>, id: String, row: Value) {
