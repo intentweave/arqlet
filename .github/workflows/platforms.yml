@@ -65,6 +65,12 @@ jobs:
             full=yes; reason="platform-sensitive files changed"
           fi
           if [ "$full" = yes ]; then m="$all"; profile=release; else m="$one"; fi
+          # Hosted macOS arm64 runners are short (jobs wait or are never acquired): a pull request runs every platform
+          # but macOS; the push to main and the release still run it. Parity on macOS arm64 is also run locally before a
+          # pull request. Remove this when the runners are available again.
+          if [ "$EVENT" = pull_request ] && [ "$full" = yes ]; then
+            m=$(echo "$m" | sed 's/,{"os":"macos-latest","name":"macos-arm64"}//')
+          fi
           # Documentation only: nothing to compute.
           if [ "$EVENT" = pull_request ] && [ "$full" = no ] \
               && git diff --name-only "$BASE...$HEAD" | sh tools/ci-changes.sh | grep -qx 'wasm_js=false'; then
