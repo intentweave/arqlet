@@ -133,7 +133,7 @@ multiple membership and a switch that carries places (#641, #711, #464, #726 ste
 a set in one request (#727), `dropOrphans` (#709), binary snapshot and graph (#600 stages 1 and 2), and the explorer bugs (#716,
 #710, #731, #730, #713, #720, #721). Next is 0.18 (entry below). The 0.17 milestone is triaged: what it left (collapsible lanes, the
 rest of #726, #708, #750, #753, the lens expression #657 beyond step 1, overlays #650, the payload cache #647, interning #605, the
-end-to-end example #607) is in 0.18 or the backlog.
+end-to-end example #607) is in 0.18, 0.19 or the backlog.
 
 ### 0.16 status (2026-12-12)
 
@@ -162,12 +162,22 @@ sessions) are Proposed and open for feedback. Milestones are on GitHub (`gh api 
   keeping places on `toggle` and collapsing in one request (#727); adding or hiding an aspect without moving the rest (#708, #709); multiple membership as a design addendum (#464); edge labels in lens views (#714);
   the bugs the explorer found (#716, #710, #731, #730, #713); the rest of overlays (#650), stage 2 of the binary format (#600), memory and interning (#605, #583) and the payload cache (#647) as far as their rest is small, and the end-to-end measurements (#607).
   Whole-graph layout work (#249, #635) and the organic, metro and bundling gaps (#717, #718, #722, #723, #724, #698) sit in the Layout backlog; the graphology adapter (#286) is planned when capacity allows. Incremental clustering after a patch (#531 part 2) is #690 in the Layout backlog.
-- **0.18:** starts with lenses and their known gaps: the query as a group (#753), collapsible lanes (#727), keeping places on a lens or
-  overview switch (#749, #750), adding an aspect without moving the rest (#708), the remaining steps of lenses for every layout (#726),
-  and the gaps listed in the 0.17 status. Then the write path and storage, moved from 0.17 on 2026-12-13 so that 0.17 stays on lens latency: the session as an ingest build buffer (#588, ADR 0045) and the row diff with paged export (#592), with stage 3 of the binary format (#600, ADR 0046);
-  writes on the unbounded path (in-place patch #528, copy-on-write #580, structural sharing #521, full passes over a chunked graph #550); the session as a source plus one view (#401);
-  the ADR on semantic search (#455) with search seeds, host functions and lens providers (#658, #577, #659) and the relational store example (#282);
-  demand queries 8b to 8f (#691); overlapping groups (#733), details inside a box (#725), label geometry in the overview (#712), time on edges (#715); the comparison oracle (#452).
+- **0.18 (decided 2026-12-14): the foundations first.** Lens features built now would be built again on the new base, so 0.18
+  finishes what they stand on; feedback on 0.17 and lens bugs (#750) go first at any time, and the weighting is reviewed after the
+  first feedback.
+  - Write path on the unbounded path: structural sharing of revisions (#521) with the cost of full passes over a chunked graph
+    (#550), copy-on-write writes (#580) and the in-place patch (#528).
+  - Ingest and storage: the session as an ingest build buffer (#588, ADR 0045), the row diff with content hashes and the paged
+    export (#592), stage 3 of the binary format (#600, ADR 0046).
+  - The compact model and memory: id interning (#605, ADR 0048), the memory of a structure-only session (#583), the payload cache
+    (#647), the session as a source plus one view (#401).
+  - Overlays without the whole model, the rest (#650), which keeping places on a switch (#749) and adding an aspect (#708) need.
+  - The yardstick: the end-to-end example with the SQLite reference adapter (#607), against which the foundations are measured.
+- **0.19:** lens features and display gaps on that base: the query as a group (#753), keeping places on a lens switch (#749),
+  collapsible lanes (#727), adding an aspect without moving the rest (#708), the remaining steps of lenses for every layout (#726),
+  edge labels beyond the overview (#714), details inside a box (#725), label geometry (#712), time on edges (#715), overlapping
+  groups (#733); the lens expression and search (#657, #658, #659, #577, the semantic-search ADR #455), demand queries 8b to 8f
+  (#691); the relational store example (#282) and the comparison oracle (#452).
 - **Layout backlog (no date):** the topics paused after 0.15, planned back in by feedback (#529, #523, #480, #461, #398, #315,
   #310 and the bus topics).
 
