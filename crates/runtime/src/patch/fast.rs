@@ -15,7 +15,8 @@ use arqlet_layout::communities::COMMUNITY_KIND;
 use arqlet_layout::overview::COMMUNITY_PREFIX;
 use arqlet_model::ids::Table;
 use arqlet_model::{
-    Edge, Graph, GraphIndex, GraphPatch, Node, NodeLookup, PatchCache, Snapshot, ViewStructure, Whole,
+    Edge, Graph, GraphIndex, GraphPatch, Node, NodeLookup, PatchCache, Snapshot, ViewStructure,
+    Whole,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;

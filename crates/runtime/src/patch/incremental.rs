@@ -1319,7 +1319,10 @@ pub(crate) mod tests {
         let applied = apply(&s, &base, &patch_of(symbols("d0/f0", "ps", 3, 0)))
             .unwrap()
             .expect("applied");
-        assert_eq!(applied.source.flat().nodes.len(), base.source.flat().nodes.len() + 3);
+        assert_eq!(
+            applied.source.flat().nodes.len(),
+            base.source.flat().nodes.len() + 3
+        );
         assert!(applied.source.flat().edges.ptr_eq(&kept));
         let applied = apply(
             &s,
