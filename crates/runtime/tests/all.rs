@@ -335,6 +335,8 @@ mod stable_order;
 mod stacked_containers;
 #[path = "straight_detours.rs"]
 mod straight_detours;
+#[path = "strategy_values.rs"]
+mod strategy_values;
 #[path = "structure_cache.rs"]
 mod structure_cache;
 #[path = "structured_communities.rs"]
