@@ -41,6 +41,11 @@ pub struct Scene {
     /// them as junction dots. Omitted when there is none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub junctions: Vec<Point>,
+    /// Provisional (#770, `trunks`): the nets of the view: the edges of one source port drawn as one tree, each with its trunk,
+    /// its branches, its junction points and, for every edge, the branches that make its route. The routes in `routes` stay
+    /// whole, so a host that ignores nets draws every edge as before. Omitted without the option or when no net is drawn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nets: Vec<crate::nets::SceneNet>,
     /// Provisional: the bus lines of the view (a bus kept as a node of shape `busLine` in the source graph): each a bar with
     /// its taps, one per edge of the bus, in the edge's direction. Omitted when there is none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -341,7 +346,11 @@ const ROUNDED_POLYLINE_CLEARANCE: f64 = 10.;
 fn junctions_of(snapshot: &Snapshot, routes: &[SceneRoute]) -> Vec<Point> {
     const EPS: f64 = 1e-6;
     let mut out: Vec<Point> = Vec::new();
-    for bus in snapshot.graph.effective_buses().iter() {
+    for bus in snapshot
+        .graph
+        .effective_buses_with(snapshot.options.trunks)
+        .iter()
+    {
         let lines: Vec<&Vec<Point>> = routes
             .iter()
             .filter(|r| bus.edges.contains(&r.id))
@@ -725,11 +734,20 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
     }
 
     let junctions = junctions_of(snapshot, &routes);
+    let nets = if snapshot.options.trunks == Trunks::Off {
+        Vec::new()
+    } else {
+        crate::nets::nets_of(
+            graph,
+            &graph.effective_buses_with(snapshot.options.trunks),
+            &routes,
+        )
+    };
     // Bridges (`appearance.bridges`): the later of two crossing routes hops over the other; members of one explicit bus
     // share their lines and never hop over each other. Only in the drawn scene, as the arcs.
     let mut routes = routes;
     if arcs && snapshot.options.appearance.bridges {
-        let effective = snapshot.graph.effective_buses();
+        let effective = snapshot.graph.effective_buses_with(snapshot.options.trunks);
         let bus_of: BTreeMap<&str, Vec<usize>> =
             effective
                 .iter()
@@ -766,11 +784,12 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
         conflicts: conflicts_of(snapshot),
         buses: snapshot
             .graph
-            .effective_buses()
+            .effective_buses_with(snapshot.options.trunks)
             .iter()
             .map(|b| b.edges.clone())
             .collect(),
         junctions,
+        nets,
         bus_lines,
         hub_refs,
         open_ends: Vec::new(),

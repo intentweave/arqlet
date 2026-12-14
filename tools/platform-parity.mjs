@@ -158,6 +158,14 @@ for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus l
   requests.push([`incremental patch, ${name}`, {op: 'patch', snapshot: base, expectedRevision: base.revision, expectedLayoutVersion: base.layoutVersion,
     patch: {nodes: full.graph.nodes.filter(n => added.has(n.id)), edges: full.graph.edges.filter(touches)}}]);
 }
+// Nets (#770, `trunks`): the edges of one source port drawn as a trunk with branches; the drawing, and the scene's nets read from
+// it (trunk, branches, junctions, the branches of each edge), must be the same natively and in WASM.
+for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100], ['workflow-dag', 'benchmarks/datasets/workflow-dag.json', 100], ['network-vlan', 'benchmarks/datasets/network-vlan.json', 100]]) {
+  const request = {op: 'import', graph: graph(file), limit, options: {trunks: 'sourcePort'}};
+  requests.push([`import ${name}, nets`, request]);
+  const netted = JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push([`scene of ${name}, nets`, {op: 'scene', snapshot: netted}]);
+}
 // The operation `query` (ADR 0021, M5b) on a snapshot and its content, without a session: the rows must be the same
 // natively and in WASM. (Without the cargo feature both engines answer the same refusal, which also compares equal.)
 const imported = JSON.parse(execFileSync(native, {

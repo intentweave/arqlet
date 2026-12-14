@@ -11,6 +11,7 @@ import type { SceneHull } from "./SceneHull";
 import type { SceneLane } from "./SceneLane";
 import type { SceneMark } from "./SceneMark";
 import type { SceneMembershipReport } from "./SceneMembershipReport";
+import type { SceneNet } from "./SceneNet";
 import type { SceneNode } from "./SceneNode";
 import type { SceneOpenEnd } from "./SceneOpenEnd";
 import type { SceneRoute } from "./SceneRoute";
@@ -37,6 +38,12 @@ buses?: Array<Array<string>>,
  * them as junction dots. Omitted when there is none.
  */
 junctions?: Array<Point>,
+/**
+ * Provisional (#770, `trunks`): the nets of the view: the edges of one source port drawn as one tree, each with its trunk,
+ * its branches, its junction points and, for every edge, the branches that make its route. The routes in `routes` stay
+ * whole, so a host that ignores nets draws every edge as before. Omitted without the option or when no net is drawn.
+ */
+nets?: Array<SceneNet>,
 /**
  * Provisional: the bus lines of the view (a bus kept as a node of shape `busLine` in the source graph): each a bar with
  * its taps, one per edge of the bus, in the edge's direction. Omitted when there is none.
