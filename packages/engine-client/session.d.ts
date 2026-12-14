@@ -167,6 +167,28 @@ export interface SessionMemory {
   nodes: number;
   perNode: number;
   /**
+   * Provisional (#766): `total` by what the bytes hold, beside `parts` (not in it). The eleven figures add up to `total` to the
+   * byte. `ids`: the id strings of nodes and edges; `idCopies`: `parentId`, `source` and `target`, which name another element by a
+   * copy of its id; `kindsAndLabels`; `records`: the node and edge structs; `adjacency`: the parent, container and edge-end vectors
+   * of the structure's index; `indexes`: id lookups; `layoutState`: boxes, routes, plans, columns, overview, kept revisions and a
+   * pending layout; `changeLog`; `caches`: the query index and the patch cache; `content`: properties; `other`: ports, buses and
+   * memberships, the scope record and an open batch. Heap bytes as estimated, not RSS: it does not count the allocator's slack, the
+   * import's transient copies or pages the process keeps (`benchmarks/results/memory-breakdown-20261214.md`).
+   */
+  breakdown?: {
+    ids: number;
+    idCopies: number;
+    kindsAndLabels: number;
+    records: number;
+    adjacency: number;
+    indexes: number;
+    layoutState: number;
+    changeLog: number;
+    caches: number;
+    content: number;
+    other: number;
+  };
+  /**
    * Provisional (ADR 0049 section 3): the payload (properties of nodes and edges) of a session that loads it on demand, apart, in the
    * portable model (not the heap; `parts.content` is that and is already in `total`). `budget` and `evicted` (elements evicted since
    * the budget was set) only with a payload budget.

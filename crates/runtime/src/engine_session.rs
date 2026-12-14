@@ -3302,20 +3302,29 @@ impl EngineSession {
     fn memory(&self) -> Value {
         use crate::memory;
         let mut parts = serde_json::Map::new();
+        // Provisional (#766): the same bytes by what they hold. Every part below goes into exactly one category, so the categories
+        // add up to `total`; the graphs are split (`memory::Split`), the other parts are whole.
+        let mut by = memory::Split::default();
+        let (mut adjacency, mut indexes, mut layout_state, mut caches) =
+            (0usize, 0usize, 0usize, 0usize);
+        let mut other = 0usize;
         let mut nodes = 0usize;
         if let Some(s) = self.snapshot.as_ref() {
             let source = s.source_graph.as_deref().unwrap_or(&s.graph);
             nodes = s.whole_node_count();
-            parts.insert("sourceGraph".into(), json!(memory::graph(source)));
+            let split = memory::graph_split_beside(source, None);
+            by.add(split);
+            parts.insert("sourceGraph".into(), json!(split.total()));
             // Provisional (#349): the whole graph of a bounded import, beside the selection the view is derived from.
             if let Some(full) = &s.full_graph {
-                parts.insert(
-                    "fullGraph".into(),
-                    json!(memory::source_graph_beside(full, s.source_graph.as_ref())),
-                );
+                let split = memory::source_graph_split(full, s.source_graph.as_ref());
+                by.add(split);
+                parts.insert("fullGraph".into(), json!(split.total()));
             }
             if s.source_graph.is_some() {
-                parts.insert("viewGraph".into(), json!(memory::graph(&s.graph)));
+                let split = memory::graph_split_beside(&s.graph, None);
+                by.add(split);
+                parts.insert("viewGraph".into(), json!(split.total()));
             }
             if let Some(structure) = &s.structure {
                 let shared = s
@@ -3323,17 +3332,18 @@ impl EngineSession {
                     .as_ref()
                     .is_some_and(|src| std::sync::Arc::ptr_eq(src, &structure.view));
                 if !shared {
-                    parts.insert(
-                        "structureView".into(),
-                        json!(memory::graph_beside(&structure.view, Some(source))),
-                    );
+                    let split = memory::graph_split_beside(&structure.view, Some(source));
+                    by.add(split);
+                    parts.insert("structureView".into(), json!(split.total()));
                 }
-                parts.insert(
-                    "structureIndex".into(),
-                    json!(memory::index(&structure.index)),
-                );
+                let (table, vectors) = memory::index_split(&structure.index);
+                indexes += table;
+                adjacency += vectors;
+                parts.insert("structureIndex".into(), json!(table + vectors));
                 if let Some(cache) = &structure.cache {
-                    parts.insert("patchCache".into(), json!(memory::patch_cache(cache)));
+                    let bytes = memory::patch_cache(cache);
+                    caches += bytes;
+                    parts.insert("patchCache".into(), json!(bytes));
                 }
                 if let Some(base) = &structure.base {
                     let shared = s
@@ -3341,27 +3351,35 @@ impl EngineSession {
                         .as_ref()
                         .is_some_and(|src| std::sync::Arc::ptr_eq(src, &base.view));
                     let view = if shared {
-                        0
+                        memory::Split::default()
                     } else {
-                        memory::graph_beside(&base.view, Some(source))
+                        memory::graph_split_beside(&base.view, Some(source))
                     };
+                    by.add(view);
+                    let (table, vectors) = memory::index_split(&base.index);
+                    indexes += table;
+                    adjacency += vectors;
                     parts.insert(
                         "structureBase".into(),
-                        json!(view + memory::index(&base.index)),
+                        json!(view.total() + table + vectors),
                     );
                 }
             }
-            parts.insert("boxes".into(), json!(memory::boxes(&s.boxes)));
-            parts.insert(
-                "routes".into(),
-                json!(memory::routes(&s.routes, s.routes.capacity())),
-            );
-            parts.insert("layeredPlans".into(), json!(memory::layered_plans(s)));
-            parts.insert("snapshotRest".into(), json!(memory::snapshot_rest(s)));
+            let boxes = memory::boxes(&s.boxes);
+            let routes = memory::routes(&s.routes, s.routes.capacity());
+            let plans = memory::layered_plans(s);
+            let rest = memory::snapshot_rest(s);
+            layout_state += boxes + routes + plans + rest;
+            parts.insert("boxes".into(), json!(boxes));
+            parts.insert("routes".into(), json!(routes));
+            parts.insert("layeredPlans".into(), json!(plans));
+            parts.insert("snapshotRest".into(), json!(rest));
         }
         // The record of a scope session (#583): the stubs and boundary entries, JSON values; not counted before.
         if let Some(partial) = &self.partial {
-            parts.insert("partialScope".into(), json!(memory::partial(partial)));
+            let bytes = memory::partial(partial);
+            other += bytes;
+            parts.insert("partialScope".into(), json!(bytes));
         }
         // The whole graph a pending first layout holds beside the placeholder's (#583: none since the import lets it go).
         if let Some(whole) = self
@@ -3370,37 +3388,61 @@ impl EngineSession {
             .and_then(|p| p.initial.as_ref())
             .and_then(|i| i.prepared.held_whole())
         {
-            parts.insert("pendingImport".into(), json!(memory::graph(whole)));
+            let split = memory::graph_split_beside(whole, None);
+            by.add(split);
+            parts.insert("pendingImport".into(), json!(split.total()));
         }
-        parts.insert("content".into(), json!(self.content.heap_bytes()));
-        parts.insert("changeLog".into(), json!(self.log.heap_estimate()));
+        let content = self.content.heap_bytes();
+        let change_log = self.log.heap_estimate();
+        parts.insert("content".into(), json!(content));
+        parts.insert("changeLog".into(), json!(change_log));
         if let Some(ids) = &self.graph_ids {
-            parts.insert("contentIds".into(), json!(ids.heap_bytes()));
+            let bytes = ids.heap_bytes();
+            indexes += bytes;
+            parts.insert("contentIds".into(), json!(bytes));
         }
-        parts.insert(
-            "columns".into(),
-            json!(self.columns.as_ref().map_or(0, memory::columns)),
-        );
-        parts.insert("overview".into(), json!(self.overview.heap_estimate()));
+        let columns = self.columns.as_ref().map_or(0, memory::columns);
+        let overview = self.overview.heap_estimate();
+        layout_state += columns + overview;
+        parts.insert("columns".into(), json!(columns));
+        parts.insert("overview".into(), json!(overview));
         // The kept query index (built by the first `find` or `neighbourhood`; #583), whole: what this session's store holds, also
         // when its published revision holds the same index (readers build into the revision, the writer takes it over, and the
         // `Arc` counts then say "shared", which the unshared figure read as "not ours": the part was missing, +55 B per element).
         // The structure's own index (`structureIndex`) is another object, counted apart.
         let query = self.query_cache.heap_bytes();
         if query > 0 {
+            caches += query;
             parts.insert("queryCache".into(), json!(query));
         }
-        parts.insert("kept".into(), json!(self.kept_estimate()));
+        let kept = self.kept_estimate();
+        layout_state += kept;
+        parts.insert("kept".into(), json!(kept));
         // Provisional (#509): the open batch's overlay; left out while no batch is open.
         if self.batch.is_some() {
-            parts.insert("batch".into(), json!(self.batch_heap()));
+            let bytes = self.batch_heap();
+            other += bytes;
+            parts.insert("batch".into(), json!(bytes));
         }
         if let Some(pending) = &self.pending {
-            parts.insert("pendingLayout".into(), json!(pending.heap_estimate()));
+            let bytes = pending.heap_estimate();
+            layout_state += bytes;
+            parts.insert("pendingLayout".into(), json!(bytes));
         }
         let total: u64 = parts.values().filter_map(Value::as_u64).sum();
         let mut answer = json!({"ok": true, "estimated": true, "parts": parts, "total": total, "nodes": nodes,
             "perNode": if nodes == 0 { 0 } else { total / nodes as u64 }});
+        // Provisional (#766): `total` by what the bytes hold, beside `parts` (not in it), so `parts` and `total` are what they were.
+        // `ids`: the id strings of nodes and edges; `idCopies`: `parentId`, `source` and `target`, which name another element by a
+        // copy of its id; `kindsAndLabels`; `records`: the node and edge structs; `adjacency`: the parent, container and edge-end
+        // vectors of the structure's index; `indexes`: id lookups; `layoutState`: boxes, routes, plans, columns, overview, kept
+        // revisions and a pending layout; `changeLog`; `caches`: the query index and the patch cache; `content`: properties;
+        // `other`: ports, buses and memberships, the scope record and a batch. The categories add up to `total`.
+        answer["breakdown"] = json!({
+            "ids": by.ids, "idCopies": by.id_copies, "kindsAndLabels": by.kinds_and_labels, "records": by.records,
+            "adjacency": adjacency, "indexes": indexes, "layoutState": layout_state, "changeLog": change_log,
+            "caches": caches, "content": content, "other": other + by.other,
+        });
         // Provisional (ADR 0049 section 3): the payload apart, in the portable model (not the heap: `parts.content` is that, and
         // already in `total`), for a session that loads it on demand.
         if let Some(payload) = self.content.payload_stats() {
