@@ -789,6 +789,7 @@ fn with_field(mut answer: String, name: &str, value: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn graph(n: usize) -> String {
         let nodes: Vec<String> = (0..n)
@@ -1316,6 +1317,183 @@ mod tests {
         // Every answer is wholly the earlier revision's or wholly the later one's, and the reads after the write see it.
         assert!(seen.iter().all(|a| *a == before || *a == after));
         assert_eq!(store.run(id, ask), after);
+    }
+
+    /// #767: the reads that were serial before (`exportRows`, `diffRows`, `content`) beside the others.
+    /// Only reads that need no drawing: the others lay out a pending layout first (the first of them says `laidOut`), which
+    /// the order of the reads would decide.
+    fn parallel_reads(round: usize) -> Vec<String> {
+        let mut v = Vec::new();
+        #[cfg(feature = "query")]
+        v.push(format!(
+            r#"{{"op":"query","query":"MATCH (a {{id: 'n{}'}})-[:calls*1..3]->(b) RETURN count(DISTINCT b) AS c"}}"#,
+            round * 5 + 1
+        ));
+        #[cfg(not(feature = "query"))]
+        let _ = round;
+        v.push(r#"{"op":"exportRows","limit":25}"#.into());
+        v.push(r#"{"op":"exportRows","limit":1000}"#.into());
+        v.push(r#"{"op":"diffRows","limit":40}"#.into());
+        v.push(r#"{"op":"content"}"#.into());
+        v.push(r#"{"op":"exportRows","expectedRevision":0}"#.into());
+        v
+    }
+
+    fn deferred(name: &str) -> String {
+        format!(
+            r#"{{"op":"patch","scene":false,"layout":"defer","patch":{{"nodes":[{{"id":"{name}","kind":"service","label":"X"}}],"edges":[{{"id":"e{name}","kind":"calls","source":"n1","target":"{name}"}}]}}}}"#
+        )
+    }
+
+    /// #767: reads against a held revision, many at once, while deferred writes (on chunks, ADR 0053) go on: each answers as the
+    /// serial session does at the revision it was pinned to, none takes the exclusive way, and the shared reads leave the chunked
+    /// state alone (the exclusive `exportRows` made the flat source graph for the session).
+    #[test]
+    fn reads_of_rows_and_content_answer_against_their_revision_while_writes_go_on() {
+        use std::sync::atomic::AtomicBool;
+        crate::engine_session::set_chunk_after_for_tests(0);
+        let (store, id, mut alone) = opened(60);
+        let warm = r#"{"op":"patch","scene":false,"layout":"now","patch":{"nodes":[{"id":"warm","kind":"service","label":"W","parentId":null}]}}"#;
+        let set = r#"{"op":"payload","set":{"nodes":{"n1":{"owner":"Ada"},"n2":{"owner":"Bob"}}}}"#;
+        for r in [warm, set] {
+            assert!(store.run(id, r).contains("\"ok\":true"));
+            alone.run(r);
+        }
+        let writes: Vec<String> = (0..6).map(|k| deferred(&format!("w{k}"))).collect();
+        let asked: Vec<String> = (0..4).flat_map(parallel_reads).collect();
+        // The serial answers at every revision: `expected[k]` after k writes.
+        let mut expected = vec![asked.iter().map(|r| alone.run(r)).collect::<Vec<_>>()];
+        for w in &writes {
+            alone.run(w);
+            expected.push(asked.iter().map(|r| alone.run(r)).collect::<Vec<_>>());
+        }
+        assert!(
+            expected.windows(2).all(|p| p[0] != p[1]),
+            "every write shows"
+        );
+        // The store, as far as `alone` went before: the first revision again.
+        let (store, id, _) = {
+            let (s, i, _) = opened(60);
+            for r in [warm, set] {
+                s.run(i, r);
+            }
+            (s, i, ())
+        };
+        let known = |text: &str| expected.iter().flatten().any(|e| e == text);
+        let done = AtomicBool::new(false);
+        let held_answers = std::thread::scope(|scope| {
+            let readers: Vec<_> = (0..6)
+                .map(|t| {
+                    let (store, asked, known, done) = (&store, &asked, &known, &done);
+                    scope.spawn(move || {
+                        let mut n = 0;
+                        while !done.load(Ordering::Acquire) || n < asked.len() {
+                            let r = &asked[(n + t * 7) % asked.len()];
+                            let a = store.run(id, r);
+                            assert!(known(&a), "{r}: {a}");
+                            n += 1;
+                        }
+                    })
+                })
+                .collect();
+            // The revision held while the writes go on, its query store warm (a cold read builds first: `run` does, `run_shared` does not).
+            for r in asked.iter() {
+                store.run(id, r);
+            }
+            let held = store
+                .with_session_shared(id, |held| {
+                    let first: Vec<_> = asked.iter().map(|r| held.run_shared(r)).collect();
+                    for (k, w) in writes.iter().enumerate() {
+                        assert!(finishes(|| store.run(id, w)).contains("\"ok\":true"));
+                        // A read that starts after the write sees it.
+                        for (i, r) in asked.iter().enumerate() {
+                            assert_eq!(store.run(id, r), expected[k + 1][i], "{r}");
+                        }
+                    }
+                    let after: Vec<_> = asked.iter().map(|r| held.run_shared(r)).collect();
+                    (first, after)
+                })
+                .unwrap();
+            done.store(true, Ordering::Release);
+            for r in readers {
+                r.join().unwrap();
+            }
+            held
+        });
+        // The held revision answered shared, before and after the writes, as the serial session did at revision 0.
+        for (i, r) in asked.iter().enumerate() {
+            assert_eq!(
+                held_answers.0[i].as_deref(),
+                Some(expected[0][i].as_str()),
+                "{r}"
+            );
+            assert_eq!(held_answers.1[i], held_answers.0[i], "{r}");
+        }
+        assert_eq!(store.exclusive_reads(), 0);
+        // The reads left the chunks as they were: only a request that needs the drawing makes the flat form.
+        let (chunked, _) = store
+            .with_session(id, |s| s.chunked_whole().is_some())
+            .unwrap();
+        assert!(chunked);
+        crate::engine_session::set_chunk_after_for_tests(4);
+    }
+
+    /// #767: a refusal is explicit on the shared way too: a stale expected revision, and a cursor of an older revision.
+    #[test]
+    fn a_shared_rows_read_refuses_a_stale_revision_and_cursor() {
+        let (store, id, mut alone) = opened(30);
+        let first = r#"{"op":"exportRows","limit":5}"#;
+        let page: Value = serde_json::from_str(&store.run(id, first)).unwrap();
+        let cursor = page["next"].as_str().unwrap().to_string();
+        let revision = page["revision"].as_u64().unwrap();
+        alone.run(first);
+        let w = change("w1");
+        store.run(id, &w);
+        alone.run(&w);
+        let stale = [
+            format!(r#"{{"op":"exportRows","limit":5,"cursor":"{cursor}"}}"#),
+            format!(r#"{{"op":"exportRows","expectedRevision":{revision}}}"#),
+            format!(r#"{{"op":"diffRows","cursor":"{cursor}"}}"#),
+        ];
+        for r in &stale {
+            let a = store.run(id, r);
+            assert_eq!(a, alone.run(r));
+            assert!(a.contains("\"ok\":false") && a.contains("Stale"), "{a}");
+        }
+        assert_eq!(store.exclusive_reads(), 0);
+    }
+
+    /// #767: while a build is open every read is refused, as the exclusive way refuses it: a shared read must not answer from the
+    /// committed revision. After the build is aborted the reads answer again.
+    #[test]
+    fn an_open_build_refuses_the_shared_reads_too() {
+        let (store, id, mut alone) = opened(20);
+        let mut reads = vec![
+            r#"{"op":"exportRows","limit":5}"#.to_string(),
+            r#"{"op":"diffRows"}"#.to_string(),
+            r#"{"op":"content"}"#.to_string(),
+        ];
+        #[cfg(feature = "query")]
+        reads.push(r#"{"op":"query","query":"MATCH (n) RETURN count(n) AS c"}"#.to_string());
+        for r in &reads {
+            assert_eq!(store.run(id, r), alone.run(r));
+        }
+        let begin = r#"{"op":"build","action":"begin"}"#;
+        assert!(store.run(id, begin).contains("\"ok\":true"));
+        alone.run(begin);
+        for r in &reads {
+            let a = store.run(id, r);
+            assert!(a.contains("A build is open"), "{r}: {a}");
+            assert_eq!(a, alone.run(r), "{r}");
+        }
+        let abort = r#"{"op":"build","action":"abort","buildId":1}"#;
+        store.run(id, abort);
+        alone.run(abort);
+        for r in &reads {
+            let a = store.run(id, r);
+            assert!(a.contains("\"ok\":true"), "{r}: {a}");
+            assert_eq!(a, alone.run(r));
+        }
     }
 
     // ADR 0041, steps a and b.

@@ -95,7 +95,7 @@ function asBuffer(request) {
   return Buffer.from(request.buffer, request.byteOffset, request.byteLength);
 }
 
-const READS = new Set(['query', 'neighbourhood', 'details', 'find', 'trace']);
+const READS = new Set(['query', 'neighbourhood', 'details', 'find', 'trace', 'exportRows', 'diffRows', 'content']);
 
 const views = {f32: Float32Array, u32: Uint32Array, i32: Int32Array, f64: Float64Array};
 
@@ -113,7 +113,8 @@ function typed(listed, buffers) {
   return result;
 }
 
-// Provisional (#353): calls take effect in the order sent, but the reads (`query`, `neighbourhood`, `details`, `find`, `trace`) of one
+// Provisional (#353): calls take effect in the order sent, but the reads (`query`, `neighbourhood`, `details`, `find`, `trace` and, since #767,
+// `exportRows`, `diffRows` and a plain `content`) of one
 // session (or one view, #366) run at the same time (the engine answers them from one revision, each as if alone): a read waits for
 // the last call that is not a read, and every other call waits for the reads before it. Two reads in flight need two threads of
 // the engine's own read threads (#553; `ARQLET_READ_THREADS`, default max(16, 4 x cores)), not libuv's pool (default 4), which
@@ -141,8 +142,16 @@ function orderedCalls() {
 // is not one is just as correct treated as a write.)
 const isRead = body => {
   // The engine's limit is in bytes (UTF-8), not in UTF-16 units: a text of 20000 characters of 4 bytes is past it.
-  if (Buffer.byteLength(body) > 65536 || !/"op"\s*:\s*"(query|neighbourhood|details|find|trace)"/.test(body)) return false;
-  try { return READS.has(JSON.parse(body).op); } catch { return false; }
+  if (Buffer.byteLength(body) > 65536 || !/"op"\s*:\s*"(query|neighbourhood|details|find|trace|exportRows|diffRows|content)"/.test(body)) return false;
+  try {
+    const request = JSON.parse(body);
+    if (!READS.has(request.op)) return false;
+    // (#767) The rows and the content are shared reads in their plain forms only: `content` of some nodes, with `marks`, and any request
+    // with display `fields` need the session itself and are ordered as a write.
+    if (request.op === 'exportRows' || request.op === 'diffRows') return request.fields === undefined;
+    if (request.op === 'content') return ['nodeIds', 'keys', 'marks', 'fields'].every(k => request[k] === undefined);
+    return true;
+  } catch { return false; }
 };
 
 // Provisional (#553): a read on the engine's own read threads (libuv's pool of four would be filled by four slow reads, and a read of

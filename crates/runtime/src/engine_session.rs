@@ -1209,7 +1209,16 @@ impl EngineSession {
                 crate::protocol::peek_field(input, "op")
                     .as_ref()
                     .and_then(Value::as_str),
-                Some("query" | "neighbourhood" | "trace" | "details" | "find")
+                Some(
+                    "query"
+                        | "neighbourhood"
+                        | "trace"
+                        | "details"
+                        | "find"
+                        | "exportRows"
+                        | "diffRows"
+                        | "content"
+                )
             )
     }
 
@@ -1280,6 +1289,9 @@ impl EngineSession {
             "trace" => crate::trace::trace_shared(snapshot, &v, cache)?,
             "details" => crate::details::details_shared(snapshot, &v, &self.content, cache)?,
             "find" => crate::find::find_shared(snapshot, &v, &self.content, cache)?,
+            // Provisional (#767): the rows and the content read the snapshot and the content only, which a revision holds.
+            op @ ("exportRows" | "diffRows") => self.rows_answer(op, &v),
+            "content" => Ok(self.content_answer(false)),
             _ => crate::query::query_shared(snapshot, Some(&self.content), cache, &v)?,
         };
         let answer = answer.unwrap_or_else(|error| json!({"ok": false, "error": error}));
@@ -1308,13 +1320,30 @@ impl EngineSession {
         if self.build.is_some() || !Self::is_shared_read(input) {
             return false;
         }
-        if self.pending.is_none() {
+        let rows_or_content = matches!(
+            crate::protocol::peek_field(input, "op")
+                .as_ref()
+                .and_then(Value::as_str),
+            Some("exportRows" | "diffRows" | "content")
+        );
+        if self.pending.is_none() && !rows_or_content {
             return true;
         }
         let Ok(v) = serde_json::from_str::<Value>(input) else {
             return false;
         };
         match v["op"].as_str() {
+            // Provisional (#767): they read the source graph and the content, never the drawing, so a pending layout does not matter
+            // (the exclusive way does not make it for them either, `needs_layout`). Not the forms that need the session itself:
+            // display `fields` (they fill the answer's scene and may evict payload), and `content` of some nodes or with `marks`
+            // (`scoped_content` builds the id tables, the marks come from the writer's counter).
+            Some("exportRows" | "diffRows") => v.get("fields").is_none(),
+            Some("content") => {
+                v.get("nodeIds").is_none()
+                    && v.get("keys").is_none()
+                    && v.get("marks").is_none()
+                    && v.get("fields").is_none()
+            }
             Some("query") => !crate::deferred::needs_layout(&v),
             _ => self.reads_from_placeholder(&v),
         }
@@ -1328,6 +1357,10 @@ impl EngineSession {
             snapshot: self.snapshot.clone(),
             content: self.content.clone(),
             partial: self.partial.clone(),
+            // Only whether one is open (`shared_allowed` declines then, and the exclusive way refuses).
+            build: self.build.as_ref().map(|_| crate::build::Build::default()),
+            // Provisional (#767): only the number of the last change (the rows' cursors and `content` say it), not the groups.
+            log: crate::changes::ChangeLog::starting_at(self.log.sequence),
             // Readers only ask whether a layout is pending.
             pending: self.pending.as_ref().map(|p| Pending {
                 patches: p.patches,
@@ -1368,7 +1401,10 @@ impl EngineSession {
             self.log.sequence,
             self.pending.is_some(),
             self.snapshot.address(),
-            self.scope_stamp(),
+            // (#767) An open build refuses every read but `build`: a revision made while one is open (and the one after it is sealed
+            // or aborted) is another revision, so that readers never answer for a session that would refuse them.
+            self.scope_stamp()
+                .wrapping_add(u64::from(self.build.is_some())),
         )
     }
 
@@ -2964,6 +3000,29 @@ impl EngineSession {
         }
     }
 
+    /// Provisional (#767): `exportRows` and `diffRows`, from `&self`: the one body of the exclusive way (`answer`) and of the shared
+    /// one (`run_shared`), so that both give the same bytes.
+    fn rows_answer(&self, op: &str, v: &Value) -> Result<Value, String> {
+        let snapshot = self.current()?;
+        crate::rows::readable(snapshot, &self.content, self.partial.is_some())?;
+        crate::diff::check_expected(
+            v,
+            snapshot,
+            Some(self.log.sequence),
+            Some(self.content.revision),
+        )?;
+        let ctx = crate::rows::Ctx {
+            snapshot,
+            content: &self.content,
+            sequence: self.log.sequence,
+        };
+        if op == "exportRows" {
+            crate::rows::export_rows(ctx, v)
+        } else {
+            crate::rows::diff_rows(ctx, v)
+        }
+    }
+
     fn answer(&mut self, v: &Value) -> Result<Value, String> {
         // ADR 0053, slice 4: only a write and a read of the whole graph (`query`) run on the chunked source of an unbounded session;
         // any other request finds the flat source graph.
@@ -3158,26 +3217,7 @@ impl EngineSession {
             Some("layoutMode") => self.layout_mode(v),
             // Provisional (#592, ADR 0045 I2): the rows of the source graph with content hashes, paged; and the rows that differ
             // from the base the host holds.
-            Some(op @ ("exportRows" | "diffRows")) => {
-                let snapshot = self.current()?;
-                crate::rows::readable(snapshot, &self.content, self.partial.is_some())?;
-                crate::diff::check_expected(
-                    v,
-                    snapshot,
-                    Some(self.log.sequence),
-                    Some(self.content.revision),
-                )?;
-                let ctx = crate::rows::Ctx {
-                    snapshot,
-                    content: &self.content,
-                    sequence: self.log.sequence,
-                };
-                if op == "exportRows" {
-                    crate::rows::export_rows(ctx, v)
-                } else {
-                    crate::rows::diff_rows(ctx, v)
-                }
-            }
+            Some(op @ ("exportRows" | "diffRows")) => self.rows_answer(op, v),
             Some("changesSince") => {
                 let since = v["sequence"].as_u64().ok_or("Missing sequence")?;
                 Ok(self.log.since(since))

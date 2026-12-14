@@ -2201,7 +2201,7 @@ fn prepare_selection(
             .iter()
             .zip(&keep_port)
             .filter(|(_, &k)| k)
-            .map(|(p, _)| p.clone())
+            .map(|(p, _)| p.without_forwards())
             .collect();
         // Only when an edge goes: a list that nothing leaves stays the one the structured view shares (#263).
         graph.edges = if all_edges {
@@ -7804,6 +7804,7 @@ mod tests {
             side: PortSide::Bottom,
             offset: 0.3,
             row: None,
+            forwards: Vec::new(),
         });
         graph.edge_ports.push(EdgePorts {
             edge_id: "e2".into(),

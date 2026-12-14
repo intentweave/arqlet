@@ -4,10 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 pub mod geom;
 pub mod hull;
 pub mod metrics;
+mod nets;
 pub mod open_ends;
 pub mod quality;
 pub mod realize;
 mod scene;
+pub use nets::{SceneBranch, SceneNet, SceneNetEdge};
 pub use scene::{
     build_corner_scene, build_scene, Scene, SceneBusLine, SceneConflict, SceneFields, SceneHubRef,
     SceneHull, SceneMark, SceneMembershipReport, SceneNode, SceneRoute, SceneRow, SceneTap,

@@ -770,9 +770,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       round = answer.demand.round;
     }
   };
-  const scopeRequest = (op, body, {blocks, round, maxDemand, revision, storeRevision, fields}) => ({op, ...body,
+  const scopeRequest = (op, body, {blocks, round, maxDemand, revision, storeRevision, fields, subtreeBlocks}) => ({op, ...body,
     ...(blocks?.length ? {blocks} : {}), ...(round !== undefined ? {round} : {}), ...(maxDemand !== undefined ? {maxDemand} : {}),
-    ...(revision !== undefined ? {revision} : {}), ...(storeRevision !== undefined ? {storeRevision} : {}), ...(fields ? {fields} : {})});
+    ...(revision !== undefined ? {revision} : {}), ...(storeRevision !== undefined ? {storeRevision} : {}), ...(fields ? {fields} : {}),
+    ...(subtreeBlocks ? {subtreeBlocks: true} : {})});
   const openScope = (scope, init = {}) => {
     const {options, layout, scene, budget, payloadBudget, autoPage, signal} = init;
     if (!resident) return Promise.resolve({ok: false, error: 'openScope needs a resident session'});

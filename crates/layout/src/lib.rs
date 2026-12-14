@@ -4646,7 +4646,7 @@ pub fn published_drawing(snapshot: &Snapshot) -> arqlet_scene::metrics::Drawing 
     );
     drawing.buses = snapshot
         .graph
-        .effective_buses()
+        .effective_buses_with(snapshot.options.trunks)
         .iter()
         .map(|b| b.edges.clone())
         .collect();
@@ -7134,7 +7134,11 @@ fn fixed_block_dirty(
                 .into(),
         );
     }
-    if !pins.is_empty() || !graph.buses.is_empty() || !previous.graph.buses.is_empty() {
+    if !pins.is_empty()
+        || !graph.buses.is_empty()
+        || !previous.graph.buses.is_empty()
+        || options.trunks != Trunks::Off
+    {
         return Err("pins or buses".into());
     }
     let mut earlier_options = previous.options.clone();
@@ -11289,7 +11293,10 @@ fn draw_buses_timed(snapshot: &mut Snapshot, routes: &mut [Route]) {
         .layout_diagnostics
         .retain(|d| !d.starts_with("Bus "));
     // The explicit buses and the fans of areas routed `bus` (`Graph::effective_buses`).
-    let buses = snapshot.graph.effective_buses().into_owned();
+    let buses = snapshot
+        .graph
+        .effective_buses_with(snapshot.options.trunks)
+        .into_owned();
     if buses.is_empty() {
         return;
     }
@@ -11307,6 +11314,7 @@ fn draw_buses_timed(snapshot: &mut Snapshot, routes: &mut [Route]) {
     // findings become one summary line. Ids may hold colons (node ids do), so findings are matched by the fans' ids.
     let fans: Vec<String> = buses[snapshot.graph.buses.len()..]
         .iter()
+        .filter(|b| b.id.starts_with("fan:"))
         .map(|b| format!("Bus {}: ", b.id))
         .collect();
     // Per fan: its edges leave the node to different sides (nothing to share, as in a cycle), or it is drawn in part.
@@ -11338,7 +11346,11 @@ fn draw_buses_timed(snapshot: &mut Snapshot, routes: &mut [Route]) {
 /// Explicit buses on a finished snapshot (the single-pass completion, which does not run `finish_routes`): the routes get
 /// their trunks, the automatic ports move to the routes' new ends, and the boundary crossings and route diagnostics follow.
 fn apply_buses(snapshot: &mut Snapshot) {
-    if snapshot.graph.effective_buses().is_empty() {
+    if snapshot
+        .graph
+        .effective_buses_with(snapshot.options.trunks)
+        .is_empty()
+    {
         return;
     }
     let mut routes = std::mem::take(&mut snapshot.routes);

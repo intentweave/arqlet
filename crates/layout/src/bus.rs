@@ -194,9 +194,13 @@ pub(crate) fn draw_buses(
         ports.sort_by(f64::total_cmp);
         let port = ports[(ports.len() - 1) / 2];
         let start = along(&paths[in_trunk[0]][0]);
-        let outside: Vec<&Route> = routes
+        let member_ids: std::collections::BTreeSet<&str> =
+            bus.edges.iter().map(String::as_str).collect();
+        // The edges outside the bus, each with the box of its route: a candidate way only meets those whose box it touches.
+        let outside: Vec<(&Route, [f64; 4])> = routes
             .iter()
-            .filter(|r| r.bundle_of.is_none() && !bus.edges.contains(&r.id))
+            .filter(|r| r.bundle_of.is_none() && !member_ids.contains(r.id.as_str()))
+            .map(|r| (r, extent(&r.points)))
             .collect();
         // The members' routes with the trunk at `trunk` across the flow: every member that can branch off there, with
         // whether its new way would enter a node other than its ends (and the areas around them) or share a line with an
@@ -223,16 +227,18 @@ pub(crate) fn draw_buses(
                 let i = members[k];
                 let (s_id, t_id) = end_of(i);
                 let candidate = Route::new(routes[i].id.clone(), points.clone());
+                let span = extent(&points);
                 let enters = rects.iter().any(|(id, r)| {
                     id != s_id
                         && Some(id.as_str()) != t_id
+                        && touches(&span, &[r.x, r.y, r.x + r.width, r.y + r.height])
                         && !contains(r, &rects[s_id])
                         && !t_id.is_some_and(|t| contains(r, &rects[t]))
                         && arqlet_routing::hits(&candidate, r)
                 });
-                let shares = outside
-                    .iter()
-                    .any(|o| arqlet_routing::shares_segment(&candidate, o));
+                let shares = outside.iter().any(|(o, b)| {
+                    touches(&span, b) && arqlet_routing::shares_segment(&candidate, o)
+                });
                 let failure = if enters {
                     Some("enter a node")
                 } else if shares {
@@ -266,9 +272,11 @@ pub(crate) fn draw_buses(
             let crossings: usize = on_bus
                 .iter()
                 .map(|p| {
+                    let span = extent(p);
                     outside
                         .iter()
-                        .map(|o| crossings(p, &o.points))
+                        .filter(|(_, b)| touches(&span, b))
+                        .map(|(o, _)| crossings(p, &o.points))
                         .sum::<usize>()
                 })
                 .sum();
@@ -932,6 +940,20 @@ fn backbone(
 
 /// The proper crossings of two orthogonal polylines: a horizontal and a vertical segment that pass through each other's
 /// insides.
+/// The box of a line, `[x0, y0, x1, y1]`.
+fn extent(p: &[Point]) -> [f64; 4] {
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for q in p {
+        b = [b[0].min(q.x), b[1].min(q.y), b[2].max(q.x), b[3].max(q.y)];
+    }
+    b
+}
+
+/// Whether two boxes touch or overlap (lines that share a segment or cross, or enter a node, have boxes that do).
+fn touches(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    a[0] <= b[2] + EPS && b[0] <= a[2] + EPS && a[1] <= b[3] + EPS && b[1] <= a[3] + EPS
+}
+
 fn crossings(a: &[Point], b: &[Point]) -> usize {
     let mut n = 0;
     for p in a.windows(2) {

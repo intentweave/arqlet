@@ -1003,6 +1003,7 @@ fn build_container(
             side: *side,
             offset: *offset,
             row: None,
+            forwards: Vec::new(),
         });
         Some(id)
     };

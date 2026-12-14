@@ -24,6 +24,7 @@ import type { RoutingEngine } from "./RoutingEngine";
 import type { Row } from "./Row";
 import type { RowPortOrder } from "./RowPortOrder";
 import type { SharedTracks } from "./SharedTracks";
+import type { Trunks } from "./Trunks";
 
 /**
  * View configuration. Part of the portable snapshot, so backend and browser compute identically.
@@ -76,6 +77,11 @@ selfLoopClearance?: number,
  * How row ports on one row and side are placed (ADR 0011). The default `peer` is omitted from the output.
  */
 rowPortOrder?: RowPortOrder,
+/**
+ * Provisional (#770): draws the edges of one source port as a net, a trunk with branches and junction points (see
+ * `Trunks`; the scene's `nets`). The default `off` is omitted from the output.
+ */
+trunks?: Trunks,
 /**
  * Minimum distance between neighbouring ports on one node side. Zero keeps the prototype sizing.
  * When set, leaf sizes grow until every side has room for its ports.

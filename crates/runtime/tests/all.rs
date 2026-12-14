@@ -30,6 +30,8 @@ mod circle_containers;
 mod collapsed_host_ports;
 #[path = "columnar_payload_bench.rs"]
 mod columnar_payload_bench;
+#[path = "port_forwards.rs"]
+mod port_forwards;
 
 #[path = "community_algorithm.rs"]
 mod community_algorithm;
@@ -161,6 +163,8 @@ mod move_only;
 mod neighbourhood;
 #[path = "nested_edges_by_detour.rs"]
 mod nested_edges_by_detour;
+#[path = "nets.rs"]
+mod nets;
 #[path = "objectives.rs"]
 mod objectives;
 #[path = "open_end_levels.rs"]
@@ -297,6 +301,8 @@ mod scope_refresh;
 mod scope_session;
 #[path = "scope_subtree.rs"]
 mod scope_subtree;
+#[path = "scope_subtree_demand.rs"]
+mod scope_subtree_demand;
 #[path = "search_cost.rs"]
 mod search_cost;
 #[path = "separate_containers.rs"]

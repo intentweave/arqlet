@@ -248,3 +248,70 @@ test('a short read answers beside one slow read of a session whose first layout 
   assert.equal((await slow).cancelled, true);
   assert.equal((await session.run({op: 'details', nodeId: 'n1'})).layoutPending, true);
 });
+
+// Provisional (#767): the rows and the content are reads too: they run beside the other reads, each against the revision it was sent at,
+// and a write sent after them does not change what they answer.
+test('rows, content and queries in flight with a write answer as serial reads at their revision (#767)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const n = 1500;
+  const open = async () => {
+    const session = await engine.openSession();
+    await session.run({op: 'import', graph: graph(n), limit: 10000, scene: false});
+    await session.run({op: 'payload', set: {nodes: {n1: {owner: 'Ada'}, n2: {owner: 'Bob'}}}});
+    return session;
+  };
+  const serial = await open();
+  const reads = [
+    {op: 'exportRows', limit: 50},
+    {op: 'exportRows', limit: 100000},
+    {op: 'diffRows', limit: 80},
+    {op: 'content'},
+    {op: 'exportRows', expectedRevision: 0},
+  ];
+  if (await withQuery(serial)) reads.push({op: 'query', query: 'MATCH (a {id: "n1"})-[:calls*1..3]->(b) RETURN count(DISTINCT b) AS c'});
+  const texts = reads.map(r => JSON.stringify(r));
+  const write = {op: 'patch', scene: false, layout: 'defer', patch: {nodes: [{id: 'extra', kind: 'service', label: 'Extra'}], edges: [{id: 'ex', kind: 'calls', source: 'n1', target: 'extra'}]}};
+  const expected = {before: [], after: []};
+  for (const r of texts) expected.before.push(await serial.text(r));
+  assert.ok((await serial.run(write)).ok);
+  for (const r of texts) expected.after.push(await serial.text(r));
+  assert.notDeepEqual(expected.after, expected.before);
+
+  const session = await open();
+  const exclusive = engine.exclusiveReads();
+  const early = texts.flatMap(r => [session.text(r), session.text(r), session.text(r)]);
+  const written = session.run(write);
+  const late = texts.flatMap(r => [session.text(r), session.text(r)]);
+  const [e, w, l] = [await Promise.all(early), await written, await Promise.all(late)];
+  assert.ok(w.ok);
+  // Every read sent before the write answers at the revision it was sent at, every read sent after it at the next one.
+  assert.deepEqual(e, texts.flatMap((_, i) => Array(3).fill(expected.before[i])));
+  assert.deepEqual(l, texts.flatMap((_, i) => Array(2).fill(expected.after[i])));
+  assert.equal(engine.exclusiveReads(), exclusive, 'no read took the exclusive way');
+  // A refusal is explicit: the cursor of the older revision is stale now.
+  const page = JSON.parse(expected.before[0]);
+  const stale = JSON.parse(await session.text(JSON.stringify({op: 'exportRows', limit: 50, cursor: page.next})));
+  assert.equal(stale.ok, false);
+  assert.match(stale.error, /^Stale cursor/);
+});
+
+// Provisional (#767): while a build is open every read is refused, as the exclusive way refuses it; a shared read must not answer
+// from the committed revision.
+test('an open build refuses the rows, the content and the queries of the shared reads (#767)', {skip}, async () => {
+  const engine = loadNativeEngine();
+  const session = await engine.openSession();
+  await session.run({op: 'import', graph: graph(200), limit: 100, scene: false});
+  const reads = [{op: 'exportRows', limit: 5}, {op: 'diffRows'}, {op: 'content'}];
+  if (await withQuery(session)) reads.push({op: 'query', query: 'MATCH (n) RETURN count(n) AS c'});
+  const texts = reads.map(r => JSON.stringify(r));
+  const plain = await Promise.all(texts.map(t => session.text(t)));
+  assert.ok(plain.every(a => JSON.parse(a).ok === true));
+  const opened = await session.run({op: 'build', action: 'begin'});
+  assert.ok(opened.ok);
+  for (const a of await Promise.all(texts.map(t => session.text(t)))) {
+    assert.equal(JSON.parse(a).ok, false);
+    assert.match(JSON.parse(a).error, /^A build is open/);
+  }
+  assert.ok((await session.run({op: 'build', action: 'abort', buildId: opened.build.buildId})).ok);
+  assert.deepEqual(await Promise.all(texts.map(t => session.text(t))), plain);
+});
