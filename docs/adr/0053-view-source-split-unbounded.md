@@ -1,7 +1,7 @@
 # ADR 0053: Splitting the source graph from the view graph on the unbounded path
 
 Date: 2026-12-14.
-Status: proposed. Provisional throughout; nothing is built. Issues [#521](https://github.com/intentweave/arqlet/issues/521) (slice 2 and later), [#580](https://github.com/intentweave/arqlet/issues/580), [#528](https://github.com/intentweave/arqlet/issues/528); must fit [#605](https://github.com/intentweave/arqlet/issues/605) and [#550](https://github.com/intentweave/arqlet/issues/550).
+Status: accepted 2026-12-14 (option (b), with the answers below). Provisional throughout; nothing is built yet. Issues [#521](https://github.com/intentweave/arqlet/issues/521) (slice 2 and later), [#580](https://github.com/intentweave/arqlet/issues/580), [#528](https://github.com/intentweave/arqlet/issues/528); must fit [#605](https://github.com/intentweave/arqlet/issues/605) and [#550](https://github.com/intentweave/arqlet/issues/550).
 Relates to: [ADR 0041](0041-revisions-as-versions.md) (section 11: decision A, "two graph types"; the unbounded part is the open one), [ADR 0048](0048-id-interning.md) (section 6, base plus delta), [ADR 0046](0046-binary-graph-and-snapshot-format.md) (stages 2 and 3).
 
 ## Why
@@ -52,7 +52,7 @@ Layout and routing become generic over `GraphRead`. The trait exists and its `No
 - **(b):** the chunks become compact chunks behind the same `SourceGraph` API (ADR 0048 section 5, stage 2); the delta is the unbounded write path's chunk edits, with stable keys in the id tables. The flat `Graph` stays the second implementation ADR 0048 requires until the compact path passes its gates, and is what layout reads from a compact source (one decode per materialisation). The ADR 0046 stage 2 loader builds chunks straight from the columns, with no flat `Vec` first. Stage 3 (the paged and delta frame for ingest, #588 and #592) lands as a `GraphPatch` on the chunked source: O(page) decode, O(touched chunks) apply. This ADR does not touch the ingest buffer or the row diff.
 - **(c):** natural for compact (`NodeRef` is an owned wrapper), but every layout loop pays a decode per access.
 
-## Decision (proposed): option (b)
+## Decision: option (b)
 
 It matches decision A of ADR 0041, leaves layout, routing and scene as they are, is sliceable, and keeps every later step (#605, #600, #528) in `model` and `runtime`. The cost is that a flat reader pays one O(N) materialisation per revision, so the gain is for deferred writes and `GraphRead` readers, and must be measured and stated that way.
 
@@ -73,10 +73,10 @@ Slices, each with its acceptance check:
 - Positions in the id tables stay global; until tombstones exist, removals are O(N) (ADR 0041 decision C).
 - Determinism: no new risk from (b) beyond what slices 3 and 4 add; each is gated by the twin tests and by identity across thread counts.
 
-## Open questions for the owner
+## Decided by the owner (2026-12-14)
 
-1. Accept that the first flat reader after a write pays O(N), or build slice 4's derivation for more readers first?
-2. After slice 5, does the unbounded path keep the flat fallback (the second implementation of ADR 0048), or only `Chunked`?
-3. Chunk size for the unbounded edge list (K = 1,024 is fixed in ADR 0041; the +69 % edge scan argues for a sweep).
-4. Removal on the unbounded path: renumber (O(N)) or tombstones first?
-5. Is `layout: now` on a view with communities in the goal of #521, or only deferred writes?
+1. **The first flat reader after a write pays O(N)**, accepted for now. More readers are derived (slice 3) only where a measurement shows the need.
+2. **The flat fallback stays** on the unbounded path after slice 5: it is the second implementation that the twin tests compare against (ADR 0048).
+3. **The chunk size of the unbounded edge list** is chosen by a sweep of K, measured before slice 4, not kept at 1,024 by assumption.
+4. **Removal uses tombstones first**, so a removal stays O(change); compaction (renumbering) comes later, behind its own measurement.
+5. **The goal of #521 is deferred writes first.** `layout: now` on a view with communities follows afterwards.
