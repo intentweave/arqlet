@@ -722,6 +722,8 @@ fn with_rests(
             parent[i] = Some(place);
         }
         added.push(Node {
+            apex: Default::default(),
+            points: None,
             id: rest,
             kind: REST_KIND.into(),
             label: format!("+{} more", hidden.len()),
@@ -2686,6 +2688,8 @@ pub fn add_node(
         .find(|n| n.id == source_id)
         .map_or_else(|| source.parent_id.clone(), |n| n.parent_id.clone());
     graph.nodes.push(Node {
+        apex: Default::default(),
+        points: None,
         id: id.clone(),
         kind: "symbol".into(),
         label: label.chars().take(80).collect(),
@@ -3764,7 +3768,28 @@ pub fn set_shape(
     node: &str,
     shape: NodeShape,
 ) -> Result<Snapshot, String> {
+    set_shape_with(snapshot, expected, layout, node, shape, None, None)
+}
+
+/// Provisional (#771): `set_shape` with the geometry a triangle (`apex`) or a polygon (`points`) needs. `apex` belongs to a
+/// triangle and `points` to a polygon (anything else is refused); a polygon needs points, given now or held already.
+/// Changing to another shape clears what the old shape kept. A triangle or polygon cannot hold children.
+pub fn set_shape_with(
+    snapshot: &Snapshot,
+    expected: u64,
+    layout: u64,
+    node: &str,
+    shape: NodeShape,
+    apex: Option<arqlet_model::Apex>,
+    points: Option<Vec<[f64; 2]>>,
+) -> Result<Snapshot, String> {
     check_current(snapshot, expected, layout)?;
+    if apex.is_some() && shape != NodeShape::Triangle {
+        return Err("`apex` belongs to shape triangle".into());
+    }
+    if points.is_some() && shape != NodeShape::Polygon {
+        return Err("`points` belong to shape polygon".into());
+    }
     let mut source = snapshot
         .source_graph
         .as_deref()
@@ -3775,10 +3800,38 @@ pub fn set_shape(
         .iter_mut()
         .find(|n| n.id == node)
         .ok_or_else(|| format!("Unknown node in shape change: {node}"))?;
-    if target.shape == shape {
+    if target.shape == shape
+        && apex.is_none_or(|a| a == target.apex)
+        && points
+            .as_ref()
+            .is_none_or(|p| target.points.as_deref() == Some(p))
+    {
         return Ok(snapshot.clone());
     }
     target.shape = shape;
+    // Provisional (#771): the apex belongs to a triangle and the corners to a polygon; what the old shape kept is cleared, and
+    // a polygon without corners is refused.
+    target.apex = if shape == NodeShape::Triangle {
+        apex.unwrap_or(target.apex)
+    } else {
+        Default::default()
+    };
+    target.points = if shape == NodeShape::Polygon {
+        points.map(Box::new).or_else(|| target.points.take())
+    } else {
+        None
+    };
+    target.check_shape()?;
+    if matches!(shape, NodeShape::Triangle | NodeShape::Polygon)
+        && source
+            .nodes
+            .iter()
+            .any(|n| n.parent_id.as_deref() == Some(node))
+    {
+        return Err(format!(
+            "Node {node} holds children: shape triangle or polygon cannot hold children"
+        ));
+    }
     let dirty = uses_organic(&source).then(|| dirty_with_ancestors(&source, [node.to_string()]));
     let mut changed = snapshot.clone();
     changed.source_graph = Some(source.into());
@@ -6885,7 +6938,7 @@ pub(crate) fn dispatch_legacy(input: &str) -> String {
                     .ok_or("Missing expectedLayoutVersion")?,
                 &serde_json::from_value(v["intent"].clone()).map_err(|e| e.to_string())?,
             ),
-            Some("shape") => set_shape(
+            Some("shape") => set_shape_with(
                 &snapshot,
                 expected,
                 v["expectedLayoutVersion"]
@@ -6893,6 +6946,8 @@ pub(crate) fn dispatch_legacy(input: &str) -> String {
                     .ok_or("Missing expectedLayoutVersion")?,
                 v["nodeId"].as_str().ok_or("Missing nodeId")?,
                 serde_json::from_value(v["shape"].clone()).map_err(|e| e.to_string())?,
+                serde_json::from_value(v["apex"].clone()).map_err(|e| e.to_string())?,
+                serde_json::from_value(v["points"].clone()).map_err(|e| e.to_string())?,
             ),
             // Typed geometry observations (`measurements`: outline and revision per element) or, as before, plain `sizes`.
             Some("measure") if v.get("measurements").is_some() => measure_contours(
@@ -8698,6 +8753,7 @@ mod tests {
                     width: rect.width,
                     height: rect.height,
                     shape: n.shape,
+                    corners: n.unit_outline(),
                 }
             })
             .collect();
@@ -9720,6 +9776,8 @@ mod tests {
             nodes: ["a", "b", "c", "d"]
                 .iter()
                 .map(|id| Node {
+                    apex: Default::default(),
+                    points: None,
                     id: (*id).into(),
                     kind: "symbol".into(),
                     label: (*id).into(),

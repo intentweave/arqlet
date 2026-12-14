@@ -994,6 +994,8 @@ fn restructure(
                     None => owner_id.clone(),
                 };
                 cluster_nodes.push(Node {
+                    apex: Default::default(),
+                    points: None,
                     id: id.clone(),
                     kind: COMMUNITY_KIND.into(),
                     label: String::new(),
@@ -1429,6 +1431,8 @@ pub(crate) mod tests {
     #[test]
     fn a_lookup_made_from_the_old_one_is_the_lookup_of_the_new_graph() {
         let node = |id: &str| Node {
+            apex: Default::default(),
+            points: None,
             id: id.into(),
             kind: "k".into(),
             label: id.into(),

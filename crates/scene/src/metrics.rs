@@ -32,11 +32,25 @@ pub struct DrawNode {
     /// that ends on the circle, does not enter it. A rectangle when omitted (provisional).
     #[serde(default)]
     pub shape: arqlet_model::NodeShape,
+    /// Provisional (#771): the corners of a triangle or polygon in unit space over the box (`Node::unit_outline`); a route
+    /// is judged against that outline, not the box.
+    #[serde(default)]
+    pub corners: Option<Vec<(f64, f64)>>,
 }
 
 /// Whether the segment `a`–`b` enters the node's outline: its box, or the disc of a circle (deeper than a rounding error, so
 /// a segment that starts or ends on the circle and leaves it does not count).
 fn enters_node(a: &Point, b: &Point, node: &DrawNode, r: &Rect) -> bool {
+    if let Some(corners) = &node.corners {
+        let rect = arqlet_model::Rect {
+            x: r.x0,
+            y: r.y0,
+            width: r.x1 - r.x0,
+            height: r.y1 - r.y0,
+        };
+        return arqlet_model::outline::Outline::of_corners(node.shape, Some(corners), &rect)
+            .segment_enters(a.x, a.y, b.x, b.y, 0.);
+    }
     if node.shape != arqlet_model::NodeShape::Circle {
         return enters(a, b, r);
     }
@@ -1340,6 +1354,7 @@ mod tests {
     }
     fn node_sized(id: &str, x: f64, y: f64, size: f64) -> DrawNode {
         DrawNode {
+            corners: None,
             id: id.into(),
             parent_id: None,
             container: false,

@@ -265,6 +265,8 @@ mod graph_tests {
 
     fn node(id: &str, parent: Option<&str>) -> Node {
         Node {
+            apex: Default::default(),
+            points: None,
             id: id.into(),
             kind: "symbol".into(),
             label: id.into(),

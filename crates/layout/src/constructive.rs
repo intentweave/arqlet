@@ -3602,6 +3602,8 @@ mod tests {
 
     fn node(id: &str, parent: Option<&str>) -> Node {
         Node {
+            apex: Default::default(),
+            points: None,
             id: id.into(),
             label: id.into(),
             kind: "symbol".into(),

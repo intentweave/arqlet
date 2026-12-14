@@ -126,6 +126,8 @@ pub fn with_grouping_priority(
                 ));
             }
             added.push(Node {
+                apex: Default::default(),
+                points: None,
                 id,
                 kind: MEMBERSHIP_KIND.into(),
                 label: if g.label.is_empty() {
@@ -212,6 +214,8 @@ pub fn with_partial(
             out.nodes[i].parent_id = Some(rest.clone());
         }
         added.push(Node {
+            apex: Default::default(),
+            points: None,
             id: rest,
             kind: REST_KIND.into(),
             label: format!("+{} more", hidden.len()),
@@ -368,6 +372,8 @@ pub fn with_group_references(
                 None => {
                     made.insert(id.clone(), added.len());
                     added.push(Node {
+                        apex: Default::default(),
+                        points: None,
                         id: id.clone(),
                         kind: GROUP_KIND.into(),
                         label: name.clone(),
@@ -425,6 +431,8 @@ pub fn with_group_references(
                 let id = reference_id(&group, &node.id);
                 mine.push((id.clone(), Some(group.clone())));
                 leaves.push(Node {
+                    apex: Default::default(),
+                    points: None,
                     id: id.clone(),
                     kind: REFERENCE_KIND.into(),
                     label: node.label.clone(),
@@ -777,6 +785,8 @@ pub fn with_community_containers_cow<'a>(
     for (k, label) in labels.into_iter().enumerate() {
         let cluster = h.real + k;
         out.nodes.push(Node {
+            apex: Default::default(),
+            points: None,
             id: h.ids[cluster].clone(),
             kind: COMMUNITY_KIND.into(),
             label,
@@ -1006,6 +1016,8 @@ mod tests {
     fn a_group_id_that_a_node_has_is_refused() {
         let mut graph = grouped();
         graph.nodes.push(Node {
+            apex: Default::default(),
+            points: None,
             id: "group:file:core".into(),
             kind: "x".into(),
             label: "x".into(),

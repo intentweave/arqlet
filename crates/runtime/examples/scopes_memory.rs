@@ -421,6 +421,8 @@ fn generate(seed: u64, scale: f64) -> Synth {
             }
             let id = format!("{}::{}:{}", SOURCES[source], kind, path);
             nodes.push(Node {
+                apex: Default::default(),
+                points: None,
                 id,
                 kind: kind.to_string(),
                 label: String::new(),

@@ -138,6 +138,25 @@ function busData(scene) {
   return {routeBus, nodeBuses};
 }
 
+// The corners of a triangle by the side of its box the apex lies on, in unit space (as the engine's `Node::unit_outline`).
+const TRIANGLES = {
+  right: [[0, 0], [1, 0.5], [0, 1]],
+  left: [[1, 0], [0, 0.5], [1, 1]],
+  up: [[0, 1], [0.5, 0], [1, 1]],
+  down: [[0, 0], [1, 0], [0.5, 1]],
+};
+
+/**
+ * Provisional (#771): the outline of a node that is neither a box nor a disc, as absolute points: a `triangle` (its `apex`,
+ * `right` when left out) or a `polygon` (its `points` in unit space over the box). `null` for any other node, and for a
+ * polygon without at least three points.
+ */
+export function outlineOf(node, bounds = node.bounds) {
+  const unit = node.shape === 'triangle' ? TRIANGLES[node.apex ?? 'right'] : node.shape === 'polygon' ? node.points : null;
+  if (!unit || unit.length < 3 || !bounds) return null;
+  return unit.map(([u, v]) => ({x: bounds.x + u * bounds.width, y: bounds.y + v * bounds.height}));
+}
+
 /**
  * Provisional: a node drawn as a glyph (`glyph: 'dot'`): a dot of radius `glyphSize` (default 7) in the middle of its box
  * instead of the box, its name outside, right of and below the dot (where lines running across or along do not cross

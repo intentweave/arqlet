@@ -391,6 +391,8 @@ fn enclose(graph: &mut Graph, candidate: &Candidate) -> bool {
     };
     let id = candidate.container();
     graph.nodes.push(Node {
+        apex: Default::default(),
+        points: None,
         id: id.clone(),
         kind: "membership".into(),
         label: String::new(),

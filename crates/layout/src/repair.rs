@@ -988,7 +988,7 @@ fn through_depth(outline: &Outline, p: (f64, f64), q: (f64, f64), margin: f64) -
     let centre = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
     let reach = match outline {
         Outline::Disc { radius, .. } => *radius,
-        Outline::Rect(r) => r.width.p_hypot(r.height) / 2.,
+        Outline::Rect(_) | Outline::Poly(_) => bounds.width.p_hypot(bounds.height) / 2.,
     };
     let (dx, dy) = (q.0 - p.0, q.1 - p.1);
     let length2 = dx * dx + dy * dy;

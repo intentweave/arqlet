@@ -167,6 +167,8 @@ mod neighbourhood;
 mod nested_edges_by_detour;
 #[path = "nets.rs"]
 mod nets;
+#[path = "node_shapes.rs"]
+mod node_shapes;
 #[path = "objectives.rs"]
 mod objectives;
 #[path = "open_end_levels.rs"]

@@ -462,6 +462,8 @@ mod tests {
     fn remote_geometry_reuses_but_projected_events_and_corridor_limiters_invalidate() {
         let (mut graph, mut rects, moving, mut fixed) = fixture();
         graph.nodes.push(Node {
+            apex: Default::default(),
+            points: None,
             id: "remote".into(),
             kind: "n".into(),
             label: "".into(),
@@ -577,6 +579,8 @@ mod tests {
     fn dependency_changes_match_fresh_with_both_axes_and_generated_occupancy() {
         let (mut graph, mut rects, mut moving, fixed) = fixture();
         graph.nodes.push(Node {
+            apex: Default::default(),
+            points: None,
             id: "obstacle".into(),
             kind: "n".into(),
             label: "".into(),

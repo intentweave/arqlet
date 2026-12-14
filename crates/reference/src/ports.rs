@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use arqlet_model::{Edge, Graph, Point, PortSide, Rect, ResolvedPort, Snapshot};
+use arqlet_model::{Edge, Graph, Node, Point, PortSide, Rect, ResolvedPort, Snapshot};
 
 use crate::route;
 
@@ -37,6 +37,29 @@ pub fn derive_position(rect: &Rect, side: PortSide, offset: f64) -> Point {
             y: rect.y + rect.height,
         },
     }
+}
+
+/// Provisional (#771): `derive_position` for a node with its shape: a port of a triangle or polygon lies on the outline, where
+/// the line through its place on the box side meets it first (`Outline::side_anchor`), as the engine places it.
+pub fn derive_on(node: Option<&Node>, rect: &Rect, side: PortSide, offset: f64) -> Point {
+    let on_box = derive_position(rect, side, offset);
+    let Some(node) = node.filter(|n| n.unit_outline().is_some()) else {
+        return on_box;
+    };
+    let outline = arqlet_model::outline::Outline::of_corners(
+        node.shape,
+        node.unit_outline().as_deref(),
+        rect,
+    );
+    let (horizontal, far, along) = match side {
+        PortSide::Left => (true, false, on_box.y),
+        PortSide::Right => (true, true, on_box.y),
+        PortSide::Top => (false, false, on_box.x),
+        PortSide::Bottom => (false, true, on_box.x),
+    };
+    outline
+        .side_anchor(horizontal, far, along)
+        .map_or(on_box, |(x, y)| Point { x, y })
 }
 
 /// The port records of a snapshot, against the curated node bounds.
@@ -69,20 +92,27 @@ pub fn from_snapshot(
 }
 
 /// Writes the derived position of every port. Used when an edited draft is refreshed.
-pub fn sync(curated: &mut CuratedScene) -> Result<(), String> {
+pub fn sync(curated: &mut CuratedScene, graph: &Graph) -> Result<(), String> {
     let CuratedScene { nodes, ports, .. } = curated;
+    let by_id: BTreeMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     for (id, port) in ports.iter_mut() {
         let rect = nodes
             .get(&port.node_id)
             .ok_or_else(|| format!("Port {id} names no node"))?;
-        port.position = derive_position(rect, port.side, port.offset);
+        port.position = derive_on(
+            by_id.get(port.node_id.as_str()).copied(),
+            rect,
+            port.side,
+            port.offset,
+        );
     }
     Ok(())
 }
 
 /// Checks the port records of a document. The set of ports must be the baseline's, explicit ports must be unchanged,
 /// every stored position must be derived from its node, and every route that is not pending must meet its ports.
-pub fn check(curated: &CuratedScene, baseline: &Snapshot) -> Result<(), String> {
+pub fn check(curated: &CuratedScene, baseline: &Snapshot, graph: &Graph) -> Result<(), String> {
+    let by_id: BTreeMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let known: BTreeSet<&str> = baseline
         .resolved_ports
         .iter()
@@ -112,7 +142,12 @@ pub fn check(curated: &CuratedScene, baseline: &Snapshot) -> Result<(), String> 
             .nodes
             .get(&port.node_id)
             .ok_or_else(|| format!("Port {id} names no node"))?;
-        let derived = derive_position(rect, port.side, port.offset);
+        let derived = derive_on(
+            by_id.get(port.node_id.as_str()).copied(),
+            rect,
+            port.side,
+            port.offset,
+        );
         if !same(&derived, &port.position) {
             return Err(format!(
                 "Port {id} disagrees with its node: its position is not derived from node, side and offset"
@@ -390,6 +425,50 @@ mod tests {
     use crate::document::{create, refresh, reroute, validate, ReferenceDocument};
     use arqlet_model::Snapshot;
     use serde_json::Value;
+
+    /// Provisional (#771): a port of a triangle is derived on its outline, not on the box side, and the offset read back from
+    /// that position derives the same position again.
+    #[test]
+    fn a_triangle_port_is_derived_on_the_outline_and_round_trips() {
+        use arqlet_model::{Apex, Node, NodeShape, PortSide, Rect};
+        let node = Node {
+            id: "t".into(),
+            kind: "k".into(),
+            label: "t".into(),
+            parent_id: None,
+            shape: NodeShape::Triangle,
+            apex: Apex::Right,
+            points: None,
+        };
+        let rect = Rect {
+            x: 10.,
+            y: 20.,
+            width: 100.,
+            height: 60.,
+        };
+        // The top side at offset 0.5: the vertical line x = 60 meets the slanted upper edge (10,20)-(110,50) at y = 35.
+        let on_top = super::derive_on(Some(&node), &rect, PortSide::Top, 0.5);
+        assert!(
+            (on_top.x - 60.).abs() < 1e-9 && (on_top.y - 35.).abs() < 1e-9,
+            "{on_top:?}"
+        );
+        // The right side meets the apex; the left side stays on the box edge.
+        let right = super::derive_on(Some(&node), &rect, PortSide::Right, 0.5);
+        assert!((right.x - 110.).abs() < 1e-9 && (right.y - 50.).abs() < 1e-9);
+        let left = super::derive_on(Some(&node), &rect, PortSide::Left, 0.3);
+        assert!((left.x - 10.).abs() < 1e-9);
+        // Without a shape, or for a box, the box side as before.
+        assert_eq!(
+            super::derive_on(None, &rect, PortSide::Top, 0.5),
+            super::derive_position(&rect, PortSide::Top, 0.5)
+        );
+        // Round trip: the along-coordinate of the position gives the offset that derives the position again.
+        let offset = (on_top.x - rect.x) / rect.width;
+        assert_eq!(
+            super::derive_on(Some(&node), &rect, PortSide::Top, offset),
+            on_top
+        );
+    }
 
     fn snapshot() -> Snapshot {
         serde_json::from_str(include_str!(

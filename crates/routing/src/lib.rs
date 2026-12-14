@@ -189,7 +189,7 @@ fn hits_outline_probe(route: &Probe, outline: &Outline) -> bool {
 fn hits_outline_points(bounds: &Bounds, points: &[Point], outline: &Outline) -> bool {
     match outline {
         Outline::Rect(r) => hits_points(bounds, points, r),
-        Outline::Disc { .. } => {
+        Outline::Disc { .. } | Outline::Poly(_) => {
             if apart(bounds, &rect_bounds(&outline.bounds())) {
                 return false;
             }
@@ -320,19 +320,29 @@ impl<'a> PreparedRoutes<'a> {
 }
 
 /// The parent and the shape of every node, the two facts the router needs about a node.
-type NodeInfo<'a> = BTreeMap<&'a str, (Option<&'a str>, NodeShape)>;
+type NodeInfo<'a> = BTreeMap<&'a str, (Option<&'a str>, NodeShape, Option<&'a Node>)>;
 
 fn parent_map(graph: &Graph) -> NodeInfo<'_> {
     graph
         .nodes
         .iter()
-        .map(|n| (n.id.as_str(), (n.parent_id.as_deref(), n.shape)))
+        .map(|n| {
+            // Provisional (#771): the node itself is kept for a shape with corners (the end of a route lies on its outline).
+            let corners = matches!(n.shape, NodeShape::Triangle | NodeShape::Polygon).then_some(n);
+            (n.id.as_str(), (n.parent_id.as_deref(), n.shape, corners))
+        })
         .collect()
 }
 
 fn shape_in(info: &NodeInfo<'_>, id: &str) -> NodeShape {
     info.get(id)
-        .map_or_else(NodeShape::default, |(_, shape)| *shape)
+        .map_or_else(NodeShape::default, |(_, shape, _)| *shape)
+}
+
+/// Provisional (#771): the corners in unit space of a triangle or polygon node (`Node::unit_outline`), `None` for the others.
+fn corners_in(info: &NodeInfo<'_>, id: &str) -> Option<Vec<(f64, f64)>> {
+    info.get(id)
+        .and_then(|(_, _, node)| node.and_then(Node::unit_outline))
 }
 
 /// Endpoints and their ancestors. `parents` is precomputed by callers that test many edges.
@@ -342,7 +352,7 @@ fn excluded_with(parents: &NodeInfo<'_>, edge: &Edge) -> BTreeSet<String> {
         let mut current = endpoint;
         while let Some(id) = current {
             ids.insert(id.to_string());
-            current = parents.get(id).and_then(|(parent, _)| *parent);
+            current = parents.get(id).and_then(|(parent, _, _)| *parent);
         }
     }
     ids
@@ -634,8 +644,24 @@ impl Default for Params {
 /// A node's rectangle as an obstacle. Endpoints of the routed edge keep their true body, so the stub
 /// leaving a port is not judged against its own node.
 fn obstacle(id: &str, rect: &Rect, shape: NodeShape, edge: &Edge, params: Params) -> Outline {
+    obstacle_corners(id, rect, shape, None, edge, params)
+}
+
+/// `obstacle` for a node that may have corners in unit space (#771): an end of the edge is the polygon itself, so that the
+/// stub from a port on the outline is not judged against the node's box; any other node is its box.
+fn obstacle_corners(
+    id: &str,
+    rect: &Rect,
+    shape: NodeShape,
+    corners: Option<&[(f64, f64)]>,
+    edge: &Edge,
+    params: Params,
+) -> Outline {
     let end = id == edge.source || edge.target.as_deref() == Some(id);
-    obstacle_with(end, rect, shape, params)
+    match corners {
+        Some(_) if end => Outline::of_corners(shape, corners, rect),
+        _ => obstacle_with(end, rect, shape, params),
+    }
 }
 
 /// `obstacle` for a box that is (`end`) or is not one of the edge's ends.
@@ -820,11 +846,12 @@ fn corridor_span(
         if !(endpoint || !excluded.contains(id.as_str())) {
             continue;
         }
-        let outline = obstacle(
+        let outline = obstacle_corners(
             id,
             rect,
             info.get(id.as_str())
-                .map_or_else(NodeShape::default, |(_, s)| *s),
+                .map_or_else(NodeShape::default, |(_, s, _)| *s),
+            corners_in(info, id).as_deref(),
             edge,
             params,
         );
@@ -1015,6 +1042,8 @@ struct OverlapNodes<'a> {
     ids: Vec<&'a str>,
     rects: Vec<&'a Rect>,
     shapes: Vec<NodeShape>,
+    /// The corners in unit space of a triangle or polygon node (#771), `None` for the others.
+    corners: Vec<Option<Vec<(f64, f64)>>>,
     grid: ObstacleGrid,
 }
 
@@ -1024,8 +1053,10 @@ impl<'a> OverlapNodes<'a> {
         let boxes: Vec<&Rect> = rects.values().collect();
         let shapes: Vec<NodeShape> = ids
             .iter()
-            .map(|id| info.get(id).map_or_else(NodeShape::default, |(_, s)| *s))
+            .map(|id| info.get(id).map_or_else(NodeShape::default, |(_, s, _)| *s))
             .collect();
+        let corners: Vec<Option<Vec<(f64, f64)>>> =
+            ids.iter().map(|id| corners_in(info, id)).collect();
         // An outline is the box or its disc, grown by the clearance, or (in a corridor) by the own clearance, never by more:
         // the grid holds the extent of the box and of the outline of its shape on each axis (both edges, in either order),
         // grown by the larger clearance. The pad beyond it absorbs the rounding of those sums: one unit, and a few units in
@@ -1055,6 +1086,7 @@ impl<'a> OverlapNodes<'a> {
             ids,
             rects: boxes,
             shapes,
+            corners,
             grid: ObstacleGrid::new(&grown),
         }
     }
@@ -1086,7 +1118,14 @@ impl EdgeObstacles {
             if !(endpoint || !skip.contains(*id)) {
                 continue;
             }
-            let outline = obstacle(id, nodes.rects[n], nodes.shapes[n], edge, params);
+            let outline = obstacle_corners(
+                id,
+                nodes.rects[n],
+                nodes.shapes[n],
+                nodes.corners[n].as_deref(),
+                edge,
+                params,
+            );
             let mut b = outline.bounds();
             if endpoint && params.own_clearance > 0. {
                 b = Rect {
@@ -1097,7 +1136,7 @@ impl EdgeObstacles {
                 };
             }
             let k = built.outlines.len() as u32;
-            if matches!(outline, Outline::Disc { .. }) {
+            if matches!(outline, Outline::Disc { .. } | Outline::Poly(_)) {
                 built.discs.push(k);
             }
             built.slot[n] = k;
@@ -2038,7 +2077,7 @@ fn obstacle_tracks(o: &Outline, own: bool, vertical: bool, params: Params, out: 
         ]
     });
     // A disc has free corners inside its box: tracks just inside the box reach them.
-    if matches!(o, Outline::Disc { .. }) {
+    if matches!(o, Outline::Disc { .. } | Outline::Poly(_)) {
         out.extend(if vertical {
             [r.x + params.rail_offset, r.x + r.width - params.rail_offset]
         } else {
@@ -2102,7 +2141,11 @@ impl<'a> PassObstacles<'a> {
             let grown = obstacle_with(false, r, shape, params);
             cache.index.insert(id.as_str(), i);
             cache.grown_box.push(rect_bounds(&grown.bounds()));
-            let body = obstacle_with(true, r, shape, params);
+            // The body of an end is its true outline: a triangle or polygon, whose port lies inside its box (#771).
+            let body = match corners_in(info, id) {
+                Some(c) => Outline::of_corners(shape, Some(&c), r),
+                None => obstacle_with(true, r, shape, params),
+            };
             cache.body_box.push(rect_bounds(&body.bounds()));
             for (axis, vertical) in [false, true].into_iter().enumerate() {
                 scratch.clear();
@@ -2290,6 +2333,10 @@ fn best_route(
             .filter(|(id, _)| *id == &edge.source || edge.target.as_ref() == Some(*id))
             .map(|(id, r)| {
                 let c = params.own_clearance;
+                // A triangle or polygon keeps the clearance from its outline, not from its box (#771).
+                if let Some(corners) = corners_in(parents, id) {
+                    return Outline::of_corners(shape_in(parents, id), Some(&corners), r).grown(c);
+                }
                 let zone = Rect {
                     x: r.x - c,
                     y: r.y - c,
@@ -2543,7 +2590,19 @@ impl<'a> NodeHitCounter<'a> {
             .filter(|(id, _)| {
                 !skip.contains(*id) || *id == &edge.source || edge.target.as_ref() == Some(*id)
             })
-            .any(|(id, r)| hits_outline(route, &obstacle(id, r, shape_in(info, id), edge, params)))
+            .any(|(id, r)| {
+                hits_outline(
+                    route,
+                    &obstacle_corners(
+                        id,
+                        r,
+                        shape_in(info, id),
+                        corners_in(info, id).as_deref(),
+                        edge,
+                        params,
+                    ),
+                )
+            })
     }
 }
 
@@ -2595,7 +2654,17 @@ fn repair_raw(
                     ) && allowed(id)
                 })
                 .any(|(id, r)| {
-                    hits_outline(route, &obstacle(id, r, shape_in(&info, id), edge, params))
+                    hits_outline(
+                        route,
+                        &obstacle_corners(
+                            id,
+                            r,
+                            shape_in(&info, id),
+                            corners_in(&info, id).as_deref(),
+                            edge,
+                            params,
+                        ),
+                    )
                 });
             if !hit {
                 return route.clone();
@@ -2618,7 +2687,13 @@ fn repair_raw(
                     .filter(|(i, _)| !left_out.contains(i))
             };
             let owned: Vec<Outline> = kept()
-                .map(|(i, (_, r, shape))| obstacle_with(ends.contains(&i), r, *shape, params))
+                .map(|(i, (id, r, shape))| {
+                    let end = ends.contains(&i);
+                    match corners_in(&info, id) {
+                        Some(c) if end => Outline::of_corners(*shape, Some(&c), r),
+                        _ => obstacle_with(end, r, *shape, params),
+                    }
+                })
                 .collect();
             let obstacles: Vec<&Outline> = owned.iter().collect();
             let own: Vec<bool> = kept().map(|(i, _)| ends.contains(&i)).collect();
@@ -2860,7 +2935,7 @@ fn grid_route_search(
             xs.extend([r.x - 6., r.x + r.width + 6.]);
             ys.extend([r.y - 6., r.y + r.height + 6.]);
             // A disc's free corners inside its box need grid lines too.
-            if matches!(o, Outline::Disc { .. }) {
+            if matches!(o, Outline::Disc { .. } | Outline::Poly(_)) {
                 xs.extend([r.x + 6., r.x + r.width - 6.]);
                 ys.extend([r.y + 6., r.y + r.height - 6.]);
             }
@@ -2976,7 +3051,7 @@ fn sparse_lines(
         if clearance > 0. {
             lines.extend([outer_low - SPARSE_MARGIN, outer_high + SPARSE_MARGIN]);
         }
-        if matches!(o, Outline::Disc { .. }) {
+        if matches!(o, Outline::Disc { .. } | Outline::Poly(_)) {
             lines.extend([
                 outer_low - SPARSE_MARGIN,
                 outer_low + SPARSE_MARGIN,
@@ -3719,6 +3794,8 @@ mod tests {
     #[test]
     fn a_loop_keeps_the_own_clearance_beyond_its_stubs() {
         let node = |id: &str| Node {
+            apex: Default::default(),
+            points: None,
             id: id.into(),
             label: id.into(),
             kind: "symbol".into(),
@@ -4043,6 +4120,8 @@ mod tests {
 
     fn two_edge_graph(nodes: &[&str], edges: &[(&str, &str, &str)]) -> Graph {
         let node = |id: &str| Node {
+            apex: Default::default(),
+            points: None,
             id: id.into(),
             label: id.into(),
             kind: "symbol".into(),
@@ -4174,6 +4253,8 @@ mod tests {
             nodes: ["a", "b", "block"]
                 .iter()
                 .map(|id| Node {
+                    apex: Default::default(),
+                    points: None,
                     id: (*id).into(),
                     label: (*id).into(),
                     kind: "symbol".into(),
@@ -4333,6 +4414,8 @@ mod tests {
             nodes: ["a", "b", "block"]
                 .iter()
                 .map(|id| Node {
+                    apex: Default::default(),
+                    points: None,
                     id: (*id).into(),
                     label: (*id).into(),
                     kind: "symbol".into(),
@@ -4462,6 +4545,8 @@ mod channel_tests {
         let nodes = ["a", "b", "block"]
             .iter()
             .map(|id| Node {
+                apex: Default::default(),
+                points: None,
                 id: (*id).into(),
                 kind: "symbol".into(),
                 label: (*id).into(),
@@ -4587,6 +4672,8 @@ mod contour_acceptance {
 
     fn node(id: &str, shape: NodeShape) -> Node {
         Node {
+            apex: Default::default(),
+            points: None,
             id: id.into(),
             label: id.into(),
             kind: "node".into(),
@@ -4744,6 +4831,8 @@ mod contour_acceptance {
 
     fn boxed(id: &str, parent: Option<&str>) -> Node {
         Node {
+            apex: Default::default(),
+            points: None,
             id: id.into(),
             label: id.into(),
             kind: "node".into(),
@@ -4882,6 +4971,8 @@ mod contour_acceptance {
             edge_ports: vec![],
             nodes: vec![
                 Node {
+                    apex: Default::default(),
+                    points: None,
                     id: "a".into(),
                     label: "a".into(),
                     kind: "node".into(),
@@ -4889,6 +4980,8 @@ mod contour_acceptance {
                     shape: NodeShape::Rect,
                 },
                 Node {
+                    apex: Default::default(),
+                    points: None,
                     id: "b".into(),
                     label: "b".into(),
                     kind: "node".into(),
@@ -4896,6 +4989,8 @@ mod contour_acceptance {
                     shape: NodeShape::Rect,
                 },
                 Node {
+                    apex: Default::default(),
+                    points: None,
                     id: "x".into(),
                     label: "x".into(),
                     kind: "node".into(),
@@ -4987,6 +5082,8 @@ mod search_corner_tests {
 
     fn scene(shape: NodeShape) -> (Graph, BTreeMap<String, Rect>) {
         let node = |id: &str, shape: NodeShape| Node {
+            apex: Default::default(),
+            points: None,
             id: id.into(),
             label: id.into(),
             kind: "node".into(),

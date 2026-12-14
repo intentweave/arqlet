@@ -7,7 +7,7 @@
 
 const NONE = 0xffffffff;
 const SIDES = ['left', 'right', 'top', 'bottom'];
-const SHAPES = ['rect', 'square', 'circle', 'busLine'];
+const SHAPES = ['rect', 'square', 'circle', 'busLine', 'triangle', 'polygon'];
 
 const rect = (a, i) => ({x: a[i * 4], y: a[i * 4 + 1], width: a[i * 4 + 2], height: a[i * 4 + 3]});
 const point = (a, i) => ({x: a[i * 2], y: a[i * 2 + 1]});
@@ -28,6 +28,7 @@ export function sceneOfColumns(c) {
     const flags = c.nodeFlags[i];
     const n = {id, kind: c.nodeKinds[c.nodeKind[i]], label: c.nodeLabels[i], parentId: nodeAt(c.nodeParent[i])};
     if (c.nodeShape[i]) n.shape = SHAPES[c.nodeShape[i]];
+    if (c.nodeGeometry?.[i]) Object.assign(n, c.nodeGeometry[i]);
     Object.assign(n, {bounds: rect(c.nodeBounds, i), container: !!(flags & 1), aggregate: !!(flags & 2), collapsed: !!(flags & 4), invalid: !!(flags & 8)});
     if (rowsOf.has(i)) n.rows = rowsOf.get(i);
     // Provisional counts (absent in columns of an older engine).

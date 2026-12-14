@@ -47,6 +47,10 @@ export function themeFromCss(element: Element, view?: Window): Partial<StyleThem
  * interchanges; light), `light` (needs a light background). */
 export const STYLE_PRESETS: Readonly<Record<'default' | 'byKind' | 'metro' | 'light', StyleSheet>>;
 
+/** Provisional (#771): the outline of a `triangle` (by `apex`, default `right`) or `polygon` node (`points` in unit space over the
+ * box) as absolute points; `null` for any other node. */
+export function outlineOf(node: {shape?: string; apex?: 'right' | 'left' | 'up' | 'down'; points?: [number, number][]; bounds?: {x: number; y: number; width: number; height: number}}, bounds?: {x: number; y: number; width: number; height: number}): {x: number; y: number}[] | null;
+
 /** Provisional: a glyph's geometry. A dot: middle, radius and where its name goes. A tick: from the middle along the unit
  * normal (`nx`, `ny`) to (`x2`, `y2`), `width` wide. A pill: `length` along the normal and `thickness` across, centred,
  * a border `width` wide, its end at (`x2`, `y2`). A tick's or pill's name at (`labelX`, `labelY`) with canvas `align`

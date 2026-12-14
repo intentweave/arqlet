@@ -513,6 +513,8 @@ fn generate(shape: &str, seed: u64) -> (Vec<Node>, Vec<Edge>) {
             format!("{}::{}:{}", SOURCES[src], kind, path)
         };
         nodes.push(Node {
+            apex: Default::default(),
+            points: None,
             id,
             kind: kind.to_string(),
             label: String::new(),

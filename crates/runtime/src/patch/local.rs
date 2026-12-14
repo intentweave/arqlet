@@ -206,6 +206,8 @@ mod tests {
         // A node added in b touches b and a (the root is not named).
         let mut new = old.clone();
         new.nodes.push(Node {
+            apex: Default::default(),
+            points: None,
             id: "f".into(),
             kind: "k".into(),
             label: "f".into(),
@@ -220,6 +222,8 @@ mod tests {
         // A node added at the root touches no container.
         let mut top = old.clone();
         top.nodes.push(Node {
+            apex: Default::default(),
+            points: None,
             id: "g".into(),
             kind: "k".into(),
             label: "g".into(),
@@ -257,6 +261,8 @@ mod tests {
             ("y", "k", "k2"),
         ] {
             community.nodes.push(Node {
+                apex: Default::default(),
+                points: None,
                 id: id.into(),
                 kind: kind.into(),
                 label: id.into(),

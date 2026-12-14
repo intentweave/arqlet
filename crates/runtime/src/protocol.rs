@@ -143,6 +143,10 @@ pub enum Request {
         on: Edit,
         node_id: String,
         shape: NodeShape,
+        /// Provisional (#771): the apex of a triangle.
+        apex: Option<arqlet_model::Apex>,
+        /// Provisional (#771): the corners of a polygon, in unit space.
+        points: Option<Vec<[f64; 2]>>,
     },
     /// Report measured sizes (`sizes`) or outlines (`measurements`) of nodes.
     Measure {
@@ -1223,6 +1227,8 @@ impl Request {
             "shape" => Request::Shape {
                 node_id: v["nodeId"].as_str().ok_or("Missing nodeId")?.into(),
                 shape: typed(&v["shape"])?,
+                apex: typed(&v["apex"])?,
+                points: typed(&v["points"])?,
                 on,
             },
             "measure" => Request::Measure {
@@ -1511,14 +1517,22 @@ fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) ->
                 &intent,
             )
         ),
-        Request::Shape { on, node_id, shape } => edit!(
+        Request::Shape {
             on,
-            set_shape(
+            node_id,
+            shape,
+            apex,
+            points,
+        } => edit!(
+            on,
+            set_shape_with(
                 &on.snapshot,
                 on.expected_revision,
                 on.expected_layout_version,
                 &node_id,
                 shape,
+                apex,
+                points,
             )
         ),
         Request::Measure { on, what } => edit!(

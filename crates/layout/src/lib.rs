@@ -4179,6 +4179,41 @@ fn layered_construction_routes(
 /// Stub length outside each port, as in the prototype's routes.
 const STUB: f64 = 20.;
 
+/// Provisional (#771): the absolute boxes of the triangle and polygon nodes of a graph (empty for a graph without them).
+fn outlined_rects(graph: &Graph, boxes: &BTreeMap<String, Rect>) -> BTreeMap<String, Rect> {
+    let outlined = |n: &Node| {
+        matches!(
+            n.shape,
+            arqlet_model::NodeShape::Triangle | arqlet_model::NodeShape::Polygon
+        )
+    };
+    if !graph.nodes.iter().any(outlined) {
+        return BTreeMap::new();
+    }
+    let all = absolute_all(graph, boxes);
+    graph
+        .nodes
+        .iter()
+        .filter(|n| outlined(n))
+        .filter_map(|n| all.get(&n.id).map(|r| (n.id.clone(), r.clone())))
+        .collect()
+}
+
+/// Provisional (#771): the room between a port on an outline and the side of its node's box it faces: what a stub adds to
+/// start outside the box. Zero for a port of any other node.
+fn outline_room(outlined: &BTreeMap<String, Rect>, port: &ResolvedPort) -> f64 {
+    let Some(r) = outlined.get(port.node_id.as_str()) else {
+        return 0.;
+    };
+    match port.side {
+        PortSide::Left => port.position.x - r.x,
+        PortSide::Right => r.x + r.width - port.position.x,
+        PortSide::Top => port.position.y - r.y,
+        PortSide::Bottom => r.y + r.height - port.position.y,
+    }
+    .max(0.)
+}
+
 /// Message for uninterruptible call sites: a search with a stop callback that never fires cannot return `Stopped`.
 const UNINTERRUPTED: &str = "a search without a stop signal cannot be interrupted";
 
@@ -4226,14 +4261,18 @@ fn channel_ends(
     // With a required clearance the stub starts outside the clearance of its own node too: the search starts there, so the
     // route leaves the port and then keeps the clearance (ADR 0005). The stub is the attachment exception for its own node.
     let required = options.required_clearance.unwrap_or(0.);
+    // Provisional (#771): the port of a triangle or polygon lies on its outline, inside its box. The stub then starts outside
+    // the box (the room between the port and the box's side is added), so that the route does not run back through the node.
+    let outlined = outlined_rects(graph, boxes);
     let stub = |port: &ResolvedPort| -> Point {
         let first = if required > 0. {
             margin.max(STUB)
         } else {
             STUB
         };
+        let room = outline_room(&outlined, port);
         for distance in [first, STUB, 12., 8., 6.] {
-            let point = ports::outward(port, distance);
+            let point = ports::outward(port, distance + room);
             let inside = margins.iter().zip(rects.keys()).any(|(m, id)| {
                 (required <= 0. || id != &port.node_id)
                     && point.x > m.x + 1e-6
@@ -4245,7 +4284,7 @@ fn channel_ends(
                 return point;
             }
         }
-        ports::outward(port, STUB)
+        ports::outward(port, STUB + room)
     };
     let ends: Vec<arqlet_routing::channel::ChannelEnd> = graph
         .edges
@@ -4733,6 +4772,7 @@ fn drawing_of(
                 width: rect.width,
                 height: rect.height,
                 shape: n.shape,
+                corners: n.unit_outline(),
             }
         })
         .collect();
@@ -10502,7 +10542,7 @@ fn route(
     counters.port_resolution_nanos = counters
         .port_resolution_nanos
         .saturating_add(elapsed_nanos(port_started));
-    route_from_ports(graph, &ports, options.self_loop_clearance)
+    route_from_ports(graph, boxes, &ports, options.self_loop_clearance)
 }
 
 /// The initial routes of a drawing and the ports they start from, for a composition whose boxes are fixed: the routes are
@@ -10522,16 +10562,20 @@ pub fn seed_drawing(
             &options.node_rows,
             options.row_port_order,
         );
-    let routes = route_from_ports(graph, &ports, options.self_loop_clearance);
+    let routes = route_from_ports(graph, boxes, &ports, options.self_loop_clearance);
     (routes, ports)
 }
 
 fn route_from_ports(
     graph: &Graph,
+    boxes: &BTreeMap<String, Rect>,
     ports: &[arqlet_model::ResolvedPort],
     self_loop_clearance: f64,
 ) -> Vec<Route> {
     let ends = ports::PortEnds::new(ports);
+    // Provisional (#771): a port of a triangle or polygon lies on its outline, inside its box: the stub starts outside the box.
+    let outlined = outlined_rects(graph, boxes);
+    let room = |port: &arqlet_model::ResolvedPort| outline_room(&outlined, port);
     graph
         .edges
         .iter()
@@ -10547,9 +10591,36 @@ fn route_from_ports(
             } else {
                 0.
             };
-            let depart = ports::outward(source, 20. + loop_room);
-            let arrive = ports::outward(target, 20. + loop_room);
-            let points = if (source.side == PortSide::Right
+            let depart = ports::outward(source, 20. + loop_room + room(source));
+            let arrive = ports::outward(target, 20. + loop_room + room(target));
+            // Provisional (#771): an end on a triangle or polygon, on perpendicular sides, takes the route with one corner when
+            // the corner lies ahead of both stubs. The route of the general case below would turn back toward the node.
+            let vertical = |side: PortSide| matches!(side, PortSide::Top | PortSide::Bottom);
+            let ahead = |from: &Point, to: &Point, side: PortSide| match side {
+                PortSide::Left => to.x <= from.x,
+                PortSide::Right => to.x >= from.x,
+                PortSide::Top => to.y <= from.y,
+                PortSide::Bottom => to.y >= from.y,
+            };
+            let corner = if vertical(source.side) {
+                Point {
+                    x: depart.x,
+                    y: arrive.y,
+                }
+            } else {
+                Point {
+                    x: arrive.x,
+                    y: depart.y,
+                }
+            };
+            let points = if (outlined.contains_key(&source.node_id)
+                || outlined.contains_key(&target.node_id))
+                && vertical(source.side) != vertical(target.side)
+                && ahead(&depart, &corner, source.side)
+                && ahead(&arrive, &corner, target.side)
+            {
+                vec![start, depart.clone(), corner, arrive, end]
+            } else if (source.side == PortSide::Right
                 && target.side == PortSide::Left
                 && arrive.x > depart.x)
                 || (source.side == PortSide::Left
@@ -12173,6 +12244,7 @@ mod round_tests {
     fn an_unmeasurable_candidate_has_no_key() {
         let drawing = arqlet_scene::metrics::Drawing {
             nodes: vec![arqlet_scene::metrics::DrawNode {
+                corners: None,
                 id: "a".into(),
                 parent_id: Some("missing".into()),
                 container: false,
@@ -12229,6 +12301,8 @@ mod pin_tests {
 
     fn node(id: &str, parent: Option<&str>) -> Node {
         Node {
+            apex: Default::default(),
+            points: None,
             id: id.into(),
             kind: "symbol".into(),
             label: id.into(),
@@ -12517,6 +12591,8 @@ mod pin_diagnostic_tests {
             default_routing: Default::default(),
             container_routing: Default::default(),
             nodes: vec![Node {
+                apex: Default::default(),
+                points: None,
                 id: "a".into(),
                 kind: "symbol".into(),
                 label: "a".into(),

@@ -858,7 +858,7 @@ fn complete_within(
         constructed = built_routes.len();
         if !affected.is_empty() {
             let seeds: Vec<Route> =
-                crate::route_from_ports(graph, &ports_now, options.self_loop_clearance)
+                crate::route_from_ports(graph, &new, &ports_now, options.self_loop_clearance)
                     .into_iter()
                     .filter(|r| affected.contains(&r.id))
                     .collect();
@@ -908,7 +908,7 @@ fn complete_within(
         .collect();
     if !failing.is_empty() {
         let seeds: Vec<Route> =
-            crate::route_from_ports(graph, &ports_now, options.self_loop_clearance)
+            crate::route_from_ports(graph, &new, &ports_now, options.self_loop_clearance)
                 .into_iter()
                 .filter(|r| failing.contains(&r.id))
                 .collect();
