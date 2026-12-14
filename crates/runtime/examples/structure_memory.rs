@@ -681,6 +681,7 @@ fn compact_only(file: &str) {
 }
 
 /// Peak resident set of the process so far, in bytes (`ru_maxrss`: bytes on macOS, kilobytes on Linux).
+#[cfg(unix)]
 fn max_rss() -> i64 {
     #[repr(C)]
     struct Rusage {
@@ -705,6 +706,11 @@ fn max_rss() -> i64 {
     } else {
         u.maxrss * 1024
     }
+}
+/// Not measured outside Unix (Windows has no `getrusage`).
+#[cfg(not(unix))]
+fn max_rss() -> i64 {
+    0
 }
 
 /// The session: structure only (deferred layout, no view yet), after the first view, after the read that builds the query index.
