@@ -115,6 +115,8 @@ mod import_limit;
 mod incremental_patch;
 #[path = "index_config.rs"]
 mod index_config;
+#[path = "ingest_build.rs"]
+mod ingest_build;
 #[path = "interactive_continuation.rs"]
 mod interactive_continuation;
 #[path = "isolated_grid_from.rs"]
@@ -147,6 +149,8 @@ mod local_toggle;
 mod membership_hulls;
 #[path = "memberships.rs"]
 mod memberships;
+#[path = "memory_breakdown.rs"]
+mod memory_breakdown;
 #[path = "memory_release.rs"]
 mod memory_release;
 #[path = "move_gesture.rs"]
