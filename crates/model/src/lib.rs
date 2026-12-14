@@ -1344,6 +1344,45 @@ fn validate_with(graph: &Graph, collect: bool) -> Result<Option<Resolved>, Strin
             return Err(format!("Invalid port: {}", port.id));
         }
     }
+    for port in graph.ports.iter().filter(|p| !p.forwards.is_empty()) {
+        // The entries name nodes below the port's node, at ports declared there. Containment is acyclic (checked above).
+        let owner = nodes.get(port.node_id.as_str()).expect("checked above");
+        for f in &port.forwards {
+            let Some(mut at) = nodes.get(f.node.as_str()) else {
+                return Err(format!(
+                    "Port {} forwards to an unknown node: {}",
+                    port.id, f.node
+                ));
+            };
+            let mut inside = false;
+            while let Some(p) = graph.nodes[at]
+                .parent_id
+                .as_deref()
+                .and_then(|p| nodes.get(p))
+            {
+                if p == owner {
+                    inside = true;
+                    break;
+                }
+                at = p;
+            }
+            if !inside {
+                return Err(format!(
+                    "Port {} forwards to a node outside {}: {}",
+                    port.id, port.node_id, f.node
+                ));
+            }
+            if ports
+                .get(f.port.as_str())
+                .is_none_or(|q| q.node_id != f.node)
+            {
+                return Err(format!(
+                    "Port {} forwards to an undeclared port: {} at {}",
+                    port.id, f.port, f.node
+                ));
+            }
+        }
+    }
     let mut bindings = BTreeSet::new();
     for binding in &graph.edge_ports {
         if !bindings.insert(&binding.edge_id) {
@@ -1556,6 +1595,31 @@ pub struct Port {
     /// row, and `offset` is not used. Without a row the port is on the node's box, as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row: Option<String>,
+    /// Provisional (#781): the ports of nodes inside this port's node that it forwards. A collapsed container's port with
+    /// forwards stands for exactly these member ports, whatever feed edges exist; without them the view infers the link
+    /// from a feed edge (#769). Each entry names a node below the port's node and a port declared at that node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<PortRef>,
+}
+
+impl Port {
+    /// The port as a derived graph (a view, a selection, a restriction) holds it: without `forwards`, which name nodes of
+    /// the source graph that the derived graph may not have. The source graph keeps them (#781).
+    pub fn without_forwards(&self) -> Port {
+        Port {
+            forwards: Vec::new(),
+            ..self.clone()
+        }
+    }
+}
+
+/// Provisional (#781): a port of a node, by node and port id.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PortRef {
+    pub node: String,
+    pub port: String,
 }
 
 /// The rectangles of a node's rows, stacked from the top inside the padding, as wide as the node's inner width. The

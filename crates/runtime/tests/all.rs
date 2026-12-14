@@ -30,6 +30,8 @@ mod circle_containers;
 mod collapsed_host_ports;
 #[path = "columnar_payload_bench.rs"]
 mod columnar_payload_bench;
+#[path = "port_forwards.rs"]
+mod port_forwards;
 
 #[path = "community_algorithm.rs"]
 mod community_algorithm;

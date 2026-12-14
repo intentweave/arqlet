@@ -1660,6 +1660,7 @@ mod tests {
                 side: PortSide::Bottom,
                 offset: 0.25,
                 row: None,
+                forwards: Vec::new(),
             }],
             edge_ports: vec![EdgePorts {
                 edge_id: "ab".into(),

@@ -118,6 +118,7 @@ export * from './Point';
 export * from './Port';
 export * from './PortPlacement';
 export * from './PortRecord';
+export * from './PortRef';
 export * from './PortSide';
 export * from './PublicationEnvelope';
 export * from './PublicationInput';

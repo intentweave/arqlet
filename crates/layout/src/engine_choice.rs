@@ -506,6 +506,7 @@ fn with_ports(
             side: sides[i].0,
             offset: offsets[i],
             row: None,
+            forwards: Vec::new(),
         });
         let index = match derived
             .edge_ports

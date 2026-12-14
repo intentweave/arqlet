@@ -4,7 +4,7 @@
 //! version), so a stale undo is refused, never applied silently. Provisional.
 use super::{check_current, recompute_layout, validate_pins};
 use arqlet_model::{Graph, Intent, NodeShape, Snapshot};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The decisions a snapshot carries. The source graph is the one the user edited; a collapsed view reads from it too.
 pub fn intent_of(snapshot: &Snapshot) -> Intent {
@@ -49,7 +49,27 @@ pub(crate) fn write_decisions(source: &mut Graph, intent: &Intent) {
     source.container_strategies = intent.container_strategies.clone();
     source.default_routing = intent.default_routing.clone();
     source.container_routing = intent.container_routing.clone();
-    source.ports = intent.ports.clone();
+    // Forwards (#781) belong to the source, not to a decision (a bookmark does not carry them): a port keeps its own.
+    let own: BTreeMap<&str, &Vec<arqlet_model::PortRef>> = source
+        .ports
+        .iter()
+        .filter(|p| !p.forwards.is_empty())
+        .map(|p| (p.id.as_str(), &p.forwards))
+        .collect();
+    let ports = intent
+        .ports
+        .iter()
+        .map(|p| {
+            let mut p = p.clone();
+            if p.forwards.is_empty() {
+                p.forwards = own
+                    .get(p.id.as_str())
+                    .map_or_else(Vec::new, |f| (*f).clone());
+            }
+            p
+        })
+        .collect();
+    source.ports = ports;
     source.edge_ports = intent.edge_ports.clone();
 }
 
@@ -113,6 +133,10 @@ pub fn restore_intent(
         }
     }
     write_decisions(&mut source, intent);
+    // Forwards (#781) name nodes and ports of the source: the ports of an intent are held to what an import holds them to.
+    if source.ports.iter().any(|p| !p.forwards.is_empty()) {
+        arqlet_model::validate(&source)?;
+    }
 
     let mut options = snapshot.options.clone();
     options.pins = intent.pins.clone();

@@ -103,7 +103,7 @@ pub fn project_indexed(
         .ports
         .iter()
         .filter(|port| index.node.get(port.node_id.as_str()).is_some_and(&visible))
-        .cloned()
+        .map(arqlet_model::Port::without_forwards)
         .collect();
     if !source.edge_ports.is_empty() {
         let (old_edges, new_edges) = (first_by_id(&source.edges), first_by_id(&graph.edges));
@@ -150,11 +150,13 @@ pub fn project_indexed(
     Ok(graph)
 }
 
-/// Provisional (#769): which port of a container feeds a port of a node inside it. This is the one place of the matching
-/// rule between a container's declared port and a member port (the owner has not yet decided between this rule and an
-/// explicit field; swap `of` and `port_for` only).
+/// Provisional (#769, #781): which port of a container stands for a port of a node inside it. This is the one place of the
+/// matching rule between a container's declared port and a member port.
 ///
-/// The rule: an edge between a container (bound to one of its ports) and a node inside it, at any depth (bound to one of
+/// Explicit first (#781): a container port with `forwards` matches exactly the member ports it names, whatever feed edges
+/// exist, and a feed edge never joins it to another member port. Without `forwards` the rule below infers the link.
+///
+/// The inferred rule: an edge between a container (bound to one of its ports) and a node inside it, at any depth (bound to one of
 /// its ports), joins the two. Its direction matters: from the container is an inward feed (it matches lifted edges that
 /// end at the member port), to the container an outward one (edges that start there). For a member port with several
 /// feeds the first edge, in the graph's order, decides. A feed whose other end is unresolved or has no port is not one.
@@ -165,6 +167,10 @@ struct Feeds<'a> {
     by: BTreeMap<(&'a str, bool), &'a str>,
     /// Port -> its node.
     node: BTreeMap<&'a str, &'a str>,
+    /// (#781) Member port -> the ports that forward it.
+    forwarded: BTreeMap<&'a str, Vec<&'a str>>,
+    /// (#781) The ports with `forwards`.
+    forwarding: BTreeSet<&'a str>,
 }
 
 impl<'a> Feeds<'a> {
@@ -202,17 +208,46 @@ impl<'a> Feeds<'a> {
             .iter()
             .map(|p| (p.id.as_str(), p.node_id.as_str()))
             .collect();
-        Feeds { by, node }
+        let mut forwarded: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut forwarding = BTreeSet::new();
+        for p in source.ports.iter().filter(|p| !p.forwards.is_empty()) {
+            forwarding.insert(p.id.as_str());
+            for f in &p.forwards {
+                forwarded
+                    .entry(f.port.as_str())
+                    .or_default()
+                    .push(p.id.as_str());
+            }
+        }
+        Feeds {
+            by,
+            node,
+            forwarded,
+            forwarding,
+        }
+    }
+
+    /// Whether a port names member ports of its own (`forwards`), so a feed edge does not decide for it.
+    fn forwards(&self, port: &str) -> bool {
+        self.forwarding.contains(port)
     }
 
     /// The port of `container` that feeds `member` (inward or outward), directly or through the feeds in between.
     fn port_for(&self, member: &str, inward: bool, container: &str) -> Option<String> {
-        let mut at = *self.by.get(&(member, inward))?;
-        for _ in 0..=self.by.len() {
-            if self.node.get(at) == Some(&container) {
-                return Some(at.to_string());
+        let mut at = member;
+        for _ in 0..=self.by.len() + self.forwarded.len() {
+            // A port that is forwarded is followed by its forwards alone: no feed edge decides for it.
+            if let Some(qs) = self.forwarded.get(at) {
+                match qs.iter().find(|q| self.node.get(*q) == Some(&container)) {
+                    Some(q) => return Some(q.to_string()),
+                    None => at = qs[0],
+                }
+                continue;
             }
             at = *self.by.get(&(at, inward))?;
+            if self.node.get(at) == Some(&container) && !self.forwards(at) {
+                return Some(at.to_string());
+            }
         }
         None
     }
