@@ -2626,7 +2626,9 @@ impl GraphIndex {
 /// shared graph, compared by identity) and the structure options in `key`.
 #[derive(Debug)]
 pub struct ViewStructure {
-    pub source: std::sync::Arc<Graph>,
+    /// The source graph. Provisional (ADR 0053, slice 2): a `Whole`, always `Whole::Flat` on the unbounded path for now; a reader
+    /// that needs the lists as slices takes `source.flat()`.
+    pub source: Whole,
     pub key: String,
     pub view: std::sync::Arc<Graph>,
     /// Whether `view` passed validation (a projection of it succeeded); later projections need not validate it again.

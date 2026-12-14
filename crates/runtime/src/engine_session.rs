@@ -3504,7 +3504,7 @@ impl EngineSession {
         let structure = snapshot
             .structure
             .clone()
-            .filter(|kept| std::sync::Arc::ptr_eq(&kept.source, &source));
+            .filter(|kept| std::sync::Arc::ptr_eq(kept.source.flat(), &source));
         let laid = crate::patch::Laid {
             source,
             omitted: snapshot.omitted_unresolved_edges,

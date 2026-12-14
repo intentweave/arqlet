@@ -28,7 +28,7 @@ fn a_toggle_reuses_the_structure_and_shares_the_source() {
         .clone()
         .expect("the import keeps its structure");
     assert!(Arc::ptr_eq(
-        &kept.source,
+        kept.source.flat(),
         first.source_graph.as_ref().unwrap()
     ));
     let community = first.collapsed_ids[0].clone();
@@ -65,12 +65,12 @@ fn a_new_source_or_new_structure_options_do_not_reuse_it() {
     let edited = add_node(&first, first.revision, &visible, "new").unwrap();
     assert!(!Arc::ptr_eq(
         edited.source_graph.as_ref().unwrap(),
-        &kept.source
+        kept.source.flat()
     ));
     if let Some(structure) = &edited.structure {
         assert!(!Arc::ptr_eq(&structure.view, &kept.view));
         assert!(Arc::ptr_eq(
-            &structure.source,
+            structure.source.flat(),
             edited.source_graph.as_ref().unwrap()
         ));
     }
