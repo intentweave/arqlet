@@ -117,3 +117,23 @@ test('React Flow marks leaves draggable on request, never containers', () => {
   assert.ok(container.size > 0);
   for (const n of mapped.nodes) assert.equal(n.draggable, !container.has(n.id), n.id);
 });
+
+test('a collapsed container draws its declared ports with id and side, and names the member ports an end stands for (#769)', () => {
+  const s = scene('state-tcp');
+  const node = s.nodes[0];
+  const at = {x: node.bounds.x, y: node.bounds.y + 10};
+  const ports = [
+    {id: 'm.in', nodeId: node.id, edgeId: 'e1', endpoint: 'target', side: 'left', position: at, explicit: true, standsFor: ['a.in']},
+    {id: 'auto:e2:target', nodeId: node.id, edgeId: 'e2', endpoint: 'target', side: 'top', position: at, explicit: false, standsFor: ['c.p', 'c.q']},
+    {id: 'm.out', nodeId: node.id, edgeId: 'e3', endpoint: 'source', side: 'right', position: at, explicit: true},
+  ];
+  const svg = new Element('svg');
+  renderSvg(svg, {...s, showPorts: true, ports}, {document});
+  const dots = new Map(svg.children.filter(e => e.attrs['data-port-id']).map(e => [e.attrs['data-port-id'], e]));
+  assert.equal(dots.get('m.in').children[0].textContent, 'm.in · left · stands for a.in');
+  assert.equal(dots.get('m.in').attrs['data-stands-for'], 'a.in');
+  assert.equal(dots.get('auto:e2:target').attrs['data-stands-for'], 'c.p c.q');
+  assert.equal(dots.get('auto:e2:target').children[0].textContent, 'auto:e2:target · top · stands for c.p, c.q');
+  assert.equal('data-stands-for' in dots.get('m.out').attrs, false);
+  assert.equal(dots.get('m.out').children[0].textContent, 'm.out · right');
+});

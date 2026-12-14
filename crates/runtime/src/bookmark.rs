@@ -816,6 +816,7 @@ fn apply(
                 edge_id: ids.id(edge)?,
                 source_port: source.map(|at| ids.id(at)).transpose()?,
                 target_port: target.map(|at| ids.id(at)).transpose()?,
+                ..Default::default()
             })
         },
     )?;

@@ -393,6 +393,35 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['toggle set with carry', {...toggleOf(first.snapshot, 'p0'), nodeId: undefined, containers: {depth: 0}, to: 'expanded', start: {carry: true}}],
     ['toggle set all collapsed', {...toggleOf(opened.snapshot, 'p0'), nodeId: undefined, containers: 'all', to: 'collapsed'}]);
 }
+// #769: the declared ports of a collapsed container keep their ids (`standsFor` names the member ports); collapsed and
+// expanded again, with a self-loop, a cycle and parallel edges, natively and in WASM.
+{
+  const node = (id, parentId) => ({id, kind: 'block', label: id, ...(parentId ? {parentId} : {})});
+  const edge = (id, source, target) => ({id, kind: 'wire', source, target});
+  const port = (id, nodeId, side, offset) => ({id, nodeId, side, offset});
+  const bind = (edgeId, sourcePort, targetPort) => ({edgeId, sourcePort: sourcePort ?? null, targetPort: targetPort ?? null});
+  const graph = {
+    nodes: [node('ext'), node('ext2'), node('m'), node('a', 'm'), node('b', 'm'), node('c', 'm')],
+    edges: [edge('direct', 'ext', 'm'), edge('fin', 'm', 'a'), edge('ab', 'a', 'b'), edge('fout', 'b', 'm'), edge('direct_out', 'm', 'ext2'),
+      edge('l1', 'ext', 'a'), edge('l1b', 'ext', 'a'), edge('l2', 'b', 'ext2'), edge('back', 'ext2', 'c'), edge('cyc', 'ext2', 'ext'),
+      edge('loop', 'ext', 'ext'), edge('inner_loop', 'a', 'a')],
+    ports: [port('m.in', 'm', 'left', 0.4), port('m.out', 'm', 'right', 0.6), port('m.ctl', 'm', 'top', 0.5), port('a.in', 'a', 'left', 0.5),
+      port('b.out', 'b', 'right', 0.5), port('c.p', 'c', 'top', 0.5), port('a.o', 'a', 'right', 0.5), port('b.i', 'b', 'left', 0.5)],
+    edgePorts: [bind('direct', null, 'm.in'), bind('fin', 'm.in', 'a.in'), bind('ab', 'a.o', 'b.i'), bind('fout', 'b.out', 'm.out'),
+      bind('direct_out', 'm.out', null), bind('l1', null, 'a.in'), bind('l1b', null, 'a.in'), bind('l2', 'b.out', null), bind('back', null, 'c.p')],
+  };
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const toggleOf = (snapshot, nodeId) => ({op: 'toggle', snapshot, nodeId, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion});
+  const first = nativeCall({op: 'import', graph, limit: 100});
+  if (!first.ok) { console.error(`collapsedHostPorts import: ${first.error}`); process.exit(1); }
+  const collapsed = nativeCall(toggleOf(first.snapshot, 'm'));
+  if (!collapsed.ok) { console.error(`collapsedHostPorts toggle: ${collapsed.error}`); process.exit(1); }
+  const lifted = nativeCall({op: 'scene', snapshot: collapsed.snapshot}).scene.ports.find(p => p.edgeId === 'back' && p.endpoint === 'target');
+  if (lifted?.standsFor?.[0] !== 'c.p') { console.error(`collapsedHostPorts: no standsFor on the lifted end: ${JSON.stringify(lifted)}`); process.exit(1); }
+  requests.push(['collapsedHostPorts collapse', toggleOf(first.snapshot, 'm')],
+    ['collapsedHostPorts expand again', toggleOf(collapsed.snapshot, 'm')],
+    ['collapsedHostPorts scene', {op: 'scene', snapshot: collapsed.snapshot}]);
+}
 // `localPatch` in a plain layered view (ADR 0040 step 4): a chain of patches (an edge across packages, a self-loop, a removed
 // edge, a weight, a removed node) is laid out in place; native and WASM must answer the same, each on the snapshot before it.
 {

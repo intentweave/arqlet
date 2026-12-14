@@ -2,4 +2,9 @@
 import type { Point } from "./Point";
 import type { PortSide } from "./PortSide";
 
-export type ResolvedPort = { id: string, nodeId: string, edgeId: string, endpoint: string, side: PortSide, position: Point, explicit: boolean, };
+export type ResolvedPort = { id: string, nodeId: string, edgeId: string, endpoint: string, side: PortSide, position: Point, explicit: boolean,
+/**
+ * Provisional (#769): the ports of members that a collapsed container's port stands for (the member ports the
+ * lifted edge was bound to). Empty, and then omitted, for an end that the view did not move.
+ */
+standsFor?: Array<string>, };

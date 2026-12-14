@@ -1024,6 +1024,7 @@ fn build_container(
                 edge_id: id,
                 source_port: from_port,
                 target_port: to_port,
+                ..Default::default()
             });
         }
     };
