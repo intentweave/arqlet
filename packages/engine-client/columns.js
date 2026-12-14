@@ -8,8 +8,8 @@ export const NONE = 0xffffffff;
 export const NODE_FLAGS = {container: 1, aggregate: 2, collapsed: 4, invalid: 8};
 /** Bits of `routeFlags`. */
 export const ROUTE_FLAGS = {invalid: 1, rounded: 2};
-/** Bits of `portFlags`: authored, and the target end (the source end otherwise). */
-export const PORT_FLAGS = {explicit: 1, target: 2};
+/** Bits of `portFlags`: authored, the target end (the source end otherwise), and (provisional, #772) a declared port no edge is bound to. */
+export const PORT_FLAGS = {explicit: 1, target: 2, unbound: 4};
 /** Values of `portSide` and `crossingSide`. */
 export const SIDES = {left: 0, right: 1, top: 2, bottom: 3};
 /** Values of `nodeShape` (an unknown shape counts as `rect`). */
@@ -95,7 +95,7 @@ export function columnsOfScene(scene) {
   const edges = table();
   const portNode = Uint32Array.from(ports, p => at(p.nodeId));
   const portEdge = Uint32Array.from(ports, p => edges.id(p.edgeId));
-  const portFlags = Uint32Array.from(ports, p => (p.explicit ? 1 : 0) | (p.endpoint === 'target' ? 2 : 0));
+  const portFlags = Uint32Array.from(ports, p => (p.explicit ? 1 : 0) | (p.endpoint === 'target' ? 2 : 0) | (p.endpoint === '' ? 4 : 0));
   const portSide = Uint32Array.from(ports, p => SIDES[p.side]);
   const crossingEdge = Uint32Array.from(crossings, x => edges.id(x.edgeId));
   // The edges of bundles come after those of ports and crossings.

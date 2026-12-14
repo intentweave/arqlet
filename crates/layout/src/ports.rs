@@ -1063,6 +1063,103 @@ impl<'g> PortContext<'g> {
     }
 }
 
+/// Provisional (#772, `appearance.declaredPorts`): the ports the graph declares that `resolved` does not hold (no drawn edge is
+/// bound to them), in the order of the declaration, at their side and offset (a row port at the middle of its row, a port of a
+/// circle on the arc of its side, as for a bound port). They belong to no edge: `edge_id` and `endpoint` are empty, and they are
+/// `explicit`. A port of a node that has no box, and a second port of one id, are left out.
+pub(crate) fn unbound_declared(
+    graph: &Graph,
+    boxes: &BTreeMap<String, Rect>,
+    node_rows: &BTreeMap<String, Vec<arqlet_model::Row>>,
+    resolved: &[ResolvedPort],
+) -> Vec<ResolvedPort> {
+    let mut seen: BTreeSet<&str> = resolved
+        .iter()
+        .filter(|p| !p.id.is_empty())
+        .map(|p| p.id.as_str())
+        .collect();
+    let rects = absolute_all(graph, boxes);
+    let shapes: BTreeMap<&str, NodeShape> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.shape))
+        .collect();
+    let mut out = Vec::new();
+    for port in &graph.ports {
+        let Some(r) = rects.get(&port.node_id) else {
+            continue;
+        };
+        if !seen.insert(port.id.as_str()) {
+            continue;
+        }
+        let offset = if port.offset.is_finite() {
+            port.offset.clamp(0., 1.)
+        } else {
+            0.5
+        };
+        let row = port.row.as_deref().and_then(|row_id| {
+            let rows = node_rows.get(&port.node_id)?;
+            arqlet_model::row_bounds(r, rows)
+                .into_iter()
+                .find(|(id, _)| id == row_id)
+                .map(|(_, bounds)| bounds)
+        });
+        let position = if shapes.get(port.node_id.as_str()) == Some(&NodeShape::Circle) {
+            // The arc of a side spans 90 degrees around the side's middle, as for a bound port.
+            let base = match port.side {
+                PortSide::Right => 0.,
+                PortSide::Bottom => std::f64::consts::FRAC_PI_2,
+                PortSide::Left => std::f64::consts::PI,
+                PortSide::Top => 3. * std::f64::consts::FRAC_PI_2,
+            };
+            let angle = base + (offset - 0.5) * std::f64::consts::FRAC_PI_2;
+            let radius = r.width.min(r.height) / 2.;
+            Point {
+                x: r.x + r.width / 2. + radius * angle.p_cos(),
+                y: r.y + r.height / 2. + radius * angle.p_sin(),
+            }
+        } else if let Some(row) = row {
+            Point {
+                x: if port.side == PortSide::Left {
+                    r.x
+                } else {
+                    r.x + r.width
+                },
+                y: row.y + row.height / 2.,
+            }
+        } else {
+            match port.side {
+                PortSide::Left => Point {
+                    x: r.x,
+                    y: r.y + r.height * offset,
+                },
+                PortSide::Right => Point {
+                    x: r.x + r.width,
+                    y: r.y + r.height * offset,
+                },
+                PortSide::Top => Point {
+                    x: r.x + r.width * offset,
+                    y: r.y,
+                },
+                PortSide::Bottom => Point {
+                    x: r.x + r.width * offset,
+                    y: r.y + r.height,
+                },
+            }
+        };
+        out.push(ResolvedPort {
+            id: port.id.clone(),
+            node_id: port.node_id.clone(),
+            edge_id: String::new(),
+            endpoint: String::new(),
+            side: port.side,
+            position,
+            explicit: true,
+        });
+    }
+    out
+}
+
 /// Distance between neighbouring port slots on a side: the minimum spacing, never less than the smallest one used.
 pub fn slot_pitch(min_spacing: f64) -> f64 {
     min_spacing.max(OPTIMIZED_MIN_SPACING)

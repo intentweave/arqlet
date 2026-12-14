@@ -6,6 +6,12 @@ import type { OpenEnds } from "./OpenEnds";
  */
 export type AppearanceConfig = { showPorts: boolean,
 /**
+ * Provisional (#772): the scene lists every port the graph declares, also those no edge is bound to (their
+ * `ResolvedPort::edge_id` and `endpoint` are empty), at their side and offset, so that a block diagram shows its unused
+ * ports. Off by default (omitted): the scene lists the ports of the edges only.
+ */
+declaredPorts?: boolean,
+/**
  * Provisional: bridges (line hops) where two routes cross: the route drawn later passes over the other in a small
  * half circle; drawn by every renderer from the scene's points. Off by default (omitted).
  */

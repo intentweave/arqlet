@@ -487,6 +487,7 @@ mod tests {
                     text: e.id.clone(),
                     width: 30.,
                     height: 14.,
+                    anchor: false,
                 },
             );
         }

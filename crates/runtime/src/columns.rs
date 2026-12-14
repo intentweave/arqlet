@@ -22,6 +22,8 @@ pub const ROUTE_ROUNDED: u32 = 2;
 /// Bits of `portFlags`: the port was authored, and it is the target end (the source end otherwise).
 pub const PORT_EXPLICIT: u32 = 1;
 pub const PORT_TARGET: u32 = 2;
+/// Provisional (#772): a declared port no edge is bound to (`appearance.declaredPorts`); it is neither end.
+pub const PORT_UNBOUND: u32 = 4;
 /// Values of the `nodeShape` column.
 pub const SHAPE_RECT: u32 = 0;
 pub const SHAPE_SQUARE: u32 = 1;
@@ -285,7 +287,8 @@ impl SceneColumns {
             c.port_edge.push(edges.id(&p.edge_id));
             c.port_flags.push(
                 (p.explicit as u32 * PORT_EXPLICIT)
-                    | ((p.endpoint == "target") as u32 * PORT_TARGET),
+                    | ((p.endpoint == "target") as u32 * PORT_TARGET)
+                    | (p.endpoint.is_empty() as u32 * PORT_UNBOUND),
             );
             c.port_side.push(side_code(p.side));
             c.port_position
@@ -666,6 +669,7 @@ mod tests {
             kind: kind.into(),
             text: text.into(),
             bounds,
+            anchor: None,
         }
     }
 

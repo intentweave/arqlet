@@ -577,6 +577,7 @@ pub(crate) fn property_only_applies(snapshot: &Snapshot, patch: &GraphPatch) -> 
     // the node, are geometry: they are measured again for a new label.
     let sized = |id: &str| {
         o.node_sizes.contains_key(id)
+            || o.node_text.contains_key(id)
             || o.collapsed_sizes.contains_key(id)
             || o.edge_labels
                 .keys()

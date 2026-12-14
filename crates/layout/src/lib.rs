@@ -5391,6 +5391,7 @@ fn compute_once(
         .edge_labels
         .values()
         .chain(options.port_labels.values())
+        .chain(options.node_text.values())
     {
         if ![label.width, label.height]
             .iter()
@@ -7886,6 +7887,12 @@ fn place(
         if let Some((min_width, min_height)) = parent.and_then(|p| minimum.get(p)) {
             width = width.max(*min_width);
             height = height.max(*min_height);
+        }
+        // Provisional (#772): the box holds the host's text block under the title.
+        if let Some(text) = parent.and_then(|p| options.node_text.get(p)) {
+            width = width.max(text.width + 2. * arqlet_model::NODE_TEXT_PAD);
+            height =
+                height.max(arqlet_model::NODE_TEXT_TOP + text.height + arqlet_model::NODE_TEXT_PAD);
         }
         // A collapsed container takes the size estimated from its content (global layering, iteration 1).
         if let Some(size) = parent.and_then(|p| options.collapsed_sizes.get(p)) {
@@ -13855,6 +13862,7 @@ mod routing_declaration_tests {
                 text: "calls".into(),
                 width: 60.,
                 height: 18.,
+                anchor: false,
             },
         );
         let base = compute(&g, None, &BTreeSet::new(), &options).unwrap();

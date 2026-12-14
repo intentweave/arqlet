@@ -168,6 +168,18 @@ pub(super) fn decorate(snapshot: &mut Snapshot) {
         .routing_issues
         .extend(crate::styles::capability_diagnostics(snapshot));
     snapshot.route_conflicts.clear();
+    // Provisional (#772, `appearance.declaredPorts`): the declared ports no edge is bound to join the resolved ports (marked by
+    // an empty `endpoint`), before port labels look for their port. A drawing made earlier has its own list renewed.
+    if snapshot.options.appearance.declared_ports {
+        snapshot.resolved_ports.retain(|p| !p.endpoint.is_empty());
+        let unbound = ports::unbound_declared(
+            &snapshot.graph,
+            &snapshot.boxes,
+            &snapshot.options.node_rows,
+            &snapshot.resolved_ports,
+        );
+        snapshot.resolved_ports.extend(unbound);
+    }
     let graph = &snapshot.graph;
     let rects = absolute_all(graph, &snapshot.boxes);
     let containers: BTreeSet<_> = graph
@@ -205,6 +217,41 @@ pub(super) fn decorate(snapshot: &mut Snapshot) {
         snapshot
             .route_conflicts
             .push(RouteConflict { edge_id, node_id });
+    }
+    // Provisional (#772): the text blocks of nodes lie inside their boxes (which grew for them: `place`), under the title. A
+    // container, a circle or a box that is too small for its block (a layout that did not size it) gets none, and the issue says so.
+    for (id, text) in &snapshot.options.node_text {
+        let Some(r) = rects.get(id) else {
+            continue;
+        };
+        let pad = arqlet_model::NODE_TEXT_PAD;
+        if containers.contains(id)
+            || shapes.get(id.as_str()) == Some(&arqlet_model::NodeShape::Circle)
+        {
+            snapshot.routing_issues.push(format!(
+                "The text of node {id} is not placed: only a leaf that is not a circle holds a text block"
+            ));
+        } else if r.width < text.width + 2. * pad
+            || r.height < arqlet_model::NODE_TEXT_TOP + text.height + pad
+        {
+            snapshot.routing_issues.push(format!(
+                "The text of node {id} does not fit its box ({} x {}); this layout did not size the box for it",
+                r.width, r.height
+            ));
+        } else {
+            snapshot.labels.push(PlacedLabel {
+                id: id.clone(),
+                kind: "node".into(),
+                text: text.text.clone(),
+                bounds: Rect {
+                    x: r.x + pad,
+                    y: r.y + arqlet_model::NODE_TEXT_TOP,
+                    width: text.width,
+                    height: text.height,
+                },
+                anchor: None,
+            });
+        }
     }
     let routes: Vec<_> = snapshot
         .routes
@@ -348,11 +395,23 @@ pub(super) fn decorate(snapshot: &mut Snapshot) {
                 ));
             }
             occupied.push(bounds.clone());
+            // Provisional (#772): the point of the label's own route nearest to the middle of the label.
+            let anchor = (label.anchor && kind == "edge")
+                .then(|| snapshot.routes.iter().find(|r| r.id == id))
+                .flatten()
+                .and_then(|route| {
+                    nearest_on_route(
+                        &route.points,
+                        bounds.x + bounds.width / 2.,
+                        bounds.y + bounds.height / 2.,
+                    )
+                });
             snapshot.labels.push(PlacedLabel {
                 id,
                 kind: kind.into(),
                 text: label.text,
                 bounds,
+                anchor,
             });
         } else {
             snapshot
@@ -360,6 +419,35 @@ pub(super) fn decorate(snapshot: &mut Snapshot) {
                 .push(format!("No free space for the {kind} label {id}"));
         }
     }
+}
+
+/// The point of the polyline nearest to (`x`, `y`): the first of equal distances wins, so the result does not depend on
+/// anything but the points. `None` for a route without points.
+fn nearest_on_route(points: &[Point], x: f64, y: f64) -> Option<Point> {
+    let mut best: Option<(f64, Point)> = None;
+    let mut consider = |p: Point| {
+        let d = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y);
+        if d.is_finite() && best.as_ref().is_none_or(|(b, _)| d < *b) {
+            best = Some((d, p));
+        }
+    };
+    if let [only] = points {
+        consider(only.clone());
+    }
+    for w in points.windows(2) {
+        let (dx, dy) = (w[1].x - w[0].x, w[1].y - w[0].y);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0. {
+            (((x - w[0].x) * dx + (y - w[0].y) * dy) / len2).clamp(0., 1.)
+        } else {
+            0.
+        };
+        consider(Point {
+            x: w[0].x + t * dx,
+            y: w[0].y + t * dy,
+        });
+    }
+    best.map(|(_, p)| p)
 }
 
 /// Property `node_grid_finds_every_hit_outline` (#385): for generated outlines (rectangles, squares, circles; empty, with

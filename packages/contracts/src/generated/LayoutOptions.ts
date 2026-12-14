@@ -62,6 +62,13 @@ labelPositions?: { [key in string]: Point },
  */
 nodeRows?: { [key in string]: Array<Row> },
 /**
+ * Provisional (#772): text blocks of leaf nodes (parameters of a block), keyed by node id: the host's text of one or more
+ * lines with the size it measured. The box of the node grows to hold the block under its title (`NODE_TEXT_TOP`), and
+ * the scene lists the block as a label of kind `node` with its place inside the box. A node the graph lacks, a container
+ * and a circle get none (a routing issue says so for the last two). Omitted when empty.
+ */
+nodeText?: { [key in string]: LabelSpec },
+/**
  * Extra room, in layout units, for an edge that leaves a node and returns to it. Zero keeps the standard loop.
  */
 selfLoopClearance?: number,

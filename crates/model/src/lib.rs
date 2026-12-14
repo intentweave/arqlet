@@ -1551,6 +1551,11 @@ pub struct Port {
     pub row: Option<String>,
 }
 
+/// Provisional (#772): where a node's text block (`LayoutOptions::node_text`) starts below the top of its box: room for the
+/// title, which the viewer draws in the first 40 units. The block is as far from the other sides, `NODE_TEXT_PAD`.
+pub const NODE_TEXT_TOP: f64 = 40.;
+pub const NODE_TEXT_PAD: f64 = 8.;
+
 /// The rectangles of a node's rows, stacked from the top inside the padding, as wide as the node's inner width. The
 /// scene and the port placement both use this, so a row port meets the row the viewer draws.
 pub fn row_bounds(node: &Rect, rows: &[Row]) -> Vec<(String, Rect)> {
@@ -2957,6 +2962,12 @@ pub struct LayoutOptions {
     /// Rows of leaf nodes (ADR 0011). A node with rows takes its size from them instead of from `node_sizes`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_rows: BTreeMap<String, Vec<Row>>,
+    /// Provisional (#772): text blocks of leaf nodes (parameters of a block), keyed by node id: the host's text of one or more
+    /// lines with the size it measured. The box of the node grows to hold the block under its title (`NODE_TEXT_TOP`), and
+    /// the scene lists the block as a label of kind `node` with its place inside the box. A node the graph lacks, a container
+    /// and a circle get none (a routing issue says so for the last two). Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_text: BTreeMap<String, LabelSpec>,
     /// Extra room, in layout units, for an edge that leaves a node and returns to it. Zero keeps the standard loop.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub self_loop_clearance: f64,
@@ -3859,6 +3870,7 @@ impl Default for LayoutOptions {
             geometry_revisions: BTreeMap::new(),
             label_positions: BTreeMap::new(),
             node_rows: BTreeMap::new(),
+            node_text: BTreeMap::new(),
             min_port_spacing: 0.,
             self_loop_clearance: 0.,
             row_port_order: RowPortOrder::Peer,
@@ -4435,9 +4447,14 @@ pub fn container_extent(sizing: Option<&ContainerSizing>, content: NodeSize) -> 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct LabelSpec {
+    /// The text; lines are separated by `\n`. The engine reads no font: `width` and `height` are the measured box of all lines.
     pub text: String,
     pub width: f64,
     pub height: f64,
+    /// Provisional (#772): an edge label that asks for an anchor, the point of its route the label belongs to
+    /// (`PlacedLabel::anchor`). Omitted when false, so a label without it serializes as before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub anchor: bool,
 }
 /// The work of an edit that laid out and routed only part of the drawing (see `Snapshot::edit_report`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -4561,9 +4578,15 @@ pub struct CorridorGap {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlacedLabel {
     pub id: String,
+    /// `edge`, `port`, `bus`, or (#772) `node`: the text block of a node (`LayoutOptions::node_text`), inside the node's box.
     pub kind: String,
     pub text: String,
     pub bounds: Rect,
+    /// Provisional (#772): for an edge label that asked for it (`LabelSpec::anchor`), the point of the route nearest to the
+    /// label's box. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub anchor: Option<Point>,
 }
 
 /// Renderer settings never change graph topology or explicit port contracts.
@@ -4572,6 +4595,11 @@ pub struct PlacedLabel {
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct AppearanceConfig {
     pub show_ports: bool,
+    /// Provisional (#772): the scene lists every port the graph declares, also those no edge is bound to (their
+    /// `ResolvedPort::edge_id` and `endpoint` are empty), at their side and offset, so that a block diagram shows its unused
+    /// ports. Off by default (omitted): the scene lists the ports of the edges only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declared_ports: bool,
     /// Provisional: bridges (line hops) where two routes cross: the route drawn later passes over the other in a small
     /// half circle; drawn by every renderer from the scene's points. Off by default (omitted).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -4623,6 +4651,7 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             show_ports: true,
+            declared_ports: false,
             bridges: false,
             open_ends: OpenEnds::Hidden,
         }

@@ -108,7 +108,7 @@ export interface SceneColumns {
 export const NONE: number;
 export const NODE_FLAGS: {readonly container: 1; readonly aggregate: 2; readonly collapsed: 4; readonly invalid: 8};
 export const ROUTE_FLAGS: {readonly invalid: 1; readonly rounded: 2};
-export const PORT_FLAGS: {readonly explicit: 1; readonly target: 2};
+export const PORT_FLAGS: {readonly explicit: 1; readonly target: 2; readonly unbound: 4};
 export const SIDES: {readonly left: 0; readonly right: 1; readonly top: 2; readonly bottom: 3};
 export const SHAPES: {readonly rect: 0; readonly square: 1; readonly circle: 2; readonly busLine: 3};
 

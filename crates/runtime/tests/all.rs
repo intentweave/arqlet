@@ -328,6 +328,8 @@ mod straight_detours;
 mod structure_cache;
 #[path = "structured_communities.rs"]
 mod structured_communities;
+#[path = "text_ports_labels.rs"]
+mod text_ports_labels;
 #[path = "text_requests.rs"]
 mod text_requests;
 #[path = "toggle_carry.rs"]

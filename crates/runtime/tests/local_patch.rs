@@ -872,6 +872,7 @@ fn a_node_the_consumer_sized_from_its_label_is_laid_out_again() {
             text: "x".into(),
             width: 10.,
             height: 10.,
+            anchor: false,
         },
     );
     let l = arqlet_runtime::import_graph_with(graph(), 1000, &with_label).unwrap();

@@ -112,6 +112,14 @@ const labelledIds = side => Array.from({length: 5}, (_, i) => `${side}${i}`);
 const labelled = {nodes: [...labelledIds('l'), ...labelledIds('r')].map(id => ({id, kind: 'k', label: id})),
   edges: labelledIds('l').flatMap(l => labelledIds('r').map(r => ({id: `${l}-${r}`, kind: 'calls', source: l, target: r})))};
 const labelledSpecs = Object.fromEntries(labelled.edges.map(e => [e.id, {text: e.id, width: 120, height: 50}]));
+// A block diagram (#772): node text blocks, anchored multi-line edge labels, and every declared port, also those no edge uses.
+const block = {nodes: ['a', 'b', 'c'].map(id => ({id, kind: 'block', label: id})),
+  edges: [{id: 'ab', kind: 'signal', source: 'a', target: 'b'}, {id: 'bc', kind: 'signal', source: 'b', target: 'c'}],
+  ports: [{id: 'a.out', nodeId: 'a', side: 'right', offset: 0.5}, {id: 'a.en', nodeId: 'a', side: 'top', offset: 0.5}, {id: 'b.in', nodeId: 'b', side: 'left', offset: 0.5}, {id: 'b.spare', nodeId: 'b', side: 'bottom', offset: 0.25}],
+  edgePorts: [{edgeId: 'ab', sourcePort: 'a.out', targetPort: 'b.in'}]};
+const blockOptions = {nodeText: {a: {text: 'gain = 2\nbias = 0.5', width: 120, height: 30}, b: {text: 'order = 4', width: 90, height: 15}},
+  edgeLabels: {ab: {text: 'u\n[V]', width: 40, height: 30, anchor: true}, bc: {text: 'y', width: 20, height: 15, anchor: true}},
+  portLabels: {'a.en': {text: 'enable', width: 44, height: 14}}, appearance: {showPorts: true, declaredPorts: true}};
 const elk = {id: 'root', layoutOptions: {'elk.direction': 'RIGHT'},
   children: Array.from({length: 60}, (_, i) => ({id: `n${i}`, width: 40, height: 30})),
   edges: Array.from({length: 80}, (_, i) => ({id: `e${i}`, sources: [`n${i % 60}`], targets: [`n${(i * 7 + 3) % 60}`]}))};
@@ -131,6 +139,7 @@ const requests = [
   ['import vehicle-metro refined', {op: 'import', graph: graph('benchmarks/datasets/vehicle-metro.json'), limit: 100, options: {octilinearRefine: true}}],
   // Edge labels beyond the layered import (#714): the scene's omitted labels, and the overview's label boxes.
   ['import edgeLabels dense', {op: 'import', graph: labelled, limit: 200, options: {edgeLabels: labelledSpecs}}],
+  ['import block diagram (text, anchors, declared ports)', {op: 'import', graph: block, limit: 40, options: blockOptions}],
   ['overview edgeLabels', {op: 'overview', graph: labelled, options: {communities: 0, gap: 80, edgeLabels: labelledSpecs}}],
   ['elkLayout', {op: 'elkLayout', graph: elk}],
   ['elkLayout refined', {op: 'elkLayout', graph: elk, refine: true}],
