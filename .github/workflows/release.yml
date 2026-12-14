@@ -28,7 +28,7 @@ env:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -52,7 +52,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo +stable fmt --all -- --check
       - run: python3 benchmarks/generate.py --no-manifest
-      - run: cargo +stable test --workspace --locked
+      # Profile `ci-test` as in CI (optimised, with overflow checks): the debug profile no longer fits the timeout.
+      - run: cargo +stable test --workspace --locked --profile ci-test
       - name: Dry run of the crates
         run: |
           ex=""; for c in $UNPUBLISHED; do ex="$ex --exclude $c"; done
