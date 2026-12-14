@@ -31,6 +31,17 @@ export const SQL = {
   outCounts: 'SELECT source AS id, COUNT(*) AS n FROM relationships WHERE source IN (SELECT value FROM json_each(?)) GROUP BY source',
   inCounts: 'SELECT target AS id, COUNT(*) AS n FROM relationships WHERE target IN (SELECT value FROM json_each(?)) GROUP BY target',
   children: 'SELECT parent, id FROM entities WHERE parent IN (SELECT value FROM json_each(?)) ORDER BY parent, id',
+  // The ids of a subtree (#765): the root and all its descendants, or the ones down to a level: one recursive query.
+  subtree: `WITH RECURSIVE down(id) AS (
+      SELECT ?
+      UNION
+      SELECT e.id FROM entities e JOIN down ON e.parent = down.id)
+    SELECT id FROM down`,
+  subtreeTo: `WITH RECURSIVE down(id, level) AS (
+      SELECT ?, 0
+      UNION
+      SELECT e.id, down.level + 1 FROM entities e JOIN down ON e.parent = down.id WHERE down.level < ?)
+    SELECT DISTINCT id FROM down`,
   kindCount: 'SELECT COUNT(*) AS n FROM entities WHERE kind = ?',
   kindPage: 'SELECT id FROM entities WHERE kind = ? AND id > ? ORDER BY id LIMIT ?',
   // The payload demand: one key (a JSON path) of the nodes (edges) of some kinds or ids, and every property of some ids.
@@ -59,6 +70,9 @@ const sortedIds = list => [...new Set(list)].sort(byteOrder);
 
 const nodeOf = r => ({id: r.id, kind: r.kind, label: r.label, parentId: r.parent, ...JSON.parse(r.properties)});
 const edgeOf = r => ({id: r.id, kind: r.kind, source: r.source, target: r.target, ...JSON.parse(r.properties)});
+
+/** A subtree over the demand's `limit` (#765): the call answers `{ok: false, error: 'tooLarge'}`. */
+class TooLarge extends Error {}
 
 /** @param {import('./store.mjs').GraphStore} store */
 export function createAdapter(store) {
@@ -98,6 +112,17 @@ export function createAdapter(store) {
       block.children = children;
     }
     return block;
+  }
+
+  // A block `on: 'subtree'` (#765): the adjacency block with children of the root and its descendants, the ids from one recursive query.
+  function subtree(d) {
+    if (typeof d.root !== 'string') throw Error('a subtree demand names its root');
+    if (d.depth !== undefined && !(Number.isInteger(d.depth) && d.depth >= 0)) throw Error(`depth must be a whole number, got ${JSON.stringify(d.depth)}`);
+    const rows = d.depth === undefined ? all(SQL.subtree, d.root) : all(SQL.subtreeTo, d.root, d.depth);
+    // The demand's `limit` binds the host: a subtree over it is not answered (the engine would refuse the block, after it was loaded).
+    if (d.limit !== undefined && rows.length > d.limit) throw new TooLarge(`the subtree of ${d.root} has ${rows.length} nodes, over the limit of ${d.limit}`);
+    const block = adjacency({ids: rows.map(r => r.id), children: true});
+    return {...block, on: 'subtree', root: d.root, ...(d.depth === undefined ? {} : {depth: d.depth})};
   }
 
   function kinds(d) {
@@ -161,6 +186,7 @@ export function createAdapter(store) {
       if (revision !== undefined && revision !== current) return {ok: false, error: 'stale', storeRevision: current};
       return {ok: true, revision: current, ...work(current)};
     } catch (error) {
+      if (error instanceof TooLarge) return {ok: false, error: 'tooLarge', message: error.message};
       return {ok: false, error: `adapter: ${error.message}`};
     } finally {
       if (began) store.db.exec('COMMIT');
@@ -192,6 +218,7 @@ export function createAdapter(store) {
         const blocks = demands.map(d => {
           if (d.on === 'adjacency') return adjacency(d);
           if (d.on === 'kind') return kinds(d);
+          if (d.on === 'subtree') return subtree(d);
           throw Error(`unknown demand ${JSON.stringify(d.on)}`);
         });
         for (const block of blocks) block.revision = current;

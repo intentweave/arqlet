@@ -17,6 +17,11 @@ const load: LoadBlocks = (demand: ScopeDemand) => {
     if (b.on === 'adjacency') {
       blocks.push({on: 'adjacency', ids: b.ids, direction: 'both', revision: 1, complete: true, nodes: [], edges: [],
         counts: {}, missing: [], ...(b.children ? {children: {}, childCounts: {}} : {})});
+    } else if (b.on === 'subtree') {
+      // #765: the host announces `subtreeBlocks` and answers a whole subtree in one block.
+      const depth: number | undefined = b.depth;
+      blocks.push({on: 'subtree', root: b.root, ...(depth === undefined ? {} : {depth}), ids: [b.root], direction: 'both', revision: 1,
+        complete: true, nodes: [], edges: [], counts: {}, missing: [], childCounts: {}, children: {}});
     } else {
       const after: Record<string, string> = b.after ?? {};
       blocks.push({on: 'kind', kinds: b.kinds, revision: 1, complete: true, nodes: [], kindCounts: {}, byKind: {},
@@ -28,4 +33,6 @@ const load: LoadBlocks = (demand: ScopeDemand) => {
 
 export async function openAll(): Promise<void> {
   for (const scope of scopes) await session.openScopeWith(scope, load);
+  await session.openScopeWith(scopes[1], load, {subtreeBlocks: true});
+  await session.expandScopeWith({moreDepth: 2}, load, {subtreeBlocks: true});
 }

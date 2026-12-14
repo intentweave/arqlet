@@ -172,6 +172,90 @@ scenario('oracle: subtrees at several roots and depths', async (world, pair) => 
   }
 });
 
+// ---- subtree blocks (#765): the whole subtree in one demand round ----
+
+// The demand rounds a scope takes over the store's adapter, with or without the host's announcement of subtree blocks.
+async function roundsOf(world, scope, init = {}) {
+  const session = createSession(engine);
+  try {
+    const before = world.demands.length;
+    const answer = await session.openScopeWith(scope, world.storeLoader(), {revision: world.revision(), ...init});
+    return {answer, rounds: world.demands.length - before, blocks: world.demands.slice(before).flatMap(d => d.blocks.map(b => b.on))};
+  } finally { await session.close(); }
+}
+
+scenario('subtree blocks: a deep chain in one round, equal to the level-by-level protocol and to the oracle', async (world, pair) => {
+  for (const depth of [undefined, 0, 1, 7, 19]) {
+    const scope = {kind: 'subtree', root: world.landmarks.deepRoot, ...(depth === undefined ? {} : {depth})};
+    const levels = await roundsOf(world, scope, {maxRounds: 40});
+    // The level-by-level protocol of a chain this deep uses up the default of 20 rounds; the one block does not.
+    if (depth === undefined || depth >= 19) assert.equal((await roundsOf(world, scope)).answer.error, 'demandRounds', `the default rounds, depth ${depth}`);
+    const once = await roundsOf(world, scope, {subtreeBlocks: true});
+    assert.equal(levels.rounds, Math.min(depth ?? 19, 19) + 1, `levels, depth ${depth}`);
+    assert.equal(once.rounds, 1, `one round, depth ${depth}`);
+    assert.deepEqual(once.blocks, ['subtree']);
+    assert.ok(levels.blocks.every(b => b === 'adjacency'));
+    // The store's session equals the reference's (referenceBlocks answers the same block) and the level-by-level one.
+    const {store: opened} = await pair.open(scope, {subtreeBlocks: true}, `open ${depth}`);
+    await assertOracle(world, pair, scope, opened, `subtree block, depth ${depth}`);
+    assert.deepEqual({...levels.answer, rounds: 0}, {...JSON.parse(JSON.stringify(opened)), rounds: 0}, `answer, depth ${depth}`);
+  }
+}, {layers: 19});
+
+scenario('subtree blocks: a container with edges across its border, and moreDepth and at by one block', async (world, pair) => {
+  const root = world.landmarks.deepRoot;
+  const scope = {kind: 'subtree', root, depth: 4};
+  const {store: opened} = await pair.open(scope, {subtreeBlocks: true});
+  await assertOracle(world, pair, scope, opened, 'depth 4');
+  const before = world.demands.length;
+  const {store: grown} = await pair.expand({moreDepth: 30}, {subtreeBlocks: true});
+  assert.equal(world.demands.length - before, 1, 'the expansion asked for one block');
+  await assertOracle(world, pair, {kind: 'subtree', root}, grown, 'moreDepth');
+  const mod = world.landmarks.modules[3];
+  const {store: module} = await pair.open({kind: 'subtree', root: mod}, {subtreeBlocks: true, ...openEnds});
+  await assertOracle(world, pair, {kind: 'subtree', root: mod}, module, 'module');
+  assert.ok(module.boundary.length > 0);
+}, {layers: 19});
+
+scenario('subtree blocks: a block that is stale or incomplete is refused and nothing is applied', async world => {
+  const scope = {kind: 'subtree', root: world.landmarks.modules[3]};
+  const cases = {
+    stale: [answer => { for (const b of answer.blocks) b.revision = answer.revision + 1; }, 'stale'],
+    'a descendant left out': [answer => { for (const b of answer.blocks) { b.ids.pop(); } }, 'blockMismatch'],
+    'a child dropped': [answer => { for (const b of answer.blocks) { const k = Object.keys(b.children).find(id => b.children[id].length); b.children[k].pop(); b.childCounts[k] -= 1; } }, 'blockMismatch'],
+  };
+  for (const [name, [tamper, error]] of Object.entries(cases)) {
+    const session = createSession(engine);
+    try {
+      const refused = await session.openScopeWith(scope, world.storeLoader({tamper}), {revision: world.revision(), subtreeBlocks: true});
+      assert.equal(refused.error, error, `${name}: ${JSON.stringify(refused).slice(0, 200)}`);
+      assert.equal(await session.exportSnapshot(), null, `${name}: nothing was applied`);
+    } finally { await session.close(); }
+  }
+});
+
+scenario('subtree blocks: the demand carries the size bound and the adapter refuses a subtree over it', async world => {
+  const session = createSession(engine);
+  try {
+    const refused = await session.openScopeWith({kind: 'subtree', root: world.landmarks.deepRoot}, world.storeLoader(),
+      {revision: world.revision(), subtreeBlocks: true, budget: {nodes: 5}});
+    assert.equal(refused.ok, false);
+    assert.equal(refused.error, 'tooLarge', JSON.stringify(refused).slice(0, 200));
+    assert.equal(world.demands.at(-1).blocks[0].limit, 5);
+    assert.equal(await session.exportSnapshot(), null, 'nothing was applied');
+  } finally { await session.close(); }
+}, {layers: 19});
+
+scenario('subtree blocks: the adapter answers one recursive query for the subtree', async world => {
+  const queries = [];
+  const original = world.store.prepare.bind(world.store);
+  world.store.prepare = sql => { queries.push(sql); return original(sql); };
+  const {rounds} = await roundsOf(world, {kind: 'subtree', root: world.landmarks.deepRoot}, {subtreeBlocks: true});
+  assert.equal(rounds, 1);
+  assert.equal(queries.filter(q => /WITH RECURSIVE down/.test(q)).length, 1, 'one query walks the containment');
+  assert.equal(queries.filter(q => q.includes('FROM entities WHERE parent IN')).length, 1, 'the children come from one query too');
+}, {layers: 19});
+
 // ---- labels scopes and kind paging ----
 
 scenario('labels: a kind, anchored with hops, and moreKinds', async (world, pair) => {

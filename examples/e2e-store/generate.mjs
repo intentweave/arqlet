@@ -47,10 +47,11 @@ function propertiesOfEdge({id, kind}) {
 
 /**
  * @param {{seed?: number, modules?: number, fnsPerModule?: number, hubDegree?: number, tags?: number, wide?: number}} [options]
+ *   `layers`: the layers of the deep chain `deep/d00` > ... > `deep/leaf` (default 12).
  *   `wide`: that many extra leaf nodes under one container `wide` (for the view limit; 0 leaves it out).
  *   `properties`: true adds JSON properties to some nodes and edges (above); without it the graph is the one without properties, byte for byte.
  */
-export function generateGraph({seed = 1, modules = 8, fnsPerModule = 30, hubDegree = 120, tags = 150, wide = 0, properties = false} = {}) {
+export function generateGraph({seed = 1, modules = 8, fnsPerModule = 30, hubDegree = 120, tags = 150, wide = 0, properties = false, layers = 12} = {}) {
   const random = rng(seed);
   const pick = list => list[Math.floor(random() * list.length)];
   const nodes = [];
@@ -66,7 +67,7 @@ export function generateGraph({seed = 1, modules = 8, fnsPerModule = 30, hubDegr
     for (let i = 0; i < 4; i++) types.push(node(`${mod}/t${pad(i, 2)}`, 'type', mod));
   }
   let deepParent = null;
-  for (let d = 0; d < 12; d++) deepParent = node(`deep/d${pad(d, 2)}`, 'layer', deepParent);
+  for (let d = 0; d < layers; d++) deepParent = node(`deep/d${pad(d, 2)}`, 'layer', deepParent);
   const deepLeaf = node('deep/leaf', 'fn', deepParent);
   fns.push(deepLeaf);
 

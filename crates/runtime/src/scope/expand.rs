@@ -677,6 +677,12 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
     for a in &frontier {
         depth.insert(a.clone(), 0);
     }
+    // #765: a subtree block may add this many ids (the view limit less the members; none with a budget, which evicts instead).
+    let subtree_room = Cap {
+        view: cap.view.map(|v| v.saturating_sub(graph.nodes.len())),
+        ..Default::default()
+    };
+    let mut matched = BTreeSet::new();
     for d in 0..=req.hops {
         if req.subtree && frontier.is_empty() {
             break;
@@ -687,6 +693,11 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                     "unknownAnchor",
                     format!("the store has no node {a}"),
                 ));
+            }
+        }
+        if req.subtree && super::subtree_blocks_announced(v) {
+            for id in frontier.iter().filter(|id| !is_member(id)) {
+                super::match_subtree(&loaded, id, Some(req.hops - d), &mut matched, &subtree_room)?;
             }
         }
         let need: Vec<String> = frontier
@@ -706,6 +717,15 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                 return Err(json!({"ok": false, "error": "demandTooLarge",
                     "message": "the demand is over the limit; nothing is loaded",
                     "demandSize": need.len(), "maxDemand": max_demand}));
+            }
+            if req.subtree && super::subtree_blocks_announced(v) {
+                super::unmatched_subtree(&loaded, &matched)?;
+                super::subtree_demand(
+                    &need,
+                    Some(req.hops - d),
+                    round,
+                    (max_demand, super::subtree_limit(&subtree_room)),
+                )?;
             }
             let mut demand = json!({"on": "adjacency", "ids": need, "direction": "both"});
             if req.subtree {
@@ -860,6 +880,9 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
         }
         known_after(&depth)?;
         frontier = next.into_iter().collect();
+    }
+    if req.subtree && super::subtree_blocks_announced(v) {
+        super::unmatched_subtree(&loaded, &matched)?;
     }
     // Step 5b: the kinds that join a labels scope. Without anchors: every node of the new kinds (the certified lists); with anchors:
     // the nodes of the declared and the new kinds within `hops` edges of the anchors, along paths of those kinds, as opening the
