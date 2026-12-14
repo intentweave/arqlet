@@ -137,7 +137,7 @@ pub(crate) fn restrict(
         .ports
         .iter()
         .filter(|p| kept.contains(p.node_id.as_str()))
-        .cloned()
+        .map(arqlet_model::Port::without_forwards)
         .collect();
     restricted.edge_ports = graph
         .edge_ports

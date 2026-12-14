@@ -1033,7 +1033,7 @@ pub(crate) fn restrict(full: &SourceGraph, selection: &BTreeSet<String>) -> Grap
         .ports
         .iter()
         .filter(|p| is_kept(&p.node_id))
-        .cloned()
+        .map(arqlet_model::Port::without_forwards)
         .collect();
     graph.edges = full
         .edges()

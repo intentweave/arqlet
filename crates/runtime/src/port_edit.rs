@@ -62,6 +62,7 @@ pub fn set_port(
                 side,
                 offset,
                 row: None,
+                forwards: Vec::new(),
             });
             match position {
                 Some(at) => set(&mut source.edge_ports[at], Some(id)),

@@ -551,6 +551,7 @@ pub(crate) fn with_ports(
                 side,
                 offset,
                 row: None,
+                forwards: Vec::new(),
             });
             let entry = edge_ports
                 .entry(edge.clone())

@@ -430,6 +430,40 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['collapsedHostPorts expand again', toggleOf(collapsed.snapshot, 'm')],
     ['collapsedHostPorts scene', {op: 'scene', snapshot: collapsed.snapshot}]);
 }
+// #781: a container port with `forwards` matches exactly the member ports it names (the feed edge `fin` is ignored for
+// it), through nested containers, natively and in WASM; a link to a node that is not there is refused the same way.
+{
+  const node = (id, parentId) => ({id, kind: 'block', label: id, ...(parentId ? {parentId} : {})});
+  const edge = (id, source, target) => ({id, kind: 'wire', source, target});
+  const port = (id, nodeId, side, forwards) => ({id, nodeId, side, offset: 0.5, ...(forwards ? {forwards} : {})});
+  const bind = (edgeId, sourcePort, targetPort) => ({edgeId, sourcePort: sourcePort ?? null, targetPort: targetPort ?? null});
+  const graph = forwards => ({
+    nodes: [node('ext'), node('o'), node('m', 'o'), node('a', 'm'), node('c', 'm')],
+    edges: [edge('feed', 'm', 'a'), edge('l1', 'ext', 'a'), edge('back', 'c', 'ext')],
+    ports: [port('o.q', 'o', 'left', forwards), port('m.in', 'm', 'left'), port('a.in', 'a', 'left'), port('c.p', 'c', 'right')],
+    edgePorts: [bind('feed', 'm.in', 'a.in'), bind('l1', null, 'a.in'), bind('back', 'c.p', null)],
+  });
+  const links = [{node: 'a', port: 'a.in'}, {node: 'c', port: 'c.p'}];
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const toggleOf = (snapshot, nodeId) => ({op: 'toggle', snapshot, nodeId, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion});
+  const first = nativeCall({op: 'import', graph: graph(links), limit: 100});
+  if (!first.ok) { console.error(`portForwards import: ${first.error}`); process.exit(1); }
+  const collapsed = nativeCall(toggleOf(first.snapshot, 'o'));
+  if (!collapsed.ok) { console.error(`portForwards toggle: ${collapsed.error}`); process.exit(1); }
+  const ends = nativeCall({op: 'scene', snapshot: collapsed.snapshot}).scene.ports;
+  const l1 = ends.find(p => p.edgeId === 'l1' && p.endpoint === 'target');
+  const back = ends.find(p => p.edgeId === 'back' && p.endpoint === 'source');
+  if (l1?.id !== 'o.q' || l1.standsFor?.[0] !== 'a.in' || back?.id !== 'o.q' || back.standsFor?.[0] !== 'c.p') {
+    console.error(`portForwards: the link did not decide: ${JSON.stringify([l1, back])}`); process.exit(1);
+  }
+  requests.push(['portForwards import', {op: 'import', graph: graph(links), limit: 100}],
+    ['portForwards import without links', {op: 'import', graph: graph(undefined), limit: 100}],
+    ['portForwards collapse', toggleOf(first.snapshot, 'o')],
+    ['portForwards scene', {op: 'scene', snapshot: collapsed.snapshot}],
+    ['portForwards unknown node', {op: 'import', graph: graph([{node: 'nope', port: 'a.in'}]), limit: 100}],
+    ['portForwards outside node', {op: 'import', graph: graph([{node: 'ext', port: 'a.in'}]), limit: 100}],
+    ['portForwards undeclared port', {op: 'import', graph: graph([{node: 'a', port: 'a.nope'}]), limit: 100}]);
+}
 // `localPatch` in a plain layered view (ADR 0040 step 4): a chain of patches (an edge across packages, a self-loop, a removed
 // edge, a weight, a removed node) is laid out in place; native and WASM must answer the same, each on the snapshot before it.
 {

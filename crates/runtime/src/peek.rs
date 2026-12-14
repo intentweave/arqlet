@@ -142,7 +142,7 @@ pub fn peek_on(snapshot: &Snapshot, v: &Value) -> Result<Value, String> {
             .ports
             .iter()
             .filter(|p| kept.contains(p.node_id.as_str()))
-            .cloned()
+            .map(arqlet_model::Port::without_forwards)
             .collect(),
         edge_ports: source
             .edge_ports
