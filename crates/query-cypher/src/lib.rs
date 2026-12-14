@@ -151,7 +151,16 @@ fn checked_with(query: &str, writes: bool) -> Result<HirQuery, QueryError> {
             decypher::ErrorKind::Unsupported { production } => QueryError::unsupported(format!(
                 "{production} is not supported (a Cypher 25 or GQL form this layer does not run)"
             )),
-            _ => QueryError::syntax(e.to_string()),
+            _ => {
+                let message = e.to_string();
+                // `id(r)` of the list of edges of a variable-length step (#768): name the spelling that runs.
+                let hint = if message.contains("`id()`") && message.contains("but got a List") {
+                    "; the ids of the edges of a variable-length path are `UNWIND r AS e RETURN DISTINCT id(e)`"
+                } else {
+                    ""
+                };
+                QueryError::syntax(format!("{message}{hint}"))
+            }
         }
     })?;
     guard_union(&hir)?;

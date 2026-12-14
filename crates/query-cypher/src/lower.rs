@@ -95,13 +95,73 @@ fn single(hir: &HirQuery) -> Result<Plan, QueryError> {
         let slots = columns.iter().map(|c| c.slot).collect();
         lowering.ops.push(Op::Distinct(slots));
     }
-    let plan = Plan {
+    let mut plan = Plan {
         slots: lowering.next_slot,
         ops: lowering.ops,
         columns,
     };
     available(&plan, &hir.arenas)?;
+    fuse_last_hop(&mut plan.ops);
     Ok(plan)
+}
+
+/// `MATCH (a)-[*0..m]-(b)-[r]-(c) RETURN DISTINCT id(r)` (#768): the edges that leave a node within `m` hops of `a` are the
+/// edges of the paths of `1..m+1` edges, so the pattern is spelled as `MATCH (a)-[l*1..m+1]-(c) UNWIND l AS r`, and the
+/// plan is that of the edges of a reach set (#404). Exact where the step and the hop are alike (same direction and types, no
+/// properties), neither `b` nor `c` is constrained or read, and nothing but `id(r)` is projected: a shortest path to the
+/// near end of an edge does not use the edge, or `r` is the same edge seen from the node before it, so relationship
+/// uniqueness does not change the set (checked against the oracle, `edges-14` to `edges-18`).
+fn fuse_last_hop(ops: &mut Vec<Op>) {
+    // Only the set of ids is the same, not the number of rows: the projected ids must be made distinct right after.
+    let Some(i) = (0..ops.len().saturating_sub(2)).find(|&i| {
+        let (Op::Expand(x), Op::Expand(y), Op::Project { items, distinct }) =
+            (&ops[i], &ops[i + 1], &ops[i + 2])
+        else {
+            return false;
+        };
+        let made_distinct = *distinct
+            || matches!(ops.get(i + 3), Some(Op::Distinct(kept))
+                if kept.len() == items.len() && items.iter().all(|(_, slot)| kept.contains(slot)));
+        if !made_distinct {
+            return false;
+        }
+        matches!(x.hops, Some((0, _)))
+            && y.hops.is_none()
+            && !x.rel_bound
+            && !y.rel_bound
+            && !x.to_bound
+            && !y.to_bound
+            && x.to_label.is_none()
+            && y.to_label.is_none()
+            && x.to_props.is_empty()
+            && y.to_props.is_empty()
+            && x.props.is_empty()
+            && y.props.is_empty()
+            && x.distinct_from.is_empty()
+            && y.distinct_from == [x.rel]
+            && y.from == x.to
+            && y.direction == x.direction
+            && y.types == x.types
+            && !items.is_empty()
+            && items.iter().all(|(e, _)| {
+                matches!(e, Expr::Call(Function::Id, a) if matches!(a.as_slice(), [Expr::Slot(s)] if *s == y.rel))
+            })
+    }) else {
+        return;
+    };
+    let (Op::Expand(x), Op::Expand(y)) = (ops[i].clone(), ops[i + 1].clone()) else {
+        return;
+    };
+    let hops = x.hops.map(|(_, max)| (1, max.map(|m| m.saturating_add(1))));
+    ops[i] = Op::Expand(Expand {
+        to: y.to,
+        hops,
+        ..x.clone()
+    });
+    ops[i + 1] = Op::Unwind {
+        expr: Expr::Slot(x.rel),
+        slot: y.rel,
+    };
 }
 
 /// Refuses a plan in which an expression reads a variable that holds nothing at that point: it would read null and answer
@@ -462,6 +522,33 @@ impl Lowering<'_> {
                 let expr = self.expr(u.expression)?;
                 let slot = u.variable.0;
                 self.bound.insert(slot);
+                // `UNWIND [x IN list | id(x)] AS i` (#768): the ids of the items one row each, the same rows as `UNWIND list AS x`
+                // and a projection of `id(x)`; so spelled, the edges of a path go the way of the edges of a reach set.
+                if let Expr::Comprehension {
+                    slot: item,
+                    list,
+                    filter: None,
+                    map: Some(map),
+                } = &expr
+                {
+                    if matches!(map.as_ref(), Expr::Call(Function::Id, a) if matches!(a.as_slice(), [Expr::Slot(s)] if s == item))
+                        && matches!(
+                            list.as_ref(),
+                            Expr::Slot(_) | Expr::Call(Function::Relationships, _)
+                        )
+                    {
+                        let (item, list, map) = (*item, (**list).clone(), (**map).clone());
+                        self.ops.push(Op::Unwind {
+                            expr: list,
+                            slot: item,
+                        });
+                        self.ops.push(Op::Project {
+                            items: vec![(map, slot)],
+                            distinct: false,
+                        });
+                        return Ok(());
+                    }
+                }
                 // `OPTIONAL MATCH` whose list of edges is unwound at once (#411): a start that reaches nothing gets null for the
                 // list, and `UNWIND null` gives no row, so the rows are those of the plain `MATCH`; the pattern is spelled as
                 // that one, and the plan is the plan of the plain match.
