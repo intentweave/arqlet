@@ -3684,7 +3684,7 @@ mod tests {
                 container_strategies: Default::default(),
                 default_routing: Default::default(),
                 container_routing: Default::default(),
-                nodes: vec![],
+                nodes: vec![].into(),
                 edges: edges.into(),
                 ports: vec![],
                 edge_ports: vec![],
@@ -3734,7 +3734,7 @@ mod tests {
             container_routing: Default::default(),
             ports: vec![],
             edge_ports: vec![],
-            nodes: vec![node("a"), node("f")],
+            nodes: vec![node("a"), node("f")].into(),
             edges: vec![Edge {
                 id: "e".into(),
                 kind: "calls".into(),
@@ -4269,7 +4269,7 @@ mod tests {
             container_strategies: Default::default(),
             default_routing: Default::default(),
             container_routing: Default::default(),
-            nodes: vec![],
+            nodes: vec![].into(),
             edges: edges.into(),
             ports: vec![],
             edge_ports: vec![],
@@ -4610,7 +4610,8 @@ mod contour_acceptance {
                 node("a", NodeShape::Rect),
                 node("b", NodeShape::Rect),
                 node("x", shape),
-            ],
+            ]
+            .into(),
             edges: vec![Edge {
                 id: "ab".into(),
                 kind: "flow".into(),
@@ -4767,7 +4768,8 @@ mod contour_acceptance {
                 boxed("c", Some("g")),
                 boxed("h", None),
                 boxed("d", None),
-            ],
+            ]
+            .into(),
             edges: vec![Edge {
                 id: "cd".into(),
                 kind: "flow".into(),
@@ -4900,7 +4902,8 @@ mod contour_acceptance {
                     parent_id: None,
                     shape: NodeShape::Circle,
                 },
-            ],
+            ]
+            .into(),
             edges: vec![Edge {
                 id: "ab".into(),
                 kind: "flow".into(),
@@ -5003,7 +5006,8 @@ mod search_corner_tests {
                 node("a", NodeShape::Rect),
                 node("b", NodeShape::Rect),
                 node("x", shape),
-            ],
+            ]
+            .into(),
             edges: vec![Edge {
                 id: "ab".into(),
                 kind: "flow".into(),

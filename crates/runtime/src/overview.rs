@@ -1151,7 +1151,7 @@ impl Grouped {
         tail.shrink_to_fit();
         Grouped::Shared {
             base: base.clone(),
-            tail,
+            tail: tail.into_vec(),
             resolved,
         }
     }

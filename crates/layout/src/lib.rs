@@ -12208,7 +12208,7 @@ mod pin_tests {
             container_strategies: Default::default(),
             default_routing: Default::default(),
             container_routing: Default::default(),
-            nodes,
+            nodes: nodes.into(),
             edges: vec![].into(),
             ports: vec![],
             edge_ports: vec![],
@@ -12420,7 +12420,8 @@ mod pin_diagnostic_tests {
                 label: "a".into(),
                 parent_id: None,
                 shape: Default::default(),
-            }],
+            }]
+            .into(),
             edges: vec![].into(),
             ports: vec![],
             edge_ports: vec![],

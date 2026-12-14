@@ -1096,7 +1096,7 @@ fn get_graph(
             weight: has.then_some(w),
         });
     }
-    graph.nodes = nodes;
+    graph.nodes = nodes.into();
     graph.edges = edges.into();
     Ok(Some(graph))
 }

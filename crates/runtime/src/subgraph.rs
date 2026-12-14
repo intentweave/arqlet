@@ -145,7 +145,7 @@ pub(crate) fn restrict(
         .filter(|p| kept_edges.contains(p.edge_id.as_str()))
         .cloned()
         .collect();
-    restricted.nodes = nodes;
+    restricted.nodes = nodes.into();
     restricted.edges = edges.into();
     Ok((restricted, report))
 }

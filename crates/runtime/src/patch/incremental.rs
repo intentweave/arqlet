@@ -275,7 +275,10 @@ pub(crate) fn apply(
         });
     }
     phases::time("apply.edit", || {
-        g.nodes.extend(patch.nodes.iter().cloned());
+        // An empty extension still copies a list another revision holds (#521: the node list as well).
+        if !patch.nodes.is_empty() {
+            g.nodes.extend(patch.nodes.iter().cloned());
+        }
         // An empty extension still copies a list another revision holds (`SharedVec`), the whole edge list of the graph (#551).
         if !new_edges.is_empty() {
             g.edges.extend(new_edges.iter().map(|e| (*e).clone()));
@@ -932,7 +935,7 @@ fn restructure(
     // The view's nodes: a copy of the source's only where the view has communities (#262); without them the view is the
     // source itself (below), and nothing in it is written.
     let mut nodes: Vec<Node> = if threshold > 0 {
-        source.nodes.clone()
+        source.nodes.to_vec()
     } else {
         Vec::new()
     };
@@ -1326,6 +1329,24 @@ pub(crate) mod tests {
         .unwrap()
         .expect("applied");
         assert!(applied.source.edges.ptr_eq(&kept));
+    }
+
+    /// #521: a patch that adds, changes or removes edges only does not copy the node list a revision still holds (the list is
+    /// shared as a whole, as the edge list is); the answers stay those of the whole path (`patches_give_the_answers_...`).
+    #[test]
+    fn an_edge_only_patch_shares_the_node_list() {
+        let s = start();
+        let base = base_of(&s).expect("a base");
+        let kept = base.source.nodes.clone();
+        for patch in [
+            json!({"edges": [{"id": "x521", "kind": "c", "source": "d0/f0", "target": "d0/f0/s1"}]}),
+            json!({"removeEdges": [base.source.edges[0].id.clone()]}),
+        ] {
+            let applied = apply(&s, &base, &patch_of(patch))
+                .unwrap()
+                .expect("applied");
+            assert!(applied.source.nodes.ptr_eq(&kept));
+        }
     }
 
     #[test]

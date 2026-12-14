@@ -2582,7 +2582,7 @@ fn memory_run(variant: &str) {
             let i1 = instructions();
             let (nodes, edges) = (c.to_nodes(), c.to_edges());
             let materialize_minstr = instructions().zip(i1).map(|(a, b)| (a - b) as f64 / 1e6);
-            let equal = nodes == g.nodes && edges == g.edges[..];
+            let equal = nodes == *g.nodes && edges == g.edges[..];
             println!(
                 "{}",
                 json!({"measure": "compact", "compactLiveBytes": compact_bytes, "compactHeapBytes": c.heap_bytes(),

@@ -60,7 +60,7 @@ pub struct Chunks<const K: usize> {
 impl<const K: usize> Chunks<K> {
     pub fn of(graph: &Graph) -> Chunks<K> {
         Chunks {
-            nodes: arqlet_model::chunked::ChunkedVec::from_vec(graph.nodes.clone()),
+            nodes: arqlet_model::chunked::ChunkedVec::from_vec(graph.nodes.to_vec()),
             edges: arqlet_model::chunked::ChunkedVec::from_vec(graph.edges.to_vec()),
         }
     }

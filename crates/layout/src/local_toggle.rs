@@ -380,7 +380,7 @@ pub(crate) fn reduced_graph(graph: &Graph, changed: &BTreeSet<String>) -> Graph 
         .cloned()
         .collect();
     let mut sub = graph.shell();
-    sub.nodes = nodes;
+    sub.nodes = nodes.into();
     sub.edges = edges.into();
     sub
 }
