@@ -139,6 +139,7 @@ pub fn prepare(
         || !options.collapsed_sizes.is_empty()
         || !options.edge_labels.is_empty()
         || !options.port_labels.is_empty()
+        || !options.node_text.is_empty()
         || !options.node_rows.is_empty()
         || options.bundling != arqlet_model::Bundling::None
         || options.continue_patch

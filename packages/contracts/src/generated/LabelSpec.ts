@@ -3,4 +3,13 @@
 /**
  * Measured text rectangle. Hosts may supply exact font measurements.
  */
-export type LabelSpec = { text: string, width: number, height: number, };
+export type LabelSpec = {
+/**
+ * The text; lines are separated by `\n`. The engine reads no font: `width` and `height` are the measured box of all lines.
+ */
+text: string, width: number, height: number,
+/**
+ * Provisional (#772): an edge label that asks for an anchor, the point of its route the label belongs to
+ * (`PlacedLabel::anchor`). Omitted when false, so a label without it serializes as before.
+ */
+anchor?: boolean, };

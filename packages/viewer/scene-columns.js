@@ -62,11 +62,12 @@ export function sceneOfColumns(c) {
     schemaVersion: c.schemaVersion, revision: c.revision, layoutVersion: c.layoutVersion,
     nodes, routes,
     ports: c.portIds.map((id, i) => ({
-      id, nodeId: nodeAt(c.portNode[i]) ?? '', edgeId: c.edgeIds[c.portEdge[i]], endpoint: c.portFlags[i] & 2 ? 'target' : 'source',
+      id, nodeId: nodeAt(c.portNode[i]) ?? '', edgeId: c.edgeIds[c.portEdge[i]], endpoint: c.portFlags[i] & 4 ? '' : c.portFlags[i] & 2 ? 'target' : 'source',
       side: SIDES[c.portSide[i]], position: point(c.portPosition, i), explicit: !!(c.portFlags[i] & 1),
       ...(c.portStandsFor?.[i]?.length ? {standsFor: c.portStandsFor[i]} : {}),
     })),
-    labels: c.labelIds.map((id, i) => ({id, kind: c.labelKinds[c.labelKind[i]], text: c.labelTexts[i], bounds: rect(c.labelBounds, i)})),
+    labels: c.labelIds.map((id, i) => ({id, kind: c.labelKinds[c.labelKind[i]], text: c.labelTexts[i], bounds: rect(c.labelBounds, i),
+      ...(c.labelAnchors?.[i] ? {anchor: {x: c.labelAnchors[i][0], y: c.labelAnchors[i][1]}} : {})})),
     crossings: range(c.crossingEdge.length).map(i => ({
       edgeId: c.edgeIds[c.crossingEdge[i]], containerId: nodeAt(c.crossingContainer[i]) ?? '', ordinal: c.crossingOrdinal[i],
       side: SIDES[c.crossingSide[i]], position: point(c.crossingPosition, i), derived: !!(c.crossingFlags[i] & 1),

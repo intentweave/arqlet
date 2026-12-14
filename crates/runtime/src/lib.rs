@@ -3591,6 +3591,10 @@ fn recompute_for(
     if geometry_options == snapshot.options {
         let mut result = snapshot.clone();
         result.options = options.clone();
+        // Provisional (#772): the declared ports without an edge follow the option, which is no geometry input.
+        if options.appearance.declared_ports != snapshot.options.appearance.declared_ports {
+            arqlet_layout::refresh_declared_ports(&mut result);
+        }
         result.base_revision = Some(snapshot.revision);
         result.layout_version = snapshot
             .layout_version

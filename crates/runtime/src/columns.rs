@@ -22,6 +22,8 @@ pub const ROUTE_ROUNDED: u32 = 2;
 /// Bits of `portFlags`: the port was authored, and it is the target end (the source end otherwise).
 pub const PORT_EXPLICIT: u32 = 1;
 pub const PORT_TARGET: u32 = 2;
+/// Provisional (#772): a declared port no edge is bound to (`appearance.declaredPorts`); it is neither end.
+pub const PORT_UNBOUND: u32 = 4;
 /// Values of the `nodeShape` column.
 pub const SHAPE_RECT: u32 = 0;
 pub const SHAPE_SQUARE: u32 = 1;
@@ -150,6 +152,8 @@ pub struct SceneColumns {
     pub port_ids: Vec<String>,
     /// Provisional (#769): by port, the member ports it stands for (`ResolvedPort::stands_for`); not described when none has any.
     pub port_stands_for: Vec<Vec<String>>,
+    /// Provisional (#772): by label, its anchor on the route (`PlacedLabel::anchor`) as `[x, y]`; not described when none has one.
+    pub label_anchors: Vec<Option<[f64; 2]>>,
     /// The port's node (index, `NONE` if not in the scene) and its edge (index into `edge_ids`).
     pub port_node: Vec<u32>,
     pub port_edge: Vec<u32>,
@@ -288,7 +292,8 @@ impl SceneColumns {
             c.port_edge.push(edges.id(&p.edge_id));
             c.port_flags.push(
                 (p.explicit as u32 * PORT_EXPLICIT)
-                    | ((p.endpoint == "target") as u32 * PORT_TARGET),
+                    | ((p.endpoint == "target") as u32 * PORT_TARGET)
+                    | (p.endpoint.is_empty() as u32 * PORT_UNBOUND),
             );
             c.port_side.push(side_code(p.side));
             c.port_position
@@ -319,6 +324,7 @@ impl SceneColumns {
         for l in &scene.labels {
             c.label_ids.push(l.id.clone());
             c.label_texts.push(l.text.clone());
+            c.label_anchors.push(l.anchor.as_ref().map(|a| [a.x, a.y]));
             c.label_kind.push(kinds.id(&l.kind));
             let b = &l.bounds;
             c.label_bounds
@@ -456,6 +462,9 @@ impl SceneColumns {
             "showPorts": self.show_ports,
             "columns": columns,
         });
+        if self.label_anchors.iter().any(Option::is_some) {
+            answer["labelAnchors"] = serde_json::json!(self.label_anchors);
+        }
         if self.port_stands_for.iter().any(|s| !s.is_empty()) {
             answer["portStandsFor"] = serde_json::json!(self.port_stands_for);
         }
@@ -672,6 +681,7 @@ mod tests {
             kind: kind.into(),
             text: text.into(),
             bounds,
+            anchor: None,
         }
     }
 

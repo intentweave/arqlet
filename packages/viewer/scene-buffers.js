@@ -359,8 +359,10 @@ export function sceneBuffers(input, state = {}) {
   for (const c of scene.crossings ?? []) box(markLayer, null, {x: c.position.x - 3, y: c.position.y - 3, width: 6, height: 6}, 0, 0, 0, COLOURS.crossing, NONE);
   for (const label of scene.labels ?? []) {
     const r = label.bounds;
-    box(markLayer, 'label:' + label.id, r, 3, 0, 0, COLOURS.label, NONE);
-    text({x: r.x + 4, y: r.y + r.height / 2, text: label.text, size: 12, colour: COLOURS.labelText, baseline: 'middle'});
+    // A node's text block (#772) lies in the node's box: no box of its own. Lines of a label are 15 units apart (measure.js).
+    if (label.kind !== 'node') box(markLayer, 'label:' + label.id, r, 3, 0, 0, COLOURS.label, NONE);
+    const lines = String(label.text).split('\n');
+    lines.forEach((line, i) => text({x: r.x + 4, y: r.y + r.height / 2 + (i - (lines.length - 1) / 2) * 15, text: line, size: 12, colour: COLOURS.labelText, baseline: 'middle'}));
   }
 
   return {

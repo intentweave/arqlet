@@ -375,11 +375,23 @@ if(onPin&&n.kind!=='attribute')g.append(glyph?pinControl(n,glyph.cx+glyph.r,glyp
  // A glyph's ports are not marked: its lines run on to the dot.
  for(const port of (scene.showPorts?scene.ports:[]).filter(p=>!glyphs.has(p.nodeId))){// A collapsed container's port keeps its declared id and side; `standsFor` names the member ports a lifted end stands for (#769).
   const stands=port.standsFor?.length?port.standsFor:null;
-  const dot=element('circle',{'data-port-id':port.id,...(stands?{'data-stands-for':stands.join(' ')}:{}),cx:port.position.x,cy:port.position.y,r:3,fill:port.endpoint==='source'?T.portSource:T.portTarget,stroke:T.frameFill,'stroke-width':1,'pointer-events':'none'});dot.append(element('title',{},`${port.id} · ${port.side}${stands?` · stands for ${stands.join(', ')}`:''}${onPortDragStart?' (drag along the border to place it)':''}`));svg.append(dot);
+  // A declared port no edge is bound to (#772) has no edge and no end: hollow.
+  const unbound=!port.edgeId&&!port.endpoint;
+  const dot=element('circle',unbound?{'data-port-id':port.id,class:'lw-port-unbound',...(stands?{'data-stands-for':stands.join(' ')}:{}),cx:port.position.x,cy:port.position.y,r:3.5,fill:T.frameFill,stroke:T.portTarget,'stroke-width':1.5,'pointer-events':'none'}:{'data-port-id':port.id,...(stands?{'data-stands-for':stands.join(' ')}:{}),cx:port.position.x,cy:port.position.y,r:3,fill:port.endpoint==='source'?T.portSource:T.portTarget,stroke:T.frameFill,'stroke-width':1,'pointer-events':'none'});dot.append(element('title',{},`${port.id} · ${port.side}${unbound?' (no edge)':''}${stands?` · stands for ${stands.join(', ')}`:''}${onPortDragStart?' (drag along the border to place it)':''}`));svg.append(dot);
   // A port can be dragged along the border of its node: a larger invisible circle gives it a target that is easy to hit.
   if(onPortDragStart){const hit=element('circle',{'data-port-hit':port.id,cx:port.position.x,cy:port.position.y,r:Math.min(9/Math.max(scale||1,.0001),6),fill:'transparent','pointer-events':'all',style:'cursor:grab'});hit.onpointerdown=e=>{e.stopPropagation();onPortDragStart(port,e);};svg.append(hit);}}
  for(const crossing of scene.crossings){const mark=element('rect',{x:crossing.position.x-3,y:crossing.position.y-3,width:6,height:6,fill:T.crossing,'pointer-events':'none'});mark.append(element('title',{},`${crossing.edgeId} → ${crossing.containerId}`));svg.append(mark);}
- for(const label of scene.labels){const r=label.bounds;const box=element('rect',{...r,rx:3,fill:T.labelFill,'pointer-events':onLabelDragStart?'all':'none','data-label-id':label.id,...(onLabelDragStart?{style:'cursor:grab'}:{})});if(onLabelDragStart)box.onpointerdown=e=>{e.stopPropagation();onLabelDragStart(label,e);};svg.append(box);svg.append(element('text',{x:r.x+4,y:r.y+r.height/2,'dominant-baseline':'middle',fill:T.labelText,'font-size':12,'pointer-events':'none'},label.text));}
+ for(const label of scene.labels){
+  const r=label.bounds,lines=String(label.text).split('\n');
+  // The text of a node (#772) lies in the node's box, which the engine made large enough: no box of its own, every line drawn whole.
+  const node=label.kind==='node';
+  // An edge label that asks for an anchor is tied to the route by a leader from the anchor to the nearest point of the label's box.
+  if(label.anchor){const ax=Math.min(Math.max(label.anchor.x,r.x),r.x+r.width),ay=Math.min(Math.max(label.anchor.y,r.y),r.y+r.height);svg.append(element('line',{x1:label.anchor.x,y1:label.anchor.y,x2:ax,y2:ay,stroke:T.labelText,'stroke-width':.75,'stroke-dasharray':'2 2',opacity:.6,'pointer-events':'none',class:'lw-label-leader','data-label-id':label.id}));}
+  if(!node){const box=element('rect',{...r,rx:3,fill:T.labelFill,'pointer-events':onLabelDragStart?'all':'none','data-label-id':label.id,...(onLabelDragStart?{style:'cursor:grab'}:{})});if(onLabelDragStart)box.onpointerdown=e=>{e.stopPropagation();onLabelDragStart(label,e);};svg.append(box);}
+  const attrs={fill:node?T.row:T.labelText,'font-size':12,'pointer-events':'none',...(node?{class:'lw-node-text','data-label-id':label.id}:{})};
+  if(lines.length===1&&!node)svg.append(element('text',{x:r.x+4,y:r.y+r.height/2,'dominant-baseline':'middle',...attrs},label.text));
+  else{const t=element('text',{x:r.x+4,y:r.y+r.height/2,'dominant-baseline':'middle',...attrs});lines.forEach((line,i)=>t.append(element('tspan',{x:r.x+4,y:r.y+r.height/2+(i-(lines.length-1)/2)*15},line)));svg.append(t);}
+ }
 }
 
 // Provisional (bus lines): where along a bar its name goes: the middle of the widest stretch between the taps that reach

@@ -1931,6 +1931,11 @@ fn organic_fixed(
         .collect()
 }
 
+/// Provisional (#772): renews the declared ports without an edge after a change of `appearance.declaredPorts` (no relayout).
+pub fn refresh_declared_ports(snapshot: &mut Snapshot) {
+    labels::refresh_declared_ports(snapshot);
+}
+
 fn port_demand(snapshot: &Snapshot, spacing: f64) -> BTreeMap<String, (f64, f64)> {
     port_demand_of(snapshot, spacing, |_| true)
 }
@@ -1946,7 +1951,8 @@ fn port_demand_of(
     for port in snapshot
         .resolved_ports
         .iter()
-        .filter(|p| wanted(p.node_id.as_str()))
+        // A declared port no edge uses (#772) takes no room.
+        .filter(|p| !p.endpoint.is_empty() && wanted(p.node_id.as_str()))
     {
         let along = match port.side {
             PortSide::Left | PortSide::Right => port.position.y,
@@ -1960,7 +1966,7 @@ fn port_demand_of(
     let nodes: BTreeSet<&str> = snapshot
         .resolved_ports
         .iter()
-        .filter(|p| wanted(p.node_id.as_str()))
+        .filter(|p| !p.endpoint.is_empty() && wanted(p.node_id.as_str()))
         .map(|p| p.node_id.as_str())
         .collect();
     let count = |node: &str, side: PortSide| {
@@ -5405,6 +5411,7 @@ fn compute_once(
         .edge_labels
         .values()
         .chain(options.port_labels.values())
+        .chain(options.node_text.values())
     {
         if ![label.width, label.height]
             .iter()
@@ -7963,6 +7970,15 @@ fn place(
         if let Some((min_width, min_height)) = parent.and_then(|p| minimum.get(p)) {
             width = width.max(*min_width);
             height = height.max(*min_height);
+        }
+        // Provisional (#772): the box holds the host's text block under the title.
+        if let Some(text) = parent.and_then(|p| options.node_text.get(p)) {
+            width = width.max(text.width + 2. * arqlet_model::NODE_TEXT_PAD);
+            height = height.max(
+                arqlet_model::node_text_top(parent.and_then(|p| options.node_rows.get(p)))
+                    + text.height
+                    + arqlet_model::NODE_TEXT_PAD,
+            );
         }
         // A collapsed container takes the size estimated from its content (global layering, iteration 1).
         if let Some(size) = parent.and_then(|p| options.collapsed_sizes.get(p)) {
@@ -13941,6 +13957,7 @@ mod routing_declaration_tests {
                 text: "calls".into(),
                 width: 60.,
                 height: 18.,
+                anchor: false,
             },
         );
         let base = compute(&g, None, &BTreeSet::new(), &options).unwrap();
