@@ -15,6 +15,7 @@
     "../viewer/*.d.ts",
     "../query/index.d.ts",
     "../node/index.d.ts",
-    "scope-typings.check.ts"
+    "scope-typings.check.ts",
+    "strategy-typings.check.ts"
   ]
 }

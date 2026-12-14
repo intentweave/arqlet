@@ -129,9 +129,15 @@ export interface ViewState {
   readonly discarded: number;
   /** What the pointer is over (`hover`), or null. */
   readonly hover: DetailTarget | null;
-  /** What the view hides (the last `filter`). */
+  /** What the view hides (the last `filter`), in one form: keys and lists sorted, also after `back` and `forward`. */
   readonly hide: Hidden;
   readonly canBack: boolean;
+  /**
+   * Provisional (#795): how many entries the `back` stack holds, so a host can undo exactly its own step. A `filter` that
+   * changes the view or a `reveal` of new ids adds one; the same `filter`, a `reveal` of shown ids and `select` add none;
+   * `back` removes one (`forward` adds one again). Not the count of `steps`, which counts every settle.
+   */
+  readonly backDepth: number;
   readonly canForward: boolean;
   /** The names of the steps `back` and `forward` would undo and redo (such as `Open group-1`), or null. */
   readonly backLabel: string | null;

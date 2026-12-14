@@ -221,7 +221,7 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
   let state = Object.freeze({
     snapshot: null, scene: null, diff: null, busy: false, error: null,
     highlight: null, selection: null, details: null, hover: null, search: null, focus: null, peek: null, refining: null, refined: null,
-    properties: null, discarded: 0, hide: {}, canBack: false, canForward: false, backLabel: null, forwardLabel: null, steps: 0,
+    properties: null, discarded: 0, hide: {}, canBack: false, backDepth: 0, canForward: false, backLabel: null, forwardLabel: null, steps: 0,
   });
   const listeners = new Set();
   const publish = patch => {
@@ -905,6 +905,10 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
   };
   let hoverTimer;
 
+  // `state.hide` in one form: keys sorted, lists sorted (the engine and the host may spell the same hide in another order).
+  const canonicalHide = hide => Object.fromEntries(Object.keys(hide).sort().map(k =>
+    [k, Array.isArray(hide[k]) ? [...hide[k]].sort() : hide[k]]));
+
   // After an applied change: the new scene, its difference to the one before, the highlight and the details asked again.
   const settle = async (extra = {}, current = () => true) => {
     const rawScene = scenes ? await session.scene() : null;
@@ -919,8 +923,9 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
     publish({
       details, selection: details ? state.selection : null,
       snapshot: session.snapshot, scene, diff: scenes ? sceneDiff(state.scene, scene) : null, highlight, error: null,
-      canBack: back.length > 0, canForward: forward.length > 0,
+      canBack: back.length > 0, backDepth: back.length, canForward: forward.length > 0,
       backLabel: back.at(-1)?.label ?? null, forwardLabel: forward.at(-1)?.label ?? null, steps: state.steps + 1, ...extra,
+      ...(extra.hide && {hide: canonicalHide(extra.hide)}),
     });
     resume(details);
     prefetchScene(scene);

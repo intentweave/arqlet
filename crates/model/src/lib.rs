@@ -429,7 +429,7 @@ pub struct Graph {
     #[cfg_attr(
         feature = "ts",
         ts(
-            type = "\"none\" | \"tree\" | \"radial\" | \"octilinear\" | \"auto\" | Array<\"none\" | \"tree\" | \"radial\" | \"octilinear\">"
+            type = "\"none\" | \"tree\" | \"radial\" | \"organic\" | \"octilinear\" | \"auto\" | Array<\"none\" | \"tree\" | \"radial\" | \"organic\" | \"octilinear\">"
         )
     )]
     #[cfg_attr(feature = "ts", ts(rename = "defaultStrategy"))]
@@ -438,7 +438,7 @@ pub struct Graph {
     #[cfg_attr(
         feature = "ts",
         ts(
-            type = "{ [key in string]: \"none\" | \"tree\" | \"radial\" | \"octilinear\" | \"auto\" | Array<\"none\" | \"tree\" | \"radial\" | \"octilinear\"> }"
+            type = "{ [key in string]: \"none\" | \"tree\" | \"radial\" | \"organic\" | \"octilinear\" | \"auto\" | Array<\"none\" | \"tree\" | \"radial\" | \"organic\" | \"octilinear\"> }"
         )
     )]
     #[cfg_attr(feature = "ts", ts(rename = "containerStrategies"))]
@@ -4513,14 +4513,14 @@ pub struct Intent {
     #[cfg_attr(
         feature = "ts",
         ts(
-            type = "\"none\" | \"tree\" | \"radial\" | \"octilinear\" | \"auto\" | Array<\"none\" | \"tree\" | \"radial\" | \"octilinear\">"
+            type = "\"none\" | \"tree\" | \"radial\" | \"organic\" | \"octilinear\" | \"auto\" | Array<\"none\" | \"tree\" | \"radial\" | \"organic\" | \"octilinear\">"
         )
     )]
     pub default_strategy: StrategyConstraint,
     #[cfg_attr(
         feature = "ts",
         ts(
-            type = "{ [key in string]: \"none\" | \"tree\" | \"radial\" | \"octilinear\" | \"auto\" | Array<\"none\" | \"tree\" | \"radial\" | \"octilinear\"> }"
+            type = "{ [key in string]: \"none\" | \"tree\" | \"radial\" | \"organic\" | \"octilinear\" | \"auto\" | Array<\"none\" | \"tree\" | \"radial\" | \"organic\" | \"octilinear\"> }"
         )
     )]
     pub container_strategies: BTreeMap<String, StrategyConstraint>,
