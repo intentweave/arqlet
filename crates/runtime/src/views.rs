@@ -1661,7 +1661,14 @@ impl View {
 
     /// Whether `run_shared` may answer `input`: a read of the shared structures.
     pub fn is_shared_read(input: &str) -> bool {
+        // (#767: the rows and the content of a session are shared reads there; a view answers them from its source, the exclusive way.)
         EngineSession::is_shared_read(input)
+            && !matches!(
+                crate::protocol::peek_field(input, "op")
+                    .as_ref()
+                    .and_then(Value::as_str),
+                Some("exportRows" | "diffRows" | "content")
+            )
     }
 
     /// Provisional (#368): whether `input` leaves the view as it is (a read, `scene`, `memory`, a `descriptor` that records
