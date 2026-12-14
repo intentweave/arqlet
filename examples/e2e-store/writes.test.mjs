@@ -1,0 +1,283 @@
+// Acceptance scenarios of the write path (#607, ADR 0042 section 5, ADR 0043 "writes"), from the host's view: a host that commits a change to
+// the store (`writes.mjs`: one transaction, one revision, `expectedRevision`, `requestId`) and brings its scope session to the new
+// revision with `refreshScope`. The scope session itself refuses graph edits (ADR 0043), so the store is the only way in.
+//
+// The expected state is never read from the writer:
+//  - the structure: the same patch given to a session over the WHOLE graph (`session.patch`), whose graph is what the store's rows must equal;
+//  - the scope: the independent walk of `oracle.mjs` over that graph;
+//  - facts stated by hand (a node is gone, an edge is there, the revision moved by one).
+//
+//   node --test examples/e2e-store/writes.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createSession} from '../../packages/engine-client/session.js';
+import {openEngine, World, Pair, demandOfScene} from './host.mjs';
+import {createWriter} from './writes.mjs';
+import {expectedScope, assertScope} from './oracle.mjs';
+
+const engine = await openEngine();
+const openEnds = {options: {appearance: {openEnds: 'unresolved'}}};
+const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+// The graph the engine gives after `patch` on a session over `graph`: the independent expectation of a change's structure.
+async function patchedByEngine(graph, patch) {
+  const session = createSession(engine);
+  try {
+    // The engine imports resolved edges only (an edge with no target or a missing end is excluded before selection).
+    const ids = new Set(graph.nodes.map(n => n.id));
+    const resolved = {nodes: graph.nodes, edges: graph.edges.filter(e => e.target != null && ids.has(e.target) && ids.has(e.source))};
+    const imported = await session.import(structuredClone(resolved));
+    assert.equal(imported.ok, true, JSON.stringify(imported).slice(0, 300));
+    const answer = await session.patch(structuredClone(patch));
+    assert.equal(answer.ok, true, JSON.stringify(answer).slice(0, 300));
+    const snapshot = await session.exportSnapshot();
+    return snapshot.sourceGraph ?? snapshot.graph;
+  } finally { await session.close(); }
+}
+
+// The store's rows as the engine's graph: nodes and the edges that resolve (the engine leaves unresolved edges out of a graph).
+function dump(world) {
+  const {db} = world.store;
+  const nodes = db.prepare('SELECT id, kind, label, parent FROM entities').all().map(r => ({id: r.id, kind: r.kind, label: r.label, parentId: r.parent})).sort(byId);
+  const ids = new Set(nodes.map(n => n.id));
+  const edges = db.prepare('SELECT id, kind, source, target FROM relationships').all().filter(r => r.target !== null && ids.has(r.source) && ids.has(r.target)).sort(byId);
+  return {nodes, edges: edges.map(r => ({id: r.id, kind: r.kind, source: r.source, target: r.target}))};
+}
+const normal = graph => ({
+  nodes: graph.nodes.map(n => ({id: n.id, kind: n.kind, label: n.label, parentId: n.parentId ?? null})).sort(byId),
+  edges: graph.edges.map(e => ({id: e.id, kind: e.kind, source: e.source, target: e.target})).sort(byId),
+});
+
+// A host that writes: `commit` goes to the store, and on success the graph held beside it (what the oracle reads) takes the engine's result
+// of the same patch (and the payload by hand: the engine's graph carries no properties).
+class Host {
+  constructor(world) { this.world = world; this.writer = createWriter(world.store); this.n = 0; }
+  async mirror(change) {
+    const before = this.world.graph;
+    const graph = await patchedByEngine(before, change.patch ?? {});
+    // The unresolved edges the engine never saw stay, unless the patch removed them or their source.
+    const ids = new Set(before.nodes.map(n => n.id));
+    const nodes = new Set(graph.nodes.map(n => n.id));
+    const removed = new Set(change.patch?.removeEdges ?? []);
+    const unresolved = before.edges.filter(e => !(e.target != null && ids.has(e.target) && ids.has(e.source)) && !removed.has(e.id) && (nodes.has(e.source) || !ids.has(e.source)));
+    this.world.graph = {nodes: graph.nodes.map(n => ({...n})), edges: [...graph.edges.map(e => ({...e})), ...unresolved]};
+    for (const side of ['nodes', 'edges']) {
+      for (const [id, set] of Object.entries(change.payload?.set?.[side] ?? {})) Object.assign(this.world.graph[side].find(e => e.id === id), set);
+      for (const [id, keys] of Object.entries(change.payload?.unset?.[side] ?? {})) for (const k of keys) delete this.world.graph[side].find(e => e.id === id)[k];
+    }
+  }
+  async commit(change, {expectedRevision = this.world.revision(), requestId = `req-${++this.n}`} = {}) {
+    const result = this.writer.commit(change, {expectedRevision, requestId});
+    if (result.ok && !result.replayed && !result.unchanged) await this.mirror(change);
+    return result;
+  }
+}
+
+const scenario = (name, body, options) => test(name, async () => {
+  const world = new World(options);
+  const pair = await Pair.open(engine, world);
+  try { await body(world, pair, new Host(world)); } finally { await pair.close(); world.close(); }
+});
+
+async function assertOracle(world, pair, scope, answer, label) {
+  assert.equal(answer.ok, true, `${label}: ${JSON.stringify(answer).slice(0, 200)}`);
+  const exported = await pair.exportStore();
+  assertScope(expectedScope(world.graph, scope), {graph: exported.sourceGraph, boundary: answer.boundary, boundaryCounts: answer.boundaryCounts, stubs: answer.stubs}, label);
+}
+
+// A node with at least two resolved edges and no children, and its scope of one hop.
+function start(world) {
+  const parents = new Set(world.graph.nodes.map(n => n.parentId));
+  const anchor = world.graph.nodes.find(n => !parents.has(n.id) && world.graph.edges.filter(e => e.target !== null && (e.source === n.id || e.target === n.id) && e.source !== e.target).length >= 2).id;
+  return {anchor, scope: {kind: 'neighbourhood', anchors: [anchor], hops: 1}};
+}
+
+scenario('a commit equals the same patch on the whole graph, and is one revision', async (world, pair, host) => {
+  const g = world.graph;
+  const container = 'mod01';
+  const [fa, fb] = g.nodes.filter(n => n.parentId === 'mod00' && n.kind === 'fn').map(n => n.id);
+  const outside = e => e.target !== null && ![e.source, e.target].some(id => id.startsWith('mod01'));
+  const removedEdge = g.edges.find(e => outside(e) && e.source !== fa).id;
+  const moved = g.edges.find(e => outside(e) && e.source === fa && e.target !== fa && e.id !== removedEdge);
+  const patch = {
+    changeNodes: [{id: fa, label: 'renamed'}, {id: fb, parentId: 'mod02'}],
+    changeEdges: moved ? [{id: moved.id, target: fb}] : [],
+    removeEdges: [removedEdge],
+    removeNodes: [container],
+    nodes: [{id: 'n-new', kind: 'fn', label: 'new', parentId: 'mod00'}],
+    edges: [{id: 'e-new', kind: 'calls', source: 'n-new', target: fa}, {id: 'e-new-loop', kind: 'calls', source: 'n-new', target: 'n-new'}],
+  };
+  const expected = normal(await patchedByEngine(g, patch));
+  const before = world.revision();
+  const result = await host.commit({patch});
+  assert.deepEqual(result, {ok: true, revision: before + 1}, 'many rows, one revision');
+  assert.equal(world.revision(), before + 1);
+  assert.deepEqual(dump(world), expected, 'the store\'s rows equal the engine\'s graph after the same patch');
+  // By hand: the container and its subtree are gone with every edge that named them; the new node and its self-loop are there.
+  const rows = dump(world);
+  assert.ok(!rows.nodes.some(n => n.id === container || n.id.startsWith('mod01/')));
+  assert.ok(!rows.edges.some(e => e.source.startsWith('mod01') || e.target.startsWith('mod01')));
+  assert.ok(rows.edges.some(e => e.id === 'e-new-loop' && e.source === e.target));
+  assert.ok(!rows.edges.some(e => e.id === removedEdge));
+});
+
+scenario('write-through: commit, then refreshScope gives the oracle\'s scope; the scope session refuses edits itself', async (world, pair, host) => {
+  const {anchor, scope} = start(world);
+  const {store: opened} = await pair.open(scope, openEnds);
+  await assertOracle(world, pair, scope, opened, 'before the commit');
+  const neighbour = expectedScope(world.graph, scope).members.find(id => id !== anchor);
+
+  // The engine's own door is shut: a patch on the scope session is refused and nothing changes.
+  const snapshot = await pair.exportStore();
+  const direct = await pair.store.patch({nodes: [{id: 'n-direct', kind: 'fn', label: 'direct'}]});
+  assert.equal(direct.ok, false, 'a scope session refuses a patch');
+  assert.deepEqual(await pair.exportStore(), snapshot);
+
+  const before = world.revision();
+  const result = await host.commit({patch: {
+    nodes: [{id: 'n-written', kind: 'fn', label: 'written', parentId: null}],
+    edges: [{id: 'e-written', kind: 'calls', source: anchor, target: 'n-written'}],
+    changeNodes: [{id: neighbour, label: 'written label'}],
+  }});
+  assert.deepEqual(result, {ok: true, revision: before + 1});
+
+  // A host that knows the store moved gets `stale` from the session until it refreshes.
+  const stale = await pair.store.expandScopeWith({moreHops: 1}, world.storeLoader(), {storeRevision: world.revision()});
+  assert.equal(stale.ok, false);
+  assert.equal(stale.error, 'stale');
+
+  const {store: refreshed} = await pair.refresh();
+  assert.equal(refreshed.ok, true, JSON.stringify(refreshed).slice(0, 300));
+  assert.deepEqual([refreshed.refreshed, refreshed.changed, refreshed.previousStoreRevision, refreshed.storeRevision], [true, true, before, before + 1]);
+  await assertOracle(world, pair, scope, refreshed, 'after the commit');
+  const labels = new Map((await pair.exportStore()).sourceGraph.nodes.map(n => [n.id, n.label]));
+  assert.equal(labels.get('n-written'), 'written');
+  assert.equal(labels.get(neighbour), 'written label');
+  assert.ok(expectedScope(world.graph, scope).edges.includes('e-written'));
+});
+
+scenario('a commit outside the scope moves only the revision the session reads at', async (world, pair, host) => {
+  const {scope} = start(world);
+  await pair.open(scope, openEnds);
+  const members = new Set(expectedScope(world.graph, scope).members);
+  const far = world.graph.nodes.find(n => !members.has(n.id) && n.parentId === 'mod05' && n.kind === 'fn').id;
+  const before = await pair.exportStore();
+  assert.equal((await host.commit({patch: {changeNodes: [{id: far, label: 'far away'}]}})).ok, true);
+  const {store: refreshed} = await pair.refresh();
+  assert.equal(refreshed.ok, true);
+  assert.equal(refreshed.changed, false);
+  assert.equal(refreshed.storeRevision, world.revision());
+  assert.deepEqual((await pair.exportStore()).sourceGraph, before.sourceGraph);
+  await assertOracle(world, pair, scope, refreshed, 'outside');
+});
+
+scenario('two writers: the second is refused as a conflict, nothing changes, and it succeeds after reading again', async (world, pair, host) => {
+  const {anchor, scope} = start(world);
+  await pair.open(scope, openEnds);
+  const read = world.revision(); // both writers read here
+  const a = await host.commit({patch: {nodes: [{id: 'n-a', kind: 'fn', label: 'a'}], edges: [{id: 'e-a', kind: 'calls', source: anchor, target: 'n-a'}]}}, {expectedRevision: read});
+  assert.deepEqual(a, {ok: true, revision: read + 1});
+  const rows = dump(world);
+  const b = await host.commit({patch: {nodes: [{id: 'n-b', kind: 'fn', label: 'b'}]}}, {expectedRevision: read});
+  assert.deepEqual(b, {ok: false, reason: 'conflict', current: read + 1});
+  assert.deepEqual(dump(world), rows, 'a refused commit writes nothing');
+  assert.equal(world.revision(), read + 1);
+  // The writer refreshes its scope, describes the change again and commits at the new revision.
+  const {store: refreshed} = await pair.refresh();
+  await assertOracle(world, pair, scope, refreshed, 'after the first writer');
+  const again = await host.commit({patch: {nodes: [{id: 'n-b', kind: 'fn', label: 'b'}], edges: [{id: 'e-b', kind: 'calls', source: anchor, target: 'n-b'}]}}, {expectedRevision: refreshed.storeRevision});
+  assert.deepEqual(again, {ok: true, revision: read + 2});
+  const {store: last} = await pair.refresh();
+  await assertOracle(world, pair, scope, last, 'after the second writer');
+  const edges = expectedScope(world.graph, scope).edges;
+  assert.ok(edges.includes('e-a') && edges.includes('e-b'));
+});
+
+scenario('a store constraint rejects the whole change: nothing is written, the revision stays', async (world, pair, host) => {
+  const rows = dump(world);
+  const before = world.revision();
+  const bad = [
+    [{nodes: [{id: 'n-ok', kind: 'fn', label: 'ok'}, {id: 'app', kind: 'fn', label: 'duplicate'}]}, 'app'],
+    [{changeNodes: [{id: 'n-nowhere', label: 'x'}]}, 'n-nowhere'],
+    [{changeNodes: [{id: 'mod00', parentId: 'mod00/f000'}]}, 'mod00'],
+    [{removeEdges: ['e-nowhere']}, 'e-nowhere'],
+    [{nodes: [{id: 'n-orphan', kind: 'fn', label: 'o', parentId: 'nobody'}]}, 'n-orphan'],
+  ];
+  for (const [patch, id] of bad) {
+    const result = await host.commit({patch});
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'rejected');
+    assert.ok(result.violations.some(v => v.id === id), JSON.stringify(result));
+    assert.equal(world.revision(), before);
+    assert.deepEqual(dump(world), rows);
+  }
+  // The first change had a valid part: it is not applied either (all or nothing).
+  assert.ok(!dump(world).nodes.some(n => n.id === 'n-ok'));
+});
+
+scenario('a lost answer: the retry with the same requestId does not write twice, and commitStatus tells', async (world, pair, host) => {
+  const {anchor, scope} = start(world);
+  await pair.open(scope, openEnds);
+  const change = {patch: {nodes: [{id: 'n-once', kind: 'fn', label: 'once'}], edges: [{id: 'e-once', kind: 'calls', source: anchor, target: 'n-once'}]}};
+  const before = world.revision();
+  // The commit happens, the answer is lost (the host's call timed out: unknownOutcome, not refused).
+  assert.equal(host.writer.commit(change, {expectedRevision: before, requestId: 'req-lost'}).ok, true);
+  await host.mirror(change);
+  assert.deepEqual(host.writer.commitStatus('req-never-sent'), {known: false});
+  assert.deepEqual(host.writer.commitStatus('req-lost'), {known: true, revision: before + 1});
+  // The retry carries the old expectedRevision: it is the same request, so it is answered from the record, not as a conflict.
+  const rows = dump(world);
+  assert.deepEqual(host.writer.commit(change, {expectedRevision: before, requestId: 'req-lost'}), {ok: true, revision: before + 1, replayed: true});
+  assert.equal(world.revision(), before + 1);
+  assert.deepEqual(dump(world), rows);
+  // Another request at the old revision is a conflict, as it should be.
+  assert.equal(host.writer.commit(change, {expectedRevision: before, requestId: 'req-other'}).reason, 'conflict');
+  const {store: refreshed} = await pair.refresh();
+  await assertOracle(world, pair, scope, refreshed, 'after the retry');
+});
+
+scenario('a change that writes no row moves no revision', async (world, pair, host) => {
+  const before = world.revision();
+  assert.deepEqual(await host.commit({patch: {}}), {ok: true, revision: before, unchanged: true});
+  assert.equal(world.revision(), before);
+});
+
+scenario('a property change commits as JSON; the scope session loads it after a refresh', async (world, pair, host) => {
+  const fn = world.graph.nodes.filter(n => n.kind === 'fn' && n.owner !== undefined && n.loc !== undefined);
+  assert.ok(fn.length >= 2, 'the generator gave owners');
+  const edge = world.graph.edges.find(e => e.kind === 'calls' && e.since !== undefined && e.target !== null);
+  const anchor = edge.source;
+  const scope = {kind: 'neighbourhood', anchors: [anchor], hops: 1};
+  const FIELDS = {nodes: {fn: ['owner', 'loc']}, edges: {calls: ['since']}};
+  const session = createSession(engine);
+  try {
+    const opened = await session.openScopeWith(scope, world.storeLoader(), {revision: world.revision(), fields: FIELDS, payloadBudget: 1 << 20});
+    assert.equal(opened.ok, true, JSON.stringify(opened).slice(0, 300));
+    const before = world.revision();
+    const change = {payload: {set: {nodes: {[anchor]: {owner: 'omega'}}, edges: {[edge.id]: {since: 1999}}}, unset: {nodes: {[anchor]: ['loc']}}}};
+    assert.deepEqual(await host.commit(change), {ok: true, revision: before + 1});
+    const props = id => JSON.parse(world.store.db.prepare('SELECT properties FROM entities WHERE id = ?').get(id).properties);
+    assert.equal(props(anchor).owner, 'omega');
+    assert.equal('loc' in props(anchor), false);
+    // A reserved key is the model's: refused as a violation, nothing written.
+    const reserved = await host.commit({payload: {set: {edges: {[edge.id]: {weight: 3}}}}});
+    assert.deepEqual([reserved.ok, reserved.reason], [false, 'rejected']);
+    assert.equal(world.revision(), before + 1);
+    const refreshed = await session.refreshScopeWith(world.revision(), undefined, world.storeLoader(), {fields: FIELDS});
+    assert.equal(refreshed.ok, true, JSON.stringify(refreshed).slice(0, 300));
+    // The fields load at the new revision, from SQL; the expected values are what the commit set.
+    let scene;
+    for (let round = 0; round < 6; round++) {
+      scene = await session.scene({fields: FIELDS});
+      const demand = demandOfScene(scene, round);
+      if (!demand) break;
+      const answer = world.servePayload(demand, {revision: world.revision()});
+      assert.equal((await session.payload({set: answer.set, loaded: answer.loaded})).ok, true);
+    }
+    assert.equal(demandOfScene(scene, 0), null, 'the fields finished loading');
+    const shown = scene.nodes.find(n => n.id === anchor).fields.values;
+    assert.equal(shown.owner, 'omega');
+    assert.equal(shown.loc, null, 'a key unset in the store is null and loaded');
+    assert.equal(scene.routes.find(r => r.id === edge.id).fields.values.since, 1999);
+  } finally { await session.close(); }
+}, {properties: true});
