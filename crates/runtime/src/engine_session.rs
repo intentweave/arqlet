@@ -130,6 +130,9 @@ pub struct EngineSession {
     /// while only requests ran that leave the source graph and the content alone (`reads_only`, with no layout pending), so
     /// that weighing a session after a read does not pass over the graph again. Reset by every other entry that may change it.
     weight_rest: WeightRest,
+    /// Provisional (ADR 0053, slice 4): the deferred writes that took the flat path since the last layout or other read of the
+    /// source graph; the chunked state starts after `CHUNK_AFTER` of them (`enter_chunks`).
+    flat_deferred: u32,
     /// Provisional (#304): the ids of the source graph as hash tables, for the count of content that names ids the graph lacks;
     /// made for one graph (not kept alive by it), made again when the source graph is another.
     graph_ids: Option<crate::content::GraphIds>,
@@ -301,6 +304,57 @@ struct Stash {
     pending: Option<Pending>,
 }
 
+// Tests: the chunked source of deferred writes (ADR 0053, slice 4) is switched off on this thread (the flat path runs: the twin the
+// tests compare with).
+#[cfg(test)]
+thread_local! {
+    static CHUNKS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn disable_chunks_for_tests(off: bool) {
+    CHUNKS_OFF.with(|c| c.set(off));
+}
+
+/// Provisional (ADR 0053, slice 4): the deferred writes of a stretch that take the flat path before the chunked state starts. The
+/// chunks cost about 1,400 Minstr (180k nodes, `benchmarks/results/node-writes-chunks-20261214.md`) on the first write and the first
+/// flat read, a flat deferred write about 330: starting after four of them bounds the loss of a stretch that ends there at about
+/// two times, and a stretch of one write per layout costs what it did.
+const CHUNK_AFTER: u32 = 4;
+
+#[cfg(test)]
+thread_local! {
+    static CHUNK_AFTER_TEST: std::cell::Cell<u32> = const { std::cell::Cell::new(CHUNK_AFTER) };
+}
+
+/// Tests: the number of flat deferred writes before the chunks start (0: with the first write).
+#[cfg(test)]
+pub(crate) fn set_chunk_after_for_tests(n: u32) {
+    CHUNK_AFTER_TEST.with(|c| c.set(n));
+}
+
+fn chunk_after() -> u32 {
+    #[cfg(test)]
+    {
+        CHUNK_AFTER_TEST.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        CHUNK_AFTER
+    }
+}
+
+fn chunks_disabled() -> bool {
+    #[cfg(test)]
+    {
+        CHUNKS_OFF.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
 /// How many snapshots `keep` holds unless the request names a limit.
 const KEEP_LIMIT: usize = 32;
 
@@ -373,6 +427,15 @@ impl EngineSession {
         }
     }
 
+    /// Tests: the whole graph in chunks that an unbounded session holds while deferred writes are pending (ADR 0053, slice 4).
+    #[cfg(test)]
+    pub(crate) fn chunked_whole(&self) -> Option<std::sync::Arc<arqlet_model::SourceGraph>> {
+        self.snapshot
+            .as_ref()
+            .filter(|s| s.chunked_pending())
+            .and_then(|s| s.full_graph.clone())
+    }
+
     /// Tests: the id tables the session keeps for its whole graph (if it keeps any for the graph it has) equal a fresh build.
     #[cfg(test)]
     pub(crate) fn verify_graph_ids(&self) -> Result<(), String> {
@@ -382,6 +445,11 @@ impl EngineSession {
         ) else {
             return Ok(());
         };
+        // The tables of a chunked whole graph describe the chunks (positions are those of the flat form).
+        let chunked = self.snapshot.as_ref().and_then(|s| s.full_graph.as_ref());
+        if chunked.is_some_and(|full| ids.describes_source(full)) {
+            return ids.agrees_with(arc);
+        }
         if !ids.describes(arc) {
             return Ok(());
         }
@@ -2897,6 +2965,15 @@ impl EngineSession {
     }
 
     fn answer(&mut self, v: &Value) -> Result<Value, String> {
+        // ADR 0053, slice 4: only a write and a read of the whole graph (`query`) run on the chunked source of an unbounded session;
+        // any other request finds the flat source graph.
+        if !matches!(
+            v["op"].as_str(),
+            Some("patch" | "change" | "query" | "payload" | "content" | "memory")
+        ) {
+            self.materialise_chunks(false);
+            self.flat_deferred = 0;
+        }
         let with_scene = v["scene"].as_bool() != Some(false);
         // Provisional (#588): while a build buffer is open nothing but `build` runs, a read included: nothing is sealed yet.
         if self.build.is_some() && v["op"].as_str() != Some("build") {
@@ -3648,6 +3725,18 @@ impl EngineSession {
     /// them changed (`patch::lay_out`, with the share limits of the incremental patch: above them the view is laid out from
     /// the start). The snapshot gets the next layout version and keeps its revision. Nothing changes when it fails.
     fn lay_out_pending(&mut self) -> Result<Option<(Snapshot, Pending)>, String> {
+        if self.pending.is_none() {
+            return Ok(None);
+        }
+        // ADR 0053, slice 4: the layout reads the flat source graph.
+        self.flat_deferred = 0;
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(Snapshot::chunked_pending)
+        {
+            crate::patch::phases::time("layout.materialise", || self.materialise_chunks(false));
+        }
         let Some(pending) = self.pending.as_ref() else {
             return Ok(None);
         };
@@ -3866,6 +3955,123 @@ impl EngineSession {
         }
     }
 
+    /// Provisional (ADR 0053, slice 4): a deferred write to an unbounded session whose source graph is flat starts the chunked
+    /// state: the whole graph becomes a `SourceGraph` beside the drawing (`source_graph`, `structure` and `graph` stay the drawing's),
+    /// so that this write and the ones that follow cost the chunks they touch (`bounded_apply`). O(N) once (the chunks are a copy of
+    /// the lists; the id tables are kept, their positions are the same). Only for a source that passed `validate` and a view that is
+    /// the source (`builds_on_structure`, no communities); `false` (nothing changed) for any other session.
+    fn enter_chunks(&mut self, patch: &arqlet_model::GraphPatch) -> bool {
+        if chunks_disabled()
+            || self.staging_in.is_some()
+            || self.staging_out.is_some()
+            || self.partial.is_some()
+            || self.pending.as_ref().is_some_and(|p| p.initial.is_some())
+        {
+            return false;
+        }
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return false;
+        };
+        if snapshot.full_graph.is_some()
+            || snapshot.source_bounded.is_some()
+            || snapshot.options.communities != 0
+            || !snapshot.open_edges.is_empty()
+            || snapshot.revision.checked_add(1).is_none()
+            || !crate::patch::builds_on_structure(snapshot)
+        {
+            return false;
+        }
+        // The first writes of a stretch stay on the flat path: one write per layout costs what it did.
+        if self.flat_deferred < chunk_after() {
+            self.flat_deferred += 1;
+            return false;
+        }
+        // A patch the plan does not take (a refusal, or a shape it leaves to the whole-graph path) makes no chunks: the copy would
+        // be for nothing. The check is the plan's own, on the flat graph (it only says whether the whole-graph path would accept).
+        self.refresh_graph_ids();
+        let planned = match (self.snapshot.as_ref(), self.graph_ids.as_ref()) {
+            (Some(snapshot), Some(ids)) => {
+                crate::patch::bounded::plan(snapshot, ids, self.pending.as_ref(), patch, false)
+                    .is_some()
+            }
+            _ => false,
+        };
+        if !planned {
+            return false;
+        }
+        let Some(source) = self.snapshot.as_ref().and_then(|s| s.source_graph.clone()) else {
+            return false;
+        };
+        let full = std::sync::Arc::new(arqlet_model::SourceGraph::from_arc(source.clone()));
+        if let Some(ids) = self.graph_ids.take() {
+            self.graph_ids = Some(if ids.describes(&source) {
+                let (nodes, edges) = ids.into_tables();
+                crate::content::GraphIds::from_source_tables(&full, nodes, edges)
+            } else {
+                ids
+            });
+        }
+        if let Some(snapshot) = self.snapshot.as_mut() {
+            snapshot.full_graph = Some(full);
+        }
+        true
+    }
+
+    /// Takes back `enter_chunks` (a write that was refused before it changed anything): the drawing's fields were never touched.
+    fn leave_chunks(&mut self, entered: bool) {
+        if entered {
+            self.materialise_chunks(true);
+        }
+    }
+
+    /// Provisional (ADR 0053, slice 4): the source graph of an unbounded session in chunks becomes the flat `source_graph` again
+    /// (the first read that needs the lists as slices pays this, O(N); the structure is made again by the layout). A no-op for any
+    /// other snapshot. The id tables keep their positions. `keep_structure` for the take-back of a write that changed nothing.
+    fn materialise_chunks(&mut self, keep_structure: bool) {
+        if !self
+            .snapshot
+            .as_ref()
+            .is_some_and(Snapshot::chunked_pending)
+        {
+            return;
+        }
+        let Some(snapshot) = self.snapshot.as_mut() else {
+            return;
+        };
+        let Some(full) = snapshot.full_graph.take() else {
+            return;
+        };
+        let flat = full.flat().clone();
+        snapshot.source_graph = Some(flat.clone());
+        if !keep_structure {
+            // The structure of the new source, as the layout would make it for a view that is its source (what `enter_chunks`
+            // required): the next write builds on it (`builds_on_structure`) and the layout takes it, as after a flat write.
+            snapshot.structure = Some(std::sync::Arc::new(arqlet_model::ViewStructure {
+                source: arqlet_model::Whole::Flat(flat.clone()),
+                key: crate::structure_key(&snapshot.options),
+                view: flat.clone(),
+                validated: true,
+                source_validated: true,
+                index: std::sync::Arc::new(arqlet_model::GraphIndex::of_shared(flat.clone())),
+                partial: Default::default(),
+                base: None,
+                cache: None,
+            }));
+            if !crate::patch::builds_on_structure(snapshot) {
+                snapshot.structure = None;
+            }
+        }
+        self.columns = None;
+        if let Some(ids) = self.graph_ids.take() {
+            self.graph_ids = Some(if ids.describes_source(&full) {
+                let (nodes, edges) = ids.into_tables();
+                crate::content::GraphIds::from_tables(&flat, nodes, edges)
+            } else {
+                ids
+            });
+        }
+    }
+
     /// ADR 0041 step e: the patch applied to the whole graph of a bounded view where it stands (`patch::bounded`), when it is of
     /// the clean shape and nothing else holds the graph; `None` (nothing changed) otherwise. The id tables of the session follow the
     /// edit, and so does the count of ids with content that the graph lacks.
@@ -3942,10 +4148,18 @@ impl EngineSession {
             return self.summary(with_scene).map(Some);
         }
         self.release_structure_unless_patchable(true);
-        let bounded = self
+        // ADR 0053, slice 4: a deferred write to an unbounded session edits the whole graph in chunks (the first one makes them).
+        let counted = self.flat_deferred;
+        let entered = defer && self.enter_chunks(&patch);
+        let chunked = self
             .snapshot
             .as_ref()
             .is_some_and(|s| s.full_graph.is_some());
+        let bounded = chunked
+            && !self
+                .snapshot
+                .as_ref()
+                .is_some_and(Snapshot::chunked_pending);
         // ADR 0041 step e: a clean write to a bounded view edits the whole graph where it stands.
         let mut undo = None;
         let mut reads_view = false;
@@ -3963,13 +4177,24 @@ impl EngineSession {
                     Some(full) => Some(full.edges().len()),
                     None => current.source_graph.as_deref().map(|w| w.edges.len()),
                 };
-                match given {
+                let staged = match given {
                     Some(given) if edges.is_some_and(|n| n == given.edges_before) => {
-                        (*given).clone()
+                        Ok((*given).clone())
                     }
                     _ => crate::patch::phases::time("patch.stage", || {
                         crate::patch::stage(current, &patch)
-                    })?,
+                    }),
+                };
+                match staged {
+                    Ok(staged) => staged,
+                    Err(error) => {
+                        // Refused before anything changed: the chunks this request made are taken back, and the refusal does
+                        // not count toward the stretch. One that made the chunks (O(N)) is not made again by the next
+                        // refusals: the stretch starts over, so a run of refused writes costs what it did on the flat path.
+                        self.leave_chunks(entered);
+                        self.flat_deferred = if entered { 0 } else { counted };
+                        return Err(error);
+                    }
                 }
             }
         };
@@ -3977,13 +4202,18 @@ impl EngineSession {
             log.push(std::sync::Arc::new(staged.clone()));
         }
         let planned = undo.is_some();
-        if bounded && !planned {
+        if chunked && !planned {
             // The copying path validated the whole graph (or refused); what it made is a graph of its own.
             self.unvalidated = None;
         }
         let mut stash = self.stash();
         if let (Some(stash), Some(undo)) = (stash.as_mut(), undo.take()) {
             stash.undo = Some(undo);
+        }
+        if let Some(stash) = stash.as_mut().filter(|_| entered) {
+            // The session was not chunked before this request.
+            stash.full_graph = None;
+            stash.undo = None;
         }
         let in_place = stash.as_ref().is_some_and(|s| s.undo.is_some());
         let ids = self.graph_ids.as_ref();
@@ -4046,7 +4276,7 @@ impl EngineSession {
             patch.omitted_unresolved_edges.unwrap_or(staged.omitted);
         // Provisional (#349): on a bounded view the patch changes the whole graph; the selection's graph and structure stay
         // those of the drawing until the layout is made.
-        if bounded {
+        if chunked {
             snapshot.full_graph = Some(staged.whole.unwrap_or_else(|| {
                 std::sync::Arc::new(arqlet_model::SourceGraph::from_arc(staged.source))
             }));

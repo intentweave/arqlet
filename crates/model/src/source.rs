@@ -8,15 +8,15 @@
 //! is one more copy of the lists for such a revision, until it is dropped). A write does not carry the flat form over.
 //!
 //! Serialization is the plain graph document (`Serialize for Graph`), whatever the chunk size.
-use crate::chunked::ChunkedVec;
+use crate::chunked::{ChunkedVec, EDGE_CHUNK, NODE_CHUNK};
 use crate::{Edge, Graph, Node};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 pub struct SourceGraph {
     rest: Graph,
-    nodes: ChunkedVec<Node>,
-    edges: ChunkedVec<Edge>,
+    nodes: ChunkedVec<Node, NODE_CHUNK>,
+    edges: ChunkedVec<Edge, EDGE_CHUNK>,
     /// The flat form once a reader asked for it: kept (pinned) with this revision.
     flat: OnceLock<Arc<Graph>>,
     /// The shared graph this source was made from (`from_arc`), lent and not held (#583): while another holder keeps that graph
@@ -64,11 +64,11 @@ impl SourceGraph {
         }
     }
 
-    pub fn nodes(&self) -> &ChunkedVec<Node> {
+    pub fn nodes(&self) -> &ChunkedVec<Node, NODE_CHUNK> {
         &self.nodes
     }
 
-    pub fn edges(&self) -> &ChunkedVec<Edge> {
+    pub fn edges(&self) -> &ChunkedVec<Edge, EDGE_CHUNK> {
         &self.edges
     }
 
@@ -79,7 +79,13 @@ impl SourceGraph {
     }
 
     /// The parts, to edit. The flat form is dropped (it would describe the graph before the edit).
-    pub fn parts_mut(&mut self) -> (&mut Graph, &mut ChunkedVec<Node>, &mut ChunkedVec<Edge>) {
+    pub fn parts_mut(
+        &mut self,
+    ) -> (
+        &mut Graph,
+        &mut ChunkedVec<Node, NODE_CHUNK>,
+        &mut ChunkedVec<Edge, EDGE_CHUNK>,
+    ) {
         self.flat = OnceLock::new();
         *self.lent.get_mut().unwrap_or_else(|e| e.into_inner()) = Weak::new();
         (&mut self.rest, &mut self.nodes, &mut self.edges)
@@ -223,7 +229,7 @@ mod tests {
         let (_, nodes, _) = next.parts_mut();
         nodes.get_mut(1500).unwrap().label = "changed".into();
         assert_eq!(next.nodes().shared_chunks(source.nodes()), 2);
-        assert_eq!(next.edges().shared_chunks(source.edges()), 3);
+        assert_eq!(next.edges().shared_chunks(source.edges()), 2);
         assert_eq!(source.nodes()[1500].label, "l1500");
         assert_eq!(next.flat().nodes[1500].label, "changed");
     }

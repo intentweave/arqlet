@@ -6,10 +6,19 @@
 //! One JSON line per operation: p50 and min wall time, instructions retired per call in millions (macOS), the 1-minute load.
 use arqlet_runtime::shared_sessions::SharedSessionStore;
 
-/// A session of the shared store (what `createSession` on the native engine runs on, `crates/node`).
-struct EngineSession(SharedSessionStore, u64);
+/// A session of the shared store (what `createSession` on the native engine runs on, `crates/node`), or with `DIRECT=1` an
+/// `EngineSession` run directly (the store weighs a session after each request, which passes over the whole graph while a layout
+/// is pending: the direct session leaves that out).
+enum Inner {
+    Store(SharedSessionStore, u64),
+    Direct(Box<arqlet_runtime::engine_session::EngineSession>),
+}
+struct EngineSession(Inner);
 impl EngineSession {
     fn new() -> Self {
+        if std::env::var("DIRECT").is_ok() {
+            return EngineSession(Inner::Direct(Box::default()));
+        }
         let store = SharedSessionStore::with_limit(None);
         // `WRITES=inPlace` opens the session with the per-session opt-in (ADR 0041, decision 5, addendum); the default is `copy`.
         // (Left out of the source for the 0.14.1 build of this driver, whose store has no such option.)
@@ -18,10 +27,18 @@ impl EngineSession {
             _ => arqlet_runtime::shared_sessions::Writes::Copy,
         };
         let id = store.open_with(writes);
-        EngineSession(store, id)
+        EngineSession(Inner::Store(store, id))
     }
     fn run(&mut self, request: &str) -> String {
-        self.0.run(self.1, request)
+        match &mut self.0 {
+            Inner::Store(store, id) => store.run(*id, request),
+            Inner::Direct(session) => session.run(request),
+        }
+    }
+    fn close(self) {
+        if let Inner::Store(store, id) = self.0 {
+            store.close(id);
+        }
     }
 }
 use serde_json::{json, Value};
@@ -197,6 +214,30 @@ fn measure(name: &str, reps: usize, mut f: impl FnMut(usize)) {
     );
 }
 
+/// `measure` for a repetition that has an untimed part first: the closure calls `start()` where the timed part begins.
+fn measure_after(name: &str, reps: usize, mut f: impl FnMut(usize, &mut dyn FnMut())) {
+    let mut ins = Vec::new();
+    let mut cpu = Vec::new();
+    for r in 0..reps {
+        let mut began: Option<(Option<u64>, Option<f64>)> = None;
+        f(r, &mut || began = Some((instructions(), thread_cpu_ms())));
+        let (a, c) = began.expect("start() called");
+        if let (Some(c), Some(d)) = (c, thread_cpu_ms()) {
+            cpu.push(d - c);
+        }
+        if let (Some(a), Some(b)) = (a, instructions()) {
+            ins.push((b - a) / 1_000_000);
+        }
+    }
+    ins.sort();
+    cpu.sort_by(|x, y| x.partial_cmp(y).unwrap());
+    println!(
+        "{}",
+        json!({"op": name, "reps": reps, "p50MInstr": ins.get(ins.len() / 2),
+            "p50ThreadCpuMs": cpu.get(cpu.len() / 2).map(|c| (c * 10.).round() / 10.), "load": load()})
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let nodes: usize = args[1].parse().unwrap();
@@ -239,7 +280,7 @@ fn main() {
             .collect();
         measure("close_session", reps, |_| {
             let c = dead.pop().unwrap();
-            c.0.close(c.1);
+            c.close();
         });
     }
     run(&mut s, &import);
@@ -315,6 +356,124 @@ fn main() {
             if layout == "defer" {
                 run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
             }
+        }
+    }
+    // #521, ADR 0053 slice 4: deferred writes of nodes in a stretch of writes (the first one of a stretch makes the chunks of the
+    // source graph, the others edit them), and the first read of the flat source graph after a write (`exportRows`). `patch_*` above
+    // measure the same writes after one another (their p50 is the steady state); here each is named.
+    if want("chunks") {
+        let mut id = 0usize;
+        let write = |s: &mut EngineSession, patch: String| {
+            run(
+                s,
+                &format!(
+                    "{{\"op\":\"patch\",\"patch\":{patch},\"layout\":\"defer\",\"scene\":false}}"
+                ),
+            );
+        };
+        let add = |id: &mut usize, k: usize| -> String {
+            *id += 1;
+            let nodes: Vec<String> = (0..k)
+                .map(|i| format!("{{\"id\":\"q{}_{i}\",\"kind\":\"fn\",\"label\":\"q\",\"parentId\":\"n{}\"}}", *id, (i * 37) % 50))
+                .collect();
+            format!("{{\"nodes\":[{}]}}", nodes.join(","))
+        };
+        // The first write after a layout (pays the chunks on the new path) and the ones after it.
+        measure_after("write_first_add_10_defer", reps, |_, start| {
+            run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+            start();
+            let p = add(&mut id, 10);
+            write(&mut s, p);
+        });
+        for (name, k) in [("write_add_10_defer", 10), ("write_add_1000_defer", 1000)] {
+            measure_after(name, reps, |_, start| {
+                start();
+                let p = add(&mut id, k);
+                write(&mut s, p);
+            });
+        }
+        measure_after("write_change_10_labels_defer", reps, |r, start| {
+            start();
+            let c: Vec<String> = (0..10)
+                .map(|i| format!("{{\"id\":\"n{}\",\"label\":\"y{r}_{i}\"}}", 300 + i * 13))
+                .collect();
+            write(&mut s, format!("{{\"changeNodes\":[{}]}}", c.join(",")));
+        });
+        // Removal of 10 leaves added above (the new path renumbers behind the first one: the added ones are at the end of the list).
+        measure_after("write_remove_10_defer", reps, |r, start| {
+            start();
+            let ids: Vec<String> = (0..10).map(|i| format!("\"q{}_{i}\"", r + 1)).collect();
+            write(&mut s, format!("{{\"removeNodes\":[{}]}}", ids.join(",")));
+        });
+        // The first read of the flat source graph after a write.
+        measure_after("first_flat_read_after_add_10_defer", reps, |_, start| {
+            let p = add(&mut id, 10);
+            write(&mut s, p);
+            start();
+            run(&mut s, "{\"op\":\"exportRows\",\"limit\":1}");
+        });
+        run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+        measure_after("layout_after_add_10_defer", reps, |_, start| {
+            let p = add(&mut id, 10);
+            write(&mut s, p);
+            start();
+            run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+        });
+    }
+    // #521, ADR 0053 slice 4: a stretch of W deferred writes of 10 nodes and the layout that follows (the whole cost of the stretch).
+    if want("stretch") {
+        let mut id = 0usize;
+        for w in [1usize, 2, 10, 100] {
+            measure_after(
+                &format!("stretch_{w}_writes_then_layout"),
+                reps,
+                |_, start| {
+                    run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+                    start();
+                    for _ in 0..w {
+                        id += 1;
+                        let nodes: Vec<String> = (0..10)
+                        .map(|i| format!("{{\"id\":\"s{id}_{i}\",\"kind\":\"fn\",\"label\":\"q\",\"parentId\":\"n{}\"}}", (i * 37) % 50))
+                        .collect();
+                        run(
+                        &mut s,
+                        &format!(
+                            "{{\"op\":\"patch\",\"patch\":{{\"nodes\":[{}]}},\"layout\":\"defer\",\"scene\":false}}",
+                            nodes.join(",")
+                        ),
+                    );
+                    }
+                    run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+                },
+            );
+        }
+    }
+    // #521, ADR 0053 slice 4: a deferred write that is refused (an id that exists) inside a stretch: after 4 valid writes (where the
+    // chunks would start) and after 6 (chunked); each is the cost of one refused write.
+    if want("refused") {
+        let mut id = 0usize;
+        for (name, valid) in [
+            ("refused_after_4_writes", 4usize),
+            ("refused_after_6_writes", 6),
+        ] {
+            measure_after(name, reps, |_, start| {
+                run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+                for _ in 0..valid {
+                    id += 1;
+                    run(
+                        &mut s,
+                        &format!("{{\"op\":\"patch\",\"patch\":{{\"nodes\":[{{\"id\":\"u{id}\",\"kind\":\"fn\",\"label\":\"q\",\"parentId\":\"n1\"}}]}},\"layout\":\"defer\",\"scene\":false}}"),
+                    );
+                }
+                start();
+                // Three refusals in a row: the cost of the first and of the ones after it together.
+                for _ in 0..3 {
+                    let answer = s.run(
+                        "{\"op\":\"patch\",\"patch\":{\"nodes\":[{\"id\":\"n1\",\"kind\":\"fn\",\"label\":\"q\"}]},\"layout\":\"defer\",\"scene\":false}",
+                    );
+                    assert!(answer.contains("\"ok\":false"), "{answer}");
+                }
+            });
         }
     }
     if want("memory") {

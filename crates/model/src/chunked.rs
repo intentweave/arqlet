@@ -18,6 +18,11 @@ use std::sync::Arc;
 /// The default chunk length: 1 024 entries (a node chunk is about 130 KB, an edge chunk about 140 KB; the spine of 1M nodes is 7.8 KB).
 pub const CHUNK: usize = 1024;
 
+/// Provisional (ADR 0053, owner decision 2026-12-14; `benchmarks/results/chunk-size-sweep-20261214.md`): the chunk length of the node
+/// list of a `SourceGraph` (1 024) and of its edge list (2 048). A type-level choice: the serialized form does not depend on it.
+pub const NODE_CHUNK: usize = 1024;
+pub const EDGE_CHUNK: usize = 2048;
+
 /// A list in chunks of `K` entries (a power of two), append-and-modify only (no `remove`), shared between its clones until a write touches a chunk.
 pub struct ChunkedVec<T, const K: usize = CHUNK> {
     spine: Arc<Vec<Arc<Vec<T>>>>,
@@ -50,7 +55,13 @@ impl<T, const K: usize> ChunkedVec<T, K> {
     /// rest, so the chunk's own length bounds the offset.
     #[inline]
     pub fn get(&self, at: usize) -> Option<&T> {
-        self.spine.get(at >> Self::SHIFT)?.get(at & (K - 1))
+        let found = self.spine.get(at >> Self::SHIFT)?.get(at & (K - 1));
+        debug_assert_eq!(
+            found.is_some(),
+            at < self.len,
+            "chunks are full but the last"
+        );
+        found
     }
 
     /// The chunks in order, as slices (the way a whole-list pass reads: no division per entry).
