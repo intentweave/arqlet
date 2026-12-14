@@ -17,6 +17,9 @@
 //! about 300 characters, a child's path is its parent's path plus a segment):
 //! `tree40k`: 41,700 nodes in 40 containment trees (depth up to 24, long segments), no edges.
 //! `graph180k`: 180,000 nodes in about 3,600 trees, 400,000 edges of 26 types (75 % between nearby nodes, 25 % anywhere).
+//! `short180k`, `short1m` (#766): the same structure with ids like `method:<16 hex>` (no shared prefix); 1,000,000 nodes and 2,200,000
+//! edges for `short1m`. `session` takes `LIMIT` (import limit, default 1000) and `STEPS=import` (stop after the import); it prints
+//! the stages of the import and the engine's `memory` breakdown. Results: `benchmarks/results/memory-breakdown-20261214.md`.
 use arqlet_model::{Edge, Graph, GraphIndex, Node};
 use arqlet_runtime::shared_sessions::{SharedSessionStore, Writes};
 use serde::Serialize;
@@ -438,12 +441,16 @@ fn shape_of(name: &str) -> (usize, usize, usize, u8, usize) {
     match name {
         "tree40k" => (41_700, 40, 0, 24, 250),
         "graph180k" => (180_000, 3_600, 400_000, 19, 90),
+        // #766: ids of a code export (`kind:<16 hex>`, no shared prefix), the shape of a host's graph.
+        "short180k" => (180_000, 3_600, 400_000, 19, 90),
+        "short1m" => (1_000_000, 20_000, 2_200_000, 19, 90),
         other => panic!("unknown shape {other}"),
     }
 }
 
 fn generate(shape: &str, seed: u64) -> (Vec<Node>, Vec<Edge>) {
     let (n, trees, n_edges, max_depth, long_below) = shape_of(shape);
+    let short = shape.starts_with("short");
     let mut rng = Rng(seed);
     let mut nodes: Vec<Node> = Vec::with_capacity(n);
     let (mut depth, mut parent, mut source): (Vec<u8>, Vec<usize>, Vec<usize>) =
@@ -500,7 +507,11 @@ fn generate(shape: &str, seed: u64) -> (Vec<Node>, Vec<Edge>) {
             path.push('/');
             path.push_str(WORDS[rng.below(WORDS.len())]);
         }
-        let id = format!("{}::{}:{}", SOURCES[src], kind, path);
+        let id = if short {
+            format!("{kind}:{:016x}", rng.u64())
+        } else {
+            format!("{}::{}:{}", SOURCES[src], kind, path)
+        };
         nodes.push(Node {
             id,
             kind: kind.to_string(),
@@ -533,7 +544,11 @@ fn generate(shape: &str, seed: u64) -> (Vec<Node>, Vec<Edge>) {
         let x = rng.f64() * cum[25];
         let kind = EDGE_KINDS[cum.iter().position(|c| x < *c).unwrap_or(25)];
         edges.push(Edge {
-            id: format!("{}::edge:{}", SOURCES[source[a]], b36(k)),
+            id: if short {
+                format!("call:{:016x}", rng.u64())
+            } else {
+                format!("{}::edge:{}", SOURCES[source[a]], b36(k))
+            },
             kind: kind.to_string(),
             source: nodes[a].id.clone(),
             target: Some(nodes[b].id.clone()),
@@ -585,6 +600,13 @@ fn components(file: &str) {
     let text = std::fs::read_to_string(file).unwrap();
     let mut g: Graph = serde_json::from_str(&text).unwrap();
     drop(text);
+    // #766: the graph as the parse leaves it (the lists have serde's growth slack), before it is trimmed.
+    gap(
+        "typed graph as parsed (growth slack of the lists, before shrink_to_fit)",
+        (0, 0),
+        json!({"nodeListCapacity": g.nodes.capacity(), "nodes": g.nodes.len(), "edgeListCapacity": g.edges.capacity(), "edges": g.edges.len(),
+        "elements": g.nodes.len() + g.edges.len()}),
+    );
     g.nodes.shrink_to_fit();
     g.edges.shrink_to_fit();
     settle();
@@ -658,51 +680,107 @@ fn compact_only(file: &str) {
     );
 }
 
+/// Peak resident set of the process so far, in bytes (`ru_maxrss`: bytes on macOS, kilobytes on Linux).
+fn max_rss() -> i64 {
+    #[repr(C)]
+    struct Rusage {
+        utime: [i64; 2],
+        stime: [i64; 2],
+        maxrss: i64,
+        rest: [i64; 13],
+    }
+    extern "C" {
+        fn getrusage(who: i32, usage: *mut Rusage) -> i32;
+    }
+    let mut u = Rusage {
+        utime: [0; 2],
+        stime: [0; 2],
+        maxrss: 0,
+        rest: [0; 13],
+    };
+    // SAFETY: `u` is a `struct rusage` of the platform's layout on 64-bit unix (two timevals, 14 longs); `RUSAGE_SELF` is 0.
+    unsafe { getrusage(0, &mut u) };
+    if cfg!(target_os = "macos") {
+        u.maxrss
+    } else {
+        u.maxrss * 1024
+    }
+}
+
 /// The session: structure only (deferred layout, no view yet), after the first view, after the read that builds the query index.
+/// `LIMIT` (default 1000; `none` for the unbounded import) is the import's `limit`; `STEPS=import` stops after the import. One line per
+/// stage of the import (`measure: stage`: live heap, RSS as the process holds it without any trim, the peak of the live heap and of
+/// the RSS), then the readings of the session after the import's transients are gone (the allocator's free pages given back where
+/// that exists).
 fn session(file: &str) {
     let rss0 = rss();
     // The heap before anything of this run is read: the readings below are the session alone (the text and the request are gone).
     let zero = (live(), live16());
-    let text = std::fs::read_to_string(file).unwrap();
-    let (counts, anchor) = {
-        let g: Graph = serde_json::from_str(&text).unwrap();
-        // A node with edges when there are some, for the read that builds the query index.
-        let anchor = g.edges.first().map_or_else(
-            || g.nodes[g.nodes.len() / 2].id.clone(),
-            |e| e.source.clone(),
+    let stage = |name: &str| {
+        print(
+            json!({"measure": "stage", "stage": name, "liveBytes": live() - zero.0, "rssBytes": rss(), "rssDeltaBytes": rss() - rss0,
+            "peakLiveBytes": PEAK.load(Relaxed), "maxRssBytes": max_rss()}),
         );
-        ((g.nodes.len(), g.edges.len()), anchor)
     };
-    env_line("session", file, counts.0, counts.1);
+    stage("start");
+    let text = std::fs::read_to_string(file).unwrap();
+    // The counts and an anchor without parsing the graph (a parse would leave its own pages behind and move what is measured).
+    let edges = text.matches("\"source\":").count();
+    let anchor = text.find("\"source\":\"").map_or(String::new(), |i| {
+        let t = &text[i + 10..];
+        t[..t.find('"').unwrap_or(0)].to_string()
+    });
+    let json_bytes = text.len();
+    stage("input text read");
     let store = SharedSessionStore::with_limit(None);
     let id = store.open_with(Writes::Copy);
-    let mut request =
-        json!({"op": "import", "limit": 1000, "scene": false, "layout": "defer"}).to_string();
-    request.pop();
-    request = format!("{request},\"graph\":{text}}}");
+    let limit = std::env::var("LIMIT").unwrap_or_else(|_| "1000".into());
+    let mut head = json!({"op": "import", "scene": false, "layout": "defer"});
+    if limit != "none" {
+        head["limit"] = json!(limit.parse::<usize>().unwrap());
+    }
+    let mut request = String::with_capacity(text.len() + 256);
+    request.push_str(head.to_string().trim_end_matches('}'));
+    request.push_str(",\"graph\":");
+    request.push_str(&text);
+    request.push('}');
+    // One copy of the input at its exact size: what a host that hands the engine a string gives it (no `format!` growth).
     drop(text);
-    settle();
+    stage("request built, text dropped");
     PEAK.store(live() as usize, Relaxed);
     let answer = store.run(id, &request);
     let ok = answer.contains("\"ok\":true");
+    stage("import returned (request and answer still held)");
     drop((answer, request));
+    stage("request and answer dropped");
+    settle();
+    stage("after the allocator gave free pages back");
+    let first = std::cell::Cell::new(true);
     let report = |step: &str| {
         settle();
         let mem: Value = serde_json::from_str(&store.run(id, "{\"op\":\"memory\"}")).unwrap();
         settle();
+        let nodes = mem["nodes"].as_u64().unwrap() as usize;
+        if first.replace(false) {
+            env_line("session", file, nodes, edges);
+        }
         gap(
             step,
             zero,
-            json!({"ok": ok, "memoryTotalBytes": mem["total"], "memoryParts": mem["parts"], "memoryNodes": mem["nodes"],
-            "elements": counts.0 + counts.1, "rssBytes": rss(), "rssDeltaBytes": rss() - rss0, "peakLiveBytes": PEAK.load(Relaxed)}),
+            json!({"ok": ok, "jsonBytes": json_bytes, "limit": limit, "memoryTotalBytes": mem["total"],
+            "memoryParts": mem["parts"], "memoryBreakdown": mem["breakdown"], "memoryNodes": nodes, "edges": edges,
+            "elements": nodes + edges, "rssBytes": rss(), "rssDeltaBytes": rss() - rss0, "peakLiveBytes": PEAK.load(Relaxed),
+            "maxRssBytes": max_rss()}),
         );
     };
     report("structure only: imported with the first layout deferred, no view opened");
-    drop(store.run(id, "{\"op\":\"scene\"}"));
-    report("after the first view (scene)");
-    let read = json!({"op": "neighbourhood", "nodeId": anchor, "hops": 1}).to_string();
-    drop(store.run(id, &read));
-    report("after a neighbourhood read (builds the query index)");
+    if std::env::var("STEPS").map_or(true, |s| s != "import") {
+        drop(store.run(id, "{\"op\":\"scene\"}"));
+        report("after the first view (scene)");
+        let read = json!({"op": "neighbourhood", "nodeId": anchor, "hops": 1}).to_string();
+        drop(store.run(id, &read));
+        report("after a neighbourhood read (builds the query index)");
+    }
     store.close(id);
 }
 

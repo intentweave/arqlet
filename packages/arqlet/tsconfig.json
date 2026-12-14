@@ -14,6 +14,7 @@
     "../engine-client/*.d.ts",
     "../viewer/*.d.ts",
     "../query/index.d.ts",
-    "../node/index.d.ts"
+    "../node/index.d.ts",
+    "scope-typings.check.ts"
   ]
 }

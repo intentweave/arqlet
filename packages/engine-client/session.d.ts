@@ -167,6 +167,28 @@ export interface SessionMemory {
   nodes: number;
   perNode: number;
   /**
+   * Provisional (#766): `total` by what the bytes hold, beside `parts` (not in it). The eleven figures add up to `total` to the
+   * byte. `ids`: the id strings of nodes and edges; `idCopies`: `parentId`, `source` and `target`, which name another element by a
+   * copy of its id; `kindsAndLabels`; `records`: the node and edge structs; `adjacency`: the parent, container and edge-end vectors
+   * of the structure's index; `indexes`: id lookups; `layoutState`: boxes, routes, plans, columns, overview, kept revisions and a
+   * pending layout; `changeLog`; `caches`: the query index and the patch cache; `content`: properties; `other`: ports, buses and
+   * memberships, the scope record and an open batch. Heap bytes as estimated, not RSS: it does not count the allocator's slack, the
+   * import's transient copies or pages the process keeps (`benchmarks/results/memory-breakdown-20261214.md`).
+   */
+  breakdown?: {
+    ids: number;
+    idCopies: number;
+    kindsAndLabels: number;
+    records: number;
+    adjacency: number;
+    indexes: number;
+    layoutState: number;
+    changeLog: number;
+    caches: number;
+    content: number;
+    other: number;
+  };
+  /**
    * Provisional (ADR 0049 section 3): the payload (properties of nodes and edges) of a session that loads it on demand, apart, in the
    * portable model (not the heap; `parts.content` is that and is already in `total`). `budget` and `evicted` (elements evicted since
    * the budget was set) only with a payload budget.
@@ -630,7 +652,10 @@ export interface ScopeStub {
 }
 
 /** Provisional (#448): the scope `openScope` resolves; only `neighbourhood` exists. */
-export interface ScopeSpec {
+/** A scope of `openScope` (ADR 0043): a neighbourhood, a containment subtree or the nodes of some kinds. Other keys are refused. */
+export type ScopeSpec = NeighbourhoodScope | SubtreeScope | LabelsScope;
+
+export interface NeighbourhoodScope {
   kind: 'neighbourhood';
   anchors: string[];
   /** At most 16. */
@@ -639,9 +664,27 @@ export interface ScopeSpec {
   edgeTypes?: string[];
 }
 
+/** Provisional (step 5a): `root` and its containment descendants, to `depth` levels below it (all of them without `depth`; at most 65,536). */
+export interface SubtreeScope {
+  kind: 'subtree';
+  root: string;
+  depth?: number | null;
+}
+
+/**
+ * Provisional (step 5b): the nodes of `kinds` (at least one); with `anchors` (not empty), those within `hops` of them (default 1,
+ * at most 16). A labels scope has no direction or edge types.
+ */
+export interface LabelsScope {
+  kind: 'labels';
+  kinds: string[];
+  anchors?: string[] | null;
+  hops?: number | null;
+}
+
 /** What a demand of the scope operations asks for: the adjacency of `ids`, answered by one block per demand (`referenceBlocks`). */
 export interface ScopeDemand {
-  blocks: Array<{on: 'adjacency'; ids: string[]; direction: 'both'}>;
+  blocks: ScopeDemandBlock[];
   round: number;
   /**
    * Provisional (ADR 0052), with `demand.continuation`: the walk the store can run instead of the blocks (offered in the first round
@@ -654,10 +697,21 @@ export interface ScopeDemand {
 }
 
 /**
+ * One block a demand asks for: the adjacency of `ids` (with `children: true`, a subtree scope, also their certified containment
+ * children), or (a labels scope) the nodes of `kinds`, `limit` at a time, after the last id loaded per kind.
+ */
+export type ScopeDemandBlock =
+  | {on: 'adjacency'; ids: string[]; direction: 'both'; children?: true}
+  | {on: 'kind'; kinds: string[]; limit: number; after?: Record<string, string>};
+
+/** A block as the host's `loadBlocks` answers it: adjacency (with children when asked) or the nodes of some kinds. Opaque to the session. */
+export type ScopeBlock = ScopeAdjacencyBlock | ScopeKindBlock;
+
+/**
  * Provisional (#448): an adjacency block, as the host's `loadBlocks` answers it (ADR 0043 step 1: it certifies itself:
  * `complete`, `counts` for every id, `missing` for what the store does not have). Opaque to the session.
  */
-export interface ScopeBlock {
+export interface ScopeAdjacencyBlock {
   on: 'adjacency';
   ids: string[];
   direction: 'both';
@@ -667,6 +721,21 @@ export interface ScopeBlock {
   edges: unknown[];
   counts: Record<string, {out: number; in: number}>;
   missing: string[];
+  /** Asked with `children: true` (step 5a): the containment children of each id that exists, and their number. */
+  children?: Record<string, string[]>;
+  childCounts?: Record<string, number>;
+}
+
+/** Provisional (step 5b): the nodes of `kinds` (with their ancestors), a page per kind; `more` names the kinds with more to load. */
+export interface ScopeKindBlock {
+  on: 'kind';
+  kinds: string[];
+  revision: number | string;
+  complete: true;
+  nodes: unknown[];
+  kindCounts: Record<string, number>;
+  byKind: Record<string, string[]>;
+  more?: string[];
 }
 
 /** What a host's `loadBlocks(demand)` gives back: blocks, or the answer of `referenceBlocks` (`{ok, blocks}`). */

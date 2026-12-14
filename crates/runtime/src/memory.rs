@@ -74,6 +74,67 @@ pub fn source_graph(g: &arqlet_model::SourceGraph) -> usize {
     source_graph_beside(g, None)
 }
 
+/// Provisional (#766): the heap of a graph by what it holds. `total()` is what `graph` and `source_graph` count.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Split {
+    /// The strings of the nodes' and edges' own ids (with their capacity).
+    pub ids: usize,
+    /// The copies of ids that name another element: `parentId`, `source` and `target`.
+    pub id_copies: usize,
+    /// The kind and label strings of nodes, the kind strings of edges.
+    pub kinds_and_labels: usize,
+    /// The node and edge structs (their lists' capacity, or their chunks and spines).
+    pub records: usize,
+    /// Ports, edge ports, buses and memberships, with their strings.
+    pub other: usize,
+}
+
+impl Split {
+    pub fn total(&self) -> usize {
+        self.ids + self.id_copies + self.kinds_and_labels + self.records + self.other
+    }
+    pub fn add(&mut self, o: Split) {
+        self.ids += o.ids;
+        self.id_copies += o.id_copies;
+        self.kinds_and_labels += o.kinds_and_labels;
+        self.records += o.records;
+        self.other += o.other;
+    }
+}
+
+/// `source_graph_beside` by what it holds (#766).
+pub fn source_graph_split(
+    g: &arqlet_model::SourceGraph,
+    shared: Option<&std::sync::Arc<arqlet_model::Graph>>,
+) -> Split {
+    let mut s = Split::default();
+    for n in g.nodes().iter() {
+        s.ids += n.id.capacity();
+        s.id_copies += opt_string(&n.parent_id);
+        s.kinds_and_labels += n.kind.capacity() + n.label.capacity();
+    }
+    for e in g.edges().iter() {
+        s.ids += e.id.capacity();
+        s.id_copies += e.source.capacity() + opt_string(&e.target);
+        s.kinds_and_labels += e.kind.capacity();
+    }
+    let (node_chunk, edge_chunk) = (
+        arqlet_model::chunked::NODE_CHUNK,
+        arqlet_model::chunked::EDGE_CHUNK,
+    );
+    s.records = g.nodes().chunk_count() * node_chunk * size_of::<arqlet_model::Node>()
+        + g.nodes().spine_bytes()
+        + g.edges().chunk_count() * edge_chunk * size_of::<arqlet_model::Edge>()
+        + g.edges().spine_bytes();
+    s.add(graph_split_beside(g.rest(), None));
+    if let Some(flat) = g.pinned_flat() {
+        if !shared.is_some_and(|x| std::sync::Arc::ptr_eq(x, flat)) {
+            s.add(graph_split_beside(flat, None));
+        }
+    }
+    s
+}
+
 /// The heap of a chunked source graph whose flat form may be `shared` (counted elsewhere): the chunks are always counted (a
 /// flat form made by `SourceGraph::from_arc` is the shared graph, the chunks are a separate copy), the flat form only when it
 /// is not that graph.
@@ -81,60 +142,35 @@ pub fn source_graph_beside(
     g: &arqlet_model::SourceGraph,
     shared: Option<&std::sync::Arc<arqlet_model::Graph>>,
 ) -> usize {
-    let node_strings: usize = g
-        .nodes()
-        .iter()
-        .map(|n| {
-            n.id.capacity() + n.kind.capacity() + n.label.capacity() + opt_string(&n.parent_id)
-        })
-        .sum();
-    let edge_strings: usize = g
-        .edges()
-        .iter()
-        .map(|e| e.id.capacity() + e.kind.capacity() + e.source.capacity() + opt_string(&e.target))
-        .sum();
-    let (node_chunk, edge_chunk) = (
-        arqlet_model::chunked::NODE_CHUNK,
-        arqlet_model::chunked::EDGE_CHUNK,
-    );
-    graph(g.rest())
-        + g.nodes().chunk_count() * node_chunk * size_of::<arqlet_model::Node>()
-        + g.nodes().spine_bytes()
-        + node_strings
-        + g.edges().chunk_count() * edge_chunk * size_of::<arqlet_model::Edge>()
-        + g.edges().spine_bytes()
-        + edge_strings
-        + match g.pinned_flat() {
-            Some(flat) if !shared.is_some_and(|x| std::sync::Arc::ptr_eq(x, flat)) => graph(flat),
-            _ => 0,
-        }
+    source_graph_split(g, shared).total()
 }
 
 /// The heap of a graph that may share its edges with `other` (a structure's view shares the source graph's list, #263):
 /// the shared list is counted with `other`, not again.
 pub fn graph_beside(g: &Graph, other: Option<&Graph>) -> usize {
+    graph_split_beside(g, other).total()
+}
+
+/// `graph_beside` by what it holds (#766).
+pub fn graph_split_beside(g: &Graph, other: Option<&Graph>) -> Split {
     let shared_edges = other.is_some_and(|o| o.edges.ptr_eq(&g.edges));
-    let nodes = g.nodes.capacity() * size_of::<arqlet_model::Node>()
-        + g.nodes
-            .iter()
-            .map(|n| {
-                n.id.capacity() + n.kind.capacity() + n.label.capacity() + opt_string(&n.parent_id)
-            })
-            .sum::<usize>();
-    let edges = if shared_edges {
-        0
-    } else {
-        g.edges.capacity() * size_of::<arqlet_model::Edge>()
-            + g.edges
-                .iter()
-                .map(|e| {
-                    e.id.capacity()
-                        + e.kind.capacity()
-                        + e.source.capacity()
-                        + opt_string(&e.target)
-                })
-                .sum::<usize>()
+    let mut s = Split {
+        records: g.nodes.capacity() * size_of::<arqlet_model::Node>(),
+        ..Split::default()
     };
+    for n in g.nodes.iter() {
+        s.ids += n.id.capacity();
+        s.id_copies += opt_string(&n.parent_id);
+        s.kinds_and_labels += n.kind.capacity() + n.label.capacity();
+    }
+    if !shared_edges {
+        s.records += g.edges.capacity() * size_of::<arqlet_model::Edge>();
+        for e in g.edges.iter() {
+            s.ids += e.id.capacity();
+            s.id_copies += e.source.capacity() + opt_string(&e.target);
+            s.kinds_and_labels += e.kind.capacity();
+        }
+    }
     let ports = g.ports.capacity() * size_of::<arqlet_model::Port>()
         + g.ports
             .iter()
@@ -179,7 +215,8 @@ pub fn graph_beside(g: &Graph, other: Option<&Graph>) -> usize {
                     .sum::<usize>()
         })
         .sum::<usize>();
-    nodes + edges + ports + edge_ports + buses + memberships
+    s.other = ports + edge_ports + buses + memberships;
+    s
 }
 
 /// The heap of an overview's cluster hierarchy (ids, parents, children, edges, weights, links).
@@ -204,6 +241,12 @@ pub fn hierarchy(h: &arqlet_layout::overview::Hierarchy) -> usize {
 /// The heap of a graph's index: the id map (each id copied once more, unless the index keeps the graph instead: then the
 /// table of node positions) and the per-node and per-edge vectors.
 pub fn index(i: &GraphIndex) -> usize {
+    let (table, vectors) = index_split(i);
+    table + vectors
+}
+
+/// `index` in two: the id lookup (`.0`), and the parent, container and edge-end vectors (`.1`, the adjacency of the structure) (#766).
+pub fn index_split(i: &GraphIndex) -> (usize, usize) {
     let ids = match &i.node {
         arqlet_model::NodeLookup::Owned(map) => {
             btree(map.len(), size_of::<String>() + size_of::<usize>())
@@ -211,9 +254,12 @@ pub fn index(i: &GraphIndex) -> usize {
         }
         arqlet_model::NodeLookup::Shared { table, .. } => table.heap_bytes(),
     };
-    ids + i.parent.capacity() * size_of::<Option<usize>>()
-        + i.container.capacity()
-        + i.ends.capacity() * size_of::<(Option<usize>, Option<usize>)>()
+    (
+        ids,
+        i.parent.capacity() * size_of::<Option<usize>>()
+            + i.container.capacity()
+            + i.ends.capacity() * size_of::<(Option<usize>, Option<usize>)>(),
+    )
 }
 
 /// Provisional (#249): the heap of what a patch kept beside a structure: the table of edge ids, the counts per node and per

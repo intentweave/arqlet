@@ -144,6 +144,8 @@ mod local_toggle;
 mod membership_hulls;
 #[path = "memberships.rs"]
 mod memberships;
+#[path = "memory_breakdown.rs"]
+mod memory_breakdown;
 #[path = "memory_release.rs"]
 mod memory_release;
 #[path = "move_gesture.rs"]
