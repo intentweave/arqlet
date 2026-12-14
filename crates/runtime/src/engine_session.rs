@@ -2965,10 +2965,15 @@ impl EngineSession {
                     Some(self.log.sequence),
                     Some(self.content.revision),
                 )?;
+                let ctx = crate::rows::Ctx {
+                    snapshot,
+                    content: &self.content,
+                    sequence: self.log.sequence,
+                };
                 if op == "exportRows" {
-                    crate::rows::export_rows(snapshot, &self.content, v)
+                    crate::rows::export_rows(ctx, v)
                 } else {
-                    crate::rows::diff_rows(snapshot, &self.content, v)
+                    crate::rows::diff_rows(ctx, v)
                 }
             }
             Some("changesSince") => {

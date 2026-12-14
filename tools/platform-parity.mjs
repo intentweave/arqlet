@@ -656,7 +656,7 @@ if (node) {
     // #592: the rows with content hashes (the hash is the same on every platform), a page, its cursor refused after a write,
     // and the rows that differ from a base of one wrong hash and one row the session lacks.
     {op: 'exportRows', limit: 7},
-    {op: 'diffRows', limit: 7, base: {rows: [{kind: 'node', id: mixed.nodes[0].id, hash: '0'.repeat(32)}, {kind: 'edge', id: 'gone', hash: '1'.repeat(32)}]}},
+    {op: 'diffRows', limit: 7, base: {hashVersion: 1, rows: [{kind: 'node', id: mixed.nodes[0].id, hash: '0'.repeat(32)}, {kind: 'edge', id: 'gone', hash: '1'.repeat(32)}]}},
     refusal({op: 'diffRows', base: null, limit: 1, cursor: 'r1.0.0.n.stale'}),
     {op: 'export'},
     {op: 'overview', graph: organic},

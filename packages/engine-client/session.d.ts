@@ -1070,7 +1070,7 @@ export interface Session {
    * row is an add). Rows at or before the cursor are ignored in `base`, so only the rest of it need be sent. An add and a change
    * carry the new `row`; a change also `from`, the hash the base held; a remove carries the base's hash.
    */
-  diffRows(init: RowPageRequest & {base: {rows: RowKey[]; hashVersion?: 1} | null}): Promise<RowPage<RowDiff> | {ok: false; error?: string}>;
+  diffRows(init: RowPageRequest & {base: {rows: RowKey[]; hashVersion: 1} | null}): Promise<RowPage<RowDiff> | {ok: false; error?: string}>;
   /** Provisional (ADR 0023, R2): the change groups after `sequence`, or `resync` when the log no longer has them. */
   changesSince(sequence: number): Promise<{ok: true; sequence: number; changes?: Array<ChangeGroup & {sequence: number}>; resync?: true} | {ok: false; error?: string}>;
   /**

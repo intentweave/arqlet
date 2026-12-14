@@ -63,8 +63,34 @@ struct Page {
     limit: usize,
 }
 
+/// The session as the rows are read from it.
+#[derive(Clone, Copy)]
+pub(crate) struct Ctx<'a> {
+    pub snapshot: &'a Snapshot,
+    pub content: &'a crate::content::Content,
+    /// The change log's sequence: it goes on at every change and at every import and load, so it tells one graph from the next.
+    pub sequence: u64,
+}
+
+impl Ctx<'_> {
+    /// What a cursor is bound to, as text.
+    fn state(&self) -> String {
+        let graph = self.snapshot.whole_graph();
+        format!(
+            "{}.{}.{}.{}.{}",
+            self.snapshot.revision,
+            self.content.revision,
+            self.sequence,
+            graph.nodes.len(),
+            graph.edges.len()
+        )
+    }
+}
+
+const UNKNOWN_CURSOR: &str = "Unknown cursor: not a cursor of this operation";
+
 impl Page {
-    fn read(v: &Value, snapshot: &Snapshot, content_revision: u64) -> Result<Page, String> {
+    fn read(v: &Value, ctx: Ctx) -> Result<Page, String> {
         let limit = match v.get("limit").filter(|l| !l.is_null()) {
             None => DEFAULT_LIMIT,
             Some(l) => match l.as_u64() {
@@ -80,28 +106,31 @@ impl Page {
             None => None,
             Some(c) => {
                 let text = c.as_str().ok_or("cursor must be a string")?;
-                let mut parts = text.splitn(5, '.');
-                let (Some("r1"), Some(rev), Some(content), Some(kind), Some(id)) = (
-                    parts.next(),
-                    parts.next(),
-                    parts.next(),
-                    parts.next(),
-                    parts.next(),
-                ) else {
-                    return Err("Unknown cursor: not a cursor of this operation".into());
-                };
-                let rank = match kind {
+                // r2 . revision . content . sequence . nodes . edges . n|e . hash|- . id
+                let parts: Vec<&str> = text.splitn(9, '.').collect();
+                if parts.len() != 9 || parts[0] != "r2" {
+                    return Err(UNKNOWN_CURSOR.into());
+                }
+                let rank = match parts[6] {
                     "n" => 0,
                     "e" => 1,
-                    _ => return Err("Unknown cursor: not a cursor of this operation".into()),
+                    _ => return Err(UNKNOWN_CURSOR.into()),
                 };
-                if rev.parse::<u64>().ok() != Some(snapshot.revision)
-                    || content.parse::<u64>().ok() != Some(content_revision)
-                {
+                let (bound, hash, id) = (parts[1..6].join("."), parts[7], parts[8]);
+                if bound != ctx.state() {
                     return Err(format!(
-                        "Stale cursor: it was made at revision {rev}, content {content}; the session is at revision {}, content {content_revision}",
-                        snapshot.revision
+                        "Stale cursor: it was made at state {bound} (revision, content, sequence, nodes, edges); the session is at {}",
+                        ctx.state()
                     ));
+                }
+                // The row it stands after is still there as it was (or still not there, for a removed row).
+                let now = items(ctx.snapshot)
+                    .find(|i| i.key() == (rank, id))
+                    .map(|i| hash_of(i, ctx.content));
+                if now.as_deref().unwrap_or("-") != hash {
+                    return Err(
+                        "Stale cursor: the row it stands after is not as it was (another session or graph)".into(),
+                    );
                 }
                 Some((rank, id.to_string()))
             }
@@ -116,11 +145,13 @@ impl Page {
     }
 }
 
-fn cursor_of(snapshot: &Snapshot, content_revision: u64, key: (u8, &str)) -> String {
+/// The cursor after the row `key` whose hash in the head is `hash` (`None`: it is not in the head, a removal).
+fn cursor_of(ctx: Ctx, key: (u8, &str), hash: Option<&str>) -> String {
     format!(
-        "r1.{}.{content_revision}.{}.{}",
-        snapshot.revision,
+        "r2.{}.{}.{}.{}",
+        ctx.state(),
         if key.0 == 0 { "n" } else { "e" },
+        hash.unwrap_or("-"),
         key.1
     )
 }
@@ -196,37 +227,29 @@ fn page_items<'a>(snapshot: &'a Snapshot, page: &Page) -> Vec<Item<'a>> {
     found
 }
 
-fn answer(
-    snapshot: &Snapshot,
-    content_revision: u64,
-    rows: Vec<Value>,
-    next: Option<String>,
-) -> Value {
-    json!({"ok": true, "hashVersion": HASH_VERSION, "revision": snapshot.revision,
-        "contentRevision": content_revision, "rows": rows, "next": next})
+fn answer(ctx: Ctx, rows: Vec<Value>, next: Option<String>) -> Value {
+    json!({"ok": true, "hashVersion": HASH_VERSION, "revision": ctx.snapshot.revision,
+        "contentRevision": ctx.content.revision, "rows": rows, "next": next})
 }
 
 /// `exportRows`.
-pub(crate) fn export_rows(
-    snapshot: &Snapshot,
-    content: &crate::content::Content,
-    v: &Value,
-) -> Result<Value, String> {
-    let page = Page::read(v, snapshot, content.revision)?;
+pub(crate) fn export_rows(ctx: Ctx, v: &Value) -> Result<Value, String> {
+    let (snapshot, content) = (ctx.snapshot, ctx.content);
+    let page = Page::read(v, ctx)?;
     let mut found = page_items(snapshot, &page);
     let more = found.len() > page.limit;
     found.truncate(page.limit);
     let next = more
         .then(|| found.last())
         .flatten()
-        .map(|i| cursor_of(snapshot, content.revision, i.key()));
+        .map(|i| cursor_of(ctx, i.key(), Some(&hash_of(*i, content))));
     let rows = found
         .iter()
         .map(|i| {
             json!({"kind": kind_name(i.rank()), "id": i.id(), "hash": hash_of(*i, content), "row": row_of(*i, content)})
         })
         .collect();
-    Ok(answer(snapshot, content.revision, rows, next))
+    Ok(answer(ctx, rows, next))
 }
 
 /// The base of `diffRows`: the rows the host holds, by key, after the page's start.
@@ -235,11 +258,14 @@ fn read_base(v: &Value, page: &Page) -> Result<BTreeMap<(u8, Vec<u8>), String>, 
     let Some(b) = v.get("base").filter(|b| !b.is_null()) else {
         return Ok(base);
     };
-    if let Some(version) = b.get("hashVersion").filter(|x| !x.is_null()) {
-        if version.as_u64() != Some(u64::from(HASH_VERSION)) {
+    // Required: a base of hashes of another version would show every row as changed.
+    match b.get("hashVersion").and_then(Value::as_u64) {
+        Some(v) if v == u64::from(HASH_VERSION) => {}
+        other => {
             return Err(format!(
-                "Unsupported hashVersion {version}: this engine writes {HASH_VERSION}; rewrite the hashes from an export"
-            ));
+                "Unsupported hashVersion {}: base needs hashVersion {HASH_VERSION}; rewrite the hashes from an export",
+                other.map_or("(missing)".to_string(), |v| v.to_string())
+            ))
         }
     }
     let rows = b
@@ -260,6 +286,13 @@ fn read_base(v: &Value, page: &Page) -> Result<BTreeMap<(u8, Vec<u8>), String>, 
             .get("hash")
             .and_then(Value::as_str)
             .ok_or("a base row needs a hash")?;
+        // The form an export writes: the engine compares text, so a hash in another case would be a false change.
+        if hash.len() != 32 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(format!(
+                "base row hash must be 32 lowercase hex digits: {} {id}",
+                kind_name(rank)
+            ));
+        }
         if !page.passes((rank, id)) {
             continue;
         }
@@ -274,19 +307,16 @@ fn read_base(v: &Value, page: &Page) -> Result<BTreeMap<(u8, Vec<u8>), String>, 
 }
 
 /// `diffRows`.
-pub(crate) fn diff_rows(
-    snapshot: &Snapshot,
-    content: &crate::content::Content,
-    v: &Value,
-) -> Result<Value, String> {
-    let page = Page::read(v, snapshot, content.revision)?;
+pub(crate) fn diff_rows(ctx: Ctx, v: &Value) -> Result<Value, String> {
+    let (snapshot, content) = (ctx.snapshot, ctx.content);
+    let page = Page::read(v, ctx)?;
     let base = read_base(v, &page)?;
     let mut head: Vec<Item> = items(snapshot).filter(|i| page.passes(i.key())).collect();
     head.sort_unstable_by(|a, b| cmp_key(a.key(), b.key()));
     let mut head = head.into_iter().peekable();
     let mut base = base.into_iter().peekable();
     // The next differing row, in id order, as (key, row).
-    let mut next_row = || -> Option<((u8, String), Value)> {
+    let mut next_row = || -> Option<((u8, String), Option<String>, Value)> {
         loop {
             let order = match (head.peek(), base.peek()) {
                 (None, None) => return None,
@@ -299,10 +329,12 @@ pub(crate) fn diff_rows(
             match order {
                 Ordering::Less => {
                     let item = head.next()?;
+                    let hash = hash_of(item, content);
                     return Some((
                         (item.rank(), item.id().to_string()),
+                        Some(hash.clone()),
                         json!({"op": "add", "kind": kind_name(item.rank()), "id": item.id(),
-                            "hash": hash_of(item, content), "row": row_of(item, content)}),
+                            "hash": hash, "row": row_of(item, content)}),
                     ));
                 }
                 Ordering::Greater => {
@@ -310,6 +342,7 @@ pub(crate) fn diff_rows(
                     let id = String::from_utf8(id).unwrap_or_default();
                     return Some((
                         (rank, id.clone()),
+                        None,
                         json!({"op": "remove", "kind": kind_name(rank), "id": id, "hash": hash}),
                     ));
                 }
@@ -320,6 +353,7 @@ pub(crate) fn diff_rows(
                     if hash != old {
                         return Some((
                             (item.rank(), item.id().to_string()),
+                            Some(hash.clone()),
                             json!({"op": "change", "kind": kind_name(item.rank()), "id": item.id(),
                                 "hash": hash, "from": old, "row": row_of(item, content)}),
                         ));
@@ -331,14 +365,14 @@ pub(crate) fn diff_rows(
     let mut rows = Vec::new();
     let mut last = None;
     while rows.len() < page.limit {
-        let Some((key, row)) = next_row() else {
-            return Ok(answer(snapshot, content.revision, rows, None));
+        let Some((key, hash, row)) = next_row() else {
+            return Ok(answer(ctx, rows, None));
         };
-        last = Some(key);
+        last = Some((key, hash));
         rows.push(row);
     }
     let next = next_row()
         .and(last)
-        .map(|(rank, id)| cursor_of(snapshot, content.revision, (rank, &id)));
-    Ok(answer(snapshot, content.revision, rows, next))
+        .map(|((rank, id), hash)| cursor_of(ctx, (rank, &id), hash.as_deref()));
+    Ok(answer(ctx, rows, next))
 }

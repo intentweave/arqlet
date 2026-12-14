@@ -28,7 +28,7 @@ fn revision_a() -> Value {
             node("Z", "fn", "upper", None), node("\u{1f600}", "fn", "astral", None)],
         "edges": [edge("e1", "a", "b"), edge("e2", "b", "c"), edge("e3", "c", "a"), edge("loop", "a", "a"),
             edge("par1", "b", "c"), edge("par2", "b", "c"), weighted, json!({"id": "dangling", "kind": "calls", "source": "a", "target": null})]},
-        "payload": {"nodes": {"a": {"owner": "ann", "loc": 12, "ratio": 0.5, "tags": ["x", "y"], "meta": {"z": null, "b": true}},
+        "payload": {"nodes": {"a": {"owner": "ann", "loc": 12, "ratio": 0.5, "big": 1e21, "tiny": 1e-7, "edge": 1.5e300, "whole": 1000.0, "tags": ["x", "y"], "meta": {"z": null, "b": true}},
             "c": {"owner": "bob"}, "\u{e9}": {"name": "caf\u{e9}"}}, "edges": {"e1": {"n": 3}, "par2": {"note": "second"}}}})
 }
 
@@ -132,7 +132,7 @@ fn oracle(args: &[&Value]) -> Vec<Value> {
 }
 
 fn base_of(rows: &[Value]) -> Value {
-    json!({"rows": rows})
+    json!({"hashVersion": 1, "rows": rows})
 }
 
 #[test]
@@ -328,10 +328,33 @@ fn refusals() {
         "hashVersion",
     );
     refused(
-        s.run_value(&json!({"op": "diffRows", "base": [1]})),
+        s.run_value(&json!({"op": "diffRows", "base": {"hashVersion": 1}})),
         "base must be",
     );
-    refused(s.run_value(&json!({"op": "diffRows", "base": {"rows": [{"kind": "tree", "id": "a", "hash": "x"}]}})), "kind");
+    // hashVersion is required, whatever the rows are
+    refused(
+        s.run_value(&json!({"op": "diffRows", "base": {"rows": []}})),
+        "(missing)",
+    );
+    refused(
+        s.run_value(&json!({"op": "diffRows", "base": [1]})),
+        "hashVersion",
+    );
+    refused(s.run_value(&json!({"op": "diffRows", "base": {"hashVersion": 1, "rows": [{"kind": "tree", "id": "a", "hash": "0".repeat(32)}]}})), "kind");
+    // a hash is exactly 32 lowercase hex digits
+    for bad in [
+        "x",
+        "",
+        &"A".repeat(32),
+        &"0".repeat(31),
+        &"0".repeat(33),
+        &"g".repeat(32),
+    ] {
+        refused(
+            s.run_value(&json!({"op": "diffRows", "base": {"hashVersion": 1, "rows": [{"kind": "node", "id": "a", "hash": bad}]}})),
+            "32 lowercase hex",
+        );
+    }
     let mut twice = base.clone();
     twice.push(base[0].clone());
     refused(
@@ -383,4 +406,48 @@ fn rows_follow_the_session_through_changes() {
         ]
         .map(|(o, k, i)| (o.to_string(), k.to_string(), i.to_string()))
     );
+}
+
+/// A cursor is bound to the graph it was made on: an import or a load starts the revision numbers again, and another session
+/// can be at the same numbers.
+#[test]
+fn a_cursor_does_not_outlive_its_graph() {
+    let rev = |ids: &[&str]| json!({"graph": {"nodes": ids.iter().map(|i| node(i, "k", i, None)).collect::<Vec<_>>(), "edges": []}});
+    let mut s = session(&rev(&["a", "b", "c", "d"]));
+    let cursor = ok(s.run_value(&json!({"op": "exportRows", "limit": 2})))["next"].clone();
+    // the same session, importing another graph in which the cursor's row is unchanged
+    ok(s.run_value(&json!({"op": "import", "graph": rev(&["a", "b", "bb", "c", "x"])["graph"], "limit": 100, "scene": false})));
+    refused(
+        s.run_value(&json!({"op": "exportRows", "cursor": cursor})),
+        "Stale cursor",
+    );
+    refused(
+        s.run_value(&json!({"op": "diffRows", "cursor": cursor, "base": null})),
+        "Stale cursor",
+    );
+    // the same, again and again (the sequence goes on at every import)
+    let cursor = ok(s.run_value(&json!({"op": "exportRows", "limit": 2})))["next"].clone();
+    ok(s.run_value(&json!({"op": "import", "graph": rev(&["a", "b", "bb", "c", "x"])["graph"], "limit": 100, "scene": false})));
+    refused(
+        s.run_value(&json!({"op": "exportRows", "cursor": cursor})),
+        "Stale cursor",
+    );
+    // a load of a snapshot (of the same graph, at the same numbers)
+    let cursor = ok(s.run_value(&json!({"op": "exportRows", "limit": 2})))["next"].clone();
+    let snapshot = ok(s.run_value(&json!({"op": "export"})))["snapshot"].clone();
+    ok(s.run_value(&json!({"op": "load", "snapshot": snapshot})));
+    refused(
+        s.run_value(&json!({"op": "exportRows", "cursor": cursor})),
+        "Stale cursor",
+    );
+    // another session at the same counters, with another graph
+    let cursor = ok(s.run_value(&json!({"op": "exportRows", "limit": 2})))["next"].clone();
+    let mut other = session(&rev(&["a", "b", "c", "d", "e"]));
+    refused(
+        other.run_value(&json!({"op": "exportRows", "cursor": cursor})),
+        "Stale cursor",
+    );
+    // a cursor still works on its own session after nothing changed
+    let page = ok(s.run_value(&json!({"op": "exportRows", "limit": 2})));
+    ok(s.run_value(&json!({"op": "exportRows", "cursor": page["next"]})));
 }

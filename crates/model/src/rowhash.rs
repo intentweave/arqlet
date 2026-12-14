@@ -3,8 +3,8 @@
 //! `HASH_VERSION` 1: the first 128 bits of SHA-256 over a canonical encoding. A record is a tag byte (`1` node, `2` edge) and its
 //! fields in a fixed order. A string is its UTF-8 byte length as a `u64` little endian and the bytes; an optional field is `0x00`
 //! (absent) or `0x01` and the value; `weight` is four bytes little endian. The payload (the properties) is absent when the element
-//! has none, otherwise canonical JSON as a string: keys sorted bytewise, no whitespace, an integer as its decimal digits and any
-//! other number as `serde_json` writes it (a float with an integer value stays a float, `1.0` and `1` differ). The hash covers
+//! has none, otherwise canonical JSON as a string: keys sorted bytewise, no whitespace, an integer that fits `i64` or `u64` as its
+//! decimal digits and any other number as `float_text` writes it (a float with an integer value stays a float, `1.0` and `1` differ). The hash covers
 //! kind, label, parent, shape, ends, weight and properties, not layout geometry. A change of the encoding is a new version.
 use crate::{Edge, Node, NodeShape};
 use serde_json::Value;
@@ -137,13 +137,41 @@ fn json_string(out: &mut String, s: &str) {
     out.push('"');
 }
 
+/// The canonical text of a float (`HASH_VERSION` 1), the same in every language: the shortest digits that read back as the same
+/// `f64`, written in plain decimal when the decimal exponent `x` (of `d.ddd` times ten to the `x`) is from -4 to 15, with at
+/// least one digit after the point (`1000.0`, `0.0001`, `-0.0`); otherwise as `d[.ddd]e<x>` with no `+` and no padding (`1e21`,
+/// `1e-7`, `1.5e300`). An integer that fits `i64` or `u64` is not a float: it is its decimal digits.
+pub fn float_text(f: f64) -> String {
+    let sci = format!("{:e}", f.abs());
+    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let sign = if f.is_sign_negative() { "-" } else { "" };
+    if !(-4..16).contains(&exp) {
+        return format!("{sign}{mantissa}e{exp}");
+    }
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let body = if exp >= 0 {
+        let at = exp as usize + 1;
+        let int = format!("{digits:0<at$}");
+        let (int, frac) = int.split_at(at);
+        format!("{int}.{}", if frac.is_empty() { "0" } else { frac })
+    } else {
+        format!("0.{}{digits}", "0".repeat((-exp - 1) as usize))
+    };
+    format!("{sign}{body}")
+}
+
 /// Canonical JSON of a value: keys sorted bytewise, no whitespace, only `"`, `\`, `\n`, `\r`, `\t`, `\b`, `\f` and the other control
 /// characters (as `\u00xx`) escaped.
 pub fn canonical_json(v: &Value, out: &mut String) {
     match v {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+            (Some(i), _) => out.push_str(&i.to_string()),
+            (_, Some(u)) => out.push_str(&u.to_string()),
+            _ => out.push_str(&float_text(n.as_f64().unwrap_or(0.0))),
+        },
         Value::String(s) => json_string(out, s),
         Value::Array(a) => {
             out.push('[');
@@ -250,6 +278,31 @@ mod tests {
             )),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
+        // the padding's edges: 55 bytes fit one block, 56 need two, 63 and 64, and 119 (two blocks, 120 would add a third)
+        for (n, want) in [
+            (
+                55,
+                "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+            ),
+            (
+                56,
+                "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
+            ),
+            (
+                63,
+                "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34",
+            ),
+            (
+                64,
+                "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+            ),
+            (
+                119,
+                "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb",
+            ),
+        ] {
+            assert_eq!(hex(sha256(&vec![b'a'; n])), want, "{n} bytes");
+        }
         assert_eq!(
             hex(sha256(&vec![b'a'; 1_000_000])),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
@@ -310,6 +363,67 @@ mod tests {
         assert_eq!(
             node_hash(&node(None), Some(&p)),
             "922b762db8f84e42e52476c60800288e"
+        );
+    }
+
+    /// Pinned and equal to the oracle's: floats with exponents, an integer-valued float, a negative integer.
+    #[test]
+    fn a_hash_with_exponent_floats_is_pinned() {
+        let p: BTreeMap<String, Value> = [
+            ("big", json!(1e21)),
+            ("tiny", json!(1e-7)),
+            ("edge", json!(1.5e300)),
+            ("whole", json!(1000.0)),
+            ("neg", json!(-2.5e-10)),
+            ("i", json!(-3)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        assert_eq!(
+            node_hash(&node(None), Some(&p)),
+            "8eb4858845f8f8cf6fe55ac8de54314d"
+        );
+    }
+
+    #[test]
+    fn floats_have_one_canonical_text() {
+        for (f, want) in [
+            (1e21, "1e21"),
+            (1e-7, "1e-7"),
+            (1e16, "1e16"),
+            (1e15, "1000000000000000.0"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-5"),
+            (1.5, "1.5"),
+            (-0.0, "-0.0"),
+            (0.0, "0.0"),
+            (1000.0, "1000.0"),
+            (123456.789, "123456.789"),
+            (-2.5e-10, "-2.5e-10"),
+            (5e-324, "5e-324"),
+            (f64::MAX, "1.7976931348623157e308"),
+            (0.1, "0.1"),
+            (12345678901234567.0, "1.2345678901234568e16"),
+            (0.30000000000000004, "0.30000000000000004"),
+        ] {
+            assert_eq!(float_text(f), want);
+        }
+        let mut out = String::new();
+        canonical_json(
+            &json!([
+                1,
+                1.0,
+                1e21,
+                1e-7,
+                18446744073709551615u64,
+                -9223372036854775808i64
+            ]),
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            "[1,1.0,1e21,1e-7,18446744073709551615,-9223372036854775808]"
         );
     }
 

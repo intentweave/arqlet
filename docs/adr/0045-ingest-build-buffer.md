@@ -215,7 +215,10 @@ and a stable content hash.
   - Graph-level data a revision carries (default direction, per-node direction constraints, buses): one graph record per revision,
     hashed the same way, the empty record when there is none. Whether it belongs to the diff at all is open question 14.
   - Payload: canonical JSON, keys sorted bytewise, no whitespace. **Numbers:** an integer that fits `i64` or `u64` is its decimal
-    digits; any other number is a float written by the engine's own shortest round-trip formatter; a float with an integer value
+    digits; any other number is a float in the **canonical float text** (`rowhash::float_text`, pinned vectors in its tests and in
+    `tools/row-diff-oracle.py`): the shortest digits that read back as the same `f64`, plain decimal when the decimal exponent is
+    from -4 to 15 with at least one digit after the point (`1000.0`, `0.0001`), otherwise `d[.ddd]e<x>` with no `+` and no padding
+    (`1e21`, `1e-7`, `1.5e300`; neither Python's `1e+21` and `1e-07` nor `serde_json`'s plain form); a float with an integer value
     stays a float (`1.0` and `1` differ, as `Value` keeps them apart), `-0` (integer, which is `0`) and `-0.0` (a float, distinct from
     `0.0`) are kept as parsed, and an integer beyond `i64` and `u64` in the input is refused at append (`serde_json` would turn it
     into a float silently). Strings are UTF-8 under one fixed escape rule.
@@ -766,7 +769,7 @@ of I2 for node and edge rows with properties). Differences from the design above
 - The **base is always sent by the host** (`{kind, id, hash}` rows, any order, rows at or before the cursor ignored); no revision is
   held (`hold`, `release`) and there is no `diffAgainstHashes` order check, because the engine sorts the base itself. A duplicate
   base row is refused.
-- The cursor binds the session's revision and content revision (`Stale cursor`), not a content key (I4 is not built).
+- The cursor (`r2`) binds the session's revision, content revision, change-log sequence (it moves at every import and load, which start the revision numbers again), the numbers of nodes and edges, and the hash the row it stands after has now (`Stale cursor` otherwise, also from another session), not a content key (I4 is not built). A `base` needs `hashVersion: 1`, and each hash is 32 lowercase hex digits (anything else is refused, never normalised).
 - Memberships and graph-level data are not in the rows (open question 14); unresolved edges are not either, since the session's
   source graph omits them.
 - Each page scans the graph (a partial selection, `O(n)` per page, `O(page)` answer); no measurement exists, so no claim is made.

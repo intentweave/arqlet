@@ -8,11 +8,13 @@ It shares no code with the engine: SHA-256 comes from hashlib, the canonical enc
     row-diff-oracle.py diff BASE.json REVISION.json    rows [{op, kind, id, hash}] (and `from` for a change) in id order
 
 A revision file is {"graph": {nodes, edges}, "payload": {"nodes": {id: {...}}, "edges": {id: {...}}}} (payload optional).
-Edges whose source or target is not a node are left out, as an import leaves unresolved edges out. Floats in the
-properties must be ones that Python and the engine write alike (no exponent).
+Edges whose source or target is not a node are left out, as an import leaves unresolved edges out. Floats are written in the
+canonical form `float_text` below (the same as `rowhash::float_text`).
 """
+import decimal
 import hashlib
 import json
+import math
 import struct
 import sys
 
@@ -26,8 +28,41 @@ def opt(text):
     return b"\x00" if text is None else b"\x01" + s(text)
 
 
+def float_text(f):
+    """The canonical float text of hashVersion 1: shortest round-trip digits, plain decimal for decimal exponents -4..15 (at
+    least one digit after the point), otherwise d[.ddd]e<x> with no plus sign and no padding."""
+    sign = "-" if math.copysign(1.0, f) < 0 else ""
+    sign_, digits, exp = decimal.Decimal(repr(abs(f))).as_tuple()
+    digits = "".join(map(str, digits)).rstrip("0") or "0"
+    # exponent of d.ddd x 10^x
+    x = exp + len("".join(map(str, decimal.Decimal(repr(abs(f))).as_tuple().digits))) - 1
+    if f == 0:
+        x = 0
+    if x < -4 or x >= 16:
+        return sign + digits[0] + ("." + digits[1:] if len(digits) > 1 else "") + "e" + str(x)
+    if x >= 0:
+        body = digits.ljust(x + 1, "0")
+        return sign + body[: x + 1] + "." + (body[x + 1 :] or "0")
+    return sign + "0." + "0" * (-x - 1) + digits
+
+
 def canonical(v):
-    return json.dumps(v, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    if v is None:
+        return "null"
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        return float_text(v)
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, list):
+        return "[" + ",".join(canonical(x) for x in v) + "]"
+    keys = sorted(v, key=lambda k: k.encode("utf-8"))
+    return "{" + ",".join(json.dumps(k, ensure_ascii=False) + ":" + canonical(v[k]) for k in keys) + "}"
 
 
 def payload(props):
