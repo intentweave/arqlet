@@ -1568,13 +1568,20 @@ pub fn row_bounds(node: &Rect, rows: &[Row]) -> Vec<(String, Rect)> {
         })
         .collect()
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EdgePorts {
     pub edge_id: String,
     pub source_port: Option<String>,
     pub target_port: Option<String>,
+    /// Provisional (#769, only in a projected view, never in a source graph): the ports of the nodes inside a collapsed
+    /// container that this edge's source end stands for, when the view moved the end to the container.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_stands_for: Vec<String>,
+    /// As `source_stands_for`, for the target end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_stands_for: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -1587,6 +1594,10 @@ pub struct ResolvedPort {
     pub side: PortSide,
     pub position: Point,
     pub explicit: bool,
+    /// Provisional (#769): the ports of members that a collapsed container's port stands for (the member ports the
+    /// lifted edge was bound to). Empty, and then omitted, for an end that the view did not move.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stands_for: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

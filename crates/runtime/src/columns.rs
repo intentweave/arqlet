@@ -746,6 +746,7 @@ mod tests {
                 side,
                 position: Point { x: 50.5, y: 40.25 },
                 explicit,
+                stands_for: Vec::new(),
             };
         Scene {
             schema_version: 1,

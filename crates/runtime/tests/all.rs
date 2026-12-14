@@ -26,8 +26,11 @@ mod change_log;
 mod channels_by_demand;
 #[path = "circle_containers.rs"]
 mod circle_containers;
+#[path = "collapsed_host_ports.rs"]
+mod collapsed_host_ports;
 #[path = "columnar_payload_bench.rs"]
 mod columnar_payload_bench;
+
 #[path = "community_algorithm.rs"]
 mod community_algorithm;
 #[path = "community_groups.rs"]

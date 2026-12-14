@@ -170,11 +170,13 @@ pub(crate) fn expand(
                     edge_id: format!("{}{IN_SUFFIX}", p.edge_id),
                     source_port: p.source_port.clone(),
                     target_port: None,
+                    ..Default::default()
                 },
                 EdgePorts {
                     edge_id: format!("{}{OUT_SUFFIX}", p.edge_id),
                     source_port: None,
                     target_port: p.target_port.clone(),
+                    ..Default::default()
                 },
             ],
         })

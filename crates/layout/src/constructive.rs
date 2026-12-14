@@ -4074,6 +4074,7 @@ mod tests {
             side,
             position: Point { x, y },
             explicit: false,
+            stands_for: Vec::new(),
         };
         vec![
             port(
@@ -4258,6 +4259,7 @@ mod tests {
                 side: PortSide::Bottom,
                 position: Point { x: 20., y: 40. },
                 explicit: false,
+                stands_for: Vec::new(),
             },
             ResolvedPort {
                 id: "e:target".into(),
@@ -4267,6 +4269,7 @@ mod tests {
                 side: PortSide::Top,
                 position: Point { x: 20., y: 100. },
                 explicit: false,
+                stands_for: Vec::new(),
             },
         ];
         // Without an orientation the free area has no flow, so the edge is delegated.
@@ -4535,6 +4538,7 @@ mod lead_tests {
             side,
             position: Point { x, y },
             explicit: true,
+            stands_for: Vec::new(),
         };
         let other = Point { x: 400., y: 300. };
         let (lead, at) = port_lead(

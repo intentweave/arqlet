@@ -107,6 +107,24 @@ pub fn project_indexed(
         .collect();
     if !source.edge_ports.is_empty() {
         let (old_edges, new_edges) = (first_by_id(&source.edges), first_by_id(&graph.edges));
+        let feeds = feeds(source, index, &shown);
+        let on_node: BTreeMap<&str, &str> = source
+            .ports
+            .iter()
+            .map(|p| (p.id.as_str(), p.node_id.as_str()))
+            .collect();
+        // The port of the container that an end moved to it keeps (#769): the one that feeds the member port the end was
+        // bound to, when it is the container's own. The member port is named either way.
+        let moved = |port: &Option<String>, container: &str| -> (Option<String>, Vec<String>) {
+            let Some(member) = port else {
+                return (None, Vec::new());
+            };
+            let kept = feeds
+                .get(member.as_str())
+                .filter(|q| on_node.get(*q) == Some(&container))
+                .map(|q| (*q).to_string());
+            (kept, vec![member.clone()])
+        };
         graph.edge_ports = source
             .edge_ports
             .iter()
@@ -115,10 +133,12 @@ pub fn project_indexed(
                 let new = *new_edges.get(b.edge_id.as_str())?;
                 let mut binding = b.clone();
                 if old.source != new.source {
-                    binding.source_port = None;
+                    (binding.source_port, binding.source_stands_for) =
+                        moved(&b.source_port, &new.source);
                 }
                 if old.target != new.target {
-                    binding.target_port = None;
+                    (binding.target_port, binding.target_stands_for) =
+                        moved(&b.target_port, new.target.as_deref().unwrap_or_default());
                 }
                 Some(binding)
             })
@@ -126,6 +146,37 @@ pub fn project_indexed(
     }
     validate(&graph)?;
     Ok(graph)
+}
+
+/// Provisional (#769): which port of a visible container feeds a port of a node it hides. An edge between the container
+/// (bound to one of its ports) and a node inside it (bound to one of its ports) joins the two; the first such edge, in
+/// the graph's order, decides for a member port. Keyed by the member port.
+fn feeds<'a>(source: &'a Graph, index: &GraphIndex, shown: &[usize]) -> BTreeMap<&'a str, &'a str> {
+    let by_edge: BTreeMap<&str, &EdgePorts> = source
+        .edge_ports
+        .iter()
+        .map(|b| (b.edge_id.as_str(), b))
+        .collect();
+    let mut feeds = BTreeMap::new();
+    for (e, &(s, t)) in source.edges.iter().zip(&index.ends) {
+        let (Some(s), Some(t), Some(b)) = (s, t, by_edge.get(e.id.as_str())) else {
+            continue;
+        };
+        for (outer, inner, outer_port, inner_port) in [
+            (s, t, &b.source_port, &b.target_port),
+            (t, s, &b.target_port, &b.source_port),
+        ] {
+            if let (true, true, Some(q), Some(p)) = (
+                outer != inner,
+                shown[inner] == outer && shown[outer] == outer,
+                outer_port,
+                inner_port,
+            ) {
+                feeds.entry(p.as_str()).or_insert(q.as_str());
+            }
+        }
+    }
+    feeds
 }
 
 /// The projection's graph without edges: the visible nodes only, in their order, and what is carried unchanged.
@@ -357,6 +408,7 @@ pub fn merge_aggregated_pairs(
     let mut representative: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut weights: BTreeMap<String, AggregateWeight> = BTreeMap::new();
     let mut endpoints: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut stands: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
     let mut at = 0;
     projected.edges.retain(|e| {
         at += 1;
@@ -393,10 +445,48 @@ pub fn merge_aggregated_pairs(
                 } else {
                     weight.backward = weight.backward.saturating_add(e.count());
                 }
+                // Provisional (#769): the representative's ends also stand for the member ports of the merged edge's ends.
+                if let Some(merged) = projected.edge_ports.iter().find(|b| b.edge_id == e.id) {
+                    let (from, to) = (
+                        merged.source_stands_for.clone(),
+                        merged.target_stands_for.clone(),
+                    );
+                    let (from, to) = if same { (from, to) } else { (to, from) };
+                    if !from.is_empty() || !to.is_empty() {
+                        stands.push((first.clone(), from, to));
+                    }
+                }
                 false
             }
         }
     });
+    for (representative, from, to) in stands {
+        let at = match projected
+            .edge_ports
+            .iter()
+            .position(|b| b.edge_id == representative)
+        {
+            Some(at) => at,
+            None => {
+                projected.edge_ports.push(EdgePorts {
+                    edge_id: representative,
+                    ..Default::default()
+                });
+                projected.edge_ports.len() - 1
+            }
+        };
+        let binding = &mut projected.edge_ports[at];
+        for (list, more) in [
+            (&mut binding.source_stands_for, from),
+            (&mut binding.target_stands_for, to),
+        ] {
+            for port in more {
+                if !list.contains(&port) {
+                    list.push(port);
+                }
+            }
+        }
+    }
     let kept: BTreeSet<&str> = projected.edges.iter().map(|e| e.id.as_str()).collect();
     let bindings: Vec<_> = projected
         .edge_ports
@@ -1108,11 +1198,13 @@ mod indexed_tests {
                 let old = source.edges.iter().find(|e| e.id == b.edge_id)?;
                 let new = graph.edges.iter().find(|e| e.id == b.edge_id)?;
                 let mut binding = b.clone();
+                // No container port feeds a member port in this graph: a moved end has an automatic port, and names the
+                // member port it stood on (#769).
                 if old.source != new.source {
-                    binding.source_port = None;
+                    binding.source_stands_for = binding.source_port.take().into_iter().collect();
                 }
                 if old.target != new.target {
-                    binding.target_port = None;
+                    binding.target_stands_for = binding.target_port.take().into_iter().collect();
                 }
                 Some(binding)
             })

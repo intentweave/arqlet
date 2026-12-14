@@ -435,6 +435,7 @@ fn resolved(edge: &str, node: &str, endpoint: &str, at: &Point, rect: &Rect) -> 
         side,
         position: at.clone(),
         explicit: false,
+        stands_for: Vec::new(),
     }
 }
 
@@ -557,6 +558,7 @@ pub(crate) fn with_ports(
                     edge_id: edge.clone(),
                     source_port: None,
                     target_port: None,
+                    ..Default::default()
                 });
             if *endpoint == "source" {
                 entry.source_port = Some(id);
