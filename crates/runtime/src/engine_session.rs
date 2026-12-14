@@ -2954,6 +2954,23 @@ impl EngineSession {
             // Provisional (#294): the deferred layout, made now (`compute: false`: only the state); the session mode.
             Some("layout") => self.layout(v, with_scene),
             Some("layoutMode") => self.layout_mode(v),
+            // Provisional (#592, ADR 0045 I2): the rows of the source graph with content hashes, paged; and the rows that differ
+            // from the base the host holds.
+            Some(op @ ("exportRows" | "diffRows")) => {
+                let snapshot = self.current()?;
+                crate::rows::readable(snapshot, &self.content, self.partial.is_some())?;
+                crate::diff::check_expected(
+                    v,
+                    snapshot,
+                    Some(self.log.sequence),
+                    Some(self.content.revision),
+                )?;
+                if op == "exportRows" {
+                    crate::rows::export_rows(snapshot, &self.content, v)
+                } else {
+                    crate::rows::diff_rows(snapshot, &self.content, v)
+                }
+            }
             Some("changesSince") => {
                 let since = v["sequence"].as_u64().ok_or("Missing sequence")?;
                 Ok(self.log.since(since))
@@ -5140,6 +5157,8 @@ fn reads_only(op: Option<&str>) -> bool {
                 | "digest"
                 | "scene"
                 | "content"
+                | "exportRows"
+                | "diffRows"
                 | "memory"
                 | "export"
                 | "intent"

@@ -39,6 +39,7 @@ mod property_index;
 pub mod protocol;
 pub mod query;
 pub(crate) mod reads;
+pub mod rows;
 pub mod scope;
 pub mod session;
 pub mod session_store;

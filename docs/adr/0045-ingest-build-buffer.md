@@ -756,3 +756,19 @@ is updated as a capability's status changes. Stages 4 and 5 are the only ones th
 The store, the pipeline, the process layout, the child-process protocol beyond "a snapshot by path", the exact columnar batch encoding,
 the threshold between applying a diff and reloading, a runtime-level spill, borrowing the in-memory types from a byte slice (true
 zero-copy mmap), any layout of a build, and any performance figure: nothing here has been measured.
+
+## Addendum: as built, first slice of stage 3 (#592)
+
+Built, provisional: `exportRows` and `diffRows` on a resident session (`crates/runtime/src/rows.rs`), and the hash in
+`arqlet_model::rowhash` (`HASH_VERSION` 1: SHA-256 truncated to 128 bits, hand-written, FIPS vectors pinned; the canonical encoding
+of I2 for node and edge rows with properties). Differences from the design above:
+
+- The **base is always sent by the host** (`{kind, id, hash}` rows, any order, rows at or before the cursor ignored); no revision is
+  held (`hold`, `release`) and there is no `diffAgainstHashes` order check, because the engine sorts the base itself. A duplicate
+  base row is refused.
+- The cursor binds the session's revision and content revision (`Stale cursor`), not a content key (I4 is not built).
+- Memberships and graph-level data are not in the rows (open question 14); unresolved edges are not either, since the session's
+  source graph omits them.
+- Each page scans the graph (a partial selection, `O(n)` per page, `O(page)` answer); no measurement exists, so no claim is made.
+- The expected answers come from `tools/row-diff-oracle.py` (hashlib, its own encoding, a naive diff); the test is
+  `crates/runtime/tests/row_diff.rs`. Not built: the build buffer (`begin`, `append`, `seal`), `rowsToChange`, the binary frame.

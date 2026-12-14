@@ -256,6 +256,8 @@ mod region_ports;
 mod reproduce;
 #[path = "route_crossings.rs"]
 mod route_crossings;
+#[path = "row_diff.rs"]
+mod row_diff;
 #[path = "rows.rs"]
 mod rows;
 #[path = "scene_route_ends.rs"]

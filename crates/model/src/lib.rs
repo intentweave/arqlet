@@ -13,6 +13,7 @@ pub mod grouping;
 pub mod ids;
 pub mod math;
 pub mod outline;
+pub mod rowhash;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
