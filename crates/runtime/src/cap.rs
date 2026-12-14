@@ -207,6 +207,8 @@ pub(crate) fn grows(op: Option<&str>, action: Option<&str>) -> bool {
             | "expandScope" | "refreshScope",
         ) => true,
         Some("batch") => matches!(action, Some("write" | "commit" | "properties")),
+        // Provisional (#588): a sealed build is an import (the append is held to the build's own budget).
+        Some("build") => action == Some("seal"),
         _ => false,
     }
 }

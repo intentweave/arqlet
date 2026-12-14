@@ -112,6 +112,8 @@ mod import_limit;
 mod incremental_patch;
 #[path = "index_config.rs"]
 mod index_config;
+#[path = "ingest_build.rs"]
+mod ingest_build;
 #[path = "interactive_continuation.rs"]
 mod interactive_continuation;
 #[path = "isolated_grid_from.rs"]
