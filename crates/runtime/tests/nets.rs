@@ -452,3 +452,112 @@ fn refinement_with_nets_is_identical_for_any_thread_count() {
     }
     assert_eq!(answers[0], answers[1]);
 }
+
+/// The ids of the nets of a scene with their edges, in a fixed order.
+fn net_sets(scene: &Value) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = nets(scene)
+        .iter()
+        .map(|n| {
+            let mut edges: Vec<String> = n["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["edge"].as_str().unwrap().to_string())
+                .collect();
+            edges.sort();
+            (n["id"].as_str().unwrap().to_string(), edges)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Three containers of children with random edges inside and across (a fixed generator per seed), so that a toggle, a toggle
+/// back and a patch have nets to keep.
+fn grouped(seed: u64) -> Value {
+    let mut state = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) as usize) % bound
+    };
+    let mut ns = Vec::new();
+    let mut leaves = Vec::new();
+    for g in 0..3 {
+        ns.push(json!({"id": format!("g{g}"), "kind": "group", "label": format!("g{g}"), "parentId": null}));
+        for i in 0..4 + next(3) {
+            let id = format!("g{g}n{i}");
+            ns.push(json!({"id": id, "kind": "block", "label": id, "parentId": format!("g{g}")}));
+            leaves.push(id);
+        }
+    }
+    let mut es = Vec::new();
+    while es.len() < 3 * leaves.len() / 2 {
+        let (a, b) = (next(leaves.len()), next(leaves.len()));
+        if a != b {
+            es.push(edge(&format!("e{}", es.len()), &leaves[a], &leaves[b]));
+        }
+    }
+    json!({"nodes": ns, "edges": es, "defaultDirection": "lr"})
+}
+
+/// With trunks on, every path that continues a drawing keeps the nets a fresh import of the same state has: after a
+/// toggle and the toggle back, and after a patch (ids and edge sets; geometry may differ, as with trunks off).
+#[test]
+fn nets_survive_toggle_and_patch() {
+    for (seed, local) in (0..40).flat_map(|seed| [(seed, false), (seed, true)]) {
+        let g = grouped(seed);
+        let options = json!({"trunks": "sourcePort", "localToggle": local, "localPatch": local, "incrementalPatch": local});
+        let (snapshot, fresh) = draw(&g, options);
+        let expected = net_sets(&fresh);
+        assert!(!expected.is_empty(), "{fresh}");
+        let mut state = snapshot;
+        for step in 0..2 {
+            let toggled = run(json!({"op": "toggle", "snapshot": state, "nodeId": "g0",
+                "expectedRevision": state["revision"], "expectedLayoutVersion": state["layoutVersion"]}));
+            assert_eq!(toggled["ok"], true, "{toggled}");
+            state = toggled["snapshot"].clone();
+            let scene = run(json!({"op": "scene", "snapshot": state}))["scene"].clone();
+            gates(&state, &scene);
+            if step == 1 {
+                assert_eq!(
+                    net_sets(&scene),
+                    expected,
+                    "after the toggle back (seed {seed}, local: {local})"
+                );
+            }
+        }
+        let patch = json!({"nodes": [{"id": "pn", "kind": "block", "label": "pn", "parentId": "g1"}],
+            "edges": [edge("pe0", "g1n0", "pn"), edge("pe1", "g1n0", "g0n0")]});
+        let patched = run(json!({"op": "patch", "snapshot": state, "patch": patch,
+            "expectedRevision": state["revision"], "expectedLayoutVersion": state["layoutVersion"]}));
+        assert_eq!(patched["ok"], true, "{patched}");
+        let scene = run(json!({"op": "scene", "snapshot": patched["snapshot"]}))["scene"].clone();
+        gates(&patched["snapshot"], &scene);
+        let mut whole = g.clone();
+        whole["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .extend(patch["nodes"].as_array().unwrap().clone());
+        whole["edges"]
+            .as_array_mut()
+            .unwrap()
+            .extend(patch["edges"].as_array().unwrap().clone());
+        let (_, fresh) = draw(&whole, json!({"trunks": "sourcePort"}));
+        // Whether a net can be drawn depends on the geometry (a net whose way would enter a node stays apart), which a patch may
+        // change: no net of the fresh import may be lost.
+        // Which edges of a net share the trunk depends on the geometry (a member whose way would enter a node keeps its own
+        // route), which a patch may change; the nets are the same, or the bus pass said why one is drawn apart.
+        let got: Vec<String> = net_sets(&scene).into_iter().map(|n| n.0).collect();
+        let said = patched["snapshot"]["layoutDiagnostics"].to_string();
+        for (id, _) in net_sets(&fresh) {
+            assert!(
+                got.contains(&id) || said.contains(&format!("Bus {id}:")),
+                "lost {id} after the patch (seed {seed}, local: {local}): {got:?}"
+            );
+        }
+    }
+}

@@ -7127,7 +7127,11 @@ fn fixed_block_dirty(
                 .into(),
         );
     }
-    if !pins.is_empty() || !graph.buses.is_empty() || !previous.graph.buses.is_empty() {
+    if !pins.is_empty()
+        || !graph.buses.is_empty()
+        || !previous.graph.buses.is_empty()
+        || options.trunks != Trunks::Off
+    {
         return Err("pins or buses".into());
     }
     let mut earlier_options = previous.options.clone();

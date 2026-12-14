@@ -60,34 +60,53 @@ fn key(p: &Point) -> Key {
 }
 
 /// The nets of `buses` drawn in `routes` (before any bridges or rounded corners): those with at least two edges whose routes
-/// start at one point and carry no sampled corners. A bus whose edges were drawn apart is not a net.
+/// start at one point and carry no sampled corners. Of a bus whose members partly kept their own routes, the largest group
+/// that starts at one point is the net; a bus whose edges were all drawn apart is not a net.
 pub(crate) fn nets_of(graph: &Graph, buses: &[Bus], routes: &[SceneRoute]) -> Vec<SceneNet> {
     let ports: BTreeMap<&str, &str> = graph
         .edge_ports
         .iter()
         .filter_map(|p| Some((p.edge_id.as_str(), p.source_port.as_deref()?)))
         .collect();
+    let at: BTreeMap<&str, usize> = routes
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.id.as_str(), i))
+        .collect();
     let mut out = Vec::new();
     for bus in buses.iter().filter(|b| b.taps.is_empty()) {
-        let members: Vec<&SceneRoute> = routes
+        let mut found: Vec<usize> = bus
+            .edges
             .iter()
-            .filter(|r| bus.edges.contains(&r.id) && r.points.len() >= 2 && !r.rounded)
+            .filter_map(|e| at.get(e.as_str()).copied())
+            .filter(|&i| routes[i].points.len() >= 2 && !routes[i].rounded)
             .collect();
-        let Some(first) = members.first() else {
+        found.sort_unstable();
+        // The members that start at one point of one source: the most numerous such group, the first among equals.
+        let mut groups: Vec<((&str, Key), Vec<&SceneRoute>)> = Vec::new();
+        for &i in &found {
+            let r = &routes[i];
+            let k = (r.source.as_str(), key(&r.points[0]));
+            match groups.iter_mut().find(|g| g.0 == k) {
+                Some(g) => g.1.push(r),
+                None => groups.push((k, vec![r])),
+            }
+        }
+        let mut best: Option<&Vec<&SceneRoute>> = None;
+        for g in &groups {
+            if best.map_or(true, |b| g.1.len() > b.len()) {
+                best = Some(&g.1);
+            }
+        }
+        let Some(members) = best.filter(|m| m.len() >= 2) else {
             continue;
         };
-        if members.len() < 2
-            || members
-                .iter()
-                .any(|r| r.source != first.source || key(&r.points[0]) != key(&first.points[0]))
-        {
-            continue;
-        }
+        let first = members[0];
         if let Some(net) = tree(
             bus.id.clone(),
             first.source.clone(),
             ports.get(first.id.as_str()).map(|p| p.to_string()),
-            &members,
+            members,
         ) {
             out.push(net);
         }
