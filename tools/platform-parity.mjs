@@ -1554,6 +1554,80 @@ let subtreeDiffer = 0;
   const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${subtreeDiffer ? 'DIFFERENT' : 'same     '} scope subtree (${all.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// Subtree blocks (#765, provisional): the same scope with `subtreeBlocks: true`: the demand is one block `on: "subtree"`, the open
+// and an expansion by `moreDepth` take one round each, a block of another revision is `stale`, an incomplete one `blockMismatch`
+// (nothing applied), and the members equal those of the level-by-level protocol. Every answer text must be the same bytes in WASM,
+// in the native `layout-command --sessions` and, with --node, in the native Node module.
+let subtreeBlocksDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const root = 'vpc';
+  const scope = {kind: 'subtree', root, depth: 1};
+  const resolve = (request, send) => {
+    let blocks = [];
+    for (let round = 0; round < 8; round++) {
+      const answer = send({...request, blocks, round});
+      if (answer.error !== 'demand') return {blocks, round, answer};
+      blocks = [...blocks, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: answer.demand.blocks}).blocks];
+    }
+    throw new Error('the demand never ended');
+  };
+  const announce = request => ({...request, subtreeBlocks: true});
+  const first = nativeCall(announce({op: 'openScope', scope, revision: 1}));
+  const demanded = JSON.stringify(first.demand?.blocks);
+  if (first.error !== 'demand' || demanded !== JSON.stringify([{on: 'subtree', root, depth: 1}])) { subtreeBlocksDiffer++; console.error(`scope subtree blocks: the first demand is not one subtree block: ${JSON.stringify(first).slice(0, 200)}`); }
+  const opening = resolve(announce({op: 'openScope', scope, revision: 1}), nativeCall);
+  if (opening.round !== 1) { subtreeBlocksDiffer++; console.error(`scope subtree blocks: the open took ${opening.round} demand rounds, not 1`); }
+  const open = announce({op: 'openScope', open: true, scope, revision: 1, blocks: opening.blocks, round: opening.round, options: {appearance: {openEnds: 'unresolved'}}});
+  // The members of the level-by-level protocol: the same open without the announcement.
+  const levels = resolve({op: 'openScope', scope, revision: 1}, nativeCall);
+  const request = announce({op: 'expandScope', moreDepth: 2});
+  const probe = wasmText.open();
+  wasmText.session(probe, JSON.stringify(open));
+  const found = resolve(request, r => JSON.parse(wasmText.session(probe, JSON.stringify(r))));
+  wasmText.close(probe);
+  const incomplete = opening.blocks.map(b => ({...b, ids: b.ids.slice(1)}));
+  const script = [
+    open,
+    {...open, blocks: opening.blocks.map(b => ({...b, revision: 2}))},
+    {...open, blocks: incomplete},
+    {op: 'expandScope', subtreeBlocks: true, moreDepth: 2},
+    {...request, blocks: found.blocks, round: found.round},
+    {op: 'scene'},
+    {op: 'export'},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(r => wasmText.session(handle, JSON.stringify(r)));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...script.map(r => ({session: 1, request: r}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const r of script) viaNode.push(await session.text(JSON.stringify(r)));
+    await session.close();
+  }
+  const parsed = wasmAnswers.map(a => JSON.parse(a));
+  // The first request opens (it carries its blocks); a stale and an incomplete block are refused at the same session; the expansion by moreDepth is one round.
+  if (parsed[0].ok !== true || parsed[1].error !== 'stale' || parsed[2].error !== 'blockMismatch' || parsed[3].error !== 'demand' || found.round !== 1 || parsed[4].expanded !== true) { subtreeBlocksDiffer++; console.error(`scope subtree blocks: not as expected: ${wasmAnswers.map(a => a.slice(0, 80)).join(' | ')}`); }
+  // The members equal the level-by-level protocol's (a fresh session with the same scope and the demand loop of the levels).
+  {
+    const expectedSession = wasmText.open();
+    const opened = JSON.parse(wasmText.session(expectedSession, JSON.stringify({op: 'openScope', open: true, scope, revision: 1, blocks: levels.blocks, round: levels.round, options: {appearance: {openEnds: 'unresolved'}}})));
+    const keep = ({stubs, boundary, boundaryCounts, completeness}) => JSON.stringify({stubs, boundary, boundaryCounts, completeness});
+    if (keep(opened) !== keep(parsed[0])) { subtreeBlocksDiffer++; console.error('scope subtree blocks: the open differs from the level-by-level open'); }
+    wasmText.close(expectedSession);
+  }
+  script.forEach((r, i) => {
+    const tag = `${r.op} #${i}`;
+    if (binary[i] !== wasmAnswers[i]) { subtreeBlocksDiffer++; console.error(`scope subtree blocks: native command and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { subtreeBlocksDiffer++; console.error(`scope subtree blocks: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${subtreeBlocksDiffer ? 'DIFFERENT' : 'same     '} scope subtree blocks (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // Budget and eviction of a scope session (#448 step 6, provisional): a budget at the opening, an expansion that evicts to make room,
 // an explicit eviction by `drop` and by `keep`, a refusal of a pinned member, a restore of the budgeted scope. The bytes budget
 // is a portable model, so the answers are the same on every platform. Every answer text must be the same bytes in WASM, in the
@@ -1951,4 +2025,4 @@ let graphFileDiffer = 0;
   }
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || graphFileDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || graphFileDiffer ? 1 : 0);

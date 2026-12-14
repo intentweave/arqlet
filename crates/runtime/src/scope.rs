@@ -114,6 +114,12 @@ struct Block {
     /// has its children certified; an id without one has none stated (an old block).
     #[serde(default)]
     child_counts: BTreeMap<String, usize>,
+    /// Blocks `on: "subtree"` only (provisional, #765): the root of the subtree and the levels below it the block reaches
+    /// (absent: all of them).
+    #[serde(default)]
+    root: Option<String>,
+    #[serde(default)]
+    depth: Option<u64>,
     /// Optional (step 5b), blocks `on: "kind"` only: the kinds the block answers.
     #[serde(default)]
     kinds: Vec<String>,
@@ -757,7 +763,7 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
             Some(_) => {}
             None => *revision = Some(b.revision.clone()),
         }
-        if b.on != "adjacency" && b.on != "kind" {
+        if b.on != "adjacency" && b.on != "kind" && b.on != "subtree" {
             return Err(mismatch(
                 i,
                 format!("block kind {:?} is not supported yet", b.on),
@@ -884,6 +890,9 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
                 ));
             }
             child_sets.insert(id.as_str(), set);
+        }
+        if b.on == "subtree" {
+            certify_subtree_block(i, b, &ids, &declared, &child_sets)?;
         }
         for (id, set) in child_sets {
             if let Some(known) = loaded.children.get(id) {
@@ -1054,6 +1063,62 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
         }
     }
     Ok(loaded)
+}
+
+/// A block `on: "subtree"` (provisional, #765) is an adjacency block with children whose ids are exactly the root and its
+/// descendants down to `depth`, by the children it certifies: an id left out, or one that is no descendant, refuses the block.
+fn certify_subtree_block(
+    index: usize,
+    b: &Block,
+    ids: &BTreeSet<&str>,
+    declared: &BTreeSet<&str>,
+    child_sets: &BTreeMap<&str, BTreeSet<String>>,
+) -> Result<(), Value> {
+    let Some(root) = b.root.as_deref() else {
+        return Err(mismatch(index, "a subtree block names its root".into()));
+    };
+    let mut reached: BTreeSet<&str> = BTreeSet::from([root]);
+    let mut frontier = vec![root];
+    let mut level = 0u64;
+    while !frontier.is_empty() && b.depth.is_none_or(|k| level < k) {
+        let mut next = Vec::new();
+        for id in frontier {
+            // A declared-missing root has no children; every other id of the block has them certified.
+            let Some(set) = child_sets.get(id) else {
+                if declared.contains(id) {
+                    continue;
+                }
+                return Err(mismatch(
+                    index,
+                    format!("subtree block: no certified children for {id}"),
+                ));
+            };
+            for c in set {
+                if reached.insert(c.as_str()) {
+                    next.push(c.as_str());
+                }
+            }
+        }
+        frontier = next;
+        level += 1;
+    }
+    // The ids at the last level need their children certified too (the cut's stubs), as in a level of the other protocol.
+    if let Some(id) = frontier
+        .iter()
+        .find(|id| !child_sets.contains_key(*id) && !declared.contains(*id))
+    {
+        return Err(mismatch(
+            index,
+            format!("subtree block: no certified children for {id}"),
+        ));
+    }
+    if reached != *ids {
+        return Err(mismatch(
+            index,
+            "subtree block: its ids are not the root and its descendants to the depth".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// A block `on: "kind"` (step 5b): the nodes of some kinds, certified by the host's count like edges and children. A kind's list
@@ -1368,7 +1433,13 @@ fn open_scope(v: &Value, cap: &Cap, seed_ids: Option<&[String]>) -> Result<Value
 
     let resolved = match scope.as_expression() {
         // The neighbourhood, the subtree and the expression go through one resolver (ADR 0050 section 3).
-        Some(expression) => resolve(&expression, seed_ids, &loaded, round, max_demand, cap)?,
+        Some(expression) => resolve(
+            &expression,
+            seed_ids,
+            &loaded,
+            (round, max_demand, subtree_blocks_announced(v)),
+            cap,
+        )?,
         None => match &scope {
             Scope::Labels(l) => Resolved {
                 depth: traverse_labels(l, &loaded, round, max_demand, cap)?,
@@ -1404,6 +1475,43 @@ fn adjacency_demand(
         "demandSize": missing.len()}))
 }
 
+/// Provisional (#765): whether the host answers blocks `on: "subtree"` (`subtreeBlocks: true` in the request). Without it the demand
+/// is the level-by-level one of before.
+pub(crate) fn subtree_blocks_announced(v: &Value) -> bool {
+    v["subtreeBlocks"].as_bool() == Some(true)
+}
+
+/// Provisional (#765): the demand for the whole subtree below each of `roots` (`depth` levels below each; all when `None`), one
+/// block per root, in one round. Like the adjacency demand, over `max_demand` roots it loads nothing.
+pub(crate) fn subtree_demand(
+    roots: &[String],
+    depth: Option<usize>,
+    round: u64,
+    max_demand: usize,
+) -> Result<(), Value> {
+    if roots.is_empty() {
+        return Ok(());
+    }
+    if roots.len() > max_demand {
+        return Err(json!({"ok": false, "error": "demandTooLarge",
+            "message": "the demand is over the limit; nothing is loaded",
+            "demandSize": roots.len(), "maxDemand": max_demand}));
+    }
+    let blocks: Vec<Value> = roots
+        .iter()
+        .map(|r| {
+            let mut b = json!({"on": "subtree", "root": r});
+            if let Some(k) = depth {
+                b["depth"] = json!(k);
+            }
+            b
+        })
+        .collect();
+    Err(json!({"ok": false, "error": "demand",
+        "demand": {"blocks": blocks, "round": round.saturating_add(1)},
+        "demandSize": roots.len()}))
+}
+
 /// Provisional (ADR 0050 section 1, step 1): the members of an expression, one level per round.
 ///
 /// 1. The seeds: ids as given; a subtree level by level (the adjacency and the certified children of each level are demanded).
@@ -1417,8 +1525,7 @@ fn resolve(
     x: &Expression,
     seed_ids: Option<&[String]>,
     loaded: &Loaded,
-    round: u64,
-    max_demand: usize,
+    (round, max_demand, subtree_blocks): (u64, usize, bool),
     cap: &Cap,
 ) -> Result<Resolved, Value> {
     let mut depth: BTreeMap<String, usize> = BTreeMap::new();
@@ -1439,7 +1546,9 @@ fn resolve(
             }
             depth.extend(ids.iter().map(|id| (id.clone(), 0)));
         }
-        Seeds::Subtree(t) => depth = resolve_subtree(t, loaded, round, max_demand, cap)?,
+        Seeds::Subtree(t) => {
+            depth = resolve_subtree(t, loaded, (round, max_demand, subtree_blocks), cap)?
+        }
     }
     let seeded_by_ids = !matches!(x.seeds, Seeds::Subtree(_));
     let plain = Expand {
@@ -1580,8 +1689,7 @@ fn resolve(
 fn resolve_subtree(
     scope: &Subtree,
     loaded: &Loaded,
-    round: u64,
-    max_demand: usize,
+    (round, max_demand, subtree_blocks): (u64, usize, bool),
     cap: &Cap,
 ) -> Result<BTreeMap<String, usize>, Value> {
     let mut depth: BTreeMap<String, usize> = BTreeMap::from([(scope.root.clone(), 0)]);
@@ -1599,7 +1707,12 @@ fn resolve_subtree(
             .filter(|id| !loaded.adjacency.contains_key(*id) || !loaded.children.contains_key(*id))
             .cloned()
             .collect();
-        adjacency_demand(missing, true, round, max_demand)?;
+        if subtree_blocks {
+            let rest = scope.depth.map(|k| k - d);
+            subtree_demand(&missing, rest, round, max_demand)?;
+        } else {
+            adjacency_demand(missing, true, round, max_demand)?;
+        }
         if scope.depth == Some(d) {
             break;
         }
@@ -1901,10 +2014,17 @@ pub(crate) fn reference_blocks(graph: &Graph, revision: &Value, demands: &[Value
             }
             continue;
         }
+        if d["on"].as_str() == Some("subtree") {
+            match subtree_block(graph, &nodes, &revision, d) {
+                Ok(block) => blocks.push(block),
+                Err(refused) => return refused,
+            }
+            continue;
+        }
         if d["on"].as_str() != Some("adjacency") {
             return refusal(
                 "demands",
-                "only adjacency and kind demands are known".into(),
+                "only adjacency, subtree and kind demands are known".into(),
             );
         }
         let Some(ids) = d["ids"]
@@ -1913,103 +2033,172 @@ pub(crate) fn reference_blocks(graph: &Graph, revision: &Value, demands: &[Value
         else {
             return refusal("demands", "ids must be a list of strings".into());
         };
-        let edges: Vec<&Edge> = graph
-            .edges
-            .iter()
-            .filter(|e| {
-                ids.contains(e.source.as_str())
-                    || e.target.as_deref().is_some_and(|t| ids.contains(t))
-            })
-            .collect();
-        let mut wanted: BTreeSet<&str> = ids
-            .iter()
-            .copied()
-            .filter(|i| nodes.contains_key(i))
-            .collect();
-        for e in &edges {
-            for end in [Some(e.source.as_str()), e.target.as_deref()]
-                .into_iter()
-                .flatten()
-            {
-                if nodes.contains_key(end) {
-                    wanted.insert(end);
-                }
-            }
+        match adjacency_block(
+            graph,
+            &nodes,
+            &revision,
+            &ids,
+            d["children"].as_bool() == Some(true),
+        ) {
+            Ok(block) => blocks.push(block),
+            Err(refused) => return refused,
         }
-        // Step 5a: with `children: true` the block certifies the containment children of the ids that exist.
-        let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        if d["children"].as_bool() == Some(true) {
-            for id in ids.iter().filter(|i| nodes.contains_key(*i)) {
-                children.insert(id, Vec::new());
-            }
-            for n in &graph.nodes {
-                if let Some(list) = n.parent_id.as_deref().and_then(|p| children.get_mut(p)) {
-                    list.push(n.id.as_str());
-                    wanted.insert(n.id.as_str());
-                }
-            }
-            for list in children.values_mut() {
-                list.sort_unstable();
-            }
-        }
-        let mut with_ancestors = wanted.clone();
-        for id in &wanted {
-            let mut at = nodes[id].parent_id.as_deref();
-            let mut walked = BTreeSet::from([*id]);
-            while let Some(p) = at {
-                if !walked.insert(p) {
-                    return refusal(
-                        "blockMismatch",
-                        format!("node {id} is in a cycle of parents"),
-                    );
-                }
-                with_ancestors.insert(p);
-                at = nodes.get(p).and_then(|n| n.parent_id.as_deref());
-            }
-        }
-        let counts: BTreeMap<&str, Value> = ids
-            .iter()
-            .map(|id| {
-                let out = edges.iter().filter(|e| e.source == *id).count();
-                let inn = edges
-                    .iter()
-                    .filter(|e| e.target.as_deref() == Some(*id))
-                    .count();
-                (*id, json!({"out": out, "in": inn}))
-            })
-            .collect();
-        // Every id and far end the graph does not have: the host's statement that it does not exist (a real dangling edge).
-        let mut missing: BTreeSet<&str> = ids
-            .iter()
-            .copied()
-            .filter(|i| !nodes.contains_key(i))
-            .collect();
-        for e in &edges {
-            for end in [Some(e.source.as_str()), e.target.as_deref()]
-                .into_iter()
-                .flatten()
-            {
-                if !nodes.contains_key(end) {
-                    missing.insert(end);
-                }
-            }
-        }
-        let mut block = json!({
-            "on": "adjacency", "ids": ids, "missing": missing, "direction": "both", "revision": revision, "complete": true,
-            "nodes": with_ancestors.iter().filter_map(|i| nodes.get(i)).collect::<Vec<_>>(),
-            "edges": edges,
-            "counts": counts,
-        });
-        if d["children"].as_bool() == Some(true) {
-            block["childCounts"] = json!(children
-                .iter()
-                .map(|(id, l)| (*id, l.len()))
-                .collect::<BTreeMap<_, _>>());
-            block["children"] = json!(children);
-        }
-        blocks.push(block);
     }
     json!({"ok": true, "revision": revision, "blocks": blocks})
+}
+
+/// The block the reference adapter answers for an adjacency demand: see `reference_blocks_response`. `children` also certifies the
+/// containment children of the ids that exist (step 5a).
+fn adjacency_block(
+    graph: &Graph,
+    nodes: &BTreeMap<&str, &Node>,
+    revision: &Value,
+    ids: &BTreeSet<&str>,
+    children_wanted: bool,
+) -> Result<Value, Value> {
+    let edges: Vec<&Edge> = graph
+        .edges
+        .iter()
+        .filter(|e| {
+            ids.contains(e.source.as_str()) || e.target.as_deref().is_some_and(|t| ids.contains(t))
+        })
+        .collect();
+    let mut wanted: BTreeSet<&str> = ids
+        .iter()
+        .copied()
+        .filter(|i| nodes.contains_key(i))
+        .collect();
+    for e in &edges {
+        for end in [Some(e.source.as_str()), e.target.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if nodes.contains_key(end) {
+                wanted.insert(end);
+            }
+        }
+    }
+    // Step 5a: with `children: true` the block certifies the containment children of the ids that exist.
+    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    if children_wanted {
+        for id in ids.iter().filter(|i| nodes.contains_key(*i)) {
+            children.insert(id, Vec::new());
+        }
+        for n in &graph.nodes {
+            if let Some(list) = n.parent_id.as_deref().and_then(|p| children.get_mut(p)) {
+                list.push(n.id.as_str());
+                wanted.insert(n.id.as_str());
+            }
+        }
+        for list in children.values_mut() {
+            list.sort_unstable();
+        }
+    }
+    let mut with_ancestors = wanted.clone();
+    for id in &wanted {
+        let mut at = nodes[id].parent_id.as_deref();
+        let mut walked = BTreeSet::from([*id]);
+        while let Some(p) = at {
+            if !walked.insert(p) {
+                return Err(refusal(
+                    "blockMismatch",
+                    format!("node {id} is in a cycle of parents"),
+                ));
+            }
+            with_ancestors.insert(p);
+            at = nodes.get(p).and_then(|n| n.parent_id.as_deref());
+        }
+    }
+    let counts: BTreeMap<&str, Value> = ids
+        .iter()
+        .map(|id| {
+            let out = edges.iter().filter(|e| e.source == *id).count();
+            let inn = edges
+                .iter()
+                .filter(|e| e.target.as_deref() == Some(*id))
+                .count();
+            (*id, json!({"out": out, "in": inn}))
+        })
+        .collect();
+    // Every id and far end the graph does not have: the host's statement that it does not exist (a real dangling edge).
+    let mut missing: BTreeSet<&str> = ids
+        .iter()
+        .copied()
+        .filter(|i| !nodes.contains_key(i))
+        .collect();
+    for e in &edges {
+        for end in [Some(e.source.as_str()), e.target.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if !nodes.contains_key(end) {
+                missing.insert(end);
+            }
+        }
+    }
+    let mut block = json!({
+        "on": "adjacency", "ids": ids, "missing": missing, "direction": "both", "revision": revision, "complete": true,
+        "nodes": with_ancestors.iter().filter_map(|i| nodes.get(i)).collect::<Vec<_>>(),
+        "edges": edges,
+        "counts": counts,
+    });
+    if children_wanted {
+        block["childCounts"] = json!(children
+            .iter()
+            .map(|(id, l)| (*id, l.len()))
+            .collect::<BTreeMap<_, _>>());
+        block["children"] = json!(children);
+    }
+    Ok(block)
+}
+
+/// The block the reference adapter answers for a demand `{on: "subtree", root, depth?}` (provisional, #765): the adjacency block with
+/// the containment children of the root and of its descendants down to `depth` (all of them without it), marked `on: "subtree"`
+/// with `root` and `depth`. A root the graph lacks gives a block of that id alone, declared missing.
+fn subtree_block(
+    graph: &Graph,
+    nodes: &BTreeMap<&str, &Node>,
+    revision: &Value,
+    d: &Value,
+) -> Result<Value, Value> {
+    let Some(root) = d["root"].as_str() else {
+        return Err(refusal("demands", "root must be a string".into()));
+    };
+    let depth = match d.get("depth") {
+        None | Some(Value::Null) => None,
+        Some(x) => Some(
+            x.as_u64()
+                .ok_or_else(|| refusal("demands", "depth must be a whole number".into()))?,
+        ),
+    };
+    let mut kids: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for n in &graph.nodes {
+        if let Some(p) = n.parent_id.as_deref() {
+            kids.entry(p).or_default().push(n.id.as_str());
+        }
+    }
+    let mut ids: BTreeSet<&str> = BTreeSet::from([root]);
+    let mut frontier = vec![root];
+    let mut level = 0u64;
+    while !frontier.is_empty() && depth.is_none_or(|k| level < k) {
+        let mut next = Vec::new();
+        for id in frontier {
+            for c in kids.get(id).into_iter().flatten() {
+                if ids.insert(c) {
+                    next.push(*c);
+                }
+            }
+        }
+        frontier = next;
+        level += 1;
+    }
+    let mut block = adjacency_block(graph, nodes, revision, &ids, true)?;
+    block["on"] = json!("subtree");
+    block["root"] = json!(root);
+    if let Some(k) = depth {
+        block["depth"] = json!(k);
+    }
+    Ok(block)
 }
 
 /// The block the reference adapter answers for a demand `{on: "kind", kinds, after?, limit?}` (step 5b): per kind the count of

@@ -707,6 +707,9 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                     "message": "the demand is over the limit; nothing is loaded",
                     "demandSize": need.len(), "maxDemand": max_demand}));
             }
+            if req.subtree && super::subtree_blocks_announced(v) {
+                super::subtree_demand(&need, Some(req.hops - d), round, max_demand)?;
+            }
             let mut demand = json!({"on": "adjacency", "ids": need, "direction": "both"});
             if req.subtree {
                 demand["children"] = json!(true);

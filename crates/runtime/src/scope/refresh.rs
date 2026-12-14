@@ -34,7 +34,7 @@ pub(crate) fn refresh(old: &PartialScope, v: &Value) -> Result<Refreshed, Value>
         ));
     };
     let mut request = json!({"scope": old.scope, "revision": revision});
-    for key in ["blocks", "round", "maxDemand"] {
+    for key in ["blocks", "round", "maxDemand", "subtreeBlocks"] {
         if let Some(value) = v.get(key) {
             request[key] = value.clone();
         }

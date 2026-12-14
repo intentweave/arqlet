@@ -64,8 +64,8 @@ test('every statement of the adapter is answered from an index, not by a scan of
     for (const [name, sql] of Object.entries(SQL)) {
       const parameters = (sql.match(/\?/g) ?? []).map((_, i) => (name === 'kindPage' && i === 2 ? 5 : name.startsWith('kind') ? 'k' : '[]'));
       const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...parameters).map(r => r.detail);
-      // The only scans allowed: the list of ids (`json_each`) and the recursive CTE `up`; no sort on a base table.
-      const scans = plan.filter(d => /^SCAN\b/.test(d) && !/^SCAN (json_each|up)\b/.test(d));
+      // The only scans allowed: the list of ids (`json_each`) and the recursive CTEs `up` and `down`; no sort on a base table.
+      const scans = plan.filter(d => /^SCAN\b/.test(d) && !/^SCAN (json_each|up|down|CONSTANT ROW)\b/.test(d));
       assert.deepEqual(scans, [], `${name} scans: ${plan.join(' | ')}`);
       assert.ok(!plan.some(d => /USE TEMP B-TREE/.test(d) && /\b(entities|relationships)\b/.test(d)), `${name} sorts a base table: ${plan.join(' | ')}`);
     }
@@ -95,6 +95,10 @@ test('adjacency blocks equal the reference blocks', async () => {
       ['no-such-node'], ['no-such-node', 'hub', 'ghost/g00'], ['app'], ['mod00', 'mod01'], [landmarks.deepRoot, landmarks.deepLeaf], ['tag/😀', 'tag/ｚ'],
     ];
     for (const ids of pickIds) await sameBlocks(world, [{on: 'adjacency', ids, direction: 'both'}], `adjacency of ${ids.slice(0, 3)}`);
+    // Subtree blocks (#765): the root and its descendants to a depth, one recursive query; a leaf, a root that does not exist.
+    for (const [root, depth] of [['app'], ['app', 0], ['app', 1], ['mod03', 2], [landmarks.deepRoot], [landmarks.deepRoot, 5], [landmarks.deepLeaf], ['no-such-node'], ['no-such-node', 3]]) {
+      await sameBlocks(world, [{on: 'subtree', root, ...(depth === undefined ? {} : {depth})}], `subtree ${root} ${depth}`);
+    }
     // With children (a subtree level), for containers, leaves and ids that do not exist.
     for (const ids of [['app'], ['mod03'], [landmarks.deepRoot], ['deep/d05', 'deep/leaf'], ['mod00/f000'], ['no-such-node']]) {
       await sameBlocks(world, [{on: 'adjacency', ids, direction: 'both', children: true}], `children of ${ids}`);

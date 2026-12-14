@@ -290,6 +290,8 @@ mod scope_refresh;
 mod scope_session;
 #[path = "scope_subtree.rs"]
 mod scope_subtree;
+#[path = "scope_subtree_demand.rs"]
+mod scope_subtree_demand;
 #[path = "search_cost.rs"]
 mod search_cost;
 #[path = "separate_containers.rs"]

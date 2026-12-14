@@ -1097,3 +1097,16 @@ has the default; a host that expanded a hub over 500 new members in one step now
   complete): the tests that expanded such hubs unpaged opt out (`scope_page::`, `scope_lazy::` open with `autoPage: false`).
 - **Tests.** `scope_autopage::` in `crates/runtime/tests/scope_autopage.rs`, over a hand-built hub.
 - **API status:** provisional.
+
+### Subtree blocks as built (#765, provisional): a whole subtree in one demand round
+
+A `subtree` scope asked for one containment level per demand round, so a chain of depth `d` cost `d + 1` store queries and could use up `maxRounds`.
+
+- **Announcement.** The request (`openScope`, `expandScope`, `refreshScope`; `subtreeBlocks: true` in `ScopeInit`) says that the host answers blocks `on: "subtree"`. Without it nothing changes: the demand is the adjacency demand with `children: true`, level by level, and every answer is byte-identical to before. The answer's `rounds` is the one field that differs between the two protocols.
+- **Demand.** `{on: "subtree", root, depth?}`, one block per root, `depth` the levels still wanted below it (absent: all). `openScope` asks for the root in the first round. `expandScope` asks for each frontier node that is not a member, with `hops - level` levels (so `moreDepth` and `at` with `depth` are one round). `maxDemand` bounds the number of roots, as it bounds the ids of an adjacency demand. The size of the subtree is the host's to bound (the view limit is checked after the block arrives).
+- **Block.** An adjacency block with children for every id of the subtree (`ids`, `counts`, `missing`, `childCounts`, `children`, `nodes`, `edges`), plus `on: "subtree"`, `root` and `depth` (as demanded). Its ids are the root and its descendants down to `depth`, by the children it certifies; the children of the last level are certified too and carried as nodes (they become `child` stubs where the depth cuts). A root the store lacks is a block of that id alone, declared `missing` (`unknownAnchor` as before). The engine loads it as it loads the level blocks, so members, stubs, boundary and completeness are those of the level-by-level protocol (tests `scope_subtree_demand::`, the oracle being the same scope read level by level through `referenceBlocks`).
+- **Refusals.** A block that is not marked complete, whose ids are not exactly that subtree, that lacks a certified children list for an id, or that names no root is `blockMismatch`; one of another revision than the scope's is `stale`. Nothing is applied.
+- **A shallower block than demanded** is not an error: the levels below it are demanded again, per root, and the host's answers add up (rounds then cost one per block depth). A deeper one is read as is.
+- **Adapters.** `referenceBlocks` answers `{on: "subtree", root, depth?}` (the same function as the adjacency block). The SQLite adapter of `examples/e2e-store` answers it with one recursive query for the ids and one query for the children, counts and edges.
+- **Not built:** several levels of a neighbourhood scope per round; a `limit` on the subtree's size in the demand.
+- **API status:** provisional.

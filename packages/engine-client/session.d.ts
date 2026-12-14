@@ -641,7 +641,7 @@ export interface ScopeSpec {
 
 /** What a demand of the scope operations asks for: the adjacency of `ids`, answered by one block per demand (`referenceBlocks`). */
 export interface ScopeDemand {
-  blocks: Array<{on: 'adjacency'; ids: string[]; direction: 'both'}>;
+  blocks: Array<{on: 'adjacency'; ids: string[]; direction: 'both'} | ScopeSubtreeDemandBlock>;
   round: number;
   /**
    * Provisional (ADR 0052), with `demand.continuation`: the walk the store can run instead of the blocks (offered in the first round
@@ -669,10 +669,42 @@ export interface ScopeBlock {
   missing: string[];
 }
 
+/**
+ * Provisional (#765, ADR 0043 addendum): the demand for a whole subtree in one block, made only when the request announces
+ * `subtreeBlocks: true`. `depth` levels below `root` (all of them when absent).
+ */
+export interface ScopeSubtreeDemandBlock {
+  on: 'subtree';
+  root: string;
+  depth?: number;
+}
+
+/**
+ * Provisional (#765): the answer to a {@link ScopeSubtreeDemandBlock}: an adjacency block with the containment children, whose
+ * `ids` are exactly the root and its descendants down to `depth`. `childCounts` and `children` are certified for every id (those of the
+ * last level too); `nodes` also holds the children of the last level and the ancestors of all of them. Refused as `blockMismatch`
+ * when it is not complete or its ids are not that subtree, as `stale` when it is of another store revision.
+ */
+export interface ScopeSubtreeBlock {
+  on: 'subtree';
+  root: string;
+  depth?: number;
+  ids: string[];
+  direction: 'both';
+  revision: number | string;
+  complete: true;
+  nodes: unknown[];
+  edges: unknown[];
+  counts: Record<string, {out: number; in: number}>;
+  missing: string[];
+  childCounts: Record<string, number>;
+  children: Record<string, string[]>;
+}
+
 /** What a host's `loadBlocks(demand)` gives back: blocks, or the answer of `referenceBlocks` (`{ok, blocks}`). */
 export type LoadBlocks = (demand: ScopeDemand, context: {round: number; revision?: number | string; signal?: AbortSignal}) =>
   ScopeBlocks | Promise<ScopeBlocks>;
-export type ScopeBlocks = ScopeBlock[] | {ok: true; blocks: ScopeBlock[]} | {ok: false; error: string};
+export type ScopeBlocks = Array<ScopeBlock | ScopeSubtreeBlock> | {ok: true; blocks: Array<ScopeBlock | ScopeSubtreeBlock>} | {ok: false; error: string};
 
 /** Provisional (#448): what the scope operations take besides their request. */
 export interface ScopeInit {
@@ -684,6 +716,11 @@ export interface ScopeInit {
   maxDemand?: number;
   /** The store revision the blocks are of (a block of another one is refused as `stale`). */
   revision?: number | string;
+  /**
+   * Provisional (#765): the host answers blocks `on: 'subtree'`. The engine then demands a whole subtree (`depth` levels) in one round
+   * instead of one containment level a round; without it the demand is the level-by-level one, unchanged.
+   */
+  subtreeBlocks?: boolean;
   /** The revision the host knows to be current; another than the session's is refused as `stale`. */
   storeRevision?: number | string;
   /**
