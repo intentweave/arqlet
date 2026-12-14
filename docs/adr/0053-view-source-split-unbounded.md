@@ -101,3 +101,11 @@ Classification of the `source_graph` readers, by file, from the call site (not e
 - **Neither** (identity or digest only): `find.rs` and `protocol.rs` digest lines, `binary.rs` and `model/src/lib.rs` (the field and `inherit_bounds`).
 
 Slice 2 as built: `ViewStructure.source` and `Applied.source` are `Whole` (always `Whole::Flat(Arc<Graph>)`: no chunked source is made yet); the 18 readers call `.flat()`, which for `Whole::Flat` is the held `Arc`. `Snapshot.source_graph` stays `Arc<Graph>` (serialized form; moving it is slice 3 together with the node-writing patch). `Staged.source` stays `Arc<Graph>`. No behaviour change.
+
+## As built: the chunk-size sweep (decision 3), 2026-12-14
+
+Measured, not changed: `benchmarks/results/chunk-size-sweep-20261214.md` (driver `crates/query-model/examples/chunk_size_sweep.rs`; K = 128 to 8 192 at 180k nodes / 396k edges and at 1M / 2.2M; instructions retired, machine at load 2 to 4). The default `CHUNK` stays 1 024; the owner decides.
+
+- Write cost (one chunk copy plus the spine) is linear in K: a node update is 0.29 M instructions at K = 256, 1.23 M at 1 024, 2.6 M at 2 048 (the flat copy is 240 M at 180k, 1.33 G at 1M). Below K = 256 the spine copy dominates at 1M.
+- Scan cost in instructions does not depend on K; in time K of 2 048 and above is at the flat level for the edge scan and K of 512 and below is 20 to 40 % slower. Materialising the flat form (465 M instructions at 180k, 2.57 G at 1M) does not depend on K, and memory overhead is under 1 byte per element.
+- Recommendation: node list stays at 1 024 (no sharp knee; 512 if many scattered nodes are written per revision); edge list 2 048 (writes are appends, and the edge scan is the #550 pain point). Two lists mean two constants in `SourceGraph`, a type-level change with no format change. Not measured: layout loops on a chunked source, WASM, the id tables and caches of slices 3 and 4.
