@@ -87,7 +87,8 @@ def edge_hash(e, props):
 
 
 def rows(path):
-    doc = json.load(open(path))
+    with open(path, encoding="utf-8") as f:
+        doc = json.load(f)
     graph, props = doc["graph"], doc.get("payload") or {}
     ids = {n["id"] for n in graph["nodes"]}
     out = {}
