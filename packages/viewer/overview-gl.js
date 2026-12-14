@@ -38,7 +38,8 @@ vec2 cosmic(vec2 p) {
 }`;
 
 // Orbit (pseudo-3D): u_orbit = (yaw, pitch, depth in world units, on), u_extent the drawing's radius. A world point gets a
-// depth from a smooth field at the scale of the clusters plus a little of its own (as `orbitDepth` in overview.js), is
+// depth, taken at its resting place (`rest`, before the cosmic motion: the hash in the depth would jump with every frame of
+// the motion and make the galaxy flicker), from a smooth field at the scale of the clusters plus a little of its own (as `orbitDepth` in overview.js), is
 // turned around the view's centre and seen in perspective from three extents away: (x, y) relative to the centre in
 // world units, and the enlargement there. Off: the plain offset, enlargement 1.
 const ORBIT = `
@@ -48,10 +49,10 @@ float orbitDepth(vec2 w) {
   float field = sin(q.x * 1.7 + 0.3) * cos(q.y * 1.3 - 0.7) * 0.7 + sin((q.x + q.y) * 2.3) * 0.3;
   return field + (fract(sin(w.x * 12.9898 + w.y * 78.233) * 43758.5453) - 0.5) * 0.3;
 }
-vec3 orbit(vec2 w) {
+vec3 orbit(vec2 w, vec2 rest) {
   vec2 rel = w - u_centre;
   if (u_orbit.w < 0.5) return vec3(rel, 1.0);
-  vec3 p = vec3(rel, orbitDepth(w) * u_orbit.z);
+  vec3 p = vec3(rel, orbitDepth(rest) * u_orbit.z);
   float cy = cos(u_orbit.x), sy = sin(u_orbit.x);
   p = vec3(cy * p.x + sy * p.z, p.y, -sy * p.x + cy * p.z);
   float cp = cos(u_orbit.y), sp = sin(u_orbit.y);
@@ -73,8 +74,9 @@ ${LENS}
 ${COSMIC}
 ${ORBIT}
 void main() {
-  vec2 centre = cosmic(mix(a_centre, a_centre2, u_t)), extent = mix(a_half, a_half2, u_t);
-  vec3 seen = orbit(centre);
+  vec2 rest = mix(a_centre, a_centre2, u_t);
+  vec2 centre = cosmic(rest), extent = mix(a_half, a_half2, u_t);
+  vec3 seen = orbit(centre, rest);
   // A phase of its own per star, for the twinkle.
   v_seed = fract(sin(dot(mix(a_centre, a_centre2, u_t), vec2(12.9898, 78.233))) * 43758.5453);
   // At least 1.5 pixels across, so that a leaf far out stays visible as a dot.
@@ -148,7 +150,8 @@ ${LENS}
 ${COSMIC}
 ${ORBIT}
 void main() {
-  vec2 clip = lens(orbit(cosmic(mix(a_position, a_position2, u_t))).xy * u_scale * u_ratio).xy / (u_size * 0.5);
+  vec2 rest = mix(a_position, a_position2, u_t);
+  vec2 clip = lens(orbit(cosmic(rest), rest).xy * u_scale * u_ratio).xy / (u_size * 0.5);
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
   v_colour = a_colour;
 }`;
@@ -188,10 +191,10 @@ fn orbitDepth(w: vec2f) -> f32 {
   let field = sin(q.x * 1.7 + 0.3) * cos(q.y * 1.3 - 0.7) * 0.7 + sin((q.x + q.y) * 2.3) * 0.3;
   return field + (fract(sin(w.x * 12.9898 + w.y * 78.233) * 43758.5453) - 0.5) * 0.3;
 }
-fn orbit(w: vec2f) -> vec3f {
+fn orbit(w: vec2f, rest: vec2f) -> vec3f {
   let rel = w - u.centre;
   if (u.orbit.w < 0.5) { return vec3f(rel, 1.0); }
-  var p = vec3f(rel, orbitDepth(w) * u.orbit.z);
+  var p = vec3f(rel, orbitDepth(rest) * u.orbit.z);
   let cy = cos(u.orbit.x);
   let sy = sin(u.orbit.x);
   p = vec3f(cy * p.x + sy * p.z, p.y, -sy * p.x + cy * p.z);
@@ -211,9 +214,10 @@ struct S {
 @vertex fn vs(@location(0) centreA: vec2f, @location(1) halfA: vec2f, @location(2) corner: vec2f, @location(3) colour: vec4f,
               @location(4) kind: f32, @location(5) centreB: vec2f, @location(6) halfB: vec2f) -> S {
   var o: S;
-  let centre = cosmic(mix(centreA, centreB, u.t));
+  let rest = mix(centreA, centreB, u.t);
+  let centre = cosmic(rest);
   let extent = mix(halfA, halfB, u.t);
-  let seen = orbit(centre);
+  let seen = orbit(centre, rest);
   o.seed = fract(sin(dot(mix(centreA, centreB, u.t), vec2f(12.9898, 78.233))) * 43758.5453);
   var pixels = max(extent * u.scale * u.ratio * seen.z, vec2f(0.75));
   let middle = seen.xy * u.scale * u.ratio;
@@ -265,7 +269,8 @@ const LINE_WGSL = WGSL_COMMON + `
 struct L { @builtin(position) position: vec4f, @location(0) colour: vec4f };
 @vertex fn vs(@location(0) a: vec2f, @location(1) colour: vec4f, @location(2) b: vec2f) -> L {
   var o: L;
-  let clip = lens(orbit(cosmic(mix(a, b, u.t))).xy * u.scale * u.ratio).xy / (u.size * 0.5);
+  let rest = mix(a, b, u.t);
+  let clip = lens(orbit(cosmic(rest), rest).xy * u.scale * u.ratio).xy / (u.size * 0.5);
   o.position = vec4f(clip.x, -clip.y, 0.0, 1.0);
   o.colour = colour;
   return o;

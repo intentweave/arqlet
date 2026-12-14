@@ -124,6 +124,8 @@ The owner's slice numbering after PR #761 calls this slice 4: the node-writing p
 
 **Removal stayed O(N) in this slice** (`plan` scanned the lists, `take_sorted` renumbered; the 410 down to 215 Minstr of a deferred removal at 180k was only the saving of the flat copy). Tombstones are slice 5 (#778), below. Measurements: `benchmarks/results/node-writes-chunks-20261214.md`.
 
+**Shared reads on chunks (#767).** `exportRows`, `diffRows` and a plain `content` are answered from the published revision with no session lock and do not materialise the chunks. `exportRows` and `diffRows` read the whole graph through `whole_graph()`, whose flat form (`SourceGraph::flat`, a `OnceLock`) a reader makes on its own thread, O(N), once per source revision, kept with that revision. With repeated deferred writes (each a new source revision) and an `exportRows` after each, every revision pays that O(N) copy; the exclusive way paid the same once per stretch, because the next write continued from the flat form it made. The flat form a reader builds is not counted in `Revision::weight()` (it is dropped with the revision), so the session limit can undercount by one copy of the source's lists per held revision. Not changed: counting it would need the revision to ask the source whether its flat form exists; left to the slice that tombstones removals.
+
 ## As built: the chunk-size sweep (decision 3), 2026-12-14
 
 Measured, not changed: `benchmarks/results/chunk-size-sweep-20261214.md` (driver `crates/query-model/examples/chunk_size_sweep.rs`; K = 128 to 8 192 at 180k nodes / 396k edges and at 1M / 2.2M; instructions retired, machine at load 2 to 4). The default `CHUNK` stays 1 024; the owner decides.

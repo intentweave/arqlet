@@ -486,6 +486,10 @@ pub(crate) fn plan<'p>(
         (None, Some(arc)) => ids.describes(arc).then_some(Src::Flat(arc))?,
         (None, None) => return None,
     };
+    // Forwards (#781) name nodes of the whole graph: the whole-graph path judges a patch against them.
+    if graph.ports().iter().any(|p| !p.forwards.is_empty()) {
+        return None;
+    }
     let touches_memberships = patch.memberships.is_some() || !patch.remove_memberships.is_empty();
     if disabled()
         || (exclusive && snapshot.full_graph.is_none())

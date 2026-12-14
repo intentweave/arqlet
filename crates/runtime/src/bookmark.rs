@@ -804,6 +804,8 @@ fn apply(
                 side,
                 offset,
                 row,
+                // Not a decision: `write_decisions` keeps the source's own.
+                forwards: Vec::new(),
             })
         },
     )?;

@@ -527,6 +527,7 @@ pub(crate) fn without_hidden(view: &arqlet_model::Graph, hidden: &Hidden) -> arq
     });
     let edges: BTreeSet<String> = out.edges.iter().map(|e| e.id.clone()).collect();
     out.ports.retain(|p| kept.contains(&p.node_id));
+    out.ports.iter_mut().for_each(|p| p.forwards.clear());
     out.edge_ports.retain(|b| edges.contains(&b.edge_id));
     for bus in &mut out.buses {
         bus.edges.retain(|e| edges.contains(e));
