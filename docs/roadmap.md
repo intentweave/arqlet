@@ -124,6 +124,16 @@ marks the frontier as stubs with boundary counts, loads structural blocks throug
 answer whether it depends on an incomplete part. Gated by a measurement first: how far one full session reaches at 1M, 5M and
 10M nodes with #262, #304 and #314. Not built; non-goal: distributed queries across sessions or pods.
 
+### 0.18 status (2026-12-16)
+
+0.18 is released as prepared: the foundations first. Built: snapshot work for serving processes (cheap ping #824, expand and collapse
+all #825, a digest independent of the view limit #826, export with the layout pending and the binary file as a warm-start record
+#827), session memory (compact graph form and its query index and reads #605, #583, memory breakdown #766, import peak #839),
+structural sharing and chunked writes (#521, #580, #778), the build buffer, row diff and paged export (#588, #592), lens display (carry
+#749, #750, details in the box #725, labels #714, overview text rows and label geometry #712, #830, bus lines from a relation and
+buses as the overview's top level #829, renderings #803), a toggle that makes room (#828), metro components on shelves (#717), the
+tree-path speedup (#529, #806), `trace` over a set (#844) and the provisional focus set (#843). Next is 0.19 (entry below).
+
 ### 0.17 status (2026-12-14)
 
 0.17 is released as prepared: lens latency over whole-graph layout. Built: the progressive lens and the smaller default budget for
@@ -173,7 +183,9 @@ sessions) are Proposed and open for feedback. Milestones are on GitHub (`gh api 
     (#647), the session as a source plus one view (#401).
   - Overlays without the whole model, the rest (#650), which keeping places on a switch (#749) and adding an aspect (#708) need.
   - The yardstick: the end-to-end example with the SQLite reference adapter (#607), against which the foundations are measured.
-- **0.19:** lens features and display gaps on that base: the query as a group (#753), keeping places on a lens switch (#749),
+- **0.19 (planned after 0.18.0):** focus on the write path with an ADR first (#859); single-pass layout for what still falls back
+  (#398, #855, #220); lenses (#657, #726, #749); and the feedback of hosts on 0.18.
+- **Later, from the 0.19 plan of 2026-12-14:** lens features and display gaps on that base: the query as a group (#753), keeping places on a lens switch (#749),
   collapsible lanes (#727), adding an aspect without moving the rest (#708), the remaining steps of lenses for every layout (#726),
   edge labels beyond the overview (#714), details inside a box (#725), label geometry (#712), time on edges (#715), overlapping
   groups (#733); the lens expression and search (#657, #658, #659, #577, the semantic-search ADR #455), demand queries 8b to 8f
