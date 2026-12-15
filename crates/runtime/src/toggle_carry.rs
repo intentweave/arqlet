@@ -29,6 +29,13 @@ pub(crate) fn set_of(v: &Value) -> Result<Option<(ContainerSet, bool)>, String> 
     }
     let set = match containers {
         Value::String(s) if s == "all" => ContainerSet::All,
+        // Provisional (#825): `{below: n}` is the containers at depth 0 to n-1.
+        Value::Object(o) if o.contains_key("below") => ContainerSet::Above(
+            o.get("below")
+                .and_then(Value::as_u64)
+                .and_then(|d| usize::try_from(d).ok())
+                .ok_or("containers {below} must be a whole number that fits the engine's index")?,
+        ),
         Value::Object(o) => ContainerSet::Depth(
             o.get("depth")
                 .and_then(Value::as_u64)
@@ -41,7 +48,11 @@ pub(crate) fn set_of(v: &Value) -> Result<Option<(ContainerSet, bool)>, String> 
                 .collect::<Option<_>>()
                 .ok_or("containers must be a list of ids")?,
         ),
-        _ => return Err("containers must be \"all\", {depth: n} or a list of ids".into()),
+        _ => {
+            return Err(
+                "containers must be \"all\", {depth: n}, {below: n} or a list of ids".into(),
+            )
+        }
     };
     let collapse = match v.get("to").and_then(Value::as_str) {
         Some("collapsed") => true,
@@ -95,6 +106,7 @@ pub(crate) fn run(
         &mut copy
     };
     let asked = (from.options.local_toggle, from.options.local_toggle_widen);
+    let lanes_before = from.options.collapsed_lanes.clone();
     let _asked = (carry != Carry::Off).then(|| {
         from.options.local_toggle = true;
         from.options.local_toggle_widen = true;
@@ -121,9 +133,13 @@ pub(crate) fn run(
     };
     // A snapshot handed back as it was (nothing to toggle) was not laid out again: nothing was declined. A layout that
     // continued the earlier one says so in a note ("Local toggle: ...", also under `visibleNodeBudget`, `CARRY_ASKED`).
+    let lane_change = after.options.collapsed_lanes != lanes_before;
     let declined = (after.layout_version != before)
         .then(|| {
             let notes = &after.layout_diagnostics;
+            if lane_change {
+                return Some("a lane was collapsed or opened: the boxes of its band come or go, so the view was laid out whole (the local toggle continues a drawing of the same boxes)".to_string());
+            }
             notes
                 .iter()
                 .find(|d| d.starts_with("Local toggle declined"))

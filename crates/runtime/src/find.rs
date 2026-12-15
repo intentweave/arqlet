@@ -4,7 +4,7 @@
 use crate::guard::{ReadBudget, Steps};
 use crate::reads::Reads;
 use crate::trace::{answered, kept_reads, navigable, reads_apply, CacheRef, ViewMap};
-use arqlet_model::{FindAnswer, FindMatch, GraphRead, Snapshot};
+use arqlet_model::{FindAnswer, FindMatch, Graph, GraphRead, Snapshot};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -499,9 +499,23 @@ fn find_answer_kept(
 /// digest alone can come from those changes.
 pub fn digest_on(snapshot: &Snapshot) -> Value {
     let digest = snapshot.source_digest.clone().unwrap_or_else(|| {
-        arqlet_model::source_digest(snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph))
+        whole_source_digest(
+            snapshot,
+            snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph),
+        )
     });
     json!({"ok": true, "digest": digest})
+}
+
+/// Provisional (#826): the digest of the source graph, which does not depend on the view limit. Of a bounded import
+/// (`source_bounded`: `source_graph` is only the selection, `full_graph` the whole imported graph) it is the digest of the whole
+/// graph, so the same graph has the same digest at every limit; of any other snapshot it is that of `source` as it was (stored
+/// digests stay meaningful). `source` is the snapshot's `source_graph`.
+pub fn whole_source_digest(snapshot: &Snapshot, source: &Graph) -> String {
+    match snapshot.full_graph.as_ref() {
+        Some(full) if snapshot.source_bounded.is_some() => arqlet_model::source_digest(full.flat()),
+        _ => arqlet_model::source_digest(source),
+    }
 }
 
 /// The `digest` of a request that carries its snapshot.

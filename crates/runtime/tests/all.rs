@@ -129,12 +129,16 @@ mod ingest_build;
 mod interactive_continuation;
 #[path = "isolated_grid_from.rs"]
 mod isolated_grid_from;
+#[path = "lane_collapse.rs"]
+mod lane_collapse;
 #[path = "lanes.rs"]
 mod lanes;
 #[path = "layer_hints.rs"]
 mod layer_hints;
 #[path = "layered_construction.rs"]
 mod layered_construction;
+#[path = "lens_bus.rs"]
+mod lens_bus;
 #[path = "lens_expression.rs"]
 mod lens_expression;
 #[path = "lens_fields.rs"]

@@ -77,6 +77,21 @@ test("the policy 'auto' renews the checkpoint when a replay would cost more than
   assert.equal(frugal.recovery.base, 'import');
 });
 
+test('the first checkpoint is lazy: an imported session that is only read exports nothing (#826)', {skip}, async () => {
+  const seen = [];
+  const eng = evictable({map: request => { seen.push(request.op); return request; }});
+  // The most eager policy: a checkpoint as soon as a replay would cost anything.
+  const session = createSession(eng, {recovery: {overhead: 1e9}});
+  await session.import(makeGraph(), {limit: 100});
+  await session.query('MATCH (n) RETURN count(n) AS c');
+  await session.settled();
+  assert.equal(seen.includes('export'), false, 'no hidden full export before the first change');
+  assert.equal(session.recovery.checkpoints, 0);
+  await session.collapse('g1');
+  await session.settled();
+  assert.equal(session.recovery.checkpoints, 1, 'the first change renews the checkpoint');
+});
+
 test('an eviction before every step recovers every time with the same answers', {skip}, async () => {
   const baseline = await runSteps(createSession(evictable(), {recovery: true}));
   const eng = evictable();
