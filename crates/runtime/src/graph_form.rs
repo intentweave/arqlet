@@ -57,15 +57,21 @@ impl GraphForm {
 }
 
 /// The operations a session that holds the compact base answers; the others are refused (`refusal`).
-pub(crate) fn served_on_compact(op: Option<&str>) -> bool {
-    matches!(op, Some("memory" | "import" | "load" | "sessionLimit"))
+/// `v` is the request when the caller has parsed it: a request that needs more than the op's name decides on it (`query` with `view`).
+pub(crate) fn served_on_compact(op: Option<&str>, v: Option<&Value>) -> bool {
+    match op {
+        Some("memory" | "import" | "load" | "sessionLimit") => true,
+        // Provisional (PR 6): read in place over the columns. `view: true` maps the answer onto the view with the flat whole graph.
+        Some("query") => v.is_none_or(|v| v.get("view").and_then(Value::as_bool) != Some(true)),
+        _ => false,
+    }
 }
 
 /// The refusal of `op` on a session that holds the compact base.
 pub(crate) fn refusal(op: Option<&str>) -> Value {
     let name = op.unwrap_or("(none)");
     json!({"ok": false, "error": "graphForm", "op": name, "graphForm": "compact",
-        "message": format!("{name} is not supported on a session with graphForm \"compact\" yet (the compact base serves memory only; import again with graphForm \"flat\")")})
+        "message": format!("{name} is not supported on a session with graphForm \"compact\" yet (the compact base serves memory and query; import again with graphForm \"flat\")")})
 }
 
 /// Moves the whole graph of a deferred, bounded snapshot into the compact base (`full_graph` is dropped, `source_bounded` stays).

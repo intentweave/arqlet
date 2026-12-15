@@ -1977,8 +1977,6 @@ fn answer_on(
         }
     }
 
-    // The source graph as the export has it, the same one `payload` counts against.
-    let graph = &snapshot.whole_ref();
     let skipped = Counter::new(0);
     let plain = ContentSource {
         content,
@@ -2003,68 +2001,168 @@ fn answer_on(
         }
         return answer;
     }
-    let outcome = match cache {
-        None => match shared {
-            None => {
-                if write {
-                    written(arqlet_query_json::write_stoppable(
-                        graph,
-                        &plain,
-                        v,
-                        Some(crate::guard::stopped),
-                    ))?
-                } else {
-                    arqlet_query_json::run_stoppable(graph, &plain, v, Some(crate::guard::stopped))?
-                }
-            }
-            Some(cache) => {
-                let revision = content.map_or(0, |c| c.revision);
-                let exclusive = || Err::<(), String>(NEEDS_EXCLUSIVE.into());
-                // The reads of a session with a payload budget are recorded, in the order of the requests (ADR 0049 section 3).
-                if cache.is_stale(graph, snapshot)
-                    || content.is_some_and(|c| c.payload_budget().is_some())
-                {
-                    exclusive()?;
-                }
-                let kept = cache.kept_ref().ok_or(NEEDS_EXCLUSIVE)?;
-                // What a shared reader built for the kept index (#491) serves where the kept one does not.
-                let ignored = if kept.content_revision == revision && !kept.recount {
-                    kept.ignored
-                } else {
-                    match cache.lazy_ignored.get() {
-                        Some((ignored, r)) if *r == revision => *ignored,
-                        _ => return Err(NEEDS_EXCLUSIVE.into()),
+    // Provisional (#605, PR 6): a session that holds its whole graph as the compact base reads it in place, by position: the store is
+    // built for this request over the columns and dropped with it (no kept index, no flat copy, nothing thawed). The shared and kept
+    // ways need the flat or chunked form and are not taken (the session's shared read declines a compact session).
+    let outcome = if let Some(compact) = snapshot.compact_whole.as_deref() {
+        let graph = compact.lists();
+        if write {
+            written(arqlet_query_json::write_stoppable(
+                graph,
+                &plain,
+                v,
+                Some(crate::guard::stopped),
+            ))?
+        } else {
+            arqlet_query_json::run_stoppable(graph, &plain, v, Some(crate::guard::stopped))?
+        }
+    } else {
+        // The source graph as the export has it, the same one `payload` counts against.
+        let graph = &snapshot.whole_ref();
+        match cache {
+            None => match shared {
+                None => {
+                    if write {
+                        written(arqlet_query_json::write_stoppable(
+                            graph,
+                            &plain,
+                            v,
+                            Some(crate::guard::stopped),
+                        ))?
+                    } else {
+                        arqlet_query_json::run_stoppable(
+                            graph,
+                            &plain,
+                            v,
+                            Some(crate::guard::stopped),
+                        )?
                     }
-                };
-                let mut rows = kept.rows.as_deref();
-                let mut orders = kept.orders.clone();
-                if let Some(c) = content {
-                    if kept.rows.as_ref().is_none_or(|r| !r.fits(graph, c)) {
-                        // Row maps of another build: the property indexes made for the old ones go (as the exclusive way does).
-                        rows = cache
-                            .lazy_rows
-                            .get()
-                            .map(|r| &**r)
-                            .filter(|r| r.fits(graph, c));
-                        orders.clear();
-                        if rows.is_none() {
-                            exclusive()?;
+                }
+                Some(cache) => {
+                    let revision = content.map_or(0, |c| c.revision);
+                    let exclusive = || Err::<(), String>(NEEDS_EXCLUSIVE.into());
+                    // The reads of a session with a payload budget are recorded, in the order of the requests (ADR 0049 section 3).
+                    if cache.is_stale(graph, snapshot)
+                        || content.is_some_and(|c| c.payload_budget().is_some())
+                    {
+                        exclusive()?;
+                    }
+                    let kept = cache.kept_ref().ok_or(NEEDS_EXCLUSIVE)?;
+                    // What a shared reader built for the kept index (#491) serves where the kept one does not.
+                    let ignored = if kept.content_revision == revision && !kept.recount {
+                        kept.ignored
+                    } else {
+                        match cache.lazy_ignored.get() {
+                            Some((ignored, r)) if *r == revision => *ignored,
+                            _ => return Err(NEEDS_EXCLUSIVE.into()),
+                        }
+                    };
+                    let mut rows = kept.rows.as_deref();
+                    let mut orders = kept.orders.clone();
+                    if let Some(c) = content {
+                        if kept.rows.as_ref().is_none_or(|r| !r.fits(graph, c)) {
+                            // Row maps of another build: the property indexes made for the old ones go (as the exclusive way does).
+                            rows = cache
+                                .lazy_rows
+                                .get()
+                                .map(|r| &**r)
+                                .filter(|r| r.fits(graph, c));
+                            orders.clear();
+                            if rows.is_none() {
+                                exclusive()?;
+                            }
                         }
                     }
+                    let before = orders.clone();
+                    let source = ContentSource {
+                        content,
+                        skipped: &skipped,
+                        rows,
+                        orders: RefCell::new(orders),
+                        reads: None,
+                    };
+                    let result = if write {
+                        written(arqlet_query_json::write_indexed_stoppable(
+                            graph,
+                            &kept.index,
+                            ignored,
+                            &source,
+                            v,
+                            Some(crate::guard::stopped),
+                        ))
+                    } else {
+                        arqlet_query_json::run_indexed_stoppable(
+                            graph,
+                            &kept.index,
+                            ignored,
+                            &source,
+                            v,
+                            Some(crate::guard::stopped),
+                        )
+                    };
+                    // An index the query built for itself would be lost with this run: the exclusive way builds and keeps it.
+                    let after = source.orders.into_inner();
+                    let same = after.len() == before.len()
+                        && after.iter().all(|(k, e)| {
+                            before
+                                .get(k)
+                                .is_some_and(|o| std::sync::Arc::ptr_eq(&o.order, &e.order))
+                        });
+                    if !same {
+                        exclusive()?;
+                    }
+                    result?
                 }
-                let before = orders.clone();
+            },
+            Some(cache) => {
+                cache.settle();
+                let revision = content.map_or(0, |c| c.revision);
+                let stale = cache.is_stale(graph, snapshot);
+                if stale {
+                    cache.stats.builds += 1;
+                    let index = std::sync::Arc::new(arqlet_query_model::ModelIndex::new(&graph));
+                    let ignored = index.ignored_payload(graph, &plain);
+                    cache.kept = Some(Kept {
+                        index,
+                        ignored,
+                        recount: false,
+                        content_revision: revision,
+                        snapshot_revision: snapshot.revision,
+                        source: snapshot.whole(),
+                        rows: None,
+                        orders: HashMap::new(),
+                        tree: None,
+                        structure: None,
+                        views: Default::default(),
+                    });
+                }
+                let kept = cache.kept.as_mut().expect("just built");
+                if kept.content_revision != revision || kept.recount {
+                    kept.ignored = kept.index.ignored_payload(graph, &plain);
+                    kept.content_revision = revision;
+                    kept.recount = false;
+                }
+                // The row maps (#304): by position in the graph, made once for the content's assignment of rows.
+                if let Some(c) = content {
+                    if kept.rows.as_ref().is_none_or(|r| !r.fits(graph, c)) {
+                        kept.rows = Some(std::sync::Arc::new(RowMaps::new(graph, c)));
+                        kept.orders.clear();
+                    }
+                }
                 let source = ContentSource {
                     content,
                     skipped: &skipped,
-                    rows,
-                    orders: RefCell::new(orders),
-                    reads: None,
+                    rows: kept.rows.as_deref(),
+                    orders: RefCell::new(std::mem::take(&mut kept.orders)),
+                    reads: content
+                        .is_some_and(|c| c.payload_budget().is_some())
+                        .then(Default::default),
                 };
                 let result = if write {
                     written(arqlet_query_json::write_indexed_stoppable(
                         graph,
                         &kept.index,
-                        ignored,
+                        kept.ignored,
                         &source,
                         v,
                         Some(crate::guard::stopped),
@@ -2073,101 +2171,25 @@ fn answer_on(
                     arqlet_query_json::run_indexed_stoppable(
                         graph,
                         &kept.index,
-                        ignored,
+                        kept.ignored,
                         &source,
                         v,
                         Some(crate::guard::stopped),
                     )
                 };
-                // An index the query built for itself would be lost with this run: the exclusive way builds and keeps it.
-                let after = source.orders.into_inner();
-                let same = after.len() == before.len()
-                    && after.iter().all(|(k, e)| {
-                        before
-                            .get(k)
-                            .is_some_and(|o| std::sync::Arc::ptr_eq(&o.order, &e.order))
-                    });
-                if !same {
-                    exclusive()?;
+                let orders = source.orders.into_inner();
+                kept.orders = orders;
+                if let Some(reads) = source.reads {
+                    let (nodes, edges) = reads.into_inner();
+                    let sorted = |set: HashSet<String>| {
+                        let mut list: Vec<String> = set.into_iter().collect();
+                        list.sort_unstable();
+                        list
+                    };
+                    cache.payload_reads = (sorted(nodes), sorted(edges));
                 }
                 result?
             }
-        },
-        Some(cache) => {
-            cache.settle();
-            let revision = content.map_or(0, |c| c.revision);
-            let stale = cache.is_stale(graph, snapshot);
-            if stale {
-                cache.stats.builds += 1;
-                let index = std::sync::Arc::new(arqlet_query_model::ModelIndex::new(&graph));
-                let ignored = index.ignored_payload(graph, &plain);
-                cache.kept = Some(Kept {
-                    index,
-                    ignored,
-                    recount: false,
-                    content_revision: revision,
-                    snapshot_revision: snapshot.revision,
-                    source: snapshot.whole(),
-                    rows: None,
-                    orders: HashMap::new(),
-                    tree: None,
-                    structure: None,
-                    views: Default::default(),
-                });
-            }
-            let kept = cache.kept.as_mut().expect("just built");
-            if kept.content_revision != revision || kept.recount {
-                kept.ignored = kept.index.ignored_payload(graph, &plain);
-                kept.content_revision = revision;
-                kept.recount = false;
-            }
-            // The row maps (#304): by position in the graph, made once for the content's assignment of rows.
-            if let Some(c) = content {
-                if kept.rows.as_ref().is_none_or(|r| !r.fits(graph, c)) {
-                    kept.rows = Some(std::sync::Arc::new(RowMaps::new(graph, c)));
-                    kept.orders.clear();
-                }
-            }
-            let source = ContentSource {
-                content,
-                skipped: &skipped,
-                rows: kept.rows.as_deref(),
-                orders: RefCell::new(std::mem::take(&mut kept.orders)),
-                reads: content
-                    .is_some_and(|c| c.payload_budget().is_some())
-                    .then(Default::default),
-            };
-            let result = if write {
-                written(arqlet_query_json::write_indexed_stoppable(
-                    graph,
-                    &kept.index,
-                    kept.ignored,
-                    &source,
-                    v,
-                    Some(crate::guard::stopped),
-                ))
-            } else {
-                arqlet_query_json::run_indexed_stoppable(
-                    graph,
-                    &kept.index,
-                    kept.ignored,
-                    &source,
-                    v,
-                    Some(crate::guard::stopped),
-                )
-            };
-            let orders = source.orders.into_inner();
-            kept.orders = orders;
-            if let Some(reads) = source.reads {
-                let (nodes, edges) = reads.into_inner();
-                let sorted = |set: HashSet<String>| {
-                    let mut list: Vec<String> = set.into_iter().collect();
-                    list.sort_unstable();
-                    list
-                };
-                cache.payload_reads = (sorted(nodes), sorted(edges));
-            }
-            result?
         }
     };
     let mut answer = outcome.answer;

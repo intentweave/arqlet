@@ -1,7 +1,7 @@
 # ADR 0048: Id interning for the memory of a structure-only session
 
 Date: 2026-12-12.
-Status: proposed; stage 1 (the representation and its builder) is built, and stage 2 is under way: the read API (PRs 1 to 4b) and, since PR 5, the option `graphForm` with a compact base in the structure-only session (it serves `memory` only; writes and the other reads wait for the delta, PR 6). Provisional throughout.
+Status: proposed; stage 1 (the representation and its builder) is built, and stage 2 is under way: the read API (PRs 1 to 4b) and, since PR 5, the option `graphForm` with a compact base in the structure-only session (it serves `memory` and, since PR 6 slice 1, `query` in place; writes and the other reads wait for the delta). Provisional throughout.
 Issue [#605](https://github.com/intentweave/arqlet/issues/605) (milestone 0.17), lever 3 of [#583](https://github.com/intentweave/arqlet/issues/583).
 Related: [ADR 0046](0046-binary-graph-and-snapshot-format.md) (the file columns), [ADR 0041](0041-revisions-as-versions.md) addendum
 (chunks, `SourceGraph::from_arc`), `docs/architecture.md` section "Memory of a structure-only session".
@@ -216,6 +216,17 @@ later minor version of the format may add a front-coded section; until then the 
       583): `graph180k` 371.2 B per element flat, **36.8 B** compact; ids without a shared prefix (`short180k`) 178.7 B and **41.7 B**.
       The target (well under 100 B per element) is met on both. The peak live heap of opening the session is unchanged (the typed lists
       are built first), and no latency was measured: the compact session serves `memory` only.
+      **(PR 6, slice 1, built, provisional)** `query` is served on the compact base: the store is built for the request over
+      `CompactWhole::lists()` (`GraphRead`, no flat form, nothing thawed) and dropped with it, so the session holds exactly what it held
+      (`memory` unchanged after the reads, no `queryCache`); the answer is byte for byte the flat one (`tests/graph_form.rs`, parity
+      `graph form`). `query` with `view: true` and `queryWrite` stay refused (`view` maps the answer onto the view through
+      `ViewMap`, which reads the flat whole graph). Measured (`benchmarks/results/graph-form-reads-20261215.md`, loaded machine):
+      an index-bound request costs about 0.4 s on 580,000 elements against 0.07 ms on a flat session with its kept index, a
+      scanning one 5 to 7 times a flat one: each request pays an index build. **Still refused, and why:** `find`, `neighbourhood`,
+      `details`, `trace` read the whole graph as `&Node` borrowed from a flat or chunked list (`GraphRef`, `Whole`, `Reads`, `ViewMap`,
+      `navigable`), which a compact list cannot lend (it decodes); they need `Whole::Compact` with owned node references, or a
+      redesign of `Reads` over ids. `exportRows` and `diffRows` are refused on any bounded session by `diff::bounded_reason` already
+      (a compact session is always bounded), `export` needs the flat whole graph. Slice 2 (writes through a delta) is not started.
    6. Delta, compaction and the binary load (section 6).
    Rest of stage 2: `GraphRead` returns values; `ChunkedVec` of compact chunks with stable keys; `SourceGraph` holds them; `flat()` and `restrict` read them.
    Needs the fingerprints, the parity and the full test suite; touches the files other open work edits (`engine_session.rs`, `scope/*`).
