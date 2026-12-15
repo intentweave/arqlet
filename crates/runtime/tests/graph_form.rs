@@ -101,6 +101,9 @@ fn a_compact_session_refuses_what_it_does_not_serve_and_stays_as_it_is() {
     for request in [
         json!({"op": "scene"}),
         json!({"op": "export"}),
+        // `query` is served, but not with `view: true`, which maps the answer onto the view with the flat whole graph.
+        json!({"op": "query", "query": "MATCH (n) RETURN n.id", "view": true}),
+        json!({"op": "queryWrite", "query": "MATCH (n) RETURN n.id"}),
         json!({"op": "details", "id": "repo::module:pkg0"}),
         json!({"op": "find", "text": "pkg"}),
         json!({"op": "neighbourhood", "id": "repo::module:pkg0", "hops": 1}),
@@ -267,4 +270,44 @@ fn a_scope_session_answers_alike_in_both_forms() {
     assert_eq!(flat[1]["expanded"], true, "{}", flat[1]);
     assert_eq!(scope_run(Some("flat")), flat);
     assert_eq!(scope_run(Some("compact")), flat);
+}
+
+/// Provisional (PR 6): the reads a compact session serves, each asked of a flat and a compact one: the answer is the same text, byte
+/// for byte, and the compact session holds what it held before (a read builds its store for the request and keeps none).
+#[cfg(feature = "query")]
+#[test]
+fn query_on_a_compact_session_answers_as_a_flat_one_and_holds_the_same() {
+    let g = graph(12, 60);
+    let (mut flat, _) = open(&g, 150, json!({"graphForm": "flat"}));
+    let (mut compact, _) = open(&g, 150, json!({"graphForm": "compact"}));
+    assert_eq!(memory(&mut compact)["graphForm"], "compact");
+    let before = memory(&mut compact);
+    let queries = [
+        json!({"query": "MATCH (n) RETURN count(n) AS n"}),
+        json!({"query": "MATCH ()-[e]->() RETURN e.kind AS k, count(*) AS c ORDER BY k"}),
+        json!({"query": "MATCH (a)-[:calls]->(b) WHERE a.kind = 'type' RETURN a.id, b.id ORDER BY a.id, b.id LIMIT 25"}),
+        // The self-loop, the parallel edges and the cycle of the graph.
+        json!({"query": "MATCH (a)-[e]->(a) RETURN a.id, e.id"}),
+        json!({"query": "MATCH (a {id: 'repo::module:pkg0/member1/member4/member13'})-[e:calls]->(b {id: 'repo::module:pkg0/member1/member4/member14'}) RETURN e.id ORDER BY e.id"}),
+        json!({"query": "MATCH (a)-[:calls*1..3]->(b) WHERE a.id = $id RETURN DISTINCT b.id ORDER BY b.id", "params": {"id": "repo::module:pkg1/member1"}}),
+        json!({"query": "MATCH (c)-[:uses]->(m) RETURN c.label AS l, labels(c) AS t, count(m) AS n ORDER BY n DESC, l LIMIT 10"}),
+        json!({"query": "MATCH (n) RETURN n.id ORDER BY n.id", "maxRows": 40}),
+        json!({"query": "MATCH (n) RETURN n.id", "maxSteps": 500, "overBudget": "answer"}),
+        json!({"query": "MATCH (n RETURN"}),
+    ];
+    for mut request in queries {
+        request["op"] = json!("query");
+        let text = request.to_string();
+        let (f, c) = (flat.run(&text), compact.run(&text));
+        assert_eq!(f, c, "{text}");
+        assert_eq!(flat.run_value(&request), compact.run_value(&request));
+    }
+    // The answers are not all refusals.
+    let ok = compact.run_value(&json!({"op": "query", "query": "MATCH (n) RETURN count(n) AS n"}));
+    assert_eq!(ok["ok"], true, "{ok}");
+    assert_eq!(ok["rows"][0][0], 12 * 60, "{ok}");
+    // Nothing was thawed or kept: the session holds what it held, and the whole graph is still the columns.
+    let after = memory(&mut compact);
+    assert_eq!(after, before);
+    assert!(after["parts"].get("fullGraph").is_none(), "{after}");
 }
