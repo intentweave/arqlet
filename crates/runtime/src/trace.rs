@@ -5,7 +5,8 @@
 use crate::structured;
 use arqlet_model::{GraphRead, NeighbourhoodAnswer, Snapshot, TraceAnswer, VisibleParts};
 use arqlet_view::{
-    neighbourhood, neighbourhood_bounded, trace_along, trace_along_bounded, Bound, Reach, TraceMode,
+    neighbourhood, neighbourhood_bounded, trace_along, trace_along_bounded, trace_set_bounded,
+    Bound, Reach, TraceMode,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -69,8 +70,14 @@ fn trace_answer_with(
     v: &Value,
     cache: Option<CacheRef<'_>>,
 ) -> Result<TraceAnswer, String> {
-    let from = v["from"].as_str().ok_or("Missing from")?;
-    let to = v["to"].as_str().ok_or("Missing to")?;
+    let set = trace_set_of(v)?;
+    let (from, to) = match set {
+        Some(_) => ("", ""),
+        None => (
+            v["from"].as_str().ok_or("Missing from")?,
+            v["to"].as_str().ok_or("Missing to")?,
+        ),
+    };
     let mode = match v["mode"].as_str() {
         None | Some("shortest") => TraceMode::Shortest,
         Some("all") => TraceMode::All,
@@ -88,7 +95,13 @@ fn trace_answer_with(
     };
     let ((path, cut), (nodes, routes, distance)) = match &reads {
         Some(reads) => {
-            let found = reads.trace(from, to, mode, follow, &bound)?;
+            let found = match &set {
+                Some((members, hops)) => {
+                    let members: Vec<&str> = members.iter().map(String::as_str).collect();
+                    reads.trace_set(&members, *hops, follow, &bound)?
+                }
+                None => reads.trace(from, to, mode, follow, &bound)?,
+            };
             if found.1.is_some() && !budget.partial {
                 return Err(budget.error("Trace", found.1.map_or(0, |c| c.steps)));
             }
@@ -98,7 +111,13 @@ fn trace_answer_with(
         }
         None => {
             let navigable = navigable(snapshot);
-            let found = trace_along_bounded(navigable.as_ref(), from, to, mode, follow, &bound)?;
+            let found = match &set {
+                Some((members, hops)) => {
+                    let members: Vec<&str> = members.iter().map(String::as_str).collect();
+                    trace_set_bounded(navigable.as_ref(), &members, *hops, follow, &bound)?
+                }
+                None => trace_along_bounded(navigable.as_ref(), from, to, mode, follow, &bound)?,
+            };
             if found.1.is_some() && !budget.partial {
                 return Err(budget.error("Trace", found.1.map_or(0, |c| c.steps)));
             }
@@ -119,6 +138,45 @@ fn trace_answer_with(
         distance,
         truncated: budget.partial.then_some(cut.is_some()),
     })
+}
+
+/// Provisional (#844): the members and hop limit of a `trace` over a set of nodes (`nodeIds`, at least two different ones;
+/// `hops`, 0 to 1000, default no limit), `None` for the pair form. The answer is that of mode `all` for every ordered pair of
+/// members, in one search; `from`, `to` and mode `shortest` do not go with it.
+fn trace_set_of(v: &Value) -> Result<Option<(Vec<String>, usize)>, String> {
+    let Some(ids) = v.get("nodeIds").filter(|ids| !ids.is_null()) else {
+        return Ok(None);
+    };
+    if v.get("from").is_some() || v.get("to").is_some() {
+        return Err("Trace takes nodeIds or from and to, not both".into());
+    }
+    if v["mode"].as_str() == Some("shortest") {
+        return Err("Trace over nodeIds answers mode all only".into());
+    }
+    let mut members: Vec<String> = Vec::new();
+    for id in ids
+        .as_array()
+        .ok_or("Trace nodeIds must be a list of node ids")?
+    {
+        let id = id.as_str().ok_or("Trace nodeIds must be node ids")?;
+        if !members.iter().any(|m| m == id) {
+            members.push(id.to_string());
+        }
+    }
+    if members.len() < 2 {
+        return Err(format!(
+            "Trace nodeIds must name at least two different nodes (got {})",
+            members.len()
+        ));
+    }
+    let hops = match v.get("hops") {
+        None | Some(Value::Null) => usize::MAX,
+        Some(h) => h
+            .as_u64()
+            .filter(|h| *h <= 1_000)
+            .ok_or("Trace hops must be a whole number from 0 to 1000")? as usize,
+    };
+    Ok(Some((members, hops)))
 }
 
 /// A typed answer as JSON, with `ok: true` beside its fields (keys in order, as every answer).

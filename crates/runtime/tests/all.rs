@@ -379,6 +379,8 @@ mod text_requests;
 mod toggle_carry;
 #[path = "toggle_room.rs"]
 mod toggle_room;
+#[path = "trace_set.rs"]
+mod trace_set;
 #[path = "view_cache.rs"]
 mod view_cache;
 #[path = "view_catchup.rs"]
