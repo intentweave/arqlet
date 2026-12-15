@@ -428,3 +428,24 @@ fn cost_of_room_against_a_layout_whole() {
         }
     }
 }
+
+#[test]
+fn reveal_more_with_start_carries_too() {
+    let g = graph(4, 3, 4, "none");
+    let view = ok(json!({"op": "import", "graph": g, "limit": 5000}))["snapshot"].clone();
+    let collapsed = ok(on(&view, json!({"op": "toggle", "nodeId": "p1"})))["snapshot"].clone();
+    let more = json!({"container": "p1", "count": 2});
+    let a = ok(on(
+        &collapsed,
+        json!({"op": "reveal", "more": more, "start": {"carry": true}}),
+    ));
+    assert!(a["declined"].is_null(), "{}", a["declined"]);
+    assert!(!a["added"].as_array().unwrap().is_empty());
+    assert!(!a["kept"].as_array().unwrap().is_empty());
+    // Without `start` the request is the typed one and answers as before: the same view.
+    let plain = ok(on(&collapsed, json!({"op": "reveal", "more": more})));
+    assert_eq!(
+        rects(&plain["snapshot"]).keys().collect::<Vec<_>>(),
+        rects(&a["snapshot"]).keys().collect::<Vec<_>>()
+    );
+}

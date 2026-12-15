@@ -15,6 +15,9 @@
 //!    that no moved or grown box lies on stays as it was; every other route (new edges, ends that moved apart, ports that
 //!    shifted, a box now on the way) is routed again around the kept ones by the channel router's local transaction.
 //!
+//! The two directions of a ripple (right and down) can meet at the corner of the grown box; the push does not look for that and
+//! the gates below catch it (the view is then laid out whole). A smarter push is not built.
+//!
 //! Where the rule does not hold (the result has a node hit, an overlap, a missing route or a geometry issue that the drawing
 //! before did not have), the function declines and the caller lays the view out whole.
 use crate::{absolute_all, ports};
@@ -80,15 +83,16 @@ pub fn make_room(
         }
     }
     // A container that was a leaf and is not opened keeps its box; nothing else changes its children.
+    let child_counts = |m: &BTreeMap<String, Option<String>>| {
+        let mut n: BTreeMap<String, usize> = BTreeMap::new();
+        for p in m.values().flatten() {
+            *n.entry(p.clone()).or_default() += 1;
+        }
+        n
+    };
+    let (before_n, after_n) = (child_counts(&old_parent), child_counts(&parent));
     for id in old_parent.keys() {
-        let (before, after) = (
-            old_parent
-                .values()
-                .filter(|p| p.as_deref() == Some(id))
-                .count(),
-            parent.values().filter(|p| p.as_deref() == Some(id)).count(),
-        );
-        if before != after && !roots.contains(id) {
+        if before_n.get(id) != after_n.get(id) && !roots.contains(id) {
             return decline("a container that was open changed its children");
         }
     }
@@ -407,7 +411,7 @@ pub fn make_room(
             &base,
             &boxes,
             &mut changed,
-            prev.geometry_issues.len(),
+            &issue_keys(&prev.geometry_issues),
             &mut search,
             &port_context,
         )
@@ -415,20 +419,25 @@ pub fn make_room(
         legacy_routes(&base, &boxes, &mut changed, &mut search, &port_context)
     }
     .ok_or("Local toggle declined: make room: the routes could not be placed")?;
-    // The gates: nothing the drawing before did not have.
-    let hits = |s: &Snapshot| crate::leaf_hits(s);
-    if hits(&candidate) > hits(prev) {
-        return decline(&format!(
-            "a route runs over a box ({} against {}, {} of {} routes made again, {} of them hit)",
-            hits(&candidate),
-            hits(prev),
-            changed.len(),
-            candidate.routes.len(),
-            crate::routes_into_nodes(&candidate, |id| changed.contains(id))
-        ));
+    // The gates, item by item (not by count: a new hit can hide behind a vanished one): nothing the drawing before did not
+    // have, by route, by pair of boxes and by geometry issue.
+    let new_hits = introduced(&hit_routes(prev), &hit_routes(&candidate));
+    if !new_hits.is_empty() {
+        return decline(&format!("a route runs over a box ({new_hits:?})"));
     }
-    if crate::sibling_overlaps(&candidate) > crate::sibling_overlaps(prev) {
-        return decline("boxes overlap");
+    let new_overlaps = introduced(
+        &overlap_pairs(&prev.graph, &prev.boxes),
+        &overlap_pairs(graph, &candidate.boxes),
+    );
+    if !new_overlaps.is_empty() {
+        return decline(&format!("boxes overlap ({new_overlaps:?})"));
+    }
+    let new_issues = introduced(
+        &issue_keys(&prev.geometry_issues),
+        &issue_keys(&candidate.geometry_issues),
+    );
+    if !new_issues.is_empty() {
+        return decline(&format!("geometry issues ({new_issues:?})"));
     }
     if candidate.routes.len() != graph.edges.iter().filter(|e| e.target.is_some()).count() {
         return decline("a route is missing");
@@ -484,7 +493,9 @@ fn push_level(
             queue.push_back((s.clone(), dir));
         }
     }
-    let mut budget = 16 * siblings.len().max(1) * siblings.len().max(1) + 64;
+    // In u64: `usize` is 32-bit in WASM.
+    let n = siblings.len().max(1) as u64;
+    let mut budget: u64 = 16 * n * n + 64;
     while let Some((p, dir)) = queue.pop_front() {
         let pr = boxes[&p].clone();
         for s in siblings.iter().filter(|s| **s != p && *s != grown) {
@@ -524,7 +535,7 @@ fn room_routes(
     base: &Snapshot,
     boxes: &BTreeMap<String, Rect>,
     changed: &mut BTreeSet<String>,
-    allowed_issues: usize,
+    allowed_issues: &BTreeSet<String>,
     search: &mut arqlet_routing::channel::SearchCounters,
     port_context: &ports::PortContext<'_>,
 ) -> Option<Snapshot> {
@@ -564,7 +575,7 @@ fn room_routes(
         crate::finish_routes(&mut candidate, true);
         candidate.geometry_issues =
             arqlet_scene::validate_geometry(graph, boxes, arqlet_scene::GeometryRules::default());
-        if candidate.geometry_issues.len() <= allowed_issues {
+        if introduced(allowed_issues, &issue_keys(&candidate.geometry_issues)).is_empty() {
             candidate.layout_version = base.layout_version + 1;
             crate::labels::decorate(&mut candidate);
             return Some(candidate);
@@ -683,4 +694,123 @@ fn legacy_routes(
         }
     }
     None
+}
+
+/// What `after` has that `before` did not: the items themselves, not their number.
+fn introduced<T: Ord + Clone>(before: &BTreeSet<T>, after: &BTreeSet<T>) -> Vec<T> {
+    after.difference(before).cloned().collect()
+}
+
+/// The routes that run over a box they may not (by the rule of the repair).
+fn hit_routes(snapshot: &Snapshot) -> BTreeSet<String> {
+    let rects = absolute_all(&snapshot.graph, &snapshot.boxes);
+    let counter = arqlet_routing::NodeHitCounter::new(
+        &snapshot.graph,
+        &rects,
+        crate::routing_params(&snapshot.options),
+    );
+    snapshot
+        .routes
+        .iter()
+        .filter(|r| counter.hits(r))
+        .map(|r| r.id.clone())
+        .collect()
+}
+
+fn issue_keys(issues: &[arqlet_model::GeometryIssue]) -> BTreeSet<String> {
+    issues
+        .iter()
+        .map(|i| {
+            let mut ids = i.node_ids.clone();
+            ids.sort();
+            format!("{}|{}", i.kind, ids.join(","))
+        })
+        .collect()
+}
+
+/// The pairs of boxes that overlap in area and do not nest (siblings and boxes of different branches), by a sweep over x.
+fn overlap_pairs(graph: &Graph, boxes: &BTreeMap<String, Rect>) -> BTreeSet<(String, String)> {
+    let parent: BTreeMap<&str, Option<&str>> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    fn up<'a>(parent: &BTreeMap<&'a str, Option<&'a str>>, mut at: &'a str, top: &str) -> bool {
+        loop {
+            if at == top {
+                return true;
+            }
+            match parent.get(at) {
+                Some(Some(p)) => at = p,
+                _ => return false,
+            }
+        }
+    }
+    let nested = |a: &str, b: &str| {
+        let (a, b) = (parent.get_key_value(a), parent.get_key_value(b));
+        match (a, b) {
+            (Some((a, _)), Some((b, _))) => up(&parent, a, b) || up(&parent, b, a),
+            _ => false,
+        }
+    };
+    let abs = absolute_all(graph, boxes);
+    let mut order: Vec<(&String, &Rect)> = abs.iter().collect();
+    order.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    let mut pairs = BTreeSet::new();
+    for (i, (ia, a)) in order.iter().enumerate() {
+        for (ib, b) in &order[i + 1..] {
+            if b.x >= a.x + a.width - 1e-6 {
+                break;
+            }
+            if b.y < a.y + a.height - 1e-6 && a.y < b.y + b.height - 1e-6 && !nested(ia, ib) {
+                let (x, y) = if ia < ib { (ia, ib) } else { (ib, ia) };
+                pairs.insert(((*x).clone(), (*y).clone()));
+            }
+        }
+    }
+    pairs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A count would pass `{a}` against `{b}` (one before, one after); the item check does not.
+    #[test]
+    fn a_new_item_is_not_hidden_behind_a_vanished_one() {
+        let before: BTreeSet<String> = ["hit a".to_string()].into();
+        let after: BTreeSet<String> = ["hit b".to_string()].into();
+        assert_eq!(before.len(), after.len());
+        assert_eq!(introduced(&before, &after), ["hit b".to_string()]);
+        assert!(introduced(&before, &before).is_empty());
+    }
+
+    #[test]
+    fn overlap_pairs_name_the_boxes_and_skip_nested_ones() {
+        let g: Graph = serde_json::from_value(serde_json::json!({
+            "nodes": [
+                {"id": "a", "kind": "k", "label": "a"},
+                {"id": "b", "kind": "k", "label": "b"},
+                {"id": "c", "kind": "k", "label": "c", "parentId": "a"}
+            ],
+            "edges": []
+        }))
+        .unwrap();
+        let rect = |x, w| Rect {
+            x,
+            y: 0.,
+            width: w,
+            height: 10.,
+        };
+        let boxes: BTreeMap<String, Rect> = [
+            ("a".to_string(), rect(0., 50.)),
+            ("b".to_string(), rect(40., 50.)),
+            ("c".to_string(), rect(5., 10.)),
+        ]
+        .into();
+        assert_eq!(
+            overlap_pairs(&g, &boxes),
+            BTreeSet::from([("a".to_string(), "b".to_string())])
+        );
+    }
 }
