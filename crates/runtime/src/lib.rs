@@ -1564,18 +1564,21 @@ pub(crate) fn defer_import(
     options: &LayoutOptions,
 ) -> Result<(Snapshot, deferred::Initial), String> {
     let open = take_open_edges(&mut graph, options);
-    let (mut snapshot, initial) = defer_prepared(prepare_import(graph, limit, options)?);
+    let (mut snapshot, initial) = defer_prepared(prepare_import(graph, limit, options)?, limit);
     snapshot.open_edges = open;
     Ok((snapshot, initial))
 }
 
 /// `defer_import` of a prepared import (a view over a shared source that opens without laying out, ADR 0033 step 2).
-pub(crate) fn defer_prepared(mut prepared: PreparedImport) -> (Snapshot, deferred::Initial) {
+pub(crate) fn defer_prepared(
+    mut prepared: PreparedImport,
+    limit: usize,
+) -> (Snapshot, deferred::Initial) {
     let laid_out = prepared.take_laid_out();
     let snapshot = prepared.placeholder(laid_out);
     // (#583) The placeholder holds the whole graph (chunked); the prepared import does not hold it a second time.
     prepared.release_whole();
-    (snapshot, deferred::Initial { prepared })
+    (snapshot, deferred::Initial { prepared, limit })
 }
 
 /// What an import lays out, prepared without laying it out: the selection, the structure and the projection of the first
@@ -7128,6 +7131,7 @@ mod tests {
             source_bounded: None,
             full_graph: None,
             view_limit: None,
+            pending_limit: None,
             partial: None,
             structure: None,
             separate_cache: None,

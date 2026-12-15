@@ -101,6 +101,12 @@ fullGraph?: Graph | null,
  */
 viewLimit?: number,
 /**
+ * Provisional (#827): set only in a snapshot exported with its first layout pending (`export` with `layout: "pending"`): the
+ * view limit of the import. Such a snapshot holds the source graph and the state but no drawing (its `graph` is empty); `load`
+ * makes a session whose first layout is pending, with this limit. Omitted otherwise.
+ */
+pendingLimit?: number,
+/**
  * Provisional (#448, step 2): the scope this snapshot's session was opened on; set only by `export` of a scoped session and
  * taken back out by `load`. Omitted when absent, so ordinary snapshots are unchanged.
  */

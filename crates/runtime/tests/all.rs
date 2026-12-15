@@ -95,6 +95,8 @@ mod estimate;
 mod evict_patch_path;
 #[path = "explicit_constraints.rs"]
 mod explicit_constraints;
+#[path = "export_pending.rs"]
+mod export_pending;
 #[path = "filter.rs"]
 mod filter;
 #[path = "find.rs"]

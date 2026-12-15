@@ -382,6 +382,16 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       rec.baseMs = ms;
       return;
     }
+    // Provisional (#827): a snapshot file is no base to replay (it is not kept): the session is recoverable from the next checkpoint.
+    if (op === 'load' && request.bytes === true) {
+      rec.graph = null;
+      rec.digest = null;
+      rec.base = null;
+      rec.journal = [];
+      rec.bytes = 0;
+      rec.failed = 'A session started from a snapshot file cannot be recovered yet: import or restore it again';
+      return;
+    }
     if (op === 'load' && request.keep !== true) {
       // The loaded snapshot is the base, with the content and the log's number it came with (a recovery loads them again).
       // A whole snapshot is only a base until the next checkpoint can make it lean, when the host gives the graph back.
@@ -487,11 +497,22 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   };
   const lost = error => ({ok: false, evicted: true, recoveryFailed: true, error});
   // A request to the engine session; with recovery, a session the engine no longer has is rebuilt and the request repeated once.
-  const engineRun = async (request, signal) => {
+  // Provisional (#827): a request with `bytes` (a `load` of a snapshot file) or `format: 'binary'` (an `export` of one) goes through the
+  // engine's framed call; the file of the answer is `answer.file`.
+  const engineRun = async (request, signal, bytes) => {
     const seen = rec.epoch;
     const handle = await opened;
     const started = performance.now();
-    let answer = await handle.run(request, signal ? {signal} : undefined);
+    const framed = bytes !== undefined || request.format === 'binary';
+    let file;
+    const send = async (h, init) => {
+      if (!framed) return h.run(request, init);
+      if (typeof h.runFramed !== 'function') return {ok: false, error: 'The engine has no framed call (runFramed): a binary snapshot needs one'};
+      const framedAnswer = await h.runFramed(request, bytes);
+      file = framedAnswer.bytes;
+      return framedAnswer.answer;
+    };
+    let answer = await send(handle, signal ? {signal} : undefined);
     const ms = performance.now() - started;
     if (recovers && isUnknown(answer)) {
       // The recovered session can be dropped again before the request reaches it (#328, the limit is shared with sessions
@@ -506,10 +527,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
         // belongs to a later epoch, so the next round joins it instead of closing its handle.
         from = rec.epoch;
         dead = await opened;
-        answer = await dead.run(request, signal ? {signal} : undefined);
+        answer = await send(dead, signal ? {signal} : undefined);
       }
     }
     if (recovers && answer.ok) record(request, answer, ms);
+    if (file !== undefined && answer.ok) answer.file = file;
     return answer;
   };
   // A call on the session handle itself (`columns`), recovered and repeated once the same way.
@@ -565,7 +587,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     else if (action === 'abort' || action === 'seal') buildId = null;
     return after(answer);
   });
-  const call = async (request, {signal} = {}) => {
+  const call = async (request, {signal, bytes} = {}) => {
     // Provisional (#353): a call whose signal is aborted before it is sent is not sent. Aborted while it runs, a native session
     // stops a read between its steps (`@arqlet/node`), a worker or a backend drops the answer; every one answers
     // `{ok: false, cancelled: true, error: 'cancelled'}` and leaves the session as it was. A WASM engine on this thread cannot be
@@ -578,7 +600,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     // A `load` carries the snapshot it loads; every other request leaves the snapshot in the engine.
     const {snapshot: _sent, ...stripped} = request;
     const rest = request.op === 'load' ? request : stripped;
-    const answer = adopt(await engineRun(rest, signal));
+    const answer = adopt(await engineRun(rest, signal, bytes));
     if (signal?.aborted && answer.ok !== false) return cancelled();
     // The row operations (#592, #588) answer the rows with their own revisions: the answer is the page, not a state.
     if (!answer.ok || answer.revision === undefined || answer.hashVersion !== undefined) return answer;
@@ -587,6 +609,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     if (answer.scene) scenes.set(state, answer.scene);
     // The change log's number and the content's revision of a source change (ADR 0023, R1 and R2), when the answer has them.
     return {ok: true, snapshot: state, ...(answer.sequence !== undefined ? {sequence: answer.sequence} : {}),
+      // Provisional (#827): the source graph's digest a `load` of a snapshot with its layout pending answers.
+      ...(answer.digest !== undefined ? {digest: answer.digest} : {}),
       ...(answer.contentRevision !== undefined ? {contentRevision: answer.contentRevision} : {}),
       // Provisional (ADR 0039): the change a `queryWrite` describes, its counters and what it removes.
       ...(answer.change !== undefined ? {change: answer.change, counters: answer.counters, removed: answer.removed, applied: answer.applied} : {}),
@@ -699,8 +723,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   // A request that replaces the engine's snapshot (`load`): sent with its snapshot (`call` leaves the snapshot out, for the
   // operations that work on the session's own); the answer is turned into the shape of an answer with a snapshot.
   // It goes through `call` (and so `engineRun`): a load is journaled, becomes the base of a recovery, and a session found gone is recovered.
-  const takeOver = async request => {
-    const answer = await call(request);
+  const takeOver = async (request, bytes) => {
+    const answer = await call(request, bytes === undefined ? {} : {bytes});
     if (answer.ok && !answer.snapshot) return {ok: false, error: 'load gave no state'};
     return answer;
   };
@@ -1475,6 +1499,31 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
         throw Error(answer.error);
       }
       return answer.snapshot;
+    },
+
+    /**
+     * Provisional (#827): the snapshot as an `ARQB` file (ADR 0046) with the session's content: `{ok, file, layoutPending?, digest?}`,
+     * `file` a `Uint8Array`. `layout: 'pending'` leaves a pending first layout pending (the file holds the source graph and the state, no
+     * drawing; `layoutPending: true` and the source graph's `digest` say so): the session that loads it lays out on its first use.
+     * Any other pending layout is made first, as for `exportSnapshot`. A resident session on an engine with a framed call only.
+     */
+    async exportBinary({layout, content = true} = {}) {
+      if (!resident) return {ok: false, error: 'exportBinary needs a resident session'};
+      await queue;
+      return adopt(await engineRun({op: 'export', format: 'binary', ...(content ? {content: true} : {}), ...(layout ? {layout} : {})}));
+    },
+
+    /**
+     * Provisional (#827): starts the session on a snapshot file (what `exportBinary` gave): as `restore` for the whole snapshot of a
+     * JSON export, but the file's content and change-log number come with it (`sequence` overrides). The session is not recoverable until a
+     * checkpoint is taken. A resident session on an engine with a framed call only.
+     */
+    restoreBinary(file, {sequence} = {}) {
+      if (!resident) return Promise.resolve({ok: false, error: 'restoreBinary needs a resident session'});
+      generation++;
+      queue = indexInit;
+      kept = [];
+      return enqueue(() => takeOver({op: 'load', bytes: true, scene: false, ...(sequence !== undefined ? {sequence} : {})}, file));
     },
 
     /** Whether the snapshot stays in the engine (see `createSession`). */

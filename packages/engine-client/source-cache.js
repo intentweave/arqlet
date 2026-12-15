@@ -51,7 +51,7 @@ const lacksOp = error => /unsupported operation|unknown op|unknown variant|inval
  * stored snapshot's source graph against the digest its record carries (a hash of the graph per cold start: 0.33 s at 1M
  * nodes on the measured machine); the records the cache saves always carry the digest.
  */
-export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', index, maxRounds = 8, recovery = true, createSession = defaultCreateSession, saveSnapshotAfterImport = false, verifyDigest = true} = {}) {
+export function createSourceCache({source, engine, openEngine, closeEngine, budgetBytes = Infinity, importLimit, importOptions, allowRollback = false, layoutMode = 'onDemand', index, maxRounds = 8, recovery = true, createSession = defaultCreateSession, saveSnapshotAfterImport = false, snapshotFormat = 'json', verifyDigest = true} = {}) {
   if (!source || typeof source.loadRevision !== 'function' || typeof source.latestRevision !== 'function') {
     throw TypeError('createSourceCache needs a source with latestRevision and loadRevision');
   }
@@ -274,24 +274,32 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     let record;
     try { record = await source.loadSnapshot(id); } catch { return reject('error'); }
     if (record === null || record === undefined) return reject('absent');
-    const snap = record.snapshot;
-    if (!snap || typeof snap !== 'object' || record.revision === undefined) return reject('invalid');
-    if (!snap.sourceGraph) return reject(snap.sourceDigest ? 'lean' : 'invalid');
+    // Provisional (#827): a record of the binary file (`binary`, a Uint8Array) in place of the JSON snapshot: what is in it (the
+    // graph, the engine version) is for the engine to check when it loads it, so the checks that read the snapshot are the engine's.
+    const file = record.binary;
+    if (file !== undefined && !(file instanceof Uint8Array)) return reject('invalid');
+    const snap = file ? undefined : record.snapshot;
+    if (!file && (!snap || typeof snap !== 'object')) return reject('invalid');
+    if (record.revision === undefined) return reject('invalid');
+    if (!file && !snap.sourceGraph) return reject(snap.sourceDigest ? 'lean' : 'invalid');
     // Provisional (#349): the snapshot of a bounded import holds the whole graph beside its selection (`fullGraph`).
-    const whole = snap.fullGraph ?? snap.sourceGraph;
-    const options = optionsFor(whole);
-    if (stable(record.options) !== stable(options) || record.limit !== importLimit) return reject('options');
+    const whole = file ? undefined : snap.fullGraph ?? snap.sourceGraph;
+    // Without a graph to derive them from, the options a file was made with are the ones this cache derives: its own `importOptions`,
+    // or none, or the level of detail that the import limit makes (what `optionsFor` gives a graph above the limit).
+    const options = file ? undefined : optionsFor(whole);
+    const derived = importOptions ? [importOptions] : [undefined, {levelOfDetail: {nodes: importLimit ?? MAX_VIEW_LIMIT}}];
+    if ((file ? !derived.some(o => stable(record.options) === stable(o)) : stable(record.options) !== stable(options)) || record.limit !== importLimit) return reject('options');
     const latest = await source.latestRevision(id);
     const current = latest === record.revision;
     if (!current && lags(latest, record.revision)) return reject('ahead');
     numeric(latest, minRevision, id);
     refuseBelow(latest, minRevision, id);
-    const nodes = whole.nodes?.length ?? 0;
+    const nodes = whole?.nodes?.length ?? importLimit ?? MAX_VIEW_LIMIT;
     // A snapshot of a selection of an earlier engine (`sourceBounded` without `fullGraph`: its source graph is only what the
     // import kept) cannot be compared with a newer revision: the engine would refuse the diff, so it is imported rather than
     // loaded first. A bounded snapshot with its whole graph (#349) and a hierarchical graph over the limit (no `sourceBounded`:
     // containers collapse, no node is dropped) are caught up by diff.
-    if (!current && snap.sourceBounded !== undefined && snap.sourceBounded !== null && !snap.fullGraph) return reject('bounded');
+    if (!file && !current && snap.sourceBounded !== undefined && snap.sourceBounded !== null && !snap.fullGraph) return reject('bounded');
     let eng;
     let session;
     let undone = false;
@@ -306,7 +314,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
     };
     try {
       eng = openEngine ? await openEngine(id) : engine;
-      if (snap.schemaVersion !== 1 || (await engineVersionOf(eng)) !== snap.engineVersion) { await undo(); return reject('engineVersion'); }
+      if (!file && (snap.schemaVersion !== 1 || (await engineVersionOf(eng)) !== snap.engineVersion)) { await undo(); return reject('engineVersion'); }
       session = newSession(eng, id, track);
       if (layoutMode === 'onDemand' && typeof session.layoutMode === 'function' && !noLayoutMode.has(eng)) {
         const mode = await session.layoutMode('onDemand');
@@ -319,13 +327,24 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
       // import whose estimate failed: the view's share of the graph at a conservative size (see `load`).
       const shown = Math.min(nodes, importLimit ?? MAX_VIEW_LIMIT);
       const need = Number.isFinite(record.bytes) ? record.bytes
-        : shown * 2048 + Math.round((whole.edges?.length ?? 0) * (nodes ? shown / nodes : 0)) * 512;
+        : file ? shown * 3072
+          : shown * 2048 + Math.round((whole.edges?.length ?? 0) * (nodes ? shown / nodes : 0)) * 512;
       await admit(id, need);
-      const content = record.content && typeof record.content === 'object' ? record.content : undefined;
-      const restored = await session.restore(snap, {content, sequence: record.sequence});
+      let content = record.content && typeof record.content === 'object' ? record.content : undefined;
+      let restored;
+      if (file) {
+        if (typeof session.restoreBinary !== 'function') { await undo(); return reject('invalid'); }
+        restored = await session.restoreBinary(file);
+        // The engine refuses a file of another engine version or format, and one that is damaged.
+        if (!restored?.ok && /engineMismatch|unsupportedFormat/.test(String(restored?.error))) { await undo(); return reject('engineVersion'); }
+        const held = restored?.ok ? await session.content() : undefined;
+        content = held?.ok ? held : undefined;
+      } else restored = await session.restore(snap, {content, sequence: record.sequence});
       if (!restored?.ok) { await undo(); return reject('invalid'); }
       if (verifyDigest && record.digest !== undefined) {
-        const answer = typeof session.apply === 'function' ? await session.apply({op: 'digest'}) : null;
+        // A session whose layout is pending answers the digest with the load: the digest operation would make the layout.
+        const answer = restored.digest !== undefined ? {ok: true, digest: restored.digest}
+          : typeof session.apply === 'function' ? await session.apply({op: 'digest'}) : null;
         if (!answer?.ok || answer.digest !== record.digest) { await undo(); return reject('digest'); }
       }
       // A record without content (made by hand) of a source that loads properties on demand starts in that mode, as an import does.
@@ -360,10 +379,11 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
 
   // Hands the resident source's snapshot to `source.saveSnapshot` (after an import, or when asked); a host that fails to
   // store it does not fail the call that caused it (counted in `stats().snapshots.saveFailures`).
-  const saveBack = async entry => {
+  const saveBack = async (entry, format = snapshotFormat) => {
     if (typeof source.saveSnapshot !== 'function') return false;
     try {
-      const record = await createSnapshotRecord(entry.session, {revision: entry.revision, options: entry.options, limit: importLimit});
+      const record = await createSnapshotRecord(entry.session, {revision: entry.revision, options: entry.options, limit: importLimit,
+        ...(format === 'json' ? {} : {binary: true, pending: format === 'pending'})});
       await source.saveSnapshot(entry.sourceId, record);
       stats.snapshots.saved++;
       return true;
@@ -811,7 +831,7 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
      * was stored (false: the source has no `saveSnapshot`, or storing failed: `stats().snapshots.saveFailures`).
      */
     saveSnapshot(sourceId, options = {}) {
-      return call(sourceId, options, entry => saveBack(entry));
+      return call(sourceId, options, entry => saveBack(entry, options.format ?? snapshotFormat));
     },
 
     /** Read only: the budget, the bytes held, and per resident source its revision and bytes; counters of loads, refreshes, evictions, failures and estimates that failed (a conservative size was admitted). */

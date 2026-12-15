@@ -1472,6 +1472,8 @@ await session.close();
 await store.put(sourceId, zstd(JSON.stringify(record)));   // a file, an object store, a bytea column
 ```
 
+**The binary file as the record, and a record without the layout (provisional, #827).** `createSnapshotRecord(session, {revision, options, limit, binary: true})` wraps the binary file (ADR 0046) as `{revision, binary: Uint8Array, options, limit, bytes, digest}` (content and change-log number are in the file); `loadSnapshot` may return it and the cache starts from it as from the JSON record (about 20 times faster, no parse heap), then catches up by `diff`. With `pending: true` the record is made **without laying out** a view that is still layout-pending (the JSON snapshot, and the binary export without the option, lay it out first: seconds and gigabytes at the default view limit): the file holds the source graph and the state, the loading session lays out on first use. Records are stored as bytes (not through `JSON.stringify`). `createSourceCache({snapshotFormat: 'pending'})` writes such records after an import. A session started from a file cannot be recovered after an eviction until a checkpoint is taken.
+
 Store the record **whole** (with its source graph; `omitSource` snapshots are for hosts that keep the source themselves: the
 cache cannot continue them by `diff`, and refuses them with `rejected.lean`). Compress it: the snapshot is JSON and shrinks
 10 to 14 times (gzip 10x, zstd 10x at level 3 and 14x at level 10, brotli 13x; 187 MB of a 1M-node graph become 13 to 18 MB)

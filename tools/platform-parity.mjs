@@ -1524,6 +1524,59 @@ let graphFormDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${graphFormDiffer ? 'DIFFERENT' : 'same     '} graph form (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// Export that leaves the layout pending (#827, provisional): `export` with `layout: "pending"` of a deferred import answers the source
+// graph and the state without a drawing, the session is still pending, a session that loads it lays out on first use, and its
+// scene, search and snapshot equal those of a session that laid out before the export. Every answer text must be the same bytes in
+// WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.
+let pendingExportDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const open = defer => ({op: 'import', graph: base, limit: 8, scene: false, ...(defer ? {layout: 'defer'} : {})});
+  const reads = [{op: 'scene'}, {op: 'find', query: base.nodes[0].label ?? base.nodes[0].id}, {op: 'export'}];
+  const scripts = (snapshot) => [
+    [open(true), {op: 'export', layout: 'pending'}, {op: 'layout', compute: false}, ...reads],
+    [{op: 'load', snapshot, scene: false}, {op: 'layout', compute: false}, ...reads],
+  ];
+  const textsOf = script => {
+    const handle = wasmText.open();
+    const answers = script.map(r => wasmText.session(handle, JSON.stringify(r)));
+    wasmText.close(handle);
+    return answers;
+  };
+  const first = textsOf(scripts(null)[0]);
+  const exported = JSON.parse(first[1]);
+  if (exported.ok !== true || exported.layoutPending !== true || exported.snapshot.graph.nodes.length !== 0 || JSON.parse(first[2]).layoutPending !== true) {
+    pendingExportDiffer++; console.error('pending export: the export did not leave the layout pending');
+  }
+  const [pendingScript, loadScript] = scripts(exported.snapshot);
+  const loaded = textsOf(loadScript);
+  if (JSON.parse(loaded[0]).layoutPending !== true || JSON.parse(loaded[1]).layoutPending !== true) {
+    pendingExportDiffer++; console.error('pending export: the loaded session is not layout-pending');
+  }
+  // The control: a session that laid out at once. Its reads equal those of the session loaded from the pending export.
+  const control = textsOf([open(false), ...reads]);
+  const strip = text => { const a = JSON.parse(text); delete a.laidOut; delete a.layoutState; return JSON.stringify(a); };
+  reads.forEach((r, i) => {
+    if (strip(loaded[2 + i]) !== strip(control[1 + i])) { pendingExportDiffer++; console.error(`pending export: the loaded session's ${r.op} differs from one laid out before the export`); }
+  });
+  for (const [script, wasmAnswers, tag] of [[pendingScript, first, 'export'], [loadScript, loaded, 'load']]) {
+    const lines = [{session: 'open'}, ...script.map(r => ({session: 1, request: r}))];
+    const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+      .toString().trim().split('\n').slice(1);
+    const viaNode = [];
+    if (node) {
+      const session = await node.openSession();
+      for (const r of script) viaNode.push(await session.text(JSON.stringify(r)));
+      await session.close();
+    }
+    script.forEach((r, i) => {
+      if (binary[i] !== wasmAnswers[i]) { pendingExportDiffer++; console.error(`pending export (${tag}): native command and WASM differ: ${r.op} #${i}`); }
+      if (node && viaNode[i] !== wasmAnswers[i]) { pendingExportDiffer++; console.error(`pending export (${tag}): native Node module and WASM differ: ${r.op} #${i}`); }
+    });
+  }
+  const hash = createHash('sha256').update(first.join('\n') + loaded.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${pendingExportDiffer ? 'DIFFERENT' : 'same     '} pending export (${pendingScript.length + loadScript.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // Refresh of a scope session by diff (#585, provisional): the demand at the new store revision, blocks of the old revision (stale),
 // the refresh through the patch path and through a fresh layout, the same revision (nothing to do), a restore of the refreshed
 // scope. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the
@@ -2235,6 +2288,45 @@ let binaryDiffer = 0;
     again.close();
   }
 }
+// The binary snapshot of a layout-pending session (#827, provisional): `export` with `layout: "pending"` writes the same bytes in the
+// WASM engine and in the native Node module (with --node), the session is still pending, and a session loaded from the file lays
+// out to the JSON export of one that laid out before.
+let pendingFileDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const importRequest = {op: 'import', graph: base, limit: 8, scene: false};
+  const control = run.openSession();
+  control.run(importRequest);
+  // (The export of a session that laid out for it says so: `laidOut` and `layoutState` are not part of the comparison.)
+  const plain = answer => { const {laidOut, layoutState, ...rest} = answer; return JSON.stringify(rest); };
+  const expected = plain(control.run({op: 'export'}));
+  const request = {op: 'export', format: 'binary', content: true, layout: 'pending'};
+  const wasmSession = run.openSession();
+  wasmSession.run({...importRequest, layout: 'defer'});
+  const exported = wasmSession.runFramed(request);
+  const wasmBytes = Buffer.from(exported.bytes ?? []);
+  const again = run.openSession();
+  const loaded = again.runFramed({op: 'load', bytes: true, scene: false}, exported.bytes);
+  let verdict = exported.answer.layoutPending === true && wasmSession.run({op: 'layout', compute: false}).layoutPending === true
+    && loaded.answer.layoutPending === true && plain(again.run({op: 'export'})) === expected ? '' : ' (WASM: the pending file does not export the JSON of a session laid out first)';
+  if (node) {
+    const session = await node.openSession();
+    await session.run({...importRequest, layout: 'defer'});
+    const viaNode = await session.framed(request);
+    if (!viaNode.bytes || !wasmBytes.equals(Buffer.from(viaNode.bytes))) verdict += ' (native Node module and WASM write different bytes)';
+    const other = await node.openSession();
+    const nodeLoaded = await other.framed({op: 'load', bytes: true, scene: false}, wasmBytes);
+    if (!nodeLoaded.answer.ok || plain(await other.run({op: 'export'})) !== expected) verdict += ' (native Node module: the WASM file does not load to the same JSON)';
+    await session.close();
+    await other.close();
+  }
+  if (verdict) { pendingFileDiffer++; console.error(`binary snapshot, layout pending:${verdict}`); }
+  const hash = createHash('sha256').update(wasmBytes).digest('hex').slice(0, 16);
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} binary snapshot, layout pending (${wasmBytes.length} bytes)${digest ? `  ${hash}` : ''}`);
+  control.close();
+  wasmSession.close();
+  again.close();
+}
 // The binary graph (ADR 0046, stage 2, provisional): the file `export` writes for a graph (`graph` as an object) is the same bytes in
 // the WASM engine and in the native Node module (with --node); imported from the file, a session answers and exports as it does
 // after the JSON import.
@@ -2267,4 +2359,4 @@ let graphFileDiffer = 0;
   }
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || graphFileDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer ? 1 : 0);
