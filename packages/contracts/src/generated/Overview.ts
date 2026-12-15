@@ -13,6 +13,7 @@ import type { OverviewPorts } from "./OverviewPorts";
 import type { OverviewPurity } from "./OverviewPurity";
 import type { OverviewReferences } from "./OverviewReferences";
 import type { OverviewRepresentation } from "./OverviewRepresentation";
+import type { OverviewRows } from "./OverviewRows";
 import type { OverviewStats } from "./OverviewStats";
 import type { OverviewSubgraph } from "./OverviewSubgraph";
 import type { OverviewVersion } from "./OverviewVersion";
@@ -80,6 +81,11 @@ boxHeight?: Array<number>,
  * declared port: the ports on the boxes and the port each edge attaches to.
  */
 ports?: OverviewPorts,
+/**
+ * Provisional (#830), for a request with `nodeRows`: the rows of the shown leaves, in their boxes (a disc: in the rectangle
+ * inscribed in it).
+ */
+rows?: OverviewRows,
 /**
  * Provisional, for a request with `edgeData`: the edge kinds in order of first use.
  */

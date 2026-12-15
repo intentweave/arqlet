@@ -165,10 +165,6 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             }
         }
     }
-    // Provisional (#532, second step): rows are for leaves drawn as boxes with ports.
-    if !ports_level(v)? && !v.get("nodeRows").is_none_or(Value::is_null) {
-        return Err("Overview nodeRows needs leafShape ports".into());
-    }
     Ok(options)
 }
 
@@ -1903,6 +1899,7 @@ fn lay_out(
         box_width: leaf_box.map(|(w, _)| leaf_column(h, w, &node_rows, true)),
         box_height: leaf_box.map(|(_, hgt)| leaf_column(h, hgt, &node_rows, false)),
         ports: None,
+        rows: None,
         edge_kinds,
         edge_kind,
         edge_weight,
@@ -1956,6 +1953,7 @@ fn lay_out(
     if ports_level(v)? {
         ports::attach(&mut overview, source, &node_rows);
     }
+    ports::attach_rows(&mut overview, &node_rows);
     name_merged_edges(&mut overview, graph);
     arqlet_model::clock::mark("arrays", t_arrays);
     Ok((overview, full))
