@@ -225,50 +225,48 @@ fn lr_tree(
             v
         }
     };
-    fn width(node: &str, f: &Forest, sizes: &BTreeMap<String, (f64, f64)>, cross_gap: f64) -> f64 {
-        let own = sizes[node].1;
-        let kids = &f.children[node];
-        if kids.is_empty() {
-            return own;
-        }
-        let children: f64 = kids
-            .iter()
-            .map(|k| width(k, f, sizes, cross_gap))
-            .sum::<f64>()
-            + cross_gap * (kids.len() - 1) as f64;
-        own.max(children)
+    // Iterative (a chain of children can be hundreds of thousands deep): the nodes in pre-order, so that the reverse
+    // visits every node after its children. Each width is computed once.
+    let mut order: Vec<&str> = Vec::with_capacity(ids.len());
+    let mut stack: Vec<&str> = f.roots.iter().rev().map(String::as_str).collect();
+    while let Some(node) = stack.pop() {
+        order.push(node);
+        stack.extend(f.children[node].iter().rev().map(String::as_str));
     }
-    fn place(
-        node: &str,
-        start: f64,
-        f: &Forest,
-        sizes: &BTreeMap<String, (f64, f64)>,
-        cross_gap: f64,
-        centre: &mut BTreeMap<String, f64>,
-    ) {
-        let slot = width(node, f, sizes, cross_gap);
-        centre.insert(node.to_string(), start + slot / 2.);
-        let kids = f.children[node].clone();
-        if kids.is_empty() {
-            return;
-        }
-        let used: f64 = kids
-            .iter()
-            .map(|k| width(k, f, sizes, cross_gap))
-            .sum::<f64>()
-            + cross_gap * (kids.len() - 1) as f64;
-        let mut cursor = start + (slot - used) / 2.;
-        for k in &kids {
-            place(k, cursor, f, sizes, cross_gap, centre);
-            cursor += width(k, f, sizes, cross_gap) + cross_gap;
-        }
+    let kids_width = |node: &str, width: &BTreeMap<&str, f64>| -> f64 {
+        let kids = &f.children[node];
+        kids.iter().map(|k| width[k.as_str()]).sum::<f64>() + cross_gap * (kids.len() - 1) as f64
+    };
+    let mut width: BTreeMap<&str, f64> = BTreeMap::new();
+    for &node in order.iter().rev() {
+        let own = sizes[node].1;
+        let w = if f.children[node].is_empty() {
+            own
+        } else {
+            own.max(kids_width(node, &width))
+        };
+        width.insert(node, w);
     }
     // Roots follow each other across the top margin of 48.
     let mut cursor = 48.;
     let mut cross_centre: BTreeMap<String, f64> = BTreeMap::new();
     for root in &f.roots {
-        place(root, cursor, &f, sizes, cross_gap, &mut cross_centre);
-        cursor += width(root, &f, sizes, cross_gap) + cross_gap;
+        let mut pending: Vec<(&str, f64)> = vec![(root.as_str(), cursor)];
+        while let Some((node, start)) = pending.pop() {
+            let slot = width[node];
+            cross_centre.insert(node.to_string(), start + slot / 2.);
+            let kids = &f.children[node];
+            if kids.is_empty() {
+                continue;
+            }
+            let used = kids_width(node, &width);
+            let mut at = start + (slot - used) / 2.;
+            for k in kids {
+                pending.push((k.as_str(), at));
+                at += width[k.as_str()] + cross_gap;
+            }
+        }
+        cursor += width[root.as_str()] + cross_gap;
     }
     let max_depth = f.depth.values().copied().max().unwrap_or(0);
     let mut band = vec![0f64; max_depth + 1];
@@ -382,47 +380,43 @@ pub fn radial_arrange(
     };
     const GAP: f64 = 48.;
     let tau = 2. * std::f64::consts::PI;
-    fn count(node: &str, f: &Forest, leaves: &mut BTreeMap<String, usize>) -> usize {
-        let kids = f.children[node].clone();
+    // Iterative, like `lr_tree`: pre-order, and the leaves of a node from the reverse.
+    let mut order: Vec<&str> = Vec::with_capacity(ids.len());
+    let mut stack: Vec<&str> = f.roots.iter().rev().map(String::as_str).collect();
+    while let Some(node) = stack.pop() {
+        order.push(node);
+        stack.extend(f.children[node].iter().rev().map(String::as_str));
+    }
+    let mut leaves: BTreeMap<String, usize> = BTreeMap::new();
+    for &node in order.iter().rev() {
+        let kids = &f.children[node];
         let n = if kids.is_empty() {
             1
         } else {
-            kids.iter().map(|k| count(k, f, leaves)).sum()
+            kids.iter().map(|k| leaves[k]).sum()
         };
         leaves.insert(node.to_string(), n);
-        n
-    }
-    let mut leaves: BTreeMap<String, usize> = BTreeMap::new();
-    for root in &f.roots {
-        count(root, &f, &mut leaves);
     }
     let total: usize = f.roots.iter().map(|r| leaves[r]).sum();
     let single = f.roots.len() == 1;
     // Angular intervals: a single root spans the circle; several roots share it in proportion to their leaves.
     let mut interval: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-    fn spread(
-        node: &str,
-        lo: f64,
-        hi: f64,
-        f: &Forest,
-        leaves: &BTreeMap<String, usize>,
-        interval: &mut BTreeMap<String, (f64, f64)>,
-    ) {
-        interval.insert(node.to_string(), (lo, hi));
-        let kids = f.children[node].clone();
-        let sum: usize = kids.iter().map(|k| leaves[k]).sum();
-        let mut start = lo;
-        for k in &kids {
-            let share = (hi - lo) * leaves[k] as f64 / sum.max(1) as f64;
-            spread(k, start, start + share, f, leaves, interval);
-            start += share;
-        }
-    }
     let mut lo = 0.;
     for root in &f.roots {
         let share = tau * leaves[root] as f64 / total.max(1) as f64;
         let (a, b) = if single { (0., tau) } else { (lo, lo + share) };
-        spread(root, a, b, &f, &leaves, &mut interval);
+        let mut pending: Vec<(&str, f64, f64)> = vec![(root.as_str(), a, b)];
+        while let Some((node, lo, hi)) = pending.pop() {
+            interval.insert(node.to_string(), (lo, hi));
+            let kids = &f.children[node];
+            let sum: usize = kids.iter().map(|k| leaves[k]).sum();
+            let mut start = lo;
+            for k in kids {
+                let share = (hi - lo) * leaves[k] as f64 / sum.max(1) as f64;
+                pending.push((k.as_str(), start, start + share));
+                start += share;
+            }
+        }
         lo += share;
     }
     // Rings: ring index = depth + offset (a single root is ring 0, the centre; several roots start on ring 1).
@@ -605,23 +599,12 @@ pub fn octilinear_arrange(
             }
             children.insert(node, kids);
         }
-        fn size_of<'a>(
-            node: &'a str,
-            children: &BTreeMap<&'a str, Vec<&'a str>>,
-            memo: &mut BTreeMap<&'a str, usize>,
-        ) -> usize {
-            if let Some(&n) = memo.get(node) {
-                return n;
-            }
-            let n = 1 + children[node]
-                .iter()
-                .map(|c| size_of(c, children, memo))
-                .sum::<usize>();
-            memo.insert(node, n);
-            n
-        }
+        // `order` lists every node after its parent, so its reverse visits the children first (no recursion).
         let mut weight: BTreeMap<&str, usize> = BTreeMap::new();
-        size_of(middle, &children, &mut weight);
+        for &node in order.iter().rev() {
+            let n = 1 + children[node].iter().map(|c| weight[c]).sum::<usize>();
+            weight.insert(node, n);
+        }
         // Largest branch first; ties by id.
         let ranked = |node: &str| -> Vec<&str> {
             let mut kids = children[node].clone();
@@ -1831,5 +1814,27 @@ mod tests {
                 snapshot.geometry_issues
             );
         }
+    }
+
+    /// A chain of a million children (#529): every placement walks it without recursion, so the stack of the thread does not
+    /// grow with the depth, and each width is computed once (a chain of that depth is not quadratic).
+    #[test]
+    fn a_chain_of_a_million_children_places_without_overflowing_the_stack() {
+        const N: usize = 1_000_000;
+        let ids: Vec<String> = (0..N).map(|i| format!("n{i:07}")).collect();
+        let links: BTreeSet<(String, String)> = (1..N)
+            .map(|i| (ids[i - 1].clone(), ids[i].clone()))
+            .collect();
+        let sizes: BTreeMap<String, (f64, f64)> =
+            ids.iter().map(|i| (i.clone(), (100., 40.))).collect();
+        let (placed, _) = tree_arrange(Orientation::Lr, &ids, &links, &sizes, 64., 24., 0.);
+        assert_eq!(placed.len(), N);
+        // Depth is the column: the last node lies N - 1 columns to the right of the first.
+        assert_eq!(
+            placed[&ids[N - 1]].x - placed[&ids[0]].x,
+            (N - 1) as f64 * 164.
+        );
+        let (placed, _) = radial_arrange(&ids, &links, &sizes, 0.);
+        assert_eq!(placed.len(), N);
     }
 }

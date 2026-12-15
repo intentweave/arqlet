@@ -20,6 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod evict;
 pub(crate) mod expand;
+#[cfg(test)]
+mod generic_tests;
 pub(crate) mod lens_overlay;
 #[cfg(feature = "query")]
 pub(crate) mod overlay;

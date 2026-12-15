@@ -1296,6 +1296,9 @@ impl EngineSession {
         if self.partial.is_some() && crate::query::wants_structure(&v) {
             return None;
         }
+        if let Some(stale) = self.stale_content_pin(&v) {
+            return Some(stale.to_string());
+        }
         let cache = &self.query_cache;
         let answer = match v["op"].as_str()? {
             "neighbourhood" => crate::trace::neighbourhood_shared(snapshot, &v, cache)?,
@@ -2022,13 +2025,7 @@ impl EngineSession {
             Err(refusal) => return Ok(refusal),
         };
         // Step 6: a session with a budget makes room (evicts the farthest unpinned members) or refuses, before anything is applied.
-        let expanded = match crate::scope::evict::make_room(
-            &partial,
-            &graph.nodes,
-            &graph.edges,
-            expanded,
-            &keep,
-        ) {
+        let expanded = match crate::scope::evict::make_room(&partial, graph, expanded, &keep) {
             Ok(e) => e,
             Err(refusal) => return Ok(refusal),
         };
@@ -2068,11 +2065,10 @@ impl EngineSession {
         }
         let current = self.current()?;
         let graph = current.source_graph.as_deref().unwrap_or(&current.graph);
-        let (merge, absent) =
-            match crate::scope::evict::explicit(&partial, &graph.nodes, &graph.edges, v) {
-                Ok(done) => done,
-                Err(refusal) => return Ok(refusal),
-            };
+        let (merge, absent) = match crate::scope::evict::explicit(&partial, graph, v) {
+            Ok(done) => done,
+            Err(refusal) => return Ok(refusal),
+        };
         let Some(merge) = merge else {
             let mut answer = json!({"ok": true, "changed": false, "evicted": [], "absent": absent,
                 "revision": current.revision, "layoutVersion": current.layout_version});
@@ -3038,7 +3034,27 @@ impl EngineSession {
         }
     }
 
+    /// Provisional (#647, ADR 0049 section 3a): a read that names `expectedContentRevision` (`details`, `find`, `query`, `content`)
+    /// is answered only from that revision of the payload: when the content is at another one, the refusal `error: "stale"` with
+    /// the current `contentRevision`, and no values. The structure's revision plays no part: a payload write never moves it.
+    fn stale_content_pin(&self, v: &Value) -> Option<Value> {
+        if !matches!(
+            v["op"].as_str(),
+            Some("details" | "find" | "query" | "content")
+        ) {
+            return None;
+        }
+        let expected = v.get("expectedContentRevision")?.as_u64()?;
+        (expected != self.content.revision).then(|| {
+            json!({"ok": false, "error": "stale", "contentRevision": self.content.revision,
+                "message": format!("Stale content: expected revision {expected}, the content is at {}", self.content.revision)})
+        })
+    }
+
     fn answer(&mut self, v: &Value) -> Result<Value, String> {
+        if let Some(stale) = self.stale_content_pin(v) {
+            return Ok(stale);
+        }
         // ADR 0053, slice 4: only a write and a read of the whole graph (`query`) run on the chunked source of an unbounded session;
         // any other request finds the flat source graph.
         if !matches!(
