@@ -44,6 +44,7 @@ ORGANIC = {"strategy": "organic"}
 BUS_BAR = {"strategy": "layered", "as": "containers", "busStyle": "bar"}
 NETS = {"strategy": "layered", "as": "containers", "trunks": "sourcePort"}
 BY_ZONE = {"by": {"relation": "inZone", "container": "target"}}
+BUS = {"strategy": "layered", "as": "bus"}
 
 # name -> lens definition, exactly as a request sends it
 CASES = {
@@ -71,6 +72,11 @@ CASES = {
     "organicByInstitution": {"grouping": [BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": ORGANIC},
     "packNested": {"grouping": [BY_WORKPLACE, BY_AWARD], "render": PACK},
     "organicByKindThenInstitution": {"grouping": [{"by": "kind"}, BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": ORGANIC},
+    # #829: each group of the relation drawn as a bus line, its members the taps on it
+    "busByInstitution": {"grouping": [BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": BUS},
+    "busByInstitutionPerGroup": {"grouping": [BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": {**BUS, "members": "perGroup"}},
+    "organicBusByInstitution": {"grouping": [BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": {**BUS, "strategy": "organic"}},
+    "busByEmployee": {"grouping": [{"by": {"relation": "worksAt", "container": "source"}}], "render": BUS},
 }
 
 # step 3 (#803), buses in a layered lens, over the vehicle graph: an explicit bus (b1 to b3 into the gateway) and a 1 to N net (the
@@ -299,6 +305,34 @@ def bus_view(graph, members, places, drawn, trunks, edge_kinds):
     return {"buses": buses, "tapBuses": taps, "droppedBuses": gone, "nets": nets}
 
 
+def group_buses(graph, lens, groups, places, references):
+    """#829, `as: bus`: one bus per group (not the group "No group"), a tap per member on it. The tap is the member's own edge of
+    the grouping relation to the group (the first in the graph's order), so it keeps that edge's id and direction: it runs to the
+    bus (`toBus`) when the member is the edge's source, i.e. when the group is the edge's target. A member is one box with a tap on
+    each bus of its groups; with `members: perGroup` it has a reference box on each bus but its first, and that box carries the tap."""
+    by = lens["grouping"][0]["by"]
+    to_bus = by["container"] == "target"
+    per_group = lens["render"].get("members") == "perGroup"
+    buses = {}
+    for member, paths in places.items():
+        for i, g in enumerate(paths):
+            if g.startswith("none:"):
+                continue
+            edge = next(
+                e for e in graph["edges"]
+                if e["kind"] == by["relation"] and e.get("target") is not None and e["source"] != e["target"]
+                and (e["source"], e["target"]) == ((member, g) if to_bus else (g, member))
+            )
+            node = reference_id(g, member) if (i > 0 and per_group) else member
+            buses.setdefault(g, {"label": groups[g]["label"], "taps": []})["taps"].append(
+                {"edge": edge["id"], "node": node, "toBus": to_bus, "kind": edge["kind"]}
+            )
+    for b in buses.values():
+        b["taps"].sort(key=lambda t: t["edge"])
+    boxes = set(places) | ({r["id"] for r in references} if per_group else set())
+    return {"groupBuses": dict(sorted(buses.items())), "boxes": sorted(boxes)}
+
+
 def box_ids(members, groups, references, lens):
     ids = set(members) | {r["id"] for r in references}
     if lens["render"].get("as", "containers") == "containers":
@@ -323,6 +357,16 @@ def expected():
         members, groups, places, references, drawn, dropped = resolve(graph, lens)
         resolved[name] = (members, groups, places, references, drawn, dropped)
         top = sorted(g for g, v in groups.items() if v["parent"] is None)
+        if lens["render"].get("as") == "bus":
+            visible = {g: v for g, v in groups.items() if not g.startswith("none:")}
+            refs = references if lens["render"].get("members") == "perGroup" else []
+            out[name] = {
+                "lens": lens, "members": members, "groups": [visible[g] for g in sorted(visible)],
+                "places": {m: places[m] for m in members}, "dropped": dropped,
+                "edges": [{"id": e["id"], "source": e["source"], "target": e["target"]} for e in drawn],
+                **group_buses(graph, lens, groups, places, references),
+            }
+            continue
         if lens["render"]["strategy"] in ("pack", "overview", "organic"):
             out[name] = {
                 "lens": lens, "members": members, "groups": [groups[g] for g in sorted(groups)],
