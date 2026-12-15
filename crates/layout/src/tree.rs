@@ -751,19 +751,53 @@ pub fn octilinear_arrange(
         }
         groups.push(cell);
     }
-    // Groups side by side, each from its own left edge.
+    // Groups in shelves (rows), each group keeping its own drawing. The row is as wide as a drawing of about 3:2 would
+    // be, so that several groups make a compact map, not one wide row. One group, or groups that fit one row, are
+    // placed side by side as before.
+    let extent = |cell: &BTreeMap<&str, (i64, i64)>| {
+        let lo = (
+            cell.values().map(|c| c.0).min().unwrap_or(0),
+            cell.values().map(|c| c.1).min().unwrap_or(0),
+        );
+        let hi = (
+            cell.values().map(|c| c.0).max().unwrap_or(0),
+            cell.values().map(|c| c.1).max().unwrap_or(0),
+        );
+        (lo, (hi.0 - lo.0 + 1, hi.1 - lo.1 + 1))
+    };
+    let total_area: i64 = groups.iter().map(|g| extent(g).1 .0 * extent(g).1 .1).sum();
+    let widest = groups.iter().map(|g| extent(g).1 .0).max().unwrap_or(0);
+    let row_limit = (((total_area as f64) * 1.5).sqrt().ceil() as i64).max(widest);
+    let single_row = groups.iter().map(|g| extent(g).1 .0).sum::<i64>() <= row_limit;
+    // The shelf of each group and its offset (in cells): tallest first, stable.
+    let mut by_height: Vec<usize> = (0..groups.len()).collect();
+    if !single_row {
+        by_height.sort_by_key(|&g| std::cmp::Reverse(extent(&groups[g]).1 .1));
+    }
+    let mut origin: BTreeMap<usize, (i64, i64)> = BTreeMap::new();
+    let (mut x_at, mut y_at, mut row_h) = (0i64, 0i64, 0i64);
+    for &g in &by_height {
+        let (_, (w, h)) = extent(&groups[g]);
+        if !single_row && x_at > 0 && x_at + w > row_limit {
+            y_at += row_h;
+            x_at = 0;
+            row_h = 0;
+        }
+        origin.insert(g, (x_at, y_at));
+        x_at += w;
+        row_h = row_h.max(h);
+    }
     let mut centre: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-    let mut offset = 0.;
-    for cell in &groups {
-        let min_i = cell.values().map(|c| c.0).min().unwrap_or(0);
-        let max_i = cell.values().map(|c| c.0).max().unwrap_or(0);
+    for (g, cell) in groups.iter().enumerate() {
+        let ((min_i, min_j), _) = extent(cell);
+        let (ox, oy) = origin[&g];
         for (id, (i, j)) in cell {
+            let y = if single_row { *j } else { oy + j - min_j };
             centre.insert(
                 id.to_string(),
-                (offset + (i - min_i) as f64 * step_x, *j as f64 * step_y),
+                ((ox + i - min_i) as f64 * step_x, y as f64 * step_y),
             );
         }
-        offset += (max_i - min_i + 1) as f64 * step_x;
     }
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
@@ -1217,12 +1251,15 @@ mod tests {
             false,
         );
         assert_eq!(placed.len(), 5);
-        // The second group sits right of the first.
+        // The second group sits right of the first or on a shelf below it.
         let right = |id: &str| placed[id].x + placed[id].width;
-        assert!(
-            placed["d"].x.min(placed["e"].x)
-                >= ["a", "b", "c"].iter().map(|i| right(i)).fold(0., f64::max)
-        );
+        let bottom = |id: &str| placed[id].y + placed[id].height;
+        let first = ["a", "b", "c"];
+        let beside =
+            placed["d"].x.min(placed["e"].x) >= first.iter().map(|i| right(i)).fold(0., f64::max);
+        let below =
+            placed["d"].y.min(placed["e"].y) >= first.iter().map(|i| bottom(i)).fold(0., f64::max);
+        assert!(beside || below);
     }
 
     /// Metro lines as (line, stations in order): the links between neighbours and the line of each.

@@ -177,6 +177,8 @@ mod memberships;
 mod memory_breakdown;
 #[path = "memory_release.rs"]
 mod memory_release;
+#[path = "metro_components.rs"]
+mod metro_components;
 #[path = "move_gesture.rs"]
 mod move_gesture;
 #[path = "move_only.rs"]
