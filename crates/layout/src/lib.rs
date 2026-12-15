@@ -7043,6 +7043,7 @@ fn placed_snapshot(
         source_bounded: previous.and_then(|s| s.source_bounded),
         full_graph: previous.and_then(|s| s.full_graph.clone()),
         view_limit: previous.and_then(|s| s.view_limit),
+        pending_limit: None,
         partial: None,
         structure: None,
         separate_cache: None,
