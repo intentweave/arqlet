@@ -97,6 +97,8 @@ mod estimate;
 mod evict_patch_path;
 #[path = "explicit_constraints.rs"]
 mod explicit_constraints;
+#[path = "export_pending.rs"]
+mod export_pending;
 #[path = "filter.rs"]
 mod filter;
 #[path = "find.rs"]
@@ -237,6 +239,8 @@ mod overview_parallel;
 mod overview_ports;
 #[path = "overview_references.rs"]
 mod overview_references;
+#[path = "overview_rows.rs"]
+mod overview_rows;
 #[path = "overview_stats.rs"]
 mod overview_stats;
 #[path = "pack_components.rs"]

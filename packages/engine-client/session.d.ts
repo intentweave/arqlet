@@ -1027,6 +1027,9 @@ export interface RefreshScopeRequest {
 export type DemandReadAnswer<T> = ReadAnswer<T> | DemandAnswer | DemandRefused;
 
 /** Provisional: one graph, its current snapshot, and changes applied in order with revision checks. */
+/** Provisional (#827): the import a loaded snapshot was made by, as `load` answers it: the layout options, the view limit where the snapshot knows it (a bounded view or a pending layout) and the node count of the whole graph. */
+export interface StoredImport {options: Record<string, unknown>; limit: number | null; nodes: number | null}
+
 export interface Session {
   /**
    * The current snapshot, or null before the first import. With a resident session only its state (`revision`,
@@ -1322,6 +1325,19 @@ export interface Session {
    * graph yet (nothing imported or loaded). Throws the engine's error otherwise. `load` takes the result back.
    */
   exportSnapshot(): Promise<Snapshot | null>;
+  /**
+   * Provisional (#827): the snapshot as a binary file (ADR 0046) with the session's content and change log's number: `file` is a
+   * `Uint8Array`. `layout: 'pending'` leaves a pending first layout pending (no drawing in the file; `layoutPending: true`, and `digest`
+   * of the source graph): the session that loads it lays out on first use. Another pending layout is made first (`laidOut: true`).
+   * `content: false` leaves the content out. A resident session on an engine with a framed call (`runFramed`) only.
+   */
+  exportBinary(init?: {layout?: 'pending'; content?: boolean}): Promise<{ok: boolean; error?: string; file?: Uint8Array; layoutPending?: true; digest?: string; laidOut?: true}>;
+  /**
+   * Provisional (#827): starts a resident session on a binary snapshot file (what `exportBinary` gave), as `restore` does for the JSON
+   * snapshot; the file's content and change log's number come with it. A file with its layout pending answers `layoutPending` and the
+   * source graph's `digest`. With `recovery` the file is kept in memory as the base of a recovery until a checkpoint replaces it.
+   */
+  restoreBinary(file: Uint8Array, init?: {sequence?: number}): Promise<SessionResult & {digest?: string; stored?: StoredImport}>;
   /** Whether the snapshot stays in the engine. */
   readonly resident: boolean;
   /**

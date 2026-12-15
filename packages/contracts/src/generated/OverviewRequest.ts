@@ -96,8 +96,9 @@ refines?: OverviewVersion,
  */
 leafShape?: OverviewLeafShape,
 /**
- * Provisional (#532, second step): the rows of leaves by node id (as `LayoutOptions::node_rows`), for `leafShape: "ports"`
- * (refused without it): a leaf with rows is as large as its rows need, one without is a default box.
+ * Provisional (#532, second step): the rows of leaves by node id (as `LayoutOptions::node_rows`)
+ * (#830: with any `leafShape`; a disc leaf has the radius of its rows' box's half diagonal): a leaf with rows is as large as
+ * its rows need, one without is as before (a default box with `"ports"`). The answer's `rows` has them.
  */
 nodeRows?: { [key in string]: Array<Row> },
 /**
