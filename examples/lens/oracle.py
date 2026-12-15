@@ -76,6 +76,10 @@ CASES = {
     "busByInstitution": {"grouping": [BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": BUS},
     "busByInstitutionPerGroup": {"grouping": [BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": {**BUS, "members": "perGroup"}},
     "organicBusByInstitution": {"grouping": [BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": {**BUS, "strategy": "organic"}},
+    # #829 part 2: the same as the overview's top level (`busRelation`; no filter, the awards are members on no bus)
+    "overviewBusByInstitution": {"grouping": [BY_WORKPLACE], "render": {**BUS, "strategy": "organic"}},
+    "overviewBusPerGroup": {"grouping": [BY_WORKPLACE], "render": {**BUS, "strategy": "organic", "members": "perGroup"}},
+    "overviewBusByEmployee": {"grouping": [{"by": {"relation": "worksAt", "container": "source"}}], "render": {**BUS, "strategy": "organic"}},
     "busByEmployee": {"grouping": [{"by": {"relation": "worksAt", "container": "source"}}], "render": BUS},
 }
 
