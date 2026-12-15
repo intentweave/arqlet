@@ -30,6 +30,8 @@ mod circle_containers;
 mod collapsed_host_ports;
 #[path = "columnar_payload_bench.rs"]
 mod columnar_payload_bench;
+#[path = "deep_tree.rs"]
+mod deep_tree;
 #[path = "port_forwards.rs"]
 mod port_forwards;
 
@@ -235,6 +237,8 @@ mod parallel_straight;
 mod patch_change;
 #[path = "payload_budget.rs"]
 mod payload_budget;
+#[path = "payload_revision.rs"]
+mod payload_revision;
 #[path = "peek.rs"]
 mod peek;
 #[path = "petri_shapes.rs"]
