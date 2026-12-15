@@ -429,3 +429,86 @@ fn a_direction_change_places_the_set_afresh() {
     assert_eq!(pins(&t), json!({}));
     assert_eq!(hits(&t), 0);
 }
+
+fn bus_graph() -> Value {
+    let mut nodes = vec![
+        json!({"id": "can", "kind": "bus", "label": "CAN", "shape": "busLine"}),
+        json!({"id": "display", "kind": "ecu", "label": "Display"}),
+    ];
+    let mut edges =
+        vec![json!({"id": "out", "kind": "connects", "source": "can", "target": "display"})];
+    for i in 0..8 {
+        nodes.push(json!({"id": format!("ecu{i}"), "kind": "ecu", "label": format!("ECU {i}")}));
+        edges.push(json!({"id": format!("in{i}"), "kind": "connects", "source": format!("ecu{i}"), "target": "can"}));
+        if i > 0 {
+            edges.push(json!({"id": format!("l{i}"), "kind": "links", "source": format!("ecu{}", i - 1), "target": format!("ecu{i}")}));
+        }
+    }
+    json!({"defaultDirection": "tb", "nodes": nodes, "edges": edges})
+}
+
+type BusSummary = Vec<(String, Vec<(String, String, bool)>, usize)>;
+
+/// The bus lines of a snapshot: id, the taps as (edge, node, toBus), and how many tap polylines are drawn.
+fn bus_summary(s: &Value) -> BusSummary {
+    let mut out = Vec::new();
+    for bus in s["graph"]["buses"].as_array().unwrap_or(&vec![]) {
+        let mut taps: Vec<_> = bus["taps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["edge"].as_str().unwrap().to_string(),
+                    t["node"].as_str().unwrap().to_string(),
+                    t["toBus"] == json!(true),
+                )
+            })
+            .collect();
+        taps.sort();
+        let id = bus["id"].as_str().unwrap().to_string();
+        let drawn = s["busLines"][&id]["taps"]
+            .as_object()
+            .map_or(0, |m| m.len());
+        out.push((id, taps, drawn));
+    }
+    out
+}
+
+#[test]
+fn buses_with_a_focus_set_are_refused_by_name() {
+    let g = bus_graph();
+    for options in [
+        json!({}),
+        json!({"busStyle": "trunk"}),
+        json!({"trunks": "sourcePort"}),
+    ] {
+        let mut with = options.clone();
+        with["focusSet"] = json!(["ecu1", "ecu2"]);
+        let a = import(&g, with);
+        assert_eq!(a["ok"], json!(false), "{options} {a}");
+        assert!(a["error"].as_str().unwrap().contains("bus lines"), "{a}");
+        // The same graph without a set is as before.
+        assert_eq!(import(&g, options)["ok"], json!(true));
+    }
+}
+
+#[test]
+fn the_bus_relation_lens_takes_no_focus_set() {
+    let people: Value =
+        serde_json::from_str(include_str!("../../../examples/lens/people.json")).unwrap();
+    let expected: Value =
+        serde_json::from_str(include_str!("../../../examples/lens/expected.json")).unwrap();
+    let lens = expected["busByInstitution"]["lens"].clone();
+    let a = call(
+        json!({"op": "lens", "graph": people, "lens": lens, "options": {"focusSet": ["nobody"]}}),
+    );
+    eprintln!(
+        "LENS {}",
+        a.to_string().chars().take(300).collect::<String>()
+    );
+    let faded = a["scene"]["nodes"]
+        .as_array()
+        .map_or(0, |n| n.iter().filter(|n| n.get("faded").is_some()).count());
+    assert_eq!(faded, 0);
+}

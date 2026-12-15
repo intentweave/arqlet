@@ -46,6 +46,16 @@ pub(crate) fn apply(
         return Ok(());
     }
     let known = source.unwrap_or(graph);
+    // Provisional (#843): the pinned layout is the earlier pipeline, which draws bus taps through nodes (#220): refused, not degraded.
+    if !graph.buses.is_empty()
+        || known
+            .nodes
+            .iter()
+            .chain(&graph.nodes)
+            .any(|n| n.shape == arqlet_model::NodeShape::BusLine)
+    {
+        return Err("focusSet is not supported on a graph with bus lines (the pinned layout draws their taps through nodes, #220)".into());
+    }
     let mut shown: BTreeSet<&str> = BTreeSet::new();
     for id in &options.focus_set {
         if !known.nodes.iter().any(|n| n.id == *id) && !graph.nodes.iter().any(|n| n.id == *id) {
