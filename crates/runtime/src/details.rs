@@ -44,6 +44,13 @@ pub fn details_cached(
     content: &crate::content::Content,
     cache: &mut crate::query::QueryCache,
 ) -> Result<Value, String> {
+    // The groupings of a node under a grouping priority and properties loaded on demand read the whole graph (see `details_with`).
+    let whole_path = content.loaded.is_some()
+        || (v["nodeId"].is_string()
+            && !arqlet_model::grouping::is_default(&snapshot.options.grouping_priority));
+    if !crate::trace::compact_serves(snapshot, cache, whole_path) {
+        return Ok(crate::graph_form::refusal(Some("details")));
+    }
     details_with(snapshot, v, Some(content), Some(CacheRef::Mut(cache)))
 }
 
@@ -94,16 +101,19 @@ fn demand_of(
     content: &crate::content::Content,
     reads: Option<&Reads>,
 ) -> Result<Option<Value>, String> {
-    let graph = crate::reads::graph_of(snapshot);
     let loaded = content.loaded.as_ref();
     let missing = |nodes: bool, id: &str| loaded.is_some_and(|l| !l.row_loaded(nodes, id));
     let has_node = |id: &str| match reads {
         Some(r) => r.node(id).is_some(),
-        None => graph.node_iter().any(|n| n.id == id),
+        None => crate::reads::graph_of(snapshot)
+            .node_iter()
+            .any(|n| n.id == id),
     };
     let has_edge = |id: &str| match reads {
         Some(r) => r.edge(id).is_some(),
-        None => graph.edge_iter().any(|e| e.id == id),
+        None => crate::reads::graph_of(snapshot)
+            .edge_iter()
+            .any(|e| e.id == id),
     };
     if let Some(id) = v["nodeId"].as_str() {
         if has_node(id) && missing(true, id) {
@@ -199,10 +209,11 @@ fn details_answer_with(
                 .expect("the graph of a whole-graph read")
                 .edges
                 .iter()
-                .find(|e| e.id == id),
+                .find(|e| e.id == id)
+                .map(std::borrow::Cow::Borrowed),
         };
-        let carried = edge.and_then(|_| map.route_of(id, &None));
-        answer.edge = edge.map(|e| EdgeDetails {
+        let carried = edge.as_ref().and_then(|_| map.route_of(id, &None));
+        answer.edge = edge.as_ref().map(|e| EdgeDetails {
             id: e.id.clone(),
             kind: e.kind.clone(),
             source: e.source.clone(),
@@ -424,7 +435,8 @@ fn route_details(
             .expect("the graph of a whole-graph read")
             .edges
             .iter()
-            .find(|e| e.id == id),
+            .find(|e| e.id == id)
+            .map(std::borrow::Cow::Borrowed),
     };
     let (source, target) = map.drawn.get(id).cloned().or_else(|| {
         // A line without a drawn edge of its id (a hub stub): the ends of the source edge as the view shows them.
@@ -436,6 +448,7 @@ fn route_details(
         .edges
         .iter()
         .find(|e| e.id == id)
+        .map(std::borrow::Cow::Borrowed)
         .or_else(|| source_edge(id))
         .map(|e| e.kind.clone())
         .unwrap_or_default();
@@ -464,11 +477,12 @@ fn route_details(
     let (mut edge_count, mut opposite_count) = (0usize, 0usize);
     // The edges a line carries have an end in the box of each of its ends (or are the line's own edge): of the whole list, only
     // those at the nodes of these boxes are asked (#352), in the list's order.
-    let candidates: Vec<&arqlet_model::Edge> = match reads {
+    let candidates: Vec<std::borrow::Cow<arqlet_model::Edge>> = match reads {
         None => canonical
             .expect("the graph of a whole-graph read")
             .edges
             .iter()
+            .map(std::borrow::Cow::Borrowed)
             .collect(),
         Some(reads) => {
             let lifted = snapshot.options.lifts_edges();
@@ -478,7 +492,10 @@ fn route_details(
             edges.extend(reads.edge(id));
             edges.sort_unstable();
             edges.dedup();
-            edges.into_iter().map(|e| reads.graph.edge(e)).collect()
+            edges
+                .into_iter()
+                .map(|e| reads.graph.edge(e))
+                .collect::<Vec<_>>()
         }
     };
     for e in candidates {
@@ -490,7 +507,7 @@ fn route_details(
         }
         // (#387) In a view that lifts edges the line's end can be a container above the box that shows the edge's end.
         let forth = map.owner(&e.source).as_deref() == Some(source.as_str())
-            || map.up(&e.source).any(|x| x == source);
+            || map.up(&e.source).any(|x| *x == *source);
         let (list, count) = if forth {
             (&mut edges, &mut edge_count)
         } else {

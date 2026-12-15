@@ -104,9 +104,7 @@ fn a_compact_session_refuses_what_it_does_not_serve_and_stays_as_it_is() {
         // `query` is served, but not with `view: true`, which maps the answer onto the view with the flat whole graph.
         json!({"op": "query", "query": "MATCH (n) RETURN n.id", "view": true}),
         json!({"op": "queryWrite", "query": "MATCH (n) RETURN n.id"}),
-        json!({"op": "details", "id": "repo::module:pkg0"}),
-        json!({"op": "find", "text": "pkg"}),
-        json!({"op": "neighbourhood", "id": "repo::module:pkg0", "hops": 1}),
+        json!({"op": "trace", "from": "repo::module:pkg0", "to": "repo::module:pkg1"}),
         json!({"op": "patch", "patch": {"nodes": {"remove": ["repo::module:pkg0"]}}, "expectedRevision": 0, "expectedLayoutVersion": 0}),
         json!({"op": "expandScope", "moreHops": 1}),
         json!({"op": "nonsense"}),
@@ -306,8 +304,68 @@ fn query_on_a_compact_session_answers_as_a_flat_one_and_holds_the_same() {
     let ok = compact.run_value(&json!({"op": "query", "query": "MATCH (n) RETURN count(n) AS n"}));
     assert_eq!(ok["ok"], true, "{ok}");
     assert_eq!(ok["rows"][0][0], 12 * 60, "{ok}");
-    // Nothing was thawed or kept: the session holds what it held, and the whole graph is still the columns.
+    // Nothing was thawed: the whole graph is still the columns. The index the reads keep (`queryCache`) is the only part that grew.
     let after = memory(&mut compact);
-    assert_eq!(after, before);
     assert!(after["parts"].get("fullGraph").is_none(), "{after}");
+    assert_eq!(
+        after["parts"]["compactGraph"],
+        before["parts"]["compactGraph"]
+    );
+    let strip = |m: &Value| {
+        let mut parts = m["parts"].as_object().unwrap().clone();
+        parts.remove("queryCache");
+        parts
+    };
+    assert_eq!(strip(&after), strip(&before));
+    assert!(
+        after["parts"]["queryCache"].as_u64().unwrap() > 0,
+        "{after}"
+    );
+}
+
+/// Provisional (PR 6 slice 2): `find`, `neighbourhood` and `details` on a compact session answer the same text as on a flat one.
+#[cfg(feature = "query")]
+#[test]
+fn find_neighbourhood_and_details_on_a_compact_session_answer_as_a_flat_one_does() {
+    let g = graph(12, 60);
+    let (mut flat, _) = open(&g, 150, json!({"graphForm": "flat"}));
+    let (mut compact, _) = open(&g, 150, json!({"graphForm": "compact"}));
+    let before = memory(&mut compact);
+    let m1 = "repo::module:pkg0/member1";
+    let requests = [
+        json!({"op": "find", "query": "member1"}),
+        json!({"op": "find", "query": "pkg", "limit": 5}),
+        json!({"op": "find", "query": "MEMBER1", "nodeKinds": ["type"]}),
+        json!({"op": "find", "query": "member1", "maxSteps": 100, "overBudget": "answer"}),
+        json!({"op": "find", "query": ""}),
+        json!({"op": "neighbourhood", "nodeId": m1}),
+        json!({"op": "neighbourhood", "nodeId": m1, "hops": 3}),
+        json!({"op": "neighbourhood", "nodeId": m1, "hops": 2, "direction": "out"}),
+        json!({"op": "neighbourhood", "nodeIds": [m1, "repo::module:pkg2"], "hops": 2, "direction": "in"}),
+        json!({"op": "neighbourhood", "nodeId": m1, "edgeKinds": ["calls"], "hops": 2}),
+        json!({"op": "neighbourhood", "nodeId": "no such node"}),
+        json!({"op": "details", "nodeId": m1}),
+        json!({"op": "details", "nodeId": "repo::module:pkg0"}),
+        json!({"op": "details", "nodeId": "repo::module:pkg7/member40"}),
+        json!({"op": "details", "edgeId": "e5"}),
+        json!({"op": "details", "edgeId": "loop"}),
+        json!({"op": "details", "edgeId": "dup2"}),
+        json!({"op": "details", "nodeId": "no such node"}),
+    ];
+    for request in requests {
+        let text = request.to_string();
+        let (f, c) = (flat.run(&text), compact.run(&text));
+        assert_eq!(f, c, "{text}");
+        assert_eq!(flat.run_value(&request), compact.run_value(&request));
+    }
+    let ok = compact.run_value(&json!({"op": "find", "query": "member1"}));
+    assert_eq!(ok["ok"], true, "{ok}");
+    assert!(ok["total"].as_u64().unwrap() > 5, "{ok}");
+    let after = memory(&mut compact);
+    assert!(after["parts"].get("fullGraph").is_none(), "{after}");
+    assert_eq!(
+        after["parts"]["compactGraph"],
+        before["parts"]["compactGraph"]
+    );
+    assert_eq!(after["graphForm"], "compact");
 }

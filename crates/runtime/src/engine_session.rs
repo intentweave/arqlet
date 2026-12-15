@@ -1842,6 +1842,8 @@ impl EngineSession {
                 if whole_kept {
                     snapshot.full_graph = placeholder.full_graph.clone();
                 }
+                // (#605) A compact base is the whole graph in another form: it stays the snapshot's as the chunks do.
+                snapshot.compact_whole = placeholder.compact_whole.clone();
                 // (#387) The source graph the placeholder shares stays the snapshot's (a `revisionKey` recorded before the
                 // layout binds to it). Not after patches: they replace it (`lay_out_pending`).
                 if pending.patches == 0 {
