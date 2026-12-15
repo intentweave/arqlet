@@ -43,6 +43,10 @@
       "types": "./elk.d.ts",
       "default": "./elk.js"
     },
+    "./overlay.js": {
+      "types": "./overlay.d.ts",
+      "default": "./overlay.js"
+    },
     "./session.js": {
       "types": "./session.d.ts",
       "default": "./session.js"
@@ -72,6 +76,7 @@
     "wasm-client.js",
     "presets.js",
     "elk.js",
+    "overlay.js",
     "session.js",
     "view-controller.js",
     "show-all.js",
@@ -82,6 +87,7 @@
     "wasm-client.d.ts",
     "presets.d.ts",
     "elk.d.ts",
+    "overlay.d.ts",
     "session.d.ts",
     "view-controller.d.ts",
     "columns.d.ts",
