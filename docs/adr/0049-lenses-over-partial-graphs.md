@@ -234,6 +234,15 @@ open point above and uses ADR 0051's accepted rule (a coarse lens may stop at th
   without its ancestors being open; a session form (state across requests, eviction); an overlay delivered in pieces (links per
   level on demand); refresh to a newer overlay revision. The overlay itself is O(nodes) (boxes) plus O(distinct lifted pairs): it is
   not the compact form of ADR 0048.
+- **Built (2026-12-15, #650, provisional): what an overlay carries, decided.** The smallest carrier that meets the acceptance is the one above and nothing more:
+  boxes for every node, the grouping tree (group sizes are `below`, read from the tree, not stored), and the aggregated `links` with counts.
+  Counts of members need no field of their own. Kind, label and certified adjacency come by demand and only for what is shown.
+  Acceptance is `overlay_scene::` (the top-level answer follows one demand round naming the top-level ids; opening a group demands that
+  group's children only; the answer equals the resident-model answer; a stale revision is refused naming both) and the parity lines
+  "openOverlay ...". This slice adds the engine-client side: `openOverlayWith(run, overlay, loadBlocks, init)` in
+  `packages/engine-client/overlay.js` (types `overlay.d.ts`: `Overlay`, `OverlayNode`, `OverlayLink`, `OpenOverlayInit`), the demand loop
+  of the stateless operation, tested on the WASM engine in `overlay.test.mjs` (asked ids per round, places, equality with the resident
+  answer, `stale`). Still not built: the items under "Left".
 - **Assumption.** The overlay's coordinates are absolute and its boxes are final (the engine does not lay out or move them); no owner
   decision is needed for this step.
 
