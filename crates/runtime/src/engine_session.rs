@@ -1740,7 +1740,7 @@ impl EngineSession {
         }
         let with_scene = load.scene.as_ref().and_then(Value::as_bool) != Some(false);
         Some(match self.summary(with_scene) {
-            Ok(answer) => answer,
+            Ok(answer) => self.with_stored_import(answer),
             Err(error) => json!({"ok": false, "error": error}),
         })
     }
@@ -3511,7 +3511,7 @@ impl EngineSession {
                     Some(sequence) => self.log = crate::changes::ChangeLog::starting_at(sequence),
                     None => self.log.clear(),
                 }
-                let mut answer = self.summary(with_scene)?;
+                let mut answer = self.with_stored_import(self.summary(with_scene)?);
                 if reopened {
                     // The digest of the source graph, for a host that checks it without making the layout (#827).
                     answer["digest"] = crate::find::digest_on(self.current()?)["digest"].clone();
@@ -5935,6 +5935,35 @@ impl EngineSession {
     fn scene_value(&self) -> Result<Value, String> {
         crate::filter::scene_with(self.current()?, self.partial.as_deref())
             .and_then(|scene| serde_json::to_value(scene).map_err(|e| e.to_string()))
+    }
+
+    /// Provisional (#827): what a `load` answers of the import the snapshot was made by, for a host that checks it against what a
+    /// fresh import would use: its `options`, the view `limit` where the snapshot knows it (a bounded view, or a layout that is
+    /// pending) and the `nodes` of the whole graph.
+    fn with_stored_import(&self, mut answer: Value) -> Value {
+        if let (Some(map), Some(s)) = (answer.as_object_mut(), self.snapshot.as_ref()) {
+            map.insert(
+                "options".into(),
+                serde_json::to_value(&s.options).unwrap_or(Value::Null),
+            );
+            map.insert(
+                "limit".into(),
+                json!(self
+                    .pending
+                    .as_ref()
+                    .and_then(|p| p.initial.as_ref())
+                    .map(|i| i.limit)
+                    .or(s.view_limit)),
+            );
+            if s.compact_whole.is_none() {
+                let nodes = match s.whole_ref() {
+                    arqlet_model::GraphRef::Flat(g) => g.nodes.len(),
+                    arqlet_model::GraphRef::Chunked(g) => g.live_nodes(),
+                };
+                map.insert("nodes".into(), json!(nodes));
+            }
+        }
+        answer
     }
 
     fn summary(&self, with_scene: bool) -> Result<Value, String> {

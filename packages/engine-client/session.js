@@ -326,7 +326,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     rec.failed = null;
   };
   // Remembers a request the engine applied, in the order it applied it (a refused one changed nothing).
-  const record = (asked, answer, ms) => {
+  const record = (asked, answer, ms, fileBytes) => {
     let request = asked;
     // Provisional (#497): a batch is journaled as its commit, one `change` (the engine's `batch.replay`), not as its writes; `begin`,
     // `write` and `abort` change nothing outside the batch. The bulk `properties` request is journaled as it is.
@@ -382,14 +382,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       rec.baseMs = ms;
       return;
     }
-    // Provisional (#827): a snapshot file is no base to replay (it is not kept): the session is recoverable from the next checkpoint.
+    // Provisional (#827): the snapshot file is the base (kept in memory: its size) until a checkpoint replaces it; a recovery loads it again.
     if (op === 'load' && request.bytes === true) {
       rec.graph = null;
       rec.digest = null;
-      rec.base = null;
-      rec.journal = [];
-      rec.bytes = 0;
-      rec.failed = 'A session started from a snapshot file cannot be recovered yet: import or restore it again';
+      newBase({kind: 'file', bytes: fileBytes, nextMark: Math.max(request.nextMark ?? 0, rec.mark)}, answer);
       return;
     }
     if (op === 'load' && request.keep !== true) {
@@ -441,6 +438,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       const graph = base.request.graph ?? await sourceOf?.({reason: 'import'});
       if (!graph) throw Error('The imported graph is not kept (keepSource: false) and recovery.source gave none');
       last = need(await fresh.run({...base.request, graph, scene: false, ...(base.nextMark ? {nextMark: base.nextMark} : {})}), 'import');
+    } else if (base.kind === 'file') {
+      if (typeof fresh.runFramed !== 'function') throw Error('The engine has no framed call (runFramed) to load the snapshot file again');
+      last = need((await fresh.runFramed({op: 'load', bytes: true, scene: false, ...(base.nextMark ? {nextMark: base.nextMark} : {})}, base.bytes)).answer, 'load');
     } else {
       const lean = base.snapshot.sourceDigest !== undefined && base.snapshot.sourceDigest !== null;
       const graph = base.graph ?? (lean ? await sourceOf?.({reason: 'checkpoint', digest: base.snapshot.sourceDigest}) : null);
@@ -530,7 +530,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
         answer = await send(dead, signal ? {signal} : undefined);
       }
     }
-    if (recovers && answer.ok) record(request, answer, ms);
+    if (recovers && answer.ok) record(request, answer, ms, bytes);
     if (file !== undefined && answer.ok) answer.file = file;
     return answer;
   };
@@ -611,6 +611,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     return {ok: true, snapshot: state, ...(answer.sequence !== undefined ? {sequence: answer.sequence} : {}),
       // Provisional (#827): the source graph's digest a `load` of a snapshot with its layout pending answers.
       ...(answer.digest !== undefined ? {digest: answer.digest} : {}),
+      // Provisional (#827): the import a loaded snapshot was made by (`load` answers its options, view limit and node count).
+      ...(request.op === 'load' && answer.options !== undefined ? {stored: {options: answer.options, limit: answer.limit ?? null, nodes: answer.nodes ?? null}} : {}),
       ...(answer.contentRevision !== undefined ? {contentRevision: answer.contentRevision} : {}),
       // Provisional (ADR 0039): the change a `queryWrite` describes, its counters and what it removes.
       ...(answer.change !== undefined ? {change: answer.change, counters: answer.counters, removed: answer.removed, applied: answer.applied} : {}),
@@ -1515,8 +1517,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
 
     /**
      * Provisional (#827): starts the session on a snapshot file (what `exportBinary` gave): as `restore` for the whole snapshot of a
-     * JSON export, but the file's content and change-log number come with it (`sequence` overrides). The session is not recoverable until a
-     * checkpoint is taken. A resident session on an engine with a framed call only.
+     * JSON export, but the file's content and change-log number come with it (`sequence` overrides). With `recovery` the file is kept in memory as the base of a recovery (until a checkpoint replaces it). A resident session on an engine with a framed call only.
      */
     restoreBinary(file, {sequence} = {}) {
       if (!resident) return Promise.resolve({ok: false, error: 'restoreBinary needs a resident session'});

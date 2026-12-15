@@ -141,3 +141,53 @@ test('a file the engine refuses, or one made with other options, is imported ins
   assert.deepEqual(checked.stats().snapshots.rejected, {digest: 1});
   await checked.close();
 });
+
+import {createSession} from './session.js';
+
+// The WASM engine with sessions that can be evicted (the handle answers as the engine does for a session it does not have).
+function evictable() {
+  const handles = [];
+  const wrapped = request => engine(request);
+  wrapped.openSession = () => {
+    const inner = engine.openSession();
+    const handle = {run: r => inner.run(r), runFramed: (r, b) => inner.runFramed(r, b), close: () => inner.close(), columns: inner.columns};
+    handles.push(handle);
+    return handle;
+  };
+  wrapped.evict = () => { for (const h of handles) h.close(); };
+  return wrapped;
+}
+
+test('a session restored from a binary file is recovered after an eviction, with the edits made since', {skip}, async () => {
+  const writer = createSession(engine, {resident: true});
+  await writer.layoutMode('onDemand');
+  await writer.import(graphOf(12), {limit: importLimit, options: {levelOfDetail: {nodes: importLimit}}, layout: 'defer'});
+  const file = (await writer.exportBinary({layout: 'pending'})).file;
+  await writer.close();
+  const edit = {nodes: [{id: 'f0/added', kind: 'symbol', label: 'added', parentId: 'f0'}], edges: [{id: 'f0/adde', kind: 'call', source: 'f0/added', target: 'f0/s1'}]};
+  const run = async evictIt => {
+    const eng = evictable();
+    const session = createSession(eng, {resident: true, recovery: {}});
+    assert.equal((await session.restoreBinary(file)).ok, true);
+    assert.equal((await session.patch(edit)).ok, true);
+    if (evictIt) eng.evict();
+    const scene = JSON.stringify([await session.exportSnapshot(), await session.find('added', {limit: 5})]);
+    return {scene, recoveries: session.recovery.recoveries};
+  };
+  const plain = await run(false);
+  const recovered = await run(true);
+  assert.equal(recovered.recoveries, 1);
+  assert.equal(recovered.scene, plain.scene);
+  assert.ok(recovered.scene.includes('f0/added'));
+});
+
+test('the cache refuses a file that the engine says was made with another view limit than the record names', {skip}, async () => {
+  for (const format of ['binary', 'pending']) {
+    const {source} = await written(format);
+    source.stored.get('a').limit = 30; // the record claims the limit the cache imports with; the file was made with 20
+    const cache = open(source, {importLimit: 30});
+    assert.equal((await cache.use('a', (s, i) => i)).how, 'load', format);
+    assert.deepEqual(cache.stats().snapshots.rejected, {options: 1}, format);
+    await cache.close();
+  }
+});

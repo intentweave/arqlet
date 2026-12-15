@@ -341,6 +341,14 @@ export function createSourceCache({source, engine, openEngine, closeEngine, budg
         content = held?.ok ? held : undefined;
       } else restored = await session.restore(snap, {content, sequence: record.sequence});
       if (!restored?.ok) { await undo(); return reject('invalid'); }
+      // What the engine says the snapshot was made by, against what a fresh import would use now (a record can say what it likes):
+      // the view limit where the snapshot knows it, and the level of detail's node bound.
+      const stored = restored.stored;
+      if (stored) {
+        const wanted = importOptions ? importOptions.levelOfDetail?.nodes : (restored.stored.nodes ?? 0) > (importLimit ?? MAX_VIEW_LIMIT) ? (importLimit ?? MAX_VIEW_LIMIT) : undefined;
+        const has = stored.options?.levelOfDetail?.nodes;
+        if ((stored.limit !== null && stored.limit !== (importLimit ?? MAX_VIEW_LIMIT)) || (wanted !== undefined && has !== undefined && has !== wanted)) { await undo(); return reject('options'); }
+      }
       if (verifyDigest && record.digest !== undefined) {
         // A session whose layout is pending answers the digest with the load: the digest operation would make the layout.
         const answer = restored.digest !== undefined ? {ok: true, digest: restored.digest}

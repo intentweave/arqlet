@@ -140,3 +140,40 @@ fn refusals() {
         false
     );
 }
+
+/// A snapshot with its layout pending holds no drawing: only a session's `load` rebuilds it, a stateless request refuses it by name.
+#[test]
+fn a_stateless_request_refuses_a_pending_snapshot() {
+    let mut s = open(40, true);
+    let exported = ok(s.run_value(&json!({"op": "export", "layout": "pending"})));
+    for request in [
+        json!({"op": "scene", "snapshot": exported["snapshot"]}),
+        json!({"op": "patch", "snapshot": exported["snapshot"], "patch": {"nodes": [], "edges": []}, "expectedRevision": 0, "expectedLayoutVersion": 0}),
+        json!({"op": "digest", "snapshot": exported["snapshot"]}),
+    ] {
+        let answer: Value =
+            serde_json::from_str(&arqlet_runtime::dispatch(&request.to_string())).unwrap();
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert_eq!(answer["error"], "layoutPending", "{answer}");
+    }
+}
+
+/// `load` answers the import the snapshot was made by (its options, view limit and node count), for a host that checks them.
+#[test]
+fn load_answers_the_import_the_snapshot_was_made_by() {
+    let mut s = open(40, true);
+    let exported = ok(s.run_value(&json!({"op": "export", "layout": "pending"})));
+    let mut loaded = EngineSession::new();
+    let answer =
+        ok(loaded
+            .run_value(&json!({"op": "load", "snapshot": exported["snapshot"], "scene": false})));
+    assert_eq!(answer["limit"], 40);
+    assert_eq!(answer["nodes"], 80);
+    assert!(answer["options"].is_object(), "{answer}");
+    // A laid-out, unbounded snapshot does not know its limit.
+    let mut laid = open(1000, false);
+    let whole = ok(laid.run_value(&json!({"op": "export"})));
+    let answer =
+        ok(loaded.run_value(&json!({"op": "load", "snapshot": whole["snapshot"], "scene": false})));
+    assert!(answer["limit"].is_null(), "{answer}");
+}

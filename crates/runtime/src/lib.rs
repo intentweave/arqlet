@@ -6750,6 +6750,12 @@ pub fn dispatch_streaming(input: &str, publish: &mut dyn FnMut(&str)) -> String 
             .clamp(1, MAX_THREADS as u64) as usize;
         let mut snapshot: Snapshot =
             serde_json::from_value(v["snapshot"].clone()).map_err(|e| e.to_string())?;
+        if snapshot.pending_limit.is_some() {
+            return Err(
+                "layoutPending: the snapshot was exported with its layout pending (no drawing)"
+                    .into(),
+            );
+        }
         // As `protocol::handle` does for every operation: the layout sees a bus line as a node, the answers give the view.
         arqlet_layout::expand_bus_lines(&mut snapshot);
         let expected = v["expectedRevision"]
@@ -6898,6 +6904,17 @@ pub fn timed(run: impl FnOnce() -> String) -> String {
 }
 
 fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
+    // Provisional (#827): a snapshot exported with its layout pending (`pendingLimit`) has no drawing; only a session's `load`
+    // makes it again, so a request that carries one is refused by name.
+    if input.contains("\"pendingLimit\"") {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(input) {
+            if v["snapshot"]["pendingLimit"].is_number() {
+                return serde_json::json!({"ok": false, "error": "layoutPending",
+                    "reason": "the snapshot was exported with its layout pending (no drawing): load it into a session, which lays it out on first use"})
+                .to_string();
+            }
+        }
+    }
     // Provisional (ADR 0049 addendum, #726): the operation `lens`, answered without a session (the lens snapshot is the state).
     if protocol::peek_op_early(input).as_deref() == Some("lens") {
         return match serde_json::from_str::<serde_json::Value>(input) {
