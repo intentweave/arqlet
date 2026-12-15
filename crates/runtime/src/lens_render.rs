@@ -51,7 +51,36 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The rendering strategies that are built. Any other is refused naming it (ADR 0049 A2 decision 4).
-pub const BUILT_STRATEGIES: [&str; 1] = ["layered"];
+pub const BUILT_STRATEGIES: [&str; 4] = ["layered", "pack", "overview", "organic"];
+
+/// The rendering of a lens, as the request names it (`overview` is another name of `pack`, ADR 0049 A2 decision 7).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Strategy {
+    Layered,
+    /// The overview's form: the groups packed as discs, the members inside them (`crate::overview`).
+    Pack,
+    /// The fallback of A2 decision 7 until organic inside containers exists (#724): the pack of the groups, the members of a group
+    /// set loosely, by the overview's forces with the `ORGANIC_*` values.
+    Organic,
+}
+
+impl Strategy {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Layered => "layered",
+            Self::Pack => "pack",
+            Self::Organic => "organic",
+        }
+    }
+}
+
+/// The forces of the organic fallback: more repulsion and less pull to the centre than the overview's defaults (0.05 and 0.1, which
+/// pack the discs tightly), so that the members of a group spread by their links instead of lying packed.
+const ORGANIC_CHARGE: f64 = 0.6;
+const ORGANIC_GRAVITY: f64 = 0.03;
+
+/// The bus keys of `render` (the layout options of the same names, ADR 0005 and #770), for the layered rendering.
+const BUS_KEYS: [&str; 2] = ["busStyle", "trunks"];
 
 const LENS_KEYS: [&str; 4] = ["grouping", "filter", "render", "groups"];
 
@@ -73,6 +102,10 @@ struct Definition {
     filter: Filter,
     /// `render.as: "lanes"`: the groups are bands across the flow (a transient memberships dimension), not containers.
     lanes: bool,
+    strategy: Strategy,
+    /// `render.busStyle` and `render.trunks` as given: when either is present the lens's buses are drawn (those of the graph that
+    /// keep an edge among the members), with these layout options.
+    bus: Option<Map<String, Value>>,
 }
 
 /// The id of the transient memberships dimension a lanes lens draws (ADR 0022); the lens view's graph has it, the source never.
@@ -108,10 +141,10 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
     )?;
     if let Some(key) = render
         .keys()
-        .find(|k| !["strategy", "as"].contains(&k.as_str()))
+        .find(|k| !["strategy", "as"].contains(&k.as_str()) && !BUS_KEYS.contains(&k.as_str()))
     {
         return Err(format!(
-            "The lens render has the key {key}; it is {{strategy, as}}"
+            "The lens render has the key {key}; it is {{strategy, as, busStyle?, trunks?}}"
         ));
     }
     let strategy = render
@@ -136,6 +169,44 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
             "The lens render.strategy {strategy} is not built yet; built: {}",
             BUILT_STRATEGIES.join(", ")
         ));
+    }
+    let strategy = match strategy {
+        "layered" => Strategy::Layered,
+        "organic" => Strategy::Organic,
+        _ => Strategy::Pack,
+    };
+    let mut bus = None;
+    if let Some(key) = render.keys().find(|k| BUS_KEYS.contains(&k.as_str())) {
+        if strategy != Strategy::Layered {
+            return Err(format!(
+                "The lens render has the key {key} with strategy {}; buses are drawn by the layered rendering only",
+                strategy.name()
+            ));
+        }
+        let mut options = Map::new();
+        for (key, value) in render
+            .iter()
+            .filter(|(k, _)| BUS_KEYS.contains(&k.as_str()))
+        {
+            let ok = match key.as_str() {
+                "busStyle" => {
+                    serde_json::from_value::<arqlet_model::BusStyle>(value.clone()).is_ok()
+                }
+                _ => serde_json::from_value::<arqlet_model::Trunks>(value.clone()).is_ok(),
+            };
+            if !ok {
+                return Err(format!(
+                    "The lens render.{key} {value} is not {}",
+                    if key == "busStyle" {
+                        "bar, trunk or lines"
+                    } else {
+                        "off or sourcePort"
+                    }
+                ));
+            }
+            options.insert(key.clone(), value.clone());
+        }
+        bus = Some(options);
     }
     let mut steps = Vec::new();
     for (i, step) in map
@@ -236,6 +307,8 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
         steps,
         filter,
         lanes,
+        strategy,
+        bus,
     })
 }
 
@@ -249,6 +322,19 @@ pub(crate) struct Resolved {
     pub signature: u64,
     /// Drawn as lanes (`render.as: "lanes"`).
     pub lanes: bool,
+    pub strategy: Strategy,
+    /// The bus options of the layered rendering (`render.busStyle`, `render.trunks`), when the request has one.
+    pub bus: Option<Map<String, Value>>,
+    /// What the pack and organic renderings read: the members and their edges, and the places of each member as paths of the
+    /// group steps (the overview's `groups`). The same places `with_group_references` makes the derived graph from.
+    pub pack: Option<Pack>,
+    /// The `threads` of the request (the pack's arrangement runs its containers in parallel, with the same result for any value).
+    pub threads: usize,
+}
+
+pub(crate) struct Pack {
+    pub base: Graph,
+    pub groups: Value,
 }
 
 /// The pure evaluation (ADR 0049 A4): the same graph and lens give the same result on every platform and for every thread count.
@@ -297,7 +383,7 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         .filter(|n| kept(n) && !group_nodes.contains(n.id.as_str()))
         .collect();
     let member_ids: BTreeSet<&str> = members.iter().map(|n| n.id.as_str()).collect();
-    let dropped = dropped_of(
+    let mut dropped = dropped_of(
         graph,
         &definition,
         &resolved,
@@ -423,6 +509,43 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         })
         .map(|e| (*e).clone())
         .collect();
+    // With bus options the graph's buses are drawn as far as the lens keeps them: a bus keeps the edges that are drawn, a bus given
+    // by taps keeps all its taps or none, and a bus left with nothing is not drawn (counted in `dropped`).
+    if definition.bus.is_some() {
+        let drawn: BTreeSet<&str> = base.edges.iter().map(|e| e.id.as_str()).collect();
+        let before = base.buses.len();
+        let mut buses = std::mem::take(&mut base.buses);
+        for bus in &mut buses {
+            bus.edges.retain(|e| drawn.contains(e.as_str()));
+        }
+        buses.retain(|b| {
+            if b.taps.is_empty() {
+                !b.edges.is_empty()
+            } else {
+                b.taps.iter().all(|t| member_ids.contains(t.node.as_str()))
+            }
+        });
+        if buses.len() < before {
+            dropped["buses"] = json!(before - buses.len());
+        }
+        base.buses = buses;
+    }
+    let pack = (definition.strategy != Strategy::Layered).then(|| {
+        let step = |(id, label): &GroupStep| json!({"id": id, "label": label});
+        let path = |p: &Vec<GroupStep>| Value::Array(p.iter().map(step).collect());
+        let groups: Map<String, Value> = steps_of
+            .iter()
+            .map(|(member, first)| {
+                let mut paths = vec![path(first)];
+                paths.extend(others.get(member).into_iter().flatten().map(path));
+                (member.clone(), Value::Array(paths))
+            })
+            .collect();
+        Pack {
+            base: base.clone(),
+            groups: Value::Object(groups),
+        }
+    });
     let derived = if definition.lanes {
         lane_graph(base, &steps_of, &others, &tree)?
     } else {
@@ -441,12 +564,21 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         definition.lanes,
         derived.memberships
     );
+    // What differs from a layered lens without buses is part of the signature; a layered lens without it signs as before.
+    let text = match (definition.strategy, &definition.bus) {
+        (Strategy::Layered, None) => text,
+        (strategy, bus) => format!("{text}{strategy:?}{bus:?}"),
+    };
     Ok(Resolved {
         derived,
         groups,
         dropped,
         signature: arqlet_model::ids::hash_id(&text),
         lanes: definition.lanes,
+        strategy: definition.strategy,
+        bus: definition.bus,
+        pack,
+        threads: 1,
     })
 }
 
@@ -581,7 +713,13 @@ fn dropped_of(
 
 /// A lens view: the layered snapshot of the derived graph, with what the answer lists besides the scene.
 pub struct LensView {
+    /// The layered drawing. A pack or organic view draws none: its `snapshot` is the import of an empty graph (it only counts
+    /// the layout version) and the drawing is `overview`.
     pub(crate) snapshot: Snapshot,
+    /// The overview of a pack or organic view (`Overview` as JSON), in place of a snapshot.
+    pub(crate) overview: Option<Value>,
+    /// How the view is drawn (the strategy as the request named it, canonically).
+    pub(crate) strategy: Strategy,
     pub(crate) groups: Vec<Value>,
     pub(crate) dropped: Value,
     pub(crate) signature: u64,
@@ -599,8 +737,11 @@ impl LensView {
     }
 }
 
-fn import_options(lanes: bool) -> Value {
+fn import_options(lanes: bool, bus: Option<&Map<String, Value>>) -> Value {
     let mut options = json!({"liftEdges": true, "liftEdgesFrom": 0, "levelOfDetail": {}});
+    for (key, value) in bus.into_iter().flatten() {
+        options[key] = value.clone();
+    }
     if lanes {
         // The lanes are the first criterion, across the flow; the parent hierarchy (flat here) comes second.
         options["groupingPriority"] =
@@ -626,7 +767,7 @@ fn lay_out(resolved: &Resolved) -> Result<Snapshot, String> {
 /// `lay_out` with pins (box id to its place relative to its parent) held by the arrangement.
 fn lay_out_with(resolved: &Resolved, pins: Option<Map<String, Value>>) -> Result<Snapshot, String> {
     let limit = resolved.derived.nodes.len() as u64;
-    let mut options = import_options(resolved.lanes);
+    let mut options = import_options(resolved.lanes, resolved.bus.as_ref());
     if let Some(pins) = pins.filter(|p| !p.is_empty()) {
         options["pins"] = Value::Object(pins);
         options["pinsInSinglePass"] = json!(true);
@@ -642,14 +783,53 @@ fn lay_out_with(resolved: &Resolved, pins: Option<Map<String, Value>>) -> Result
     }
 }
 
-/// Opens a lens view of `graph`. `lens_version` and `source_revision` are the caller's (a session counts them).
-pub(crate) fn open(
-    graph: &Graph,
-    def: &Value,
-    lens_version: u64,
-    source_revision: u64,
-) -> Result<LensView, String> {
-    view_of(resolve(graph, def)?, lens_version, source_revision)
+/// The snapshot a pack or organic view keeps in place of a drawing: the import of an empty graph.
+fn placeholder() -> Result<Snapshot, String> {
+    let graph: Graph =
+        serde_json::from_value(json!({"nodes": [], "edges": []})).map_err(|e| e.to_string())?;
+    match handle(Request::Import {
+        graph: Box::new(graph),
+        limit: 1,
+        options: Some(import_options(false, None)),
+    }) {
+        Response::Snapshot(s) => Ok(*s),
+        Response::Error(e) => Err(e),
+        _ => Err("The import of an empty graph gave no snapshot".into()),
+    }
+}
+
+/// The overview of a pack or organic lens: the members with the places of the resolved lens as the overview's `groups` (the
+/// ids of the groups are the lens's), no communities, the members as boxes. Organic sets the forces loosely.
+fn pack_overview(resolved: &Resolved, pack: &Pack) -> Result<Value, String> {
+    let mut options = json!({"groups": pack.groups, "communities": 0});
+    if resolved.strategy == Strategy::Organic {
+        options["charge"] = json!(ORGANIC_CHARGE);
+        options["gravity"] = json!(ORGANIC_GRAVITY);
+    }
+    let request = json!({"op": "overview", "options": options, "leafShape": "box", "threads": resolved.threads});
+    let mut answer = crate::overview::OverviewSession::default().run_with(
+        &request,
+        Some(pack.base.clone()),
+        resolved.threads,
+    );
+    if answer["ok"] != json!(true) {
+        return Err(format!(
+            "The {} lens cannot be drawn: {}",
+            resolved.strategy.name(),
+            answer["error"]
+                .as_str()
+                .unwrap_or("the overview was refused")
+        ));
+    }
+    Ok(answer["overview"].take())
+}
+
+/// The `threads` of a request (1 by default).
+pub(crate) fn threads_of(v: &Value) -> usize {
+    v["threads"]
+        .as_u64()
+        .unwrap_or(1)
+        .clamp(1, crate::MAX_THREADS as u64) as usize
 }
 
 /// The lens view of a resolved lens.
@@ -658,8 +838,15 @@ pub(crate) fn view_of(
     lens_version: u64,
     source_revision: u64,
 ) -> Result<LensView, String> {
+    let strategy = resolved.strategy;
+    let (snapshot, overview) = match &resolved.pack {
+        Some(pack) => (placeholder()?, Some(pack_overview(&resolved, pack)?)),
+        None => (lay_out(&resolved)?, None),
+    };
     Ok(LensView {
-        snapshot: lay_out(&resolved)?,
+        snapshot,
+        overview,
+        strategy,
         groups: resolved.groups,
         dropped: resolved.dropped,
         signature: resolved.signature,
@@ -1023,6 +1210,13 @@ pub(crate) fn switch(
     if carry == Carry::Off {
         return Ok((view_of(resolved, lens_version, source_revision)?, None));
     }
+    if prev.overview.is_some() || resolved.pack.is_some() {
+        return Err(format!(
+            "start.carry is not built for the strategies pack and organic (a switch from {} to {}): places are kept across strategies by centres, #749; ask without it",
+            prev.strategy.name(),
+            resolved.strategy.name()
+        ));
+    }
     let (snapshot, declined) = match carried(&prev.snapshot, &resolved) {
         Ok(s) => (s, None),
         Err(reason) if carry == Carry::Required => {
@@ -1045,6 +1239,8 @@ pub(crate) fn switch(
     Ok((
         LensView {
             snapshot,
+            overview: None,
+            strategy: resolved.strategy,
             groups: resolved.groups,
             dropped: resolved.dropped,
             signature: resolved.signature,
@@ -1098,10 +1294,15 @@ pub(crate) fn answer(
     out.insert("revision".into(), json!(revision));
     out.insert("lensVersion".into(), json!(lens_version));
     out.insert("layoutVersion".into(), json!(snapshot.layout_version));
-    out.insert(
-        "render".into(),
-        json!({"strategy": "layered", "as": if is_lanes(snapshot) { "lanes" } else { "containers" }, "form": "layered"}),
-    );
+    let mut render = json!({"strategy": "layered", "as": if is_lanes(snapshot) { "lanes" } else { "containers" }, "form": "layered"});
+    // The bus options that were set (a default is not echoed).
+    if !snapshot.options.bus_style.is_bar() {
+        render["busStyle"] = json!(snapshot.options.bus_style);
+    }
+    if !snapshot.options.trunks.is_default() {
+        render["trunks"] = json!(snapshot.options.trunks);
+    }
+    out.insert("render".into(), render);
     out.insert("collapsedIds".into(), json!(snapshot.collapsed_ids));
     if let Some((groups, dropped)) = parts {
         out.insert("groups".into(), json!(groups));
@@ -1128,6 +1329,71 @@ pub(crate) fn answer(
         );
     }
     Ok(Value::Object(out))
+}
+
+/// The answer of a view of any strategy: the layered answer with its scene, or, for a pack or organic view, the overview (the
+/// groups and references as the layered answer lists them, `render.form` `pack`, and for organic `inside: "organic"`).
+pub(crate) fn view_answer(
+    view: &LensView,
+    revision: u64,
+    report: Option<Report>,
+    with_snapshot: bool,
+) -> Result<Value, String> {
+    let Some(overview) = &view.overview else {
+        return answer(
+            &view.snapshot,
+            Some((&view.groups, &view.dropped)),
+            revision,
+            view.lens_version,
+            report,
+            with_snapshot,
+        );
+    };
+    let ids: Vec<&str> = overview["ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let parents = overview["parent"].as_array().cloned().unwrap_or_default();
+    let mut references: Vec<(String, Value)> = ids
+        .iter()
+        .enumerate()
+        .filter_map(|(i, id)| {
+            let (_, of) = parse_reference(id)?;
+            let group = parents
+                .get(i)
+                .and_then(Value::as_i64)
+                .and_then(|p| usize::try_from(p).ok())
+                .and_then(|p| ids.get(p));
+            Some((id.to_string(), json!({"id": id, "of": of, "group": group})))
+        })
+        .collect();
+    references.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut render = json!({"strategy": view.strategy.name(), "as": "containers", "form": "pack"});
+    if view.strategy == Strategy::Organic {
+        render["inside"] = json!("organic");
+    }
+    Ok(json!({
+        "ok": true,
+        "revision": revision,
+        "lensVersion": view.lens_version,
+        "layoutVersion": view.snapshot.layout_version,
+        "render": render,
+        "collapsedIds": [],
+        "groups": view.groups,
+        "dropped": view.dropped,
+        "references": references.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
+        "overview": overview,
+    }))
+}
+
+/// The refusal of an operation a pack or organic lens view does not allow (ADR 0049 A2 decision 9).
+pub(crate) fn refuse_on(view: &LensView, operation: &str) -> String {
+    format!(
+        "The operation {operation} is not allowed on a lens view drawn with the strategy {} (form pack): it has no layered drawing; ask for the lens again, or draw it with strategy layered",
+        view.strategy.name()
+    )
 }
 
 fn named(v: &Value, key: &str) -> Option<u64> {
@@ -1209,6 +1475,8 @@ pub(crate) fn lens_response(v: &Value) -> Value {
             }
             let (carry, tolerance) = carry_of(v)?;
             let view = LensView {
+                overview: None,
+                strategy: Strategy::Layered,
                 lens_version: 1,
                 source_revision: snapshot.revision,
                 signature: 0,
@@ -1222,7 +1490,8 @@ pub(crate) fn lens_response(v: &Value) -> Value {
             }
             // A switch: the lens of the request over the graph of the request, the places of the snapshot carried.
             let graph = crate::overview::graph_of(v)?;
-            let resolved = resolve(&graph, &lens_of(v, None)?)?;
+            let mut resolved = resolve(&graph, &lens_of(v, None)?)?;
+            resolved.threads = threads_of(v);
             let (next, report) =
                 switch(&view, resolved, 1, view.source_revision, carry, tolerance)?;
             return answer(
@@ -1236,15 +1505,13 @@ pub(crate) fn lens_response(v: &Value) -> Value {
         }
         let graph = crate::overview::graph_of(v)?;
         let def = lens_of(v, None)?;
-        let view = open(&graph, &def, 1, 1)?;
-        answer(
-            &view.snapshot,
-            Some((&view.groups, &view.dropped)),
-            view.snapshot.revision,
-            1,
-            None,
-            true,
-        )
+        let mut resolved = resolve(&graph, &def)?;
+        resolved.threads = threads_of(v);
+        let view = view_of(resolved, 1, 1)?;
+        if collapse_of(v)?.is_some() && view.overview.is_some() {
+            return Err(refuse_on(&view, "toggle"));
+        }
+        view_answer(&view, view.snapshot.revision, None, view.overview.is_none())
     })();
     result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
 }

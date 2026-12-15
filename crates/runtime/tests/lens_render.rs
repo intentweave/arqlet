@@ -504,7 +504,7 @@ fn refused(mut request: Value, edit: impl FnOnce(&mut Value)) -> String {
 fn the_refusals_name_what_is_wrong() {
     let base = open_request("byInstitution");
     // A strategy that is not built is named, with the built ones.
-    for strategy in ["organic", "pack", "overview", "radial"] {
+    for strategy in ["radial", "force"] {
         let e = refused(base.clone(), |r| {
             r["lens"]["render"]["strategy"] = json!(strategy)
         });

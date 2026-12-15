@@ -135,6 +135,8 @@ mod lens_expression;
 mod lens_fields;
 #[path = "lens_render.rs"]
 mod lens_render;
+#[path = "lens_renderings.rs"]
+mod lens_renderings;
 #[path = "lens_subgraph.rs"]
 mod lens_subgraph;
 #[path = "lens_views.rs"]

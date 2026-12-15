@@ -1,0 +1,146 @@
+{
+ "nodes": [
+  {
+   "id": "ecu1",
+   "kind": "ecu",
+   "label": "Engine"
+  },
+  {
+   "id": "ecu2",
+   "kind": "ecu",
+   "label": "Brake"
+  },
+  {
+   "id": "ecu3",
+   "kind": "ecu",
+   "label": "Door"
+  },
+  {
+   "id": "gw",
+   "kind": "gateway",
+   "label": "Gateway"
+  },
+  {
+   "id": "d1",
+   "kind": "display",
+   "label": "Cluster"
+  },
+  {
+   "id": "d2",
+   "kind": "display",
+   "label": "Head unit"
+  },
+  {
+   "id": "d3",
+   "kind": "display",
+   "label": "Rear"
+  },
+  {
+   "id": "z1",
+   "kind": "zone",
+   "label": "Front"
+  },
+  {
+   "id": "z2",
+   "kind": "zone",
+   "label": "Rear zone"
+  }
+ ],
+ "edges": [
+  {
+   "id": "b1",
+   "kind": "can",
+   "source": "ecu1",
+   "target": "gw"
+  },
+  {
+   "id": "b2",
+   "kind": "can",
+   "source": "ecu2",
+   "target": "gw"
+  },
+  {
+   "id": "b3",
+   "kind": "can",
+   "source": "ecu3",
+   "target": "gw"
+  },
+  {
+   "id": "n1",
+   "kind": "sends",
+   "source": "gw",
+   "target": "d1"
+  },
+  {
+   "id": "n2",
+   "kind": "sends",
+   "source": "gw",
+   "target": "d2"
+  },
+  {
+   "id": "n3",
+   "kind": "sends",
+   "source": "gw",
+   "target": "d3"
+  },
+  {
+   "id": "z1",
+   "kind": "inZone",
+   "source": "ecu1",
+   "target": "z1"
+  },
+  {
+   "id": "z2",
+   "kind": "inZone",
+   "source": "ecu2",
+   "target": "z1"
+  },
+  {
+   "id": "z3",
+   "kind": "inZone",
+   "source": "ecu3",
+   "target": "z2"
+  },
+  {
+   "id": "z4",
+   "kind": "inZone",
+   "source": "gw",
+   "target": "z1"
+  },
+  {
+   "id": "z5",
+   "kind": "inZone",
+   "source": "d1",
+   "target": "z1"
+  },
+  {
+   "id": "z6",
+   "kind": "inZone",
+   "source": "d2",
+   "target": "z1"
+  },
+  {
+   "id": "z7",
+   "kind": "inZone",
+   "source": "d3",
+   "target": "z2"
+  },
+  {
+   "id": "f1",
+   "kind": "feeds",
+   "source": "d1",
+   "target": "ecu1"
+  }
+ ],
+ "buses": [
+  {
+   "id": "can",
+   "edges": [
+    "b1",
+    "b2",
+    "b3"
+   ],
+   "label": "CAN"
+  }
+ ]
+}
