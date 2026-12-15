@@ -167,6 +167,15 @@ for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus l
   requests.push([`incremental patch, ${name}`, {op: 'patch', snapshot: base, expectedRevision: base.revision, expectedLayoutVersion: base.layoutVersion,
     patch: {nodes: full.graph.nodes.filter(n => added.has(n.id)), edges: full.graph.edges.filter(touches)}}]);
 }
+// Details inside a box (#725, `measure` with `nodeText`): a snapshot whose boxes were sized by several lines of text, and its scene.
+{
+  const imported = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: block, limit: 40}), maxBuffer: 1 << 30}).toString());
+  const measured = {op: 'measure', snapshot: imported.snapshot, expectedRevision: imported.snapshot.revision, expectedLayoutVersion: imported.snapshot.layoutVersion,
+    nodeText: {a: {text: 'years: 1815-1852\nfield: mathematics\nnote: first programmer', width: 160, height: 53}}};
+  requests.push(['measure nodeText (details in a box)', measured]);
+  const sized = JSON.parse(execFileSync(native, {input: JSON.stringify(measured), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push(['scene of a box sized by text', {op: 'scene', snapshot: sized}]);
+}
 // Nets (#770, `trunks`): the edges of one source port drawn as a trunk with branches; the drawing, and the scene's nets read from
 // it (trunk, branches, junctions, the branches of each edge), must be the same natively and in WASM.
 for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100], ['workflow-dag', 'benchmarks/datasets/workflow-dag.json', 100], ['network-vlan', 'benchmarks/datasets/network-vlan.json', 100]]) {

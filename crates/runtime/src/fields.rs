@@ -3,6 +3,9 @@
 //! the answer then has `fields: {values, missing}` on each such node and route: a loaded field in `values` (null where the store has
 //! no value), a field not loaded yet in `missing` and in the answer's `demand`, which has the shape of the payload's demand. The
 //! list belongs to the request, not to the session: no state, and without it nothing changes.
+//!
+//! Provisional (#725): with `fields.text: true` the loaded values of the nodes also become the text of their boxes
+//! (`LayoutOptions::node_text`): one line `key: value` per field (a null value has no line), and the box grows to hold the lines.
 use crate::content::Content;
 use arqlet_scene::SceneFields;
 use serde_json::Value;
@@ -13,7 +16,16 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct FieldList {
     nodes: BTreeMap<String, Vec<String>>,
     edges: BTreeMap<String, Vec<String>>,
+    /// `fields.text`: also size the boxes of the nodes by their values (#725).
+    pub(crate) text: bool,
 }
+
+/// Provisional (#725): the engine reads no font, so a line is taken as `TEXT_CHAR_WIDTH` per character (the viewer's default
+/// when it has no metric, #713) and `TEXT_LINE_HEIGHT` per line (`LINE_HEIGHT` of `@arqlet/viewer/measure.js`), plus `TEXT_PAD`
+/// on each side as `LABEL_PAD_X` and `LABEL_PAD_Y` there. A host that measured its text sends it through `measure` instead.
+pub const TEXT_CHAR_WIDTH: f64 = 7.;
+pub const TEXT_LINE_HEIGHT: f64 = 15.;
+pub const TEXT_PAD: f64 = 4.;
 
 /// What filling a scene read and lacks: the ids whose values the answer carries, and the ids missing per `(on, key)`.
 #[derive(Default)]
@@ -32,10 +44,18 @@ impl FieldList {
         let f = f.as_object().ok_or("fields must be an object")?;
         let mut list = FieldList::default();
         for (on, kinds) in f {
+            if on == "text" {
+                list.text = kinds.as_bool().ok_or("fields.text must be true or false")?;
+                continue;
+            }
             let side = match on.as_str() {
                 "nodes" => &mut list.nodes,
                 "edges" => &mut list.edges,
-                other => return Err(format!("fields: unknown key {other:?} (nodes, edges)")),
+                other => {
+                    return Err(format!(
+                        "fields: unknown key {other:?} (nodes, edges, text)"
+                    ))
+                }
             };
             let kinds = kinds
                 .as_object()
@@ -56,6 +76,43 @@ impl FieldList {
             }
         }
         Ok(Some(list))
+    }
+
+    /// The text of the boxes (`fields.text`): for each node of the filled `scene` that carries values, its lines `key: value` and the
+    /// size they need. A node without a line gets none.
+    pub(crate) fn texts(&self, scene: &Value) -> BTreeMap<String, arqlet_model::LabelSpec> {
+        let mut out = BTreeMap::new();
+        for n in scene["nodes"].as_array().into_iter().flatten() {
+            let Some(values) = n["fields"]["values"].as_object() else {
+                continue;
+            };
+            // A box that holds nodes has no text block (`node_text` is for leaves).
+            if n["container"] == true {
+                continue;
+            }
+            let lines: Vec<String> = values
+                .iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| match v.as_str() {
+                    Some(s) => format!("{k}: {s}"),
+                    None => format!("{k}: {v}"),
+                })
+                .collect();
+            let (Some(id), false) = (n["id"].as_str(), lines.is_empty()) else {
+                continue;
+            };
+            let letters = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+            out.insert(
+                id.to_string(),
+                arqlet_model::LabelSpec {
+                    text: lines.join("\n"),
+                    width: letters as f64 * TEXT_CHAR_WIDTH + 2. * TEXT_PAD,
+                    height: lines.len() as f64 * TEXT_LINE_HEIGHT + 2. * TEXT_PAD,
+                    anchor: false,
+                },
+            );
+        }
+        out
     }
 
     /// Puts `fields` on the nodes and routes of the serialized `scene` whose kind the list names, from `content`.
