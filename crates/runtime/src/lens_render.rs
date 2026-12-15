@@ -999,6 +999,14 @@ fn plan(snapshot: &Snapshot, how: &Collapse) -> Result<Vec<String>, String> {
         }
         ContainerSet::All if !collapse => groups.keys().copied().collect(),
         ContainerSet::All => groups.keys().copied().filter(|g| shown(g)).collect(),
+        ContainerSet::Above(d) if !collapse => {
+            groups.keys().copied().filter(|g| level(g) < *d).collect()
+        }
+        ContainerSet::Above(d) => groups
+            .keys()
+            .copied()
+            .filter(|g| level(g) < *d && shown(g))
+            .collect(),
         ContainerSet::Depth(d) => groups
             .keys()
             .copied()

@@ -1050,7 +1050,8 @@ export interface Session {
   /** Drops the snapshot; changes still under way resolve as stale. */
   /**
    * Provisional: continues from `snapshot` (made by the host), after the changes queued before; with `reset` (another
-   * view) at once, the changes still under way resolving as stale.
+   * view) at once, the changes still under way resolving as stale. The engine's `load` request answers the whole scene unless it
+   * says `scene: false` (#826): the answer then carries the state only (also for `{op: 'load', bytes: true}`).
    */
   load(snapshot: Snapshot, options?: {reset?: boolean}): Promise<SessionResult>;
   /**
@@ -1077,7 +1078,7 @@ export interface Session {
    * Provisional (#727): collapses or expands many containers in one layout (`'all'`, the containers at a depth counted from 0 at
    * the top level, or a list of ids). The view is that of the same toggles one by one. A container shown in part (`partial`) opens whole in a batch. A set that is in the state asked for already changes nothing and answers ok, also with `carry: 'required'` (nothing changes, nothing to carry). A lane (`as: lanes`) is refused by name.
    */
-  toggleContainers(containers: 'all' | {depth: number} | string[], to: 'collapsed' | 'expanded', options?: ToggleOptions): Promise<ToggleResult>;
+  toggleContainers(containers: 'all' | {depth: number} | {below: number} | string[], to: 'collapsed' | 'expanded', options?: ToggleOptions): Promise<ToggleResult>;
   /** Expands container `id` unless it is open. */
   expand(id: string): Promise<SessionResult>;
   /** Collapses container `id` unless it is collapsed. */
@@ -1346,7 +1347,7 @@ export interface Session {
   checkpoint(): Promise<EngineResponse>;
   /** Provisional (#250): resolves when the changes queued so far, and the recovery checkpoints taken after them, are done. */
   settled(): Promise<void>;
-  /** Provisional (#250): finds out whether the engine still has the session, recovering it if not. `{ok, recovered}`, or the failed answer (`evicted`, `recoveryFailed`). */
+  /** Provisional (#250): finds out whether the engine still has the session, recovering it if not. `{ok, recovered}`, or the failed answer (`evicted`, `recoveryFailed`). Cost (#824): one `changesSince` request that the engine answers from the change log's counter, O(1) whether or not something was written; it does not flatten the source or scan the log. */
   ping(): Promise<EngineResponse>;
   /** Provisional (#250): what recovery keeps and has done. */
   readonly recovery: SessionRecoveryState;

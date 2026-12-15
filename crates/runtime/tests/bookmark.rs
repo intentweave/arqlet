@@ -725,3 +725,36 @@ fn a_long_bookmark_is_read_against_a_snapshot_that_left_its_source_out() {
         ok(json!({"op": "readBookmark", "snapshot": lean, "source": graph, "bookmark": bookmark}));
     assert_eq!(read["sameSource"], true, "{read}");
 }
+
+/// #826: the digest of a bounded import is of the whole imported graph, whatever the limit. A bookmark written before (the digest of
+/// the selection, the view limit it was made at) is still read as the same source on a bounded view of the same graph.
+#[test]
+fn a_bookmark_of_a_bounded_view_written_before_the_digest_change_is_still_the_same_source() {
+    let graph = large(4, 3, 4);
+    let whole = import(&graph, json!({}));
+    let bounded = ok(json!({"op": "import", "graph": graph, "limit": 8}))["snapshot"].clone();
+    assert!(bounded["sourceBounded"].is_number(), "limit 8 selects");
+    let digest =
+        |snapshot: &Value| ok(json!({"op": "digest", "snapshot": snapshot}))["digest"].clone();
+    assert_eq!(
+        digest(&bounded),
+        digest(&whole),
+        "one digest at every limit"
+    );
+    // What an earlier engine wrote: the digest of the selection.
+    let mut selection = bounded.clone();
+    selection.as_object_mut().unwrap().remove("fullGraph");
+    selection.as_object_mut().unwrap().remove("sourceBounded");
+    let legacy = digest(&selection);
+    assert_ne!(
+        legacy,
+        digest(&bounded),
+        "the stored digest of a bounded import changed"
+    );
+    let bookmark = json!({"version": 1, "digest": legacy, "intent": intent(&bounded)});
+    assert_eq!(read_long(&bounded, &bookmark)["sameSource"], true);
+    // Another graph is still another graph.
+    let other =
+        ok(json!({"op": "import", "graph": large(4, 3, 5), "limit": 8}))["snapshot"].clone();
+    assert_eq!(read_long(&other, &bookmark)["sameSource"], false);
+}

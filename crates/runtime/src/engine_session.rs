@@ -3194,13 +3194,17 @@ impl EngineSession {
         }
         // ADR 0053, slice 4: only a write and a read of the whole graph (`query`) run on the chunked source of an unbounded session;
         // any other request finds the flat source graph.
+        // `changesSince` reads the change log only, so it leaves the source as it is: the source cache's ping (#824) costs O(1).
         if !matches!(
             v["op"].as_str(),
-            Some("patch" | "change" | "query" | "payload" | "content" | "memory")
+            Some("patch" | "change" | "query" | "payload" | "content" | "memory" | "changesSince")
         ) {
             self.materialise_chunks(false);
             self.flat_deferred = 0;
-        } else if !matches!(v["op"].as_str(), Some("patch" | "change" | "memory")) {
+        } else if !matches!(
+            v["op"].as_str(),
+            Some("patch" | "change" | "memory" | "changesSince")
+        ) {
             // Removed entries are tombstones in the chunks (#778); a reader that counts or walks the lists by position needs them
             // compact.
             self.compact_chunks();
@@ -5706,7 +5710,7 @@ impl EngineSession {
         if v["omitSource"].as_bool() == Some(true) {
             extra = Some((false, None));
             if let Some(source) = snapshot.source_graph.as_deref() {
-                let digest = arqlet_model::source_digest(source);
+                let digest = crate::find::whole_source_digest(snapshot, source);
                 let held = match v.get("haveDigest").and_then(Value::as_str) {
                     Some(have) => have == digest,
                     None => true,
@@ -6362,6 +6366,30 @@ mod tests {
     /// #250: `export` with `omitSource` leaves the source graph out and gives its digest; `load` with that snapshot and the
     /// graph as `source` (checked against the digest) continues exactly: the same export again, byte for byte. A source that
     /// does not match, or none, is refused; `haveDigest` that differs (or `""`) answers the whole snapshot with the digest.
+    /// #826: the source digest (the `digest` operation and `export` with `omitSource`) is of the source graph, so it does not
+    /// depend on the view limit: the same graph imported at limit 1 (a bounded view) and at limit 100 (the whole graph) gives one.
+    #[test]
+    fn the_source_digest_does_not_depend_on_the_view_limit() {
+        let digests = |limit: u64| {
+            let mut session = EngineSession::new();
+            let first =
+                session.run_value(&json!({"op": "import", "graph": fixture(), "limit": limit}));
+            assert_eq!(first["ok"], json!(true), "{first}");
+            let digest = session.run_value(&json!({"op": "digest"}))["digest"].clone();
+            let exported = session.run_value(&json!({"op": "export", "omitSource": true}));
+            (digest, exported["sourceDigest"].clone(), first)
+        };
+        let (whole, whole_export, _) = digests(100);
+        let (bounded, bounded_export, first) = digests(1);
+        assert!(
+            first["dropped"]["nodes"].as_u64() > Some(0),
+            "limit 1 selects: {first}"
+        );
+        assert_eq!(whole, bounded);
+        assert_eq!(whole_export, bounded_export);
+        assert_eq!(whole, whole_export);
+    }
+
     #[test]
     fn a_lean_export_loads_back_with_its_source() {
         let mut session = EngineSession::new();

@@ -481,6 +481,15 @@ fn same_source_json(snapshot: &Snapshot, digest: &str, intent: &Intent) -> bool 
     if crate::find::digest_on(snapshot)["digest"] == digest {
         return true;
     }
+    // A bookmark of an earlier engine (#826) holds the digest of a bounded import's selection, not of the whole graph.
+    if snapshot.source_bounded.is_some()
+        && snapshot
+            .source_graph
+            .as_deref()
+            .is_some_and(|selection| arqlet_model::source_digest(selection) == digest)
+    {
+        return true;
+    }
     let mut source = snapshot
         .source_graph
         .as_deref()
