@@ -1593,9 +1593,15 @@ pub(crate) fn defer_prepared(
     limit: usize,
 ) -> (Snapshot, deferred::Initial) {
     let laid_out = prepared.take_laid_out();
-    let snapshot = prepared.placeholder(laid_out);
-    // (#583) The placeholder holds the whole graph (chunked); the prepared import does not hold it a second time.
-    prepared.release_whole();
+    // (#583) The placeholder holds the whole graph (chunked); the prepared import does not hold it a second time. (#839) The prepared
+    // import lets go first, so that the chunks take the graph's nodes and edges where this is its last holder: no copy of every id.
+    let whole = prepared.release_whole();
+    let mut snapshot = prepared.placeholder(laid_out);
+    if let Some(whole) = whole {
+        snapshot.full_graph = Some(std::sync::Arc::new(arqlet_model::SourceGraph::from_shared(
+            whole,
+        )));
+    }
     (snapshot, deferred::Initial { prepared, limit })
 }
 
@@ -1698,17 +1704,17 @@ impl PreparedImport {
 
     /// (#583) Lets go of the whole graph of a bounded import (the pending first layout of a session holds it in the placeholder
     /// snapshot, chunked, and the import would hold it flat as well: the structure twice until the first layout).
-    pub(crate) fn release_whole(&mut self) {
+    pub(crate) fn release_whole(&mut self) -> Option<std::sync::Arc<Graph>> {
         // With `detailSecondGate: simplify` the retry record holds the same graph (`Retry.graph`): letting `full` go would free
         // nothing and the first layout would then copy the graph again, so such an import keeps it (a limit, noted in the
         // results file of #583).
         if self.retry().is_some() {
-            return;
+            return None;
         }
-        if let Some(bounds) = self.bounds_mut() {
-            bounds.full = std::sync::Arc::new(bounds.full.shell());
-            bounds.released = true;
-        }
+        let bounds = self.bounds_mut()?;
+        bounds.released = true;
+        let shell = std::sync::Arc::new(bounds.full.shell());
+        Some(std::mem::replace(&mut bounds.full, shell))
     }
 
     /// (#583) Whether the whole graph was let go (`release_whole`): the layout does not read it, and the snapshot it makes keeps
