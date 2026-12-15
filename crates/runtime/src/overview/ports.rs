@@ -3,7 +3,8 @@
 //! them. Nothing is assigned here: ports the layered engine would choose are not drawn (an end without a declared port attaches to its
 //! box), several row ports on one row all sit at the middle of the row, and no route or bend exists.
 use arqlet_model::{
-    row_bounds, Graph, Overview, OverviewPorts, PortSide, Rect, Row, ROW_GAP, ROW_PADDING,
+    row_bounds, Graph, Overview, OverviewPorts, OverviewRows, PortSide, Rect, Row, ROW_GAP,
+    ROW_PADDING,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -99,6 +100,56 @@ pub(super) fn box_of(rows: &[Row]) -> (f64, f64) {
 
 fn round(x: f64) -> f64 {
     (x * 100.).round() / 100.
+}
+
+/// Provisional (#830): puts the rows of the shown leaves in `o.rows`. A leaf's rows lie in its box (the answer's `boxWidth` and
+/// `boxHeight`), or, for a disc, in the box its rows need centred on the disc: the rectangle inscribed in it, since the disc's
+/// radius is that box's half diagonal. Leaves the answer as it is when no shown leaf has rows.
+pub(super) fn attach_rows(o: &mut Overview, rows: &NodeRows) {
+    if rows.is_empty() {
+        return;
+    }
+    let at: HashMap<&str, usize> = o
+        .ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    let mut out = OverviewRows::default();
+    // In the order of the answer's `ids`, not of the request's map.
+    let mut shown: Vec<(usize, &Vec<Row>)> = rows
+        .iter()
+        .filter(|(_, (_, list))| !list.is_empty())
+        .filter_map(|(id, (_, list))| at.get(id.as_str()).map(|&i| (i, list)))
+        .collect();
+    shown.sort_by_key(|(i, _)| *i);
+    for (i, list) in shown {
+        let (w, h) = match (&o.box_width, &o.box_height) {
+            (Some(w), Some(h)) => (w[i], h[i]),
+            _ => {
+                let (w, h) = box_of(list);
+                (round(w), round(h))
+            }
+        };
+        let frame = Rect {
+            x: o.x[i] - w / 2.,
+            y: o.y[i] - h / 2.,
+            width: w,
+            height: h,
+        };
+        for (row, (id, b)) in list.iter().zip(row_bounds(&frame, list)) {
+            out.node.push(i as u32);
+            out.ids.push(id);
+            out.label.push(row.label.clone());
+            out.x.push(round(b.x));
+            out.y.push(round(b.y));
+            out.width.push(round(b.width));
+            out.height.push(round(b.height));
+        }
+    }
+    if !out.ids.is_empty() {
+        o.rows = Some(out);
+    }
 }
 
 /// Puts the declared ports of the shown leaves on `o` and attaches to them the edges between two shown leaves. Edges that differ in

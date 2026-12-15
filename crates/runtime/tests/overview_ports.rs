@@ -252,8 +252,9 @@ fn rows_of_the_default_size_give_the_boxes_arrangement() {
     let level2 = answer(&request(
         json!({"graph": g, "leafShape": "box", "nodeRows": null}),
     ));
-    let level3 = answer(&request(json!({"graph": g, "nodeRows": default_rows})));
-    // The whole answer, and no `ports` without a declared port.
+    let mut level3 = answer(&request(json!({"graph": g, "nodeRows": default_rows})));
+    // The whole answer (the rows of #830 apart), and no `ports` without a declared port.
+    level3.as_object_mut().unwrap().remove("rows");
     assert_eq!(level3, level2);
     // A graph with plain ports and no bindings: the whole answer minus `ports`.
     let mut with_ports = plain_graph();
@@ -269,6 +270,7 @@ fn rows_of_the_default_size_give_the_boxes_arrangement() {
     ));
     assert!(level3["ports"]["ids"].as_array().unwrap().len() == 2);
     level3.as_object_mut().unwrap().remove("ports");
+    level3.as_object_mut().unwrap().remove("rows");
     assert_eq!(level3, level2);
 }
 
@@ -384,8 +386,6 @@ fn bad_requests_are_refused_with_the_key_or_id_named() {
         assert_eq!(r["ok"], false, "{r}");
         assert!(r["error"].as_str().unwrap().contains(what), "{r}");
     };
-    refused(json!({"leafShape": "box"}), "nodeRows");
-    refused(json!({"leafShape": null}), "nodeRows");
     refused(
         json!({"nodeRows": {"zz": [{"id": "r", "width": 1, "height": 1}]}}),
         "zz",

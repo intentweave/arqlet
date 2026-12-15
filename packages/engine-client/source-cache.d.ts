@@ -116,6 +116,13 @@ export interface SourceCacheOptions {
   maxRounds?: number;
   /** Provisional (#305): store a snapshot through `source.saveSnapshot` after every import that starts a source. Default false. It blocks the request that started the source until the record is stored, and the export's peak memory (about 2.9 GB at 1M nodes) is not admitted against `budgetBytes`: for small and medium sources; precompute large ones in a worker of their own. */
   saveSnapshotAfterImport?: boolean;
+  /**
+   * Provisional (#827): the form of the records the cache stores (`saveSnapshotAfterImport`, `cache.saveSnapshot`). `'json'` (default): the
+   * JSON snapshot. `'binary'`: the binary file in `StoredSnapshot.binary`, which loads about 20 times faster and without a parse heap.
+   * `'pending'`: the binary file made without laying out a pending view (the export of a view at the default limit costs seconds and
+   * gigabytes otherwise); the session that loads it lays out on first use.
+   */
+  snapshotFormat?: 'json' | 'binary' | 'pending';
   /** Provisional (#305): check a stored snapshot's source graph against the digest in its record (it proves the record is intact, not that it matches the database: only `revision` does that; it costs a hash of the source graph at each cold start: 0.33 s at 1M nodes on the measured machine); records the cache saves always carry the digest. Default true. */
   verifyDigest?: boolean;
   /** Replaces `createSession` of this package (tests, a session with extras). */
@@ -207,7 +214,7 @@ export interface SourceCache {
   /** Provisional (#278): the key catalog of the source at the revision held (`source.listKeys`); null when it has none. */
   keys(sourceId: string, options?: UseOptions): Promise<{nodes?: Record<string, string[]>; edges?: Record<string, string[]>} | null>;
   /** Provisional (#305): stores the source's snapshot at the revision it holds through `source.saveSnapshot` (the source is brought to the latest revision first). Resolves whether it was stored. */
-  saveSnapshot(sourceId: string, options?: UseOptions): Promise<boolean>;
+  saveSnapshot(sourceId: string, options?: UseOptions & {/** Provisional (#827): the form of this record (see `snapshotFormat`). */ format?: 'json' | 'binary' | 'pending'}): Promise<boolean>;
   /** Ends the source's session; the next use loads it again. Resolves whether one was resident. Inside a callback for the same source (or while one runs) it resolves at once and drops the session when the callback ends. */
   evict(sourceId: string): Promise<boolean>;
   stats(): SourceCacheStats;

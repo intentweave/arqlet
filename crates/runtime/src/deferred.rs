@@ -16,6 +16,8 @@ use std::collections::BTreeSet;
 #[derive(Clone)]
 pub(crate) struct Initial {
     pub prepared: PreparedImport,
+    /// The view limit of the import (a snapshot exported with the layout pending carries it, #827).
+    pub limit: usize,
 }
 
 impl std::fmt::Debug for Initial {
@@ -144,6 +146,10 @@ impl Pending {
 /// answer from what the session holds, a `query` reads the source graph unless it asks for the boxes (`view: true`), and the
 /// overview works on a graph of its own. Everything else reads or changes the view.
 pub(crate) fn needs_layout(v: &Value) -> bool {
+    // Provisional (#827): an export that leaves the layout pending (it makes it itself where it cannot).
+    if v["op"].as_str() == Some("export") && v["layout"].as_str() == Some("pending") {
+        return false;
+    }
     match v["op"].as_str() {
         Some(
             "scene" | "columns" | "export" | "keep" | "trace" | "neighbourhood" | "details"

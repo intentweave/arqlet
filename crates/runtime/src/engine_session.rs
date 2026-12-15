@@ -279,6 +279,28 @@ fn attach_lean_source(
     Ok(())
 }
 
+/// Provisional (#827): the session state of a snapshot exported with its first layout pending (`pending_limit`): the import it
+/// was made by, deferred again from its source graph, with the revisions, the counts and the open ends the snapshot names.
+fn reopen_pending(mut stored: Snapshot) -> Result<(Snapshot, crate::deferred::Initial), String> {
+    let limit = stored.pending_limit.take().unwrap_or_default();
+    // The graph is taken out of the snapshot, so that it is not copied to be owned.
+    let shared = match (stored.full_graph.take(), stored.source_graph.take()) {
+        (Some(full), _) => full.flat().clone(),
+        (None, Some(source)) => source,
+        (None, None) => {
+            return Err("A snapshot with a pending layout needs its source graph".into())
+        }
+    };
+    let graph = std::sync::Arc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone());
+    let (mut snapshot, initial) = crate::defer_import(graph, limit, &stored.options)?;
+    snapshot.revision = stored.revision;
+    snapshot.base_revision = stored.base_revision;
+    snapshot.layout_version = stored.layout_version;
+    snapshot.omitted_unresolved_edges = stored.omitted_unresolved_edges;
+    snapshot.open_edges = stored.open_edges;
+    Ok((snapshot, initial))
+}
+
 /// A snapshot with nothing in it, for a request to be read against before the session's own is handed to it (#248).
 pub(crate) fn empty_snapshot() -> Snapshot {
     serde_json::from_str(
@@ -1655,7 +1677,7 @@ impl EngineSession {
             return None;
         }
         let mut load: LoadText = serde_json::from_str(input).ok()?;
-        if load.op != "load" {
+        if load.op != "load" || load.snapshot.pending_limit.is_some() {
             return None;
         }
         let content = match load.content.as_ref().filter(|c| !c.is_null()) {
@@ -1718,7 +1740,7 @@ impl EngineSession {
         }
         let with_scene = load.scene.as_ref().and_then(Value::as_bool) != Some(false);
         Some(match self.summary(with_scene) {
-            Ok(answer) => answer,
+            Ok(answer) => self.with_stored_import(answer),
             Err(error) => json!({"ok": false, "error": error}),
         })
     }
@@ -1822,6 +1844,7 @@ impl EngineSession {
         let Some(mut placeholder) = self.snapshot.take() else {
             return Err("The session has no view yet".into());
         };
+        let limit = initial.limit;
         let mut prepared = initial.prepared;
         let shell = placeholder.graph.shell();
         prepared.put_laid_out(std::mem::replace(&mut placeholder.graph, shell));
@@ -1859,7 +1882,7 @@ impl EngineSession {
             Err((error, mut prepared)) => {
                 placeholder.graph = prepared.take_laid_out();
                 prepared.release_whole();
-                pending.initial = Some(Box::new(crate::deferred::Initial { prepared }));
+                pending.initial = Some(Box::new(crate::deferred::Initial { prepared, limit }));
                 self.snapshot.set(placeholder);
                 self.pending = Some(pending);
                 Err(error)
@@ -3434,6 +3457,13 @@ impl EngineSession {
                     None => None,
                 };
                 attach_lean_source(&mut snapshot, source)?;
+                // Provisional (#827): a snapshot exported with its layout pending is made again as the import it was.
+                let mut first = None;
+                if snapshot.pending_limit.is_some() {
+                    let (reopened, initial) = reopen_pending(snapshot)?;
+                    snapshot = reopened;
+                    first = Some(initial);
+                }
                 // Provisional (ADR 0023, R7): a recycled engine takes over the content as it was (with its revision) and
                 // the change log's number; the log's groups stay behind, so a replica behind that number resyncs.
                 let content = match packed
@@ -3457,7 +3487,8 @@ impl EngineSession {
 
                 self.lens_view = None;
                 self.columns = None;
-                self.pending = None;
+                let reopened = first.is_some();
+                self.pending = first.map(Pending::first);
                 // The kept snapshots (#148) stay only when the host says the snapshot continues the same graph (a drag,
                 // a refinement): a revision is a counter, not a name of the graph.
                 if v["keep"].as_bool() != Some(true) {
@@ -3484,7 +3515,12 @@ impl EngineSession {
                     Some(sequence) => self.log = crate::changes::ChangeLog::starting_at(sequence),
                     None => self.log.clear(),
                 }
-                self.summary(with_scene)
+                let mut answer = self.with_stored_import(self.summary(with_scene)?);
+                if reopened {
+                    // The digest of the source graph, for a host that checks it without making the layout (#827).
+                    answer["digest"] = crate::find::digest_on(self.current()?)["digest"].clone();
+                }
+                Ok(answer)
             }
             // Provisional (ADR 0019, step 4): the scene as columns. The answer describes them (versions, id tables,
             // name, type and length of each column); the numbers stay in the session, see `columns()`.
@@ -5538,12 +5574,50 @@ impl EngineSession {
     /// snapshot is lean only if the digest matches (`lean: true`), otherwise whole. A view of a bounded import (`sourceBounded`:
     /// the source graph is the selection, and `fullGraph` the whole graph, #349) is always whole, `fullGraph` included: the
     /// host cannot hold what the selection kept, and a lean snapshot of it would need a second digest and a second graph.
+    ///
+    /// Provisional (#827): `layout: "pending"` leaves a pending first layout pending: the snapshot holds the source graph, the
+    /// options, the revisions and the view limit but no drawing (`pendingLimit`), `load` makes a session whose layout is pending
+    /// again, and the answer says `layoutPending: true`. Any other pending layout (patches recorded since a drawing, or since the
+    /// first layout was pending) is made first, as without it. Not with `omitSource`.
     fn export(&mut self, v: &Value) -> Result<Value, String> {
-        let (answer, bytes) = self.export_parts(v)?;
+        let mut laid = false;
+        if v.get("layout").is_some() && v["layout"].as_str() != Some("pending") {
+            return Err("export layout must be \"pending\"".into());
+        }
+        if v["layout"].as_str() == Some("pending") {
+            if v["omitSource"].as_bool() == Some(true) {
+                return Err(
+                    "export with layout pending holds the source graph: not with omitSource".into(),
+                );
+            }
+            laid = self.pending.is_some() && !self.keeps_first_layout_pending();
+            if laid {
+                self.lay_out_pending()?;
+            }
+        }
+        let (mut answer, bytes) = self.export_parts(v)?;
         if bytes.is_some() {
             self.framed.out = bytes;
         }
+        // A layout made here is said, as for the reads that make one (`answer`).
+        if let (true, Some(map), Ok(s)) = (laid, answer.as_object_mut(), self.current()) {
+            map.insert("laidOut".into(), json!(true));
+            map.insert(
+                "layoutState".into(),
+                json!({"revision": s.revision, "layoutVersion": s.layout_version, "collapsedIds": s.collapsed_ids}),
+            );
+        }
         Ok(answer)
+    }
+
+    /// Whether the session's pending layout is the first one with nothing recorded since (what `export` with `layout: "pending"`
+    /// can leave pending).
+    fn keeps_first_layout_pending(&self) -> bool {
+        self.partial.is_none()
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.initial.is_some() && p.patches == 0)
     }
 
     /// `export` without touching the session: the answer, and the snapshot file when `format` is `binary` (provisional, ADR 0046
@@ -5582,7 +5656,24 @@ impl EngineSession {
         }
         // A scoped session hands its scope out inside the snapshot, so that a replica restored from it knows it is partial.
         let stamped;
+        let leaves_pending =
+            v["layout"].as_str() == Some("pending") && self.keeps_first_layout_pending();
         let mut snapshot = match &self.partial {
+            None if leaves_pending => {
+                // The drawing is the placeholder's: not written. A bounded view's selection is rebuilt from the whole graph.
+                let mut copy = self.current()?.clone();
+                copy.graph = copy.graph.shell();
+                if copy.full_graph.is_some() {
+                    copy.source_graph = None;
+                }
+                copy.pending_limit = self
+                    .pending
+                    .as_ref()
+                    .and_then(|p| p.initial.as_ref())
+                    .map(|i| i.limit);
+                stamped = copy;
+                &stamped
+            }
             Some(partial) => {
                 let mut copy = self.current()?.clone();
                 copy.partial = Some(partial.clone());
@@ -5640,6 +5731,11 @@ impl EngineSession {
             }
         }
         let mut answer = json!({"ok": true});
+        if leaves_pending {
+            answer["layoutPending"] = json!(true);
+            // What `digest` answers, from the graph the placeholder holds (no layout is made for it).
+            answer["digest"] = crate::find::digest_on(self.current()?)["digest"].clone();
+        }
         if let Some((lean, digest)) = extra {
             answer["lean"] = json!(lean);
             if let Some(digest) = digest {
@@ -5845,6 +5941,35 @@ impl EngineSession {
     fn scene_value(&self) -> Result<Value, String> {
         crate::filter::scene_with(self.current()?, self.partial.as_deref())
             .and_then(|scene| serde_json::to_value(scene).map_err(|e| e.to_string()))
+    }
+
+    /// Provisional (#827): what a `load` answers of the import the snapshot was made by, for a host that checks it against what a
+    /// fresh import would use: its `options`, the view `limit` where the snapshot knows it (a bounded view, or a layout that is
+    /// pending) and the `nodes` of the whole graph.
+    fn with_stored_import(&self, mut answer: Value) -> Value {
+        if let (Some(map), Some(s)) = (answer.as_object_mut(), self.snapshot.as_ref()) {
+            map.insert(
+                "options".into(),
+                serde_json::to_value(&s.options).unwrap_or(Value::Null),
+            );
+            map.insert(
+                "limit".into(),
+                json!(self
+                    .pending
+                    .as_ref()
+                    .and_then(|p| p.initial.as_ref())
+                    .map(|i| i.limit)
+                    .or(s.view_limit)),
+            );
+            if s.compact_whole.is_none() {
+                let nodes = match s.whole_ref() {
+                    arqlet_model::GraphRef::Flat(g) => g.nodes.len(),
+                    arqlet_model::GraphRef::Chunked(g) => g.live_nodes(),
+                };
+                map.insert("nodes".into(), json!(nodes));
+            }
+        }
+        answer
     }
 
     fn summary(&self, with_scene: bool) -> Result<Value, String> {

@@ -899,7 +899,53 @@ impl Snapshot {
         }
         Some(weights)
     }
+
+    /// Provisional (#714): the text of the label of every drawn route that stands for several edges (a bundle leader, a route of a
+    /// collapsed container or of a lens, an edge with a `weight`), when `options.edge_labels` has the key `AGGREGATE_LABEL_KEY`
+    /// (its size is the box of these labels, its `text` the template, `{n}` the count; empty: `{n} edges`). The count is the
+    /// weight of the route and the edges it stands for in the other direction. A bundle whose edges all have a label of their own
+    /// with the same text is labelled by it (the route is left out here). Members of other aggregations are not kept: a count
+    /// label stands for them.
+    pub fn aggregate_labels(&self) -> BTreeMap<String, String> {
+        let Some(spec) = self.options.edge_labels.get(AGGREGATE_LABEL_KEY) else {
+            return BTreeMap::new();
+        };
+        let weighted = self.weighted_routes();
+        let text_of = |id: &str| self.options.edge_labels.get(id).map(|l| &l.text);
+        let mut out = BTreeMap::new();
+        for route in self.routes.iter().filter(|r| r.bundle_of.is_none()) {
+            let stands = self.options.aggregate_weights.get(&route.id);
+            let own = weighted
+                .as_ref()
+                .and_then(|w| w.get(&route.id).copied())
+                .unwrap_or_else(|| stands.map_or(route.weight, |w| w.forward.max(1)));
+            let n = own.saturating_add(stands.map_or(0, |w| w.backward));
+            if n <= 1 {
+                continue;
+            }
+            let shared = stands.is_none()
+                && text_of(&route.id).is_some_and(|t| {
+                    self.routes
+                        .iter()
+                        .filter(|m| m.bundle_of.as_deref() == Some(route.id.as_str()))
+                        .all(|m| text_of(&m.id) == Some(t))
+                });
+            if shared {
+                continue;
+            }
+            let template = if spec.text.is_empty() {
+                "{n} edges"
+            } else {
+                spec.text.as_str()
+            };
+            out.insert(route.id.clone(), template.replace("{n}", &n.to_string()));
+        }
+        out
+    }
 }
+
+/// Provisional (#714): the key of `LayoutOptions::edge_labels` that sizes the count labels of aggregated routes.
+pub const AGGREGATE_LABEL_KEY: &str = "aggregate:count";
 
 impl Route {
     pub fn new(id: impl Into<String>, points: Vec<Point>) -> Self {
@@ -1059,6 +1105,12 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub view_limit: Option<usize>,
+    /// Provisional (#827): set only in a snapshot exported with its first layout pending (`export` with `layout: "pending"`): the
+    /// view limit of the import. Such a snapshot holds the source graph and the state but no drawing (its `graph` is empty); `load`
+    /// makes a session whose first layout is pending, with this limit. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub pending_limit: Option<usize>,
     /// Provisional (#448, step 2): the scope this snapshot's session was opened on; set only by `export` of a scoped session and
     /// taken back out by `load`. Omitted when absent, so ordinary snapshots are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5102,6 +5154,11 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub ports: Option<OverviewPorts>,
+    /// Provisional (#830), for a request with `nodeRows`: the rows of the shown leaves, in their boxes (a disc: in the rectangle
+    /// inscribed in it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub rows: Option<OverviewRows>,
     /// Provisional, for a request with `edgeData`: the edge kinds in order of first use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -5369,6 +5426,26 @@ pub struct OverviewPorts {
     /// As `edgeSource`, for the target end.
     #[cfg_attr(feature = "ts", ts(type = "number[]"))]
     pub edge_target: Vec<i32>,
+}
+
+/// Provisional (#830): the rows of the shown leaves of an overview whose request has `nodeRows`, as columns: leaf by leaf in the
+/// order of `ids`, each leaf's rows in the order given. A leaf is as large as its rows need (ADR 0011: the box, or the disc that
+/// circumscribes that box), so no row lies outside it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewRows {
+    /// The index in the overview's `ids` of the leaf each row is in.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub node: Vec<u32>,
+    /// The row ids and their texts (`Row::label`).
+    pub ids: Vec<String>,
+    pub label: Vec<String>,
+    /// The absolute place and size of each row.
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub width: Vec<f64>,
+    pub height: Vec<f64>,
 }
 
 /// Provisional (ADR 0034, #376): the references of a multiple membership (`Overview::references`), as columns.
@@ -6204,8 +6281,9 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub leaf_shape: Option<OverviewLeafShape>,
-    /// Provisional (#532, second step): the rows of leaves by node id (as `LayoutOptions::node_rows`), for `leafShape: "ports"`
-    /// (refused without it): a leaf with rows is as large as its rows need, one without is a default box.
+    /// Provisional (#532, second step): the rows of leaves by node id (as `LayoutOptions::node_rows`)
+    /// (#830: with any `leafShape`; a disc leaf has the radius of its rows' box's half diagonal): a leaf with rows is as large as
+    /// its rows need, one without is as before (a default box with `"ports"`). The answer's `rows` has them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub node_rows: Option<BTreeMap<String, Vec<Row>>>,

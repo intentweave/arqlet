@@ -4,6 +4,8 @@
 
 #[path = "abstract_pipeline.rs"]
 mod abstract_pipeline;
+#[path = "aggregate_labels.rs"]
+mod aggregate_labels;
 #[path = "batch.rs"]
 mod batch;
 #[path = "binary_graph.rs"]
@@ -97,6 +99,8 @@ mod estimate;
 mod evict_patch_path;
 #[path = "explicit_constraints.rs"]
 mod explicit_constraints;
+#[path = "export_pending.rs"]
+mod export_pending;
 #[path = "filter.rs"]
 mod filter;
 #[path = "find.rs"]
@@ -139,6 +143,8 @@ mod layer_hints;
 mod layered_construction;
 #[path = "lens_bus.rs"]
 mod lens_bus;
+#[path = "lens_carry.rs"]
+mod lens_carry;
 #[path = "lens_expression.rs"]
 mod lens_expression;
 #[path = "lens_fields.rs"]
@@ -235,6 +241,8 @@ mod overview_parallel;
 mod overview_ports;
 #[path = "overview_references.rs"]
 mod overview_references;
+#[path = "overview_rows.rs"]
+mod overview_rows;
 #[path = "overview_stats.rs"]
 mod overview_stats;
 #[path = "pack_components.rs"]

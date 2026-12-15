@@ -367,3 +367,145 @@ fn a_session_serves_a_bus_lens_and_switches_to_and_from_containers() {
     let again = run(json!({"op": "lens", "lens": expected("busByInstitution")["lens"].clone()}));
     assert_eq!(again["scene"]["busLines"], bus["scene"]["busLines"]);
 }
+
+/// #829 part 2: the overview's `busRelation` makes the buses of a relation its top level. Same oracle cases as the lens, drawn by the
+/// overview operation: one bus line per bus (its node is the bus), the boxes it taps, edges between members as links, and no bar
+/// over a box.
+fn bus_overview(name: &str) -> (Value, Value) {
+    let want = expected(name);
+    let step = &want["lens"]["grouping"][0]["by"];
+    let mut bus = json!({"relation": step["relation"], "container": step["container"]});
+    if let Some(m) = want["lens"]["render"].get("members") {
+        bus["members"] = m.clone();
+    }
+    let answer = call(
+        json!({"op": "overview", "graph": serde_json::from_str::<Value>(PEOPLE).unwrap(), "busRelation": bus}),
+    );
+    assert_eq!(answer["ok"], json!(true), "{name}: {answer}");
+    (want, answer["overview"].clone())
+}
+
+#[test]
+fn the_overview_draws_a_bus_relation_as_its_top_level() {
+    for name in [
+        "overviewBusByInstitution",
+        "overviewBusPerGroup",
+        "overviewBusByEmployee",
+    ] {
+        let (want, overview) = bus_overview(name);
+        let ids: Vec<String> = overview["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap().to_string())
+            .collect();
+        let at = |i: &Value| ids[i.as_u64().unwrap() as usize].clone();
+        let lines = overview["busLines"].as_array().unwrap();
+        let drawn: BTreeMap<String, BTreeSet<String>> = lines
+            .iter()
+            .map(|l| {
+                (
+                    at(&l["node"]),
+                    l["taps"].as_array().unwrap().iter().map(at).collect(),
+                )
+            })
+            .collect();
+        let wanted: BTreeMap<String, BTreeSet<String>> = want_taps(&want)
+            .into_iter()
+            .map(|(bus, taps)| (bus, taps.into_iter().map(|(_, node, _)| node).collect()))
+            .collect();
+        assert_eq!(drawn, wanted, "{name}: buses and taps");
+        // The top level is the buses and the members: no clusters.
+        let all: BTreeSet<String> = ids.iter().cloned().collect();
+        let mut should = strings(&want["boxes"]);
+        should.extend(wanted.keys().cloned());
+        assert_eq!(all, should, "{name}: boxes");
+        assert!(
+            overview["parent"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p.as_i64().unwrap() < 0),
+            "{name}: no containers"
+        );
+        // Edges between members: a link for each pair the oracle's edges join (any direction); self-loops join nothing.
+        let index = |id: &str| ids.iter().position(|i| i == id).unwrap();
+        let links: BTreeSet<(usize, usize)> = overview["links"]
+            .as_array()
+            .unwrap()
+            .chunks(3)
+            .map(|t| {
+                let (a, b) = (
+                    t[0].as_f64().unwrap() as usize,
+                    t[1].as_f64().unwrap() as usize,
+                );
+                (a.min(b), a.max(b))
+            })
+            .collect();
+        for e in want["edges"].as_array().unwrap() {
+            let (s, t) = (
+                index(e["source"].as_str().unwrap()),
+                index(e["target"].as_str().unwrap()),
+            );
+            if s != t {
+                assert!(links.contains(&(s.min(t), s.max(t))), "{name}: edge {e}");
+            }
+        }
+        // A bar touches no box: every box that is not on the bus is farther from the bar than its radius.
+        let (x, y) = (&overview["x"], &overview["y"]);
+        let num = |a: &Value, i: usize| a[i].as_f64().unwrap();
+        for l in lines {
+            let (x1, y1, x2, y2) = (
+                l["x1"].as_f64().unwrap(),
+                l["y1"].as_f64().unwrap(),
+                l["x2"].as_f64().unwrap(),
+                l["y2"].as_f64().unwrap(),
+            );
+            let on_bus: BTreeSet<usize> = l["taps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .chain([&l["node"]])
+                .map(|i| i.as_u64().unwrap() as usize)
+                .collect();
+            // The box of a leaf is 40 by 24 (the overview's default `leafShape: box`), centred on the node.
+            for i in (0..ids.len()).filter(|i| !on_bus.contains(i)) {
+                let inside = (0..=200).any(|k| {
+                    let t = f64::from(k) / 200.;
+                    let (px, py) = (x1 + t * (x2 - x1), y1 + t * (y2 - y1));
+                    (px - num(x, i)).abs() < 20. && (py - num(y, i)).abs() < 12.
+                });
+                assert!(
+                    !inside,
+                    "{name}: the bar of {} runs through the box {}",
+                    ids[l["node"].as_u64().unwrap() as usize],
+                    ids[i]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_overview_without_busrelation_is_as_it_was_and_bad_ones_are_refused() {
+    let graph: Value = serde_json::from_str(PEOPLE).unwrap();
+    let plain = call(json!({"op": "overview", "graph": graph}));
+    let null = call(json!({"op": "overview", "graph": graph, "busRelation": null}));
+    assert_eq!(plain, null);
+    for (bus, why) in [
+        (
+            json!({"relation": "worksAt", "members": "twice"}),
+            "once or perGroup",
+        ),
+        (json!({"relation": "nope"}), "no edge of the relation kind"),
+        (json!({"relation": "worksAt", "x": 1}), "has the key x"),
+    ] {
+        let e = call(json!({"op": "overview", "graph": graph, "busRelation": bus}));
+        assert_eq!(e["ok"], json!(false), "{e}");
+        assert!(e["error"].as_str().unwrap().contains(why), "{e}");
+    }
+    let e = call(
+        json!({"op": "overview", "graph": graph, "busRelation": {"relation": "worksAt"}, "options": {"groups": {"p1": [[{"id": "g", "label": "g"}]]}}}),
+    );
+    assert!(e["error"].as_str().unwrap().contains("groups"), "{e}");
+}

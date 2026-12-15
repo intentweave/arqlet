@@ -1614,7 +1614,7 @@ impl View {
             }
         };
         if defer {
-            let (mut snapshot, initial) = crate::defer_prepared(prepared);
+            let (mut snapshot, initial) = crate::defer_prepared(prepared, limit as usize);
             share(&mut snapshot);
             return Ok((snapshot, Some(initial), id));
         }
