@@ -4390,6 +4390,20 @@ impl LayoutOptions {
         }
     }
 
+    /// Provisional (#727): the collapsed lanes that are groups of the first criterion's dimension, sorted and without repeats; a
+    /// group of no dimension, or a first criterion that draws no lanes, leaves no state.
+    pub fn normalize_lanes(&mut self, memberships: &Memberships) {
+        let dimension = self
+            .grouping_priority
+            .first()
+            .filter(|c| c.render == GroupingRendering::Lanes && c.by != grouping::PARENT)
+            .and_then(|c| memberships.dimension(&c.by));
+        self.collapsed_lanes
+            .retain(|l| dimension.is_some_and(|d| d.groups.iter().any(|g| g.id == *l)));
+        self.collapsed_lanes.sort();
+        self.collapsed_lanes.dedup();
+    }
+
     /// Provisional (#237): `communityResolution` must be a finite number > 0, whether communities are found or not.
     pub fn validate_communities(&self) -> Result<(), String> {
         match self.community_resolution {

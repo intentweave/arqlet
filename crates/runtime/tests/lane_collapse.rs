@@ -345,3 +345,147 @@ fn the_lanes_of_the_pools_fixture_collapse_too() {
         scene(&s)
     );
 }
+
+fn import_with(graph: Value, options: Value) -> Value {
+    ok(json!({"op": "import", "graph": graph, "limit": 100, "options": options}))["snapshot"]
+        .clone()
+}
+
+fn lane_options(extra: Value) -> Value {
+    let mut o = options();
+    for (k, v) in extra.as_object().unwrap() {
+        o[k] = v.clone();
+    }
+    o
+}
+
+fn configure(snapshot: &Value, options: Value) -> Value {
+    ok(on(snapshot, json!({"op": "configure", "options": options})))["snapshot"].clone()
+}
+
+fn has_box(snapshot: &Value) -> bool {
+    snapshot["collapsedIds"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|i| i == "membership:lane/b"))
+}
+
+#[test]
+fn the_collapsed_state_of_a_lane_follows_the_options() {
+    let plain = view();
+    // An import that carries `collapsedLanes` is collapsed, and the next toggle expands it.
+    let s = import_with(graph(), lane_options(json!({"collapsedLanes": ["b"]})));
+    assert!(has_box(&s), "{}", s["collapsedIds"]);
+    assert_eq!(node(&scene(&s), "membership:lane/b")["hiddenCount"], 3);
+    assert_eq!(scene(&toggle(&s, "b")), scene(&plain));
+    // A grouping priority that no longer draws the lane leaves no state behind.
+    let off = configure(&s, json!({"groupingPriority": []}));
+    assert!(!has_box(&off), "{}", off["collapsedIds"]);
+    assert!(
+        off["options"].get("collapsedLanes").is_none(),
+        "{}",
+        off["options"]
+    );
+    // A group that is no lane is dropped from the options.
+    let unknown = import_with(graph(), lane_options(json!({"collapsedLanes": ["zzz"]})));
+    assert!(unknown["options"].get("collapsedLanes").is_none());
+    assert_eq!(scene(&unknown), scene(&plain));
+    // A lane that later owns no node leaves no dangling state either.
+    let collapsed = toggle(&plain, "b");
+    let emptied = ok(on(
+        &collapsed,
+        json!({"op": "patch", "patch": {"removeNodes": ["b1", "b2", "b3"]}}),
+    ))["snapshot"]
+        .clone();
+    assert!(!has_box(&emptied), "{}", emptied["collapsedIds"]);
+}
+
+#[test]
+fn a_real_node_with_the_id_of_a_group_is_toggled_as_the_node() {
+    let mut g = graph();
+    g["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "b", "kind": "package", "label": "b"}));
+    g["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "bx", "kind": "file", "label": "bx", "parentId": "b"}));
+    let s = import_with(g, options());
+    let now = scene(&toggle(&s, "b"));
+    assert_eq!(node(&now, "b")["hiddenCount"], 1);
+    assert!(
+        boxes(&now).contains(&"b1".to_string()),
+        "the lane b stays open"
+    );
+    let batch = ok(on(
+        &s,
+        json!({"op": "toggle", "containers": ["b"], "to": "collapsed"}),
+    ))["snapshot"]
+        .clone();
+    assert_eq!(scene(&batch), now);
+    // The lane stays reachable by its box.
+    assert_eq!(
+        node(
+            &scene(&toggle(&s, "membership:lane/b")),
+            "membership:lane/b"
+        )["hiddenCount"],
+        3
+    );
+}
+
+#[test]
+fn a_node_with_the_id_of_a_lane_box_is_refused_by_name_and_the_view_stays_whole() {
+    let mut g = graph();
+    g["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "membership:lane/b", "kind": "task", "label": "x"}));
+    let s = import_with(g, options());
+    for request in [
+        json!({"nodeId": "b"}),
+        json!({"containers": ["b"], "to": "collapsed"}),
+    ] {
+        let mut r = json!({"op": "toggle"});
+        for (k, v) in request.as_object().unwrap() {
+            r[k] = v.clone();
+        }
+        let a = call(on(&s, r));
+        assert_eq!(a["ok"], false);
+        assert!(
+            a["error"].as_str().unwrap().contains("membership:lane/b"),
+            "{a}"
+        );
+    }
+    // Another lane still collapses.
+    assert_eq!(
+        node(&scene(&toggle(&s, "a")), "membership:lane/a")["hiddenCount"],
+        3
+    );
+}
+
+#[test]
+fn a_collapse_survives_a_patch_and_a_saved_session() {
+    let s = toggle(&view(), "b");
+    let added = ok(on(
+        &s,
+        json!({"op": "patch", "patch": {"nodes": [{"id": "a4", "kind": "task", "label": "a4"}],
+            "edges": [{"id": "n1", "kind": "flow", "source": "a4", "target": "b1"}]}}),
+    ))["snapshot"]
+        .clone();
+    assert!(has_box(&added), "{}", added["collapsedIds"]);
+    let now = scene(&added);
+    assert_eq!(node(&now, "membership:lane/b")["hiddenCount"], 3);
+    assert!(pairs(&now).contains_key(&("a4".to_string(), "membership:lane/b".to_string())));
+    // A saved snapshot loaded into a session keeps the collapse, and the session expands it again.
+    let mut session = arqlet_runtime::engine_session::EngineSession::default();
+    let loaded = session.run_value(&json!({"op": "load", "snapshot": added}));
+    assert_eq!(loaded["ok"], true, "{loaded}");
+    assert_eq!(
+        node(&loaded["scene"], "membership:lane/b")["hiddenCount"],
+        3
+    );
+    let back = session.run_value(&json!({"op": "toggle", "nodeId": "b", "start": {"carry": true}}));
+    assert_eq!(back["ok"], true, "{back}");
+    assert!(!boxes(&back["scene"]).contains(&"membership:lane/b".to_string()));
+    assert!(boxes(&back["scene"]).contains(&"b1".to_string()));
+}
