@@ -497,7 +497,7 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
   requests.push(['focus set import', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet}}],
     ['focus set grown with carry', {op: 'configure', snapshot: first.snapshot, expectedRevision: first.snapshot.revision, expectedLayoutVersion: first.snapshot.layoutVersion, options: {focusSet: [...focusSet, 'n20']}, start: {carry: {tolerance: 0}}}],
     ['focus set unknown id refused', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: ['n1', 'nope']}}],
-    ['focus set empty refused', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: []}}]);
+    ['focus set empty is no focus', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: []}}]);
 }
 // #727: collapsible lanes (a lane of `groupingPriority` `as: lanes` collapses into one aggregated box and expands again), with
 // a cycle across the lanes, parallel edges and a self-loop; one toggle, a set, a carry and a second toggle back.

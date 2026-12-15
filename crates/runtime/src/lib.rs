@@ -167,7 +167,6 @@ pub(crate) fn check_hidden_keys(options: &serde_json::Value) -> Result<(), Strin
 /// The layout options of a JSON object of overrides over the defaults. Used by the import operation and the bench tool.
 pub fn options_from_patch(patch: &serde_json::Value) -> Result<LayoutOptions, String> {
     check_hidden_keys(patch)?;
-    focus::check_import(patch)?;
     let mut merged = serde_json::to_value(LayoutOptions::default()).map_err(|e| e.to_string())?;
     for (key, value) in patch.as_object().ok_or("Options must be an object")? {
         merged[key] = value.clone();
@@ -3693,6 +3692,8 @@ fn recompute_source(snapshot: &Snapshot, source: Graph) -> Result<Snapshot, Stri
         snapshot.options.clone()
     };
     options.config_id = None;
+    // Provisional (#843): an edit of the source (direction, strategy, routing) changes the layout: the focus set is placed afresh.
+    focus::apply(&graph, Some(&source), None, &mut options)?;
     let mut result = arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?;
     result.source_graph = Some(source.into());
     result.collapsed_ids = collapsed.into_iter().collect();

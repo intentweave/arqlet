@@ -180,14 +180,18 @@ fn adding_nodes_keeps_the_places_of_the_set() {
 }
 
 #[test]
-fn unknown_ids_and_an_empty_set_are_refused_by_name() {
+fn unknown_ids_and_an_empty_set_is_no_focus() {
     let g = graph();
     let unknown = import(&g, json!({"focusSet": ["n1", "nope"]}));
     assert_eq!(unknown["ok"], json!(false), "{unknown}");
     assert!(unknown["error"].as_str().unwrap().contains("nope"));
     let empty = import(&g, json!({"focusSet": []}));
-    assert_eq!(empty["ok"], json!(false), "{empty}");
-    assert!(empty["error"].as_str().unwrap().contains("focusSet"));
+    assert_eq!(empty["ok"], json!(true), "{empty}");
+    assert!(scene(&snapshot(&empty))["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|n| n.get("faded").is_none()));
 }
 
 fn edit(snap: &Value, op: Value) -> Value {
@@ -412,4 +416,16 @@ fn a_member_selected_out_is_known_and_a_collapsed_container_stands_for_its_membe
     assert_eq!(faded("t2"), Some(true));
     let unknown = import(&g, json!({"focusSet": ["zzz"]}));
     assert_eq!(unknown["ok"], json!(false));
+}
+
+#[test]
+fn a_direction_change_places_the_set_afresh() {
+    let g = graph();
+    let first = snapshot(&import(&g, json!({"focusSet": SET})));
+    let turned = edit(&first, json!({"op": "direction", "direction": "tb"}));
+    assert_eq!(turned["ok"], json!(true), "{turned}");
+    let t = turned["snapshot"].clone();
+    assert_ne!(first["options"]["focusPlaces"], t["options"]["focusPlaces"]);
+    assert_eq!(pins(&t), json!({}));
+    assert_eq!(hits(&t), 0);
 }

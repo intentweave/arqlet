@@ -12,16 +12,6 @@ use arqlet_model::{Graph, LayoutOptions, Point, Snapshot};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// An import that names `focusSet` as an empty list is refused (a `configure` takes `[]` or null as "clear the set").
-pub(crate) fn check_import(patch: &Value) -> Result<(), String> {
-    match patch.get("focusSet") {
-        Some(Value::Array(a)) if a.is_empty() => {
-            Err("focusSet is empty: name at least one node".into())
-        }
-        _ => Ok(()),
-    }
-}
-
 /// The options without what a focus set derives or the host edits alone: a change in the rest changes the layout.
 fn layout_part(o: &LayoutOptions) -> LayoutOptions {
     let mut o = o.clone();
