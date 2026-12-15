@@ -278,7 +278,7 @@ pub(super) fn widen_planned(
         .iter()
         .map(|c| ((c.area.as_str(), c.rank), c.required))
         .collect();
-    let original = Geometry { boxes, plans };
+    let original = Geometry::new(boxes, plans);
     // Children finish before their parents read the grown outlines. With `singlePassMixed` the areas without a plan take part
     // too (their children move apart by what they grew).
     let mut area_names: BTreeSet<String> = plans.keys().cloned().collect();
@@ -374,10 +374,7 @@ pub(super) fn widen_planned(
             let (old_far, old_near) = original
                 .main_span(area, rank - 1)
                 .map_err(|f| format!("Fixed-order channel growth: {f:?}"))?;
-            let current = Geometry {
-                boxes: &drawing.boxes,
-                plans: &drawing.plans,
-            };
+            let current = Geometry::new(&drawing.boxes, &drawing.plans);
             let (far, near) = current
                 .main_span(area, rank - 1)
                 .map_err(|f| format!("Fixed-order channel growth: {f:?}"))?;
@@ -399,10 +396,7 @@ pub(super) fn widen_planned(
         }
         if area != "<root>" && ranks.iter().any(|r| !r.is_empty()) {
             // The area grows by what its content grew, along its flow and across it.
-            let grown = Geometry {
-                boxes: &drawing.boxes,
-                plans: &drawing.plans,
-            };
+            let grown = Geometry::new(&drawing.boxes, &drawing.plans);
             let (after, before) = (
                 content_ends(&grown, area, &ranks)?,
                 content_ends(&original, area, &ranks)?,
@@ -540,10 +534,7 @@ mod tests {
                     boxes.insert(name.to_string(), r);
                 }
             }
-            let geometry = Geometry {
-                boxes: &boxes,
-                plans: &plans,
-            };
+            let geometry = Geometry::new(&boxes, &plans);
             let got = content_ends(&geometry, area_name, &ranks);
             let reference = by_single_rects(&geometry, area_name, &ranks, false)
                 .and_then(|x| by_single_rects(&geometry, area_name, &ranks, true).map(|y| [x, y]));

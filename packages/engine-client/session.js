@@ -201,7 +201,7 @@ const RECOVERY_ATTEMPTS = 3;
 const NO_VIEW = /^The session has no view yet/;
 const isUnknown = answer => answer?.ok === false && answer.error === UNKNOWN_SESSION;
 // Requests that never change the session; and reads that change it only when they made a pending layout (`laidOut`).
-const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content', 'exportRows', 'diffRows']);
+const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content', 'exportRows', 'diffRows', 'rowsToChange']);
 const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', 'details', 'find', 'peek', 'digest',
   'compactBookmark', 'readBookmark', 'query']);
 // Requests that change the source graph itself (a lean checkpoint then needs the new graph, see `checkpoint`).
@@ -580,7 +580,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     const rest = request.op === 'load' ? request : stripped;
     const answer = adopt(await engineRun(rest, signal));
     if (signal?.aborted && answer.ok !== false) return cancelled();
-    if (!answer.ok || answer.revision === undefined) return answer;
+    // The row operations (#592, #588) answer the rows with their own revisions: the answer is the page, not a state.
+    if (!answer.ok || answer.revision === undefined || answer.hashVersion !== undefined) return answer;
     const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds,
       ...pendingOf(answer)};
     if (answer.scene) scenes.set(state, answer.scene);
@@ -1093,7 +1094,12 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       abort: () => buildRun('abort'),
       // The session is a new view only once the seal has succeeded: a refused seal leaves the buffer, the view and the changes
       // under way as they were.
-      seal: (init = {}) => buildRun('seal', init, answer => { generation++; kept = []; return answer; }),
+      // The new view starts after the seal's own step: bumped inside it, the step would answer itself as stale.
+      seal: async (init = {}) => {
+        const answer = await buildRun('seal', init);
+        if (answer.ok) { generation++; kept = []; }
+        return answer;
+      },
     },
 
     /**
@@ -1107,6 +1113,14 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     async diffRows(init = {}) {
       if (!resident) return {ok: false, error: 'diffRows needs a resident session'};
       return call({...init, op: 'diffRows'});
+    },
+    /**
+     * Provisional (#588, ADR 0045 S2, read only): the rows of `diffRows` (pages joined) as `{change: {patch, payload}}`, the body of a
+     * `change` that takes this session, the base the rows were made against, to the head. The host sends the change.
+     */
+    async rowsToChange(init) {
+      if (!resident) return {ok: false, error: 'rowsToChange needs a resident session'};
+      return call({...init, op: 'rowsToChange'});
     },
 
     /** Provisional (ADR 0023, R2, read only): the whole content and the log's sequence, for a replica that resyncs. */

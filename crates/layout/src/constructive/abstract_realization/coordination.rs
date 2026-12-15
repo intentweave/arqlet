@@ -95,10 +95,7 @@ mod tests {
                 ("a".into(), rect(120., 220., 10., 10.)),
                 ("b".into(), rect(300. + i as f64, 500., 10., 10.)),
             ]);
-            let geometry = Geometry {
-                boxes: &boxes,
-                plans: &plans,
-            };
+            let geometry = Geometry::new(&boxes, &plans);
             let shared = Context::new(&geometry, true);
             let direct = Context::new(&geometry, false);
             let mut trial = trial(vertical);
@@ -143,10 +140,7 @@ mod tests {
             ("b".into(), rect(200., 0., 20., 20.)),
         ]);
         {
-            let geometry = Geometry {
-                boxes: &boxes,
-                plans: &plans,
-            };
+            let geometry = Geometry::new(&boxes, &plans);
             let shared = Context::new(&geometry, true);
             for _ in 0..2 {
                 assert_eq!(shared.main_span("group", 0), geometry.main_span("group", 0));
@@ -166,10 +160,7 @@ mod tests {
             .dummies
             .insert("dummy".into(), rect(50., 60., 20., 30.));
         boxes.insert("group".into(), rect(10., 20., 300., 100.));
-        let geometry = Geometry {
-            boxes: &boxes,
-            plans: &plans,
-        };
+        let geometry = Geometry::new(&boxes, &plans);
         let shared = Context::new(&geometry, true);
         assert_eq!(shared.main_span("group", 0).unwrap(), (20., 60.));
         assert_eq!(
