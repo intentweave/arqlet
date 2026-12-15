@@ -688,7 +688,9 @@ fn a_layered_lens_with_bus_options_draws_the_buses_and_nets_of_the_oracle() {
         lines["scene"]["busLines"].is_null()
             || lines["scene"]["busLines"].as_array().unwrap().is_empty()
     );
-    // As lines the taps of a bus given by taps are routes of their own, besides the edges.
+    // As lines the taps of a bus given by taps are routes besides the edges, except the tap at the bus's head: the line starts at
+    // the head node (here ecu1, the node of tap t1), so that tap has no route of its own. A plain import of the same members
+    // with `busStyle: "lines"` draws the same 11 routes (engine behaviour, not the lens's).
     let want = expected("busByZone");
     let taps: usize = want["tapBuses"]
         .as_object()
@@ -696,12 +698,20 @@ fn a_layered_lens_with_bus_options_draws_the_buses_and_nets_of_the_oracle() {
         .values()
         .map(|t| t.as_array().unwrap().len())
         .sum();
-    let edges = want["edges"].as_array().unwrap().len() as u64;
-    let routes = accounted(&lines);
-    assert!(
-        routes >= edges && routes <= edges + taps as u64,
-        "every edge is a route: {routes} routes for {edges} edges and {taps} taps"
+    let heads = want["tapBuses"].as_object().unwrap().len();
+    let edges = want["edges"].as_array().unwrap().len();
+    assert_eq!(
+        accounted(&lines),
+        (edges + taps - heads) as u64,
+        "{edges} edges and {taps} taps, the head of each of {heads} tap bus(es) without a route"
     );
+    let ids: BTreeSet<&str> = lines["scene"]["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains("t2") && ids.contains("t3") && !ids.contains("t1"));
 }
 
 #[test]
