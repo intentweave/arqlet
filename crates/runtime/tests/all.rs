@@ -4,6 +4,8 @@
 
 #[path = "abstract_pipeline.rs"]
 mod abstract_pipeline;
+#[path = "aggregate_labels.rs"]
+mod aggregate_labels;
 #[path = "batch.rs"]
 mod batch;
 #[path = "binary_graph.rs"]
