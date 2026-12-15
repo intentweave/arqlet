@@ -4388,6 +4388,33 @@ pub fn measure_snapshot(
     recompute_with(snapshot, &options)
 }
 
+/// Provisional (#725): the text of nodes, `LayoutOptions::node_text`, set through `measure`. Each text is lines (`\n`) with the
+/// width and height the host measured; the box of its node grows to hold it under the title, as for `options.nodeText`. A node the
+/// graph lacks or a size that is not positive, finite and at most 10000 refuses the whole request.
+pub fn measure_node_text(
+    snapshot: &Snapshot,
+    expected: u64,
+    layout: u64,
+    text: BTreeMap<String, arqlet_model::LabelSpec>,
+) -> Result<Snapshot, String> {
+    check_current(snapshot, expected, layout)?;
+    let known: BTreeSet<&str> = snapshot.graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    for (id, spec) in &text {
+        if !known.contains(id.as_str()) {
+            return Err(format!("Unknown node in measurement: {id}"));
+        }
+        if ![spec.width, spec.height]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0. && *v <= 10000.)
+        {
+            return Err(format!("Invalid measurement for {id}"));
+        }
+    }
+    let mut options = snapshot.options.clone();
+    options.node_text.extend(text);
+    recompute_with(snapshot, &options)
+}
+
 /// Applies geometry observations from the consumer: for each element the realized outline and the revision of that
 /// measurement. It is the typed form of `measure_snapshot` and updates the same state (`node_sizes`), plus the latest revision
 /// per element. Nothing is applied when any measurement is refused:

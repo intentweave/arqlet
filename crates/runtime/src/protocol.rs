@@ -375,6 +375,9 @@ pub struct Edit {
 pub enum Measured {
     Measurements(BTreeMap<String, Measurement>),
     Sizes(BTreeMap<String, NodeSize>),
+    /// Provisional (#725): the text of nodes (`LayoutOptions::node_text`, one or more lines with the size the host measured);
+    /// the box of each node grows to hold it.
+    NodeText(BTreeMap<String, arqlet_model::LabelSpec>),
 }
 
 /// The budget of a refinement: worker threads (native only), a time budget and a deterministic work budget.
@@ -985,7 +988,14 @@ impl Request {
         let body = || body_of(v);
         match v["op"].as_str() {
             Some("optionDefaults") => return Ok(Request::OptionDefaults),
-            Some("scene") => return Ok(Request::Scene { body: body() }),
+            Some("scene") => {
+                // Provisional (#725): the text of display fields is read from a session's content payload; a request
+                // with a snapshot has none, and it is refused instead of drawn without it.
+                if v["fields"].get("text").is_some_and(|t| !t.is_null()) {
+                    return Err("fields.text needs a session with a content payload (the display fields are read from it); a stateless scene has none".into());
+                }
+                return Ok(Request::Scene { body: body() });
+            }
             Some("trace") => return Ok(Request::Trace { body: body() }),
             Some("neighbourhood") => return Ok(Request::Neighbourhood { body: body() }),
             Some("details") => return Ok(Request::Details { body: body() }),
@@ -1249,6 +1259,8 @@ impl Request {
                 on,
                 what: if v.get("measurements").is_some() {
                     Measured::Measurements(typed(&v["measurements"])?)
+                } else if v.get("nodeText").is_some() {
+                    Measured::NodeText(typed(&v["nodeText"])?)
                 } else {
                     Measured::Sizes(typed(&v["sizes"])?)
                 },
@@ -1557,6 +1569,12 @@ fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) ->
                     on.expected_revision,
                     on.expected_layout_version,
                     m,
+                ),
+                Measured::NodeText(text) => measure_node_text(
+                    &on.snapshot,
+                    on.expected_revision,
+                    on.expected_layout_version,
+                    text,
                 ),
                 Measured::Sizes(sizes) => measure_snapshot(
                     &on.snapshot,

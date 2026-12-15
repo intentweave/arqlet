@@ -35,6 +35,8 @@ mod deep_tree;
 #[path = "port_forwards.rs"]
 mod port_forwards;
 
+#[path = "box_details.rs"]
+mod box_details;
 #[path = "community_algorithm.rs"]
 mod community_algorithm;
 #[path = "community_groups.rs"]

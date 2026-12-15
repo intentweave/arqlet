@@ -1998,14 +1998,43 @@ impl EngineSession {
                     answer[key] = value.clone();
                 }
             }
-        } else if self.content.payload_budget().is_some() {
-            self.content
-                .touch_payload(&filled.read_nodes, &filled.read_edges);
-            while let Some(change) = self.content.payload_evictions() {
-                self.content.apply(&change, None, None)?;
-                self.log.push(json!({"payload": change}))?;
+        } else {
+            if fields.text {
+                self.size_boxes_by_text(fields, answer)?;
+            }
+            if self.content.payload_budget().is_some() {
+                self.content
+                    .touch_payload(&filled.read_nodes, &filled.read_edges);
+                while let Some(change) = self.content.payload_evictions() {
+                    self.content.apply(&change, None, None)?;
+                    self.log.push(json!({"payload": change}))?;
+                }
             }
         }
+        Ok(())
+    }
+
+    /// Provisional (#725): `fields.text`. The loaded values of the nodes become the text of their boxes (`measure` with
+    /// `nodeText`), so the boxes are high enough for the lines and the routes end on them; the scene of the answer is the new one,
+    /// with the fields, and `revision` and `layoutVersion` say what the drawing is now. Text that is already the session's changes
+    /// nothing (a second request answers the same drawing).
+    fn size_boxes_by_text(
+        &mut self,
+        fields: &crate::fields::FieldList,
+        answer: &mut Value,
+    ) -> Result<(), String> {
+        let mut texts = fields.texts(&answer["scene"]);
+        let held = &self.current()?.options.node_text;
+        texts.retain(|id, spec| held.get(id) != Some(spec));
+        if !texts.is_empty() {
+            let request = json!({"op": "measure", "nodeText": texts});
+            self.edit(&request, false)?;
+            answer["scene"] = self.scene_value()?;
+            fields.fill(&mut answer["scene"], &self.content);
+        }
+        let current = self.current()?;
+        answer["revision"] = json!(current.revision);
+        answer["layoutVersion"] = json!(current.layout_version);
         Ok(())
     }
 
