@@ -1755,11 +1755,13 @@ impl EngineSession {
             timings: Option<Value>,
             layout: Option<Value>,
             bytes: Option<Value>,
+            #[serde(rename = "graphForm")]
+            graph_form: Option<Value>,
         }
-        // An import that names `nextMark` (#250) or `graphForm` (#605) goes the general way, which takes it out of the request.
+        // An import that names `nextMark` (#250) goes the general way, which takes it out of the request. `graphForm` (#605, #839)
+        // does not: the general way parses the whole request into a `Value` tree, the largest block of an import's peak.
         if !input.contains("\"import\"")
             || input.contains("\"nextMark\"")
-            || input.contains("\"graphForm\"")
             || !crate::protocol::is_object_text(input)
         {
             return None;
@@ -1779,6 +1781,15 @@ impl EngineSession {
             Some(Value::String(l)) if l == "now" => false,
             // Anything else is refused by the general way, which says so.
             Some(_) => return None,
+        };
+        // A `graphForm` that is not one of the two goes the general way, which says so.
+        let form = match &head.graph_form {
+            // (`null` reads as absent here and is refused by the general way.)
+            None if input.contains("\"graphForm\"") => return None,
+            None => crate::graph_form::GraphForm::run_default(),
+            Some(f) => {
+                crate::graph_form::GraphForm::of_request(&json!({ "graphForm": f })).ok()??
+            }
         };
         self.release_structure();
         let (request, _) = crate::protocol::Request::from_json_delivered(input).ok()?;
@@ -1803,7 +1814,7 @@ impl EngineSession {
                 self.lens_view = None;
                 self.partial = None;
                 self.add_import_counts(&mut answer);
-                self.hold_graph_form(crate::graph_form::GraphForm::run_default(), defer);
+                self.hold_graph_form(form, defer);
                 answer
             }
             Err(error) => json!({"ok": false, "error": error}),
