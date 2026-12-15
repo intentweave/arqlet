@@ -320,7 +320,19 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
   requests.push(['lens by institution', {op: 'lens', graph: people, lens: byInstitution}],
     ['lens nested by institution and award', {op: 'lens', graph: people, lens: nested}],
     ['lens toggle with carry', {op: 'lens', snapshot: opened.snapshot, toggle: 'i1', revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
-    ['lens refused strategy', {op: 'lens', graph: people, lens: {...byInstitution, render: {strategy: 'organic', as: 'containers'}}}]);
+    ['lens refused strategy', {op: 'lens', graph: people, lens: {...byInstitution, render: {strategy: 'radial', as: 'containers'}}}]);
+  // The other renderings (#803): the pack of the groups (`overview` is its other name), the organic fallback, a refused toggle of
+  // a pack, and the buses and the 1 to N nets of a layered lens (the vehicle graph has one explicit bus and one net).
+  const vehicle = graph('examples/lens/vehicle.json');
+  const byZone = {grouping: [{by: {relation: 'inZone', container: 'target'}}], render: {strategy: 'layered', as: 'containers'}};
+  requests.push(['lens pack by institution', {op: 'lens', graph: people, lens: {...byInstitution, render: {strategy: 'pack'}}}],
+    ['lens overview by institution', {op: 'lens', graph: people, lens: {...byInstitution, render: {strategy: 'overview'}}}],
+    ['lens organic nested', {op: 'lens', graph: people, lens: {...nested, render: {strategy: 'organic'}}}],
+    ['lens pack toggle refused', {op: 'lens', graph: people, lens: {...byInstitution, render: {strategy: 'pack'}}, toggle: 'i1'}],
+    ['lens pack with bus options refused', {op: 'lens', graph: people, lens: {...byInstitution, render: {strategy: 'pack', trunks: 'sourcePort'}}}],
+    ['lens buses by zone', {op: 'lens', graph: vehicle, lens: {...byZone, render: {...byZone.render, busStyle: 'bar'}}}],
+    ['lens nets by zone', {op: 'lens', graph: vehicle, lens: {...byZone, render: {...byZone.render, trunks: 'sourcePort'}}}],
+    ['lens bus lines by zone', {op: 'lens', graph: vehicle, lens: {...byZone, render: {...byZone.render, busStyle: 'lines', trunks: 'sourcePort'}}}]);
   // Step 2: lanes (one lane per group, references in the further lanes), collapse in one request (all, depth, a list), and a switch
   // of the filter or the grouping with carry; a lane is not collapsed yet (#727).
   const lanes = {...byInstitution, render: {strategy: 'layered', as: 'lanes'}};
@@ -774,6 +786,12 @@ if (node) {
     {op: 'exportRows', limit: 7},
     {op: 'diffRows', limit: 7, base: {hashVersion: 1, rows: [{kind: 'node', id: mixed.nodes[0].id, hash: '0'.repeat(32)}, {kind: 'edge', id: 'gone', hash: '1'.repeat(32)}]}},
     refusal({op: 'diffRows', base: null, limit: 1, cursor: 'r1.0.0.n.stale'}),
+    // #588 S2: rows as the body of a `change` (an add with properties, a change, a remove), and a row it refuses.
+    {op: 'rowsToChange', rows: [
+      {op: 'add', kind: 'node', id: 'rtc-new', hash: '2'.repeat(32), row: {id: 'rtc-new', kind: mixed.nodes[0].kind, label: 'new', parentId: null, properties: {k: 1}}},
+      {op: 'change', kind: 'node', id: mixed.nodes[0].id, hash: '3'.repeat(32), from: '4'.repeat(32), row: {id: mixed.nodes[0].id, kind: mixed.nodes[0].kind, label: 'relabelled', parentId: null}},
+      {op: 'remove', kind: 'edge', id: mixed.edges[0].id, hash: '5'.repeat(32)}]},
+    refusal({op: 'rowsToChange', rows: [{op: 'add', kind: 'node', id: 'no-row'}]}),
     {op: 'export'},
     {op: 'overview', graph: organic},
     // #241: a new graph with `start: {}` continues from the session's own places by id; edge ids in the answer.

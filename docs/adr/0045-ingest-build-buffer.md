@@ -774,7 +774,7 @@ of I2 for node and edge rows with properties). Differences from the design above
   source graph omits them.
 - Each page scans the graph (a partial selection, `O(n)` per page, `O(page)` answer); no measurement exists, so no claim is made.
 - The expected answers come from `tools/row-diff-oracle.py` (hashlib, its own encoding, a naive diff); the test is
-  `crates/runtime/tests/row_diff.rs`. Not built: the build buffer (`begin`, `append`, `seal`), `rowsToChange`, the binary frame.
+  `crates/runtime/tests/row_diff.rs`. Not built: the binary frame. Since the next slice: `rowsToChange` (below); the build buffer is in the stage 2 addendum.
 
 ## Addendum: as built, first slice of stage 2 (#588)
 
@@ -810,3 +810,17 @@ Built, provisional: the operation `build` with `action` `begin`, `append`, `seal
   process is 0.87 of `import`'s and the instructions retired are 1.43 times (a first version of the file measured two refused requests and is replaced). The stage 2 gate (60 % of the baseline's peak at 500 thousand
   entities with payload) is not met by this slice and not measured at that size; the chunked lists and the one-pass reading of a batch are the
   steps that would move it.
+
+## Addendum: as built, S2 `rowsToChange` (#588)
+
+Built, provisional: the session operation `rowsToChange {rows}` (`crates/runtime/src/rows.rs`), read only. `rows` are the rows of `diffRows`
+(all pages, in order); the answer is `change: {patch, payload}`, the body of a `change` for the session that holds the base the rows were made
+against. Adds become `nodes` and `edges`, changes `changeNodes` and `changeEdges` with every field of the new row, removes `removeNodes` and
+`removeEdges`; properties are `payload.set` of the new row's, and `payload.unset` of the keys the session has and the new row lacks (the rows
+carry no old properties, so the session being changed is read). One diff is one change; it is not split (the atomicity rule of S2), and the
+conversion is not ordered by parent or by node-before-edge since the patch path applies changes, removals and additions in its own order.
+Refused: a row that is not a diff row, an id twice, a changed node with `apex` or `points` (a `NodeChange` cannot say them). The test
+(`row_diff::rows_to_change_takes_the_base_session_to_the_head`) takes the expected answer from outside the converter: the base session with the
+change applied must give the same `exportRows` and `content` as the import of the head, for a diff with a removed container, a child moved out
+of it, retyped and re-weighted entities and property removals, in both directions and for several page sizes. Not built: memberships, graph-level
+data, unresolved edges (not in the rows), the `storeChangesSince` side, a size limit above which the host reloads.
