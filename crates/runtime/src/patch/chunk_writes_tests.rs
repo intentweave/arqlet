@@ -326,6 +326,30 @@ fn the_chunks_start_after_a_few_flat_deferred_writes_and_agree_with_the_twin() {
     assert_eq!(state(&mut fast), state(&mut flat));
 }
 
+/// #824: a ping (`changesSince` of a change the log cannot have) is O(1): it leaves the chunked source as it is instead of making
+/// the flat graph (O(N)), and the real `changesSince` answers as before.
+#[test]
+fn changes_since_does_not_end_a_chunk_stretch() {
+    let g = graph(80, 4, 160, 3);
+    let mut s = session(&g, json!({}));
+    set_chunk_after_for_tests(2);
+    for n in 0..4 {
+        let request = json!({"op": "patch", "layout": "defer", "scene": false, "patch": {
+            "nodes": [{"id": format!("p{n}"), "kind": "fn", "label": "x", "parentId": "r1"}]}});
+        assert_eq!(s.run_value(&request)["ok"], true);
+    }
+    assert!(s.chunked_whole().is_some());
+    let ping = s.run_value(&json!({"op": "changesSince", "sequence": u64::MAX >> 12}));
+    assert_eq!(ping["ok"], false);
+    assert!(
+        s.chunked_whole().is_some(),
+        "a ping must not flatten the source"
+    );
+    let log = s.run_value(&json!({"op": "changesSince", "sequence": 0}));
+    assert_eq!(log["ok"], true);
+    assert!(s.chunked_whole().is_some());
+}
+
 /// A refused write does not count toward the stretch (it changed nothing), and it makes no chunks (the plan is asked before the copy),
 /// however many refusals come at the point where the chunks would start.
 #[test]

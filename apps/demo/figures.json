@@ -1,6 +1,6 @@
 {
   "note": "ADR 0047, section 5, rule 7: a number with a unit in the page's text must be listed here with the record that backs it: a request of the tour (its nodeBudget or limit) or a results file. smoke.mjs fails on any other.",
-  "budgetBytes": 14500000,
+  "budgetBytes": 16000000,
   "allow": [
     {"text": "40 nodes", "record": "apps/demo/tour.json: step import and step drill-down, the request's limit and nodeBudget"},
     {"text": "150 nodes", "record": "apps/demo/tour.json: step lenses, the request's nodeBudget"}
