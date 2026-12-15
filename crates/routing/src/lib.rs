@@ -2881,7 +2881,7 @@ fn grid_route_search(
             }
         })
     };
-    let end_stub = |p: &Point, toward: &Point| {
+    let end_stub = |p: &Point, toward: &Point, short: bool| {
         let first = stub(p, toward);
         if !blocked(p, &first) {
             return first;
@@ -2903,7 +2903,15 @@ fn grid_route_search(
             },
         );
         let directions = std::iter::once(toward_direction).chain(outward(p));
-        for length in [stub_length, 6., 3.] {
+        // #203, sparse grid, for a route that runs through a drawn box: a port closer to a neighbour's clearance than 3 units
+        // still gets a stub shorter than the gap (the route then runs along the gap), and a port with no room at all leaves
+        // along its node's edge (a stub of no length).
+        let lengths: &[f64] = if short {
+            &[stub_length, 6., 3., 1., 0.25, 0.]
+        } else {
+            &[stub_length, 6., 3.]
+        };
+        for &length in lengths {
             for direction in directions.clone() {
                 let candidate = along(length, direction);
                 if !blocked(p, &candidate) {
@@ -2913,8 +2921,13 @@ fn grid_route_search(
         }
         first
     };
-    let a = end_stub(start, &route.points[1]);
-    let b = end_stub(end, &route.points[route.points.len() - 2]);
+    let stubs = |short: bool| {
+        (
+            end_stub(start, &route.points[1], short),
+            end_stub(end, &route.points[route.points.len() - 2], short),
+        )
+    };
+    let (a, b) = stubs(false);
     // The grid lines: beside every obstacle (those that meet `window`, when there is one) and at the two ends of the route.
     let lines = |window: Option<&Bounds>| -> (Vec<f64>, Vec<f64>) {
         let mut xs = vec![a.x, b.x];
@@ -2954,17 +2967,49 @@ fn grid_route_search(
     // the lines and holds a way between the stubs whenever the rectangles leave one. Where it finds none (a disc's free
     // corner may need a line it does not have) or is over its own limit, the windows are searched as without it.
     if params.sparse_grid {
-        let sparse_x = sparse_lines(obstacles, own, own_clearance, true, [a.x, b.x]);
-        let sparse_y = sparse_lines(obstacles, own, own_clearance, false, [a.y, b.y]);
-        if sparse_x
-            .len()
-            .checked_mul(sparse_y.len())
-            .is_some_and(|cells| cells <= SPARSE_LIMIT)
-        {
-            let found = search_turns(route, obstacles, (&a, &b), &sparse_x, &sparse_y, counters);
-            if found.is_some() {
-                counters.sparse_grids += 1;
-                return found;
+        // The repair also keeps the clearance round the boxes, so a route can be repaired that runs through no drawn box.
+        // Only one that does (the obstacles of the other nodes without their clearance) gets the last means of the sparse
+        // grid: a stub shorter than the gap at its port, and a line in every channel of no width (boxes that touch, which
+        // the layout leaves between siblings), searched only after the first search found no way. Any other route keeps
+        // clear of the boxes on both sides or stays as it is.
+        let clearance = params.clearance.max(0.);
+        let through_a_box = obstacles.iter().enumerate().any(|(i, o)| {
+            if clearance == 0. || own.get(i) == Some(&true) {
+                return hits_outline(route, o);
+            }
+            let r = o.bounds();
+            let drawn = Rect {
+                x: r.x + clearance,
+                y: r.y + clearance,
+                width: (r.width - 2. * clearance).max(0.),
+                height: (r.height - 2. * clearance).max(0.),
+            };
+            hits_outline(route, &Outline::Rect(drawn))
+        });
+        let (a, b) = if through_a_box {
+            stubs(true)
+        } else {
+            (a.clone(), b.clone())
+        };
+        let rounds: &[bool] = if through_a_box {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for &touching in rounds {
+            let sparse_x = sparse_lines(obstacles, own, own_clearance, true, [a.x, b.x], touching);
+            let sparse_y = sparse_lines(obstacles, own, own_clearance, false, [a.y, b.y], touching);
+            if sparse_x
+                .len()
+                .checked_mul(sparse_y.len())
+                .is_some_and(|cells| cells <= SPARSE_LIMIT)
+            {
+                let found =
+                    search_turns(route, obstacles, (&a, &b), &sparse_x, &sparse_y, counters);
+                if found.is_some() {
+                    counters.sparse_grids += 1;
+                    return found;
+                }
             }
         }
     }
@@ -3029,6 +3074,7 @@ fn sparse_lines(
     own_clearance: f64,
     vertical: bool,
     ends: [f64; 2],
+    touching: bool,
 ) -> Vec<f64> {
     let mut lines = ends.to_vec();
     // (coordinate, whether a box starts there, own clearance).
@@ -3086,6 +3132,16 @@ fn sparse_lines(
     if let (Some(first), Some(last)) = (edges.first(), edges.last()) {
         lines.push(first.first - first.start_clearance - SPARSE_MARGIN);
         lines.push(last.last + last.end_clearance + SPARSE_MARGIN);
+    }
+    if touching {
+        // Where a box ends and another begins within `EPS`, the channel between them has no width; a line on the edge
+        // is free of both (a segment on a box's edge is not inside it).
+        lines.extend(
+            edges
+                .iter()
+                .filter(|e| e.starts && e.ends)
+                .map(|e| (e.first + e.last) / 2.),
+        );
     }
     for pair in edges.windows(2) {
         let (low, high) = (&pair[0], &pair[1]);
@@ -3580,6 +3636,96 @@ mod tests {
         );
     }
 
+    /// #203: boxes that touch leave a channel of no width; a route with no other way runs along it, on the edge the two
+    /// share, and one with a way is not drawn there.
+    #[test]
+    fn the_sparse_grid_runs_along_a_channel_of_no_width_only_when_it_must() {
+        // A room closed all round, cut in two by a wall of two pieces that touch at y = 5.
+        let mut outlines = boxes(&[
+            (0., 0., 10., 10.),
+            (100., 0., 10., 10.),
+            (-50., -60., 260., 50.),
+            (-50., 20., 260., 50.),
+            (-60., -60., 10., 130.),
+            (210., -60., 10., 130.),
+            (50., -10., 10., 15.),
+            (50., 5., 10., 15.),
+        ]);
+        outlines.extend(far_boxes(400));
+        let obstacles: Vec<&Outline> = outlines.iter().collect();
+        let original = r(&[(10., 5.), (16., 5.), (94., 5.), (100., 5.)]);
+        let params = Params {
+            sparse_grid: true,
+            ..Params::default()
+        };
+        let mut counters = channel::SearchCounters::default();
+        let found = grid_route(&original, &obstacles, &[], params, &mut counters)
+            .expect("a way along the shared edge");
+        orthogonal_and_free(&found, &obstacles);
+        assert!(
+            found.points.windows(2).any(|w| horizontal(&w[0], &w[1])
+                && (w[0].y - 5.).abs() < 1e-6
+                && w[0].x.min(w[1].x) < 50.
+                && w[0].x.max(w[1].x) > 60.),
+            "{:?}",
+            found.points
+        );
+        // With a gap of 4 units next to it the route keeps clear of both walls.
+        let mut outlines = boxes(&[
+            (0., 0., 10., 10.),
+            (100., 0., 10., 10.),
+            (50., -4_000., 10., 4_040.),
+            (50., 44., 10., 4_000.),
+        ]);
+        outlines.extend(far_boxes(400));
+        let obstacles: Vec<&Outline> = outlines.iter().collect();
+        let found = grid_route(&original, &obstacles, &[], params, &mut counters).expect("the gap");
+        assert!(
+            found.points.windows(2).any(|w| horizontal(&w[0], &w[1])
+                && w[0].y > 40.
+                && w[0].y < 44.
+                && w[0].x.min(w[1].x) < 50.
+                && w[0].x.max(w[1].x) > 60.),
+            "{:?}",
+            found.points
+        );
+    }
+
+    /// #203: a port closer to a neighbour's clearance than the shortest stub still leaves it, by a stub shorter than the
+    /// gap; without the option the route is not repaired.
+    #[test]
+    fn the_sparse_grid_leaves_a_port_in_a_gap_narrower_than_a_stub() {
+        // The port at (10, 5) on the right side of the first box; a wall 0.4 units beyond it reaches 3,000 units up and
+        // down, so the route has to run along the gap to the end of the wall.
+        let mut outlines = boxes(&[
+            (0., 0., 10., 10.),
+            (100., 0., 10., 10.),
+            (10.4, -3_000., 30., 6_000.),
+        ]);
+        outlines.extend(far_boxes(400));
+        let obstacles: Vec<&Outline> = outlines.iter().collect();
+        let own: Vec<bool> = (0..obstacles.len()).map(|i| i < 2).collect();
+        let original = r(&[(10., 5.), (16., 5.), (94., 5.), (100., 5.)]);
+        let mut counters = channel::SearchCounters::default();
+        let without = grid_route(
+            &original,
+            &obstacles,
+            &own,
+            Params::default(),
+            &mut counters,
+        );
+        assert!(without.is_none());
+        let params = Params {
+            sparse_grid: true,
+            ..Params::default()
+        };
+        let found = grid_route(&original, &obstacles, &own, params, &mut counters)
+            .expect("a stub shorter than the gap");
+        orthogonal_and_free(&found, &obstacles);
+        assert_eq!(found.points.first(), original.points.first());
+        assert!(found.points.iter().any(|p| p.y.abs() > 2_999.));
+    }
+
     /// #203: within the limit of the full grid the option changes nothing.
     #[test]
     fn the_sparse_grid_option_does_nothing_within_the_limit() {
@@ -3660,8 +3806,8 @@ mod tests {
                 &every(&obstacles, true, [a.x, b.x]),
                 &every(&obstacles, false, [a.y, b.y]),
             );
-            let xs = sparse_lines(&obstacles, &own, clearance, true, [a.x, b.x]);
-            let ys = sparse_lines(&obstacles, &own, clearance, false, [a.y, b.y]);
+            let xs = sparse_lines(&obstacles, &own, clearance, true, [a.x, b.x], false);
+            let ys = sparse_lines(&obstacles, &own, clearance, false, [a.y, b.y], false);
             let sparse = reach(&xs, &ys);
             assert_eq!(all.is_some(), sparse.is_some(), "round {round}: {list:?}");
             fewer += usize::from(xs.len() < every(&obstacles, true, [a.x, b.x]).len());

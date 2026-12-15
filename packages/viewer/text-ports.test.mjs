@@ -31,6 +31,17 @@ test('a node text block is drawn whole, line by line, without a box of its own',
   assert.equal(ys[1], n.bounds.y + 40 + 45 / 2);
 });
 
+test('the details of a box (#725): every line is drawn, a long value is neither cut nor marked as cut, and the title may still be', () => {
+  const scene = fixture();
+  const n = scene.nodes.find(m => !m.container);
+  const lines = ['years: 1815-1852', `field: ${'mathematics and logic, '.repeat(4)}end`, 'note: third line'];
+  scene.labels = [{id: n.id, kind: 'node', text: lines.join('\n'), bounds: {x: n.bounds.x + 4, y: n.bounds.y + 30, width: 600, height: 53}}];
+  const [block] = find(draw(scene), e => e.tag === 'text' && e.attrs.class === 'lw-node-text');
+  assert.deepEqual(block.children.map(t => t.textContent), lines);
+  assert.ok(block.children.every(t => !t.textContent.includes('…')));
+  assert.ok(lines[1].length > 23);
+});
+
 test('an edge label with an anchor is tied to its route; one without is drawn as before', () => {
   const scene = fixture();
   const bounds = {x: 100, y: 100, width: 60, height: 30};

@@ -64,13 +64,22 @@ fn solve(
     let mut failed = BTreeMap::new();
     let mut witnesses = Vec::new();
     let mut cause = vec![None; reservations.len()];
+    // Whether an edge has failed, by the rank of its name (`erank`): the checks below ask once per predecessor.
+    let mut dead = vec![
+        false;
+        reservations
+            .iter()
+            .map(|r| r.erank as usize + 1)
+            .max()
+            .unwrap_or(0)
+    ];
     for (i, r) in reservations.iter().enumerate() {
-        if failed.contains_key(&r.edge) {
+        if dead[r.erank as usize] {
             continue;
         }
         let mut value = r.bounds.0;
         for &j in &predecessors[i] {
-            if !failed.contains_key(&reservations[j].edge) && values[j] + track > value {
+            if !dead[reservations[j].erank as usize] && values[j] + track > value {
                 value = values[j] + track;
                 cause[i] = Some(j);
             }
@@ -94,6 +103,7 @@ fn solve(
                 required,
                 deficit: value - r.bounds.1,
             });
+            dead[r.erank as usize] = true;
             failed.insert(
                 r.edge.clone(),
                 Failure::LongitudinalCapacity {
@@ -110,22 +120,22 @@ fn solve(
     // bounds backwards, then choose the nearest preferred value in fixed order.
     let mut upper: Vec<_> = reservations.iter().map(|r| r.bounds.1).collect();
     for i in (0..reservations.len()).rev() {
-        if failed.contains_key(&reservations[i].edge) {
+        if dead[reservations[i].erank as usize] {
             continue;
         }
         for &j in &predecessors[i] {
-            if !failed.contains_key(&reservations[j].edge) {
+            if !dead[reservations[j].erank as usize] {
                 upper[j] = upper[j].min(upper[i] - track);
             }
         }
     }
     for (i, r) in reservations.iter().enumerate() {
-        if failed.contains_key(&r.edge) {
+        if dead[r.erank as usize] {
             continue;
         }
         let lower = predecessors[i]
             .iter()
-            .filter(|&&j| !failed.contains_key(&reservations[j].edge))
+            .filter(|&&j| !dead[reservations[j].erank as usize])
             .fold(r.bounds.0, |v, &j| v.max(values[j] + track));
         values[i] = r.preferred.min(upper[i]).max(lower).min(r.bounds.1);
     }
@@ -409,6 +419,7 @@ pub(super) fn assign(
     for (edge, failure) in failed {
         trials.get_mut(&edge).unwrap().failure = Some(failure);
     }
+    let mut present = HashMap::<usize, std::collections::HashSet<u32>>::new();
     // Keep every existing bend coordinate fixed. Newly non-straight sections use
     // a reserved channel track, or its centre if that channel was entirely straight.
     for (e, edge) in plan.edges.iter().enumerate() {
@@ -418,6 +429,9 @@ pub(super) fn assign(
         if trial.failure.is_some() {
             continue;
         }
+        let erank = names
+            .binary_search(&edge.edge.as_str())
+            .expect("the edge is one of the plan's") as u32;
         for (i, s) in edge.sections.iter().enumerate() {
             if (trial.lanes[i] - trial.lanes[i + 1]).abs() <= EPS {
                 continue;
@@ -456,6 +470,15 @@ pub(super) fn assign(
                     .insert(s.channel, channels.len() - 1);
                 channels.len() - 1
             };
+            // The edges with an assignment in the channel, by the rank of their name (read from the channel when first asked).
+            let known = present.entry(index).or_insert_with(|| {
+                channels[index]
+                    .assignments
+                    .iter()
+                    .filter_map(|a| names.binary_search(&a.0.as_str()).ok().map(|r| r as u32))
+                    .collect()
+            });
+            let new = known.insert(erank);
             let c = &mut channels[index];
             if c.missing > EPS {
                 trial.failure = Some(Failure::NarrowChannel {
@@ -463,7 +486,7 @@ pub(super) fn assign(
                     rank: s.channel,
                 });
             }
-            if !c.assignments.iter().any(|a| a.0 == edge.edge) {
+            if new {
                 let slot = c.assignments.first().map_or(0, |a| a.1);
                 c.assignments.push((edge.edge.clone(), slot, at));
             }
@@ -480,9 +503,8 @@ mod tests {
     fn reservation(edge: &str, preferred: f64, bounds: (f64, f64)) -> Reservation {
         Reservation {
             edge: edge.into(),
-            erank: edge
-                .bytes()
-                .fold(0, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b))),
+            // Small and distinct for the names of the tests (`solve` indexes by it).
+            erank: edge.bytes().fold(0, |h, b| h * 37 + u32::from(b) % 37),
             junction: 1,
             area: "<root>".into(),
             main: (0., 100.),

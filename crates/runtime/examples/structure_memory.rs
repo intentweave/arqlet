@@ -717,7 +717,7 @@ fn max_rss() -> i64 {
 
 /// The session: structure only (deferred layout, no view yet), after the first view, after the read that builds the query index.
 /// `LIMIT` (default 1000; `none` for the unbounded import) is the import's `limit`; `STEPS=import` stops after the import;
-/// `GRAPH_FORM=flat|compact` is the import's `graphForm` (#605; `compact` refuses the later steps). One line per
+/// `GRAPH_FORM=flat|compact` is the import's `graphForm` (#605; `compact` refuses the later steps but `STEPS=query`). One line per
 /// stage of the import (`measure: stage`: live heap, RSS as the process holds it without any trim, the peak of the live heap and of
 /// the RSS), then the readings of the session after the import's transients are gone (the allocator's free pages given back where
 /// that exists).
@@ -787,7 +787,48 @@ fn session(file: &str) {
         );
     };
     report("structure only: imported with the first layout deferred, no view opened");
-    if std::env::var("STEPS").map_or(true, |s| s != "import") {
+    // #605 PR 6: `STEPS=query` asks the reads a compact session serves (`query`), three times each (the first, then the least of the
+    // other two: a kept index shows from the second request on), prints the wall time of each and the `memory` after them.
+    if std::env::var("STEPS").is_ok_and(|s| s == "query") {
+        let queries = [
+            (
+                "count",
+                json!({"op": "query", "query": "MATCH (n) RETURN count(n) AS n"}),
+            ),
+            (
+                "kind-count",
+                json!({"op": "query", "query": "MATCH ()-[e]->() RETURN e.kind AS k, count(*) AS c ORDER BY k LIMIT 5"}),
+            ),
+            (
+                "one-hop",
+                json!({"op": "query", "query": "MATCH (a {id: $id})-[e]->(b) RETURN e.kind, b.id LIMIT 20", "params": {"id": anchor}}),
+            ),
+            (
+                "find",
+                json!({"op": "find", "query": "member1", "limit": 20}),
+            ),
+            (
+                "neighbourhood",
+                json!({"op": "neighbourhood", "nodeId": anchor, "hops": 2}),
+            ),
+            ("details", json!({"op": "details", "nodeId": anchor})),
+        ];
+        for (name, q) in queries {
+            let text = q.to_string();
+            let mut times = Vec::new();
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                let a = store.run(id, &text);
+                times.push(t.elapsed().as_micros());
+                assert!(a.contains("\"ok\":true"), "{name}: {a}");
+            }
+            print(
+                json!({"measure": "query", "name": name, "firstMicros": times[0], "laterMicros": times[1].min(times[2])}),
+            );
+        }
+        report("after the queries");
+    }
+    if std::env::var("STEPS").map_or(true, |s| s != "import" && s != "query") {
         drop(store.run(id, "{\"op\":\"scene\"}"));
         report("after the first view (scene)");
         let read = json!({"op": "neighbourhood", "nodeId": anchor, "hops": 1}).to_string();

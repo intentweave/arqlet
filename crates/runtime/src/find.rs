@@ -87,6 +87,9 @@ pub fn find_cached(
     content: &crate::content::Content,
     cache: &mut crate::query::QueryCache,
 ) -> Result<Value, String> {
+    if !crate::trace::compact_serves(snapshot, cache, content.loaded.is_some()) {
+        return Ok(crate::graph_form::refusal(Some("find")));
+    }
     // Provisional (#278): on a session that loads properties on demand, the searched key is asked for first.
     if content.loaded.is_some() {
         if let Some(demand) = demand_of(snapshot, v, content)? {
@@ -95,7 +98,7 @@ pub fn find_cached(
     }
     // The index of the key first (it needs the cache for itself), then the structures borrowed from it.
     let order = match v["key"].as_str() {
-        Some(key) if reads_apply(snapshot) && !budgeted(v) => {
+        Some(key) if reads_apply(snapshot) && !budgeted(v) && snapshot.compact_whole.is_none() => {
             cache.key_order(snapshot, content, key)
         }
         _ => None,
