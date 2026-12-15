@@ -1193,6 +1193,13 @@ export interface Session {
    */
   diffRows(init: RowPageRequest & {base: {rows: RowKey[]; hashVersion: 1} | null}): Promise<RowPage<RowDiff> | {ok: false; error?: string}>;
   /**
+   * Provisional (#588, ADR 0045 S2): the `rows` of `diffRows` (all pages, in order) as the body of a `change` that takes this session,
+   * which holds the base the rows were made against, to the head: new rows are added, changed ones changed in place, removed ones
+   * removed, and the properties set, and unset where the new row lacks a key the session has. Read only; one diff is one change.
+   * Refused: a row that is not a diff row, an id twice, a changed node with `apex` or `points`.
+   */
+  rowsToChange(init: {rows: RowDiff[]}): Promise<{ok: true; hashVersion: 1; revision: number; contentRevision: number; change: RowsChange} | {ok: false; error?: string}>;
+  /**
    * Provisional (#588, ADR 0045 I1 and I3): the build buffer of a resident session, a bulk load in batches that ends in the first
    * revision, as `import` of the same graph (nodes and edges in id order) makes it. While it is open, every other request is refused,
    * reads included. A session sealed this way cannot be recovered (the batches are not kept).
@@ -1685,4 +1692,6 @@ export type RowDiff =
   | (RowExport & {op: 'add'})
   | (RowExport & {op: 'change'; from: string})
   | (RowKey & {op: 'remove'});
+/** Provisional (#588): the body of a `change` that `rowsToChange` makes (without `op`); both parts are left out when empty. */
+export interface RowsChange {patch?: Record<string, unknown>; payload?: {set?: Record<string, unknown>; unset?: Record<string, unknown>}}
 export interface RowPage<R> {ok: true; hashVersion: 1; revision: number; contentRevision: number; rows: R[]; next: string | null}

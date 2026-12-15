@@ -3038,6 +3038,8 @@ impl EngineSession {
         };
         if op == "exportRows" {
             crate::rows::export_rows(ctx, v)
+        } else if op == "rowsToChange" {
+            crate::rows::rows_to_change(ctx, v)
         } else {
             crate::rows::diff_rows(ctx, v)
         }
@@ -3262,6 +3264,8 @@ impl EngineSession {
             // Provisional (#592, ADR 0045 I2): the rows of the source graph with content hashes, paged; and the rows that differ
             // from the base the host holds.
             Some(op @ ("exportRows" | "diffRows")) => self.rows_answer(op, v),
+            // Provisional (#588, ADR 0045 S2): the rows of `diffRows` as the body of a `change` for this session.
+            Some("rowsToChange") => self.rows_answer("rowsToChange", v),
             Some("changesSince") => {
                 let since = v["sequence"].as_u64().ok_or("Missing sequence")?;
                 Ok(self.log.since(since))
@@ -5779,6 +5783,7 @@ fn reads_only(op: Option<&str>) -> bool {
                 | "content"
                 | "exportRows"
                 | "diffRows"
+                | "rowsToChange"
                 | "memory"
                 | "export"
                 | "intent"
