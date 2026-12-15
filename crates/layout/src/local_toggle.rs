@@ -52,6 +52,17 @@ pub(crate) const PATCH_STEPS_PER_US: u64 = 100;
 
 /// The steps a patch's completion may take: `touched_routes` is the size of the touched areas, `graph` the view.
 pub(crate) fn patch_budget(graph: &Graph, touched_routes: usize) -> u64 {
+    budget_of(graph, touched_routes, 4)
+}
+
+/// Provisional (#749): the steps an append in place may take: half the estimated cost of laying the view out, not a quarter (the
+/// routes of every box that got a port are drawn again, which is more than a patch's few routes), so that an append that
+/// does not reach its end is declined for about half a fresh layout's cost at most, and one that does costs less.
+pub(crate) fn append_budget(graph: &Graph) -> u64 {
+    budget_of(graph, usize::MAX, 2)
+}
+
+fn budget_of(graph: &Graph, touched_routes: usize, share: u64) -> u64 {
     let parents: BTreeSet<&str> = graph
         .nodes
         .iter()
@@ -63,7 +74,7 @@ pub(crate) fn patch_budget(graph: &Graph, touched_routes: usize) -> u64 {
         .filter(|n| !parents.contains(n.id.as_str()))
         .count() as u64;
     let routes = graph.edges.iter().filter(|e| e.target.is_some()).count() as u64;
-    let cap = (arqlet_model::detail::estimate_us(boxes, routes) / 4)
+    let cap = (arqlet_model::detail::estimate_us(boxes, routes) / share)
         .saturating_mul(PATCH_STEPS_PER_US)
         .max(PATCH_BUDGET_FLOOR);
     PATCH_BUDGET_BASE
@@ -283,7 +294,11 @@ pub(crate) fn attach_end(points: &mut [Point], q: &Point) -> bool {
 /// The areas (a container's children, `None` for the root) that were laid out again, not pushed: one holds a node the earlier
 /// drawing did not have (the children of an opened container, a node a patch added) or one that came from another container.
 /// Their boxes are not the earlier ones moved by a push, so nothing of them is carried along.
-fn rebuilt_areas<'a>(graph: &'a Graph, previous: &Snapshot) -> BTreeSet<Option<&'a str>> {
+fn rebuilt_areas<'a>(
+    graph: &'a Graph,
+    previous: &Snapshot,
+    in_place: bool,
+) -> BTreeSet<Option<&'a str>> {
     let before: BTreeMap<&str, Option<&str>> = previous
         .graph
         .nodes
@@ -294,6 +309,15 @@ fn rebuilt_areas<'a>(graph: &'a Graph, previous: &Snapshot) -> BTreeSet<Option<&
         .nodes
         .iter()
         .filter(|n| before.get(n.id.as_str()) != Some(&n.parent_id.as_deref()))
+        // In place no box of the drawing moves (#749): an area that gained nodes beside the old ones keeps the routes between
+        // them; only an area that is new itself, or that got a node from another container, is laid out again.
+        .filter(|n| {
+            !in_place
+                || before.contains_key(n.id.as_str())
+                || n.parent_id
+                    .as_deref()
+                    .is_some_and(|p| !before.contains_key(p))
+        })
         .map(|n| n.parent_id.as_deref())
         .collect()
 }
@@ -303,7 +327,7 @@ pub(crate) fn changed_nodes(
     previous: &Snapshot,
     boxes: &BTreeMap<String, Rect>,
 ) -> BTreeSet<String> {
-    let rebuilt = rebuilt_areas(graph, previous);
+    let rebuilt = rebuilt_areas(graph, previous, false);
     let ends = |g: &Graph| {
         let mut by: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
         for e in g.edges.iter() {
@@ -621,7 +645,7 @@ fn complete_within(
         .iter()
         .map(|e| (e.id.as_str(), (e.source.as_str(), e.target.as_deref())))
         .collect();
-    let rebuilt = rebuilt_areas(graph, previous);
+    let rebuilt = rebuilt_areas(graph, previous, in_place);
     let ports_in = kept_ports(graph, previous, &input.resolved_ports, changed, &old, &new)?;
     let ends = ports::PortEnds::new(&ports_in);
     let margin = crate::NODE_MARGIN;
@@ -810,7 +834,10 @@ fn complete_within(
             TOTAL_OVERRIDE
                 .with(std::cell::Cell::get)
                 .unwrap_or_else(|| {
-                    if options.continue_local_patch {
+                    if options.continue_local_patch && options.routing_track_separation && in_place
+                    {
+                        append_budget(graph)
+                    } else if options.continue_local_patch {
                         patch_budget(graph, touched_routes)
                     } else {
                         BUDGET_BASE
@@ -1058,38 +1085,48 @@ fn complete_within(
                 // layout would have widened it) and the router knows no other route: their segments move aside by tracks.
                 let order: Vec<(String, String)> = pairs.iter().cloned().collect();
                 let track = crate::constructive_spacing(options).track;
-                for (a, b) in &order {
-                    let (Some(&ia), Some(&ib)) = (index.get(a), index.get(b)) else {
-                        continue;
-                    };
-                    // The later route moves; the earlier one when the later one cannot.
-                    for (mover, other) in [(ib, ia), (ia, ib)] {
-                        budget.nudges =
-                            budget.nudges.saturating_add(in_touched.len().max(1) as u64);
-                        budget.check(search)?;
-                        let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
-                        let boxes_cow = edge_of_id
-                            .get(routes[mover].id.as_str())
-                            .map(|e| along(e))
-                            .unwrap_or(std::borrow::Cow::Borrowed(&[]));
-                        let boxes = &boxes_cow[..];
-                        let within = area.and_then(|a| new.get(a));
-                        let was = was.as_ref().expect("pairs were computed");
-                        if nudge_apart(
-                            &mut routes,
-                            mover,
-                            other,
-                            track,
-                            boxes,
-                            within,
-                            &hits,
-                            margin,
-                            &in_touched,
-                            was,
-                        ) {
-                            fresh_ids.insert(routes[mover].id.clone());
-                            break;
+                // An append (#749) may need several passes: a pair that was blocked by a route that moved later is tried again.
+                let relaxed = options.routing_track_separation && in_place;
+                for _ in 0..if relaxed { 4 } else { 1 } {
+                    for (a, b) in &order {
+                        let (Some(&ia), Some(&ib)) = (index.get(a), index.get(b)) else {
+                            continue;
+                        };
+                        // The later route moves; the earlier one when the later one cannot.
+                        for (mover, other) in [(ib, ia), (ia, ib)] {
+                            budget.nudges =
+                                budget.nudges.saturating_add(in_touched.len().max(1) as u64);
+                            budget.check(search)?;
+                            let area = edge_area.get(routes[mover].id.as_str()).copied().flatten();
+                            let boxes_cow = edge_of_id
+                                .get(routes[mover].id.as_str())
+                                .map(|e| along(e))
+                                .unwrap_or(std::borrow::Cow::Borrowed(&[]));
+                            let boxes = &boxes_cow[..];
+                            let within = area.and_then(|a| new.get(a));
+                            let was = was.as_ref().expect("pairs were computed");
+                            if nudge_apart(
+                                &mut routes,
+                                mover,
+                                other,
+                                track,
+                                boxes,
+                                within,
+                                &hits,
+                                margin,
+                                &in_touched,
+                                was,
+                                relaxed,
+                            ) {
+                                fresh_ids.insert(routes[mover].id.clone());
+                                break;
+                            }
                         }
+                    }
+                    let mut left = pairs_of(&routes);
+                    left.retain(|p| !was.as_ref().is_some_and(|w| w.contains(p)));
+                    if left.is_empty() {
+                        break;
                     }
                 }
                 let mut again = pairs_of(&routes);
@@ -1098,8 +1135,10 @@ fn complete_within(
                     break;
                 }
                 return Err(format!(
-                    "{} route pairs share a line that the tracks of the changed channels could not separate",
-                    again.len()
+                    "{} route pairs share a line that the tracks of the changed channels could not separate (e.g. {} and {})",
+                    again.len(),
+                    again.iter().next().map_or("", |p| p.0.as_str()),
+                    again.iter().next().map_or("", |p| p.1.as_str())
                 ));
             }
             // First the new routes of the pairs, then every route of them.
@@ -1178,6 +1217,7 @@ fn complete_within(
                     margin,
                     &in_touched,
                     &inherited,
+                    options.routing_track_separation && in_place,
                 ) {
                     fresh_ids.insert(routes[mover].id.clone());
                     break;
@@ -1618,6 +1658,7 @@ fn nudge_apart(
     margin: f64,
     in_touched: &[usize],
     was: &BTreeSet<(String, String)>,
+    relaxed: bool,
 ) -> bool {
     let overlapping = |a: &Route, b: &Route| -> Vec<usize> {
         let mut found = Vec::new();
@@ -1668,7 +1709,11 @@ fn nudge_apart(
         .map(|&i| (i, bounds_of(&routes[i])))
         .collect();
     // Whole tracks, nearest first: a closer line would hug the other routes (the required clearance follows the track spacing).
-    let offsets: Vec<f64> = (1..=8).map(|m| m as f64 * step).collect();
+    // `relaxed` (an append in place, #749): many new routes may run along one line (into one box), so more tracks are tried, and
+    // a move that leaves the shared line with the other route in part is taken when it shares with no third route.
+    let offsets: Vec<f64> = (1..=if relaxed { 64 } else { 8 })
+        .map(|m| m as f64 * step)
+        .collect();
     // No box of the area comes closer than the margin that the route was not already that close to (the metric's hugging);
     // the boxes of its own ends are among those it starts at.
     let grazed = |r: &Route| -> BTreeSet<&str> {
@@ -1726,10 +1771,23 @@ fn nudge_apart(
         };
         let mut refs: Vec<&Route> = vec![candidate];
         refs.extend(near);
+        // An append: the lines the mover shared with a route before stay for another pair to separate; only a new one is refused.
+        let shared_before: BTreeSet<&str> = if relaxed {
+            let mut with_original: Vec<&Route> = vec![&original];
+            with_original.extend(refs[1..].iter().copied());
+            shared_pairs(&with_original)
+                .into_iter()
+                .filter(|(a, _)| *a == 0)
+                .map(|(_, b)| with_original[b].id.as_str())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         if shared_pairs(&refs).into_iter().any(|(a, b)| {
             a == 0 && {
                 let (x, y) = (&refs[a].id, &refs[b].id);
-                !was.contains(&(x.min(y).clone(), x.max(y).clone()))
+                !(relaxed && (*y == routes[other].id || shared_before.contains(y.as_str())))
+                    && !was.contains(&(x.min(y).clone(), x.max(y).clone()))
             }
         }) {
             return false;
@@ -2194,6 +2252,82 @@ pub fn patch_in_place(
     previous: &Snapshot,
     options: &LayoutOptions,
 ) -> Result<Snapshot, String> {
+    patch_in_place_with(graph, previous, options, None)
+}
+
+/// Provisional (#749): `patch_in_place` for a view that only grew by whole new top-level nodes (a group with its members, or a
+/// leaf), laid out as a drawing of their own (`added`: an import of just the new nodes and the edges among them). The boxes of
+/// the earlier drawing stay where they are, exactly; the new top-level boxes are placed in a row beyond the last rank, in the
+/// direction of the flow, and the new routes (those to the new boxes, and any between boxes of the drawing) are built around
+/// what stays. The routes inside a new group are those of its own layout. `Err` says why not (a node in a group the drawing
+/// had, a node removed or resized, a gate of the completion); the caller lays the view out as it would without.
+///
+/// The plan of the root area is left out of the snapshot: it knows nothing of the new nodes, and a later toggle that finds the
+/// area without a plan lays the view out in full (it declines, and says so).
+pub fn append_in_place(
+    graph: &Graph,
+    previous: &Snapshot,
+    options: &LayoutOptions,
+    added: &Snapshot,
+) -> Result<Snapshot, String> {
+    patch_in_place_with(graph, previous, options, Some(added))
+}
+
+/// The row of the new top-level boxes (`append_in_place`): `roots` (id, width, height) beyond the last rank of the area, along
+/// the flow of `orientation`, stacked across it from the start of the old extent. `gap` is the room left for the tracks of the
+/// routes into the row, `across_gap` the room between the boxes of the row.
+fn append_row(
+    old: &[Rect],
+    roots: &[(String, f64, f64)],
+    orientation: arqlet_model::Orientation,
+    gap: f64,
+    across_gap: f64,
+) -> BTreeMap<String, Rect> {
+    use arqlet_model::Orientation::*;
+    let min_x = old.iter().map(|r| r.x).fold(f64::INFINITY, f64::min);
+    let min_y = old.iter().map(|r| r.y).fold(f64::INFINITY, f64::min);
+    let max_x = old
+        .iter()
+        .map(|r| r.x + r.width)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let max_y = old
+        .iter()
+        .map(|r| r.y + r.height)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let (min_x, min_y, max_x, max_y) = if old.is_empty() {
+        (0., 0., 0., 0.)
+    } else {
+        (min_x, min_y, max_x, max_y)
+    };
+    let mut out = BTreeMap::new();
+    let mut across = 0.;
+    for (id, w, h) in roots {
+        let (x, y) = match orientation {
+            Lr => (max_x + gap, min_y + across),
+            Rl => (min_x - gap - w, min_y + across),
+            Tb => (min_x + across, max_y + gap),
+            Bt => (min_x + across, min_y - gap - h),
+        };
+        across += across_gap + if orientation.vertical() { *w } else { *h };
+        out.insert(
+            id.clone(),
+            Rect {
+                x,
+                y,
+                width: *w,
+                height: *h,
+            },
+        );
+    }
+    out
+}
+
+fn patch_in_place_with(
+    graph: &Graph,
+    previous: &Snapshot,
+    options: &LayoutOptions,
+    added: Option<&Snapshot>,
+) -> Result<Snapshot, String> {
     in_place_options_apply(graph, previous, options)?;
     let known: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
     // The plan of an area that still has children (a container that lost all of them is a box now).
@@ -2214,13 +2348,75 @@ pub fn patch_in_place(
         })
         .collect();
     let mut plans = plans;
-    prune_plans(&mut plans, graph);
-    let boxes: BTreeMap<String, Rect> = previous
+    let mut boxes: BTreeMap<String, Rect> = previous
         .boxes
         .iter()
         .filter(|(id, _)| known.contains(id.as_str()))
         .map(|(id, r)| (id.clone(), r.clone()))
         .collect();
+    let mut new_orientations: BTreeMap<String, arqlet_model::Orientation> = BTreeMap::new();
+    if let Some(added) = added {
+        let was: BTreeSet<&str> = previous.graph.nodes.iter().map(|n| n.id.as_str()).collect();
+        let mut roots: Vec<(String, f64, f64)> = Vec::new();
+        for n in graph.nodes.iter().filter(|n| !was.contains(n.id.as_str())) {
+            let Some(b) = added.boxes.get(&n.id) else {
+                return Err("a new node without a box of its own layout".into());
+            };
+            match n.parent_id.as_deref() {
+                None => roots.push((n.id.clone(), b.width, b.height)),
+                Some(p) if was.contains(p) => {
+                    return Err(
+                        "a node joins a group the drawing has (the group would grow)".into(),
+                    )
+                }
+                Some(_) => {
+                    boxes.insert(n.id.clone(), b.clone());
+                }
+            }
+        }
+        roots.sort_by(|a, b| a.0.cmp(&b.0));
+        let orientation = previous
+            .area_orientations
+            .get("<root>")
+            .copied()
+            .unwrap_or_default();
+        let old: Vec<Rect> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.parent_id.is_none() && was.contains(n.id.as_str()))
+            .filter_map(|n| boxes.get(&n.id).cloned())
+            .collect();
+        let params = routing_params(options);
+        let touching = graph
+            .edges
+            .iter()
+            .filter(|e| {
+                let new = |id: &str| !was.contains(id);
+                new(&e.source) || e.target.as_deref().is_some_and(new)
+            })
+            .count();
+        let gap = 200. + 2. * params.clearance + options.track_spacing * (touching as f64 + 2.);
+        let across_gap = 2. * params.clearance + options.track_spacing * 4.;
+        boxes.extend(append_row(&old, &roots, orientation, gap, across_gap));
+        // The plans and orientations of the new groups: those of their own layout.
+        for (area, plan) in added
+            .layered_plans
+            .iter()
+            .filter(|(a, _)| a.as_str() != "<root>")
+        {
+            if let Some(plan) = crate::layered_plan::AreaPlan::from_stored(plan) {
+                plans.insert(area.clone(), plan);
+            }
+        }
+        for (area, o) in added
+            .area_orientations
+            .iter()
+            .filter(|(a, _)| a.as_str() != "<root>")
+        {
+            new_orientations.insert(area.clone(), *o);
+        }
+    }
+    prune_plans(&mut plans, graph);
     if graph.nodes.iter().any(|n| !boxes.contains_key(&n.id)) {
         return Err("a node without an earlier box".into());
     }
@@ -2283,11 +2479,15 @@ pub fn patch_in_place(
     let mut with = options.clone();
     with.continue_local_patch = true;
     with.local_toggle_widen = true;
+    if added.is_some() {
+        with.routing_track_separation = true;
+    }
     let orientations: BTreeMap<String, arqlet_model::Orientation> = previous
         .area_orientations
         .iter()
         .filter(|(area, _)| area.as_str() == "<root>" || known.contains(area.as_str()))
         .map(|(a, o)| (a.clone(), *o))
+        .chain(new_orientations)
         .collect();
     let mut input = crate::placed_snapshot(
         graph,
@@ -2316,7 +2516,10 @@ pub fn patch_in_place(
         true,
     )?;
     // The share of routes the repair had to draw is judged against the routes of the areas the change touched.
-    if too_many_repairs(counts.repaired, counts.area_routes) {
+    // An append: the plans know nothing of the new edges, and the ports of the boxes they join are resolved again, so the router
+    // draws them and some routes beside them. The share of repairs measures a toggle's construction and is not asked of it; the
+    // gates of the completion are (geometry, node hits, shared lines, ports).
+    if added.is_none() && too_many_repairs(counts.repaired, counts.area_routes) {
         return Err(format!(
             "{} of {} routes had to be repaired",
             counts.repaired, counts.area_routes
@@ -2326,6 +2529,9 @@ pub fn patch_in_place(
         "Local patch: in place, {} of {} routes carried along, {} constructed, {} repaired, {} of {} steps",
         counts.carried, counts.routes, counts.constructed, counts.repaired, counts.steps, counts.budget
     ));
+    if added.is_some() {
+        snapshot.layered_plans.remove("<root>");
+    }
     crate::apply_aggregate_weights(&mut snapshot);
     Ok(snapshot)
 }
@@ -2403,7 +2609,8 @@ mod tests {
             &|_| 0,
             0.,
             &[0, 1],
-            &was
+            &was,
+            false
         ));
         assert_eq!(pairs(&routes), 0);
         assert!(routes.iter().all(orthogonal));
@@ -2431,7 +2638,8 @@ mod tests {
             &|_| 0,
             0.,
             &[0, 1],
-            &BTreeSet::new()
+            &BTreeSet::new(),
+            false
         ));
         assert_eq!(pairs(&routes), 0);
         assert!((routes[1].points[1].x - 32.).abs() < EPS);
@@ -2473,7 +2681,8 @@ mod tests {
             &|_| 0,
             0.,
             &[0, 1],
-            &BTreeSet::new()
+            &BTreeSet::new(),
+            false
         ));
         assert!(routes.iter().all(orthogonal));
     }
@@ -2514,7 +2723,8 @@ mod tests {
             &|_| 0,
             0.,
             &[0, 1],
-            &BTreeSet::new()
+            &BTreeSet::new(),
+            false
         ));
         assert_ne!(easy[1].points, stairs().points);
         // Sharing the whole end segment too: the first step is possible, the last one is not.
@@ -2530,7 +2740,8 @@ mod tests {
             &|_| 0,
             0.,
             &[0, 1],
-            &BTreeSet::new()
+            &BTreeSet::new(),
+            false
         ));
         assert_eq!(routes[1].points, stairs().points);
         assert_eq!(routes[0].points, other.points);
@@ -2553,7 +2764,8 @@ mod tests {
             &|_| 0,
             0.,
             &[0, 1, 2],
-            &BTreeSet::new()
+            &BTreeSet::new(),
+            false
         ));
         assert!((refused[1].points[1].x - 38.).abs() < EPS);
         let was: BTreeSet<(String, String)> = [("b".to_string(), "c".to_string())].into();
@@ -2567,7 +2779,8 @@ mod tests {
             &|_| 0,
             0.,
             &[0, 1, 2],
-            &was
+            &was,
+            false
         ));
         assert!((routes[1].points[1].x - 32.).abs() < EPS);
     }
@@ -2592,7 +2805,8 @@ mod tests {
             &|_| 0,
             0.,
             &[0, 1],
-            &BTreeSet::new()
+            &BTreeSet::new(),
+            false
         ));
         assert!((routes[1].points[1].x - 44.).abs() < EPS);
     }
@@ -2617,7 +2831,8 @@ mod tests {
             &|_| 0,
             0.,
             &[0, 1],
-            &BTreeSet::new()
+            &BTreeSet::new(),
+            false
         ));
         assert_eq!(routes[1].points, z_pair()[1].points);
     }

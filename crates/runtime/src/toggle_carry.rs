@@ -155,6 +155,7 @@ pub(crate) fn run(
             .cloned()
             .collect(),
         declined,
+        by: None,
     };
     let round = |x: f64| (x * 1000.).round() / 1000.;
     for (key, (x, y)) in &now {

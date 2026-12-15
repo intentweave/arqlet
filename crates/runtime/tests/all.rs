@@ -133,6 +133,8 @@ mod lanes;
 mod layer_hints;
 #[path = "layered_construction.rs"]
 mod layered_construction;
+#[path = "lens_carry.rs"]
+mod lens_carry;
 #[path = "lens_expression.rs"]
 mod lens_expression;
 #[path = "lens_fields.rs"]
