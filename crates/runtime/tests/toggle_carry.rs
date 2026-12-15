@@ -211,10 +211,8 @@ fn carry_keeps_the_places_outside_the_toggled_container_and_says_what_moved() {
 
 #[test]
 fn carry_that_is_required_refuses_where_the_drawing_could_not_be_continued() {
-    // Below `liftEdgesFrom` (the default) a toggle is laid out whole.
-    let s = ok(json!({"op": "import", "graph": graph(), "limit": 100,
-        "options": {"levelOfDetail": {"depth": 0}}}))["snapshot"]
-        .clone();
+    // Below `liftEdgesFrom` (the default) a collapse is laid out whole (an opening makes room instead, #828).
+    let s = open_view();
     let asked = ok(on(
         &s,
         json!({"op": "toggle", "nodeId": "p0", "start": {"carry": true}}),

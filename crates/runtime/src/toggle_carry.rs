@@ -17,7 +17,8 @@ use serde_json::{json, Map, Value};
 
 /// Whether a `toggle` request uses one of the keys of this module.
 pub(crate) fn wants(v: &Value) -> bool {
-    v.get("containers").is_some() || v.get("start").is_some_and(|s| !s.is_null())
+    (v.get("containers").is_some() && v["op"].as_str() == Some("toggle"))
+        || v.get("start").is_some_and(|s| !s.is_null())
 }
 
 pub(crate) fn set_of(v: &Value) -> Result<Option<(ContainerSet, bool)>, String> {
@@ -114,12 +115,40 @@ pub(crate) fn run(
     });
     // As `protocol::handle` does for every operation: the layout sees a bus line as a node, the answers give the view.
     arqlet_layout::expand_bus_lines(from);
-    let done = match &set {
-        Some((set, collapse)) => toggle_containers(from, expected, layout, set, *collapse),
-        None => match v["nodeId"].as_str() {
-            Some(id) => toggle_container(from, expected, layout, id),
-            None => Err("Missing nodeId".into()),
-        },
+    let done = if v["op"].as_str() == Some("reveal") {
+        // Provisional (#828): `reveal` keeps the places like `toggle` does, also with `more` (the next page of a container).
+        let more = v.get("more").filter(|m| !m.is_null());
+        if let Some(m) = more {
+            match (m["container"].as_str(), m["count"].as_u64()) {
+                (Some(container), Some(count)) => crate::reveal_more(
+                    from,
+                    expected,
+                    layout,
+                    container,
+                    usize::try_from(count).map_err(|_| "reveal more count is too large")?,
+                ),
+                _ => Err("reveal more needs {container, count}".into()),
+            }
+        } else {
+            match serde_json::from_value::<Vec<String>>(v["nodeIds"].clone()) {
+                Ok(ids) => crate::reveal_nodes(
+                    from,
+                    expected,
+                    layout,
+                    &ids,
+                    v["partial"].as_bool().unwrap_or(true),
+                ),
+                Err(_) => Err("Missing nodeIds".into()),
+            }
+        }
+    } else {
+        match &set {
+            Some((set, collapse)) => toggle_containers(from, expected, layout, set, *collapse),
+            None => match v["nodeId"].as_str() {
+                Some(id) => toggle_container(from, expected, layout, id),
+                None => Err("Missing nodeId".into()),
+            },
+        }
     };
     from.options.local_toggle = asked.0;
     from.options.local_toggle_widen = asked.1;
