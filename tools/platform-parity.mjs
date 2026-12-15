@@ -343,6 +343,13 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['lens buses by zone', {op: 'lens', graph: vehicle, lens: {...byZone, render: {...byZone.render, busStyle: 'bar'}}}],
     ['lens nets by zone', {op: 'lens', graph: vehicle, lens: {...byZone, render: {...byZone.render, trunks: 'sourcePort'}}}],
     ['lens bus lines by zone', {op: 'lens', graph: vehicle, lens: {...byZone, render: {...byZone.render, busStyle: 'lines', trunks: 'sourcePort'}}}]);
+  // Groups drawn as bus lines (#829): the layered and the organic strategy, a box per group, a bad option, and a kind grouping refused.
+  const asBus = (render) => ({...byInstitution, render});
+  requests.push(['lens bus lines by institution', {op: 'lens', graph: people, lens: asBus({strategy: 'layered', as: 'bus'})}],
+    ['lens bus lines per group', {op: 'lens', graph: people, lens: asBus({strategy: 'layered', as: 'bus', members: 'perGroup'})}],
+    ['lens organic bus lines', {op: 'lens', graph: people, lens: asBus({strategy: 'organic', as: 'bus'})}],
+    ['lens bus lines bad members', {op: 'lens', graph: people, lens: asBus({strategy: 'layered', as: 'bus', members: 'twice'})}],
+    ['lens bus lines by kind refused', {op: 'lens', graph: people, lens: {grouping: [{by: 'kind'}], render: {strategy: 'layered', as: 'bus'}}}]);
   // Step 2: lanes (one lane per group, references in the further lanes), collapse in one request (all, depth, a list), and a switch
   // of the filter or the grouping with carry; a lane is not collapsed yet (#727).
   const lanes = {...byInstitution, render: {strategy: 'layered', as: 'lanes'}};

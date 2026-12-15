@@ -82,6 +82,9 @@ const ORGANIC_GRAVITY: f64 = 0.03;
 /// The bus keys of `render` (the layout options of the same names, ADR 0005 and #770), for the layered rendering.
 const BUS_KEYS: [&str; 2] = ["busStyle", "trunks"];
 
+/// The keys of `render` of a lens drawn as bus lines (`as: "bus"`) besides the ones all renderings have.
+const BUS_LENS_KEYS: [&str; 1] = ["members"];
+
 const LENS_KEYS: [&str; 4] = ["grouping", "filter", "render", "groups"];
 
 enum Step {
@@ -108,7 +111,20 @@ struct Definition {
     bus: Option<Map<String, Value>>,
     /// `render.edgeLabels` (provisional, #714): the labels of the edges as the layered `edgeLabels` option, checked.
     labels: Option<Value>,
+    /// `render.as: "bus"` (#829): each group of the one relation step is a bus line, its members the taps on it.
+    group_buses: Option<GroupBuses>,
 }
+
+/// How a lens draws its groups as bus lines (#829, provisional).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct GroupBuses {
+    /// `render.members: "perGroup"`: a member of several groups is drawn once per group (a reference box on each further bus);
+    /// by default it is drawn once, with one tap per bus.
+    per_group: bool,
+}
+
+/// The kind of the bus a group of a bus lens is drawn as (`Bus::kind`); the groups' own kinds are in the answer's `groups` (`of`).
+pub const GROUP_BUS_KIND: &str = "lensBus";
 
 /// The id of the transient memberships dimension a lanes lens draws (ADR 0022); the lens view's graph has it, the source never.
 pub const LANE_DIMENSION: &str = "lens";
@@ -142,10 +158,12 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
         "The lens has no render: the lens operation draws a lens with render {strategy, as}",
     )?;
     if let Some(key) = render.keys().find(|k| {
-        !["strategy", "as", "edgeLabels"].contains(&k.as_str()) && !BUS_KEYS.contains(&k.as_str())
+        !["strategy", "as", "edgeLabels"].contains(&k.as_str())
+            && !BUS_KEYS.contains(&k.as_str())
+            && !BUS_LENS_KEYS.contains(&k.as_str())
     }) {
         return Err(format!(
-            "The lens render has the key {key}; it is {{strategy, as, busStyle?, trunks?, edgeLabels?}}"
+            "The lens render has the key {key}; it is {{strategy, as, busStyle?, trunks?, members?, edgeLabels?}}"
         ));
     }
     let strategy = render
@@ -155,9 +173,19 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
     let form = render.get("as").map_or(Ok("containers"), |a| {
         a.as_str().ok_or("The lens render.as must be text")
     })?;
-    if !["containers", "lanes"].contains(&form) {
+    if !["containers", "lanes", "bus"].contains(&form) {
         return Err(format!(
-            "The lens render.as {form} is not containers or lanes"
+            "The lens render.as {form} is not containers, lanes or bus"
+        ));
+    }
+    if form != "bus" && render.contains_key("members") {
+        return Err(
+            "The lens render has the key members; it belongs to render.as bus (a member of several groups: once or perGroup)".into(),
+        );
+    }
+    if form == "bus" && !["layered", "organic"].contains(&strategy) {
+        return Err(format!(
+            "The lens render has strategy {strategy} with as bus; groups are drawn as bus lines by the layered and the organic rendering only"
         ));
     }
     if form == "lanes" && strategy != "layered" {
@@ -201,6 +229,16 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
         }
         labels = Some(value.clone());
     }
+    let per_group = match render.get("members").map(Value::as_str) {
+        None | Some(Some("once")) => false,
+        Some(Some("perGroup")) => true,
+        Some(_) => {
+            return Err(
+                "The lens render.members must be once or perGroup (a member of several groups: one box with a tap on each bus, or a box on each bus)"
+                    .into(),
+            )
+        }
+    };
     let mut bus = None;
     if let Some(key) = render.keys().find(|k| BUS_KEYS.contains(&k.as_str())) {
         if strategy != Strategy::Layered {
@@ -329,6 +367,18 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
             }
         }
     }
+    let group_buses = (form == "bus").then_some(GroupBuses { per_group });
+    if group_buses.is_some() && !matches!(steps.as_slice(), [Step::Relation(..)]) {
+        return Err(format!(
+            "The lens render.as bus draws each group of one relation as a bus line, so it needs exactly one grouping step by relation; the lens has {} step(s){}",
+            steps.len(),
+            if steps.iter().any(|s| matches!(s, Step::Kind)) {
+                " (a grouping by kind is not a relation)"
+            } else {
+                ""
+            }
+        ));
+    }
     Ok(Definition {
         steps,
         filter,
@@ -336,6 +386,7 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
         strategy,
         bus,
         labels,
+        group_buses,
     })
 }
 
@@ -354,6 +405,8 @@ pub(crate) struct Resolved {
     pub bus: Option<Map<String, Value>>,
     /// `render.edgeLabels` of the layered rendering (provisional, #714), when the request has one.
     pub labels: Option<Value>,
+    /// Drawn as bus lines (`render.as: "bus"`).
+    pub group_buses: bool,
     /// What the pack and organic renderings read: the members and their edges, and the places of each member as paths of the
     /// group steps (the overview's `groups`). The same places `with_group_references` makes the derived graph from.
     pub pack: Option<Pack>,
@@ -558,27 +611,43 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         }
         base.buses = buses;
     }
-    let pack = (definition.strategy != Strategy::Layered).then(|| {
-        let step = |(id, label): &GroupStep| json!({"id": id, "label": label});
-        let path = |p: &Vec<GroupStep>| Value::Array(p.iter().map(step).collect());
-        let groups: Map<String, Value> = steps_of
-            .iter()
-            .map(|(member, first)| {
-                let mut paths = vec![path(first)];
-                paths.extend(others.get(member).into_iter().flatten().map(path));
-                (member.clone(), Value::Array(paths))
-            })
-            .collect();
-        // The overview draws the members and their edges: a bus of the graph is not a member (a bus given by taps would become a
-        // node of the overview), so the pack holds none.
-        let mut pack_base = base.clone();
-        pack_base.buses.clear();
-        Pack {
-            base: pack_base,
-            groups: Value::Object(groups),
-        }
-    });
-    let derived = if definition.lanes {
+    let pack =
+        (definition.strategy != Strategy::Layered && definition.group_buses.is_none()).then(|| {
+            let step = |(id, label): &GroupStep| json!({"id": id, "label": label});
+            let path = |p: &Vec<GroupStep>| Value::Array(p.iter().map(step).collect());
+            let groups: Map<String, Value> = steps_of
+                .iter()
+                .map(|(member, first)| {
+                    let mut paths = vec![path(first)];
+                    paths.extend(others.get(member).into_iter().flatten().map(path));
+                    (member.clone(), Value::Array(paths))
+                })
+                .collect();
+            // The overview draws the members and their edges: a bus of the graph is not a member (a bus given by taps would become a
+            // node of the overview), so the pack holds none.
+            let mut pack_base = base.clone();
+            pack_base.buses.clear();
+            Pack {
+                base: pack_base,
+                groups: Value::Object(groups),
+            }
+        });
+    let mut tree = tree;
+    let derived = if let Some(how) = definition.group_buses {
+        let Some(Step::Relation(kind, target)) = definition.steps.first() else {
+            return Err("The lens render.as bus needs a grouping step by relation".into());
+        };
+        tree.remove("none:0");
+        group_bus_graph(
+            base,
+            how,
+            (kind, *target),
+            &resolved,
+            &member_ids,
+            (&steps_of, &others),
+            &tree,
+        )?
+    } else if definition.lanes {
         lane_graph(base, &steps_of, &others, &tree)?
     } else {
         with_group_references(&base, &steps_of, &others, false, false)
@@ -586,6 +655,16 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
             .0
     };
     let groups: Vec<Value> = tree.into_values().collect();
+    // Organic bus lines (#829): the overview draws the derived graph (members, references, the buses as bus lines) with no groups,
+    // and sets the members of each bus in a row (`busRows`).
+    let pack = if definition.group_buses.is_some() && definition.strategy != Strategy::Layered {
+        Some(Pack {
+            base: derived.clone(),
+            groups: json!({}),
+        })
+    } else {
+        pack
+    };
     // The signature covers everything that is drawn (ids, kinds, labels, shapes, parents, edges with their weights), so a renamed
     // node is a changed lens.
     let text = format!(
@@ -602,11 +681,15 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         None => text,
     };
     let text = match (definition.strategy, &definition.bus) {
-        (Strategy::Layered, None) => text,
+        (Strategy::Layered, None) if definition.group_buses.is_none() => text,
         // The buses drawn (kept edges and taps) are part of what is drawn: a change of a bus alone is a changed lens.
         (strategy, bus) => {
-            let buses = bus.as_ref().map(|_| format!("{:?}", derived.buses));
-            format!("{text}{strategy:?}{bus:?}{buses:?}")
+            let buses = (bus.is_some() || definition.group_buses.is_some())
+                .then(|| format!("{:?}", derived.buses));
+            format!(
+                "{text}{strategy:?}{bus:?}{buses:?}{:?}",
+                definition.group_buses
+            )
         }
     };
     Ok(Resolved {
@@ -618,6 +701,7 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         strategy: definition.strategy,
         bus: definition.bus,
         labels: definition.labels,
+        group_buses: definition.group_buses.is_some(),
         pack,
         threads: 1,
     })
@@ -693,6 +777,112 @@ fn lane_graph(
     Ok(graph)
 }
 
+/// The derived graph of a lens drawn as bus lines (#829): the members flat, and for each group of the relation one bus (id the
+/// group's, label its label, kind `GROUP_BUS_KIND`) with a tap for each member, which is the member's own edge of the relation, so
+/// its id and its direction are the graph's (`toBus` when the member is the source and the group the target). A member of several
+/// groups has one tap on each bus; with `perGroup` it is a reference box (`ref:<group>:<member>`) on each bus but its first. A member
+/// without a group is drawn alone, on no bus. The edges among the members are the base's.
+fn group_bus_graph(
+    mut graph: Graph,
+    how: GroupBuses,
+    (kind, target): (&str, bool),
+    edges: &[&Edge],
+    member_ids: &BTreeSet<&str>,
+    (steps_of, others): (
+        &BTreeMap<String, Vec<GroupStep>>,
+        &BTreeMap<String, Vec<Vec<GroupStep>>>,
+    ),
+    tree: &BTreeMap<String, Value>,
+) -> Result<Graph, String> {
+    if how.per_group {
+        if let Some(n) = graph
+            .nodes
+            .iter()
+            .find(|n| !others.is_empty() && n.id.starts_with(REFERENCE_PREFIX))
+        {
+            return Err(format!(
+                "The lens cannot be drawn: a node has an id that starts with {REFERENCE_PREFIX}, which references use: {}",
+                n.id
+            ));
+        }
+    }
+    // The member's first edge of the relation to each group (the graph's order): the tap's edge.
+    let mut tap_edge: BTreeMap<(&str, &str), &Edge> = BTreeMap::new();
+    for e in edges.iter().filter(|e| e.kind == kind) {
+        let Some(t) = e.target.as_deref().filter(|t| *t != e.source) else {
+            continue;
+        };
+        let (near, far) = if target {
+            (e.source.as_str(), t)
+        } else {
+            (t, e.source.as_str())
+        };
+        if member_ids.contains(near) {
+            tap_edge.entry((near, far)).or_insert(e);
+        }
+    }
+    let labels: BTreeMap<String, String> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.clone(), n.label.clone()))
+        .collect();
+    let mut taps: BTreeMap<&str, Vec<arqlet_model::BusTap>> = BTreeMap::new();
+    let mut references: Vec<Node> = Vec::new();
+    for (member, first) in steps_of {
+        let places = std::iter::once(first).chain(others.get(member).into_iter().flatten());
+        for (i, path) in places.enumerate() {
+            let Some(group) = path.last().and_then(|(id, _)| id.as_deref()) else {
+                continue;
+            };
+            let Some(edge) = tap_edge.get(&(member.as_str(), group)) else {
+                continue; // the group "No group"
+            };
+            let node = if i > 0 && how.per_group {
+                let id = reference_id(group, member);
+                references.push(Node {
+                    apex: Default::default(),
+                    points: None,
+                    id: id.clone(),
+                    kind: REFERENCE_KIND.into(),
+                    label: labels.get(member).cloned().unwrap_or_default(),
+                    parent_id: None,
+                    shape: Default::default(),
+                });
+                id
+            } else {
+                member.clone()
+            };
+            taps.entry(group).or_default().push(arqlet_model::BusTap {
+                edge: edge.id.clone(),
+                node,
+                to_bus: target,
+                kind: edge.kind.clone(),
+            });
+        }
+    }
+    graph.nodes.extend(references);
+    for (id, mut list) in taps {
+        if graph.buses.iter().any(|b| b.id == id) {
+            return Err(format!(
+                "The lens's group {id} has the id of a bus of the graph: a group drawn as a bus line and a bus must differ"
+            ));
+        }
+        list.sort_by(|a, b| a.edge.cmp(&b.edge));
+        graph.buses.push(arqlet_model::Bus {
+            id: id.to_string(),
+            edges: Vec::new(),
+            label: tree
+                .get(id)
+                .and_then(|g| g["label"].as_str())
+                .map(String::from),
+            taps: list,
+            kind: Some(GROUP_BUS_KIND.into()),
+            parent_id: None,
+        });
+    }
+    Ok(graph)
+}
+
 /// The most boxes (members, groups and references) a lens view draws; a lens that would draw more is refused.
 pub const MAX_BOXES: usize = 200_000;
 
@@ -761,6 +951,8 @@ pub struct LensView {
     pub(crate) overview: Option<Value>,
     /// How the view is drawn (the strategy as the request named it, canonically).
     pub(crate) strategy: Strategy,
+    /// Drawn as bus lines (`render.as: "bus"`, #829).
+    pub(crate) group_buses: bool,
     pub(crate) groups: Vec<Value>,
     pub(crate) dropped: Value,
     pub(crate) signature: u64,
@@ -792,6 +984,15 @@ fn import_options(lanes: bool, bus: Option<&Map<String, Value>>, labels: Option<
             json!([{"by": LANE_DIMENSION, "as": "lanes"}, {"by": "parent"}]);
     }
     options
+}
+
+/// Whether a lens snapshot draws its groups as bus lines (#829).
+fn is_group_buses(snapshot: &Snapshot) -> bool {
+    snapshot
+        .whole_graph()
+        .buses
+        .iter()
+        .any(|b| b.kind.as_deref() == Some(GROUP_BUS_KIND))
 }
 
 /// Whether a lens snapshot draws its groups as lanes.
@@ -850,6 +1051,9 @@ fn placeholder() -> Result<Snapshot, String> {
 /// ids of the groups are the lens's), no communities, the members as boxes. Organic sets the forces loosely.
 fn pack_overview(resolved: &Resolved, pack: &Pack) -> Result<Value, String> {
     let mut options = json!({"groups": pack.groups, "communities": 0});
+    if resolved.group_buses {
+        options["busRows"] = json!(true);
+    }
     if resolved.strategy == Strategy::Organic {
         options["charge"] = json!(ORGANIC_CHARGE);
         options["gravity"] = json!(ORGANIC_GRAVITY);
@@ -895,6 +1099,7 @@ pub(crate) fn view_of(
         snapshot,
         overview,
         strategy,
+        group_buses: resolved.group_buses,
         groups: resolved.groups,
         dropped: resolved.dropped,
         signature: resolved.signature,
@@ -1297,6 +1502,7 @@ pub(crate) fn switch(
             snapshot,
             overview: None,
             strategy: resolved.strategy,
+            group_buses: resolved.group_buses,
             groups: resolved.groups,
             dropped: resolved.dropped,
             signature: resolved.signature,
@@ -1350,7 +1556,14 @@ pub(crate) fn answer(
     out.insert("revision".into(), json!(revision));
     out.insert("lensVersion".into(), json!(lens_version));
     out.insert("layoutVersion".into(), json!(snapshot.layout_version));
-    let mut render = json!({"strategy": "layered", "as": if is_lanes(snapshot) { "lanes" } else { "containers" }, "form": "layered"});
+    let form = if is_lanes(snapshot) {
+        "lanes"
+    } else if is_group_buses(snapshot) {
+        "bus"
+    } else {
+        "containers"
+    };
+    let mut render = json!({"strategy": "layered", "as": form, "form": "layered"});
     // The bus options that were set (a default is not echoed).
     if !snapshot.options.bus_style.is_bar() {
         render["busStyle"] = json!(snapshot.options.bus_style);
@@ -1426,7 +1639,12 @@ pub(crate) fn view_answer(
         })
         .collect();
     references.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut render = json!({"strategy": view.strategy.name(), "as": "containers", "form": "pack"});
+    let form = if view.group_buses {
+        "bus"
+    } else {
+        "containers"
+    };
+    let mut render = json!({"strategy": view.strategy.name(), "as": form, "form": "pack"});
     if view.strategy == Strategy::Organic {
         render["inside"] = json!("organic");
     }
@@ -1533,6 +1751,7 @@ pub(crate) fn lens_response(v: &Value) -> Value {
             let view = LensView {
                 overview: None,
                 strategy: Strategy::Layered,
+                group_buses: is_group_buses(&snapshot),
                 lens_version: 1,
                 source_revision: snapshot.revision,
                 signature: 0,
