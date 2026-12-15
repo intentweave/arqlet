@@ -1395,6 +1395,9 @@ fn undrawn_routes(snapshot: &Snapshot, engine_choice_fits: bool) -> bool {
         && (keeps_routes(snapshot) || !engine_choice_fits)
         // Edge and port labels are placed beside the routes, clear of all of them.
         && options.port_labels.is_empty()
+        && !options
+            .edge_labels
+            .contains_key(arqlet_model::AGGREGATE_LABEL_KEY)
         && !snapshot
             .graph
             .edges

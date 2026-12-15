@@ -827,10 +827,22 @@ fn omitted_labels(snapshot: &Snapshot) -> Vec<String> {
         .map(|p| p.id.as_str())
         .collect();
     let mut asked: Vec<(&str, &str)> = Vec::new();
+    let aggregate = snapshot.aggregate_labels();
     for id in options.edge_labels.keys() {
         if routes.contains(id.as_str()) {
-            asked.push(("edge", id));
+            let kind = if aggregate.contains_key(id) {
+                "aggregate"
+            } else {
+                "edge"
+            };
+            asked.push((kind, id));
         }
+    }
+    for id in aggregate
+        .keys()
+        .filter(|id| !options.edge_labels.contains_key(*id))
+    {
+        asked.push(("aggregate", id));
     }
     for bus in &snapshot.graph.buses {
         if bus.label.is_some() && options.edge_labels.contains_key(&format!("bus:{}", bus.id)) {

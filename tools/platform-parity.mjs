@@ -140,6 +140,7 @@ const requests = [
   // Edge labels beyond the layered import (#714): the scene's omitted labels, and the overview's label boxes.
   ['import edgeLabels dense', {op: 'import', graph: labelled, limit: 200, options: {edgeLabels: labelledSpecs}}],
   ['import block diagram (text, anchors, declared ports)', {op: 'import', graph: block, limit: 40, options: blockOptions}],
+  ['lens aggregate count labels', {op: 'lens', graph: graph('examples/lens/people.json'), lens: {grouping: [{by: {container: 'target', relation: 'worksAt'}}, {by: {container: 'target', relation: 'award'}}], render: {strategy: 'layered', as: 'containers', edgeLabels: {'aggregate:count': {text: '', width: 56, height: 16}}}}}],
   ['overview edgeLabels', {op: 'overview', graph: labelled, options: {communities: 0, gap: 80, edgeLabels: labelledSpecs}}],
   ['elkLayout', {op: 'elkLayout', graph: elk}],
   ['elkLayout refined', {op: 'elkLayout', graph: elk, refine: true}],

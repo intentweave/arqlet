@@ -106,6 +106,8 @@ struct Definition {
     /// `render.busStyle` and `render.trunks` as given: when either is present the lens's buses are drawn (those of the graph that
     /// keep an edge among the members), with these layout options.
     bus: Option<Map<String, Value>>,
+    /// `render.edgeLabels` (provisional, #714): the labels of the edges as the layered `edgeLabels` option, checked.
+    labels: Option<Value>,
 }
 
 /// The id of the transient memberships dimension a lanes lens draws (ADR 0022); the lens view's graph has it, the source never.
@@ -139,12 +141,11 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
     let render = map.get("render").and_then(Value::as_object).ok_or(
         "The lens has no render: the lens operation draws a lens with render {strategy, as}",
     )?;
-    if let Some(key) = render
-        .keys()
-        .find(|k| !["strategy", "as"].contains(&k.as_str()) && !BUS_KEYS.contains(&k.as_str()))
-    {
+    if let Some(key) = render.keys().find(|k| {
+        !["strategy", "as", "edgeLabels"].contains(&k.as_str()) && !BUS_KEYS.contains(&k.as_str())
+    }) {
         return Err(format!(
-            "The lens render has the key {key}; it is {{strategy, as, busStyle?, trunks?}}"
+            "The lens render has the key {key}; it is {{strategy, as, busStyle?, trunks?, edgeLabels?}}"
         ));
     }
     let strategy = render
@@ -175,6 +176,31 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
         "organic" => Strategy::Organic,
         _ => Strategy::Pack,
     };
+    let mut labels = None;
+    if let Some(value) = render.get("edgeLabels").filter(|v| !v.is_null()) {
+        if strategy != Strategy::Layered {
+            return Err(format!(
+                "The lens render has the key edgeLabels with strategy {}; edge labels are placed on the routes of the layered rendering only",
+                strategy.name()
+            ));
+        }
+        let specs: BTreeMap<String, arqlet_model::LabelSpec> =
+            serde_json::from_value(value.clone()).map_err(|e| {
+                format!(
+                    "The lens render.edgeLabels must map edge ids to {{text, width, height}}: {e}"
+                )
+            })?;
+        if let Some((id, _)) = specs.iter().find(|(_, s)| {
+            ![s.width, s.height]
+                .iter()
+                .all(|v| v.is_finite() && *v > 0. && *v <= 10000.)
+        }) {
+            return Err(format!(
+                "The lens render.edgeLabels: the label of {id} must be a size above 0 and at most 10000"
+            ));
+        }
+        labels = Some(value.clone());
+    }
     let mut bus = None;
     if let Some(key) = render.keys().find(|k| BUS_KEYS.contains(&k.as_str())) {
         if strategy != Strategy::Layered {
@@ -309,6 +335,7 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
         lanes,
         strategy,
         bus,
+        labels,
     })
 }
 
@@ -325,6 +352,8 @@ pub(crate) struct Resolved {
     pub strategy: Strategy,
     /// The bus options of the layered rendering (`render.busStyle`, `render.trunks`), when the request has one.
     pub bus: Option<Map<String, Value>>,
+    /// `render.edgeLabels` of the layered rendering (provisional, #714), when the request has one.
+    pub labels: Option<Value>,
     /// What the pack and organic renderings read: the members and their edges, and the places of each member as paths of the
     /// group steps (the overview's `groups`). The same places `with_group_references` makes the derived graph from.
     pub pack: Option<Pack>,
@@ -568,6 +597,10 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         derived.memberships
     );
     // What differs from a layered lens without buses is part of the signature; a layered lens without it signs as before.
+    let text = match &definition.labels {
+        Some(labels) => format!("{text}{labels}"),
+        None => text,
+    };
     let text = match (definition.strategy, &definition.bus) {
         (Strategy::Layered, None) => text,
         // The buses drawn (kept edges and taps) are part of what is drawn: a change of a bus alone is a changed lens.
@@ -584,6 +617,7 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         lanes: definition.lanes,
         strategy: definition.strategy,
         bus: definition.bus,
+        labels: definition.labels,
         pack,
         threads: 1,
     })
@@ -744,8 +778,11 @@ impl LensView {
     }
 }
 
-fn import_options(lanes: bool, bus: Option<&Map<String, Value>>) -> Value {
+fn import_options(lanes: bool, bus: Option<&Map<String, Value>>, labels: Option<&Value>) -> Value {
     let mut options = json!({"liftEdges": true, "liftEdgesFrom": 0, "levelOfDetail": {}});
+    if let Some(labels) = labels {
+        options["edgeLabels"] = labels.clone();
+    }
     for (key, value) in bus.into_iter().flatten() {
         options[key] = value.clone();
     }
@@ -774,7 +811,11 @@ fn lay_out(resolved: &Resolved) -> Result<Snapshot, String> {
 /// `lay_out` with pins (box id to its place relative to its parent) held by the arrangement.
 fn lay_out_with(resolved: &Resolved, pins: Option<Map<String, Value>>) -> Result<Snapshot, String> {
     let limit = resolved.derived.nodes.len() as u64;
-    let mut options = import_options(resolved.lanes, resolved.bus.as_ref());
+    let mut options = import_options(
+        resolved.lanes,
+        resolved.bus.as_ref(),
+        resolved.labels.as_ref(),
+    );
     if let Some(pins) = pins.filter(|p| !p.is_empty()) {
         options["pins"] = Value::Object(pins);
         options["pinsInSinglePass"] = json!(true);
@@ -797,7 +838,7 @@ fn placeholder() -> Result<Snapshot, String> {
     match handle(Request::Import {
         graph: Box::new(graph),
         limit: 1,
-        options: Some(import_options(false, None)),
+        options: Some(import_options(false, None, None)),
     }) {
         Response::Snapshot(s) => Ok(*s),
         Response::Error(e) => Err(e),
