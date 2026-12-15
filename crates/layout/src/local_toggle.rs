@@ -479,7 +479,7 @@ pub(crate) fn applies(
         .collect();
     if options.fixed_blocks
         || options.bundling != arqlet_model::Bundling::None
-        || !options.pins.is_empty()
+        || (!options.pins.is_empty() || !options.focus_places.is_empty())
         || !options.layer_hints.is_empty()
         || !graph.buses.is_empty()
         || options.trunks != arqlet_model::Trunks::Off

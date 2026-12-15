@@ -10,10 +10,10 @@ use crate::toggle_carry::{insert_report, report_of};
 use crate::{configure_snapshot, import_graph_with};
 use arqlet_model::{Graph, LayoutOptions, Point, Snapshot};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// A request that names `focusSet` as an empty list is refused (an empty set draws nothing close together).
-pub(crate) fn check_patch(patch: &Value) -> Result<(), String> {
+/// An import that names `focusSet` as an empty list is refused (a `configure` takes `[]` or null as "clear the set").
+pub(crate) fn check_import(patch: &Value) -> Result<(), String> {
     match patch.get("focusSet") {
         Some(Value::Array(a)) if a.is_empty() => {
             Err("focusSet is empty: name at least one node".into())
@@ -22,36 +22,81 @@ pub(crate) fn check_patch(patch: &Value) -> Result<(), String> {
     }
 }
 
-/// Lays the set of `options.focus_set` out alone and pins its members at the places that gives (those already pinned stay).
-/// Does nothing without a set. `graph` is the graph the layout will see.
-pub(crate) fn apply(graph: &Graph, options: &mut LayoutOptions) -> Result<(), String> {
+/// The options without what a focus set derives or the host edits alone: a change in the rest changes the layout.
+fn layout_part(o: &LayoutOptions) -> LayoutOptions {
+    let mut o = o.clone();
+    o.focus_set.clear();
+    o.focus_places.clear();
+    o.pins.clear();
+    o.geometry_revisions.clear();
+    o.config_id = None;
+    o
+}
+
+pub(crate) fn layout_changed(before: &LayoutOptions, now: &LayoutOptions) -> bool {
+    layout_part(before) != layout_part(now)
+}
+
+/// Sets `options.focus_places` for `options.focus_set` (cleared without a set). `graph` is the view the layout sees, `source`
+/// the graph it comes from (an id is unknown only when neither has it); a member the view does not show (selected out, or inside
+/// a collapsed container) or that stands inside a container gets no place (the scene represents it by its container).
+///
+/// The rule for the places: the members are laid out alone (the edges between them), with these fixed: a member the host pinned
+/// stays at the host's pin (the host's pin wins over the focus place at layout, too), and, when the set changed but the layout
+/// options did not (`before`: the snapshot it continues), the members that were in the set stay where `before` drew them (a drag
+/// or a direction change since then counts). Other changes of the layout options lay the set out afresh.
+pub(crate) fn apply(
+    graph: &Graph,
+    source: Option<&Graph>,
+    before: Option<&Snapshot>,
+    options: &mut LayoutOptions,
+) -> Result<(), String> {
+    options.focus_places.clear();
     if options.focus_set.is_empty() {
         return Ok(());
     }
-    let set: BTreeSet<&str> = options.focus_set.iter().map(String::as_str).collect();
+    let known = source.unwrap_or(graph);
+    let mut shown: BTreeSet<&str> = BTreeSet::new();
     for id in &options.focus_set {
-        match graph.nodes.iter().find(|n| n.id == *id) {
-            None => return Err(format!("focusSet names an unknown node: {id}")),
-            Some(n) if n.parent_id.is_some() => {
-                return Err(format!(
-                    "focusSet names a node inside a container: {id} (only top-level nodes)"
-                ))
+        if !known.nodes.iter().any(|n| n.id == *id) && !graph.nodes.iter().any(|n| n.id == *id) {
+            return Err(format!("focusSet names an unknown node: {id}"));
+        }
+        if let Some(n) = graph.nodes.iter().find(|n| n.id == *id) {
+            if n.parent_id.is_none() {
+                shown.insert(id.as_str());
             }
-            Some(_) => {}
+        }
+    }
+    if shown.is_empty() {
+        return Ok(());
+    }
+    let mut fixed: BTreeMap<String, Point> = BTreeMap::new();
+    if let Some(before) = before {
+        if layout_part(&before.options) == layout_part(options) {
+            for id in &before.options.focus_set {
+                if let (true, Some(b)) = (shown.contains(id.as_str()), before.boxes.get(id)) {
+                    fixed.insert(id.clone(), Point { x: b.x, y: b.y });
+                }
+            }
+        }
+    }
+    for id in &shown {
+        if let Some(at) = options.pins.get(*id) {
+            fixed.insert((*id).to_string(), at.clone());
         }
     }
     let mut alone = graph.clone();
-    alone.nodes.retain(|n| set.contains(n.id.as_str()));
+    alone.nodes.retain(|n| shown.contains(n.id.as_str()));
     alone.edges.retain(|e| {
-        set.contains(e.source.as_str()) && e.target.as_deref().is_some_and(|t| set.contains(t))
+        shown.contains(e.source.as_str()) && e.target.as_deref().is_some_and(|t| shown.contains(t))
     });
     alone.buses.clear();
     let mut own = options.clone();
     own.focus_set.clear();
-    own.pins.retain(|id, _| set.contains(id.as_str()));
-    let laid = import_graph_with(alone, set.len(), &own)?;
+    own.pins = fixed;
+    let laid = import_graph_with(alone, shown.len(), &own)?;
     for (id, (x, y)) in places(&laid)? {
-        options.pins.insert(id, Point { x, y });
+        options.focus_places.insert(id, Point { x, y });
     }
     Ok(())
 }

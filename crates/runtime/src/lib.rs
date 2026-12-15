@@ -167,7 +167,7 @@ pub(crate) fn check_hidden_keys(options: &serde_json::Value) -> Result<(), Strin
 /// The layout options of a JSON object of overrides over the defaults. Used by the import operation and the bench tool.
 pub fn options_from_patch(patch: &serde_json::Value) -> Result<LayoutOptions, String> {
     check_hidden_keys(patch)?;
-    focus::check_patch(patch)?;
+    focus::check_import(patch)?;
     let mut merged = serde_json::to_value(LayoutOptions::default()).map_err(|e| e.to_string())?;
     for (key, value) in patch.as_object().ok_or("Options must be an object")? {
         merged[key] = value.clone();
@@ -1551,7 +1551,7 @@ pub fn import_graph_counted(
         options
     } else {
         focused = options.clone();
-        focus::apply(&graph, &mut focused)?;
+        focus::apply(&graph, None, None, &mut focused)?;
         &focused
     };
     let (mut snapshot, counters) = layout_prepared(prepare_import(graph, limit, options)?)?;
@@ -3269,6 +3269,7 @@ fn local_toggle_auto_attempts(canonical: &Graph, view: &Graph, options: &LayoutO
         || options.hub_refs.is_some()
         || options.bundling != arqlet_model::Bundling::None
         || !options.pins.is_empty()
+        || !options.focus_places.is_empty()
         || options.fixed_blocks
     {
         return false;
@@ -4204,7 +4205,6 @@ pub fn configure_snapshot(
         return recompute_with(snapshot, &options);
     }
     check_hidden_keys(patch)?;
-    focus::check_patch(patch)?;
     // Any option change outside a config set makes the options custom: the preset identity no longer holds.
     options.config_id = None;
     if let Some(name) = patch.get("preset").and_then(|p| p.as_str()) {
@@ -4215,6 +4215,11 @@ pub fn configure_snapshot(
     let mut merged = serde_json::to_value(&options).map_err(|e| e.to_string())?;
     for (key, value) in patch.as_object().ok_or("Options must be an object")? {
         if key == "preset" {
+            continue;
+        }
+        // Provisional (#843): `focusSet: null` (or `[]`) clears the set.
+        if key == "focusSet" && value.is_null() {
+            merged[key] = serde_json::json!([]);
             continue;
         }
         if key == "containerSizing" {
@@ -4262,8 +4267,16 @@ pub fn configure_snapshot(
             .unwrap_or(&snapshot.graph)
             .memberships,
     );
-    if options.focus_set != snapshot.options.focus_set {
-        focus::apply(&snapshot.graph, &mut options)?;
+    // Provisional (#843): the places of a focus set follow the set and every change of the layout options.
+    if options.focus_set != snapshot.options.focus_set
+        || (!options.focus_set.is_empty() && focus::layout_changed(&snapshot.options, &options))
+    {
+        focus::apply(
+            &snapshot.graph,
+            snapshot.source_graph.as_deref(),
+            Some(snapshot),
+            &mut options,
+        )?;
     }
     validate_pins(&snapshot.graph, &options.pins)?;
     validate_order_hints(&snapshot.graph, &options.order_hints)?;

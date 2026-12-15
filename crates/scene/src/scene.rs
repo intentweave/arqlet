@@ -457,6 +457,29 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
         .map(|c| c.edge_id.as_str())
         .collect();
 
+    // Provisional (#843): the nodes a focus set leaves unfaded: its members and their ancestors that the scene shows (a member
+    // inside a collapsed container is represented by that container). When none of the members is represented (a lens or an
+    // overview with ids of its own), nothing is faded.
+    let unfaded: Option<BTreeSet<&str>> = (!snapshot.options.focus_set.is_empty())
+        .then(|| {
+            let parent: BTreeMap<&str, Option<&str>> = source
+                .nodes
+                .iter()
+                .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+                .collect();
+            let mut keep = BTreeSet::new();
+            for member in &snapshot.options.focus_set {
+                let mut at = Some(member.as_str());
+                while let Some(id) = at {
+                    if by_id.contains_key(id) {
+                        keep.insert(id);
+                    }
+                    at = parent.get(id).copied().flatten();
+                }
+            }
+            keep
+        })
+        .filter(|keep| !keep.is_empty());
     let mut positions: BTreeMap<&str, Rect> = BTreeMap::new();
     let mut nodes = Vec::with_capacity(graph.nodes.len());
     for node in &graph.nodes {
@@ -475,8 +498,9 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
             aggregate: aggregates.contains(node.id.as_str()),
             collapsed: closed.contains(node.id.as_str()),
             invalid: invalid.contains(node.id.as_str()),
-            faded: !snapshot.options.focus_set.is_empty()
-                && !snapshot.options.focus_set.contains(&node.id),
+            faded: unfaded
+                .as_ref()
+                .is_some_and(|u| !u.contains(node.id.as_str())),
             rows,
             child_count: None,
             hidden_count: None,
