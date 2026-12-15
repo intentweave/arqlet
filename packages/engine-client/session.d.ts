@@ -158,6 +158,13 @@ export interface DemandInit {
   round?: number;
 }
 
+/**
+ * Provisional (#605, ADR 0048 stage 2): the form a session holds its whole graph in. `flat` (the default, never named in an answer)
+ * is the engine's own lists; `compact` holds a bounded, deferred import (`layout: 'defer'`, `limit` below the graph's size) as interned
+ * columns and serves `memory` only: any other operation answers `{ok: false, error: 'graphForm', op, graphForm: 'compact', message}`.
+ */
+export type GraphForm = 'flat' | 'compact';
+
 /** Provisional (ADR 0023, R7): what a session holds, in estimated heap bytes per part. */
 export interface SessionMemory {
   ok: true;
@@ -166,6 +173,11 @@ export interface SessionMemory {
   total: number;
   nodes: number;
   perNode: number;
+  /** Provisional (#605): `'compact'` while the session holds its whole graph as the compact base; absent for the flat form. */
+  graphForm?: 'compact';
+  /** Provisional (#605): the form was asked for and the session holds the flat form, with the reason (`unbounded`, `layoutNow`, `tooManyKinds`, `tooLarge`, `shapeGeometry`). */
+  graphFormRequested?: 'compact';
+  graphFormReason?: 'unbounded' | 'layoutNow' | 'tooManyKinds' | 'tooLarge' | 'shapeGeometry';
   /**
    * Provisional (#766): `total` by what the bytes hold, beside `parts` (not in it). The eleven figures add up to `total` to the
    * byte. `ids`: the id strings of nodes and edges; `idCopies`: `parentId`, `source` and `target`, which name another element by a
@@ -835,6 +847,8 @@ export interface OpenScopeInit extends ScopeInit {
   options?: Record<string, unknown>;
   layout?: 'defer';
   scene?: false;
+  /** Provisional (#605): the form the session's whole graph is held in (a scope session holds its members flat whatever is asked; `memory` says so). */
+  graphForm?: GraphForm;
   /** Provisional (ADR 0043 step 6d): a one-hop expansion at a hub over `above` new members answers the first `page` of them, with `page.next`. On by default (above 500, page 250); `false` turns it off. */
   autoPage?: boolean | {above?: number; page?: number};
   /**
@@ -1029,7 +1043,7 @@ export interface Session {
    * leaves the first layout for the first request that needs the drawing (`scene`, `columns`, `export`, a view operation,
    * `layout`); `'now'` lays out whatever the session's `layoutMode`.
    */
-  import(graph: Graph, init?: {limit?: number; options?: Record<string, unknown>; layout?: 'defer' | 'now'}): Promise<SessionResult>;
+  import(graph: Graph, init?: {limit?: number; options?: Record<string, unknown>; layout?: 'defer' | 'now'; graphForm?: GraphForm}): Promise<SessionResult>;
   /** Drops the snapshot; changes still under way resolve as stale. */
   /**
    * Provisional: continues from `snapshot` (made by the host), after the changes queued before; with `reset` (another
@@ -1192,6 +1206,13 @@ export interface Session {
    * carry the new `row`; a change also `from`, the hash the base held; a remove carries the base's hash.
    */
   diffRows(init: RowPageRequest & {base: {rows: RowKey[]; hashVersion: 1} | null}): Promise<RowPage<RowDiff> | {ok: false; error?: string}>;
+  /**
+   * Provisional (#588, ADR 0045 S2): the `rows` of `diffRows` (all pages, in order) as the body of a `change` that takes this session,
+   * which holds the base the rows were made against, to the head: new rows are added, changed ones changed in place, removed ones
+   * removed, and the properties set, and unset where the new row lacks a key the session has. Read only; one diff is one change.
+   * Refused: a row that is not a diff row, an id twice, a changed node with `apex` or `points`.
+   */
+  rowsToChange(init: {rows: RowDiff[]}): Promise<{ok: true; hashVersion: 1; revision: number; contentRevision: number; change: RowsChange} | {ok: false; error?: string}>;
   /**
    * Provisional (#588, ADR 0045 I1 and I3): the build buffer of a resident session, a bulk load in batches that ends in the first
    * revision, as `import` of the same graph (nodes and edges in id order) makes it. While it is open, every other request is refused,
@@ -1685,4 +1706,6 @@ export type RowDiff =
   | (RowExport & {op: 'add'})
   | (RowExport & {op: 'change'; from: string})
   | (RowKey & {op: 'remove'});
+/** Provisional (#588): the body of a `change` that `rowsToChange` makes (without `op`); both parts are left out when empty. */
+export interface RowsChange {patch?: Record<string, unknown>; payload?: {set?: Record<string, unknown>; unset?: Record<string, unknown>}}
 export interface RowPage<R> {ok: true; hashVersion: 1; revision: number; contentRevision: number; rows: R[]; next: string | null}

@@ -476,6 +476,20 @@ pub(crate) fn refuse_deferred_import(input: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Provisional (#605): `graphForm` on an `import` through `dispatch` is refused (a form is held by a session; a stateless request
+/// answers with a snapshot, which is the same in both forms). The value is checked first, as a session checks it.
+pub(crate) fn refuse_graph_form(input: &str) -> Result<(), String> {
+    if input.contains("\"graphForm\"")
+        && peek_field(input, "op").as_ref().and_then(Value::as_str) == Some("import")
+    {
+        if let Some(form) = peek_field(input, "graphForm") {
+            crate::graph_form::GraphForm::of_request(&serde_json::json!({"graphForm": form}))?;
+            return Err("import: graphForm needs a resident session (a request through dispatch holds no graph)".into());
+        }
+    }
+    Ok(())
+}
+
 fn body_of(v: &Value) -> Map<String, Value> {
     let mut body = v.as_object().cloned().unwrap_or_default();
     body.remove("op");
@@ -993,7 +1007,7 @@ impl Request {
                 return Ok(Request::Diff { body: body() });
             }
             Some(
-                op @ ("payload" | "change" | "batch" | "build" | "changesSince" | "exportRows" | "diffRows" | "content" | "memory" | "release" | "layout"
+                op @ ("payload" | "change" | "batch" | "build" | "changesSince" | "exportRows" | "diffRows" | "rowsToChange" | "content" | "memory" | "release" | "layout"
                 | "layoutMode" | "index"),
             ) => {
                 return Err(format!(

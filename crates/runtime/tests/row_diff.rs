@@ -451,3 +451,105 @@ fn a_cursor_does_not_outlive_its_graph() {
     let page = ok(s.run_value(&json!({"op": "exportRows", "limit": 2})));
     ok(s.run_value(&json!({"op": "exportRows", "cursor": page["next"]})));
 }
+
+/// Revision C: the container `pkg` goes with everything below it and its edges, except `c`, which moves to the top; `\u{e9}`
+/// changes kind and gets a property, `a`'s properties go with it, and one edge is left.
+fn revision_c() -> Value {
+    let mut c = revision_a();
+    let nodes = c["graph"]["nodes"].as_array_mut().unwrap();
+    nodes.retain(|n| !matches!(n["id"].as_str().unwrap(), "pkg" | "a" | "b" | "s"));
+    nodes.iter_mut().find(|n| n["id"] == "c").unwrap()["parentId"] = json!(null);
+    nodes.iter_mut().find(|n| n["id"] == "\u{e9}").unwrap()["kind"] = json!("class");
+    c["graph"]["edges"] = json!([edge("par2", "c", "c")]);
+    c["payload"] = json!({"nodes": {"\u{e9}": {"name": "caf\u{e9}", "extra": [1, 2]}, "c": {"owner": "bob"}},
+        "edges": {"par2": {"note": "second"}}});
+    c
+}
+
+/// The change `rowsToChange` makes from the diff of `head` against `base`, applied to a session of `base`, must leave the session
+/// the import of `head` gives: the expected answer is the import (`exportRows`, `content`), not the converter.
+fn apply_rows_as_change(base: &Value, head: &Value, limit: u64) {
+    let mut old = session(base);
+    let mut new = session(head);
+    let held = base_of(&oracle(&[base]));
+    let rows = pages(&mut new, "diffRows", limit, json!({"base": held}));
+    let converted = ok(old.run_value(&json!({"op": "rowsToChange", "rows": rows})));
+    assert_eq!(converted["hashVersion"], 1);
+    let mut request = converted["change"].clone();
+    request["op"] = json!("change");
+    request["layout"] = json!("defer");
+    ok(old.run_value(&request));
+    let all = json!({"limit": 10000});
+    assert_eq!(
+        keyed(&pages(&mut old, "exportRows", 100, all.clone())),
+        keyed(&pages(&mut new, "exportRows", 100, all.clone()))
+    );
+    for part in ["nodes", "edges"] {
+        assert_eq!(
+            old.run_value(&json!({"op": "content"}))[part],
+            new.run_value(&json!({"op": "content"}))[part],
+            "{part}, limit {limit}"
+        );
+    }
+    // the rows now agree with the new revision's: the diff against them is empty
+    let after = pages(&mut old, "exportRows", 100, json!({}));
+    let rest = pages(
+        &mut new,
+        "diffRows",
+        100,
+        json!({"base": base_of(&keyed(&after))}),
+    );
+    assert!(rest.is_empty(), "{rest:?}");
+}
+
+#[test]
+fn rows_to_change_takes_the_base_session_to_the_head() {
+    let (a, b, c) = (revision_a(), revision_b(), revision_c());
+    for limit in [1, 4, 100] {
+        apply_rows_as_change(&a, &b, limit);
+        apply_rows_as_change(&a, &c, limit);
+        apply_rows_as_change(&c, &a, limit);
+    }
+}
+
+#[test]
+fn rows_to_change_refusals() {
+    let mut s = session(&revision_a());
+    let row = |op: &str, kind: &str, id: &str, extra: Value| {
+        let mut r = json!({"op": op, "kind": kind, "id": id});
+        for (k, v) in extra.as_object().unwrap() {
+            r[k] = v.clone();
+        }
+        r
+    };
+    refused(s.run_value(&json!({"op": "rowsToChange"})), "needs `rows`");
+    for (rows, needle) in [
+        (json!([{"op": "add", "kind": "node"}]), "op, kind and id"),
+        (json!([row("drop", "node", "x", json!({}))]), "unknown row"),
+        (json!([row("add", "node", "x", json!({}))]), "has no row"),
+        (
+            json!([
+                row("remove", "node", "x", json!({})),
+                row("remove", "node", "x", json!({}))
+            ]),
+            "duplicate row",
+        ),
+        (
+            json!([row(
+                "change",
+                "node",
+                "a",
+                json!({"row": {"id": "a", "kind": "fn", "label": "a", "apex": "left"}})
+            )]),
+            "apex and points",
+        ),
+    ] {
+        refused(
+            s.run_value(&json!({"op": "rowsToChange", "rows": rows})),
+            needle,
+        );
+    }
+    // an empty diff is an empty change
+    let empty = ok(s.run_value(&json!({"op": "rowsToChange", "rows": []})));
+    assert_eq!(empty["change"], json!({}));
+}

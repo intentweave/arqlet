@@ -68,6 +68,14 @@ pub fn graph(g: &Graph) -> usize {
     graph_beside(g, None)
 }
 
+/// Provisional (#605, PR 5): the heap of the compact base of a whole graph: its columns (`records`: they replace the node and edge
+/// records and their strings) and the small rest of the graph (ports, buses, memberships).
+pub fn compact_whole_split(c: &arqlet_model::compact::CompactWhole) -> Split {
+    let mut s = graph_split_beside(c.rest(), None);
+    s.records += c.heap_bytes();
+    s
+}
+
 /// The heap of a chunked whole graph (#521): its small fields, its chunks (a chunk is allocated for `NODE_CHUNK` or `EDGE_CHUNK` entries) and every string in
 /// them, and the flat form when it has been made. Chunks that another revision shares are counted here as well.
 pub fn source_graph(g: &arqlet_model::SourceGraph) -> usize {

@@ -107,6 +107,8 @@ mod force_directed;
 mod geometry_update;
 #[path = "graph_diff.rs"]
 mod graph_diff;
+#[path = "graph_form.rs"]
+mod graph_form;
 #[path = "graph_patch.rs"]
 mod graph_patch;
 #[path = "graph_roundtrip.rs"]
@@ -137,6 +139,8 @@ mod lens_expression;
 mod lens_fields;
 #[path = "lens_render.rs"]
 mod lens_render;
+#[path = "lens_renderings.rs"]
+mod lens_renderings;
 #[path = "lens_subgraph.rs"]
 mod lens_subgraph;
 #[path = "lens_views.rs"]

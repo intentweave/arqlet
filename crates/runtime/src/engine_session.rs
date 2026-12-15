@@ -116,6 +116,10 @@ pub struct EngineSession {
     refuse_layout: bool,
     /// Provisional (#294): the session mode `layoutMode: "onDemand"`: patches defer unless a request says `layout: "now"`.
     on_demand: bool,
+    /// Provisional (#605, ADR 0048 stage 2, PR 5): the `graphForm` the last import asked for, and why the session holds the flat form
+    /// when it asked for `compact` (see `crate::graph_form`). Not part of any answer but `memory`.
+    form_requested: crate::graph_form::GraphForm,
+    form_reason: Option<&'static str>,
     /// Provisional (#318): the query store's index, kept while the source graph and the content stay as they are; see
     /// `crate::query::QueryCache`. Dropped by every request that is not known to leave both alone.
     query_cache: crate::query::QueryCache,
@@ -1240,7 +1244,7 @@ impl EngineSession {
     /// the time of the builds and not for the read itself, and answers it with `run_shared` after. A property index a query
     /// builds for its own use is not made here (it depends on the query); such a read still takes the exclusive way.
     pub fn prepare_read(&mut self, input: &str) {
-        if !self.shared_allowed(input) {
+        if self.holds_compact() || !self.shared_allowed(input) {
             return;
         }
         let Some(snapshot) = self.snapshot.as_ref() else {
@@ -1268,6 +1272,9 @@ impl EngineSession {
     /// wait for every running read and keep the new ones out while it waits. `false` when it built nothing (the store holds
     /// something already, or the read needs nothing of it); `prepare_read` then builds what is missing.
     pub fn prepare_read_shared(&self, input: &str) -> bool {
+        if self.holds_compact() {
+            return false;
+        }
         if !self.shared_allowed(input) {
             return false;
         }
@@ -1287,7 +1294,7 @@ impl EngineSession {
     /// the read needs (the first read after a change builds it, exclusively; the reads after it find it). The caller then
     /// calls `run`. A read changes nothing the next read or the weight of the session could see.
     pub fn run_shared(&self, input: &str) -> Option<String> {
-        if !self.shared_allowed(input) {
+        if self.holds_compact() || !self.shared_allowed(input) {
             return None;
         }
         let snapshot = self.snapshot.as_ref()?;
@@ -1503,6 +1510,13 @@ impl EngineSession {
 
     /// `run` without the timings of a request; `strip_timings` reads the request as if it had no `timings` field.
     fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
+        // Provisional (#605): the text paths below read the whole graph, which a compact session does not hold in a form they read.
+        if self.holds_compact() {
+            let op = crate::protocol::peek_field(input, "op");
+            if let Some(refusal) = self.compact_refusal(op.as_ref().and_then(Value::as_str)) {
+                return refusal.to_string();
+            }
+        }
         // Provisional (#588): the text paths below read a graph or answer a read before `answer` could refuse them.
         if self.build.is_some() {
             let op = crate::protocol::peek_field(input, "op");
@@ -1677,6 +1691,8 @@ impl EngineSession {
             .as_ref()
             .map(std::sync::Arc::downgrade);
         self.partial = load.snapshot.partial.take();
+        self.form_requested = Default::default();
+        self.form_reason = None;
         self.snapshot.set(load.snapshot);
 
         self.lens_view = None;
@@ -1715,9 +1731,10 @@ impl EngineSession {
             layout: Option<Value>,
             bytes: Option<Value>,
         }
-        // An import that names `nextMark` (#250) goes the general way, which takes it out of the request.
+        // An import that names `nextMark` (#250) or `graphForm` (#605) goes the general way, which takes it out of the request.
         if !input.contains("\"import\"")
             || input.contains("\"nextMark\"")
+            || input.contains("\"graphForm\"")
             || !crate::protocol::is_object_text(input)
         {
             return None;
@@ -1761,6 +1778,7 @@ impl EngineSession {
                 self.lens_view = None;
                 self.partial = None;
                 self.add_import_counts(&mut answer);
+                self.hold_graph_form(crate::graph_form::GraphForm::run_default(), defer);
                 answer
             }
             Err(error) => json!({"ok": false, "error": error}),
@@ -1881,6 +1899,9 @@ impl EngineSession {
     }
 
     fn run_value_plain(&mut self, v: &Value) -> Value {
+        if let Some(refusal) = self.compact_refusal(v["op"].as_str()) {
+            return refusal;
+        }
         // Provisional (#513): a write, an import or a load moves the session's revision; the overview's kept results are of the
         // earlier one (the overview reads its own graph, so they would still be right, but nothing is served across a revision).
         if moves_revision(v["op"].as_str(), || v["action"].as_str().map(str::to_owned)) {
@@ -2488,7 +2509,7 @@ impl EngineSession {
         }
         let members = scoped["graph"]["nodes"].as_array().map_or(0, Vec::len);
         let mut import = json!({"op": "import", "graph": scoped["graph"], "limit": members.max(1)});
-        for key in ["options", "layout", "scene", "nextMark"] {
+        for key in ["options", "layout", "scene", "nextMark", "graphForm"] {
             if let Some(value) = v.get(key) {
                 import[key] = value.clone();
             }
@@ -2901,6 +2922,7 @@ impl EngineSession {
         defer: bool,
         next_mark: Option<u64>,
         with_scene: bool,
+        form: crate::graph_form::GraphForm,
     ) -> Result<Value, String> {
         if let Request::Import { graph, .. } = &request {
             if self.import_over_cap(graph).is_some() {
@@ -2920,7 +2942,48 @@ impl EngineSession {
         if let Some(next) = next_mark {
             self.next_mark = self.next_mark.max(next);
         }
+        self.hold_graph_form(form, defer);
         Ok(answer)
+    }
+
+    /// Provisional (#605, PR 5): after an import, moves the whole graph into the compact base when the import asked for `graphForm:
+    /// "compact"` and the session can hold it (a deferred, bounded import: the structure-only session); else the session stays flat and
+    /// says why (`memory`). The tables keyed by the chunks' positions are dropped with the chunks.
+    fn hold_graph_form(&mut self, form: crate::graph_form::GraphForm, deferred: bool) {
+        // Set only here, after the import succeeded: a refused import leaves what the session reported before.
+        self.form_requested = form;
+        self.form_reason = None;
+        if self.form_requested != crate::graph_form::GraphForm::Compact {
+            return;
+        }
+        if !deferred {
+            self.form_reason = Some("layoutNow");
+            return;
+        }
+        let Some(snapshot) = self.snapshot.as_mut() else {
+            return;
+        };
+        match crate::graph_form::compact_snapshot(snapshot) {
+            Ok(()) => {
+                self.graph_ids = None;
+                self.chunk_adj = None;
+                self.weight_rest.set(None);
+            }
+            Err(why) => self.form_reason = Some(why),
+        }
+    }
+
+    /// Provisional (#605, PR 5): whether the session holds its whole graph as the compact base.
+    fn holds_compact(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|s| s.compact_whole.is_some())
+    }
+
+    /// Provisional (#605, PR 5): the refusal of `op` when the session holds the compact base and the operation is not one it serves.
+    fn compact_refusal(&self, op: Option<&str>) -> Option<Value> {
+        (self.holds_compact() && !crate::graph_form::served_on_compact(op))
+            .then(|| crate::graph_form::refusal(op))
     }
 
     fn build_open(op: Option<&str>) -> String {
@@ -3005,7 +3068,13 @@ impl EngineSession {
                     options: v.get("options").cloned(),
                 };
                 self.release_structure();
-                let mut answer = self.import_request(request, defer, None, with_scene)?;
+                let mut answer = self.import_request(
+                    request,
+                    defer,
+                    None,
+                    with_scene,
+                    crate::graph_form::GraphForm::run_default(),
+                )?;
                 if let Some(payload) = build.payload() {
                     let request = json!({"op": "payload", "set": payload});
                     let (_, log) = self.payload_apply(&request)?;
@@ -3038,6 +3107,8 @@ impl EngineSession {
         };
         if op == "exportRows" {
             crate::rows::export_rows(ctx, v)
+        } else if op == "rowsToChange" {
+            crate::rows::rows_to_change(ctx, v)
         } else {
             crate::rows::diff_rows(ctx, v)
         }
@@ -3209,6 +3280,7 @@ impl EngineSession {
                 // Provisional (#350): `layout: "defer"`, or the session mode `onDemand` without `layout: "now"`, leaves the first
                 // layout for the first request that needs the drawing.
                 let defer = self.wants_defer(v)?;
+                let form = crate::graph_form::GraphForm::of_request(v)?;
                 let request = if v["bytes"].as_bool() == Some(true) {
                     // Provisional (ADR 0046, stage 2): the graph is the file beside the request (`run_framed`).
                     let graph = self.framed.graph.take().ok_or(
@@ -3221,17 +3293,22 @@ impl EngineSession {
                         limit,
                         options: v.get("options").cloned(),
                     }
-                } else if v.get("nextMark").is_some() || v.get("layout").is_some() {
+                } else if v.get("nextMark").is_some()
+                    || v.get("layout").is_some()
+                    || v.get("graphForm").is_some()
+                {
                     let mut plain = v.clone();
                     if let Some(map) = plain.as_object_mut() {
                         map.remove("nextMark");
                         map.remove("layout");
+                        map.remove("graphForm");
                     }
                     Request::from_value(&plain)?
                 } else {
                     Request::from_value(v)?
                 };
-                self.import_request(request, defer, next_mark, with_scene)
+                let form = form.unwrap_or_else(crate::graph_form::GraphForm::run_default);
+                self.import_request(request, defer, next_mark, with_scene, form)
             }
             // Provisional (ADR 0023, R1): set, unset or clear properties of nodes and edges, as one change.
             Some("payload") => {
@@ -3262,6 +3339,8 @@ impl EngineSession {
             // Provisional (#592, ADR 0045 I2): the rows of the source graph with content hashes, paged; and the rows that differ
             // from the base the host holds.
             Some(op @ ("exportRows" | "diffRows")) => self.rows_answer(op, v),
+            // Provisional (#588, ADR 0045 S2): the rows of `diffRows` as the body of a `change` for this session.
+            Some("rowsToChange") => self.rows_answer("rowsToChange", v),
             Some("changesSince") => {
                 let since = v["sequence"].as_u64().ok_or("Missing sequence")?;
                 Ok(self.log.since(since))
@@ -3334,6 +3413,8 @@ impl EngineSession {
                     return Err("tooLarge".into());
                 }
                 self.partial = snapshot.partial.take();
+                self.form_requested = Default::default();
+                self.form_reason = None;
                 self.snapshot.set(snapshot);
 
                 self.lens_view = None;
@@ -3560,6 +3641,9 @@ impl EngineSession {
             {
                 total += memory::source_graph_beside(full, shared);
             }
+            if let Some(compact) = &s.compact_whole {
+                total += memory::compact_whole_split(compact).total();
+            }
             if let Some(structure) = &s.structure {
                 let shared = s
                     .source_graph
@@ -3611,6 +3695,13 @@ impl EngineSession {
                 let split = memory::source_graph_split(full, s.source_graph.as_ref());
                 by.add(split);
                 parts.insert("fullGraph".into(), json!(split.total()));
+            }
+            // Provisional (#605, PR 5): the whole graph as the compact base (columns replace the node and edge records and their
+            // strings, so the bytes are `records` of the breakdown).
+            if let Some(compact) = &s.compact_whole {
+                let split = memory::compact_whole_split(compact);
+                by.add(split);
+                parts.insert("compactGraph".into(), json!(split.total()));
             }
             if s.source_graph.is_some() {
                 let split = memory::graph_split_beside(&s.graph, None);
@@ -3729,6 +3820,16 @@ impl EngineSession {
         let total: u64 = parts.values().filter_map(Value::as_u64).sum();
         let mut answer = json!({"ok": true, "estimated": true, "parts": parts, "total": total, "nodes": nodes,
             "perNode": if nodes == 0 { 0 } else { total / nodes as u64 }});
+        // Provisional (#605, PR 5): the form the whole graph is held in, named only when it is not the default; and, when `compact`
+        // was asked for and the session holds the flat form, why.
+        if self.holds_compact() {
+            answer["graphForm"] = json!("compact");
+        } else if self.form_requested == crate::graph_form::GraphForm::Compact {
+            answer["graphFormRequested"] = json!("compact");
+            if let Some(why) = self.form_reason {
+                answer["graphFormReason"] = json!(why);
+            }
+        }
         // Provisional (#766): `total` by what the bytes hold, beside `parts` (not in it), so `parts` and `total` are what they were.
         // `ids`: the id strings of nodes and edges; `idCopies`: `parentId`, `source` and `target`, which name another element by a
         // copy of its id; `kindsAndLabels`; `records`: the node and edge structs; `adjacency`: the parent, container and edge-end
@@ -5555,17 +5656,13 @@ impl EngineSession {
                     view.source_revision
                 ));
             }
+            if view.overview.is_some() {
+                return Err(crate::lens_render::refuse_on(view, "toggle"));
+            }
             let (carry, tolerance) = crate::lens_render::carry_of(v)?;
             let (after, report) = crate::lens_render::toggle(view, &how, carry, tolerance)?;
             view.snapshot = after;
-            return crate::lens_render::answer(
-                &view.snapshot,
-                Some((&view.groups, &view.dropped)),
-                revision,
-                view.lens_version,
-                Some(report),
-                false,
-            );
+            return crate::lens_render::view_answer(view, revision, Some(report), false);
         }
         // A request that names the versions it saw is checked against the open view before anything is resolved, as a toggle is: a
         // switch built on an older view is refused, not diffed against a newer one.
@@ -5584,7 +5681,8 @@ impl EngineSession {
             }
         }
         let def = crate::lens_render::lens_of(v, None)?;
-        let resolved = crate::lens_render::resolve(self.current()?.whole_graph(), &def)?;
+        let mut resolved = crate::lens_render::resolve(self.current()?.whole_graph(), &def)?;
+        resolved.threads = crate::lens_render::threads_of(v);
         let (carry, tolerance) = crate::lens_render::carry_of(v)?;
         let unchanged = self
             .lens_view
@@ -5629,14 +5727,7 @@ impl EngineSession {
             report = made;
         }
         let view = self.lens_view.as_ref().ok_or("No lens view")?;
-        crate::lens_render::answer(
-            &view.snapshot,
-            Some((&view.groups, &view.dropped)),
-            revision,
-            view.lens_version,
-            report,
-            false,
-        )
+        crate::lens_render::view_answer(view, revision, report, false)
     }
 
     fn current(&self) -> Result<&Snapshot, String> {
@@ -5789,6 +5880,7 @@ fn reads_only(op: Option<&str>) -> bool {
                 | "content"
                 | "exportRows"
                 | "diffRows"
+                | "rowsToChange"
                 | "memory"
                 | "export"
                 | "intent"
