@@ -35,6 +35,8 @@ mod deep_tree;
 #[path = "port_forwards.rs"]
 mod port_forwards;
 
+#[path = "box_details.rs"]
+mod box_details;
 #[path = "community_algorithm.rs"]
 mod community_algorithm;
 #[path = "community_groups.rs"]
@@ -339,6 +341,8 @@ mod single_pass_reversed;
 mod source_delivery;
 #[path = "source_reads.rs"]
 mod source_reads;
+#[path = "sparse_repair_grid.rs"]
+mod sparse_repair_grid;
 #[path = "sparse_stress.rs"]
 mod sparse_stress;
 #[path = "stable_order.rs"]

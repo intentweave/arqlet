@@ -791,18 +791,29 @@ fn session(file: &str) {
     // other two: a kept index shows from the second request on), prints the wall time of each and the `memory` after them.
     if std::env::var("STEPS").is_ok_and(|s| s == "query") {
         let queries = [
-            ("count", json!({"query": "MATCH (n) RETURN count(n) AS n"})),
+            (
+                "count",
+                json!({"op": "query", "query": "MATCH (n) RETURN count(n) AS n"}),
+            ),
             (
                 "kind-count",
-                json!({"query": "MATCH ()-[e]->() RETURN e.kind AS k, count(*) AS c ORDER BY k LIMIT 5"}),
+                json!({"op": "query", "query": "MATCH ()-[e]->() RETURN e.kind AS k, count(*) AS c ORDER BY k LIMIT 5"}),
             ),
             (
                 "one-hop",
-                json!({"query": "MATCH (a {id: $id})-[e]->(b) RETURN e.kind, b.id LIMIT 20", "params": {"id": anchor}}),
+                json!({"op": "query", "query": "MATCH (a {id: $id})-[e]->(b) RETURN e.kind, b.id LIMIT 20", "params": {"id": anchor}}),
             ),
+            (
+                "find",
+                json!({"op": "find", "query": "member1", "limit": 20}),
+            ),
+            (
+                "neighbourhood",
+                json!({"op": "neighbourhood", "nodeId": anchor, "hops": 2}),
+            ),
+            ("details", json!({"op": "details", "nodeId": anchor})),
         ];
-        for (name, mut q) in queries {
-            q["op"] = json!("query");
+        for (name, q) in queries {
             let text = q.to_string();
             let mut times = Vec::new();
             for _ in 0..3 {

@@ -167,6 +167,15 @@ for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus l
   requests.push([`incremental patch, ${name}`, {op: 'patch', snapshot: base, expectedRevision: base.revision, expectedLayoutVersion: base.layoutVersion,
     patch: {nodes: full.graph.nodes.filter(n => added.has(n.id)), edges: full.graph.edges.filter(touches)}}]);
 }
+// Details inside a box (#725, `measure` with `nodeText`): a snapshot whose boxes were sized by several lines of text, and its scene.
+{
+  const imported = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: block, limit: 40}), maxBuffer: 1 << 30}).toString());
+  const measured = {op: 'measure', snapshot: imported.snapshot, expectedRevision: imported.snapshot.revision, expectedLayoutVersion: imported.snapshot.layoutVersion,
+    nodeText: {a: {text: 'years: 1815-1852\nfield: mathematics\nnote: first programmer', width: 160, height: 53}}};
+  requests.push(['measure nodeText (details in a box)', measured]);
+  const sized = JSON.parse(execFileSync(native, {input: JSON.stringify(measured), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push(['scene of a box sized by text', {op: 'scene', snapshot: sized}]);
+}
 // Nets (#770, `trunks`): the edges of one source port drawn as a trunk with branches; the drawing, and the scene's nets read from
 // it (trunk, branches, junctions, the branches of each edge), must be the same natively and in WASM.
 for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100], ['workflow-dag', 'benchmarks/datasets/workflow-dag.json', 100], ['network-vlan', 'benchmarks/datasets/network-vlan.json', 100]]) {
@@ -1487,12 +1496,12 @@ let graphFormDiffer = 0;
   const anchor = base.nodes[0].id;
   const open = form => ({op: 'import', graph: base, limit: 8, layout: 'defer', scene: false, ...(form ? {graphForm: form} : {})});
   const query = {op: 'query', query: 'MATCH (n) RETURN n.kind, count(*) ORDER BY n.kind'};
+  const served = [query, {op: 'find', query: base.nodes[0].label ?? anchor, scene: false}, {op: 'neighbourhood', nodeId: anchor, hops: 2, scene: false}, {op: 'details', nodeId: anchor, scene: false}];
   const script = [
     open('compact'),
-    // PR 6: `query` is served on the compact base, in place, and gives what a flat session gives.
-    query,
+    // PR 6: `query`, `find`, `neighbourhood` and `details` are served on the compact base and give what a flat session gives.
+    ...served,
     {op: 'scene'},
-    {op: 'details', nodeId: anchor, scene: false},
     {op: 'patch', patch: {removeNodes: [anchor]}, expectedRevision: 0},
     {op: 'export'},
     open(),
@@ -1512,11 +1521,14 @@ let graphFormDiffer = 0;
   }
   const flat = wasmText.open();
   const flatImport = wasmText.session(flat, JSON.stringify(open()));
-  const flatQuery = wasmText.session(flat, JSON.stringify(query));
+  const flatServed = served.map(r => wasmText.session(flat, JSON.stringify(r)));
   wasmText.close(flat);
-  const refusals = [2, 3, 4, 5].map(i => JSON.parse(wasmAnswers[i]));
-  if (wasmAnswers[1] !== flatQuery || JSON.parse(flatQuery).ok !== true) { graphFormDiffer++; console.error('graph form: the query on the compact session differs from the flat one'); }
-  if (wasmAnswers[0] !== flatImport || !refusals.every((a, i) => a.ok === false && a.error === 'graphForm' && a.op === script[i + 2].op)) { graphFormDiffer++; console.error('graph form: the compact import differs from the flat one, or an operation was not refused as expected'); }
+  const first = served.length + 1;
+  const refusals = [0, 1, 2].map(i => JSON.parse(wasmAnswers[first + i]));
+  served.forEach((r, i) => {
+    if (wasmAnswers[i + 1] !== flatServed[i] || JSON.parse(flatServed[i]).ok !== true) { graphFormDiffer++; console.error(`graph form: ${r.op} on the compact session differs from the flat one`); }
+  });
+  if (wasmAnswers[0] !== flatImport || !refusals.every((a, i) => a.ok === false && a.error === 'graphForm' && a.op === script[first + i].op)) { graphFormDiffer++; console.error('graph form: the compact import differs from the flat one, or an operation was not refused as expected'); }
   script.forEach((r, i) => {
     if (binary[i] !== wasmAnswers[i]) { graphFormDiffer++; console.error(`graph form: native command and WASM differ: ${r.op} #${i}`); }
     if (node && viaNode[i] !== wasmAnswers[i]) { graphFormDiffer++; console.error(`graph form: native Node module and WASM differ: ${r.op} #${i}`); }
