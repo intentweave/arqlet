@@ -461,6 +461,26 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
     ['toggle set with carry', {...toggleOf(first.snapshot, 'p0'), nodeId: undefined, containers: {depth: 0}, to: 'expanded', start: {carry: true}}],
     ['toggle set all collapsed', {...toggleOf(opened.snapshot, 'p0'), nodeId: undefined, containers: 'all', to: 'collapsed'}]);
 }
+// #727: collapsible lanes (a lane of `groupingPriority` `as: lanes` collapses into one aggregated box and expands again), with
+// a cycle across the lanes, parallel edges and a self-loop; one toggle, a set, a carry and a second toggle back.
+{
+  const nodes = [], members = {};
+  for (const l of ['a', 'b', 'c']) { members[l] = []; for (let i = 1; i <= 3; i++) { nodes.push({id: `${l}${i}`, kind: 'task', label: `${l}${i}`}); members[l].push(`${l}${i}`); } }
+  const flow = (id, source, target) => ({id, kind: 'flow', source, target});
+  const edges = [flow('e1', 'a1', 'b1'), flow('e2', 'a1', 'b1'), flow('e3', 'a2', 'b2'), flow('e4', 'b1', 'b2'), flow('e5', 'b2', 'b3'), flow('e6', 'b3', 'c1'), flow('e7', 'c1', 'a1'), flow('e8', 'b2', 'b2'), flow('e9', 'c1', 'c2')];
+  const graph = {nodes, edges, defaultDirection: 'lr', memberships: {dimensions: [{id: 'lane', label: 'Lane', groups: ['a', 'b', 'c'].map(id => ({id, label: id, members: members[id]}))}]}};
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const view = nativeCall({op: 'import', graph, limit: 100, options: {groupingPriority: [{by: 'lane', as: 'lanes'}, {by: 'parent'}]}});
+  if (!view.ok) { console.error(`lane import: ${view.error}`); process.exit(1); }
+  const on = (snapshot, extra) => ({op: 'toggle', snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion, ...extra});
+  const closed = nativeCall(on(view.snapshot, {nodeId: 'b'}));
+  if (!closed.ok) { console.error(`lane toggle: ${closed.error}`); process.exit(1); }
+  requests.push(['lane collapse', on(view.snapshot, {nodeId: 'b'})],
+    ['lane expand', on(closed.snapshot, {nodeId: 'b'})],
+    ['lane set collapsed', on(view.snapshot, {containers: ['a', 'c'], to: 'collapsed'})],
+    ['lane set all expanded', on(closed.snapshot, {containers: 'all', to: 'expanded'})],
+    ['lane collapse carry', on(view.snapshot, {nodeId: 'c', start: {carry: true}})]);
+}
 // #769: the declared ports of a collapsed container keep their ids (`standsFor` names the member ports); collapsed and
 // expanded again, with a self-loop, a cycle and parallel edges, natively and in WASM.
 {

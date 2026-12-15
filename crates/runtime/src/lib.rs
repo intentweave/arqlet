@@ -223,6 +223,16 @@ pub fn structured<'a>(
     } else {
         Cow::Borrowed(source)
     };
+    // Provisional (#727): the collapsed lanes of the first criterion are containers the projection collapses.
+    let source: Cow<'a, Graph> = if options.collapsed_lanes.is_empty() {
+        source
+    } else {
+        Cow::Owned(arqlet_layout::communities::with_collapsed_lanes(
+            &source,
+            &options.grouping_priority,
+            &options.collapsed_lanes,
+        )?)
+    };
     let given: Cow<'a, Graph> = if options.groups.is_empty() {
         source
     } else {
@@ -639,6 +649,7 @@ fn structure_key(options: &LayoutOptions) -> String {
         },
         &options.hidden,
         &options.grouping_priority,
+        &options.collapsed_lanes,
     ))
     .expect("options serialize")
 }
@@ -2835,6 +2846,99 @@ pub(crate) fn lane_refusal(source: &Graph, options: &LayoutOptions, id: &str) ->
         })
 }
 
+/// Provisional (#727): what `id` names among the lanes of `options` (criteria `as: lanes`): `Ok(group)` for a group of the first
+/// criterion that a toggle collapses (`id` is the group's id or its box `membership:<dimension>/<group>`), `Err` with the reason
+/// for a lane that is not collapsible (a dimension, a lane of another criterion, a grid with phases), `None` for no lane.
+pub(crate) fn lane_target(
+    source: &Graph,
+    options: &LayoutOptions,
+    id: &str,
+) -> Option<Result<String, String>> {
+    let lanes: Vec<(usize, &arqlet_model::GroupingCriterion)> = options
+        .grouping_priority
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.render == arqlet_model::GroupingRendering::Lanes)
+        .collect();
+    for (at, c) in lanes {
+        let Some(d) = source.memberships.dimension(&c.by) else {
+            continue;
+        };
+        if d.id == id {
+            return Some(Err(format!(
+                "{id} is the dimension of a lane criterion (groupingPriority as: lanes): toggle one of its groups"
+            )));
+        }
+        let Some(g) = d
+            .groups
+            .iter()
+            .find(|g| g.id == id || arqlet_model::grouping::container_id(&d.id, &g.id) == id)
+        else {
+            continue;
+        };
+        let second_lanes = options
+            .grouping_priority
+            .get(1)
+            .is_some_and(|c| c.render == arqlet_model::GroupingRendering::Lanes);
+        return Some(
+            if at != 0 || c.by == arqlet_model::grouping::PARENT || second_lanes {
+                Err(format!(
+                "{id} is a lane of {} that is not collapsible: only the lanes of the first criterion, without phases (a second criterion as lanes), collapse (#727)",
+                d.id
+            ))
+            } else if g.members.is_empty() {
+                Err(format!("The lane {id} has no members"))
+            } else {
+                Ok(g.id.clone())
+            },
+        );
+    }
+    None
+}
+
+/// The groups of the first criterion whose lanes collapse (no phases): the lanes `ContainerSet::All` and depth 0 take.
+fn collapsible_lanes(source: &Graph, options: &LayoutOptions) -> Vec<String> {
+    let Some(first) = options.grouping_priority.first() else {
+        return Vec::new();
+    };
+    let Some(d) = source.memberships.dimension(&first.by) else {
+        return Vec::new();
+    };
+    d.groups
+        .iter()
+        .filter(|g| lane_target(source, options, &g.id) == Some(Ok(g.id.clone())))
+        .map(|g| g.id.clone())
+        .collect()
+}
+
+/// Sets lane `group` (of the first criterion) collapsed or expanded (`None`: the other way) in `options` and `collapsed`.
+/// Whether it changed.
+fn set_lane(
+    options: &mut LayoutOptions,
+    collapsed: &mut BTreeSet<String>,
+    group: &str,
+    collapse: Option<bool>,
+) -> bool {
+    let Some(first) = options.grouping_priority.first() else {
+        return false;
+    };
+    let id = arqlet_model::grouping::container_id(&first.by, group);
+    let was = options.collapsed_lanes.iter().any(|l| l == group);
+    let now = collapse.unwrap_or(!was);
+    if now == was {
+        return false;
+    }
+    if now {
+        options.collapsed_lanes.push(group.to_string());
+        options.collapsed_lanes.sort();
+        collapsed.insert(id);
+    } else {
+        options.collapsed_lanes.retain(|l| l != group);
+        collapsed.remove(&id);
+    }
+    true
+}
+
 /// Change only view state. Hidden nodes and original edge endpoints remain canonical.
 pub fn toggle_container(
     snapshot: &Snapshot,
@@ -2845,6 +2949,14 @@ pub fn toggle_container(
     let (source, snapshot) = toggle_base(snapshot, expected, layout)?;
     let snapshot: &Snapshot = &snapshot;
     let source = source.as_ref();
+    // Provisional (#727): a lane collapses into one aggregated box of its band, and expands again.
+    if let Some(lane) = lane_target(source, &snapshot.options, id) {
+        let group = lane?;
+        let mut options = snapshot.options.clone();
+        let mut collapsed: BTreeSet<String> = snapshot.collapsed_ids.iter().cloned().collect();
+        set_lane(&mut options, &mut collapsed, &group, None);
+        return relayout_collapsed(snapshot, &options, collapsed.into_iter().collect(), &[]);
+    }
     if !snapshot.graph.nodes.iter().any(|n| n.id == id) {
         return Err(lane_refusal(source, &snapshot.options, id)
             .unwrap_or_else(|| "Container is not visible".into()));
@@ -2924,9 +3036,15 @@ pub(crate) fn toggle_containers(
         depth
     };
     let shown: BTreeSet<&str> = snapshot.graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    // Provisional (#727): the lanes the set names (groups of the first criterion), in the order named.
+    let mut lanes: Vec<String> = Vec::new();
     let mut chosen: Vec<&str> = match set {
         ContainerSet::Ids(ids) => {
             for id in ids {
+                if let Some(lane) = lane_target(source, &snapshot.options, id) {
+                    lanes.push(lane?);
+                    continue;
+                }
                 if !shown.contains(id.as_str()) {
                     return Err(lane_refusal(source, &snapshot.options, id)
                         .unwrap_or_else(|| format!("Container {id} is not visible")));
@@ -2935,7 +3053,10 @@ pub(crate) fn toggle_containers(
                     return Err(format!("{id} is not a container"));
                 }
             }
-            ids.iter().map(String::as_str).collect()
+            ids.iter()
+                .filter(|id| lane_target(source, &snapshot.options, id).is_none())
+                .map(String::as_str)
+                .collect()
         }
         ContainerSet::All | ContainerSet::Depth(_) => source
             .nodes
@@ -2950,18 +3071,34 @@ pub(crate) fn toggle_containers(
     };
     let mut seen = BTreeSet::new();
     chosen.retain(|id| seen.insert(*id));
+    if matches!(set, ContainerSet::All | ContainerSet::Depth(0)) {
+        lanes = collapsible_lanes(source, &snapshot.options);
+    }
     let before: BTreeSet<String> = snapshot.collapsed_ids.iter().cloned().collect();
     let mut collapsed = before.clone();
     let mut options = snapshot.options.clone();
     let mut opened = Vec::new();
+    for lane in &lanes {
+        set_lane(&mut options, &mut collapsed, lane, Some(collapse));
+    }
     if !collapse && matches!(set, ContainerSet::All) {
+        let lane_boxes: BTreeSet<String> = snapshot
+            .options
+            .collapsed_lanes
+            .iter()
+            .filter_map(|l| {
+                let first = snapshot.options.grouping_priority.first()?;
+                Some(arqlet_model::grouping::container_id(&first.by, l))
+            })
+            .collect();
         opened = collapsed
             .iter()
-            .filter(|id| shown.contains(id.as_str()))
+            .filter(|id| shown.contains(id.as_str()) && !lane_boxes.contains(*id))
             .cloned()
             .collect();
         collapsed.clear();
         options.partial.clear();
+        options.collapsed_lanes.clear();
     } else {
         for id in chosen {
             // A container toggled as a whole is shown whole when it opens again (as `toggle_container`).
@@ -2975,7 +3112,10 @@ pub(crate) fn toggle_containers(
             }
         }
     }
-    if collapsed == before && options.partial == snapshot.options.partial {
+    if collapsed == before
+        && options.partial == snapshot.options.partial
+        && options.collapsed_lanes == snapshot.options.collapsed_lanes
+    {
         return Ok(snapshot.clone());
     }
     relayout_collapsed(snapshot, &options, collapsed.into_iter().collect(), &opened)
@@ -3047,6 +3187,7 @@ fn relayout_collapsed(
         .filter(|_| validated)
         .map(|kept| kept.index.clone());
     let expanding = !opened.is_empty();
+    let lane_change = options.collapsed_lanes != snapshot.options.collapsed_lanes;
     // With a node budget or communities, the edges a collapsed container aggregates are drawn once per pair, and the
     // collapsed containers keep sizes estimated from their content.
     let View {
@@ -3066,6 +3207,17 @@ fn relayout_collapsed(
         with
     } else {
         asked.clone()
+    };
+    // Provisional (#727): a lane that collapses or opens changes the tree under the layout (a box of the band comes or goes);
+    // the local toggle continues a drawing of the same tree, so such a toggle lays the view out whole (`toggle` with
+    // `start.carry` says so: `declined`).
+    let options = if lane_change {
+        let mut whole = options;
+        whole.local_toggle = false;
+        whole.local_toggle_auto = false;
+        whole
+    } else {
+        options
     };
     // Expanding within a node budget is local (global layering plan, step 2 of the first view): the drawing continues the
     // earlier one; only the container and the areas around it are placed again (they start from their earlier order), the
