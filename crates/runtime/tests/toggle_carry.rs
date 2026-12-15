@@ -1,5 +1,5 @@
 //! #727 (ADR 0049 addendum A5, provisional): `toggle` keeps the places of what the toggle does not touch (`start.carry`), one
-//! request collapses or expands a set of containers (`containers` and `to`), and a lane is refused by name. Requests and answers
+//! request collapses or expands a set of containers (`containers` and `to`), and a lane dimension is refused by name. Requests and answers
 //! through `dispatch` (and one session); the expected scenes of a batch are those of the same toggles one by one.
 use arqlet_runtime::dispatch;
 use arqlet_runtime::engine_session::EngineSession;
@@ -410,23 +410,22 @@ fn the_set_is_refused_where_it_is_not_a_set_of_containers() {
 }
 
 #[test]
-fn a_lane_is_refused_by_name() {
+fn a_lane_dimension_is_refused_by_name_and_a_lane_collapses() {
+    // Collapsing a lane itself is `tests/lane_collapse.rs` (#727).
     let g: Value = serde_json::from_str(POOLS).unwrap();
     let s = ok(json!({"op": "import", "graph": g, "limit": 100,
         "options": {"groupingPriority": [{"by": "pool", "as": "lanes"}, {"by": "parent"}]}}))
         ["snapshot"]
         .clone();
-    for id in ["customer", "pool"] {
-        let a = call(on(&s, json!({"op": "toggle", "nodeId": id})));
-        assert_eq!(a["ok"], false);
-        let e = a["error"].as_str().unwrap();
-        assert!(e.contains("lane") && e.contains(id), "{e}");
-    }
-    let a = call(on(
+    let a = call(on(&s, json!({"op": "toggle", "nodeId": "pool"})));
+    assert_eq!(a["ok"], false);
+    let e = a["error"].as_str().unwrap();
+    assert!(e.contains("lane") && e.contains("pool"), "{e}");
+    ok(on(&s, json!({"op": "toggle", "nodeId": "customer"})));
+    ok(on(
         &s,
         json!({"op": "toggle", "containers": ["customer"], "to": "collapsed"}),
     ));
-    assert!(a["error"].as_str().unwrap().contains("lane"), "{a}");
 }
 
 #[test]

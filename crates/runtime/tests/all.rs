@@ -129,6 +129,8 @@ mod ingest_build;
 mod interactive_continuation;
 #[path = "isolated_grid_from.rs"]
 mod isolated_grid_from;
+#[path = "lane_collapse.rs"]
+mod lane_collapse;
 #[path = "lanes.rs"]
 mod lanes;
 #[path = "layer_hints.rs"]
