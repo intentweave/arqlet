@@ -2889,6 +2889,8 @@ pub(crate) enum ContainerSet {
     All,
     /// The containers of the view at one depth (top level containers are at depth 0).
     Depth(usize),
+    /// Provisional (#825): the containers at depth below `n` (levels 0 to n-1); expanding opens a closed one's hidden ones too.
+    Above(usize),
     /// The containers named, in order; each must be shown by the view.
     Ids(Vec<String>),
 }
@@ -2937,13 +2939,14 @@ pub(crate) fn toggle_containers(
             }
             ids.iter().map(String::as_str).collect()
         }
-        ContainerSet::All | ContainerSet::Depth(_) => source
+        ContainerSet::All | ContainerSet::Depth(_) | ContainerSet::Above(_) => source
             .nodes
             .iter()
             .map(|n| n.id.as_str())
             .filter(|id| containers.contains(id) && shown.contains(id))
             .filter(|id| match set {
                 ContainerSet::Depth(d) => depth(id) == *d,
+                ContainerSet::Above(d) => depth(id) < *d,
                 _ => true,
             })
             .collect(),
@@ -2962,6 +2965,21 @@ pub(crate) fn toggle_containers(
             .collect();
         collapsed.clear();
         options.partial.clear();
+    } else if let (false, ContainerSet::Above(d)) = (collapse, set) {
+        // Every closed container above depth `d` opens, those a closed one hides included (the outermost first, as one by one).
+        let hidden: Vec<String> = collapsed
+            .iter()
+            .filter(|id| containers.contains(id.as_str()) && depth(id) < *d)
+            .cloned()
+            .collect();
+        for id in hidden {
+            options.partial.remove(&id);
+            collapsed.remove(&format!("{}{id}", arqlet_layout::communities::REST_PREFIX));
+            collapsed.remove(&id);
+            if shown.contains(id.as_str()) {
+                opened.push(id);
+            }
+        }
     } else {
         for id in chosen {
             // A container toggled as a whole is shown whole when it opens again (as `toggle_container`).

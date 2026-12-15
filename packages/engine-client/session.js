@@ -904,7 +904,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     /** Collapses or expands container `id`. */
     toggle(id, options) { return change({op: 'toggle', nodeId: id, ...carryStart(options)}); },
 
-    /** Provisional (#727): collapses or expands many containers in one layout: `containers` is `'all'`, `{depth}` or a list of ids. */
+    /** Provisional (#727): collapses or expands many containers in one layout: `containers` is `'all'`, `{depth}` (the containers at that level), `{below}` (levels 0 to below-1, #825) or a list of ids. */
     toggleContainers(containers, to, options) { return change({op: 'toggle', containers, to, ...carryStart(options)}); },
 
     /** Expands container `id`; `{ok: true, unchanged: true}` when it is open already. */
