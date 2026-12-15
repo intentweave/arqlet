@@ -899,7 +899,53 @@ impl Snapshot {
         }
         Some(weights)
     }
+
+    /// Provisional (#714): the text of the label of every drawn route that stands for several edges (a bundle leader, a route of a
+    /// collapsed container or of a lens, an edge with a `weight`), when `options.edge_labels` has the key `AGGREGATE_LABEL_KEY`
+    /// (its size is the box of these labels, its `text` the template, `{n}` the count; empty: `{n} edges`). The count is the
+    /// weight of the route and the edges it stands for in the other direction. A bundle whose edges all have a label of their own
+    /// with the same text is labelled by it (the route is left out here). Members of other aggregations are not kept: a count
+    /// label stands for them.
+    pub fn aggregate_labels(&self) -> BTreeMap<String, String> {
+        let Some(spec) = self.options.edge_labels.get(AGGREGATE_LABEL_KEY) else {
+            return BTreeMap::new();
+        };
+        let weighted = self.weighted_routes();
+        let text_of = |id: &str| self.options.edge_labels.get(id).map(|l| &l.text);
+        let mut out = BTreeMap::new();
+        for route in self.routes.iter().filter(|r| r.bundle_of.is_none()) {
+            let stands = self.options.aggregate_weights.get(&route.id);
+            let own = weighted
+                .as_ref()
+                .and_then(|w| w.get(&route.id).copied())
+                .unwrap_or_else(|| stands.map_or(route.weight, |w| w.forward.max(1)));
+            let n = own.saturating_add(stands.map_or(0, |w| w.backward));
+            if n <= 1 {
+                continue;
+            }
+            let shared = stands.is_none()
+                && text_of(&route.id).is_some_and(|t| {
+                    self.routes
+                        .iter()
+                        .filter(|m| m.bundle_of.as_deref() == Some(route.id.as_str()))
+                        .all(|m| text_of(&m.id) == Some(t))
+                });
+            if shared {
+                continue;
+            }
+            let template = if spec.text.is_empty() {
+                "{n} edges"
+            } else {
+                spec.text.as_str()
+            };
+            out.insert(route.id.clone(), template.replace("{n}", &n.to_string()));
+        }
+        out
+    }
 }
+
+/// Provisional (#714): the key of `LayoutOptions::edge_labels` that sizes the count labels of aggregated routes.
+pub const AGGREGATE_LABEL_KEY: &str = "aggregate:count";
 
 impl Route {
     pub fn new(id: impl Into<String>, points: Vec<Point>) -> Self {

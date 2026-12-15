@@ -4,6 +4,8 @@
 
 #[path = "abstract_pipeline.rs"]
 mod abstract_pipeline;
+#[path = "aggregate_labels.rs"]
+mod aggregate_labels;
 #[path = "batch.rs"]
 mod batch;
 #[path = "binary_graph.rs"]
@@ -141,6 +143,8 @@ mod layer_hints;
 mod layered_construction;
 #[path = "lens_bus.rs"]
 mod lens_bus;
+#[path = "lens_carry.rs"]
+mod lens_carry;
 #[path = "lens_expression.rs"]
 mod lens_expression;
 #[path = "lens_fields.rs"]

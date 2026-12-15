@@ -304,9 +304,20 @@ the visible segment (disc border to disc border); if that is taken it tries othe
 line. A place is free when the box touches neither end's disc nor a label placed before it (edges in input order). Only the two
 ends' discs are checked, so a box may lie over a third node, as the line may. A self-loop's box goes above its disc, then below,
 right and left. A label with no visible segment (discs touching) or no free place is omitted. Labels of edges that are not drawn
-(unknown, unresolved, or folded into a collapsed container by `nodeBudget`) are neither placed nor listed. An aggregated edge has
-no label of its own yet, and no label stating how many edges it stands for (`edgeWeight` has the count). A request without
+(unknown, unresolved, or folded into a collapsed container by `nodeBudget`) are neither placed nor listed. An aggregated edge of the
+overview has no label of its own yet (`edgeWeight` has the count). A request without
 `edgeLabels` is answered as before; with `edgeLabels` a `positionsOnly` request is answered whole.
+
+### Count labels on aggregated routes
+
+Provisional (#714): `options.edgeLabels["aggregate:count"]` (the size of the box, `text` a template with `{n}`, empty for `{n} edges`)
+labels every drawn route that stands for several edges: a collapsed container with lifted edges, a route of a lens, a bundle leader,
+an edge with a `weight`. `n` is the route's `weight` plus its `backWeight` (the edges it stands for both ways). The label has kind
+`aggregate` and the id of the route; it is placed beside the route's longest segments first, clear of nodes, routes and other
+labels. A label the host gave under that route's edge id gives way to the count, except for a bundle whose edges all have a label with
+the same text: that text labels the bundle as before. Members of collapsed or lens aggregations are not kept in the drawing, so
+those routes always get the count. A count label without a place is named in `labelsOmitted` like the others. The `lens` operation
+takes the same map as `render.edgeLabels` (layered rendering; organic and pack are refused by name). Without the key nothing changes.
 
 ### Block diagrams: node text, anchors, declared ports
 

@@ -18,7 +18,7 @@ mod labels;
 mod lanes;
 pub mod layered_plan;
 mod local_toggle;
-pub use local_toggle::{in_place_options_apply, patch_in_place};
+pub use local_toggle::{append_in_place, in_place_options_apply, patch_in_place};
 
 /// Test hook (hidden, provisional): fixes the total of the `localToggle` work budget for the completions on the calling
 /// thread (`None` restores the formula). Not part of the API.
@@ -1395,6 +1395,9 @@ fn undrawn_routes(snapshot: &Snapshot, engine_choice_fits: bool) -> bool {
         && (keeps_routes(snapshot) || !engine_choice_fits)
         // Edge and port labels are placed beside the routes, clear of all of them.
         && options.port_labels.is_empty()
+        && !options
+            .edge_labels
+            .contains_key(arqlet_model::AGGREGATE_LABEL_KEY)
         && !snapshot
             .graph
             .edges

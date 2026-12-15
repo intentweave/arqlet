@@ -274,14 +274,44 @@ pub(super) fn decorate(snapshot: &mut Snapshot) {
         .filter(|r| r.bundle_of.is_none())
         .collect();
     let mut jobs = Vec::new();
-    for (id, label) in &snapshot.options.edge_labels {
+    // Provisional (#714): the count labels of aggregated routes; such a route's own label (by its id) is replaced by it.
+    let aggregate = snapshot.aggregate_labels();
+    let count_size = snapshot
+        .options
+        .edge_labels
+        .get(arqlet_model::AGGREGATE_LABEL_KEY);
+    let labelled = snapshot.options.edge_labels.iter();
+    let counted = snapshot.routes.iter().filter_map(|r| {
+        (aggregate.contains_key(&r.id) && !snapshot.options.edge_labels.contains_key(&r.id))
+            .then(|| (&r.id, count_size.expect("the key is present")))
+    });
+    for (id, label) in labelled.chain(counted) {
+        if id == arqlet_model::AGGREGATE_LABEL_KEY {
+            continue;
+        }
         // Every labelled member retains its own text even when sharing a route.
         if let Some(route) = snapshot.routes.iter().find(|r| &r.id == id) {
+            let (label, kind) = match (aggregate.get(id), count_size) {
+                (Some(text), Some(size)) => (
+                    LabelSpec {
+                        text: text.clone(),
+                        ..size.clone()
+                    },
+                    "aggregate",
+                ),
+                _ => (label.clone(), "edge"),
+            };
             let mut candidates = Vec::new();
             // The closest free place to the edge comes first: a label sits next to its own edge, not near another one.
-            // Positions along each segment are tried at the same distance before the next distance.
+            // Positions along each segment are tried at the same distance before the next distance. A count label tries the
+            // longest segments first.
+            let mut segments: Vec<&[Point]> = route.points.windows(2).collect();
+            if kind == "aggregate" {
+                let length = |s: &&[Point]| (s[0].x - s[1].x).abs() + (s[0].y - s[1].y).abs();
+                segments.sort_by(|a, b| length(b).total_cmp(&length(a)));
+            }
             for gap in [8., 24., 48., 72., 96.] {
-                for w in route.points.windows(2) {
+                for w in segments.iter() {
                     for fraction in [0.5, 0.25, 0.75, 0.1, 0.9, 0.4, 0.6] {
                         let x = w[0].x + (w[1].x - w[0].x) * fraction;
                         let y = w[0].y + (w[1].y - w[0].y) * fraction;
@@ -299,7 +329,7 @@ pub(super) fn decorate(snapshot: &mut Snapshot) {
                     }
                 }
             }
-            jobs.push((id.clone(), "edge", label.clone(), candidates));
+            jobs.push((id.clone(), kind, label, candidates));
         }
     }
     // A bus's label (`Bus::label`, its size under `edge_labels["bus:<id>"]`): next to the longest stretches of its members'
@@ -411,7 +441,7 @@ pub(super) fn decorate(snapshot: &mut Snapshot) {
             }
             occupied.push(bounds.clone());
             // Provisional (#772): the point of the label's own route nearest to the middle of the label.
-            let anchor = (label.anchor && kind == "edge")
+            let anchor = (label.anchor && (kind == "edge" || kind == "aggregate"))
                 .then(|| snapshot.routes.iter().find(|r| r.id == id))
                 .flatten()
                 .and_then(|route| {

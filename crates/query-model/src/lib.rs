@@ -479,7 +479,12 @@ fn with_node_kind<G: GraphRead + ?Sized, R>(graph: &G, at: usize, f: impl FnOnce
 impl ModelIndex {
     /// Indexes the graph. Cost: one pass over the nodes and the edges, and the id tables.
     pub fn new(graph: &impl GraphRead) -> ModelIndex {
-        let (node_ids, repeat) = Table::last(graph.node_count(), |i| node_key(graph, i));
+        // A graph read through columns is not patched in place (a patch builds the index anew): its id tables are dense (#583).
+        let (node_ids, repeat) = if graph.indexed() {
+            Table::last_dense(graph.node_count(), |i| node_key(graph, i))
+        } else {
+            Table::last(graph.node_count(), |i| node_key(graph, i))
+        };
         let mut index = ModelIndex {
             node_ids,
             repeated_node_id: repeat.is_some(),
@@ -511,11 +516,20 @@ impl ModelIndex {
             };
             index.edges.push((i as u32, source, target));
         }
-        let (edge_ids, _) = Table::first(index.edges.len(), |p| {
-            edge_key(graph, index.edges[p].0 as usize)
-        });
+        let edge_id = |p: usize| edge_key(graph, index.edges[p].0 as usize);
+        let (edge_ids, _) = if graph.indexed() {
+            Table::first_dense(index.edges.len(), edge_id)
+        } else {
+            Table::first(index.edges.len(), edge_id)
+        };
         index.edge_ids = edge_ids;
         index.fold_rows();
+        // Vectors grown by pushes keep up to twice what they hold (#583: 1.5 MB on 400,000 edges).
+        index.edges.shrink_to_fit();
+        index.unresolved.shrink_to_fit();
+        for (_, list) in index.postings.iter_mut() {
+            list.shrink_to_fit();
+        }
         index
     }
 

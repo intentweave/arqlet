@@ -126,8 +126,8 @@ fn main() {
             lens(json!([{"by": "kind"}]), json!({}), "lanes"),
         ),
     ];
-    println!("| switch | boxes before | fresh ms | carry ms | shared | kept with carry | kept by a fresh layout |");
-    println!("|---|---|---|---|---|---|---|");
+    println!("| switch | boxes before | fresh ms | carry ms | shared | kept with carry | kept by a fresh layout | carried by |");
+    println!("|---|---|---|---|---|---|---|---|");
     for (name, from, to) in cases {
         let first = call(json!({"op": "lens", "graph": graph, "lens": from}));
         assert_eq!(first["ok"], json!(true), "{first}");
@@ -166,9 +166,10 @@ fn main() {
             .count();
         let carried_kept = carried["kept"].as_array().unwrap().len();
         println!(
-            "| {name} | {} | {fresh_ms:.1} | {carry_ms:.1} | {} | {carried_kept} | {fresh_kept} |",
+            "| {name} | {} | {fresh_ms:.1} | {carry_ms:.1} | {} | {carried_kept} | {fresh_kept} | {} |",
             was.len(),
-            shared.len()
+            shared.len(),
+            format!("{} {}", carried["carriedBy"].as_str().unwrap_or("-"), carried["appendDeclined"].as_str().unwrap_or(""))
         );
     }
 }
