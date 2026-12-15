@@ -283,6 +283,9 @@ pub struct SceneNode {
     pub aggregate: bool,
     pub collapsed: bool,
     pub invalid: bool,
+    /// Provisional (#843): a focus set is given (`focusSet`) and this node is not in it; the host draws the fade. Omitted otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub faded: bool,
     /// The rows of the node's content, top to bottom (empty for a node without rows).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<SceneRow>,
@@ -472,6 +475,8 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
             aggregate: aggregates.contains(node.id.as_str()),
             collapsed: closed.contains(node.id.as_str()),
             invalid: invalid.contains(node.id.as_str()),
+            faded: !snapshot.options.focus_set.is_empty()
+                && !snapshot.options.focus_set.contains(&node.id),
             rows,
             child_count: None,
             hidden_count: None,

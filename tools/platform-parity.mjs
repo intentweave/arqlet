@@ -481,6 +481,24 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
     ['toggle set with carry', {...toggleOf(first.snapshot, 'p0'), nodeId: undefined, containers: {depth: 0}, to: 'expanded', start: {carry: true}}],
     ['toggle set all collapsed', {...toggleOf(opened.snapshot, 'p0'), nodeId: undefined, containers: 'all', to: 'collapsed'}]);
 }
+// #843: a focus set (`options.focusSet`): laid out close together, the rest faded; the set grows with its places kept (`kept`,
+// `moved`); a cycle, a self-loop and parallel edges; an unknown id and an empty set are refused.
+{
+  const nodes = Array.from({length: 24}, (_, i) => ({id: `n${i}`, kind: 'unit', label: `Unit ${i}`}));
+  const edges = [];
+  const add = (s, t) => edges.push({id: `e${edges.length}`, kind: 'uses', source: `n${s}`, target: `n${t}`});
+  for (let i = 0; i < 23; i++) add(i, i + 1);
+  for (let i = 0; i < 24; i += 3) add(i, (i * 7 + 5) % 24);
+  add(5, 5); add(9, 8); add(3, 4); add(3, 4);
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const focusSet = ['n3', 'n4', 'n12', 'n13'];
+  const first = nativeCall({op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet}});
+  if (!first.ok) { console.error(`focus import: ${first.error}`); process.exit(1); }
+  requests.push(['focus set import', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet}}],
+    ['focus set grown with carry', {op: 'configure', snapshot: first.snapshot, expectedRevision: first.snapshot.revision, expectedLayoutVersion: first.snapshot.layoutVersion, options: {focusSet: [...focusSet, 'n20']}, start: {carry: {tolerance: 0}}}],
+    ['focus set unknown id refused', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: ['n1', 'nope']}}],
+    ['focus set empty refused', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: []}}]);
+}
 // #727: collapsible lanes (a lane of `groupingPriority` `as: lanes` collapses into one aggregated box and expands again), with
 // a cycle across the lanes, parallel edges and a self-loop; one toggle, a set, a carry and a second toggle back.
 {

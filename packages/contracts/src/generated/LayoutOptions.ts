@@ -682,6 +682,12 @@ placementSearch: number,
  */
 pins?: { [key in string]: Point },
 /**
+ * Provisional (#843): a host-given set of top-level node ids drawn close together as one group; every other node is
+ * marked `faded` in the scene. The runtime lays the set out alone and writes its places into `pins` (so they stay as the
+ * set grows). Omitted when empty, so default output does not change.
+ */
+focusSet?: Array<string>,
+/**
  * Provisional: orders the user chose by a drag in a layered area, keyed by node id. The node stands in its rank right
  * after the named sibling, or first. A hint whose sibling is in another rank has no effect. Omitted when empty.
  */

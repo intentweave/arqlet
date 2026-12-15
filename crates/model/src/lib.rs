@@ -3866,6 +3866,11 @@ pub struct LayoutOptions {
     /// as controls. Omitted when empty, so default output does not change.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pins: BTreeMap<String, Point>,
+    /// Provisional (#843): a host-given set of top-level node ids drawn close together as one group; every other node is
+    /// marked `faded` in the scene. The runtime lays the set out alone and writes its places into `pins` (so they stay as the
+    /// set grows). Omitted when empty, so default output does not change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub focus_set: Vec<String>,
     /// Provisional: orders the user chose by a drag in a layered area, keyed by node id. The node stands in its rank right
     /// after the named sibling, or first. A hint whose sibling is in another rank has no effect. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -4310,6 +4315,7 @@ impl Default for LayoutOptions {
             free_placement: false,
             placement_search: 0,
             pins: BTreeMap::new(),
+            focus_set: Vec::new(),
             order_hints: BTreeMap::new(),
             layer_hints: BTreeMap::new(),
         }

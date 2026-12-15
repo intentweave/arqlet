@@ -14,6 +14,7 @@ use crate::lens_render::{carry_of, places, Carry, Report};
 use crate::{toggle_container, toggle_containers, ContainerSet};
 use arqlet_model::Snapshot;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 /// Whether a `toggle` request uses one of the keys of this module.
 pub(crate) fn wants(v: &Value) -> bool {
@@ -156,7 +157,17 @@ pub(crate) fn run(
             "carry was required and the toggle did not keep the places: {reason}"
         ));
     }
-    let now = places(&after)?;
+    let report = report_of(&was, &places(&after)?, tolerance, declined);
+    Ok((after, Some(report)))
+}
+
+/// What the places `now` did to the places `was`: kept within `tolerance`, moved (with `dx`, `dy`), added and removed.
+pub(crate) fn report_of(
+    was: &BTreeMap<String, (f64, f64)>,
+    now: &BTreeMap<String, (f64, f64)>,
+    tolerance: f64,
+    declined: Option<String>,
+) -> Report {
     let mut report = Report {
         kept: Vec::new(),
         moved: Vec::new(),
@@ -174,7 +185,7 @@ pub(crate) fn run(
         by: None,
     };
     let round = |x: f64| (x * 1000.).round() / 1000.;
-    for (key, (x, y)) in &now {
+    for (key, (x, y)) in now {
         let Some((px, py)) = was.get(key) else {
             continue;
         };
@@ -187,7 +198,7 @@ pub(crate) fn run(
                 .push(json!({"id": key, "dx": round(dx), "dy": round(dy)}));
         }
     }
-    Ok((after, Some(report)))
+    report
 }
 
 /// The keys of the report in an answer.

@@ -725,6 +725,7 @@ mod tests {
             aggregate: false,
             collapsed: false,
             invalid: false,
+            faded: false,
             rows: vec![],
             child_count: None,
             hidden_count: None,
@@ -737,6 +738,7 @@ mod tests {
             aggregate: false,
             collapsed: false,
             invalid: true,
+            faded: false,
             rows: vec![
                 row("r0", "first", rect(11., 21., 38., 10.)),
                 row("r1", "second", rect(11., 31., 38., 10.)),
@@ -752,6 +754,7 @@ mod tests {
             aggregate: true,
             collapsed: true,
             invalid: false,
+            faded: false,
             rows: vec![row("r2", "only", rect(101., 21., 38., 10.))],
             child_count: None,
             hidden_count: None,

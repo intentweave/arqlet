@@ -25,6 +25,7 @@ pub mod execution;
 mod fields;
 pub mod filter;
 pub mod find;
+mod focus;
 pub mod frame;
 pub mod graph_form;
 pub mod guard;
@@ -166,6 +167,7 @@ pub(crate) fn check_hidden_keys(options: &serde_json::Value) -> Result<(), Strin
 /// The layout options of a JSON object of overrides over the defaults. Used by the import operation and the bench tool.
 pub fn options_from_patch(patch: &serde_json::Value) -> Result<LayoutOptions, String> {
     check_hidden_keys(patch)?;
+    focus::check_patch(patch)?;
     let mut merged = serde_json::to_value(LayoutOptions::default()).map_err(|e| e.to_string())?;
     for (key, value) in patch.as_object().ok_or("Options must be an object")? {
         merged[key] = value.clone();
@@ -1544,6 +1546,14 @@ pub fn import_graph_counted(
     options: &LayoutOptions,
 ) -> Result<(Snapshot, arqlet_layout::SearchCounters), String> {
     let open = take_open_edges(&mut graph, options);
+    let mut focused;
+    let options = if options.focus_set.is_empty() {
+        options
+    } else {
+        focused = options.clone();
+        focus::apply(&graph, &mut focused)?;
+        &focused
+    };
     let (mut snapshot, counters) = layout_prepared(prepare_import(graph, limit, options)?)?;
     snapshot.open_edges = open;
     Ok((snapshot, counters))
@@ -4194,6 +4204,7 @@ pub fn configure_snapshot(
         return recompute_with(snapshot, &options);
     }
     check_hidden_keys(patch)?;
+    focus::check_patch(patch)?;
     // Any option change outside a config set makes the options custom: the preset identity no longer holds.
     options.config_id = None;
     if let Some(name) = patch.get("preset").and_then(|p| p.as_str()) {
@@ -4251,6 +4262,9 @@ pub fn configure_snapshot(
             .unwrap_or(&snapshot.graph)
             .memberships,
     );
+    if options.focus_set != snapshot.options.focus_set {
+        focus::apply(&snapshot.graph, &mut options)?;
+    }
     validate_pins(&snapshot.graph, &options.pins)?;
     validate_order_hints(&snapshot.graph, &options.order_hints)?;
     validate_layer_hints(&snapshot.graph, &options.layer_hints)?;
@@ -6950,6 +6964,17 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
             Ok(v) => lens_render::lens_response(&v).to_string(),
             Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
         };
+    }
+    // Provisional (#843): a `configure` that keeps the places (`start`), for a focus set that grows.
+    if input.contains("\"focusSet\"")
+        && input.contains("\"start\"")
+        && protocol::peek_op_early(input).as_deref() == Some("configure")
+    {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(input) {
+            if v["options"].get("focusSet").is_some() {
+                return focus::response(&v).to_string();
+            }
+        }
     }
     // Provisional (#727): a `toggle` that keeps the places (`start`) or sets many containers (`containers`).
     if (input.contains("\"start\"") || input.contains("\"containers\""))
