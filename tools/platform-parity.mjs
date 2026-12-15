@@ -774,6 +774,12 @@ if (node) {
     {op: 'exportRows', limit: 7},
     {op: 'diffRows', limit: 7, base: {hashVersion: 1, rows: [{kind: 'node', id: mixed.nodes[0].id, hash: '0'.repeat(32)}, {kind: 'edge', id: 'gone', hash: '1'.repeat(32)}]}},
     refusal({op: 'diffRows', base: null, limit: 1, cursor: 'r1.0.0.n.stale'}),
+    // #588 S2: rows as the body of a `change` (an add with properties, a change, a remove), and a row it refuses.
+    {op: 'rowsToChange', rows: [
+      {op: 'add', kind: 'node', id: 'rtc-new', hash: '2'.repeat(32), row: {id: 'rtc-new', kind: mixed.nodes[0].kind, label: 'new', parentId: null, properties: {k: 1}}},
+      {op: 'change', kind: 'node', id: mixed.nodes[0].id, hash: '3'.repeat(32), from: '4'.repeat(32), row: {id: mixed.nodes[0].id, kind: mixed.nodes[0].kind, label: 'relabelled', parentId: null}},
+      {op: 'remove', kind: 'edge', id: mixed.edges[0].id, hash: '5'.repeat(32)}]},
+    refusal({op: 'rowsToChange', rows: [{op: 'add', kind: 'node', id: 'no-row'}]}),
     {op: 'export'},
     {op: 'overview', graph: organic},
     // #241: a new graph with `start: {}` continues from the session's own places by id; edge ids in the answer.

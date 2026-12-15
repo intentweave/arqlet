@@ -6,12 +6,16 @@
 //!   answer says per row `add`, `change` or `remove`, with the new row for an add and a change. `base: null` is the empty
 //!   base, so every row is an add.
 //!
-//! Both read only. A page ends with `next`, an opaque cursor, or `null` on the last page. A cursor belongs to one revision and
+//! - `rowsToChange` (S2): the rows of one or more `diffRows` pages as the body of a `change` (`patch`, and `payload` for the
+//!   properties) that takes the session, which holds the base the rows were made against, to the head. Read only; the host
+//!   sends the change. One diff is one change (ADR 0045 S2): it is not split here.
+//!
+//! The first two read only. A page ends with `next`, an opaque cursor, or `null` on the last page. A cursor belongs to one revision and
 //! one content revision of the session (`Stale cursor` otherwise). Rows at or before the cursor are ignored in `base`, so a
 //! host may send only the rest of it. The unresolved edges of an import are not part of the source graph and so not of the rows.
 //! The hash and the encoding are `HASH_VERSION` 1, in every answer.
 use arqlet_model::rowhash::{edge_hash, node_hash, HASH_VERSION};
-use arqlet_model::{Edge, Node, Snapshot};
+use arqlet_model::{Edge, EdgeChange, GraphPatch, Node, NodeChange, Snapshot};
 use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -375,4 +379,116 @@ pub(crate) fn diff_rows(ctx: Ctx, v: &Value) -> Result<Value, String> {
         .and(last)
         .map(|((rank, id), hash)| cursor_of(ctx, (rank, &id), hash.as_deref()));
     Ok(answer(ctx, rows, next))
+}
+
+/// `rowsToChange`: the rows of `diffRows` (`rows`, pages joined in order) as `{patch, payload}` for `change`, made against this
+/// session as the base. A changed or removed entity's properties are read from the session, so the payload unsets the keys the
+/// new row no longer has. Refused: a row with a node's `apex` or `points` on a change (a `NodeChange` cannot say them), a row
+/// that is not what `diffRows` answers, an id twice.
+pub(crate) fn rows_to_change(ctx: Ctx, v: &Value) -> Result<Value, String> {
+    let rows = v
+        .get("rows")
+        .and_then(Value::as_array)
+        .ok_or("rowsToChange needs `rows`: the rows of diffRows")?;
+    let mut patch = GraphPatch::default();
+    let (mut set, mut unset) = (Map::new(), Map::new());
+    let mut seen = std::collections::BTreeSet::new();
+    for r in rows {
+        let (op, kind, id) = (r["op"].as_str(), r["kind"].as_str(), r["id"].as_str());
+        let (Some(op), Some(kind), Some(id)) = (op, kind, id) else {
+            return Err("a row needs op, kind and id".into());
+        };
+        if !matches!(op, "add" | "change" | "remove") || !matches!(kind, "node" | "edge") {
+            return Err(format!("unknown row: {op} {kind} {id}"));
+        }
+        if !seen.insert((kind, id)) {
+            return Err(format!("duplicate row: {kind} {id}"));
+        }
+        let node = kind == "node";
+        let side = if node { "nodes" } else { "edges" };
+        let old = if node {
+            ctx.content.node(id)
+        } else {
+            ctx.content.edge(id)
+        };
+        let mut new = None;
+        if op != "remove" {
+            let mut row = r
+                .get("row")
+                .cloned()
+                .ok_or_else(|| format!("{op} row {kind} {id} has no row"))?;
+            new = row
+                .as_object_mut()
+                .and_then(|o| o.remove("properties"))
+                .and_then(|p| p.as_object().cloned());
+            let bad = |e: serde_json::Error| format!("row {kind} {id}: {e}");
+            match (node, op) {
+                (true, "add") => patch.nodes.push(serde_json::from_value(row).map_err(bad)?),
+                (false, "add") => patch.edges.push(serde_json::from_value(row).map_err(bad)?),
+                (true, _) => {
+                    let n: Node = serde_json::from_value(row).map_err(bad)?;
+                    if n.apex != Default::default() || n.points.is_some() {
+                        return Err(format!("node {id}: apex and points cannot be changed by a change; import the revision again"));
+                    }
+                    patch.change_nodes.push(NodeChange {
+                        id: n.id,
+                        kind: Some(n.kind),
+                        label: Some(n.label),
+                        shape: Some(n.shape),
+                        parent_id: Some(n.parent_id),
+                    });
+                }
+                (false, _) => {
+                    let e: Edge = serde_json::from_value(row).map_err(bad)?;
+                    patch.change_edges.push(EdgeChange {
+                        id: e.id,
+                        kind: Some(e.kind),
+                        weight: Some(e.weight),
+                        source: Some(e.source),
+                        target: e.target,
+                    });
+                }
+            }
+        } else if node {
+            patch.remove_nodes.push(id.to_string());
+        } else {
+            patch.remove_edges.push(id.to_string());
+        }
+        // The properties: the new ones are set, the old keys that the new row lacks are unset (a removed entity loses all).
+        let new = new.unwrap_or_default();
+        let gone: Vec<&String> = old
+            .iter()
+            .flat_map(|o| o.keys())
+            .filter(|k| !new.contains_key(*k))
+            .collect();
+        if !new.is_empty() {
+            set.entry(side.to_string())
+                .or_insert_with(|| Value::Object(Map::new()))[id] = Value::Object(new.clone());
+        }
+        if !gone.is_empty() {
+            unset
+                .entry(side.to_string())
+                .or_insert_with(|| Value::Object(Map::new()))[id] = json!(gone);
+        }
+    }
+    let mut change = Map::new();
+    if !patch.is_empty() {
+        change.insert(
+            "patch".into(),
+            serde_json::to_value(&patch).map_err(|e| e.to_string())?,
+        );
+    }
+    let mut payload = Map::new();
+    for (k, p) in [("set", set), ("unset", unset)] {
+        if !p.is_empty() {
+            payload.insert(k.into(), Value::Object(p));
+        }
+    }
+    if !payload.is_empty() {
+        change.insert("payload".into(), Value::Object(payload));
+    }
+    Ok(
+        json!({"ok": true, "hashVersion": HASH_VERSION, "revision": ctx.snapshot.revision,
+        "contentRevision": ctx.content.revision, "change": change}),
+    )
 }
