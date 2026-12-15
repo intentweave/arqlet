@@ -447,7 +447,7 @@ pub fn make_room(
 }
 
 /// The boxes of the frame `siblings` that `grown` (already at its new size) is in the way of, and the ones those are in the way
-/// of, move right or down. `Err` where the ripple does not end.
+/// of, move right or down (a box within `CLEAR` of the grown one is in the way). `Err` where the ripple does not end.
 fn push_level(
     siblings: &[String],
     boxes: &mut BTreeMap<String, Rect>,
@@ -465,15 +465,21 @@ fn push_level(
     let mut queue: VecDeque<(String, u8)> = VecDeque::new();
     for s in siblings.iter().filter(|s| *s != grown) {
         let r = boxes[s].clone();
-        // A positive overlap: boxes that touch or lie apart keep their place.
-        if overlaps(&g, &r, -1e-9) {
-            let (px, py) = (g.x + g.width + gap - r.x, g.y + g.height + gap - r.y);
-            let dir = u8::from(py < px);
+        // In the way: within the clearance of the grown box (the gap the geometry rules ask for), on its right or below it.
+        if overlaps(&g, &r, CLEAR) {
+            let right = (r.x >= g.x - 1e-9).then(|| g.x + g.width + gap - r.x);
+            let down = (r.y >= g.y - 1e-9).then(|| g.y + g.height + gap - r.y);
+            let (dir, by) = match (right, down) {
+                (Some(px), Some(py)) if py < px => (1, py),
+                (Some(px), _) => (0, px),
+                (None, Some(py)) => (1, py),
+                (None, None) => continue,
+            };
             let at = boxes.get_mut(s).expect("a sibling");
             if dir == 0 {
-                at.x += px;
+                at.x += by;
             } else {
-                at.y += py;
+                at.y += by;
             }
             queue.push_back((s.clone(), dir));
         }

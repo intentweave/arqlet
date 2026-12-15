@@ -204,6 +204,16 @@ fn carried(p: usize, f: usize, s: usize, strategy: &str, id: &str, reveal: Optio
             fresh[key]
         );
     }
+    // No more geometry issues of any kind (`minimum_gap` included) than the same toggle laid out whole.
+    let issues = |s: &Value| s["geometryIssues"].as_array().map_or(0, Vec::len);
+    assert!(
+        issues(&after_snapshot) <= issues(&whole["snapshot"]),
+        "{}: {} geometry issues against {} laid out whole: {}",
+        c.name,
+        issues(&after_snapshot),
+        issues(&whole["snapshot"]),
+        after_snapshot["geometryIssues"]
+    );
     assert_routes(&after_snapshot, &g["edges"]);
     c
 }
@@ -278,7 +288,7 @@ fn assert_room(c: &Case) {
         let by_growth = grown.iter().any(|g| {
             !is_under(&c.parent, id, g)
                 && !is_under(&c.parent, g, id)
-                && overlap(&before, &c.after[*g], -1e-9)
+                && overlap(&before, &c.after[*g], 12.)
         });
         let by_ripple = moved.keys().any(|o| {
             o != id
