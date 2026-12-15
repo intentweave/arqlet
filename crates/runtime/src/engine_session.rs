@@ -3140,13 +3140,17 @@ impl EngineSession {
         }
         // ADR 0053, slice 4: only a write and a read of the whole graph (`query`) run on the chunked source of an unbounded session;
         // any other request finds the flat source graph.
+        // `changesSince` reads the change log only, so it leaves the source as it is: the source cache's ping (#824) costs O(1).
         if !matches!(
             v["op"].as_str(),
-            Some("patch" | "change" | "query" | "payload" | "content" | "memory")
+            Some("patch" | "change" | "query" | "payload" | "content" | "memory" | "changesSince")
         ) {
             self.materialise_chunks(false);
             self.flat_deferred = 0;
-        } else if !matches!(v["op"].as_str(), Some("patch" | "change" | "memory")) {
+        } else if !matches!(
+            v["op"].as_str(),
+            Some("patch" | "change" | "memory" | "changesSince")
+        ) {
             // Removed entries are tombstones in the chunks (#778); a reader that counts or walks the lists by position needs them
             // compact.
             self.compact_chunks();

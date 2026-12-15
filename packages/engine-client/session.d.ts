@@ -1330,7 +1330,7 @@ export interface Session {
   checkpoint(): Promise<EngineResponse>;
   /** Provisional (#250): resolves when the changes queued so far, and the recovery checkpoints taken after them, are done. */
   settled(): Promise<void>;
-  /** Provisional (#250): finds out whether the engine still has the session, recovering it if not. `{ok, recovered}`, or the failed answer (`evicted`, `recoveryFailed`). */
+  /** Provisional (#250): finds out whether the engine still has the session, recovering it if not. `{ok, recovered}`, or the failed answer (`evicted`, `recoveryFailed`). Cost (#824): one `changesSince` request that the engine answers from the change log's counter, O(1) whether or not something was written; it does not flatten the source or scan the log. */
   ping(): Promise<EngineResponse>;
   /** Provisional (#250): what recovery keeps and has done. */
   readonly recovery: SessionRecoveryState;
