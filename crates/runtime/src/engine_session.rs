@@ -1513,7 +1513,10 @@ impl EngineSession {
         // Provisional (#605): the text paths below read the whole graph, which a compact session does not hold in a form they read.
         if self.holds_compact() {
             let op = crate::protocol::peek_field(input, "op");
-            if let Some(refusal) = self.compact_refusal(op.as_ref().and_then(Value::as_str)) {
+            let view = crate::protocol::peek_field(input, "view").map(|view| json!({"view": view}));
+            if let Some(refusal) =
+                self.compact_refusal(op.as_ref().and_then(Value::as_str), view.as_ref())
+            {
                 return refusal.to_string();
             }
         }
@@ -1899,7 +1902,7 @@ impl EngineSession {
     }
 
     fn run_value_plain(&mut self, v: &Value) -> Value {
-        if let Some(refusal) = self.compact_refusal(v["op"].as_str()) {
+        if let Some(refusal) = self.compact_refusal(v["op"].as_str(), Some(v)) {
             return refusal;
         }
         // Provisional (#513): a write, an import or a load moves the session's revision; the overview's kept results are of the
@@ -3010,8 +3013,8 @@ impl EngineSession {
     }
 
     /// Provisional (#605, PR 5): the refusal of `op` when the session holds the compact base and the operation is not one it serves.
-    fn compact_refusal(&self, op: Option<&str>) -> Option<Value> {
-        (self.holds_compact() && !crate::graph_form::served_on_compact(op))
+    fn compact_refusal(&self, op: Option<&str>, v: Option<&Value>) -> Option<Value> {
+        (self.holds_compact() && !crate::graph_form::served_on_compact(op, v))
             .then(|| crate::graph_form::refusal(op))
     }
 
