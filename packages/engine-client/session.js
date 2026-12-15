@@ -666,7 +666,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     if (rec.cpWait > 0) { rec.cpWait--; return; }
     const forced = rec.wantCheckpoint || rec.unreplayable !== null;
     const due = forced ? true : policy === 'change' ? rec.base.kind !== 'checkpoint' || rec.journal.length > 0
-      : policy === 'auto' ? heavy || ((rec.base.kind === 'import' || rec.journal.length > 0)
+      // Lazy (#826): an import nobody changed yet takes no checkpoint (its export costs a pass over the whole source, and a
+      // session that is only read would pay it for nothing); the first change renews it when the replay would cost more.
+      : policy === 'auto' ? heavy || (rec.journal.length > 0
         && rec.baseMs + rec.journalMs >= (rec.checkpointMs ?? 50) / overhead)
       : heavy;
     if (!due) return;
@@ -904,7 +906,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     /** Collapses or expands container `id`. */
     toggle(id, options) { return change({op: 'toggle', nodeId: id, ...carryStart(options)}); },
 
-    /** Provisional (#727): collapses or expands many containers in one layout: `containers` is `'all'`, `{depth}` or a list of ids. */
+    /** Provisional (#727): collapses or expands many containers in one layout: `containers` is `'all'`, `{depth}` (the containers at that level), `{below}` (levels 0 to below-1, #825) or a list of ids. */
     toggleContainers(containers, to, options) { return change({op: 'toggle', containers, to, ...carryStart(options)}); },
 
     /** Expands container `id`; `{ok: true, unchanged: true}` when it is open already. */
@@ -1501,6 +1503,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * Provisional (#250): a cheap request that finds out whether the engine still has the session, recovering it if not
      * (the first request after an eviction would do the same, transparently). `{ok, recovered}`;
      * `{ok: false, evicted: true, recoveryFailed: true, error}` when it could not be recovered.
+     * Cost (#824): one `changesSince` of a change the log cannot have, answered from the log's counter in O(1) (the engine does not make the
+     * flat source graph for it, and nothing is scanned), after a write as before; a lost session is found by it.
      */
     async ping() {
       if (!resident) return {ok: false, error: 'ping needs a resident session'};

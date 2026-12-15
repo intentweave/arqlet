@@ -164,6 +164,10 @@ export interface ViewController {
   open(id: string): Promise<ViewResult>;
   close(id: string): Promise<ViewResult>;
   toggle(id: string): Promise<ViewResult>;
+  /** Provisional (#825): opens every container; with `depth` d, every container at levels 0 to d-1 (0 is the top level; closed ones that hide inner ones open too), the levels below stay as they are. One request, one layout, one step for `back`. */
+  expandAll(options?: {depth?: number}): Promise<ViewResult>;
+  /** Provisional (#825): closes every container: one request, one layout, one step for `back`. */
+  collapseAll(): Promise<ViewResult>;
   /** The next `count` (default `page`) children of a `+N more` box, or the first page of a collapsed container; `container` or `rest:<container>`. */
   showRest(container: string, count?: number): Promise<ViewResult>;
   /** Provisional: all hidden direct children of a visible container, community or `rest:<container>`, in one step. Refuses above maxChildren (default 500); never silently truncates. Nested collapse decisions and filters are retained. */

@@ -706,3 +706,19 @@ test('a commit between the key read and the revision read never labels old conte
     await cache.close();
   }
 });
+
+test('reads through the cache with recovery on cost one cheap ping each and no export or checkpoint (#824, #826)', async () => {
+  const N = 20;
+  const log = [];
+  const source = fakeSource({a: {revision: 1, ids: nodes(5)}});
+  const cache = createSourceCache({source, engine: fakeEngine(log)});
+  await cache.use('a', () => {});
+  const before = log.length;
+  for (let i = 0; i < N; i++) await cache.use('a', session => session.memory?.());
+  const ops = log.slice(before).map(([op]) => op);
+  // The ping is `changesSince` of a change the log cannot have: answered from the log's counter, no scan (the engine's test:
+  // `changes_since_does_not_end_a_chunk_stretch`). Nothing else is added to the reads.
+  assert.equal(ops.filter(op => op === 'changesSince').length, N);
+  assert.deepEqual(ops.filter(op => op !== 'changesSince' && op !== 'memory'), []);
+  await cache.close();
+});

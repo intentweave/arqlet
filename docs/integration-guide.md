@@ -944,6 +944,21 @@ declared shapes, directions, strategies, routing or ports counts as the same gra
 bookmark restores its own values over the new ones. The engine answers this as `sameSource` of `readBookmark`; comparing
 `digest` alone is not enough. Bookmarks written by 0.8.0 and 0.9.0 are read the same way.
 
+**The digest and the view limit (#826).** The digest (`digest`, and `sourceDigest` of `export` with `omitSource`) is of the source
+graph and does not depend on the view limit: the same graph imported at limit 1 and at limit 10 000 gives the same digest (for a
+bounded import it is the digest of the whole imported graph, not of the selection the view shows). For an import that kept every
+node nothing changed, so the digests stored so far stay valid; a bookmark of a bounded view written before still matches (the
+engine also accepts the digest of the selection). What changes: only the digests of bounded imports (`sourceBounded` set: a view limit below the node count, the `digest` operation and `sourceDigest`); a stored warm-start record of a bounded view made before is refused with the reason `digest` in `stats().snapshots.rejected` and the source is imported again (the record is replaced by the next save); records of unbounded views are accepted as before. No separate view digest is offered: the view is the snapshot's `revision` and
+`layoutVersion`.
+
+**`scene: false` on `load`.** `load` answers the whole scene unless the request says `scene: false` (also for
+`{op: 'load', bytes: true}`): the answer then carries the state (revision, layout version, collapsed containers) and no scene. A
+warm start that only continues from the snapshot should say it.
+
+**The first checkpoint of a recovery session is lazy.** With `recovery` on and the policy `auto`, an import takes no checkpoint
+until a change has been made: a session that is only read never pays the export (a pass over the whole source for the digest). The
+first change renews it where a replay would cost more than the checkpoint.
+
 ### Links: the compact bookmark (provisional)
 
 ```js

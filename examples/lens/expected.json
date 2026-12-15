@@ -186,6 +186,541 @@
    ]
   }
  },
+ "busByEmployee": {
+  "boxes": [
+   "a1",
+   "a2",
+   "c1",
+   "i1",
+   "i2",
+   "inst/3:b\\c",
+   "p4"
+  ],
+  "dropped": {
+   "edges": {
+    "an end is not a member": 10,
+    "grouping relation": 6,
+    "unresolved": 2
+   },
+   "nodes": {}
+  },
+  "edges": [
+   {
+    "id": "l1",
+    "source": "i1",
+    "target": "c1"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
+  "groupBuses": {
+   "p1": {
+    "label": "Ada",
+    "taps": [
+     {
+      "edge": "w1",
+      "kind": "worksAt",
+      "node": "i1",
+      "toBus": false
+     },
+     {
+      "edge": "w2",
+      "kind": "worksAt",
+      "node": "i2",
+      "toBus": false
+     }
+    ]
+   },
+   "p2": {
+    "label": "Ben",
+    "taps": [
+     {
+      "edge": "w3",
+      "kind": "worksAt",
+      "node": "i1",
+      "toBus": false
+     }
+    ]
+   },
+   "p3": {
+    "label": "Cleo",
+    "taps": [
+     {
+      "edge": "w4",
+      "kind": "worksAt",
+      "node": "i2",
+      "toBus": false
+     }
+    ]
+   },
+   "p5": {
+    "label": "Eve",
+    "taps": [
+     {
+      "edge": "w5",
+      "kind": "worksAt",
+      "node": "i1",
+      "toBus": false
+     },
+     {
+      "edge": "w6",
+      "kind": "worksAt",
+      "node": "inst/3:b\\c",
+      "toBus": false
+     }
+    ]
+   }
+  },
+  "groups": [
+   {
+    "id": "p1",
+    "label": "Ada",
+    "of": "p1",
+    "parent": null
+   },
+   {
+    "id": "p2",
+    "label": "Ben",
+    "of": "p2",
+    "parent": null
+   },
+   {
+    "id": "p3",
+    "label": "Cleo",
+    "of": "p3",
+    "parent": null
+   },
+   {
+    "id": "p5",
+    "label": "Eve",
+    "of": "p5",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": {
+      "container": "source",
+      "relation": "worksAt"
+     }
+    }
+   ],
+   "render": {
+    "as": "bus",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "a1",
+   "a2",
+   "c1",
+   "i1",
+   "i2",
+   "inst/3:b\\c",
+   "p4"
+  ],
+  "places": {
+   "a1": [
+    "none:0"
+   ],
+   "a2": [
+    "none:0"
+   ],
+   "c1": [
+    "none:0"
+   ],
+   "i1": [
+    "p1",
+    "p2",
+    "p5"
+   ],
+   "i2": [
+    "p1",
+    "p3"
+   ],
+   "inst/3:b\\c": [
+    "p5"
+   ],
+   "p4": [
+    "none:0"
+   ]
+  }
+ },
+ "busByInstitution": {
+  "boxes": [
+   "c1",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "dropped": {
+   "edges": {
+    "an end is not a member": 4,
+    "grouping relation": 6,
+    "unresolved": 2
+   },
+   "nodes": {
+    "filtered": 2
+   }
+  },
+  "edges": [
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
+  "groupBuses": {
+   "i1": {
+    "label": "Acme Lab",
+    "taps": [
+     {
+      "edge": "w1",
+      "kind": "worksAt",
+      "node": "p1",
+      "toBus": true
+     },
+     {
+      "edge": "w3",
+      "kind": "worksAt",
+      "node": "p2",
+      "toBus": true
+     },
+     {
+      "edge": "w5",
+      "kind": "worksAt",
+      "node": "p5",
+      "toBus": true
+     }
+    ]
+   },
+   "i2": {
+    "label": "Beta University",
+    "taps": [
+     {
+      "edge": "w2",
+      "kind": "worksAt",
+      "node": "p1",
+      "toBus": true
+     },
+     {
+      "edge": "w4",
+      "kind": "worksAt",
+      "node": "p3",
+      "toBus": true
+     }
+    ]
+   },
+   "inst/3:b\\c": {
+    "label": "Odd Institute",
+    "taps": [
+     {
+      "edge": "w6",
+      "kind": "worksAt",
+      "node": "p5",
+      "toBus": true
+     }
+    ]
+   }
+  },
+  "groups": [
+   {
+    "id": "i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": null
+   },
+   {
+    "id": "i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodeKinds": [
+     "award"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    }
+   ],
+   "render": {
+    "as": "bus",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "c1",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "places": {
+   "c1": [
+    "none:0"
+   ],
+   "p1": [
+    "i1",
+    "i2"
+   ],
+   "p2": [
+    "i1"
+   ],
+   "p3": [
+    "i2"
+   ],
+   "p4": [
+    "none:0"
+   ],
+   "p5": [
+    "i1",
+    "inst/3:b\\c"
+   ]
+  }
+ },
+ "busByInstitutionPerGroup": {
+  "boxes": [
+   "c1",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5",
+   "ref:i2:p1",
+   "ref:inst/3\\:b\\\\c:p5"
+  ],
+  "dropped": {
+   "edges": {
+    "an end is not a member": 4,
+    "grouping relation": 6,
+    "unresolved": 2
+   },
+   "nodes": {
+    "filtered": 2
+   }
+  },
+  "edges": [
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
+  "groupBuses": {
+   "i1": {
+    "label": "Acme Lab",
+    "taps": [
+     {
+      "edge": "w1",
+      "kind": "worksAt",
+      "node": "p1",
+      "toBus": true
+     },
+     {
+      "edge": "w3",
+      "kind": "worksAt",
+      "node": "p2",
+      "toBus": true
+     },
+     {
+      "edge": "w5",
+      "kind": "worksAt",
+      "node": "p5",
+      "toBus": true
+     }
+    ]
+   },
+   "i2": {
+    "label": "Beta University",
+    "taps": [
+     {
+      "edge": "w2",
+      "kind": "worksAt",
+      "node": "ref:i2:p1",
+      "toBus": true
+     },
+     {
+      "edge": "w4",
+      "kind": "worksAt",
+      "node": "p3",
+      "toBus": true
+     }
+    ]
+   },
+   "inst/3:b\\c": {
+    "label": "Odd Institute",
+    "taps": [
+     {
+      "edge": "w6",
+      "kind": "worksAt",
+      "node": "ref:inst/3\\:b\\\\c:p5",
+      "toBus": true
+     }
+    ]
+   }
+  },
+  "groups": [
+   {
+    "id": "i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": null
+   },
+   {
+    "id": "i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodeKinds": [
+     "award"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    }
+   ],
+   "render": {
+    "as": "bus",
+    "members": "perGroup",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "c1",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "places": {
+   "c1": [
+    "none:0"
+   ],
+   "p1": [
+    "i1",
+    "i2"
+   ],
+   "p2": [
+    "i1"
+   ],
+   "p3": [
+    "i2"
+   ],
+   "p4": [
+    "none:0"
+   ],
+   "p5": [
+    "i1",
+    "inst/3:b\\c"
+   ]
+  }
+ },
  "busByKind": {
   "buses": {
    "can": [
@@ -4942,6 +5477,190 @@
     "t1",
     "t2",
     "t3"
+   ]
+  }
+ },
+ "organicBusByInstitution": {
+  "boxes": [
+   "c1",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "dropped": {
+   "edges": {
+    "an end is not a member": 4,
+    "grouping relation": 6,
+    "unresolved": 2
+   },
+   "nodes": {
+    "filtered": 2
+   }
+  },
+  "edges": [
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
+  "groupBuses": {
+   "i1": {
+    "label": "Acme Lab",
+    "taps": [
+     {
+      "edge": "w1",
+      "kind": "worksAt",
+      "node": "p1",
+      "toBus": true
+     },
+     {
+      "edge": "w3",
+      "kind": "worksAt",
+      "node": "p2",
+      "toBus": true
+     },
+     {
+      "edge": "w5",
+      "kind": "worksAt",
+      "node": "p5",
+      "toBus": true
+     }
+    ]
+   },
+   "i2": {
+    "label": "Beta University",
+    "taps": [
+     {
+      "edge": "w2",
+      "kind": "worksAt",
+      "node": "p1",
+      "toBus": true
+     },
+     {
+      "edge": "w4",
+      "kind": "worksAt",
+      "node": "p3",
+      "toBus": true
+     }
+    ]
+   },
+   "inst/3:b\\c": {
+    "label": "Odd Institute",
+    "taps": [
+     {
+      "edge": "w6",
+      "kind": "worksAt",
+      "node": "p5",
+      "toBus": true
+     }
+    ]
+   }
+  },
+  "groups": [
+   {
+    "id": "i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": null
+   },
+   {
+    "id": "i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodeKinds": [
+     "award"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    }
+   ],
+   "render": {
+    "as": "bus",
+    "strategy": "organic"
+   }
+  },
+  "members": [
+   "c1",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "places": {
+   "c1": [
+    "none:0"
+   ],
+   "p1": [
+    "i1",
+    "i2"
+   ],
+   "p2": [
+    "i1"
+   ],
+   "p3": [
+    "i2"
+   ],
+   "p4": [
+    "none:0"
+   ],
+   "p5": [
+    "i1",
+    "inst/3:b\\c"
    ]
   }
  },
