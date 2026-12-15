@@ -14,11 +14,11 @@ Cypher, explore neighbourhoods and paths, and load properties on demand.
 The same Rust engine runs natively and in the browser through WebAssembly. Use
 the engine independently, connect your own renderer, or build on Arqlet's viewer.
 
-> **Prototype: `0.17.0` (engine `0.17.0`).** Published on [npm](https://www.npmjs.com/package/arqlet)
+> **Prototype: `0.18.0` (engine `0.18.0`).** Published on [npm](https://www.npmjs.com/package/arqlet)
 > and [crates.io](https://crates.io/crates/arqlet). APIs, the JSON protocol and
 > snapshots are provisional. This README describes `main`; entries under
 > [Unreleased in the changelog](CHANGELOG.md#unreleased) are not in the published
-> packages yet. New in 0.17: lenses drawn as layered views (groups as containers or lanes, grouping by a relation, a switch that keeps places), the `subgraph` lens key, `toggle` that keeps places and collapses a set in one request, a binary snapshot and graph format (opt-in), query continuation in the store, edge labels in the overview, and `filter` with `dropOrphans`. See [the changelog](CHANGELOG.md#0170--2026-12-14) for the upgrade notes and [Status and limits](#status-and-limits) before integrating.
+> packages yet. New in 0.18: snapshot work for serving processes (a cheap ping, expand and collapse all, a digest that does not depend on the view limit, export with the layout pending, the binary file as a warm-start record), a compact graph form with its query index and a lower import peak, a toggle that makes room, labels on aggregated routes and in lenses, overview text rows, bus lines from a relation, `trace` over a set of nodes, and a focus set (provisional). See [the changelog](CHANGELOG.md#0180--2026-12-16) for the upgrade notes and [Status and limits](#status-and-limits) before integrating.
 
 ## See it in action
 
@@ -213,7 +213,7 @@ Every one-shot call lays out from scratch. Use a session for edits and drill-dow
 that continue an existing view. ELK options without a counterpart are reported
 as diagnostics; this is a format adapter, not the ELK implementation.
 
-In Rust, add `arqlet = "0.17"` and pass JSON requests to
+In Rust, add `arqlet = "0.18"` and pass JSON requests to
 `arqlet::dispatch(&request)`. For newer work on `main`, depend on the repository
 revision instead. The `layout-command` binary exposes the same dispatcher on
 stdin; `--sessions` keeps graphs resident between requests.
