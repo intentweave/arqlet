@@ -3632,7 +3632,9 @@ impl EngineSession {
             Some("intent") => {
                 Ok(json!({"ok": true, "intent": crate::history::intent_of(self.current()?)}))
             }
-            Some("toggle") if crate::toggle_carry::wants(v) => self.toggle_carry_op(v, with_scene),
+            Some("toggle" | "reveal") if crate::toggle_carry::wants(v) => {
+                self.toggle_carry_op(v, with_scene)
+            }
             Some(
                 "direction" | "strategy" | "routing" | "move" | "add" | "toggle" | "reveal"
                 | "filter" | "configure" | "port" | "settle" | "pin" | "restore" | "shape"

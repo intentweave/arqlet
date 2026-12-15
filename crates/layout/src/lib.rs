@@ -18,7 +18,9 @@ mod labels;
 mod lanes;
 pub mod layered_plan;
 mod local_toggle;
+mod make_room;
 pub use local_toggle::{append_in_place, in_place_options_apply, patch_in_place};
+pub use make_room::make_room;
 
 /// Test hook (hidden, provisional): fixes the total of the `localToggle` work budget for the completions on the calling
 /// thread (`None` restores the formula). Not part of the API.

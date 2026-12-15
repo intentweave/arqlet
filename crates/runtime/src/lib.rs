@@ -3434,6 +3434,9 @@ fn relayout_collapsed(
     } else {
         None
     };
+    // Provisional (#828): a request that asked to keep the places (`toggle_carry`) and opens containers makes room where the
+    // local toggle does not continue the drawing (a small view, edges that are not lifted): see `arqlet_layout::make_room`.
+    let carry_room = CARRY_ASKED.with(std::cell::Cell::get) && expanding;
     let mut result = if let Some(laid) = separated {
         laid
     } else if continued {
@@ -3441,9 +3444,20 @@ fn relayout_collapsed(
         with.continue_toggle = true;
         match attempt(&changed, &with) {
             Err(e) if e.starts_with(arqlet_layout::LOCAL_TOGGLE_DECLINED) => {
-                let mut full = arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?;
-                full.layout_diagnostics.push(e);
-                full
+                match carry_room
+                    .then(|| arqlet_layout::make_room(&graph, snapshot, opened, &options))
+                {
+                    Some(Ok(room)) => room,
+                    other => {
+                        let mut full =
+                            arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?;
+                        full.layout_diagnostics.push(match other {
+                            Some(Err(why)) => format!("{e}; {why}"),
+                            _ => e,
+                        });
+                        full
+                    }
+                }
             }
             other => {
                 let mut kept = other?;
@@ -3461,7 +3475,16 @@ fn relayout_collapsed(
         }
         laid
     } else {
-        arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?
+        match carry_room.then(|| arqlet_layout::make_room(&graph, snapshot, opened, &options)) {
+            Some(Ok(room)) => room,
+            other => {
+                let mut full = arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?;
+                if let Some(Err(why)) = other {
+                    full.layout_diagnostics.push(why);
+                }
+                full
+            }
+        }
     };
     // The options of the request, not those the rule tried it with.
     result.options.local_toggle = asked.local_toggle;
@@ -6959,7 +6982,10 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
     }
     // Provisional (#727): a `toggle` that keeps the places (`start`) or sets many containers (`containers`).
     if (input.contains("\"start\"") || input.contains("\"containers\""))
-        && protocol::peek_op_early(input).as_deref() == Some("toggle")
+        && matches!(
+            protocol::peek_op_early(input).as_deref(),
+            Some("toggle" | "reveal")
+        )
         // As a top-level key (a node id or a property of that name does not count).
         && (protocol::peek_field(input, "containers").is_some()
             || protocol::peek_field(input, "start").is_some_and(|s| !s.is_null()))
