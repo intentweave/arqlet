@@ -785,8 +785,62 @@ pub fn overview_response(v: &Value, threads: usize) -> Value {
     }
 }
 
+/// Provisional (#829 part 2): `busRelation: {relation, container?, members?}` makes the buses of a relation the top level of the
+/// overview: the graph is drawn as the organic bus lens draws it (one bus line per group of the relation, its members tapped on it,
+/// in a row; a member of several groups once with a tap on each, or with `members: "perGroup"` once per group) and the clusters
+/// give way (no communities, no groups). Returns the graph of that drawing and the request without `busRelation` and `graph`, with
+/// the options that draw it (`busRows`, `communities` 0, `leafShape` box unless given). Refused with groups of the request's own.
+fn bus_top_level(v: &Value, graph: &Graph) -> Result<Option<(Graph, Value)>, String> {
+    let Some(bus) = v.get("busRelation").filter(|b| !b.is_null()) else {
+        return Ok(None);
+    };
+    let bus = bus
+        .as_object()
+        .ok_or("Overview busRelation must be {relation, container?, members?}")?;
+    if let Some(key) = bus
+        .keys()
+        .find(|k| !["relation", "container", "members"].contains(&k.as_str()))
+    {
+        return Err(format!(
+            "Overview busRelation has the key {key}; it is {{relation, container, members}}"
+        ));
+    }
+    if v["options"].get("groups").is_some_and(|g| !g.is_null())
+        || v.get("lens").is_some_and(|l| !l.is_null())
+    {
+        return Err("Overview busRelation does not combine with groups or a lens: the buses are the top level".into());
+    }
+    let by = json!({"relation": bus.get("relation"), "container": bus.get("container").unwrap_or(&json!("target"))});
+    let mut render = json!({"strategy": "layered", "as": "bus"});
+    if let Some(members) = bus.get("members") {
+        render["members"] = members.clone();
+    }
+    let lens = json!({"grouping": [{"by": by}], "render": render});
+    let resolved = crate::lens_render::resolve(graph, &lens)
+        .map_err(|e| format!("Overview busRelation: {e}"))?;
+    let mut rest = without_graph(v);
+    rest["busRelation"] = Value::Null;
+    if !rest["options"].is_object() {
+        rest["options"] = json!({});
+    }
+    rest["options"]["busRows"] = json!(true);
+    rest["options"]["communities"] = json!(0);
+    if rest.get("leafShape").is_none_or(Value::is_null) {
+        rest["leafShape"] = json!("box");
+    }
+    Ok(Some((resolved.derived, rest)))
+}
+
 pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String> {
     let graph = graph_of(v)?;
+    let bus_v;
+    let (graph, v) = match bus_top_level(v, &graph)? {
+        Some((g, rest)) => {
+            bus_v = rest;
+            (g, &bus_v)
+        }
+        None => (graph, v),
+    };
     let lensed;
     let v = match resolve_lens(v, None, None)?.0 {
         Some(resolved) => {
@@ -2665,6 +2719,21 @@ impl OverviewSession {
         threads: usize,
         own: Option<(&str, Value)>,
     ) -> Result<(Overview, bool), String> {
+        if v.get("busRelation").is_some_and(|b| !b.is_null()) {
+            // The graph of the request is drawn as buses: the session continues from that drawing as from any other graph.
+            if graph.is_some() || v.get("graph").is_none() {
+                return Err("Overview busRelation needs the graph in the request itself (not a shared or kept one)".into());
+            }
+            let g = graph_of(v)?;
+            if let Some((derived, rest)) = bus_top_level(v, &g)? {
+                return self.overview(
+                    &rest,
+                    Some((std::sync::Arc::new(derived), None)),
+                    threads,
+                    own,
+                );
+            }
+        }
         let options = options_of(v)?;
         // Provisional (#490): a refinement of a picture the session has since left is refused, not applied.
         let refines: Option<arqlet_model::OverviewVersion> = match v.get("refines") {
