@@ -921,7 +921,8 @@ fn memory_counts_the_query_index_of_a_shared_store_session() {
     alone.run_value(&read);
     let reference = alone.cache_bytes() as u64;
     assert!(reference > 0);
-    let (lo, hi) = (reference * 9 / 10, reference * 11 / 10);
+    // A fifth: the id tables are smaller since #583, so the 20 KB the two ways count differently weigh more on this small graph.
+    let (lo, hi) = (reference * 8 / 10, reference * 12 / 10);
     assert!((lo..=hi).contains(&named), "{named} against {reference}");
     // The total grew by what the part says, and by nothing else that the read does not hold (the first layout may add its own).
     let grew = after["total"].as_u64().unwrap() - before["total"].as_u64().unwrap();
