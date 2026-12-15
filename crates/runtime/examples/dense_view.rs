@@ -214,6 +214,7 @@ fn main() {
                        "crossings": m.crossings, "bends": m.bends, "lineNodeHits": m.line_node_hits,
                        "sharedLinePairs": m.shared_line_pairs, "width": w.round(), "height": h.round(),
                        "area": (w * h).round(), "diagnostics": snap.layout_diagnostics.len(),
+                       "snapshotHash": format!("{:016x}", hash(&ans["snapshot"].to_string())),
                        "detail": ans["snapshot"]["detail"]})
             );
         }
