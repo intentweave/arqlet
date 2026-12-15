@@ -70,9 +70,10 @@ pub struct Table {
 
 #[derive(Debug, Clone)]
 enum Repr {
-    /// `(upper half of the hash, position)`; `position == EMPTY` for a free slot. A power of two long, at least twice the
-    /// number of ids.
-    Hashed { slots: Vec<(u32, u32)>, mask: usize },
+    /// `slots[i]` is a position (`EMPTY` for a free slot, `GONE` for a removed one) and `tags[i]` the top byte of the id's hash
+    /// (5 bytes a slot, #583). The slot an id starts at is `start(hash, slots.len())`. At least twice the number of ids for a
+    /// table that is patched, 1.7 times for a dense one (`Table::first_dense`).
+    Hashed { slots: Vec<u32>, tags: Vec<u8> },
     /// Positions ordered by id, one for each distinct id (the first or the last of its repeats).
     Sorted(Vec<u32>),
 }
@@ -80,7 +81,7 @@ enum Repr {
 impl Default for Table {
     fn default() -> Self {
         Table {
-            repr: std::sync::Arc::new(empty_slots(0)),
+            repr: std::sync::Arc::new(empty_slots(0, false)),
             tail: None,
         }
     }
@@ -102,12 +103,29 @@ enum Keep {
     Last,
 }
 
-fn empty_slots(len: usize) -> Repr {
-    // `MAX_IDS` keeps the table within `usize` on 32-bit hosts.
-    let wanted = (len.max(1) * 2).next_power_of_two();
+fn empty_slots(len: usize, dense: bool) -> Repr {
+    // `MAX_IDS` keeps the table within `usize` on 32-bit hosts (and the product below within `u64`).
+    let wanted = if dense {
+        len.max(1) * 17 / 10 + 8
+    } else {
+        (len.max(1) * 2).next_power_of_two()
+    };
     Repr::Hashed {
-        slots: vec![(0, EMPTY); wanted],
-        mask: wanted - 1,
+        slots: vec![EMPTY; wanted],
+        tags: vec![0; wanted],
+    }
+}
+
+/// The slot a probe for hash `h` starts at in a table of `n` slots (`n` below 2^32): the low half of the hash scaled to `0..n`.
+fn start(h: u64, n: usize) -> usize {
+    (((h & 0xffff_ffff) * n as u64) >> 32) as usize
+}
+
+fn next(at: usize, n: usize) -> usize {
+    if at + 1 == n {
+        0
+    } else {
+        at + 1
     }
 }
 
@@ -188,7 +206,25 @@ impl Table {
         id_of: impl Fn(usize) -> S,
         keep: Keep,
     ) -> (Table, Option<usize>) {
-        Self::build_keep_live(len, id_of, keep, |_| true)
+        Self::build_keep_live(len, id_of, keep, |_| true, false)
+    }
+
+    /// `first`, in a table of 1.7 slots an id and 5 bytes a slot (about 8.5 bytes an id; `first` takes at least 10) for a list that
+    /// is not patched: there is no room for `renumbered` (a patch builds the table anew). Tags (one byte of the hash) keep a probe
+    /// from reading the ids of other slots, which for a compact list is a decode each.
+    pub fn first_dense<S: std::ops::Deref<Target = str>>(
+        len: usize,
+        id_of: impl Fn(usize) -> S,
+    ) -> (Table, Option<usize>) {
+        Self::build_keep_live(len, id_of, Keep::First, |_| true, true)
+    }
+
+    /// `last`, dense as `first_dense`.
+    pub fn last_dense<S: std::ops::Deref<Target = str>>(
+        len: usize,
+        id_of: impl Fn(usize) -> S,
+    ) -> (Table, Option<usize>) {
+        Self::build_keep_live(len, id_of, Keep::Last, |_| true, true)
     }
 
     /// `build_keep` over the positions for which `live` holds (#778: a tombstone holds no id).
@@ -198,7 +234,7 @@ impl Table {
         id_of: impl Fn(usize) -> S,
         live: impl Fn(usize) -> bool,
     ) -> Table {
-        Self::build_keep_live(len, id_of, Keep::First, live).0
+        Self::build_keep_live(len, id_of, Keep::First, live, false).0
     }
 
     fn build_keep_live<S: std::ops::Deref<Target = str>>(
@@ -206,10 +242,11 @@ impl Table {
         id_of: impl Fn(usize) -> S,
         keep: Keep,
         live: impl Fn(usize) -> bool,
+        dense: bool,
     ) -> (Table, Option<usize>) {
         assert!(len <= MAX_IDS, "more ids than an index holds");
-        let mut repr = empty_slots(len);
-        let Repr::Hashed { slots, mask } = &mut repr else {
+        let mut repr = empty_slots(len, dense);
+        let Repr::Hashed { slots, tags } = &mut repr else {
             unreachable!("a new table is hashed");
         };
         let mut repeat: Option<usize> = None;
@@ -218,7 +255,7 @@ impl Table {
             if !live(at) {
                 continue;
             }
-            match place(slots, *mask, &id_of, at as u32, keep == Keep::Last) {
+            match place(slots, tags, &id_of, at as u32, keep == Keep::Last) {
                 Ok(None) => {}
                 Ok(Some(_)) => repeat = repeat.or(Some(at)),
                 Err(()) => {
@@ -283,6 +320,7 @@ impl Table {
                 |i| id_of(covered + i),
                 Keep::First,
                 |i| live(covered + i),
+                false,
             );
             if matches!(*tail.repr, Repr::Hashed { .. }) {
                 return Table {
@@ -291,7 +329,7 @@ impl Table {
                 };
             }
         }
-        Self::build_keep_live(len, id_of, Keep::First, live).0
+        Self::build_keep_live(len, id_of, Keep::First, live, false).0
     }
 
     /// The table of a list derived from the one this table was built from by dropping nodes and renumbering the rest
@@ -306,15 +344,16 @@ impl Table {
         id_of: impl Fn(usize) -> S,
     ) -> Table {
         assert!(len <= MAX_IDS, "more ids than an index holds");
-        if let (Repr::Hashed { slots, mask }, None) = (&*self.repr, &self.tail) {
+        if let (Repr::Hashed { slots, tags }, None) = (&*self.repr, &self.tail) {
             let mut slots = slots.clone();
+            let mut tags = tags.clone();
             let mut used = 0usize;
             for slot in slots.iter_mut() {
-                if slot.1 == EMPTY {
+                if *slot == EMPTY {
                     continue;
                 }
-                if slot.1 != GONE {
-                    slot.1 = match remap(slot.1 as usize) {
+                if *slot != GONE {
+                    *slot = match remap(*slot as usize) {
                         Some(p) => p as u32,
                         None => GONE,
                     };
@@ -324,14 +363,14 @@ impl Table {
             if (used + len.saturating_sub(fresh_from)) * 2 <= slots.len() {
                 let mut ok = true;
                 for at in fresh_from..len {
-                    if place(&mut slots, *mask, &id_of, at as u32, false).is_err() {
+                    if place(&mut slots, &mut tags, &id_of, at as u32, false).is_err() {
                         ok = false;
                         break;
                     }
                 }
                 if ok && longest_run(&slots) <= MAX_RUN {
                     return Table {
-                        repr: std::sync::Arc::new(Repr::Hashed { slots, mask: *mask }),
+                        repr: std::sync::Arc::new(Repr::Hashed { slots, tags }),
                         tail: None,
                     };
                 }
@@ -372,7 +411,7 @@ impl Table {
     /// The heap the table takes, in bytes (a base shared with another table is counted in each).
     pub fn heap_bytes(&self) -> usize {
         let of = |r: &Repr| match r {
-            Repr::Hashed { slots, .. } => slots.capacity() * std::mem::size_of::<(u32, u32)>(),
+            Repr::Hashed { slots, tags } => slots.capacity() * 4 + tags.capacity(),
             Repr::Sorted(order) => order.capacity() * std::mem::size_of::<u32>(),
         };
         of(&self.repr) + self.tail.as_ref().map_or(0, |(_, t)| of(t))
@@ -382,7 +421,7 @@ impl Table {
     pub fn live(&self) -> usize {
         let of = |r: &Repr| match r {
             Repr::Hashed { slots, .. } => {
-                slots.iter().filter(|s| s.1 != EMPTY && s.1 != GONE).count()
+                slots.iter().filter(|&&s| s != EMPTY && s != GONE).count()
             }
             Repr::Sorted(order) => order.len(),
         };
@@ -407,19 +446,20 @@ fn repr_get<S: std::ops::Deref<Target = str>>(
     live: &impl Fn(usize) -> bool,
 ) -> Option<usize> {
     match repr {
-        Repr::Hashed { slots, mask } => {
+        Repr::Hashed { slots, tags } => {
             let h = hash_id(id);
-            let tag = (h >> 32) as u32;
-            let mut at = (h as usize) & mask;
+            let tag = (h >> 56) as u8;
+            let n = slots.len();
+            let mut at = start(h, n);
             loop {
-                let (t, p) = slots[at];
+                let p = slots[at];
                 if p == EMPTY {
                     return None;
                 }
-                if p != GONE && t == tag && *id_of(p as usize) == *id && live(p as usize) {
+                if p != GONE && tags[at] == tag && *id_of(p as usize) == *id && live(p as usize) {
                     return Some(p as usize);
                 }
-                at = (at + 1) & mask;
+                at = next(at, n);
             }
         }
         Repr::Sorted(order) => order
@@ -433,42 +473,45 @@ fn repr_get<S: std::ops::Deref<Target = str>>(
 /// Puts position `position` into the table unless an equal id sits in it (then keeps that one, or replaces it when `replace`).
 /// `Ok(Some(p))`: the position of the equal id. `Err`: a probe went past `MAX_RUN`.
 fn place<S: std::ops::Deref<Target = str>>(
-    slots: &mut [(u32, u32)],
-    mask: usize,
+    slots: &mut [u32],
+    tags: &mut [u8],
     id_of: &impl Fn(usize) -> S,
     position: u32,
     replace: bool,
 ) -> Result<Option<u32>, ()> {
     let id = id_of(position as usize);
     let h = hash_id(&id);
-    let tag = (h >> 32) as u32;
-    let mut at = (h as usize) & mask;
+    let tag = (h >> 56) as u8;
+    let n = slots.len();
+    let mut at = start(h, n);
     for _ in 0..MAX_RUN {
-        let (t, p) = slots[at];
+        let p = slots[at];
         if p == EMPTY {
-            slots[at] = (tag, position);
+            slots[at] = position;
+            tags[at] = tag;
             return Ok(None);
         }
-        if p != GONE && t == tag && *id_of(p as usize) == *id {
+        if p != GONE && tags[at] == tag && *id_of(p as usize) == *id {
             if replace {
-                slots[at] = (tag, position);
+                slots[at] = position;
+                tags[at] = tag;
             }
             return Ok(Some(p));
         }
-        at = (at + 1) & mask;
+        at = next(at, n);
     }
     Err(())
 }
 
 /// The longest run of occupied slots, the table taken as a ring.
-fn longest_run(slots: &[(u32, u32)]) -> usize {
+fn longest_run(slots: &[u32]) -> usize {
     let n = slots.len();
-    let Some(start) = slots.iter().position(|s| s.1 == EMPTY) else {
+    let Some(start) = slots.iter().position(|&s| s == EMPTY) else {
         return n;
     };
     let (mut best, mut run) = (0, 0);
     for k in 1..=n {
-        if slots[(start + k) % n].1 == EMPTY {
+        if slots[(start + k) % n] == EMPTY {
             run = 0;
         } else {
             run += 1;
@@ -625,6 +668,49 @@ mod tests {
             .iter()
             .enumerate()
             .all(|(i, id)| clean.get(id) == Some(i)));
+    }
+
+    #[test]
+    fn a_dense_table_answers_as_a_normal_one_in_less_room() {
+        let ids: Vec<String> = (0..50_000)
+            .map(|i| format!("src::node:dir{}/dir{}/n{}", i % 7, i % 13, i))
+            .collect();
+        let mut more: Vec<&str> = ids.iter().map(String::as_str).collect();
+        more.push(&ids[11]); // a repeat: first keeps 11, last keeps the new one
+        let (normal, _) = Table::first(more.len(), |p| more[p]);
+        let (dense, repeat) = Table::first_dense(more.len(), |p| more[p]);
+        let (dense_last, _) = Table::last_dense(more.len(), |p| more[p]);
+        assert_eq!(repeat, Some(50_000));
+        assert!(dense.is_hashed() && dense_last.is_hashed());
+        for (i, id) in more.iter().enumerate() {
+            assert_eq!(dense.get(id, |p| more[p]), normal.get(id, |p| more[p]));
+            let want = if i == 11 || i == 50_000 { 50_000 } else { i };
+            assert_eq!(dense_last.get(id, |p| more[p]), Some(want));
+        }
+        assert_eq!(dense.get("absent", |p| more[p]), None);
+        // 5 bytes a slot at 1.7 slots an id, against 5 bytes at 2 to 4.
+        assert!(dense.heap_bytes() * 10 <= more.len() * 5 * 17 + 1_000);
+        assert!(dense.heap_bytes() < normal.heap_bytes());
+        // A patch of a dense table builds it anew and still answers.
+        let kept: Vec<&str> = more[..more.len() - 1]
+            .iter()
+            .copied()
+            .filter(|i| *i != ids[3])
+            .collect();
+        let patched = dense.renumbered(
+            kept.len(),
+            kept.len(),
+            |o| match o {
+                3 => None,
+                o if o > 3 => Some(o - 1),
+                o => Some(o),
+            },
+            |p| kept[p],
+        );
+        for (i, id) in kept.iter().enumerate() {
+            assert_eq!(patched.get(id, |p| kept[p]), Some(i));
+        }
+        assert_eq!(patched.get(&ids[3], |p| kept[p]), None);
     }
 
     #[test]
