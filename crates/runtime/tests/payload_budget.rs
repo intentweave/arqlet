@@ -230,6 +230,34 @@ fn edges_obey_the_same_budget() {
     assert!(held(&mut s, "edges").len() < 5);
 }
 
+/// #647: under a small budget a pinned read is answered or refused, never mixed. Eviction is a change of the payload (it moves
+/// `contentRevision`), so a reader pinned before it is told so; the rows are the oracle's and the structure is untouched.
+#[test]
+fn a_pinned_read_under_a_small_budget_is_refused_after_eviction_and_the_rows_stay_the_same() {
+    let mut oracle = open(None);
+    let want = ask(&mut oracle, NODES).0;
+    let all = payload(&mut oracle)["bytes"].as_u64().unwrap();
+    let mut s = open(Some(all / 3));
+    assert_eq!(ask(&mut s, NODES).0, want);
+    let before = structure(&mut s);
+    let revision = |s: &mut EngineSession| {
+        ok(s.run_value(&json!({"op": "content"})))["contentRevision"].clone()
+    };
+    let at = revision(&mut s);
+    ask(&mut s, EDGES);
+    let now = revision(&mut s);
+    assert_ne!(at, now);
+    let stale = s.run_value(&json!({"op": "content", "expectedContentRevision": at}));
+    assert_eq!(
+        (stale["error"].clone(), stale["contentRevision"].clone()),
+        (json!("stale"), now.clone()),
+        "{stale}"
+    );
+    ok(s.run_value(&json!({"op": "content", "expectedContentRevision": now})));
+    assert_eq!(ask(&mut s, NODES).0, want);
+    assert_eq!(structure(&mut s), before);
+}
+
 #[test]
 fn a_budget_must_be_a_whole_number_of_at_least_one() {
     for bad in [json!(0), json!(-1), json!("big"), json!(1.5)] {
