@@ -30,6 +30,8 @@ mod circle_containers;
 mod collapsed_host_ports;
 #[path = "columnar_payload_bench.rs"]
 mod columnar_payload_bench;
+#[path = "deep_tree.rs"]
+mod deep_tree;
 #[path = "port_forwards.rs"]
 mod port_forwards;
 
