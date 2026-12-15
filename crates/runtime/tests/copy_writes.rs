@@ -55,3 +55,145 @@ fn copy_and_in_place_sessions_answer_alike() {
         assert_eq!(store.run(copy, export), store.run(in_place, export));
     }
 }
+
+/// Provisional (#580, ADR 0053 amendment "now writes on chunks"): random streams of writes, `copy` against `inPlace`. A write that
+/// only appends nodes or edges does not copy the lists the published revision holds (`SharedVec::append`: the two revisions share
+/// one storage); the answers, the exports and the layouts must be the bytes the in-place session gives, with cycles, self-loops,
+/// parallel edges, removals, label changes and moves to another parent, immediate and deferred layouts.
+#[test]
+fn random_write_streams_copy_equals_in_place() {
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self, bound: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % bound.max(1)
+        }
+    }
+    fn pick(rng: &mut Lcg, l: &[String]) -> String {
+        l[rng.next(l.len())].clone()
+    }
+    for options in [json!({}), json!({"communities": 8})] {
+        for seed in 0..6u64 {
+            let mut rng = Lcg(seed + 1);
+            let store = SharedSessionStore::default();
+            let copy = store.open_with(Writes::Copy);
+            let in_place = store.open_with(Writes::InPlace);
+            let import = json!({"op": "import", "graph": graph(), "limit": 1000, "options": options, "layout": "now"}).to_string();
+            assert_eq!(store.run(copy, &import), store.run(in_place, &import));
+            let mut fresh = 0usize;
+            let mut accepted = 0;
+            for step in 0..24 {
+                let exported: Value =
+                    serde_json::from_str(&store.run(copy, r#"{"op":"export"}"#)).unwrap();
+                let snapshot = &exported["snapshot"];
+                let graph = if snapshot["sourceGraph"].is_null() {
+                    &snapshot["graph"]
+                } else {
+                    &snapshot["sourceGraph"]
+                };
+                let ids = |key: &str| -> Vec<String> {
+                    graph[key]
+                        .as_array()
+                        .map(|l| {
+                            l.iter()
+                                .filter(|n| n["kind"] != "community")
+                                .filter_map(|n| n["id"].as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let (nodes, edges) = (ids("nodes"), ids("edges"));
+                assert!(!nodes.is_empty(), "seed {seed} step {step}: {exported}");
+                let patch = match rng.next(6) {
+                    // New nodes under existing ones (and under each other), with edges between old and new ends, a self-loop and
+                    // a parallel edge among them.
+                    0 | 1 => {
+                        let mut added: Vec<String> = Vec::new();
+                        let mut new_nodes = Vec::new();
+                        for _ in 0..1 + rng.next(4) {
+                            fresh += 1;
+                            let id = format!("r{fresh}");
+                            let parent = match rng.next(3) {
+                                0 => None,
+                                1 if !added.is_empty() => Some(pick(&mut rng, &added)),
+                                _ => Some(pick(&mut rng, &nodes)),
+                            };
+                            new_nodes.push(
+                                json!({"id": id, "kind": "fn", "label": id, "parentId": parent}),
+                            );
+                            added.push(id);
+                        }
+                        let all: Vec<String> = nodes.iter().chain(&added).cloned().collect();
+                        let mut new_edges = Vec::new();
+                        for _ in 0..rng.next(4) {
+                            fresh += 1;
+                            let a = pick(&mut rng, &all);
+                            let b = if rng.next(4) == 0 {
+                                a.clone()
+                            } else {
+                                pick(&mut rng, &all)
+                            };
+                            new_edges.push(json!({"id": format!("re{fresh}"), "kind": "calls", "source": a, "target": b}));
+                            if rng.next(3) == 0 {
+                                fresh += 1;
+                                new_edges.push(json!({"id": format!("re{fresh}"), "kind": "calls", "source": a, "target": b}));
+                            }
+                        }
+                        json!({"nodes": new_nodes, "edges": new_edges})
+                    }
+                    2 => {
+                        let mut new_edges = Vec::new();
+                        for _ in 0..1 + rng.next(3) {
+                            fresh += 1;
+                            let (a, b) = (pick(&mut rng, &nodes), pick(&mut rng, &nodes));
+                            new_edges.push(json!({"id": format!("re{fresh}"), "kind": "uses", "source": a, "target": b}));
+                        }
+                        json!({"edges": new_edges})
+                    }
+                    3 => {
+                        json!({"changeNodes": [{"id": pick(&mut rng, &nodes), "label": format!("l{step}")}]})
+                    }
+                    // A move under an earlier node of the list (so that no containment cycle is made).
+                    4 => {
+                        let i = 1 + rng.next(nodes.len().saturating_sub(1));
+                        let to = nodes[rng.next(i)].clone();
+                        json!({"changeNodes": [{"id": nodes[i], "parentId": to}]})
+                    }
+                    _ if rng.next(2) == 0 && !edges.is_empty() => {
+                        json!({"removeEdges": [pick(&mut rng, &edges)]})
+                    }
+                    _ => json!({"removeNodes": [pick(&mut rng, &nodes)]}),
+                };
+                let layout = if rng.next(3) == 0 { "defer" } else { "now" };
+                let request = json!({"op": "patch", "patch": patch, "layout": layout}).to_string();
+                let (a, b) = (store.run(copy, &request), store.run(in_place, &request));
+                assert_eq!(
+                    a, b,
+                    "seed {seed} step {step}, options {options}, patch {patch}"
+                );
+                accepted += usize::from(a.contains("\"ok\":true"));
+                if step % 5 == 4 {
+                    let layout = r#"{"op":"layout"}"#;
+                    assert_eq!(
+                        store.run(copy, layout),
+                        store.run(in_place, layout),
+                        "layout, seed {seed} step {step}"
+                    );
+                }
+                let export = r#"{"op":"export"}"#;
+                assert_eq!(
+                    store.run(copy, export),
+                    store.run(in_place, export),
+                    "export, seed {seed} step {step}"
+                );
+            }
+            assert!(
+                accepted >= 14,
+                "seed {seed}: only {accepted} of 24 writes were accepted"
+            );
+        }
+    }
+}
