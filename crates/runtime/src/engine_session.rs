@@ -2412,6 +2412,16 @@ impl EngineSession {
         if v.get("limit").is_some_and(|l| !l.is_null()) {
             return Err("openScope with open takes no `limit`: the scope is the bound".into());
         }
+        // #698: the older first-view budget lays out the aggregated drawing of the whole scope (N = 100 on 3,000 members took
+        // 8 to 17 s for a toggle, N = 500 did not finish); `levelOfDetail.nodes` is the budget that fits a scope.
+        if v["options"]["visibleNodeBudget"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+        {
+            return Err("openScope with open takes no `visibleNodeBudget` (it does not finish on large scopes): \
+                use `levelOfDetail.nodes`, the same first-view budget in the time of a scope"
+                .into());
+        }
         // Provisional (#598): the bounds that refuse by the member count are checked as the members become known, before the
         // blocks of the next level are asked for: the view limit of the session, and the nodes of a budget.
         let budget = match v.get("budget").filter(|b| !b.is_null()) {
