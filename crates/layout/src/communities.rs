@@ -175,6 +175,76 @@ pub fn with_grouping_priority(
     Ok(out)
 }
 
+/// The node kind of the containers a collapsed lane becomes (`with_collapsed_lanes`).
+pub const LANE_KIND: &str = "lane";
+
+/// Provisional (#727): `graph` (as `with_grouping_priority` projects it, the first criterion drawn as lanes) with each lane of
+/// `collapsed` (group ids of the first criterion's dimension) as a container `membership:<dimension>/<group>` of kind `lane`
+/// that holds the top level nodes the lane owns, so the projection can collapse it like any container. The container is a
+/// member of its group, so it stands in the lane of the group. A lane that owns no node is left out. No lane is collapsed:
+/// the graph as it is.
+pub fn with_collapsed_lanes(
+    graph: &Graph,
+    priority: &[arqlet_model::GroupingCriterion],
+    collapsed: &[String],
+) -> Result<Graph, String> {
+    use arqlet_model::grouping::{self, Owner};
+    let Some(first) = priority
+        .first()
+        .filter(|c| !collapsed.is_empty() && c.render == arqlet_model::GroupingRendering::Lanes)
+    else {
+        return Ok(graph.clone());
+    };
+    let ownership = grouping::owners(graph, priority);
+    let taken: std::collections::BTreeSet<&str> =
+        graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    let mut out = graph.clone();
+    let mut added = Vec::new();
+    for lane in collapsed {
+        let id = grouping::container_id(&first.by, lane);
+        if taken.contains(id.as_str()) {
+            return Err(format!(
+                "A node of the graph has the id of a membership group: {id}"
+            ));
+        }
+        let mut any = false;
+        for node in out.nodes.iter_mut().filter(|n| n.parent_id.is_none()) {
+            if let Some(Owner::Group { dimension, group }) = ownership.owners.get(&node.id) {
+                if *dimension == first.by && group == lane {
+                    node.parent_id = Some(id.clone());
+                    any = true;
+                }
+            }
+        }
+        let Some(group) = out
+            .memberships
+            .dimensions
+            .iter_mut()
+            .find(|d| d.id == first.by)
+            .and_then(|d| d.groups.iter_mut().find(|g| g.id == *lane))
+            .filter(|_| any)
+        else {
+            continue;
+        };
+        group.members.push(id.clone());
+        added.push(Node {
+            apex: Default::default(),
+            points: None,
+            id,
+            kind: LANE_KIND.into(),
+            label: if group.label.is_empty() {
+                group.id.clone()
+            } else {
+                group.label.clone()
+            },
+            parent_id: None,
+            shape: Default::default(),
+        });
+    }
+    out.nodes.extend(added);
+    Ok(out)
+}
+
 /// The node kind of the containers that gather the children a partly shown container does not show (`with_partial`).
 pub const REST_KIND: &str = "rest";
 

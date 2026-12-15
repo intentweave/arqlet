@@ -549,6 +549,12 @@ communityLinks?: number,
  */
 partial?: { [key in string]: Array<string> },
 /**
+ * Provisional (view state, set by `toggle` of a lane, #727): the groups of the first criterion drawn as lanes
+ * (`groupingPriority` `as: lanes`) that are collapsed, sorted. A collapsed lane is one aggregated box of the view in its
+ * band. Omitted when empty.
+ */
+collapsedLanes?: Array<string>,
+/**
  * Experimental (plan section 4a, global layering, iteration 2; needs `layered_construction`): in a layered area with a
  * fixed flow, an expanded child container of the same flow axis takes part with its children in the area's ranks, as
  * a contiguous block, instead of being laid out on its own. Off by default; omitted when off.
