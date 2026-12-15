@@ -35,10 +35,10 @@ impl GraphForm {
         }
     }
 
-    /// The `graphForm` of a request: `None` when it is absent (or null), a refusal text for any other value than the two names.
+    /// The `graphForm` of a request: `None` when it is absent (`null` is refused, in a session and in a stateless request alike), a refusal text for any other value than the two names.
     pub fn of_request(v: &Value) -> Result<Option<GraphForm>, String> {
         match v.get("graphForm") {
-            None | Some(Value::Null) => Ok(None),
+            None => Ok(None),
             Some(Value::String(s)) if s == "flat" => Ok(Some(GraphForm::Flat)),
             Some(Value::String(s)) if s == "compact" => Ok(Some(GraphForm::Compact)),
             Some(_) => Err("graphForm must be \"flat\" or \"compact\"".into()),

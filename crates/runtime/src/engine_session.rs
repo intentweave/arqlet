@@ -1763,7 +1763,6 @@ impl EngineSession {
             }
         }
         let with_scene = head.scene.as_ref().and_then(Value::as_bool) != Some(false);
-        self.form_requested = crate::graph_form::GraphForm::run_default();
         let applied = if defer {
             self.import_deferred(request, with_scene)
         } else {
@@ -1779,7 +1778,7 @@ impl EngineSession {
                 self.lens_view = None;
                 self.partial = None;
                 self.add_import_counts(&mut answer);
-                self.hold_graph_form(defer);
+                self.hold_graph_form(crate::graph_form::GraphForm::run_default(), defer);
                 answer
             }
             Err(error) => json!({"ok": false, "error": error}),
@@ -2923,6 +2922,7 @@ impl EngineSession {
         defer: bool,
         next_mark: Option<u64>,
         with_scene: bool,
+        form: crate::graph_form::GraphForm,
     ) -> Result<Value, String> {
         if let Request::Import { graph, .. } = &request {
             if self.import_over_cap(graph).is_some() {
@@ -2942,14 +2942,16 @@ impl EngineSession {
         if let Some(next) = next_mark {
             self.next_mark = self.next_mark.max(next);
         }
-        self.hold_graph_form(defer);
+        self.hold_graph_form(form, defer);
         Ok(answer)
     }
 
     /// Provisional (#605, PR 5): after an import, moves the whole graph into the compact base when the import asked for `graphForm:
     /// "compact"` and the session can hold it (a deferred, bounded import: the structure-only session); else the session stays flat and
     /// says why (`memory`). The tables keyed by the chunks' positions are dropped with the chunks.
-    fn hold_graph_form(&mut self, deferred: bool) {
+    fn hold_graph_form(&mut self, form: crate::graph_form::GraphForm, deferred: bool) {
+        // Set only here, after the import succeeded: a refused import leaves what the session reported before.
+        self.form_requested = form;
         self.form_reason = None;
         if self.form_requested != crate::graph_form::GraphForm::Compact {
             return;
@@ -3066,7 +3068,13 @@ impl EngineSession {
                     options: v.get("options").cloned(),
                 };
                 self.release_structure();
-                let mut answer = self.import_request(request, defer, None, with_scene)?;
+                let mut answer = self.import_request(
+                    request,
+                    defer,
+                    None,
+                    with_scene,
+                    crate::graph_form::GraphForm::run_default(),
+                )?;
                 if let Some(payload) = build.payload() {
                     let request = json!({"op": "payload", "set": payload});
                     let (_, log) = self.payload_apply(&request)?;
@@ -3297,9 +3305,8 @@ impl EngineSession {
                 } else {
                     Request::from_value(v)?
                 };
-                self.form_requested =
-                    form.unwrap_or_else(crate::graph_form::GraphForm::run_default);
-                self.import_request(request, defer, next_mark, with_scene)
+                let form = form.unwrap_or_else(crate::graph_form::GraphForm::run_default);
+                self.import_request(request, defer, next_mark, with_scene, form)
             }
             // Provisional (ADR 0023, R1): set, unset or clear properties of nodes and edges, as one change.
             Some("payload") => {

@@ -609,6 +609,22 @@ mod tests {
         assert!(whole.heap_bytes() > 0);
     }
 
+    /// A compact snapshot has no flat whole graph: asking for one is a bug that must not answer with the selection (debug builds).
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "compact snapshot has no flat whole graph")]
+    fn the_whole_graph_readers_refuse_a_compact_snapshot() {
+        let mut snapshot: crate::Snapshot = serde_json::from_str(
+            r#"{"schemaVersion":1,"engineVersion":"","revision":0,"baseRevision":null,"graph":{"nodes":[],"edges":[]},"boxes":{},"routes":[],"recomputedContainers":[],"omittedUnresolvedEdges":0}"#,
+        )
+        .unwrap();
+        let source = crate::SourceGraph::from_graph(snapshot.graph.clone());
+        snapshot.compact_whole = Some(std::sync::Arc::new(
+            CompactWhole::from_source(&source).unwrap(),
+        ));
+        let _ = snapshot.whole_graph();
+    }
+
     #[test]
     fn a_compact_graph_is_indexed_and_so_are_its_wrappers() {
         use crate::read::GraphRead;

@@ -199,6 +199,23 @@ fn a_form_other_than_the_two_is_refused() {
         call(json!({"op": "import", "graph": g, "limit": 8}))["ok"],
         true
     );
+    // `null` is neither absent nor a form: refused the same way in both.
+    let a = s.run_value(&json!({"op": "import", "graph": g, "limit": 8, "graphForm": null}));
+    assert!(a["error"].as_str().unwrap().contains("graphForm"), "{a}");
+    let a = call(json!({"op": "import", "graph": g, "limit": 8, "graphForm": null}));
+    assert!(a["error"].as_str().unwrap().contains("flat"), "{a}");
+}
+
+#[test]
+fn a_refused_import_leaves_what_the_session_reported() {
+    let g = graph(4, 30);
+    let (mut s, _) = open(&g, 20, json!({"graphForm": "compact"}));
+    assert_eq!(memory(&mut s)["graphForm"], "compact");
+    // A refused import (a limit that is not a number) changes nothing, the form reported included.
+    let refused = s.run_value(&json!({"op": "import", "graph": g, "limit": -1, "layout": "defer", "scene": false, "graphForm": "flat"}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    let m = memory(&mut s);
+    assert_eq!(m["graphForm"], "compact", "{m}");
 }
 
 /// The requests of a scope session, answered from the reference adapter: open, expand, details, find, evict, export. `form` is put on
