@@ -110,8 +110,10 @@ struct Geometry<'a> {
     plans: &'a LayeredPlans,
     /// The extent of each rank along the flow (its least start and greatest end), read once: a channel's span takes the end
     /// of one rank and the start of the next, so each rank is asked for twice.
-    rank_extents:
-        std::cell::RefCell<std::collections::HashMap<(String, usize), Result<(f64, f64), Failure>>>,
+    /// By area, then by rank (a vector of the area's rank count): a lookup allocates nothing and compares no name per rank.
+    rank_extents: std::cell::RefCell<
+        std::collections::HashMap<String, Vec<Option<Result<(f64, f64), Failure>>>>,
+    >,
 }
 
 impl<'a> Geometry<'a> {
@@ -184,7 +186,13 @@ impl Geometry<'_> {
     /// The least start and the greatest end along the flow of the elements of a rank (`+inf`, `-inf` for an empty one), or the
     /// failure of its first element without geometry.
     fn rank_extent(&self, area: &str, rank: usize) -> Result<(f64, f64), Failure> {
-        if let Some(known) = self.rank_extents.borrow().get(&(area.to_string(), rank)) {
+        if let Some(known) = self
+            .rank_extents
+            .borrow()
+            .get(area)
+            .and_then(|by_rank| by_rank.get(rank))
+            .and_then(Option::as_ref)
+        {
             return known.clone();
         }
         let plan = &self.plans[area];
@@ -210,7 +218,8 @@ impl Geometry<'_> {
         let extent = failure.map_or(Ok((start, end)), Err);
         self.rank_extents
             .borrow_mut()
-            .insert((area.to_string(), rank), extent.clone());
+            .entry(area.to_string())
+            .or_insert_with(|| vec![None; plan.ranks.len()])[rank] = Some(extent.clone());
         extent
     }
 
