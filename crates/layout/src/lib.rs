@@ -7046,6 +7046,7 @@ fn placed_snapshot(
         partial: None,
         structure: None,
         separate_cache: None,
+        compact_whole: None,
         source_digest: None,
     }
 }

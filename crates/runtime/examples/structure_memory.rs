@@ -716,7 +716,8 @@ fn max_rss() -> i64 {
 }
 
 /// The session: structure only (deferred layout, no view yet), after the first view, after the read that builds the query index.
-/// `LIMIT` (default 1000; `none` for the unbounded import) is the import's `limit`; `STEPS=import` stops after the import. One line per
+/// `LIMIT` (default 1000; `none` for the unbounded import) is the import's `limit`; `STEPS=import` stops after the import;
+/// `GRAPH_FORM=flat|compact` is the import's `graphForm` (#605; `compact` refuses the later steps). One line per
 /// stage of the import (`measure: stage`: live heap, RSS as the process holds it without any trim, the peak of the live heap and of
 /// the RSS), then the readings of the session after the import's transients are gone (the allocator's free pages given back where
 /// that exists).
@@ -746,6 +747,10 @@ fn session(file: &str) {
     let mut head = json!({"op": "import", "scene": false, "layout": "defer"});
     if limit != "none" {
         head["limit"] = json!(limit.parse::<usize>().unwrap());
+    }
+    // #605: `GRAPH_FORM=compact` holds the whole graph as the compact base (it serves `memory` only: use `STEPS=import`).
+    if let Ok(form) = std::env::var("GRAPH_FORM") {
+        head["graphForm"] = json!(form);
     }
     let mut request = String::with_capacity(text.len() + 256);
     request.push_str(head.to_string().trim_end_matches('}'));
