@@ -580,7 +580,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     const rest = request.op === 'load' ? request : stripped;
     const answer = adopt(await engineRun(rest, signal));
     if (signal?.aborted && answer.ok !== false) return cancelled();
-    if (!answer.ok || answer.revision === undefined) return answer;
+    // The row operations (#592, #588) answer the rows with their own revisions: the answer is the page, not a state.
+    if (!answer.ok || answer.revision === undefined || answer.hashVersion !== undefined) return answer;
     const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds,
       ...pendingOf(answer)};
     if (answer.scene) scenes.set(state, answer.scene);
@@ -1091,7 +1092,12 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       abort: () => buildRun('abort'),
       // The session is a new view only once the seal has succeeded: a refused seal leaves the buffer, the view and the changes
       // under way as they were.
-      seal: (init = {}) => buildRun('seal', init, answer => { generation++; kept = []; return answer; }),
+      // The new view starts after the seal's own step: bumped inside it, the step would answer itself as stale.
+      seal: async (init = {}) => {
+        const answer = await buildRun('seal', init);
+        if (answer.ok) { generation++; kept = []; }
+        return answer;
+      },
     },
 
     /**
