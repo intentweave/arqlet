@@ -2025,13 +2025,7 @@ impl EngineSession {
             Err(refusal) => return Ok(refusal),
         };
         // Step 6: a session with a budget makes room (evicts the farthest unpinned members) or refuses, before anything is applied.
-        let expanded = match crate::scope::evict::make_room(
-            &partial,
-            &graph.nodes,
-            &graph.edges,
-            expanded,
-            &keep,
-        ) {
+        let expanded = match crate::scope::evict::make_room(&partial, graph, expanded, &keep) {
             Ok(e) => e,
             Err(refusal) => return Ok(refusal),
         };
@@ -2071,11 +2065,10 @@ impl EngineSession {
         }
         let current = self.current()?;
         let graph = current.source_graph.as_deref().unwrap_or(&current.graph);
-        let (merge, absent) =
-            match crate::scope::evict::explicit(&partial, &graph.nodes, &graph.edges, v) {
-                Ok(done) => done,
-                Err(refusal) => return Ok(refusal),
-            };
+        let (merge, absent) = match crate::scope::evict::explicit(&partial, graph, v) {
+            Ok(done) => done,
+            Err(refusal) => return Ok(refusal),
+        };
         let Some(merge) = merge else {
             let mut answer = json!({"ok": true, "changed": false, "evicted": [], "absent": absent,
                 "revision": current.revision, "layoutVersion": current.layout_version});

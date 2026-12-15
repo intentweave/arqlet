@@ -18,8 +18,8 @@
 //! 64-bit build it is within a factor of two of the counted heap of `memory::graph` (a test).
 use super::expand::Expanded;
 use super::*;
-use arqlet_model::Node as GNode;
-use std::borrow::Cow;
+use arqlet_model::{GraphRead, Node as GNode};
+use std::borrow::{Borrow, Cow};
 use std::collections::{HashMap, HashSet};
 
 /// What a node and an edge cost beside their strings (the portable model of the budget's `bytes`).
@@ -121,9 +121,13 @@ pub(crate) fn edge_bytes(e: &Edge) -> u64 {
 }
 
 /// The size of a scope state: the members `nodes` with their `edges`, and the stubs, boundary and `reparented` of `p`.
-pub(crate) fn sizes(nodes: &[GNode], edges: &[Edge], p: &PartialScope) -> Sizes {
-    let bytes = nodes.iter().map(node_bytes).sum::<u64>()
-        + edges.iter().map(edge_bytes).sum::<u64>()
+pub(crate) fn sizes<N: Borrow<GNode>, E: Borrow<Edge>>(
+    nodes: &[N],
+    edges: &[E],
+    p: &PartialScope,
+) -> Sizes {
+    let bytes = nodes.iter().map(|n| node_bytes(n.borrow())).sum::<u64>()
+        + edges.iter().map(|e| edge_bytes(e.borrow())).sum::<u64>()
         + [&p.stubs, &p.boundary, &p.reparented]
             .iter()
             .flat_map(|l| l.iter())
@@ -175,9 +179,9 @@ struct Index<'a> {
 }
 
 impl<'a> Index<'a> {
-    fn new(p: &'a PartialScope, nodes: &'a [GNode]) -> Result<Self, Value> {
+    fn new(p: &'a PartialScope, nodes: &[&'a GNode]) -> Result<Self, Value> {
         let subtree = matches!(parse_scope(&p.scope)?, Scope::Subtree(_));
-        let by_id: HashMap<&str, &GNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let by_id: HashMap<&str, &GNode> = nodes.iter().map(|n| (n.id.as_str(), *n)).collect();
         let old_stubs: HashMap<&str, &Value> = p
             .stubs
             .iter()
@@ -234,8 +238,8 @@ impl<'a> Index<'a> {
 fn derive(
     index: &Index,
     p: &PartialScope,
-    nodes: &[GNode],
-    edges: &[Edge],
+    nodes: &[&GNode],
+    edges: &[&Edge],
     evict: &HashSet<&str>,
 ) -> Result<Derived, Value> {
     let kept = |id: &str| !evict.contains(id);
@@ -244,7 +248,7 @@ fn derive(
     let mut out_nodes: Vec<GNode> = Vec::with_capacity(nodes.len().saturating_sub(evict.len()));
     let mut reparented: BTreeMap<&str, &str> = BTreeMap::new();
     for n in nodes.iter().filter(|n| kept(&n.id)) {
-        let mut n = n.clone();
+        let mut n = (*n).clone();
         if let Some(Some(parent)) = index.true_parent(&n.id) {
             if is_member(parent) {
                 n.parent_id = Some(parent.to_string());
@@ -265,7 +269,7 @@ fn derive(
         let source_in = is_member(&e.source);
         let target_in = e.target.as_deref().is_some_and(is_member);
         if source_in && target_in {
-            inner.push(e.clone());
+            inner.push((*e).clone());
         } else if (source_in || target_in) && follows(&followed, &e.kind) {
             let (member, direction, other) = if source_in {
                 (e.source.as_str(), "out", e.target.as_deref())
@@ -392,7 +396,11 @@ fn derive(
 
 /// The members the declared scope holds: they are pinned (a session never holds less than what it was opened on). Computed
 /// from the members and their edges, so it is the same after a `load`.
-fn declared(p: &PartialScope, nodes: &[GNode], edges: &[Edge]) -> Result<BTreeSet<String>, Value> {
+fn declared(
+    p: &PartialScope,
+    nodes: &[&GNode],
+    edges: &[&Edge],
+) -> Result<BTreeSet<String>, Value> {
     let ids: BTreeSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
     let mut reached: BTreeSet<String> = BTreeSet::new();
     match parse_scope(&p.scope)? {
@@ -526,7 +534,7 @@ fn declared(p: &PartialScope, nodes: &[GNode], edges: &[Edge]) -> Result<BTreeSe
 
 /// The members the declared scope starts from: the anchors, or the root; for a labels scope the members of the declared scope
 /// (all of them are at distance 0: what an expansion brings is measured from them).
-fn origins(p: &PartialScope, nodes: &[GNode], edges: &[Edge]) -> Result<Vec<String>, Value> {
+fn origins(p: &PartialScope, nodes: &[&GNode], edges: &[&Edge]) -> Result<Vec<String>, Value> {
     Ok(match parse_scope(&p.scope)? {
         Scope::Neighbourhood(s) => s.anchors,
         Scope::Subtree(s) => vec![s.root],
@@ -541,7 +549,7 @@ fn origins(p: &PartialScope, nodes: &[GNode], edges: &[Edge]) -> Result<Vec<Stri
 }
 
 /// Hops from `focus` over the members' edges and containment (both ways); a member that no path reaches has no entry.
-fn distances(nodes: &[GNode], edges: &[Edge], focus: &BTreeSet<String>) -> BTreeMap<String, u64> {
+fn distances(nodes: &[&GNode], edges: &[&Edge], focus: &BTreeSet<String>) -> BTreeMap<String, u64> {
     let mut next_to: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for e in edges {
         if let Some(t) = e.target.as_deref() {
@@ -581,7 +589,7 @@ fn distances(nodes: &[GNode], edges: &[Edge], focus: &BTreeSet<String>) -> BTree
 }
 
 /// `ids` and the members that contain them, up the chain.
-fn with_ancestors(nodes: &[GNode], ids: BTreeSet<String>) -> BTreeSet<String> {
+fn with_ancestors(nodes: &[&GNode], ids: BTreeSet<String>) -> BTreeSet<String> {
     let parent: BTreeMap<&str, &str> = nodes
         .iter()
         .filter_map(|n| Some((n.id.as_str(), n.parent_id.as_deref()?)))
@@ -633,33 +641,45 @@ pub(crate) fn check_open(
     Err(refuse_budget(budget, size, nodes.len(), size))
 }
 
-/// The members and edges of the session after `expanded` joins (the new members have their parents set). Borrowed as they are
-/// when the change brings nothing (an eviction alone); a copy otherwise.
+/// The old members that the reparenting of `expanded` changes, as copies with their new parent, by position in `nodes` (the
+/// first entry of an id counts). Everything else is only borrowed (`after`).
+fn repatched(nodes: &[&GNode], expanded: &Expanded) -> Vec<(usize, GNode)> {
+    let mut parent_of: HashMap<&str, &String> = HashMap::new();
+    for (id, parent) in &expanded.reparent {
+        parent_of.entry(id.as_str()).or_insert(parent);
+    }
+    nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(at, n)| {
+            let parent = parent_of.get(n.id.as_str())?;
+            let mut n = (*n).clone();
+            n.parent_id = Some((*parent).clone());
+            Some((at, n))
+        })
+        .collect()
+}
+
+/// The members and edges of the session after `expanded` joins (the new members have their parents set), as references: into
+/// `nodes` and `edges`, into `expanded`, and into `patched` (`repatched`) where a parent is set.
 fn after<'a>(
-    nodes: &'a [GNode],
-    edges: &'a [Edge],
-    expanded: &Expanded,
-) -> (Cow<'a, [GNode]>, Cow<'a, [Edge]>) {
-    if expanded.reparent.is_empty() && expanded.nodes.is_empty() && expanded.edges.is_empty() {
-        return (Cow::Borrowed(nodes), Cow::Borrowed(edges));
-    }
-    let mut all: Vec<GNode> = nodes.to_vec();
-    if !expanded.reparent.is_empty() {
-        // The first entry of an id counts.
-        let mut parent_of: HashMap<&str, &String> = HashMap::new();
-        for (id, parent) in &expanded.reparent {
-            parent_of.entry(id.as_str()).or_insert(parent);
-        }
-        for n in &mut all {
-            if let Some(parent) = parent_of.get(n.id.as_str()) {
-                n.parent_id = Some((*parent).clone());
-            }
+    nodes: &[&'a GNode],
+    edges: &[&'a Edge],
+    expanded: &'a Expanded,
+    patched: &'a [(usize, GNode)],
+) -> (Vec<&'a GNode>, Vec<&'a Edge>) {
+    let mut changed = patched.iter().peekable();
+    let mut all: Vec<&GNode> = Vec::with_capacity(nodes.len() + expanded.nodes.len());
+    for (at, n) in nodes.iter().enumerate() {
+        match changed.next_if(|(p, _)| *p == at) {
+            Some((_, c)) => all.push(c),
+            None => all.push(n),
         }
     }
-    all.extend(expanded.nodes.iter().cloned());
-    let mut all_edges: Vec<Edge> = edges.to_vec();
-    all_edges.extend(expanded.edges.iter().cloned());
-    (Cow::Owned(all), Cow::Owned(all_edges))
+    all.extend(expanded.nodes.iter());
+    let mut all_edges: Vec<&Edge> = edges.to_vec();
+    all_edges.extend(expanded.edges.iter());
+    (all, all_edges)
 }
 
 fn touches(e: &Edge, set: &BTreeSet<String>) -> bool {
@@ -670,8 +690,8 @@ fn touches(e: &Edge, set: &BTreeSet<String>) -> bool {
 /// eviction alone), over the session's members `nodes` and `edges`. `reason` goes into `partial.evictions`.
 fn merge(
     p: &PartialScope,
-    nodes: &[GNode],
-    edges: &[Edge],
+    nodes: &[&GNode],
+    edges: &[&Edge],
     expanded: Option<Expanded>,
     evict: &BTreeSet<String>,
     reason: &str,
@@ -690,7 +710,8 @@ fn merge(
         page: None,
     });
     let derived = {
-        let (all_nodes, all_edges) = after(nodes, edges, &expanded);
+        let patched = repatched(nodes, &expanded);
+        let (all_nodes, all_edges) = after(nodes, edges, &expanded, &patched);
         let set: HashSet<&str> = evict.iter().map(String::as_str).collect();
         let source = if alone { p } else { &expanded.partial };
         let index = Index::new(source, &all_nodes)?;
@@ -731,10 +752,31 @@ fn merge(
 /// A budget in nodes alone needs no derivation to find the prefix: the members that stay are the members less the prefix, so
 /// the shortest prefix that fits is the excess. A budget in bytes derives the state of a prefix, from one index of the session
 /// shared by all the prefixes tried.
-pub(crate) fn make_room(
+pub(crate) fn make_room<G: GraphRead>(
     p: &PartialScope,
-    nodes: &[GNode],
-    edges: &[Edge],
+    graph: &G,
+    expanded: Expanded,
+    keep: &[String],
+) -> Result<Expanded, Value> {
+    held(graph, |nodes, edges| {
+        make_room_on(p, nodes, edges, expanded, keep)
+    })
+}
+
+/// Runs `f` on the members and edges of `graph` as references, in order. Everything below works on these (a flat graph lends its
+/// own, a compact one its decoded ones for the duration of the call).
+fn held<G: GraphRead, R>(graph: &G, f: impl FnOnce(&[&GNode], &[&Edge]) -> R) -> R {
+    let nodes: Vec<G::NodeRef<'_>> = graph.node_iter().collect();
+    let edges: Vec<G::EdgeRef<'_>> = graph.edge_iter().collect();
+    let nodes: Vec<&GNode> = nodes.iter().map(|n| &**n).collect();
+    let edges: Vec<&Edge> = edges.iter().map(|e| &**e).collect();
+    f(&nodes, &edges)
+}
+
+fn make_room_on(
+    p: &PartialScope,
+    nodes: &[&GNode],
+    edges: &[&Edge],
     expanded: Expanded,
     keep: &[String],
 ) -> Result<Expanded, Value> {
@@ -742,7 +784,8 @@ pub(crate) fn make_room(
         return Ok(expanded);
     };
     let evict: BTreeSet<String> = {
-        let (all_nodes, all_edges) = after(nodes, edges, &expanded);
+        let patched = repatched(nodes, &expanded);
+        let (all_nodes, all_edges) = after(nodes, edges, &expanded, &patched);
         let now = sizes(&all_nodes, &all_edges, &expanded.partial);
         if now.within(&budget) {
             let mut expanded = expanded;
@@ -833,10 +876,18 @@ pub(crate) fn make_room(
 /// declared scope, `keep` and their member ancestors stay); `{drop: [ids]}` evicts the members named (an id that is no member is
 /// left out and reported as absent; a declared member is refused: `pinned`). Anything else is refused as malformed. The merge
 /// is `None` when nothing is to go.
-pub(crate) fn explicit(
+pub(crate) fn explicit<G: GraphRead>(
     p: &PartialScope,
-    nodes: &[GNode],
-    edges: &[Edge],
+    graph: &G,
+    v: &Value,
+) -> Result<(Option<Expanded>, Vec<String>), Value> {
+    held(graph, |nodes, edges| explicit_on(p, nodes, edges, v))
+}
+
+fn explicit_on(
+    p: &PartialScope,
+    nodes: &[&GNode],
+    edges: &[&Edge],
     v: &Value,
 ) -> Result<(Option<Expanded>, Vec<String>), Value> {
     let bad = |m: &str| refusal("scope", m.to_string());
