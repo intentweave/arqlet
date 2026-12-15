@@ -53,7 +53,15 @@ fn stale(p: &PartialScope, request_revision: &Value) -> Value {
 /// The overlay of the request `v` over the session `p` with the members `members`. The refusals are the `Err`: `stale` (a request
 /// or a block of another store revision) and `blockMismatch` (a block that contradicts the session or itself). The session is not
 /// touched.
-pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Overlay, Value> {
+///
+/// `members` is any `GraphRead` (a flat graph, or a compact one); `shell` makes the graph's other fields (`Graph::shell`: options,
+/// buses, memberships), which a list-only reader does not have; the overlay's graph is the shell with the merged lists.
+pub(crate) fn build<G: arqlet_model::GraphRead>(
+    p: &PartialScope,
+    members: &G,
+    shell: impl FnOnce() -> Graph,
+    v: &Value,
+) -> Result<Overlay, Value> {
     for key in ["revision", "storeRevision"] {
         if let Some(r) = v.get(key).filter(|r| !r.is_null()) {
             if *r != p.store_revision {
@@ -83,9 +91,11 @@ pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Over
         e
     })?;
 
+    let held_nodes: Vec<G::NodeRef<'_>> = members.node_iter().collect();
     let member_nodes: BTreeMap<&str, &Node> =
-        members.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let member_edges: BTreeSet<&str> = members.edges.iter().map(|e| e.id.as_str()).collect();
+        held_nodes.iter().map(|n| (n.id.as_str(), &**n)).collect();
+    let held_edges: Vec<G::EdgeRef<'_>> = members.edge_iter().collect();
+    let member_edges: BTreeSet<&str> = held_edges.iter().map(|e| e.id.as_str()).collect();
     let stubs: BTreeMap<String, &Value> = p
         .stubs
         .iter()
@@ -100,7 +110,7 @@ pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Over
     let followed = followed_kinds(&p.scope);
     // The edges of each member as the session holds them (complete): its internal edges and every boundary entry.
     let mut session_edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for e in members.edges.iter() {
+    for e in &held_edges {
         session_edges
             .entry(e.source.clone())
             .or_default()
@@ -196,8 +206,8 @@ pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Over
 
     // The nodes: members (with the parent the store has), stubs, and the nodes the blocks carry.
     let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
-    for n in members.nodes.iter() {
-        let mut n = n.clone();
+    for n in &held_nodes {
+        let mut n: Node = (**n).clone();
         if let Some(parent) = reparented.get(&n.id) {
             n.parent_id = Some(parent.clone());
         }
@@ -230,8 +240,8 @@ pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Over
     // The edges: the session's, and the blocks'. An edge whose end the store does not have (declared missing, or no target) is not
     // an edge of the graph, as on a full session.
     let mut edges: BTreeMap<String, Edge> = BTreeMap::new();
-    for e in members.edges.iter() {
-        edges.insert(e.id.clone(), e.clone());
+    for e in &held_edges {
+        edges.insert(e.id.clone(), (**e).clone());
     }
     for (id, b) in &boundary_edges {
         let edge = Edge {
@@ -290,7 +300,7 @@ pub(crate) fn build(p: &PartialScope, members: &Graph, v: &Value) -> Result<Over
     let loaded_nodes = loaded.nodes.len();
     let loaded_edges = loaded.edges.len();
 
-    let mut graph = members.shell();
+    let mut graph = shell();
     graph.nodes = nodes.into_values().collect();
     graph.edges = SharedVec::from(edges.into_values().collect::<Vec<_>>());
     Ok(Overlay {
