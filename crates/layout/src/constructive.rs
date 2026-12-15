@@ -2313,12 +2313,18 @@ pub(crate) fn dependent_order(changes: &[(f64, f64)], track: f64) -> Vec<usize> 
     // Sifting: each change, taken out, goes to the place where it costs least against the others. The cost of `i` at place
     // p among the others starts at ahead[i] (before all) and changes by swap[i][j] past each; its cost where it stands is
     // that sum at its own place, so one pass finds both.
+    // Where `i` goes depends only on the order of `i` and of the changes it has a nonzero `swap` with (the others add 0 to the
+    // cost): a change is looked at again only after one of those moved (every change in the first round).
+    let mut dirty = vec![true; n];
     let mut improved = true;
     let mut rounds = 0;
     while improved && rounds < 8 {
         improved = false;
         rounds += 1;
         for i in 0..n {
+            if !std::mem::take(&mut dirty[i]) {
+                continue;
+            }
             let at = order.iter().position(|&x| x == i).expect("in the order");
             let past = row(i);
             let mut c: i64 = ahead[i];
@@ -2343,6 +2349,11 @@ pub(crate) fn dependent_order(changes: &[(f64, f64)], track: f64) -> Vec<usize> 
                 order.remove(at);
                 order.insert(best_place, i);
                 improved = true;
+                for (j, &d) in past.iter().enumerate() {
+                    if d != 0 {
+                        dirty[j] = true;
+                    }
+                }
             }
         }
     }

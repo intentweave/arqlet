@@ -1,4 +1,768 @@
 {
+ "busAndNetsByZone": {
+  "buses": {
+   "can": [
+    "b1",
+    "b2",
+    "b3"
+   ]
+  },
+  "dropped": {
+   "edges": {
+    "grouping relation": 7
+   },
+   "nodes": {}
+  },
+  "droppedBuses": 0,
+  "edges": [
+   {
+    "id": "b1",
+    "source": "ecu1",
+    "target": "gw"
+   },
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "b3",
+    "source": "ecu3",
+    "target": "gw"
+   },
+   {
+    "id": "n1",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "f1",
+    "source": "d1",
+    "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "z1",
+    "label": "Front",
+    "of": "z1",
+    "parent": null
+   },
+   {
+    "id": "z2",
+    "label": "Rear zone",
+    "of": "z2",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "inZone"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "busStyle": "bar",
+    "strategy": "layered",
+    "trunks": "sourcePort"
+   }
+  },
+  "members": [
+   "d1",
+   "d2",
+   "d3",
+   "ecu1",
+   "ecu2",
+   "ecu3",
+   "gw"
+  ],
+  "nets": {
+   "net:gw": [
+    "n1",
+    "n2",
+    "n4"
+   ]
+  },
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "d1",
+     "target": "ecu1",
+     "weight": 1
+    },
+    {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "ecu1",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "ecu2",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "gw",
+     "target": "d1",
+     "weight": 2
+    },
+    {
+     "source": "gw",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "z1",
+     "target": "z2",
+     "weight": 1
+    },
+    {
+     "source": "z2",
+     "target": "z1",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "d1": [
+    "z1"
+   ],
+   "d2": [
+    "z1"
+   ],
+   "d3": [
+    "z2"
+   ],
+   "ecu1": [
+    "z1"
+   ],
+   "ecu2": [
+    "z1"
+   ],
+   "ecu3": [
+    "z2"
+   ],
+   "gw": [
+    "z1"
+   ]
+  },
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t2",
+    "t3"
+   ]
+  }
+ },
+ "busByKind": {
+  "buses": {
+   "can": [
+    "b1",
+    "b2",
+    "b3"
+   ]
+  },
+  "dropped": {
+   "edges": {},
+   "nodes": {}
+  },
+  "droppedBuses": 0,
+  "edges": [
+   {
+    "id": "b1",
+    "source": "ecu1",
+    "target": "gw"
+   },
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "b3",
+    "source": "ecu3",
+    "target": "gw"
+   },
+   {
+    "id": "n1",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "z1",
+    "source": "ecu1",
+    "target": "z1"
+   },
+   {
+    "id": "z2",
+    "source": "ecu2",
+    "target": "z1"
+   },
+   {
+    "id": "z3",
+    "source": "ecu3",
+    "target": "z2"
+   },
+   {
+    "id": "z4",
+    "source": "gw",
+    "target": "z1"
+   },
+   {
+    "id": "z5",
+    "source": "d1",
+    "target": "z1"
+   },
+   {
+    "id": "z6",
+    "source": "d2",
+    "target": "z1"
+   },
+   {
+    "id": "z7",
+    "source": "d3",
+    "target": "z2"
+   },
+   {
+    "id": "f1",
+    "source": "d1",
+    "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "kind:display",
+    "label": "display",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "kind:ecu",
+    "label": "ecu",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "kind:gateway",
+    "label": "gateway",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "kind:zone",
+    "label": "zone",
+    "of": null,
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": "kind"
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "busStyle": "bar",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "d1",
+   "d2",
+   "d3",
+   "ecu1",
+   "ecu2",
+   "ecu3",
+   "gw",
+   "z1",
+   "z2"
+  ],
+  "nets": {},
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "kind:display",
+     "target": "kind:ecu",
+     "weight": 1
+    },
+    {
+     "source": "kind:display",
+     "target": "kind:zone",
+     "weight": 3
+    },
+    {
+     "source": "kind:ecu",
+     "target": "kind:gateway",
+     "weight": 3
+    },
+    {
+     "source": "kind:ecu",
+     "target": "kind:zone",
+     "weight": 3
+    },
+    {
+     "source": "kind:gateway",
+     "target": "kind:display",
+     "weight": 4
+    },
+    {
+     "source": "kind:gateway",
+     "target": "kind:zone",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "d1": [
+    "kind:display"
+   ],
+   "d2": [
+    "kind:display"
+   ],
+   "d3": [
+    "kind:display"
+   ],
+   "ecu1": [
+    "kind:ecu"
+   ],
+   "ecu2": [
+    "kind:ecu"
+   ],
+   "ecu3": [
+    "kind:ecu"
+   ],
+   "gw": [
+    "kind:gateway"
+   ],
+   "z1": [
+    "kind:zone"
+   ],
+   "z2": [
+    "kind:zone"
+   ]
+  },
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t2",
+    "t3"
+   ]
+  }
+ },
+ "busByZone": {
+  "buses": {
+   "can": [
+    "b1",
+    "b2",
+    "b3"
+   ]
+  },
+  "dropped": {
+   "edges": {
+    "grouping relation": 7
+   },
+   "nodes": {}
+  },
+  "droppedBuses": 0,
+  "edges": [
+   {
+    "id": "b1",
+    "source": "ecu1",
+    "target": "gw"
+   },
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "b3",
+    "source": "ecu3",
+    "target": "gw"
+   },
+   {
+    "id": "n1",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "f1",
+    "source": "d1",
+    "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "z1",
+    "label": "Front",
+    "of": "z1",
+    "parent": null
+   },
+   {
+    "id": "z2",
+    "label": "Rear zone",
+    "of": "z2",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "inZone"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "busStyle": "bar",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "d1",
+   "d2",
+   "d3",
+   "ecu1",
+   "ecu2",
+   "ecu3",
+   "gw"
+  ],
+  "nets": {},
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "d1",
+     "target": "ecu1",
+     "weight": 1
+    },
+    {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "ecu1",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "ecu2",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "gw",
+     "target": "d1",
+     "weight": 2
+    },
+    {
+     "source": "gw",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "z1",
+     "target": "z2",
+     "weight": 1
+    },
+    {
+     "source": "z2",
+     "target": "z1",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "d1": [
+    "z1"
+   ],
+   "d2": [
+    "z1"
+   ],
+   "d3": [
+    "z2"
+   ],
+   "ecu1": [
+    "z1"
+   ],
+   "ecu2": [
+    "z1"
+   ],
+   "ecu3": [
+    "z2"
+   ],
+   "gw": [
+    "z1"
+   ]
+  },
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t2",
+    "t3"
+   ]
+  }
+ },
+ "busByZoneFiltered": {
+  "buses": {
+   "can": [
+    "b1",
+    "b2"
+   ]
+  },
+  "dropped": {
+   "edges": {
+    "an end is not a member": 1,
+    "grouping relation": 7
+   },
+   "nodes": {
+    "filtered": 1
+   }
+  },
+  "droppedBuses": 0,
+  "edges": [
+   {
+    "id": "b1",
+    "source": "ecu1",
+    "target": "gw"
+   },
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "n1",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "f1",
+    "source": "d1",
+    "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "z1",
+    "label": "Front",
+    "of": "z1",
+    "parent": null
+   },
+   {
+    "id": "z2",
+    "label": "Rear zone",
+    "of": "z2",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodes": [
+     "ecu3"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "inZone"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "busStyle": "bar",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "d1",
+   "d2",
+   "d3",
+   "ecu1",
+   "ecu2",
+   "gw"
+  ],
+  "nets": {},
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "d1",
+     "target": "ecu1",
+     "weight": 1
+    },
+    {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "ecu1",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "ecu2",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "gw",
+     "target": "d1",
+     "weight": 2
+    },
+    {
+     "source": "gw",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "z1",
+     "target": "z2",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "d1": [
+    "z1"
+   ],
+   "d2": [
+    "z1"
+   ],
+   "d3": [
+    "z2"
+   ],
+   "ecu1": [
+    "z1"
+   ],
+   "ecu2": [
+    "z1"
+   ],
+   "gw": [
+    "z1"
+   ]
+  },
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t3"
+   ]
+  }
+ },
  "byEmployee": {
   "collapse": {
    "none:0": {
@@ -3816,6 +4580,1608 @@
   },
   "references": []
  },
+ "netsByZone": {
+  "buses": {
+   "can": [
+    "b1",
+    "b2",
+    "b3"
+   ]
+  },
+  "dropped": {
+   "edges": {
+    "grouping relation": 7
+   },
+   "nodes": {}
+  },
+  "droppedBuses": 0,
+  "edges": [
+   {
+    "id": "b1",
+    "source": "ecu1",
+    "target": "gw"
+   },
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "b3",
+    "source": "ecu3",
+    "target": "gw"
+   },
+   {
+    "id": "n1",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "f1",
+    "source": "d1",
+    "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "z1",
+    "label": "Front",
+    "of": "z1",
+    "parent": null
+   },
+   {
+    "id": "z2",
+    "label": "Rear zone",
+    "of": "z2",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "inZone"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered",
+    "trunks": "sourcePort"
+   }
+  },
+  "members": [
+   "d1",
+   "d2",
+   "d3",
+   "ecu1",
+   "ecu2",
+   "ecu3",
+   "gw"
+  ],
+  "nets": {
+   "net:gw": [
+    "n1",
+    "n2",
+    "n4"
+   ]
+  },
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "d1",
+     "target": "ecu1",
+     "weight": 1
+    },
+    {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "ecu1",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "ecu2",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "gw",
+     "target": "d1",
+     "weight": 2
+    },
+    {
+     "source": "gw",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "z1",
+     "target": "z2",
+     "weight": 1
+    },
+    {
+     "source": "z2",
+     "target": "z1",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "d1": [
+    "z1"
+   ],
+   "d2": [
+    "z1"
+   ],
+   "d3": [
+    "z2"
+   ],
+   "ecu1": [
+    "z1"
+   ],
+   "ecu2": [
+    "z1"
+   ],
+   "ecu3": [
+    "z2"
+   ],
+   "gw": [
+    "z1"
+   ]
+  },
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t2",
+    "t3"
+   ]
+  }
+ },
+ "noBusOptions": {
+  "buses": {
+   "can": [
+    "b1",
+    "b2",
+    "b3"
+   ]
+  },
+  "dropped": {
+   "edges": {
+    "grouping relation": 7
+   },
+   "nodes": {}
+  },
+  "droppedBuses": 0,
+  "edges": [
+   {
+    "id": "b1",
+    "source": "ecu1",
+    "target": "gw"
+   },
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "b3",
+    "source": "ecu3",
+    "target": "gw"
+   },
+   {
+    "id": "n1",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "f1",
+    "source": "d1",
+    "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "z1",
+    "label": "Front",
+    "of": "z1",
+    "parent": null
+   },
+   {
+    "id": "z2",
+    "label": "Rear zone",
+    "of": "z2",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "inZone"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "d1",
+   "d2",
+   "d3",
+   "ecu1",
+   "ecu2",
+   "ecu3",
+   "gw"
+  ],
+  "nets": {},
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "d1",
+     "target": "ecu1",
+     "weight": 1
+    },
+    {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "ecu1",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "ecu2",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "gw",
+     "target": "d1",
+     "weight": 2
+    },
+    {
+     "source": "gw",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "z1",
+     "target": "z2",
+     "weight": 1
+    },
+    {
+     "source": "z2",
+     "target": "z1",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "d1": [
+    "z1"
+   ],
+   "d2": [
+    "z1"
+   ],
+   "d3": [
+    "z2"
+   ],
+   "ecu1": [
+    "z1"
+   ],
+   "ecu2": [
+    "z1"
+   ],
+   "ecu3": [
+    "z2"
+   ],
+   "gw": [
+    "z1"
+   ]
+  },
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t2",
+    "t3"
+   ]
+  }
+ },
+ "organicByInstitution": {
+  "dropped": {
+   "edges": {
+    "an end is not a member": 4,
+    "grouping relation": 6,
+    "unresolved": 2
+   },
+   "nodes": {
+    "filtered": 2
+   }
+  },
+  "edges": [
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
+  "groups": [
+   {
+    "id": "i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": null
+   },
+   {
+    "id": "i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
+    "parent": null
+   },
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodeKinds": [
+     "award"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    }
+   ],
+   "render": {
+    "strategy": "organic"
+   }
+  },
+  "links": [
+   {
+    "a": "i1",
+    "b": "i2",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "i1",
+    "b": "none:0",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "i2",
+    "b": "none:0",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "p1",
+    "b": "p2",
+    "container": "i1",
+    "count": 3
+   }
+  ],
+  "members": [
+   "c1",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "places": {
+   "c1": [
+    "none:0"
+   ],
+   "p1": [
+    "i1",
+    "i2"
+   ],
+   "p2": [
+    "i1"
+   ],
+   "p3": [
+    "i2"
+   ],
+   "p4": [
+    "none:0"
+   ],
+   "p5": [
+    "i1",
+    "inst/3:b\\c"
+   ]
+  },
+  "references": [
+   {
+    "group": "i2",
+    "id": "ref:i2:p1",
+    "of": "p1"
+   },
+   {
+    "group": "inst/3:b\\c",
+    "id": "ref:inst/3\\:b\\\\c:p5",
+    "of": "p5"
+   }
+  ],
+  "render": {
+   "as": "containers",
+   "form": "pack",
+   "inside": "organic",
+   "strategy": "organic"
+  }
+ },
+ "organicByKindThenInstitution": {
+  "dropped": {
+   "edges": {
+    "an end is not a member": 4,
+    "grouping relation": 6,
+    "unresolved": 2
+   },
+   "nodes": {
+    "filtered": 2
+   }
+  },
+  "edges": [
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
+  "groups": [
+   {
+    "id": "kind:city",
+    "label": "city",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "kind:city/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "kind:city"
+   },
+   {
+    "id": "kind:person",
+    "label": "person",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "kind:person/i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": "kind:person"
+   },
+   {
+    "id": "kind:person/i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": "kind:person"
+   },
+   {
+    "id": "kind:person/inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
+    "parent": "kind:person"
+   },
+   {
+    "id": "kind:person/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "kind:person"
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodeKinds": [
+     "award"
+    ]
+   },
+   "grouping": [
+    {
+     "by": "kind"
+    },
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    }
+   ],
+   "render": {
+    "strategy": "organic"
+   }
+  },
+  "links": [
+   {
+    "a": "kind:person/i1",
+    "b": "kind:person/i2",
+    "container": "kind:person",
+    "count": 1
+   },
+   {
+    "a": "kind:person/i1",
+    "b": "kind:person/none:1",
+    "container": "kind:person",
+    "count": 1
+   },
+   {
+    "a": "kind:person/i2",
+    "b": "kind:person/none:1",
+    "container": "kind:person",
+    "count": 1
+   },
+   {
+    "a": "p1",
+    "b": "p2",
+    "container": "kind:person/i1",
+    "count": 3
+   }
+  ],
+  "members": [
+   "c1",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "places": {
+   "c1": [
+    "kind:city/none:1"
+   ],
+   "p1": [
+    "kind:person/i1",
+    "kind:person/i2"
+   ],
+   "p2": [
+    "kind:person/i1"
+   ],
+   "p3": [
+    "kind:person/i2"
+   ],
+   "p4": [
+    "kind:person/none:1"
+   ],
+   "p5": [
+    "kind:person/i1",
+    "kind:person/inst/3:b\\c"
+   ]
+  },
+  "references": [
+   {
+    "group": "kind:person/i2",
+    "id": "ref:kind\\:person/i2:p1",
+    "of": "p1"
+   },
+   {
+    "group": "kind:person/inst/3:b\\c",
+    "id": "ref:kind\\:person/inst/3\\:b\\\\c:p5",
+    "of": "p5"
+   }
+  ],
+  "render": {
+   "as": "containers",
+   "form": "pack",
+   "inside": "organic",
+   "strategy": "organic"
+  }
+ },
+ "organicByZoneFiltered": {
+  "dropped": {
+   "edges": {
+    "an end is not a member": 1,
+    "grouping relation": 7
+   },
+   "nodes": {
+    "filtered": 1
+   }
+  },
+  "edges": [
+   {
+    "id": "b1",
+    "source": "ecu1",
+    "target": "gw"
+   },
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "n1",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "f1",
+    "source": "d1",
+    "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "z1",
+    "label": "Front",
+    "of": "z1",
+    "parent": null
+   },
+   {
+    "id": "z2",
+    "label": "Rear zone",
+    "of": "z2",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodes": [
+     "ecu3"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "inZone"
+     }
+    }
+   ],
+   "render": {
+    "strategy": "organic"
+   }
+  },
+  "links": [
+   {
+    "a": "z1",
+    "b": "z2",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "d1",
+    "b": "ecu1",
+    "container": "z1",
+    "count": 1
+   },
+   {
+    "a": "d1",
+    "b": "gw",
+    "container": "z1",
+    "count": 2
+   },
+   {
+    "a": "d2",
+    "b": "gw",
+    "container": "z1",
+    "count": 1
+   },
+   {
+    "a": "ecu1",
+    "b": "gw",
+    "container": "z1",
+    "count": 1
+   },
+   {
+    "a": "ecu2",
+    "b": "gw",
+    "container": "z1",
+    "count": 1
+   }
+  ],
+  "members": [
+   "d1",
+   "d2",
+   "d3",
+   "ecu1",
+   "ecu2",
+   "gw"
+  ],
+  "places": {
+   "d1": [
+    "z1"
+   ],
+   "d2": [
+    "z1"
+   ],
+   "d3": [
+    "z2"
+   ],
+   "ecu1": [
+    "z1"
+   ],
+   "ecu2": [
+    "z1"
+   ],
+   "gw": [
+    "z1"
+   ]
+  },
+  "references": [],
+  "render": {
+   "as": "containers",
+   "form": "pack",
+   "inside": "organic",
+   "strategy": "organic"
+  }
+ },
+ "overviewByInstitution": {
+  "dropped": {
+   "edges": {
+    "an end is not a member": 4,
+    "grouping relation": 6,
+    "unresolved": 2
+   },
+   "nodes": {
+    "filtered": 2
+   }
+  },
+  "edges": [
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
+  "groups": [
+   {
+    "id": "i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": null
+   },
+   {
+    "id": "i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
+    "parent": null
+   },
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodeKinds": [
+     "award"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    }
+   ],
+   "render": {
+    "strategy": "overview"
+   }
+  },
+  "links": [
+   {
+    "a": "i1",
+    "b": "i2",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "i1",
+    "b": "none:0",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "i2",
+    "b": "none:0",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "p1",
+    "b": "p2",
+    "container": "i1",
+    "count": 3
+   }
+  ],
+  "members": [
+   "c1",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "places": {
+   "c1": [
+    "none:0"
+   ],
+   "p1": [
+    "i1",
+    "i2"
+   ],
+   "p2": [
+    "i1"
+   ],
+   "p3": [
+    "i2"
+   ],
+   "p4": [
+    "none:0"
+   ],
+   "p5": [
+    "i1",
+    "inst/3:b\\c"
+   ]
+  },
+  "references": [
+   {
+    "group": "i2",
+    "id": "ref:i2:p1",
+    "of": "p1"
+   },
+   {
+    "group": "inst/3:b\\c",
+    "id": "ref:inst/3\\:b\\\\c:p5",
+    "of": "p5"
+   }
+  ],
+  "render": {
+   "as": "containers",
+   "form": "pack",
+   "strategy": "pack"
+  }
+ },
+ "packByInstitution": {
+  "dropped": {
+   "edges": {
+    "an end is not a member": 4,
+    "grouping relation": 6,
+    "unresolved": 2
+   },
+   "nodes": {
+    "filtered": 2
+   }
+  },
+  "edges": [
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
+  "groups": [
+   {
+    "id": "i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": null
+   },
+   {
+    "id": "i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
+    "parent": null
+   },
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodeKinds": [
+     "award"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    }
+   ],
+   "render": {
+    "strategy": "pack"
+   }
+  },
+  "links": [
+   {
+    "a": "i1",
+    "b": "i2",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "i1",
+    "b": "none:0",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "i2",
+    "b": "none:0",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "p1",
+    "b": "p2",
+    "container": "i1",
+    "count": 3
+   }
+  ],
+  "members": [
+   "c1",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "places": {
+   "c1": [
+    "none:0"
+   ],
+   "p1": [
+    "i1",
+    "i2"
+   ],
+   "p2": [
+    "i1"
+   ],
+   "p3": [
+    "i2"
+   ],
+   "p4": [
+    "none:0"
+   ],
+   "p5": [
+    "i1",
+    "inst/3:b\\c"
+   ]
+  },
+  "references": [
+   {
+    "group": "i2",
+    "id": "ref:i2:p1",
+    "of": "p1"
+   },
+   {
+    "group": "inst/3:b\\c",
+    "id": "ref:inst/3\\:b\\\\c:p5",
+    "of": "p5"
+   }
+  ],
+  "render": {
+   "as": "containers",
+   "form": "pack",
+   "strategy": "pack"
+  }
+ },
+ "packByZone": {
+  "dropped": {
+   "edges": {
+    "grouping relation": 7
+   },
+   "nodes": {}
+  },
+  "edges": [
+   {
+    "id": "b1",
+    "source": "ecu1",
+    "target": "gw"
+   },
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "b3",
+    "source": "ecu3",
+    "target": "gw"
+   },
+   {
+    "id": "n1",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "f1",
+    "source": "d1",
+    "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "z1",
+    "label": "Front",
+    "of": "z1",
+    "parent": null
+   },
+   {
+    "id": "z2",
+    "label": "Rear zone",
+    "of": "z2",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "inZone"
+     }
+    }
+   ],
+   "render": {
+    "strategy": "pack"
+   }
+  },
+  "links": [
+   {
+    "a": "z1",
+    "b": "z2",
+    "container": null,
+    "count": 2
+   },
+   {
+    "a": "d1",
+    "b": "ecu1",
+    "container": "z1",
+    "count": 1
+   },
+   {
+    "a": "d1",
+    "b": "gw",
+    "container": "z1",
+    "count": 2
+   },
+   {
+    "a": "d2",
+    "b": "gw",
+    "container": "z1",
+    "count": 1
+   },
+   {
+    "a": "ecu1",
+    "b": "gw",
+    "container": "z1",
+    "count": 1
+   },
+   {
+    "a": "ecu2",
+    "b": "gw",
+    "container": "z1",
+    "count": 1
+   }
+  ],
+  "members": [
+   "d1",
+   "d2",
+   "d3",
+   "ecu1",
+   "ecu2",
+   "ecu3",
+   "gw"
+  ],
+  "places": {
+   "d1": [
+    "z1"
+   ],
+   "d2": [
+    "z1"
+   ],
+   "d3": [
+    "z2"
+   ],
+   "ecu1": [
+    "z1"
+   ],
+   "ecu2": [
+    "z1"
+   ],
+   "ecu3": [
+    "z2"
+   ],
+   "gw": [
+    "z1"
+   ]
+  },
+  "references": [],
+  "render": {
+   "as": "containers",
+   "form": "pack",
+   "strategy": "pack"
+  }
+ },
+ "packNested": {
+  "dropped": {
+   "edges": {
+    "an end is not a member": 2,
+    "grouping relation": 8,
+    "unresolved": 2
+   },
+   "nodes": {}
+  },
+  "edges": [
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
+  "groups": [
+   {
+    "id": "i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": null
+   },
+   {
+    "id": "i1/a1",
+    "label": "Gold Medal",
+    "of": "a1",
+    "parent": "i1"
+   },
+   {
+    "id": "i1/a2",
+    "label": "Silver Medal",
+    "of": "a2",
+    "parent": "i1"
+   },
+   {
+    "id": "i1/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "i1"
+   },
+   {
+    "id": "i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "i2/a1",
+    "label": "Gold Medal",
+    "of": "a1",
+    "parent": "i2"
+   },
+   {
+    "id": "i2/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "i2"
+   },
+   {
+    "id": "inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
+    "parent": null
+   },
+   {
+    "id": "inst/3:b\\c/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "inst/3:b\\c"
+   },
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "none:0/none:1",
+    "label": "No group",
+    "of": null,
+    "parent": "none:0"
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "worksAt"
+     }
+    },
+    {
+     "by": {
+      "container": "target",
+      "relation": "award"
+     }
+    }
+   ],
+   "render": {
+    "strategy": "pack"
+   }
+  },
+  "links": [
+   {
+    "a": "i1",
+    "b": "i2",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "i1",
+    "b": "none:0",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "i2",
+    "b": "none:0",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "i1/a1",
+    "b": "i1/a2",
+    "container": "i1",
+    "count": 3
+   }
+  ],
+  "members": [
+   "c1",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "places": {
+   "c1": [
+    "none:0/none:1"
+   ],
+   "p1": [
+    "i1/a1",
+    "i2/a1"
+   ],
+   "p2": [
+    "i1/a2"
+   ],
+   "p3": [
+    "i2/none:1"
+   ],
+   "p4": [
+    "none:0/none:1"
+   ],
+   "p5": [
+    "i1/none:1",
+    "inst/3:b\\c/none:1"
+   ]
+  },
+  "references": [
+   {
+    "group": "i2/a1",
+    "id": "ref:i2/a1:p1",
+    "of": "p1"
+   },
+   {
+    "group": "inst/3:b\\c/none:1",
+    "id": "ref:inst/3\\:b\\\\c/none\\:1:p5",
+    "of": "p5"
+   }
+  ],
+  "render": {
+   "as": "containers",
+   "form": "pack",
+   "strategy": "pack"
+  }
+ },
  "selfRelation": {
   "collapse": {
    "none:0": {
@@ -4242,6 +6608,315 @@
    ],
    "to": "lanesByKind"
   }
+ },
+ "tapsFilteredKind": {
+  "buses": {
+   "can": [
+    "b1",
+    "b2",
+    "b3"
+   ]
+  },
+  "dropped": {
+   "edges": {
+    "grouping relation": 7
+   },
+   "nodes": {}
+  },
+  "droppedBuses": 0,
+  "edges": [
+   {
+    "id": "b1",
+    "source": "ecu1",
+    "target": "gw"
+   },
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "b3",
+    "source": "ecu3",
+    "target": "gw"
+   },
+   {
+    "id": "n1",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "f1",
+    "source": "d1",
+    "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "z1",
+    "label": "Front",
+    "of": "z1",
+    "parent": null
+   },
+   {
+    "id": "z2",
+    "label": "Rear zone",
+    "of": "z2",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "edgeKinds": [
+     "lin2"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "inZone"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "busStyle": "bar",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "d1",
+   "d2",
+   "d3",
+   "ecu1",
+   "ecu2",
+   "ecu3",
+   "gw"
+  ],
+  "nets": {},
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "d1",
+     "target": "ecu1",
+     "weight": 1
+    },
+    {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "ecu1",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "ecu2",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "gw",
+     "target": "d1",
+     "weight": 2
+    },
+    {
+     "source": "gw",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "z1",
+     "target": "z2",
+     "weight": 1
+    },
+    {
+     "source": "z2",
+     "target": "z1",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "d1": [
+    "z1"
+   ],
+   "d2": [
+    "z1"
+   ],
+   "d3": [
+    "z2"
+   ],
+   "ecu1": [
+    "z1"
+   ],
+   "ecu2": [
+    "z1"
+   ],
+   "ecu3": [
+    "z2"
+   ],
+   "gw": [
+    "z1"
+   ]
+  },
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t2"
+   ]
+  }
+ },
+ "tapsFilteredNode": {
+  "buses": {
+   "can": [
+    "b2"
+   ]
+  },
+  "dropped": {
+   "edges": {
+    "an end is not a member": 5,
+    "grouping relation": 7
+   },
+   "nodes": {
+    "filtered": 3
+   }
+  },
+  "droppedBuses": 1,
+  "edges": [
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "z1",
+    "label": "Front",
+    "of": "z1",
+    "parent": null
+   },
+   {
+    "id": "z2",
+    "label": "Rear zone",
+    "of": "z2",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodes": [
+     "ecu1",
+     "ecu3",
+     "d1"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "inZone"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "busStyle": "bar",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "d2",
+   "d3",
+   "ecu2",
+   "gw"
+  ],
+  "nets": {},
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "ecu2",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "gw",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "z1",
+     "target": "z2",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "d2": [
+    "z1"
+   ],
+   "d3": [
+    "z2"
+   ],
+   "ecu2": [
+    "z1"
+   ],
+   "gw": [
+    "z1"
+   ]
+  },
+  "references": [],
+  "tapBuses": {}
  },
  "threeLevels": {
   "collapse": {

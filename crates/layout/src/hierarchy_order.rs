@@ -9,7 +9,7 @@
 //! order of all plans together is kept. Deterministic.
 
 use crate::layered_plan::LayeredPlans;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Where the edges of a container meet its parent's chains: by container, by its neighbour in the parent's plan (the
 /// element next to it on a chain, before or after it), the border nodes of the edges that run through that neighbour.
@@ -497,6 +497,11 @@ impl Model {
                 } else {
                     &inner.leaving
                 };
+                // The places of a far container's edges towards a neighbour, and the border nodes of its other side, by edge
+                // (the first of each, as a scan of the lists finds it): many edges share them, and a scan per edge is
+                // quadratic in the edges of a bundle.
+                let mut places: HashMap<(usize, u32), Option<HashMap<u32, f64>>> = HashMap::new();
+                let mut borders_of: HashMap<usize, HashMap<u32, u32>> = HashMap::new();
                 for (&neighbour, borders) in side {
                     let p = self.place(area, neighbour, element, !down);
                     for &(edge, b) in borders {
@@ -505,8 +510,19 @@ impl Model {
                             .get(&edge)
                             .and_then(|&f| self.areas[area].container[f as usize]);
                         let other = far.and_then(|fc| {
-                            self.edge_places(fc, neighbour, down)
-                                .and_then(|m| m.place(edge))
+                            places
+                                .entry((fc, neighbour))
+                                .or_insert_with(|| {
+                                    self.edge_places(fc, neighbour, down).map(|m| {
+                                        let mut by_edge = HashMap::new();
+                                        for (e, at) in m.on_rank() {
+                                            by_edge.entry(e).or_insert(at);
+                                        }
+                                        by_edge
+                                    })
+                                })
+                                .as_ref()
+                                .and_then(|m| m.get(&edge).copied())
                                 .or_else(|| {
                                     // The far end is the neighbour's own chain end: seen from a container there, at the
                                     // place of the edge's border node on that container's side towards us.
@@ -517,10 +533,18 @@ impl Model {
                                     } else {
                                         (!fa.ranks.is_empty()).then_some(0)?
                                     };
-                                    let (_, border) =
-                                        list.values().flatten().find(|(e, _)| *e == edge)?;
-                                    (fa.rank_of[*border as usize] as usize == fr).then(|| {
-                                        (fa.pos[*border as usize] as f64 + 0.5)
+                                    let border = *borders_of
+                                        .entry(fc)
+                                        .or_insert_with(|| {
+                                            let mut by_edge = HashMap::new();
+                                            for &(e, bn) in list.values().flatten() {
+                                                by_edge.entry(e).or_insert(bn);
+                                            }
+                                            by_edge
+                                        })
+                                        .get(&edge)?;
+                                    (fa.rank_of[border as usize] as usize == fr).then(|| {
+                                        (fa.pos[border as usize] as f64 + 0.5)
                                             / fa.ranks[fr].len() as f64
                                     })
                                 })
@@ -753,10 +777,6 @@ impl EdgePlaces<'_> {
                     (e, (self.area.pos[b as usize] as f64 + 0.5) / self.len)
                 }
             })
-    }
-
-    fn place(&self, edge: u32) -> Option<f64> {
-        self.on_rank().find(|(e, _)| *e == edge).map(|(_, p)| p)
     }
 
     /// By edge index, each edge once at its first place.

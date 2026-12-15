@@ -1913,6 +1913,12 @@ impl EngineSession {
         if v["op"].as_str() == Some("query") && self.query_cache.configured_pending() {
             self.build_configured_indexes();
         }
+        // #698: a scope session takes no `visibleNodeBudget` on any request with options (an import ends the scope).
+        if self.partial.is_some() && !matches!(v["op"].as_str(), Some("import" | "load")) {
+            if let Some(error) = refuse_visible_node_budget(v) {
+                return json!({"ok": false, "error": error});
+            }
+        }
         // Provisional (#448, step 2): a request for another store revision than the scope was read at is refused, and the reads
         // that the cut can affect say what it cut.
         if let Some(partial) = self.partial.as_ref().filter(|_| v["op"] != "refreshScope") {
@@ -2407,6 +2413,9 @@ impl EngineSession {
     fn open_scope(&mut self, v: &Value) -> Result<Value, String> {
         if v.get("limit").is_some_and(|l| !l.is_null()) {
             return Err("openScope with open takes no `limit`: the scope is the bound".into());
+        }
+        if let Some(refusal) = refuse_visible_node_budget(v) {
+            return Err(refusal);
         }
         // Provisional (#598): the bounds that refuse by the member count are checked as the members become known, before the
         // blocks of the next level are asked for: the view limit of the session, and the nodes of a budget.
@@ -3029,6 +3038,8 @@ impl EngineSession {
         };
         if op == "exportRows" {
             crate::rows::export_rows(ctx, v)
+        } else if op == "rowsToChange" {
+            crate::rows::rows_to_change(ctx, v)
         } else {
             crate::rows::diff_rows(ctx, v)
         }
@@ -3253,6 +3264,8 @@ impl EngineSession {
             // Provisional (#592, ADR 0045 I2): the rows of the source graph with content hashes, paged; and the rows that differ
             // from the base the host holds.
             Some(op @ ("exportRows" | "diffRows")) => self.rows_answer(op, v),
+            // Provisional (#588, ADR 0045 S2): the rows of `diffRows` as the body of a `change` for this session.
+            Some("rowsToChange") => self.rows_answer("rowsToChange", v),
             Some("changesSince") => {
                 let since = v["sequence"].as_u64().ok_or("Missing sequence")?;
                 Ok(self.log.since(since))
@@ -5546,17 +5559,13 @@ impl EngineSession {
                     view.source_revision
                 ));
             }
+            if view.overview.is_some() {
+                return Err(crate::lens_render::refuse_on(view, "toggle"));
+            }
             let (carry, tolerance) = crate::lens_render::carry_of(v)?;
             let (after, report) = crate::lens_render::toggle(view, &how, carry, tolerance)?;
             view.snapshot = after;
-            return crate::lens_render::answer(
-                &view.snapshot,
-                Some((&view.groups, &view.dropped)),
-                revision,
-                view.lens_version,
-                Some(report),
-                false,
-            );
+            return crate::lens_render::view_answer(view, revision, Some(report), false);
         }
         // A request that names the versions it saw is checked against the open view before anything is resolved, as a toggle is: a
         // switch built on an older view is refused, not diffed against a newer one.
@@ -5575,7 +5584,8 @@ impl EngineSession {
             }
         }
         let def = crate::lens_render::lens_of(v, None)?;
-        let resolved = crate::lens_render::resolve(self.current()?.whole_graph(), &def)?;
+        let mut resolved = crate::lens_render::resolve(self.current()?.whole_graph(), &def)?;
+        resolved.threads = crate::lens_render::threads_of(v);
         let (carry, tolerance) = crate::lens_render::carry_of(v)?;
         let unchanged = self
             .lens_view
@@ -5620,14 +5630,7 @@ impl EngineSession {
             report = made;
         }
         let view = self.lens_view.as_ref().ok_or("No lens view")?;
-        crate::lens_render::answer(
-            &view.snapshot,
-            Some((&view.groups, &view.dropped)),
-            revision,
-            view.lens_version,
-            report,
-            false,
-        )
+        crate::lens_render::view_answer(view, revision, report, false)
     }
 
     fn current(&self) -> Result<&Snapshot, String> {
@@ -5780,6 +5783,7 @@ fn reads_only(op: Option<&str>) -> bool {
                 | "content"
                 | "exportRows"
                 | "diffRows"
+                | "rowsToChange"
                 | "memory"
                 | "export"
                 | "intent"
@@ -6520,5 +6524,18 @@ fn renumbered<'a>(
             }
         },
         id_of,
+    )
+}
+
+/// #698: the older first-view budget lays out the aggregated drawing of the whole scope (N = 100 on 3,000 members took 8 to
+/// 17 s for a toggle, N = 500 did not finish); `levelOfDetail.nodes` is the budget that fits a scope.
+fn refuse_visible_node_budget(v: &Value) -> Option<String> {
+    v["options"]["visibleNodeBudget"]
+        .as_u64()
+        .filter(|&n| n > 0)?;
+    Some(
+        "a scope session takes no `visibleNodeBudget` (it does not finish on large scopes): use `levelOfDetail.nodes`, the same \
+         first-view budget in the time of a scope"
+            .into(),
     )
 }
