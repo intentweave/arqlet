@@ -107,6 +107,7 @@ export * from './OverviewReferenceEdges';
 export * from './OverviewReferences';
 export * from './OverviewRepresentation';
 export * from './OverviewRequest';
+export * from './OverviewRows';
 export * from './OverviewStart';
 export * from './OverviewStats';
 export * from './OverviewSubgraph';

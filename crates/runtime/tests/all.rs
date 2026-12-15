@@ -233,6 +233,8 @@ mod overview_parallel;
 mod overview_ports;
 #[path = "overview_references.rs"]
 mod overview_references;
+#[path = "overview_rows.rs"]
+mod overview_rows;
 #[path = "overview_stats.rs"]
 mod overview_stats;
 #[path = "pack_components.rs"]

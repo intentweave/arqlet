@@ -634,6 +634,15 @@ requests.push(['overview with boxes, cut by a node budget', {op: 'overview', gra
   requests.push(['overview with rows and ports, 4 threads, another size', {op: 'overview', graph: portsGraph, leafShape: 'ports', nodeRows: rowsOf, options: {boxWidth: 60, boxHeight: 10}, threads: 4}]);
   requests.push(['overview with rows and ports, cut by a node budget', {op: 'overview', graph: portsGraph, leafShape: 'ports', nodeRows: rowsOf, nodeBudget: 300}]);
 }
+// Rows for discs and for boxes (#830): the leaf is as large as its rows need and its rows are in the answer.
+{
+  const textRows = {};
+  changed.nodes.filter(n => !containers.has(n.id)).filter((_, i) => i % 11 === 0).slice(0, 200).forEach((n, i) => {
+    textRows[n.id] = [{id: 't1', label: n.id, width: 7 * n.id.length + 8, height: 23}, {id: 't2', label: 'second line', width: 85 + (i % 4) * 7, height: 23}];
+  });
+  requests.push(['overview with text rows in discs', {op: 'overview', graph: changed, nodeRows: textRows}]);
+  requests.push(['overview with text rows in boxes, 4 threads', {op: 'overview', graph: changed, leafShape: 'box', nodeRows: textRows, threads: 4}]);
+}
 // The edges' ids (#241), alone and with the edge data: strings in the answer, in the same order natively and in WASM.
 requests.push(['overview with edge ids', {op: 'overview', graph: changed, edgeIds: true}]);
 requests.push(['overview with edge ids and edge data, continued by id', {op: 'overview', graph: changed, edgeIds: true, edgeData: true, start: {nodes: places}, threads: 4}]);

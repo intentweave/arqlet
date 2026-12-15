@@ -5102,6 +5102,11 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub ports: Option<OverviewPorts>,
+    /// Provisional (#830), for a request with `nodeRows`: the rows of the shown leaves, in their boxes (a disc: in the rectangle
+    /// inscribed in it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub rows: Option<OverviewRows>,
     /// Provisional, for a request with `edgeData`: the edge kinds in order of first use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -5369,6 +5374,26 @@ pub struct OverviewPorts {
     /// As `edgeSource`, for the target end.
     #[cfg_attr(feature = "ts", ts(type = "number[]"))]
     pub edge_target: Vec<i32>,
+}
+
+/// Provisional (#830): the rows of the shown leaves of an overview whose request has `nodeRows`, as columns: leaf by leaf in the
+/// order of `ids`, each leaf's rows in the order given. A leaf is as large as its rows need (ADR 0011: the box, or the disc that
+/// circumscribes that box), so no row lies outside it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewRows {
+    /// The index in the overview's `ids` of the leaf each row is in.
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub node: Vec<u32>,
+    /// The row ids and their texts (`Row::label`).
+    pub ids: Vec<String>,
+    pub label: Vec<String>,
+    /// The absolute place and size of each row.
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub width: Vec<f64>,
+    pub height: Vec<f64>,
 }
 
 /// Provisional (ADR 0034, #376): the references of a multiple membership (`Overview::references`), as columns.
@@ -6204,8 +6229,9 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub leaf_shape: Option<OverviewLeafShape>,
-    /// Provisional (#532, second step): the rows of leaves by node id (as `LayoutOptions::node_rows`), for `leafShape: "ports"`
-    /// (refused without it): a leaf with rows is as large as its rows need, one without is a default box.
+    /// Provisional (#532, second step): the rows of leaves by node id (as `LayoutOptions::node_rows`)
+    /// (#830: with any `leafShape`; a disc leaf has the radius of its rows' box's half diagonal): a leaf with rows is as large as
+    /// its rows need, one without is as before (a default box with `"ports"`). The answer's `rows` has them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub node_rows: Option<BTreeMap<String, Vec<Row>>>,
