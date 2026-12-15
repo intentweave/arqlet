@@ -580,7 +580,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     const rest = request.op === 'load' ? request : stripped;
     const answer = adopt(await engineRun(rest, signal));
     if (signal?.aborted && answer.ok !== false) return cancelled();
-    if (!answer.ok || answer.revision === undefined) return answer;
+    // The row operations (#592, #588) answer the rows with their own revisions: the answer is the page, not a state.
+    if (!answer.ok || answer.revision === undefined || answer.hashVersion !== undefined) return answer;
     const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds,
       ...pendingOf(answer)};
     if (answer.scene) scenes.set(state, answer.scene);
@@ -775,11 +776,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     ...(revision !== undefined ? {revision} : {}), ...(storeRevision !== undefined ? {storeRevision} : {}), ...(fields ? {fields} : {}),
     ...(subtreeBlocks ? {subtreeBlocks: true} : {})});
   const openScope = (scope, init = {}) => {
-    const {options, layout, scene, budget, payloadBudget, autoPage, signal} = init;
+    const {options, layout, scene, budget, payloadBudget, autoPage, graphForm, signal} = init;
     if (!resident) return Promise.resolve({ok: false, error: 'openScope needs a resident session'});
     return enqueue(() => call(scopeRequest('openScope', {open: true, scope, ...(options ? {options} : {}),
       ...(layout ? {layout} : {}), ...(budget ? {budget} : {}), ...(payloadBudget !== undefined ? {payloadBudget} : {}),
-      ...(scene === false ? {scene: false} : {}),
+      ...(scene === false ? {scene: false} : {}), ...(graphForm ? {graphForm} : {}),
       ...(autoPage !== undefined ? {autoPage} : {})}, init), {signal}));
   };
   const expandScope = (options = {}, init = {}) => {
@@ -806,14 +807,16 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * Lays out `graph` (nodes with `parentId` are containers) and starts the session on it. `limit` is the most nodes
      * the first view selects (default: all, at most `MAX_VIEW_LIMIT`; containers beyond it start collapsed); `options` are layout options (`docs/configuration.md`).
      * Any change still under way is dropped. `layout: 'defer'` (provisional, #350, resident sessions) leaves the first layout
-     * for the first request that needs the drawing.
+     * for the first request that needs the drawing. `graphForm: 'compact'` (provisional, #605, resident sessions, with `layout: 'defer'`
+     * and a `limit` below the graph's size) holds the whole graph as interned columns; such a session serves `memory` and refuses
+     * the rest, naming the operation (`error: 'graphForm'`). The default, `'flat'`, is never sent.
      */
-    import(graph, {limit = Math.min(graph.nodes.length, MAX_VIEW_LIMIT), options, layout} = {}) {
+    import(graph, {limit = Math.min(graph.nodes.length, MAX_VIEW_LIMIT), options, layout, graphForm} = {}) {
       // A new view does not wait for the changes still under way: they resolve as stale.
       generation++;
       queue = indexInit;
       kept = [];
-      return enqueue(() => call({op: 'import', graph, limit, ...(options ? {options} : {}), ...(layout ? {layout} : {})}));
+      return enqueue(() => call({op: 'import', graph, limit, ...(options ? {options} : {}), ...(layout ? {layout} : {}), ...(graphForm ? {graphForm} : {})}));
     },
 
     /**
@@ -1091,7 +1094,12 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       abort: () => buildRun('abort'),
       // The session is a new view only once the seal has succeeded: a refused seal leaves the buffer, the view and the changes
       // under way as they were.
-      seal: (init = {}) => buildRun('seal', init, answer => { generation++; kept = []; return answer; }),
+      // The new view starts after the seal's own step: bumped inside it, the step would answer itself as stale.
+      seal: async (init = {}) => {
+        const answer = await buildRun('seal', init);
+        if (answer.ok) { generation++; kept = []; }
+        return answer;
+      },
     },
 
     /**

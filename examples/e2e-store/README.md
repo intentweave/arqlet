@@ -11,6 +11,7 @@ node examples/e2e-store/run.mjs                            # everything; ARQLET_
 node --test examples/e2e-store/scenarios.test.mjs          # only the acceptance scenarios of the structure
 node --test examples/e2e-store/payload.test.mjs            # only the payload scenarios (display fields, queries with rows)
 node --test examples/e2e-store/writes.test.mjs             # only the write scenarios (commit protocol, refresh)
+node --test examples/e2e-store/ingest.test.mjs             # only the ingest and delta scenarios (build buffer, row export and diff)
 E2E_REQUIRE_VIEW_LIMIT=1 node examples/e2e-store/run.mjs   # the viewLimit scenario must run and fail without the capability
 ```
 
@@ -121,11 +122,23 @@ again); rejections (all or nothing); a lost answer and the retry; an empty chang
 change stream from the store (`changesSince`), concurrent processes on one file, the writes of `queryWrite` (a Cypher write gives the same change; it needs the cargo feature `query`),
 and a check that a change touches only members and stubs (ADR 0043: "refused before commit"; the example's writer accepts any change the store's constraints accept).
 
+## Ingest and delta writes (`ingest.mjs`, `ingest.test.mjs`; provisional)
+
+The host's side of ADR 0045 with the engine's row operations: `buildFromStore` reads the source rows from SQLite in id order and feeds a session through
+`build.begin/append/seal` in batches (properties in the batch `payload`; only the resolved edges, since the seal, unlike `import`, refuses an edge with a missing end); `readRows` pages `exportRows` or `diffRows`; `RowStore` keeps the content hash of every
+row it holds (`row_hashes`, the hashes the engine gave, never computed by the host) as the `base` of `diffRows`, and `writeDelta` writes the rows of an export or a diff
+(add, change, remove) in one transaction and counts them. The scenarios: the ingest of a seeded source written back by pages equals the generator's resolved rows (the
+engine's source graph has no unresolved or target-less edges), and other batch sizes give the same hashes; after edits (an add, a removal, a property change, a label
+change, a re-parent) the diff against the stored hashes writes exactly the rows that differ between the old and new generator graph, and the store then equals the new
+source; `rowsToChange` and `change` bring a session holding the old revision to rows and hashes equal to a session built from scratch, with the refusals a host sees (a stale
+cursor, a read pinned to an old revision, a change at an old sequence) and a `tooLarge` build cap (the host's `buildFromStore` aborts the buffer; a larger budget then succeeds).
+Not covered: sources above the view limit, scale or timing (no performance is claimed), resuming a partial build, memberships and graph-level data (not in the rows yet).
+
 ## Not yet, the next slices
 
 - **Refresh by diff** (#585) is covered by scenarios (see below): after store writes `Pair.refresh` brings both sessions to the new revision, and the oracle and a scope opened afresh are the expected state.
 - **Queries with demand** (#582, ADR 0044): a query on a scope session that loads its frontier from the store (`test.todo`): it needs an engine built with the cargo feature `query`, which the harness and its CI do not build.
-- Ingest (ADR 0045) and binary file sets (ADR 0046). Writes are above (tabular `patch` and `payload`); lens latencies against the store are not measured yet.
+- Binary file sets (ADR 0046). Writes and ingest are above (tabular `patch` and `payload`; the build buffer and the row delta); lens latencies against the store are not measured yet.
 
 ## Findings the harness works around
 

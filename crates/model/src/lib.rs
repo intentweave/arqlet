@@ -895,6 +895,10 @@ impl Snapshot {
     /// Provisional (#349): the graph a request that reads the graph (not the drawing) sees: the whole import when the view
     /// is a selection of it, else the source graph, else the view's graph.
     pub fn whole_graph(&self) -> &Graph {
+        debug_assert!(
+            self.compact_whole.is_none(),
+            "a compact snapshot has no flat whole graph: its reader must go through compact_whole"
+        );
         self.whole_arc().map_or(&self.graph, |a| a.as_ref())
     }
 
@@ -907,15 +911,20 @@ impl Snapshot {
 
     /// The node count of `whole_graph`, without making the flat form of a chunked whole graph (#583).
     pub fn whole_node_count(&self) -> usize {
-        match self.full_graph.as_ref() {
-            Some(full) => full.live_nodes(),
-            None => self.whole_graph().nodes.len(),
+        match (self.full_graph.as_ref(), self.compact_whole.as_ref()) {
+            (Some(full), _) => full.live_nodes(),
+            (None, Some(compact)) => compact.node_count(),
+            (None, None) => self.whole_graph().nodes.len(),
         }
     }
 
     /// `whole_graph` as the shared graph, when the snapshot has one (not only the view's). Of a bounded view it is the flat form
     /// of the chunked whole graph (`SourceGraph::flat`: made on the first read of a revision and kept with it).
     pub fn whole_arc(&self) -> Option<&std::sync::Arc<Graph>> {
+        debug_assert!(
+            self.compact_whole.is_none(),
+            "a compact snapshot has no flat whole graph: its reader must go through compact_whole"
+        );
         match self.full_graph.as_ref() {
             Some(full) => Some(full.flat()),
             None => self.source_graph.as_ref(),
@@ -925,6 +934,10 @@ impl Snapshot {
     /// Provisional (#521, d2): the whole graph as a shared handle, flat or chunked, without making the flat form of a chunked one
     /// (`whole_arc` does). What a reader of nodes and edges by position takes (the query store).
     pub fn whole(&self) -> Option<Whole> {
+        debug_assert!(
+            self.compact_whole.is_none(),
+            "a compact snapshot has no flat whole graph: its reader must go through compact_whole"
+        );
         match self.full_graph.as_ref() {
             Some(full) => Some(Whole::Chunked(full.clone())),
             None => self.source_graph.clone().map(Whole::Flat),
@@ -933,6 +946,10 @@ impl Snapshot {
 
     /// `whole_graph` borrowed as either kind, with no flat form made (see `whole`).
     pub fn whole_ref(&self) -> GraphRef<'_> {
+        debug_assert!(
+            self.compact_whole.is_none(),
+            "a compact snapshot has no flat whole graph: its reader must go through compact_whole"
+        );
         match (self.full_graph.as_ref(), self.source_graph.as_ref()) {
             (Some(full), _) => GraphRef::Chunked(full),
             (None, Some(source)) => GraphRef::Flat(source),
@@ -1174,6 +1191,13 @@ pub struct Snapshot {
     #[serde(skip)]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub separate_cache: Option<std::sync::Arc<SeparateCache>>,
+    /// Provisional (#605, ADR 0048 stage 2, PR 5; `graphForm: "compact"`): the whole graph of a bounded structure-only session held
+    /// as interned columns instead of `full_graph` (which is `None` while this is set; `source_bounded` stays). The session that holds it serves `memory` only and refuses every other request (`graphForm` error): nothing makes `full_graph`
+    /// again, and the whole-graph readers (`whole_graph`, `whole_arc`, `whole`, `whole_ref`) assert that this is `None`.
+    /// Never serialized.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub compact_whole: Option<std::sync::Arc<compact::CompactWhole>>,
     #[serde(default)]
     pub geometry_issues: Vec<GeometryIssue>,
     #[serde(default)]

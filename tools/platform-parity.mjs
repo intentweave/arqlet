@@ -354,6 +354,9 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['lens switch to lanes declined', {op: 'lens', graph: people, lens: lanes, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
     ['lens switch to lanes refused when carry is required', {op: 'lens', graph: people, lens: lanes, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: 'required'}}]);
 }
+// #605: a stateless import holds no graph, so a form is refused (the value is checked first).
+requests.push(['import graphForm compact refused', {op: 'import', graph: graph('benchmarks/datasets/cloud-architecture.json'), limit: 10, graphForm: 'compact'}],
+  ['import graphForm invalid refused', {op: 'import', graph: graph('benchmarks/datasets/cloud-architecture.json'), limit: 10, graphForm: 'sparse'}]);
 // Partial graphs (#448, provisional): the demand of `openScope`, the blocks of the in-memory reference adapter, and the scope
 // resolved from them (members, stubs, boundary edges), on a hierarchical graph with cycles; natively and in WASM the same.
 {
@@ -1473,6 +1476,49 @@ let expandDiffer = 0;
   const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${expandDiffer ? 'DIFFERENT' : 'same     '} scope expansion (${all.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// The form of the whole graph (#605, ADR 0048 stage 2, PR 5, provisional): a bounded, deferred import that asks for `graphForm:
+// "compact"` answers what the flat one does, refuses what the compact base does not serve (naming the operation and the form), and a
+// new flat import gives the session back; a stateless import with the option is refused. `memory` is not among them (its estimate
+// counts sizes of Rust types, which differ on wasm32). Every answer text must be the same bytes in WASM, in the native
+// `layout-command --sessions` and, with --node, in the native Node module.
+let graphFormDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const anchor = base.nodes[0].id;
+  const open = form => ({op: 'import', graph: base, limit: 8, layout: 'defer', scene: false, ...(form ? {graphForm: form} : {})});
+  const script = [
+    open('compact'),
+    {op: 'scene'},
+    {op: 'details', nodeId: anchor, scene: false},
+    {op: 'patch', patch: {removeNodes: [anchor]}, expectedRevision: 0},
+    {op: 'export'},
+    open(),
+    {op: 'scene'},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(r => wasmText.session(handle, JSON.stringify(r)));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...script.map(r => ({session: 1, request: r}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const r of script) viaNode.push(await session.text(JSON.stringify(r)));
+    await session.close();
+  }
+  const flat = wasmText.open();
+  const flatImport = wasmText.session(flat, JSON.stringify(open()));
+  wasmText.close(flat);
+  const refusals = [1, 2, 3, 4].map(i => JSON.parse(wasmAnswers[i]));
+  if (wasmAnswers[0] !== flatImport || !refusals.every((a, i) => a.ok === false && a.error === 'graphForm' && a.op === script[i + 1].op)) { graphFormDiffer++; console.error('graph form: the compact import differs from the flat one, or an operation was not refused as expected'); }
+  script.forEach((r, i) => {
+    if (binary[i] !== wasmAnswers[i]) { graphFormDiffer++; console.error(`graph form: native command and WASM differ: ${r.op} #${i}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { graphFormDiffer++; console.error(`graph form: native Node module and WASM differ: ${r.op} #${i}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${graphFormDiffer ? 'DIFFERENT' : 'same     '} graph form (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // Refresh of a scope session by diff (#585, provisional): the demand at the new store revision, blocks of the old revision (stale),
 // the refresh through the patch path and through a fresh layout, the same revision (nothing to do), a restore of the refreshed
 // scope. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the
@@ -2216,4 +2262,4 @@ let graphFileDiffer = 0;
   }
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || graphFileDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || graphFileDiffer ? 1 : 0);

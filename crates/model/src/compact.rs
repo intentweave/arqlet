@@ -428,6 +428,61 @@ impl CompactGraph {
     }
 }
 
+/// Provisional (#605, ADR 0048 stage 2, PR 5): the whole graph of a bounded session as a compact base: the lists as columns, and
+/// everything else of the graph (constraints, ports, buses, memberships) as it is. Immutable; a write is not possible on it (the
+/// delta is PR 6): `thaw` makes the plain graph again, exactly (`from_source(s).thaw()` equals `s.to_graph()` of the live entries).
+#[derive(Clone, Debug)]
+pub struct CompactWhole {
+    rest: crate::Graph,
+    lists: CompactGraph,
+}
+
+impl CompactWhole {
+    /// The base of `source` (its live entries, numbered from 0 as the flat form numbers them). The error leaves `source` as it is.
+    pub fn from_source(source: &crate::SourceGraph) -> Result<CompactWhole, CompactError> {
+        let dense = source.dense();
+        // The flat form of the source: the graph it was made from while another holder keeps it (nothing copied), else one made
+        // from the chunks for the build and dropped with the source.
+        let flat = dense.flat();
+        let lists = CompactGraph::build(&flat.nodes, &flat.edges)?;
+        Ok(CompactWhole {
+            rest: dense.rest().clone(),
+            lists,
+        })
+    }
+
+    /// The plain graph, as `SourceGraph::to_graph` of the source this was made from (O(N)).
+    pub fn thaw(&self) -> crate::Graph {
+        let mut graph = self.rest.clone();
+        graph.nodes = self.lists.to_nodes().into();
+        graph.edges = self.lists.to_edges().into();
+        graph
+    }
+
+    /// Everything of the graph but its nodes and edges (those lists are empty here).
+    pub fn rest(&self) -> &crate::Graph {
+        &self.rest
+    }
+
+    /// The columns, for a reader by position.
+    pub fn lists(&self) -> &CompactGraph {
+        &self.lists
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.lists.node_count()
+    }
+
+    pub fn edge_count(&self) -> usize {
+        self.lists.edge_count()
+    }
+
+    /// The heap of the columns (the small `rest` is counted by its caller as the graph's own fields).
+    pub fn heap_bytes(&self) -> usize {
+        self.lists.heap_bytes()
+    }
+}
+
 /// Provisional (ADR 0048, stage 2, PR 2): a node of a `CompactGraph`, decoded: what `GraphRead::NodeRef` is for a compact list. It
 /// owns the `Node` (a compact list has none to lend) and derefs to it.
 #[derive(Clone, Debug, PartialEq)]
@@ -526,6 +581,48 @@ mod tests {
             parent_id: parent.map(String::from),
             shape: NodeShape::Rect,
         }
+    }
+
+    #[test]
+    fn a_compact_whole_thaws_to_the_graph_it_was_made_from() {
+        let mut graph: crate::Graph =
+            serde_json::from_str(r#"{"nodes":[],"edges":[],"defaultDirection":"tb"}"#).unwrap();
+        graph.nodes = vec![
+            node("p::t:a", None),
+            node("p::t:a/b", Some("p::t:a")),
+            node("c", Some("ghost")),
+        ]
+        .into();
+        graph.edges = vec![
+            edge("e1", "p::t:a", Some("p::t:a/b"), Some(3)),
+            edge("e2", "p::t:a", None, None),
+            edge("e3", "c", Some("c"), None),
+        ]
+        .into();
+        let source = crate::SourceGraph::from_graph(graph.clone());
+        let whole = CompactWhole::from_source(&source).unwrap();
+        assert_eq!((whole.node_count(), whole.edge_count()), (3, 3));
+        assert_eq!(
+            serde_json::to_value(whole.thaw()).unwrap(),
+            serde_json::to_value(&graph).unwrap()
+        );
+        assert!(whole.heap_bytes() > 0);
+    }
+
+    /// A compact snapshot has no flat whole graph: asking for one is a bug that must not answer with the selection (debug builds).
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "compact snapshot has no flat whole graph")]
+    fn the_whole_graph_readers_refuse_a_compact_snapshot() {
+        let mut snapshot: crate::Snapshot = serde_json::from_str(
+            r#"{"schemaVersion":1,"engineVersion":"","revision":0,"baseRevision":null,"graph":{"nodes":[],"edges":[]},"boxes":{},"routes":[],"recomputedContainers":[],"omittedUnresolvedEdges":0}"#,
+        )
+        .unwrap();
+        let source = crate::SourceGraph::from_graph(snapshot.graph.clone());
+        snapshot.compact_whole = Some(std::sync::Arc::new(
+            CompactWhole::from_source(&source).unwrap(),
+        ));
+        let _ = snapshot.whole_graph();
     }
 
     #[test]
