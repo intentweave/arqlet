@@ -4,6 +4,7 @@ import type { Graph } from "./Graph";
 import type { LensDefinition } from "./LensDefinition";
 import type { OverBudget } from "./OverBudget";
 import type { OverviewIntent } from "./OverviewIntent";
+import type { OverviewLabels } from "./OverviewLabels";
 import type { OverviewLayoutOptions } from "./OverviewLayoutOptions";
 import type { OverviewLeafShape } from "./OverviewLeafShape";
 import type { OverviewStart } from "./OverviewStart";
@@ -99,6 +100,10 @@ leafShape?: OverviewLeafShape,
  * (refused without it): a leaf with rows is as large as its rows need, one without is a default box.
  */
 nodeRows?: { [key in string]: Array<Row> },
+/**
+ * Provisional (#712): place a label rectangle for each group and leaf (`Overview::placed_labels`, kinds `group` and `leaf`).
+ */
+labels?: OverviewLabels,
 /**
  * Worker threads (native only); the answer is the same for any number.
  */

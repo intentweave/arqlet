@@ -227,6 +227,8 @@ mod overview_lenses;
 mod overview_merged_edges;
 #[path = "overview_naming.rs"]
 mod overview_naming;
+#[path = "overview_node_labels.rs"]
+mod overview_node_labels;
 #[path = "overview_parallel.rs"]
 mod overview_parallel;
 #[path = "overview_ports.rs"]

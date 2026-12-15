@@ -7,6 +7,7 @@ import type { OverviewCut } from "./OverviewCut";
 import type { OverviewFill } from "./OverviewFill";
 import type { OverviewHint } from "./OverviewHint";
 import type { OverviewIgnoredCounts } from "./OverviewIgnoredCounts";
+import type { OverviewLabelDropped } from "./OverviewLabelDropped";
 import type { OverviewMergedEdge } from "./OverviewMergedEdge";
 import type { OverviewMovement } from "./OverviewMovement";
 import type { OverviewPorts } from "./OverviewPorts";
@@ -185,13 +186,19 @@ version?: OverviewVersion,
 hint?: OverviewHint,
 /**
  * Provisional (#714), for a request with `options.edgeLabels`: a box per labelled edge that is drawn (edge id, text, absolute
- * bounds; kind `edge`), in the order of the edges. Omitted without the option.
+ * bounds; kind `edge`), in the order of the edges; then (#712, `labels`) one per group and leaf (node id, kinds `group` and
+ * `leaf`), by priority. Omitted without either option.
  */
 placedLabels?: Array<PlacedLabel>,
 /**
  * Provisional (#714): the ids of the labelled edges that are drawn and found no free place, ascending. Omitted when none.
  */
 labelsOmitted?: Array<string>,
+/**
+ * Provisional (#712), for a request with `labels: {place: true, drop: true}`: the nodes whose label found no room, lowest
+ * priority first. Omitted when none.
+ */
+labelsDropped?: Array<OverviewLabelDropped>,
 /**
  * Provisional (ADR 0050, step 1, #657), when the request's lens has a `subgraph`: what its evaluation selected. The overview
  * holds the members and the edges among them only.
