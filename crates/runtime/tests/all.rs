@@ -363,6 +363,8 @@ mod text_ports_labels;
 mod text_requests;
 #[path = "toggle_carry.rs"]
 mod toggle_carry;
+#[path = "toggle_room.rs"]
+mod toggle_room;
 #[path = "view_cache.rs"]
 mod view_cache;
 #[path = "view_catchup.rs"]
