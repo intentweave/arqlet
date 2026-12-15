@@ -1198,6 +1198,11 @@ let scopeDiffer = 0;
     {op: 'neighbourhood', nodeId: anchor, hops: 0},
     {op: 'find', query: anchor},
     {op: 'trace', from: anchor, to: cut.member},
+    // #844: a trace over a set of nodes (with a hop limit, over a budget, and refused).
+    {op: 'trace', nodeIds: [anchor, cut.member]},
+    {op: 'trace', nodeIds: [anchor, cut.member], hops: 2},
+    {op: 'trace', nodeIds: [anchor, cut.member], maxSteps: 3, overBudget: 'answer'},
+    {op: 'trace', nodeIds: [anchor]},
     {op: 'query', query: 'MATCH (n) RETURN count(n) AS n'},
     frontierQuery,
     {...frontierQuery, blocks: stubBlocks, round: 1},

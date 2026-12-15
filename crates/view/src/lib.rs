@@ -858,6 +858,190 @@ fn trace_directed(
     }))
 }
 
+/// Provisional (#844): the nodes and edges on the directed paths between any two different members of `members` (the
+/// union of `trace` in mode `All` over all ordered pairs of members), up to `hops` edges per path, along the edges `follow`
+/// accepts. Unknown ids are an error. Listed by hops from the nearest member (ties in the graph's order).
+/// `length` is the number of edges of the shortest path between two members; the trace is empty (`length` `None`)
+/// without any. Two searches, not one per pair: from all members forward and to all members backward, each node
+/// keeping its two nearest distinct members.
+pub fn trace_set_bounded(
+    graph: &Graph,
+    members: &[&str],
+    hops: usize,
+    follow: impl Fn(&arqlet_model::Edge) -> bool,
+    bound: &Bound,
+) -> Result<(Trace, Option<Cut>), String> {
+    let index: BTreeMap<&str, usize> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    let mut ends = Vec::new();
+    for id in members {
+        ends.push(*index.get(id).ok_or_else(|| format!("Unknown node: {id}"))?);
+    }
+    let n = graph.nodes.len();
+    let medium: Vec<bool> = graph
+        .nodes
+        .iter()
+        .map(|node| node.shape == NodeShape::BusLine)
+        .collect();
+    // The followed edges by position; a bus line's edges also run the other way.
+    let mut ids: Vec<&str> = Vec::new();
+    let mut out = vec![Vec::new(); n];
+    let mut into = vec![Vec::new(); n];
+    for e in graph.edges.iter().filter(|e| follow(e)) {
+        let (Some(t), Some(&a)) = (
+            e.target.as_deref().and_then(|t| index.get(t)).copied(),
+            index.get(e.source.as_str()),
+        ) else {
+            continue;
+        };
+        let k = ids.len();
+        ids.push(e.id.as_str());
+        out[a].push((k, t));
+        into[t].push((k, a));
+        if (medium[a] || medium[t]) && a != t {
+            out[t].push((k, a));
+            into[a].push((k, t));
+        }
+    }
+    let mut steps_of = |v: usize, forward: bool, list: &mut Vec<(usize, usize)>| {
+        list.extend_from_slice(if forward { &out[v] } else { &into[v] });
+    };
+    trace_set_with(
+        &ends,
+        hops,
+        &mut steps_of,
+        |v| graph.nodes[v].id.clone(),
+        |e| ids[e].to_string(),
+        bound,
+    )
+}
+
+/// The up to two nearest distinct members of each node: (hops, index into the members), nearest first.
+type Labels<K> = std::collections::HashMap<K, Vec<(usize, usize)>>;
+
+/// The core of [`trace_set_bounded`] over any node keys: `steps_of(v, forward, list)` pushes the (edge position, node it
+/// leads to) of the edges a search at `v` follows (along them when `forward`, else against them); `node_id` and `edge_id`
+/// name nodes and edge positions in the answer. Every expansion counts one step per edge end, as [`trace_along_bounded`]
+/// (a node is expanded once per member label it keeps, at most two). `members` must be distinct.
+pub fn trace_set_with<K: Copy + Eq + Ord + std::hash::Hash>(
+    members: &[K],
+    hops: usize,
+    steps_of: &mut impl FnMut(K, bool, &mut Vec<(usize, K)>),
+    node_id: impl Fn(K) -> String,
+    edge_id: impl Fn(usize) -> String,
+    bound: &Bound,
+) -> Result<(Trace, Option<Cut>), String> {
+    let mut steps = 0u64;
+    let mut scratch: Vec<(usize, K)> = Vec::new();
+    let mut labelled = |forward: bool, steps: &mut u64| -> Result<Result<Labels<K>, Cut>, String> {
+        let mut labels: Labels<K> = Labels::new();
+        let mut queue = std::collections::VecDeque::new();
+        for (m, &k) in members.iter().enumerate() {
+            labels.entry(k).or_default().push((0, m));
+            queue.push_back((k, 0usize, m));
+        }
+        let mut popped = 0usize;
+        while let Some((v, d, m)) = queue.pop_front() {
+            if d >= hops {
+                continue;
+            }
+            popped += 1;
+            if popped % 256 == 0 && bound.stop.is_some_and(|stop| stop()) {
+                return Err(CANCELLED.into());
+            }
+            scratch.clear();
+            steps_of(v, forward, &mut scratch);
+            let cost = scratch.len() as u64;
+            if bound
+                .max_steps
+                .is_some_and(|max| steps.saturating_add(cost) > max)
+            {
+                return Ok(Err(Cut {
+                    steps: steps.saturating_add(cost),
+                    hops: d,
+                }));
+            }
+            *steps += cost;
+            for &(_, w) in &scratch {
+                let slot = labels.entry(w).or_default();
+                if slot.len() < 2 && !slot.iter().any(|&(_, x)| x == m) {
+                    slot.push((d + 1, m));
+                    queue.push_back((w, d + 1, m));
+                }
+            }
+        }
+        Ok(Ok(labels))
+    };
+    if bound.stop.is_some_and(|stop| stop()) {
+        return Err(CANCELLED.into());
+    }
+    let from_members = match labelled(true, &mut steps)? {
+        Ok(l) => l,
+        Err(cut) => return Ok((Trace::default(), Some(cut))),
+    };
+    let to_members = match labelled(false, &mut steps)? {
+        Ok(l) => l,
+        Err(cut) => return Ok((Trace::default(), Some(cut))),
+    };
+    // The fewest hops of a walk from a member to a different member through a node (`extra`: the edge taken on the way).
+    let through =
+        |a: Option<&Vec<(usize, usize)>>, b: Option<&Vec<(usize, usize)>>, extra: usize| {
+            let (a, b) = (a?, b?);
+            a.iter()
+                .flat_map(|&(da, s)| {
+                    b.iter()
+                        .filter(move |&&(_, t)| t != s)
+                        .map(move |&(db, _)| da + db + extra)
+                })
+                .min()
+                .filter(|&d| d <= hops)
+        };
+    let mut nodes: Vec<(usize, K)> = from_members
+        .iter()
+        .filter(|&(v, f)| through(Some(f), to_members.get(v), 0).is_some())
+        .map(|(&v, f)| (f[0].0, v))
+        .collect();
+    nodes.sort();
+    // The shortest path between two members: the nearest other member behind each member.
+    let length = members
+        .iter()
+        .enumerate()
+        .filter_map(|(own, k)| {
+            let f = from_members.get(k)?;
+            f.iter().filter(|&&(_, s)| s != own).map(|&(d, _)| d).min()
+        })
+        .min();
+    let mut on_edges: Vec<(usize, usize)> = Vec::new();
+    for &(near, v) in &nodes {
+        scratch.clear();
+        steps_of(v, true, &mut scratch);
+        for &(e, w) in &scratch {
+            if through(from_members.get(&v), to_members.get(&w), 1).is_some() {
+                on_edges.push((near, e));
+            }
+        }
+    }
+    on_edges.sort_unstable();
+    let mut seen = BTreeSet::new();
+    Ok((
+        Trace {
+            nodes: nodes.iter().map(|&(_, v)| node_id(v)).collect(),
+            edges: on_edges
+                .iter()
+                .map(|&(_, e)| edge_id(e))
+                .filter(|id| seen.insert(id.clone()))
+                .collect(),
+            length: length.filter(|_| !nodes.is_empty()),
+            reversed: false,
+        },
+        None,
+    ))
+}
+
 /// Provisional: which way a `neighbourhood` follows edges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
