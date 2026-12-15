@@ -78,13 +78,17 @@ fn shown(r: &Result<expand::Outcome, Value>) -> Value {
     match r {
         Err(v) => json!({"err": v}),
         Ok(expand::Outcome::Nothing) => json!("nothing"),
-        Ok(expand::Outcome::Expanded(e)) => json!({
-            "partial": serde_json::to_value(&e.partial).unwrap(),
-            "nodes": e.nodes, "edges": e.edges, "reparent": e.reparent, "at": e.at,
-            "remove": e.remove, "orphan": e.orphan, "page": e.page,
-            "size": e.size.map(|s| s.json()),
-        }),
+        Ok(expand::Outcome::Expanded(e)) => shown_merge(e),
     }
+}
+
+fn shown_merge(e: &expand::Expanded) -> Value {
+    json!({
+        "partial": serde_json::to_value(&e.partial).unwrap(),
+        "nodes": e.nodes, "edges": e.edges, "reparent": e.reparent, "at": e.at,
+        "remove": e.remove, "orphan": e.orphan, "page": e.page,
+        "size": e.size.map(|s| s.json()),
+    })
 }
 
 /// Runs `request` through the demand protocol on the flat and on the compact members, asserting equal answers in every round.
@@ -176,4 +180,161 @@ fn overlay_build_on_a_compact_graph_equals_the_flat_one() {
         assert!(flat.is_err());
         assert_eq!(show(&flat), show(&other));
     }
+}
+
+/// The accepted expansion of `request` on the flat members (answering the demands), as the session holds it before it makes room.
+fn expansion(partial: &PartialScope, members: &Graph, request: &Value) -> expand::Expanded {
+    let mut blocks: Vec<Value> = Vec::new();
+    for round in 0..20 {
+        let mut r = request.clone();
+        r["blocks"] = json!(blocks);
+        r["round"] = json!(round);
+        match expand::expand(partial, members, &r) {
+            Ok(expand::Outcome::Expanded(e)) => return *e,
+            Err(v) if v["error"] == "demand" => blocks.extend(blocks_for(&v, 7)),
+            other => panic!("{}", shown(&other)),
+        }
+    }
+    panic!("the demand never ended");
+}
+
+/// The session after it accepts `expanded`: the members it holds then (the new ones with their parents, the reparenting applied).
+fn grown(members: &Graph, expanded: expand::Expanded) -> (PartialScope, Graph) {
+    let mut graph = members.clone();
+    for (id, parent) in &expanded.reparent {
+        if let Some(n) = graph.nodes.iter_mut().find(|n| n.id == *id) {
+            n.parent_id = Some(parent.clone());
+        }
+    }
+    graph.nodes.extend(expanded.nodes);
+    graph.edges.extend(expanded.edges);
+    (expanded.partial, graph)
+}
+
+fn shown_result(r: Result<expand::Expanded, Value>) -> Value {
+    match r {
+        Ok(e) => shown_merge(&e),
+        Err(v) => json!({"err": v}),
+    }
+}
+
+/// A session opened on `scope` and grown by an expansion that its budget-less scope accepted: the members beyond the declared
+/// scope are what an eviction may take.
+fn grown_session(scope: &Value, first: &Value) -> (PartialScope, Graph) {
+    let (partial, members) = open(scope.clone());
+    let e = expansion(&partial, &members, first);
+    grown(&members, e)
+}
+
+#[test]
+fn make_room_on_a_compact_graph_equals_the_flat_one() {
+    let mut evicting = 0;
+    for (scope, first, request) in [
+        (
+            json!({"kind": "neighbourhood", "anchors": ["a"], "hops": 1}),
+            json!({"at": ["e"], "hops": 1}),
+            json!({"at": ["f"], "hops": 1}),
+        ),
+        (
+            json!({"kind": "neighbourhood", "anchors": ["e"], "hops": 1}),
+            json!({"at": ["a"], "hops": 1}),
+            json!({"at": ["g"], "hops": 1}),
+        ),
+        (
+            json!({"kind": "subtree", "root": "root", "depth": 0}),
+            json!({"moreDepth": 1}),
+            json!({"moreDepth": 3}),
+        ),
+    ] {
+        for budget in [
+            json!({"nodes": 3}),
+            json!({"nodes": 5}),
+            json!({"nodes": 7}),
+            json!({"bytes": 3000}),
+            json!({"bytes": 1800}),
+            json!({"nodes": 6, "bytes": 2600}),
+        ] {
+            for keep in [
+                vec![],
+                vec!["b".to_string()],
+                vec!["d".to_string(), "zz".to_string()],
+            ] {
+                let (mut partial, members) = grown_session(&scope, &first);
+                partial.budget = Some(budget.clone());
+                let compact = compact(&members);
+                let flat = evict::make_room(
+                    &partial,
+                    &members,
+                    expansion(&partial, &members, &request),
+                    &keep,
+                );
+                let other = evict::make_room(
+                    &partial,
+                    &compact,
+                    expansion(&partial, &members, &request),
+                    &keep,
+                );
+                let (flat, other) = (shown_result(flat), shown_result(other));
+                assert_eq!(flat, other, "{scope} {request} {budget} {keep:?}");
+                if flat["remove"].as_array().is_some_and(|r| !r.is_empty()) {
+                    evicting += 1;
+                }
+            }
+        }
+    }
+    assert!(evicting >= 6, "only {evicting} cases evict");
+}
+
+#[test]
+fn explicit_eviction_on_a_compact_graph_equals_the_flat_one() {
+    let show = |r: Result<(Option<expand::Expanded>, Vec<String>), Value>| match r {
+        Err(v) => json!({"err": v}),
+        Ok((merge, absent)) => json!({"merge": merge.as_ref().map(shown_merge), "absent": absent}),
+    };
+    let mut evicting = 0;
+    for (scope, first) in [
+        (
+            json!({"kind": "neighbourhood", "anchors": ["a"], "hops": 1}),
+            json!({"moreHops": 3}),
+        ),
+        (
+            json!({"kind": "neighbourhood", "anchors": ["e"], "hops": 1}),
+            json!({"at": ["c"], "hops": 2}),
+        ),
+        (
+            json!({"kind": "subtree", "root": "sub", "depth": 0}),
+            json!({"moreDepth": 1}),
+        ),
+        (
+            json!({"kind": "labels", "kinds": ["module"]}),
+            json!({"moreKinds": ["fn"]}),
+        ),
+    ] {
+        let (partial, members) = grown_session(&scope, &first);
+        let compact = compact(&members);
+        for request in [
+            json!({"keep": []}),
+            json!({"keep": ["d"]}),
+            json!({"keep": ["c", "nope"]}),
+            json!({"keep": ["e", "f", "g"]}),
+            json!({"drop": ["b"]}),
+            json!({"drop": ["d", "c", "nope"]}),
+            json!({"drop": ["a"]}),
+            json!({"drop": ["e", "g", "sub"]}),
+            json!({"drop": []}),
+            json!({"keep": [], "drop": []}),
+            json!({"keep": "a"}),
+        ] {
+            let flat = show(evict::explicit(&partial, &members, &request));
+            let other = show(evict::explicit(&partial, &compact, &request));
+            assert_eq!(flat, other, "{scope} {request}");
+            if flat["merge"]["remove"]
+                .as_array()
+                .is_some_and(|r| !r.is_empty())
+            {
+                evicting += 1;
+            }
+        }
+    }
+    assert!(evicting >= 8, "only {evicting} cases evict");
 }
