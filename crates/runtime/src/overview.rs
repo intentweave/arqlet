@@ -19,6 +19,7 @@ mod carry;
 mod derived;
 mod export;
 mod labels;
+mod node_labels;
 pub(crate) use carry::carry;
 pub use derived::RevisionDerived;
 pub use export::{DerivedExport, ExportReport, PICTURE_NODES};
@@ -165,6 +166,8 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
             }
         }
     }
+    // Provisional (#712): refused here when malformed; placed by `lay_out`.
+    node_labels::of(v)?;
     Ok(options)
 }
 
@@ -1977,6 +1980,7 @@ fn lay_out(
         hint: None,
         placed_labels: None,
         labels_omitted: None,
+        labels_dropped: None,
         subgraph: None,
     };
     // Provisional (#714): the boxes of the labelled edges, before the cut folds edges (a folded edge is not drawn).
@@ -2009,6 +2013,10 @@ fn lay_out(
     }
     ports::attach_rows(&mut overview, &node_rows);
     name_merged_edges(&mut overview, graph);
+    // Provisional (#712): the labels of the nodes that the answer holds, after the cut and the edge labels.
+    if let Some(request) = node_labels::of(v)? {
+        node_labels::place(&request, &mut overview)?;
+    }
     arqlet_model::clock::mark("arrays", t_arrays);
     Ok((overview, full))
 }
