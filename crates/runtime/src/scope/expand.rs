@@ -468,7 +468,11 @@ struct Adj {
 
 /// `expandScope` over a session: `p` is its scope, `graph` its members. The demand and the refusals are the `Err` (an answer of
 /// `ok: false`); the session is not touched either way.
-pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outcome, Value> {
+pub(crate) fn expand<G: arqlet_model::GraphRead>(
+    p: &PartialScope,
+    graph: &G,
+    v: &Value,
+) -> Result<Outcome, Value> {
     let req = parse(p, v)?;
     let round = v["round"].as_u64().unwrap_or(0);
     let max_demand = v["maxDemand"].as_u64().map_or(DEFAULT_MAX_DEMAND, |m| {
@@ -512,14 +516,15 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
     })?;
 
     // What the session knows of its members: the edges among them and across the cut, both directions.
-    let members: BTreeMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let held_nodes: Vec<G::NodeRef<'_>> = graph.node_iter().collect();
+    let members: BTreeMap<&str, &Node> = held_nodes.iter().map(|n| (n.id.as_str(), &**n)).collect();
     let stubs: BTreeMap<String, &Value> = p
         .stubs
         .iter()
         .filter_map(|s| text(s, "id").map(|id| (id, s)))
         .collect();
     let mut known: BTreeMap<String, Vec<Adj>> = BTreeMap::new();
-    for e in graph.edges.iter() {
+    for e in graph.edge_iter() {
         let adj = Adj {
             id: e.id.clone(),
             kind: e.kind.clone(),
@@ -581,7 +586,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
     // (a subtree session certifies the children of every node that joins).
     let mut kids_of: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     if req.subtree {
-        for n in &graph.nodes {
+        for n in &held_nodes {
             if let Some(parent) = n.parent_id.as_deref() {
                 kids_of.entry(parent).or_default().push(n.id.as_str());
             }
@@ -626,7 +631,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
     };
     let known_after = |depth: &BTreeMap<String, usize>| {
         cap.check(
-            graph.nodes.len()
+            graph.node_count()
                 + depth
                     .keys()
                     .filter(|id| !members.contains_key(id.as_str()))
@@ -679,7 +684,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
     }
     // #765: a subtree block may add this many ids (the view limit less the members; none with a budget, which evicts instead).
     let subtree_room = Cap {
-        view: cap.view.map(|v| v.saturating_sub(graph.nodes.len())),
+        view: cap.view.map(|v| v.saturating_sub(graph.node_count())),
         ..Default::default()
     };
     let mut matched = BTreeSet::new();
@@ -896,8 +901,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                 // The session holds a node (a member or a stub) of a new kind that the store's list lacks: torn blocks.
                 for kind in &l.more_kinds {
                     let listed = &loaded.kinds[kind].ids;
-                    let held = graph
-                        .nodes
+                    let held = held_nodes
                         .iter()
                         .filter(|n| n.kind == *kind)
                         .map(|n| n.id.clone())
@@ -991,7 +995,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
                         reach.insert(n.clone(), d + 1);
                     }
                     cap.check(
-                        graph.nodes.len()
+                        graph.node_count()
                             + reach
                                 .keys()
                                 .filter(|id| in_union(id) && !is_member(id))
@@ -1173,8 +1177,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
             node_info(id).flatten()
         }
     };
-    let chain_of: Vec<String> = graph
-        .nodes
+    let chain_of: Vec<String> = held_nodes
         .iter()
         .map(|n| n.id.clone())
         .chain(added.iter().map(|s| s.to_string()))
@@ -1273,7 +1276,7 @@ pub(crate) fn expand(p: &PartialScope, graph: &Graph, v: &Value) -> Result<Outco
         record["moreKinds"] = json!(l.more_kinds);
     }
     partial.expansions.push(record);
-    let known_edges: BTreeSet<&str> = graph.edges.iter().map(|e| e.id.as_str()).collect();
+    let known_edges: BTreeSet<String> = graph.edge_iter().map(|e| e.id.clone()).collect();
     Ok(Outcome::Expanded(Box::new(Expanded {
         partial,
         nodes: new_nodes,
