@@ -270,3 +270,26 @@ fn a_label_by_the_id_of_an_aggregated_route_gives_way_to_its_count() {
     }
     check_labels(&scene);
 }
+
+#[test]
+fn without_the_key_edge_labels_work_as_before() {
+    // A host label on the representative edge of an aggregated route stays its own (kind edge); no count label appears.
+    let labels = json!({"e1": {"text": "calls", "width": 40, "height": 14}});
+    let scene = collapsed_scene(Some(labels));
+    for l in scene["labels"].as_array().unwrap() {
+        assert_eq!(
+            (l["kind"].as_str(), l["text"].as_str()),
+            (Some("edge"), Some("calls"))
+        );
+    }
+    // The lens likewise.
+    let answer = lens_with(
+        "layered",
+        Some(json!({"k1": {"text": "knows", "width": 40, "height": 14}})),
+    );
+    let labels = answer["scene"]["labels"].as_array().unwrap();
+    assert_eq!(labels.len(), 1, "{labels:?}");
+    assert!(labels
+        .iter()
+        .all(|l| l["kind"] == "edge" && l["text"] == "knows"));
+}
