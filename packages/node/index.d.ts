@@ -58,7 +58,7 @@ export interface NativeSession {
   /**
    * Provisional (ADR 0046, stage 1): a request with bytes beside it and beside the answer. `{op: 'export', format: 'binary'}` (with
    * `content: true` for the session's content) answers `{ok: true, bytes: true, ...}` and the snapshot file in `bytes`;
-   * `{op: 'load', bytes: true}` loads the file given as `bytes` (read in place on a pool thread: do not modify it until the promise
+   * `{op: 'load', bytes: true}` (provisional, #826: add `scene: false` to leave the whole scene out of the answer, which then carries the state only; without it the answer holds the scene) loads the file given as `bytes` (read in place on a pool thread: do not modify it until the promise
    * settles; with `source` for a lean file, `verifyCrc: false` to skip the section checksums, `maxFileBytes` to refuse a larger file).
    * Stage 2: `{op: 'export', format: 'binary', graph}` (`graph` an object: that graph as it is; `true`: the session's source graph)
    * answers a graph file in `bytes`, and `{op: 'import', bytes: true, limit}` imports the graph file given as `bytes` instead of `graph`

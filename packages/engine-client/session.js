@@ -666,7 +666,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     if (rec.cpWait > 0) { rec.cpWait--; return; }
     const forced = rec.wantCheckpoint || rec.unreplayable !== null;
     const due = forced ? true : policy === 'change' ? rec.base.kind !== 'checkpoint' || rec.journal.length > 0
-      : policy === 'auto' ? heavy || ((rec.base.kind === 'import' || rec.journal.length > 0)
+      // Lazy (#826): an import nobody changed yet takes no checkpoint (its export costs a pass over the whole source, and a
+      // session that is only read would pay it for nothing); the first change renews it when the replay would cost more.
+      : policy === 'auto' ? heavy || (rec.journal.length > 0
         && rec.baseMs + rec.journalMs >= (rec.checkpointMs ?? 50) / overhead)
       : heavy;
     if (!due) return;

@@ -1047,7 +1047,8 @@ export interface Session {
   /** Drops the snapshot; changes still under way resolve as stale. */
   /**
    * Provisional: continues from `snapshot` (made by the host), after the changes queued before; with `reset` (another
-   * view) at once, the changes still under way resolving as stale.
+   * view) at once, the changes still under way resolving as stale. The engine's `load` request answers the whole scene unless it
+   * says `scene: false` (#826): the answer then carries the state only (also for `{op: 'load', bytes: true}`).
    */
   load(snapshot: Snapshot, options?: {reset?: boolean}): Promise<SessionResult>;
   /**

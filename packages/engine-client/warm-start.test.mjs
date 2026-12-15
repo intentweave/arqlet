@@ -342,3 +342,27 @@ test('session.load on a resident session sends its snapshot, and restore carries
   assert.deepEqual(await c.content(), content);
   for (const x of [a, b, c]) await x.close();
 });
+
+test('a bounded record stored before #826 (the digest of the selection) is refused with the reason digest and imported', {skip}, async () => {
+  const {createSession} = await import('./session.js');
+  const source = fakeSource({flat: 60});
+  await precomputed(source, {importLimit: 20});
+  const record = source.stored.get('a');
+  // The digest an earlier engine gave: of the selection (the snapshot without what says it is bounded).
+  const {fullGraph: _whole, sourceBounded: _bounded, ...selection} = record.snapshot;
+  const old = createSession(engine, {resident: true});
+  assert.equal((await old.restore(selection)).ok, true);
+  const legacy = (await old.apply({op: 'digest'})).digest;
+  assert.notEqual(legacy, record.digest, 'the digest of a bounded import is now the whole graph\'s');
+  record.digest = legacy;
+  const cache = open(source, {importLimit: 20});
+  assert.equal((await cache.use('a', (s, i) => i)).how, 'load');
+  assert.deepEqual(cache.stats().snapshots.rejected, {digest: 1});
+  await cache.close();
+  // A record made now has the same digest at another limit.
+  const other = fakeSource({flat: 60});
+  await precomputed(other, {importLimit: 50});
+  const again = fakeSource({flat: 60});
+  await precomputed(again, {importLimit: 20});
+  assert.equal(again.stored.get('a').digest, other.stored.get('a').digest);
+});
