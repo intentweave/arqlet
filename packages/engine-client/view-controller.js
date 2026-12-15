@@ -1082,6 +1082,15 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
     close(id) { return change(`Close ${id}`, () => session.collapse(id)); },
     /** Opens or closes container `id`. */
     toggle(id) { return change(`Toggle ${id}`, () => session.toggle(id)); },
+    /**
+     * Provisional (#825): opens every container of the view; with `depth` d the containers at levels 0 to d-1 (0 is the top level),
+     * those below stay as they are: one request, one layout, one step for `back`.
+     */
+    expandAll({depth} = {}) {
+      return change('Expand all', () => session.toggleContainers(depth === undefined ? 'all' : {below: depth}, 'expanded'));
+    },
+    /** Provisional (#825): closes every container of the view: one request, one layout, one step for `back`. */
+    collapseAll() { return change('Collapse all', () => session.toggleContainers('all', 'collapsed')); },
 
     /**
      * Shows the next `count` (default `page`) children of `container`'s `+N more` box; on the last page the container is
