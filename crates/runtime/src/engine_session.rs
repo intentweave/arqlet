@@ -1910,6 +1910,12 @@ impl EngineSession {
         if v["op"].as_str() == Some("query") && self.query_cache.configured_pending() {
             self.build_configured_indexes();
         }
+        // #698: a scope session takes no `visibleNodeBudget` on any request with options (an import ends the scope).
+        if self.partial.is_some() && !matches!(v["op"].as_str(), Some("import" | "load")) {
+            if let Some(error) = refuse_visible_node_budget(v) {
+                return json!({"ok": false, "error": error});
+            }
+        }
         // Provisional (#448, step 2): a request for another store revision than the scope was read at is refused, and the reads
         // that the cut can affect say what it cut.
         if let Some(partial) = self.partial.as_ref().filter(|_| v["op"] != "refreshScope") {
@@ -2412,15 +2418,8 @@ impl EngineSession {
         if v.get("limit").is_some_and(|l| !l.is_null()) {
             return Err("openScope with open takes no `limit`: the scope is the bound".into());
         }
-        // #698: the older first-view budget lays out the aggregated drawing of the whole scope (N = 100 on 3,000 members took
-        // 8 to 17 s for a toggle, N = 500 did not finish); `levelOfDetail.nodes` is the budget that fits a scope.
-        if v["options"]["visibleNodeBudget"]
-            .as_u64()
-            .is_some_and(|n| n > 0)
-        {
-            return Err("openScope with open takes no `visibleNodeBudget` (it does not finish on large scopes): \
-                use `levelOfDetail.nodes`, the same first-view budget in the time of a scope"
-                .into());
+        if let Some(refusal) = refuse_visible_node_budget(v) {
+            return Err(refusal);
         }
         // Provisional (#598): the bounds that refuse by the member count are checked as the members become known, before the
         // blocks of the next level are asked for: the view limit of the session, and the nodes of a budget.
@@ -6514,5 +6513,18 @@ fn renumbered<'a>(
             }
         },
         id_of,
+    )
+}
+
+/// #698: the older first-view budget lays out the aggregated drawing of the whole scope (N = 100 on 3,000 members took 8 to
+/// 17 s for a toggle, N = 500 did not finish); `levelOfDetail.nodes` is the budget that fits a scope.
+fn refuse_visible_node_budget(v: &Value) -> Option<String> {
+    v["options"]["visibleNodeBudget"]
+        .as_u64()
+        .filter(|&n| n > 0)?;
+    Some(
+        "a scope session takes no `visibleNodeBudget` (it does not finish on large scopes): use `levelOfDetail.nodes`, the same \
+         first-view budget in the time of a scope"
+            .into(),
     )
 }
