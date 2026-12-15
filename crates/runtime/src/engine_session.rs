@@ -5555,17 +5555,13 @@ impl EngineSession {
                     view.source_revision
                 ));
             }
+            if view.overview.is_some() {
+                return Err(crate::lens_render::refuse_on(view, "toggle"));
+            }
             let (carry, tolerance) = crate::lens_render::carry_of(v)?;
             let (after, report) = crate::lens_render::toggle(view, &how, carry, tolerance)?;
             view.snapshot = after;
-            return crate::lens_render::answer(
-                &view.snapshot,
-                Some((&view.groups, &view.dropped)),
-                revision,
-                view.lens_version,
-                Some(report),
-                false,
-            );
+            return crate::lens_render::view_answer(view, revision, Some(report), false);
         }
         // A request that names the versions it saw is checked against the open view before anything is resolved, as a toggle is: a
         // switch built on an older view is refused, not diffed against a newer one.
@@ -5584,7 +5580,8 @@ impl EngineSession {
             }
         }
         let def = crate::lens_render::lens_of(v, None)?;
-        let resolved = crate::lens_render::resolve(self.current()?.whole_graph(), &def)?;
+        let mut resolved = crate::lens_render::resolve(self.current()?.whole_graph(), &def)?;
+        resolved.threads = crate::lens_render::threads_of(v);
         let (carry, tolerance) = crate::lens_render::carry_of(v)?;
         let unchanged = self
             .lens_view
@@ -5629,14 +5626,7 @@ impl EngineSession {
             report = made;
         }
         let view = self.lens_view.as_ref().ok_or("No lens view")?;
-        crate::lens_render::answer(
-            &view.snapshot,
-            Some((&view.groups, &view.dropped)),
-            revision,
-            view.lens_version,
-            report,
-            false,
-        )
+        crate::lens_render::view_answer(view, revision, report, false)
     }
 
     fn current(&self) -> Result<&Snapshot, String> {

@@ -680,6 +680,16 @@ Lanes, collapse in one request and switching with carry are built in part (`lens
 - **Not built:** restoring the places before a collapse when a group is expanded again (a re-expansion keeps the places of the
   collapsed drawing, as in step 1); carry across forms; the rest of step 2's list is as in step 1's "Not built".
 
+#### Built (step 3, 2026-12-15, provisional; #803)
+
+Pack, organic and buses are built in part (`lens_render.rs`, tests `lens_renderings::`, oracle cases `pack*`, `overview*`, `organic*`, and the vehicle graph `examples/lens/vehicle.json` with `bus*` and `nets*`).
+
+- **Strategies:** `layered`, `pack`, `overview` (the other name of `pack`; the answer says `pack`) and `organic`; another is refused naming the built ones. `as: "lanes"` with `pack` or `organic` is refused as before.
+- **Pack and organic** resolve the lens once, as the layered rendering does, and ask the overview for the members with the oracle's places as `groups` (ids `parentId/id`, references `ref:<group>:<node>`), `communities: 0` and `leafShape: "box"`. The answer is `{render: {strategy, as: "containers", form: "pack", inside?: "organic"}, groups, references, dropped, overview, ...}`: no `scene`, and no `snapshot` in the stateless form; the edges between boxes are `overview.links` (child, child, count, per container). Organic differs from pack only by the overview's forces (`charge` 0.6 and `gravity` 0.03, against 0.05 and 0.1), which is the fallback of decision 7; it is not an organic layout in containers (#724).
+- **Refusals (row 9):** `toggle` and `containers` on a pack or organic lens, statelessly and in a session, name the operation and the strategy; `start.carry` to or from such a view is refused naming #749 (centres as seeds are not built). A pack view in a session has a `lensVersion` and is checked for stale versions as a layered one; its `layoutVersion` is that of an empty placeholder drawing (0).
+- **Buses in a layered lens:** `render.busStyle` (`bar`, `trunk`, `lines`) and `render.trunks` (`off`, `sourcePort`) are the layout options of the same names; the presence of either keeps the graph's buses, those with an edge the lens draws (`dropped.buses` counts the rest), and the options go to the import. Without them the buses of the graph are handed on as they were (so a bus lists an edge the lens dropped: the unchanged behaviour). The answer's `render` echoes a value that is not the default. A 1 to N net holds edges between members of one group; the edges between two groups are one lifted route (`weight`, `backWeight`) and are in no net.
+- **Not built:** `toggle` of a pack (the shut group as a disc), places kept across strategies (#749), bus routing in lanes, bus lines of a pack, the engine client's method.
+
 ### A13. Open questions (decided 2026-12-13)
 
 All nine were decided as recommended; see A14.
