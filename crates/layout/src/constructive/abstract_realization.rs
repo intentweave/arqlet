@@ -108,6 +108,22 @@ struct Trial {
 struct Geometry<'a> {
     boxes: &'a BTreeMap<String, Rect>,
     plans: &'a LayeredPlans,
+    /// The extent of each rank along the flow (its least start and greatest end), read once: a channel's span takes the end
+    /// of one rank and the start of the next, so each rank is asked for twice.
+    /// By area, then by rank (a vector of the area's rank count): a lookup allocates nothing and compares no name per rank.
+    rank_extents: std::cell::RefCell<
+        std::collections::HashMap<String, Vec<Option<Result<(f64, f64), Failure>>>>,
+    >,
+}
+
+impl<'a> Geometry<'a> {
+    fn new(boxes: &'a BTreeMap<String, Rect>, plans: &'a LayeredPlans) -> Self {
+        Self {
+            boxes,
+            plans,
+            rank_extents: Default::default(),
+        }
+    }
 }
 
 impl Geometry<'_> {
@@ -167,23 +183,49 @@ impl Geometry<'_> {
         }
     }
 
-    fn main_span(&self, area: &str, rank: usize) -> Result<(f64, f64), Failure> {
+    /// The least start and the greatest end along the flow of the elements of a rank (`+inf`, `-inf` for an empty one), or the
+    /// failure of its first element without geometry.
+    fn rank_extent(&self, area: &str, rank: usize) -> Result<(f64, f64), Failure> {
+        if let Some(known) = self
+            .rank_extents
+            .borrow()
+            .get(area)
+            .and_then(|by_rank| by_rank.get(rank))
+            .and_then(Option::as_ref)
+        {
+            return known.clone();
+        }
         let plan = &self.plans[area];
         let origin = self.origin(area);
-        let mut far = f64::NEG_INFINITY;
-        let mut near = f64::INFINITY;
+        let (mut start, mut end) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut failure = None;
         for id in &plan.ranks[rank] {
-            let r = self.rect_in(plan, origin, area, id)?;
-            far = far.max(if plan.vertical {
-                r.y + r.height
-            } else {
-                r.x + r.width
-            });
+            match self.rect_in(plan, origin, area, id) {
+                Ok(r) => {
+                    start = start.min(if plan.vertical { r.y } else { r.x });
+                    end = end.max(if plan.vertical {
+                        r.y + r.height
+                    } else {
+                        r.x + r.width
+                    });
+                }
+                Err(f) => {
+                    failure = Some(f);
+                    break;
+                }
+            }
         }
-        for id in &plan.ranks[rank + 1] {
-            let r = self.rect_in(plan, origin, area, id)?;
-            near = near.min(if plan.vertical { r.y } else { r.x });
-        }
+        let extent = failure.map_or(Ok((start, end)), Err);
+        self.rank_extents
+            .borrow_mut()
+            .entry(area.to_string())
+            .or_insert_with(|| vec![None; plan.ranks.len()])[rank] = Some(extent.clone());
+        extent
+    }
+
+    fn main_span(&self, area: &str, rank: usize) -> Result<(f64, f64), Failure> {
+        let far = self.rank_extent(area, rank)?.1;
+        let near = self.rank_extent(area, rank + 1)?.0;
         if !far.is_finite() || !near.is_finite() {
             return Err(Failure::InvalidGeometry {
                 area: area.into(),
@@ -437,7 +479,7 @@ fn realize_plan(
     mut session: Option<&mut planning::Session>,
 ) -> Result<Realization, String> {
     let preparation_started = crate::stage_timer_start();
-    let geometry = Geometry { boxes, plans };
+    let geometry = Geometry::new(boxes, plans);
     let parents = parents_of(graph);
     let containers = containers_of(graph);
     let edges: BTreeMap<&str, _> = graph.edges.iter().map(|e| (e.id.as_str(), e)).collect();
@@ -2001,10 +2043,7 @@ mod tests {
             if next(4) != 0 {
                 boxes.insert("inner".to_string(), rect(3., 9., 50., 50.));
             }
-            let g = Geometry {
-                boxes: &boxes,
-                plans: &plans,
-            };
+            let g = Geometry::new(&boxes, &plans);
             for area in ["<root>", "inner"] {
                 for rank in 0..2 {
                     assert_eq!(g.main_span(area, rank), reference(&g, area, rank));

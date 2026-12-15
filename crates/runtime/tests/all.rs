@@ -107,6 +107,8 @@ mod force_directed;
 mod geometry_update;
 #[path = "graph_diff.rs"]
 mod graph_diff;
+#[path = "graph_form.rs"]
+mod graph_form;
 #[path = "graph_patch.rs"]
 mod graph_patch;
 #[path = "graph_roundtrip.rs"]

@@ -1,7 +1,7 @@
 # ADR 0048: Id interning for the memory of a structure-only session
 
 Date: 2026-12-12.
-Status: proposed; stage 1 (the representation and its builder, not wired into any session) is built. Provisional throughout.
+Status: proposed; stage 1 (the representation and its builder) is built, and stage 2 is under way: the read API (PRs 1 to 4b) and, since PR 5, the option `graphForm` with a compact base in the structure-only session (it serves `memory` only; writes and the other reads wait for the delta, PR 6). Provisional throughout.
 Issue [#605](https://github.com/intentweave/arqlet/issues/605) (milestone 0.17), lever 3 of [#583](https://github.com/intentweave/arqlet/issues/583).
 Related: [ADR 0046](0046-binary-graph-and-snapshot-format.md) (the file columns), [ADR 0041](0041-revisions-as-versions.md) addendum
 (chunks, `SourceGraph::from_arc`), `docs/architecture.md` section "Memory of a structure-only session".
@@ -193,6 +193,29 @@ later minor version of the format may add a front-coded section; until then the 
    5. The option `graphForm: "flat" | "compact"` (default `flat`, omitted from serialized output), the environment switch for the
       default form of a test run, and the compact base in the structure-only session; the session tests once per form, and the
       `memory` comparison of both forms.
+      **(built, PR 5, provisional)** The option is a key of `import` (and `openScope`, which imports its members) of a resident
+      session; a stateless `import` with it is refused, a value other than the two names is refused. `flat` is never written into an
+      answer. The decision on the boundary with the chunked flat source of ADR 0053, the conservative reading: the compact base is
+      immutable and sits where ADR 0053 has no writes to serve, the **bounded, deferred import** (`limit` below the graph's size,
+      `layout: "defer"`: the structure-only session of #583). There `Snapshot::compact_whole` (a `CompactWhole`: the `CompactGraph`
+      columns plus the graph's rest) replaces `full_graph`, and the chunked source is never made. The session then serves `memory`,
+      `import`, `load` and `sessionLimit`; **every other operation, writes included, is refused** with `{error: "graphForm", op,
+      graphForm: "compact"}` and the session is left as it is. It does not convert on a write: a conversion would hold the flat copy
+      again and drop the saving without a word, and a conversion that is only on a write would make a read-only session turn flat at
+      the first edit. Writes on a compact session are PR 6 (the delta over the base, stable keys); the other reads (`query`,
+      `details`, `find`, `neighbourhood`, `export`) need `Whole::Compact` and a compact query store, which is the next step. A request
+      for `compact` that the session cannot honour leaves it flat and `memory` says why (`graphFormRequested`, `graphFormReason`:
+      `unbounded`, `layoutNow`, `tooManyKinds`, `tooLarge`, `shapeGeometry`): scope sessions import their members whole, so they hold
+      the flat form whatever is asked, and the generic `expand`, `evict` and `overlay` of PR 4 read a compact graph only in the
+      differential tests until a compact base serves them. The environment switch is the cargo feature `graph-form-env` (off by
+      default; the core reads no environment otherwise) with `ARQLET_GRAPH_FORM=compact`: the scope-session suites run once per
+      form with it (`cargo test --features graph-form-env`, filter `scope`; the suites that import a bounded deferred graph and then
+      read it are not run so, they would be refused). The comparison is `memory` of both forms on the same generated graph
+      (`structure_memory session`, `GRAPH_FORM`; `benchmarks/results/graph-form-20261215.md`).
+      Result (`memory` total of the structure-only session, 580,000 elements, `limit` 1,000, Apple M3 loaded, `--profile fast`, seed
+      583): `graph180k` 371.2 B per element flat, **36.8 B** compact; ids without a shared prefix (`short180k`) 178.7 B and **41.7 B**.
+      The target (well under 100 B per element) is met on both. The peak live heap of opening the session is unchanged (the typed lists
+      are built first), and no latency was measured: the compact session serves `memory` only.
    6. Delta, compaction and the binary load (section 6).
    Rest of stage 2: `GraphRead` returns values; `ChunkedVec` of compact chunks with stable keys; `SourceGraph` holds them; `flat()` and `restrict` read them.
    Needs the fingerprints, the parity and the full test suite; touches the files other open work edits (`engine_session.rs`, `scope/*`).

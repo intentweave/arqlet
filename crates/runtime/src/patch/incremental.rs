@@ -275,14 +275,11 @@ pub(crate) fn apply(
         });
     }
     phases::time("apply.edit", || {
-        // An empty extension still copies a list another revision holds (#521: the node list as well).
-        if !patch.nodes.is_empty() {
-            g.nodes.extend(patch.nodes.iter().cloned());
-        }
-        // An empty extension still copies a list another revision holds (`SharedVec`), the whole edge list of the graph (#551).
-        if !new_edges.is_empty() {
-            g.edges.extend(new_edges.iter().map(|e| (*e).clone()));
-        }
+        // `append` (#580, ADR 0053 amendment) writes behind the end of a list that another revision holds without copying it
+        // (O(added)); an empty one changes nothing, where `extend` copied a held list (#521, #551).
+        g.nodes.append(patch.nodes.to_vec());
+        g.edges
+            .append(new_edges.iter().map(|e| (*e).clone()).collect());
     });
     let touches_memberships = patch.memberships.is_some() || !patch.remove_memberships.is_empty();
     g.memberships = super::patched_memberships(&g.memberships, patch)?;

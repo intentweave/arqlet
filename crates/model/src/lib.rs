@@ -314,122 +314,8 @@ impl Edge {
         self.weight.map_or(1, |w| w.max(1) as usize)
     }
 }
-/// Provisional (#263): a list that copies share until one of them changes. A clone of the list is a clone of a pointer; a
-/// change through `DerefMut` (or `Extend` and the like) copies the list first when another holds it. Reads see a
-/// `Vec<T>`. Serialized as a plain list, so documents do not change. Graph edges are kept in it, so that the view a
-/// structure derives from a source graph (communities as containers) shares the source's edges instead of copying them.
-pub struct SharedVec<T>(std::sync::Arc<Vec<T>>);
-
-impl<T> SharedVec<T> {
-    /// Whether both hold the same list in memory.
-    pub fn ptr_eq(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.0, &other.0)
-    }
-    /// Trims the list's room to its length, unless another copy shares it (trimming would copy it for nothing).
-    pub fn shrink_to_fit_if_unshared(&mut self) {
-        if let Some(list) = std::sync::Arc::get_mut(&mut self.0) {
-            list.shrink_to_fit();
-        }
-    }
-    /// Trims the list's room to its length. A list another copy holds is copied only when more than half of its room is
-    /// slack (a small view's edges, projected from a list that grew for a large graph); else it is left as it is.
-    pub fn trim(&mut self)
-    where
-        T: Clone,
-    {
-        if let Some(list) = std::sync::Arc::get_mut(&mut self.0) {
-            list.shrink_to_fit();
-        } else if self.0.capacity() > 2 * self.0.len() {
-            let mut exact = Vec::with_capacity(self.0.len());
-            exact.extend_from_slice(&self.0);
-            self.0 = std::sync::Arc::new(exact);
-        }
-    }
-    /// The list itself, copied only if it is shared.
-    pub fn into_vec(self) -> Vec<T>
-    where
-        T: Clone,
-    {
-        std::sync::Arc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone())
-    }
-}
-impl<T> Clone for SharedVec<T> {
-    fn clone(&self) -> Self {
-        SharedVec(self.0.clone())
-    }
-}
-impl<T> Default for SharedVec<T> {
-    fn default() -> Self {
-        SharedVec(std::sync::Arc::new(Vec::new()))
-    }
-}
-impl<T: std::fmt::Debug> std::fmt::Debug for SharedVec<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
-    }
-}
-impl<T: PartialEq> PartialEq for SharedVec<T> {
-    fn eq(&self, other: &Self) -> bool {
-        *self.0 == *other.0
-    }
-}
-impl<T> std::ops::Deref for SharedVec<T> {
-    type Target = Vec<T>;
-    fn deref(&self) -> &Vec<T> {
-        &self.0
-    }
-}
-impl<T: Clone> std::ops::DerefMut for SharedVec<T> {
-    fn deref_mut(&mut self) -> &mut Vec<T> {
-        std::sync::Arc::make_mut(&mut self.0)
-    }
-}
-impl<T> From<Vec<T>> for SharedVec<T> {
-    fn from(list: Vec<T>) -> Self {
-        SharedVec(std::sync::Arc::new(list))
-    }
-}
-impl<T> FromIterator<T> for SharedVec<T> {
-    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        SharedVec(std::sync::Arc::new(iter.into_iter().collect()))
-    }
-}
-impl<T: Clone> IntoIterator for SharedVec<T> {
-    type Item = T;
-    type IntoIter = std::vec::IntoIter<T>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.into_vec().into_iter()
-    }
-}
-impl<'a, T> IntoIterator for &'a SharedVec<T> {
-    type Item = &'a T;
-    type IntoIter = std::slice::Iter<'a, T>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
-    }
-}
-impl<'a, T: Clone> IntoIterator for &'a mut SharedVec<T> {
-    type Item = &'a mut T;
-    type IntoIter = std::slice::IterMut<'a, T>;
-    fn into_iter(self) -> Self::IntoIter {
-        std::sync::Arc::make_mut(&mut self.0).iter_mut()
-    }
-}
-impl<T: Clone> Extend<T> for SharedVec<T> {
-    fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
-        std::sync::Arc::make_mut(&mut self.0).extend(iter)
-    }
-}
-impl<T: Serialize> Serialize for SharedVec<T> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
-    }
-}
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for SharedVec<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Vec::<T>::deserialize(deserializer).map(Into::into)
-    }
-}
+mod shared_vec;
+pub use shared_vec::SharedVec;
 
 /// A graph as it is read: the legacy strategy values in the direction slots are translated here, so that earlier graphs keep
 /// their meaning. Anything else is parsed as it is.
@@ -895,6 +781,10 @@ impl Snapshot {
     /// Provisional (#349): the graph a request that reads the graph (not the drawing) sees: the whole import when the view
     /// is a selection of it, else the source graph, else the view's graph.
     pub fn whole_graph(&self) -> &Graph {
+        debug_assert!(
+            self.compact_whole.is_none(),
+            "a compact snapshot has no flat whole graph: its reader must go through compact_whole"
+        );
         self.whole_arc().map_or(&self.graph, |a| a.as_ref())
     }
 
@@ -907,15 +797,20 @@ impl Snapshot {
 
     /// The node count of `whole_graph`, without making the flat form of a chunked whole graph (#583).
     pub fn whole_node_count(&self) -> usize {
-        match self.full_graph.as_ref() {
-            Some(full) => full.live_nodes(),
-            None => self.whole_graph().nodes.len(),
+        match (self.full_graph.as_ref(), self.compact_whole.as_ref()) {
+            (Some(full), _) => full.live_nodes(),
+            (None, Some(compact)) => compact.node_count(),
+            (None, None) => self.whole_graph().nodes.len(),
         }
     }
 
     /// `whole_graph` as the shared graph, when the snapshot has one (not only the view's). Of a bounded view it is the flat form
     /// of the chunked whole graph (`SourceGraph::flat`: made on the first read of a revision and kept with it).
     pub fn whole_arc(&self) -> Option<&std::sync::Arc<Graph>> {
+        debug_assert!(
+            self.compact_whole.is_none(),
+            "a compact snapshot has no flat whole graph: its reader must go through compact_whole"
+        );
         match self.full_graph.as_ref() {
             Some(full) => Some(full.flat()),
             None => self.source_graph.as_ref(),
@@ -925,6 +820,10 @@ impl Snapshot {
     /// Provisional (#521, d2): the whole graph as a shared handle, flat or chunked, without making the flat form of a chunked one
     /// (`whole_arc` does). What a reader of nodes and edges by position takes (the query store).
     pub fn whole(&self) -> Option<Whole> {
+        debug_assert!(
+            self.compact_whole.is_none(),
+            "a compact snapshot has no flat whole graph: its reader must go through compact_whole"
+        );
         match self.full_graph.as_ref() {
             Some(full) => Some(Whole::Chunked(full.clone())),
             None => self.source_graph.clone().map(Whole::Flat),
@@ -933,6 +832,10 @@ impl Snapshot {
 
     /// `whole_graph` borrowed as either kind, with no flat form made (see `whole`).
     pub fn whole_ref(&self) -> GraphRef<'_> {
+        debug_assert!(
+            self.compact_whole.is_none(),
+            "a compact snapshot has no flat whole graph: its reader must go through compact_whole"
+        );
         match (self.full_graph.as_ref(), self.source_graph.as_ref()) {
             (Some(full), _) => GraphRef::Chunked(full),
             (None, Some(source)) => GraphRef::Flat(source),
@@ -1174,6 +1077,13 @@ pub struct Snapshot {
     #[serde(skip)]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub separate_cache: Option<std::sync::Arc<SeparateCache>>,
+    /// Provisional (#605, ADR 0048 stage 2, PR 5; `graphForm: "compact"`): the whole graph of a bounded structure-only session held
+    /// as interned columns instead of `full_graph` (which is `None` while this is set; `source_bounded` stays). The session that holds it serves `memory` only and refuses every other request (`graphForm` error): nothing makes `full_graph`
+    /// again, and the whole-graph readers (`whole_graph`, `whole_arc`, `whole`, `whole_ref`) assert that this is `None`.
+    /// Never serialized.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub compact_whole: Option<std::sync::Arc<compact::CompactWhole>>,
     #[serde(default)]
     pub geometry_issues: Vec<GeometryIssue>,
     #[serde(default)]
