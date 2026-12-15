@@ -35,6 +35,8 @@ mod deep_tree;
 #[path = "port_forwards.rs"]
 mod port_forwards;
 
+#[path = "box_details.rs"]
+mod box_details;
 #[path = "community_algorithm.rs"]
 mod community_algorithm;
 #[path = "community_groups.rs"]
@@ -129,6 +131,8 @@ mod ingest_build;
 mod interactive_continuation;
 #[path = "isolated_grid_from.rs"]
 mod isolated_grid_from;
+#[path = "lane_collapse.rs"]
+mod lane_collapse;
 #[path = "lanes.rs"]
 mod lanes;
 #[path = "layer_hints.rs"]

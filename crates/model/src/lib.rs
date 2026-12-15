@@ -3715,6 +3715,11 @@ pub struct LayoutOptions {
     /// Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub partial: BTreeMap<String, Vec<String>>,
+    /// Provisional (view state, set by `toggle` of a lane, #727): the groups of the first criterion drawn as lanes
+    /// (`groupingPriority` `as: lanes`) that are collapsed, sorted. A collapsed lane is one aggregated box of the view in its
+    /// band. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed_lanes: Vec<String>,
     /// Experimental (plan section 4a, global layering, iteration 2; needs `layered_construction`): in a layered area with a
     /// fixed flow, an expanded child container of the same flow axis takes part with its children in the area's ranks, as
     /// a contiguous block, instead of being laid out on its own. Off by default; omitted when off.
@@ -4233,6 +4238,7 @@ impl Default for LayoutOptions {
             community_links: None,
             renamed_initial_collapse: (),
             partial: BTreeMap::new(),
+            collapsed_lanes: Vec::new(),
             global_layering: false,
             hierarchical_ordering: true,
             simplex_ranks: false,
@@ -4274,6 +4280,20 @@ impl LayoutOptions {
         if self.community_resolution == Some(1.) {
             self.community_resolution = None;
         }
+    }
+
+    /// Provisional (#727): the collapsed lanes that are groups of the first criterion's dimension, sorted and without repeats; a
+    /// group of no dimension, or a first criterion that draws no lanes, leaves no state.
+    pub fn normalize_lanes(&mut self, memberships: &Memberships) {
+        let dimension = self
+            .grouping_priority
+            .first()
+            .filter(|c| c.render == GroupingRendering::Lanes && c.by != grouping::PARENT)
+            .and_then(|c| memberships.dimension(&c.by));
+        self.collapsed_lanes
+            .retain(|l| dimension.is_some_and(|d| d.groups.iter().any(|g| g.id == *l)));
+        self.collapsed_lanes.sort();
+        self.collapsed_lanes.dedup();
     }
 
     /// Provisional (#237): `communityResolution` must be a finite number > 0, whether communities are found or not.

@@ -101,6 +101,9 @@ pub struct CacheStats {
 #[derive(Default)]
 pub struct QueryCache {
     kept: Option<Kept>,
+    /// Provisional (#605, PR 6): what the cache keeps for a session that holds its whole graph as the compact base (`kept` stays
+    /// empty then): the id and adjacency index over the columns, and what a read needs beside it.
+    compact: Option<CompactKept>,
     stats: CacheStats,
     /// Reads answered from the kept structures by callers that hold the cache only shared (#353); added to `stats.reads_kept`.
     shared_reads: std::sync::atomic::AtomicUsize,
@@ -143,6 +146,23 @@ pub const MAX_INDEX_WORK: usize = 20_000_000;
 
 pub fn index_work(nodes: usize, keys: usize) -> usize {
     nodes.saturating_mul(keys)
+}
+
+/// The index and the read structures of a compact base (see `QueryCache::compact`). The base is immutable, so the kept parts are good
+/// while it is the very `Arc` (the cache holds it alive: its address cannot be taken by another) at the same snapshot revision.
+pub(crate) struct CompactKept {
+    base: std::sync::Arc<arqlet_model::compact::CompactWhole>,
+    snapshot_revision: u64,
+    index: std::sync::Arc<arqlet_query_model::ModelIndex>,
+    ignored: usize,
+    recount: bool,
+    content_revision: u64,
+    tree: Option<std::sync::Arc<crate::reads::Tree>>,
+    structure: Option<(
+        std::sync::Arc<arqlet_model::ViewStructure>,
+        crate::reads::Tree,
+    )>,
+    views: std::sync::Mutex<Option<std::sync::Arc<crate::trace::ViewData>>>,
 }
 
 struct Kept {
@@ -898,6 +918,82 @@ impl QueryCache {
         })
     }
 
+    /// Provisional (#605, PR 6): the kept parts of a compact base for this snapshot, built (the index over the columns, one pass) when
+    /// the cache holds none for it. `None` for a snapshot without a compact base.
+    #[cfg_attr(not(feature = "query"), allow(dead_code))]
+    pub(crate) fn compact_kept(&mut self, snapshot: &Snapshot) -> Option<&mut CompactKept> {
+        let base = snapshot.compact_whole.as_ref()?;
+        let stale = self.compact.as_ref().is_none_or(|k| {
+            !std::sync::Arc::ptr_eq(&k.base, base) || k.snapshot_revision != snapshot.revision
+        });
+        if stale {
+            self.stats.builds += 1;
+            self.compact = Some(CompactKept {
+                base: base.clone(),
+                snapshot_revision: snapshot.revision,
+                index: std::sync::Arc::new(arqlet_query_model::ModelIndex::new(base.lists())),
+                ignored: 0,
+                recount: true,
+                content_revision: 0,
+                tree: None,
+                structure: None,
+                views: Default::default(),
+            });
+        }
+        self.compact.as_mut()
+    }
+
+    /// Provisional (#605, PR 6): `reads` for a compact base: the tree, and the view's structure (a compact session's view is always a
+    /// selection of the whole graph), kept beside the index. `None` where `reads` gives none (two nodes with one id, a structure that
+    /// cannot be made).
+    fn compact_reads<'a>(&'a mut self, snapshot: &'a Snapshot) -> Option<crate::reads::Reads<'a>> {
+        let kept = self.compact_kept(snapshot)?;
+        if kept.index.has_repeated_node_id() {
+            return None;
+        }
+        let graph = crate::reads::ReadGraph::Compact(kept.base.lists());
+        if kept.tree.is_none() {
+            kept.tree = Some(std::sync::Arc::new(crate::reads::Tree::new(
+                graph,
+                &kept.index,
+            )));
+        }
+        let source = snapshot.source_graph.as_ref()?;
+        let given = snapshot
+            .structure
+            .clone()
+            .or_else(|| kept.structure.as_ref().map(|(s, _)| s.clone()));
+        let (_, made, _) = crate::structure_of_parts(
+            Some(source),
+            &snapshot.graph,
+            given.as_ref(),
+            &snapshot.options,
+        )
+        .ok()?;
+        let made = made?;
+        if kept
+            .structure
+            .as_ref()
+            .is_none_or(|(k, _)| !std::sync::Arc::ptr_eq(k, &made))
+        {
+            let tree = crate::reads::Tree::of_view(&made.index);
+            kept.structure = Some((made, tree));
+        }
+        let kept = &*kept;
+        let (structure, view_tree) = kept.structure.as_ref()?;
+        Some(crate::reads::Reads::new(
+            graph,
+            &kept.index,
+            kept.tree.as_ref()?,
+            Some(crate::reads::ViewParts {
+                graph: &structure.view,
+                index: &structure.index,
+                tree: view_tree,
+            }),
+            &kept.views,
+        ))
+    }
+
     /// Provisional (#352): makes sure the index and the tree describe the snapshot's graph (building them when they do not,
     /// the first read of a session), and gives the structures a read answers from. `None` without the cargo feature `query`,
     /// and for a graph in which two nodes have one id: the reads then take their whole-graph path.
@@ -913,6 +1009,12 @@ impl QueryCache {
         snapshot: &'a Snapshot,
         count: bool,
     ) -> Option<crate::reads::Reads<'a>> {
+        if snapshot.compact_whole.is_some() {
+            if count {
+                self.count_shared_read();
+            }
+            return self.compact_reads(snapshot);
+        }
         self.ensure_reads(snapshot)?;
         let reads = self.reads_ref(snapshot);
         match reads {
@@ -1039,7 +1141,7 @@ impl QueryCache {
             }
         };
         Readiness::Ready(crate::reads::Reads::new(
-            graph,
+            crate::reads::ReadGraph::Plain(graph),
             &kept.index,
             tree,
             view,
@@ -1152,8 +1254,21 @@ impl QueryCache {
     fn heap_bytes_of(&self, shared_too: bool) -> usize {
         use std::sync::Arc;
         let mine = |count: usize| shared_too || count == 1;
-        self.kept_ref().map_or(0, |k| {
-            usize::from(mine(Arc::strong_count(&k.index))) * k.index.heap_bytes()
+        let compact = self.compact.as_ref().map_or(0, |k| {
+            k.index.heap_bytes()
+                + k.tree.as_ref().map_or(0, |t| t.heap_bytes())
+                + k.structure.as_ref().map_or(0, |(s, t)| {
+                    crate::memory::graph(&s.view) + crate::memory::index(&s.index) + t.heap_bytes()
+                })
+                + k.views
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .map_or(0, |d| d.heap_bytes())
+        });
+        compact
+            + self.kept_ref().map_or(0, |k| {
+                usize::from(mine(Arc::strong_count(&k.index))) * k.index.heap_bytes()
                 + k.rows.as_ref().map_or(0, |r| {
                 if mine(Arc::strong_count(r)) {
                     (r.nodes.capacity() + r.edges.capacity()) * 4
@@ -1183,7 +1298,7 @@ impl QueryCache {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .as_ref()
                     .map_or(0, |d| d.heap_bytes())
-        })
+            })
     }
 
     /// Provisional (tests and debugging, #344): whether what the cache kept of the row maps and the property indexes is what a
@@ -2006,15 +2121,70 @@ fn answer_on(
     // ways need the flat or chunked form and are not taken (the session's shared read declines a compact session).
     let outcome = if let Some(compact) = snapshot.compact_whole.as_deref() {
         let graph = compact.lists();
-        if write {
-            written(arqlet_query_json::write_stoppable(
-                graph,
-                &plain,
-                v,
-                Some(crate::guard::stopped),
-            ))?
-        } else {
-            arqlet_query_json::run_stoppable(graph, &plain, v, Some(crate::guard::stopped))?
+        match cache {
+            None => {
+                if write {
+                    written(arqlet_query_json::write_stoppable(
+                        graph,
+                        &plain,
+                        v,
+                        Some(crate::guard::stopped),
+                    ))?
+                } else {
+                    arqlet_query_json::run_stoppable(graph, &plain, v, Some(crate::guard::stopped))?
+                }
+            }
+            // A session keeps the index over the columns, as a flat one keeps its own (no row maps or property indexes: a property
+            // is read by id, as it is where a cache has none yet).
+            Some(cache) => {
+                let revision = content.map_or(0, |c| c.revision);
+                let kept = cache
+                    .compact_kept(snapshot)
+                    .expect("the snapshot holds a compact base");
+                if kept.recount || kept.content_revision != revision {
+                    kept.ignored = kept.index.ignored_payload(graph, &plain);
+                    kept.content_revision = revision;
+                    kept.recount = false;
+                }
+                let source = ContentSource {
+                    content,
+                    skipped: &skipped,
+                    rows: None,
+                    orders: RefCell::new(HashMap::new()),
+                    reads: content
+                        .is_some_and(|c| c.payload_budget().is_some())
+                        .then(Default::default),
+                };
+                let result = if write {
+                    written(arqlet_query_json::write_indexed_stoppable(
+                        graph,
+                        &kept.index,
+                        kept.ignored,
+                        &source,
+                        v,
+                        Some(crate::guard::stopped),
+                    ))
+                } else {
+                    arqlet_query_json::run_indexed_stoppable(
+                        graph,
+                        &kept.index,
+                        kept.ignored,
+                        &source,
+                        v,
+                        Some(crate::guard::stopped),
+                    )
+                };
+                if let Some(reads) = source.reads {
+                    let (nodes, edges) = reads.into_inner();
+                    let sorted = |set: HashSet<String>| {
+                        let mut list: Vec<String> = set.into_iter().collect();
+                        list.sort_unstable();
+                        list
+                    };
+                    cache.payload_reads = (sorted(nodes), sorted(edges));
+                }
+                result?
+            }
         }
     } else {
         // The source graph as the export has it, the same one `payload` counts against.
