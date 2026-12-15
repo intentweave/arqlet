@@ -187,6 +187,7 @@ fn run(s: &mut EngineSession, request: &str) -> Value {
 }
 
 fn measure(name: &str, reps: usize, mut f: impl FnMut(usize)) {
+    let _ = arqlet_runtime::patch::phases::take();
     let mut times = Vec::new();
     let mut ins = Vec::new();
     let mut cpu = Vec::new();
@@ -202,6 +203,18 @@ fn measure(name: &str, reps: usize, mut f: impl FnMut(usize)) {
         if let (Some(a), Some(b)) = (a, instructions()) {
             ins.push((b - a) / 1_000_000);
         }
+    }
+    if std::env::var("PH").is_ok() {
+        let mut agg: std::collections::BTreeMap<&str, f64> = Default::default();
+        for (k, t) in arqlet_runtime::patch::phases::take() {
+            *agg.entry(k).or_default() += t / reps as f64;
+        }
+        let v: Vec<String> = agg
+            .iter()
+            .filter(|(_, t)| **t >= 1.)
+            .map(|(k, t)| format!("{k} {t:.1}"))
+            .collect();
+        eprintln!("PHASES {name}: {}", v.join(", "));
     }
     let mut sorted = times.clone();
     sorted.sort_by(|x, y| x.partial_cmp(y).unwrap());
@@ -254,11 +267,20 @@ fn main() {
     let dropped: Vec<usize> = (0..1000).map(|i| i * (edges / 1000) + 1).collect();
     let text_less = graph(nodes, edges, &dropped[..10]);
     let text_less_k = graph(nodes, edges, &dropped);
-    let import = format!("{{\"op\":\"import\",\"graph\":{text},\"limit\":10000,\"options\":{{\"levelOfDetail\":{{\"depth\":0}}}},\"layout\":\"defer\",\"scene\":false}}");
+    let comm: usize = std::env::var("COMM")
+        .ok()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    let import = format!("{{\"op\":\"import\",\"graph\":{text},\"limit\":10000,\"options\":{{\"levelOfDetail\":{{\"depth\":0}},\"communities\":{comm}}},\"layout\":\"defer\",\"scene\":false}}");
     println!(
         "{}",
         json!({"measure": "environment", "writes": std::env::var("WRITES").unwrap_or_default(), "nodes": nodes, "edges": edges, "reps": reps, "load": load(), "counters": instructions().is_some()})
     );
+    arqlet_model::clock::install(|| {
+        use std::sync::OnceLock;
+        static T: OnceLock<Instant> = OnceLock::new();
+        T.get_or_init(Instant::now).elapsed().as_secs_f64() * 1e3
+    });
     let mut s = EngineSession::new();
     if want("import") {
         let mut keep: Option<EngineSession> = None;
