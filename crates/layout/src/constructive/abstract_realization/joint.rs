@@ -33,6 +33,8 @@ pub struct BendReservation {
 
 struct Bend {
     reservation: BendReservation,
+    /// The rank of `reservation.edge` among the plan's edge names (sorted): the name as a dense number (`Dead`).
+    erank: u32,
     origin: f64,
     cross: (f64, f64),
     /// Room the channel needs beyond the bend's upper bound for a port lead there (`lead_segments`): the demand adds it.
@@ -364,18 +366,18 @@ impl<'a> Overlaps<'a> {
     }
 
     /// Takes back every value given to a bend of `edge` (its edge failed).
-    fn forget(&mut self, edge: &str) {
+    fn forget(&mut self, edge: u32) {
         for c in 0..self.given.len() {
             if !self.given[c]
                 .iter()
-                .any(|&(j, _)| self.bends[j].reservation.edge == edge)
+                .any(|&(j, _)| self.bends[j].erank == edge)
             {
                 continue;
             }
             let kept: Vec<(usize, f64)> = self.given[c]
                 .iter()
                 .copied()
-                .filter(|&(j, _)| self.bends[j].reservation.edge != edge)
+                .filter(|&(j, _)| self.bends[j].erank != edge)
                 .collect();
             self.given[c].clear();
             if let Some(tree) = self.trees[c].as_mut() {
@@ -435,6 +437,27 @@ pub(super) fn assigned_in<'c>(
         .copied()
 }
 
+/// Whether each edge of `bends` has failed, by the rank of its name (`Bend::erank`): the checks of the compaction ask once per
+/// bend and per constraint, and a number is read where a name was looked up in `failed`.
+fn dead_edges(bends: &[Bend], failed: &BTreeMap<String, Failure>) -> Vec<bool> {
+    let mut dead = vec![
+        false;
+        bends
+            .iter()
+            .map(|b| b.erank as usize + 1)
+            .max()
+            .unwrap_or(0)
+    ];
+    if !failed.is_empty() {
+        for b in bends {
+            if failed.contains_key(&b.reservation.edge) {
+                dead[b.erank as usize] = true;
+            }
+        }
+    }
+    dead
+}
+
 fn compact(
     bends: &[Bend],
     constraints: &BTreeMap<(usize, usize), f64>,
@@ -443,11 +466,10 @@ fn compact(
     failed: &mut BTreeMap<String, Failure>,
     track: f64,
 ) -> Result<Vec<f64>, String> {
+    let mut dead = dead_edges(bends, failed);
     let mut previous = vec![Vec::new(); bends.len()];
     for (&(a, b), &distance) in constraints {
-        if !failed.contains_key(&bends[a].reservation.edge)
-            && !failed.contains_key(&bends[b].reservation.edge)
-        {
+        if !dead[bends[a].erank as usize] && !dead[bends[b].erank as usize] {
             previous[b].push((a, distance));
         }
     }
@@ -456,12 +478,12 @@ fn compact(
     let mut below = Overlaps::new(bends, channel_members, track, true);
     for &i in order {
         let b = &bends[i];
-        if failed.contains_key(&b.reservation.edge) {
+        if dead[b.erank as usize] {
             continue;
         }
         let need = previous[i]
             .iter()
-            .filter(|&&(j, _)| !failed.contains_key(&bends[j].reservation.edge))
+            .filter(|&&(j, _)| !dead[bends[j].erank as usize])
             .fold(b.reservation.bounds.0, |v, &(j, distance)| {
                 v.max(values[j] + distance)
             });
@@ -471,6 +493,7 @@ fn compact(
             return Err("Nonfinite joint bend compaction".into());
         }
         if at > b.reservation.bounds.1 + EPS {
+            dead[b.erank as usize] = true;
             failed.insert(
                 b.reservation.edge.clone(),
                 Failure::JointCapacity {
@@ -480,7 +503,7 @@ fn compact(
                 },
             );
             // The edge's earlier bends no longer bind the others.
-            below.forget(&b.reservation.edge);
+            below.forget(b.erank);
         } else {
             values[i] = at;
             below.give(i, at);
@@ -499,7 +522,7 @@ fn compact(
     // The channel rule backwards: the later bends of the channel, a track after.
     let mut after = Overlaps::new(bends, channel_members, track, false);
     for &i in order.iter().rev() {
-        if failed.contains_key(&bends[i].reservation.edge) {
+        if dead[bends[i].erank as usize] {
             continue;
         }
         if let Some(u) = after.extreme(i) {
@@ -507,7 +530,7 @@ fn compact(
         }
         after.give(i, upper[i]);
         for &(j, distance) in &previous[i] {
-            if !failed.contains_key(&bends[j].reservation.edge) {
+            if !dead[bends[j].erank as usize] {
                 upper[j] = upper[j].min(snap(upper[i] - distance, bends[j].origin, track, false));
             }
         }
@@ -515,12 +538,12 @@ fn compact(
     let mut below = Overlaps::new(bends, channel_members, track, true);
     for &i in order {
         let b = &bends[i];
-        if failed.contains_key(&b.reservation.edge) {
+        if dead[b.erank as usize] {
             continue;
         }
         let lower = previous[i]
             .iter()
-            .filter(|&&(j, _)| !failed.contains_key(&bends[j].reservation.edge))
+            .filter(|&&(j, _)| !dead[bends[j].erank as usize])
             .fold(b.reservation.bounds.0, |v, &(j, distance)| {
                 v.max(values[j] + distance)
             });
@@ -693,13 +716,20 @@ fn reserve_once(
     for c in channels {
         channel_of.entry((c.area.as_str(), c.rank)).or_insert(c);
     }
-    let leads = lead_segments(trials);
     let mut assigned = Assigned::new();
     let mut group_bends: BTreeMap<(String, usize, String), usize> = BTreeMap::new();
     // The edges' names in order: an edge's rank in them stands for the name in the comparisons of the sweep.
     let mut names: Vec<&str> = plan.edges.iter().map(|e| e.edge.as_str()).collect();
     names.sort_unstable();
     names.dedup();
+    // The leads' owners by the rank of their name; an owner that is no edge of the plan (none is) matches no edge.
+    let leads: Vec<(u32, bool, f64, (f64, f64))> = lead_segments(trials)
+        .into_iter()
+        .map(|(owner, vertical, at, range)| {
+            let erank = names.binary_search(&owner).map_or(u32::MAX, |r| r as u32);
+            (erank, vertical, at, range)
+        })
+        .collect();
     for edge in &plan.edges {
         // Growth demand (`narrow`) includes the edges whose channel is too narrow before it grows.
         let Some(trial) = trials.get(&edge.edge).filter(|t| match &t.failure {
@@ -710,6 +740,9 @@ fn reserve_once(
             continue;
         };
         // The bend of each section: the edge's own, or the one its group has in that channel (`Plan::shared`).
+        let erank = names
+            .binary_search(&edge.edge.as_str())
+            .expect("the edge is one of the plan's") as u32;
         let mut index: Vec<usize> = Vec::with_capacity(edge.sections.len());
         let group = plan.shared.get(&edge.edge);
         for (i, s) in edge.sections.iter().enumerate() {
@@ -729,7 +762,7 @@ fn reserve_once(
             );
             let mut high_reserve: f64 = 0.;
             for &(owner, vertical, at, range) in &leads {
-                if owner == edge.edge
+                if owner == erank
                     || vertical != trial.prepared.vertical
                     || at < far - EPS
                     || at > near + EPS
@@ -780,6 +813,7 @@ fn reserve_once(
                 }
                 index.push(bends.len());
                 bends.push(Bend {
+                    erank,
                     reservation: BendReservation {
                         edge: edge.edge.clone(),
                         section: i,
@@ -805,9 +839,7 @@ fn reserve_once(
                 .map_err(|f| format!("Joint lane domain: {f:?}"))?;
             longitudinal.push(Longitudinal {
                 edge: edge.edge.clone(),
-                erank: names
-                    .binary_search(&edge.edge.as_str())
-                    .expect("the edge is one of the plan's") as u32,
+                erank,
                 junction: i,
                 vertical: trial.prepared.vertical,
                 cross,
@@ -953,9 +985,12 @@ fn reserve_once(
     }
     let order = topological(&bends, &constraints);
     let mut failed = cut;
-    let visited: BTreeSet<_> = order.iter().copied().collect();
+    let mut visited = vec![false; bends.len()];
+    for &i in &order {
+        visited[i] = true;
+    }
     for (i, b) in bends.iter().enumerate() {
-        if !visited.contains(&i) {
+        if !visited[i] {
             failed
                 .entry(b.reservation.edge.clone())
                 .or_insert(Failure::JointOrder {
@@ -965,9 +1000,10 @@ fn reserve_once(
     }
     summary.blocked_edges = failed.len();
     let mut by_channel: BTreeMap<(&str, usize), Vec<usize>> = BTreeMap::new();
+    let dead = dead_edges(&bends, &failed);
     for &i in &order {
         let b = &bends[i];
-        if !failed.contains_key(&b.reservation.edge) {
+        if !dead[b.erank as usize] {
             by_channel
                 .entry((&b.reservation.area, b.reservation.rank))
                 .or_default()
@@ -1027,16 +1063,17 @@ pub(super) fn demand(
     for (&(a, b), &distance) in &constraints {
         previous[b].push((a, distance));
     }
+    let dead = dead_edges(&bends, &failed);
     let mut values = vec![0.; bends.len()];
     let mut required = BTreeMap::new();
     for &i in &order {
         let b = &bends[i];
-        if failed.contains_key(&b.reservation.edge) {
+        if dead[b.erank as usize] {
             continue;
         }
         let need = previous[i]
             .iter()
-            .filter(|&&(j, _)| !failed.contains_key(&bends[j].reservation.edge))
+            .filter(|&&(j, _)| !dead[bends[j].erank as usize])
             .fold(b.reservation.bounds.0, |v, &(j, distance)| {
                 v.max(values[j] + distance)
             });
@@ -1227,6 +1264,8 @@ mod tests {
 
     fn bend(edge: &str, preferred: f64) -> Bend {
         Bend {
+            // Small and distinct for the names of the tests (`compact` indexes by it).
+            erank: edge.bytes().fold(0, |h, b| (h * 31 + u32::from(b)) % 4096),
             reservation: BendReservation {
                 edge: edge.into(),
                 section: 0,

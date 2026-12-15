@@ -411,6 +411,12 @@ const CARRY_ALPHA: f64 = SETTLE_ALPHA;
 /// layout (1). Measured against `CARRY_ALPHA` in `benchmarks/results/overview-carry-clusters-20261213.md`.
 const CLUSTER_ALPHA: f64 = 1.;
 
+/// Provisional (#750): a container with carried children whose reach about its pivot (the first anchor, else the centre
+/// of what it holds) exceeds this multiple of the radius of the area its children need has them drawn together to it
+/// before the forces run. The reach about a pivot is up to twice the enclosing radius; measured, a disc stays within
+/// 1.4 of a fresh one (`benchmarks/results/overview-carry-disc-750-20261215.md`).
+const LOOSE_CARRY: f64 = 1.5;
+
 /// Two radii are the same when they differ by at most this much. A host passes back a previous response, whose numbers are
 /// rounded to hundredths, and an unchanged container measures its radius again from rounded places.
 const SAME_RADIUS: f64 = 0.02;
@@ -1862,6 +1868,27 @@ fn arrange_core(
                 // separation; the container is centred again and its parent places it by the shift, so that they keep
                 // their absolute places as far as the forces let them (the top level stays centred on the origin).
                 let mut x = x;
+                // Members carried from places far apart would keep that distance and the disc would hold them (#750):
+                // drawn together about the first pin (which stays) or the centre, down to `LOOSE_CARRY` times the
+                // radius of the area they need; the forces and the separation spread them as far as they must.
+                let pivot = pins.first().map_or_else(|| centre(&x, &r), |&j| x[j]);
+                let reach = x
+                    .iter()
+                    .zip(&r)
+                    .map(|(p, ri)| ((p.0 - pivot.0).powi(2) + (p.1 - pivot.1).powi(2)).sqrt() + ri)
+                    .fold(0., f64::max);
+                let need = r
+                    .iter()
+                    .map(|ri| (ri + options.gap / 2.).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                if reach > LOOSE_CARRY * need {
+                    let s = LOOSE_CARRY * need / reach;
+                    for p in &mut x {
+                        p.0 = pivot.0 + (p.0 - pivot.0) * s;
+                        p.1 = pivot.1 + (p.1 - pivot.1) * s;
+                    }
+                }
                 let alpha = if members.iter().any(|&m| {
                     previous.carried.contains(&m) && continuation::made_now(h, previous, m)
                 }) {
