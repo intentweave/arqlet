@@ -13,6 +13,7 @@
    },
    "nodes": {}
   },
+  "droppedBuses": 0,
   "edges": [
    {
     "id": "b1",
@@ -48,6 +49,16 @@
     "id": "f1",
     "source": "d1",
     "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
    }
   ],
   "graph": "vehicle",
@@ -93,7 +104,8 @@
   "nets": {
    "net:gw": [
     "n1",
-    "n2"
+    "n2",
+    "n4"
    ]
   },
   "open": {
@@ -102,6 +114,11 @@
     {
      "source": "d1",
      "target": "ecu1",
+     "weight": 1
+    },
+    {
+     "source": "d2",
+     "target": "d2",
      "weight": 1
     },
     {
@@ -117,7 +134,7 @@
     {
      "source": "gw",
      "target": "d1",
-     "weight": 1
+     "weight": 2
     },
     {
      "source": "gw",
@@ -160,7 +177,14 @@
     "z1"
    ]
   },
-  "references": []
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t2",
+    "t3"
+   ]
+  }
  },
  "busByKind": {
   "buses": {
@@ -174,6 +198,7 @@
    "edges": {},
    "nodes": {}
   },
+  "droppedBuses": 0,
   "edges": [
    {
     "id": "b1",
@@ -244,6 +269,16 @@
     "id": "f1",
     "source": "d1",
     "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
    }
   ],
   "graph": "vehicle",
@@ -301,6 +336,11 @@
    "closed": [],
    "edges": [
     {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
      "source": "kind:display",
      "target": "kind:ecu",
      "weight": 1
@@ -323,7 +363,7 @@
     {
      "source": "kind:gateway",
      "target": "kind:display",
-     "weight": 3
+     "weight": 4
     },
     {
      "source": "kind:gateway",
@@ -362,7 +402,14 @@
     "kind:zone"
    ]
   },
-  "references": []
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t2",
+    "t3"
+   ]
+  }
  },
  "busByZone": {
   "buses": {
@@ -378,6 +425,7 @@
    },
    "nodes": {}
   },
+  "droppedBuses": 0,
   "edges": [
    {
     "id": "b1",
@@ -413,6 +461,16 @@
     "id": "f1",
     "source": "d1",
     "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
    }
   ],
   "graph": "vehicle",
@@ -464,6 +522,11 @@
      "weight": 1
     },
     {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
      "source": "ecu1",
      "target": "gw",
      "weight": 1
@@ -476,7 +539,7 @@
     {
      "source": "gw",
      "target": "d1",
-     "weight": 1
+     "weight": 2
     },
     {
      "source": "gw",
@@ -519,7 +582,14 @@
     "z1"
    ]
   },
-  "references": []
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t2",
+    "t3"
+   ]
+  }
  },
  "busByZoneFiltered": {
   "buses": {
@@ -537,6 +607,7 @@
     "filtered": 1
    }
   },
+  "droppedBuses": 0,
   "edges": [
    {
     "id": "b1",
@@ -567,6 +638,16 @@
     "id": "f1",
     "source": "d1",
     "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
    }
   ],
   "graph": "vehicle",
@@ -622,6 +703,11 @@
      "weight": 1
     },
     {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
      "source": "ecu1",
      "target": "gw",
      "weight": 1
@@ -634,7 +720,7 @@
     {
      "source": "gw",
      "target": "d1",
-     "weight": 1
+     "weight": 2
     },
     {
      "source": "gw",
@@ -669,7 +755,13 @@
     "z1"
    ]
   },
-  "references": []
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t3"
+   ]
+  }
  },
  "byEmployee": {
   "collapse": {
@@ -4502,6 +4594,7 @@
    },
    "nodes": {}
   },
+  "droppedBuses": 0,
   "edges": [
    {
     "id": "b1",
@@ -4537,6 +4630,16 @@
     "id": "f1",
     "source": "d1",
     "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
    }
   ],
   "graph": "vehicle",
@@ -4581,7 +4684,8 @@
   "nets": {
    "net:gw": [
     "n1",
-    "n2"
+    "n2",
+    "n4"
    ]
   },
   "open": {
@@ -4590,6 +4694,11 @@
     {
      "source": "d1",
      "target": "ecu1",
+     "weight": 1
+    },
+    {
+     "source": "d2",
+     "target": "d2",
      "weight": 1
     },
     {
@@ -4605,7 +4714,7 @@
     {
      "source": "gw",
      "target": "d1",
-     "weight": 1
+     "weight": 2
     },
     {
      "source": "gw",
@@ -4648,7 +4757,14 @@
     "z1"
    ]
   },
-  "references": []
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t2",
+    "t3"
+   ]
+  }
  },
  "noBusOptions": {
   "buses": {
@@ -4664,6 +4780,7 @@
    },
    "nodes": {}
   },
+  "droppedBuses": 0,
   "edges": [
    {
     "id": "b1",
@@ -4699,6 +4816,16 @@
     "id": "f1",
     "source": "d1",
     "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
    }
   ],
   "graph": "vehicle",
@@ -4749,6 +4876,11 @@
      "weight": 1
     },
     {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
      "source": "ecu1",
      "target": "gw",
      "weight": 1
@@ -4761,7 +4893,7 @@
     {
      "source": "gw",
      "target": "d1",
-     "weight": 1
+     "weight": 2
     },
     {
      "source": "gw",
@@ -4804,7 +4936,14 @@
     "z1"
    ]
   },
-  "references": []
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t2",
+    "t3"
+   ]
+  }
  },
  "organicByInstitution": {
   "dropped": {
@@ -5171,6 +5310,165 @@
    "strategy": "organic"
   }
  },
+ "organicByZoneFiltered": {
+  "dropped": {
+   "edges": {
+    "an end is not a member": 1,
+    "grouping relation": 7
+   },
+   "nodes": {
+    "filtered": 1
+   }
+  },
+  "edges": [
+   {
+    "id": "b1",
+    "source": "ecu1",
+    "target": "gw"
+   },
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "n1",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "f1",
+    "source": "d1",
+    "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "z1",
+    "label": "Front",
+    "of": "z1",
+    "parent": null
+   },
+   {
+    "id": "z2",
+    "label": "Rear zone",
+    "of": "z2",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodes": [
+     "ecu3"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "inZone"
+     }
+    }
+   ],
+   "render": {
+    "strategy": "organic"
+   }
+  },
+  "links": [
+   {
+    "a": "z1",
+    "b": "z2",
+    "container": null,
+    "count": 1
+   },
+   {
+    "a": "d1",
+    "b": "ecu1",
+    "container": "z1",
+    "count": 1
+   },
+   {
+    "a": "d1",
+    "b": "gw",
+    "container": "z1",
+    "count": 2
+   },
+   {
+    "a": "d2",
+    "b": "gw",
+    "container": "z1",
+    "count": 1
+   },
+   {
+    "a": "ecu1",
+    "b": "gw",
+    "container": "z1",
+    "count": 1
+   },
+   {
+    "a": "ecu2",
+    "b": "gw",
+    "container": "z1",
+    "count": 1
+   }
+  ],
+  "members": [
+   "d1",
+   "d2",
+   "d3",
+   "ecu1",
+   "ecu2",
+   "gw"
+  ],
+  "places": {
+   "d1": [
+    "z1"
+   ],
+   "d2": [
+    "z1"
+   ],
+   "d3": [
+    "z2"
+   ],
+   "ecu1": [
+    "z1"
+   ],
+   "ecu2": [
+    "z1"
+   ],
+   "gw": [
+    "z1"
+   ]
+  },
+  "references": [],
+  "render": {
+   "as": "containers",
+   "form": "pack",
+   "inside": "organic",
+   "strategy": "organic"
+  }
+ },
  "overviewByInstitution": {
   "dropped": {
    "edges": {
@@ -5507,6 +5805,165 @@
     "of": "p5"
    }
   ],
+  "render": {
+   "as": "containers",
+   "form": "pack",
+   "strategy": "pack"
+  }
+ },
+ "packByZone": {
+  "dropped": {
+   "edges": {
+    "grouping relation": 7
+   },
+   "nodes": {}
+  },
+  "edges": [
+   {
+    "id": "b1",
+    "source": "ecu1",
+    "target": "gw"
+   },
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "b3",
+    "source": "ecu3",
+    "target": "gw"
+   },
+   {
+    "id": "n1",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "f1",
+    "source": "d1",
+    "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "z1",
+    "label": "Front",
+    "of": "z1",
+    "parent": null
+   },
+   {
+    "id": "z2",
+    "label": "Rear zone",
+    "of": "z2",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "inZone"
+     }
+    }
+   ],
+   "render": {
+    "strategy": "pack"
+   }
+  },
+  "links": [
+   {
+    "a": "z1",
+    "b": "z2",
+    "container": null,
+    "count": 2
+   },
+   {
+    "a": "d1",
+    "b": "ecu1",
+    "container": "z1",
+    "count": 1
+   },
+   {
+    "a": "d1",
+    "b": "gw",
+    "container": "z1",
+    "count": 2
+   },
+   {
+    "a": "d2",
+    "b": "gw",
+    "container": "z1",
+    "count": 1
+   },
+   {
+    "a": "ecu1",
+    "b": "gw",
+    "container": "z1",
+    "count": 1
+   },
+   {
+    "a": "ecu2",
+    "b": "gw",
+    "container": "z1",
+    "count": 1
+   }
+  ],
+  "members": [
+   "d1",
+   "d2",
+   "d3",
+   "ecu1",
+   "ecu2",
+   "ecu3",
+   "gw"
+  ],
+  "places": {
+   "d1": [
+    "z1"
+   ],
+   "d2": [
+    "z1"
+   ],
+   "d3": [
+    "z2"
+   ],
+   "ecu1": [
+    "z1"
+   ],
+   "ecu2": [
+    "z1"
+   ],
+   "ecu3": [
+    "z2"
+   ],
+   "gw": [
+    "z1"
+   ]
+  },
+  "references": [],
   "render": {
    "as": "containers",
    "form": "pack",
@@ -6151,6 +6608,315 @@
    ],
    "to": "lanesByKind"
   }
+ },
+ "tapsFilteredKind": {
+  "buses": {
+   "can": [
+    "b1",
+    "b2",
+    "b3"
+   ]
+  },
+  "dropped": {
+   "edges": {
+    "grouping relation": 7
+   },
+   "nodes": {}
+  },
+  "droppedBuses": 0,
+  "edges": [
+   {
+    "id": "b1",
+    "source": "ecu1",
+    "target": "gw"
+   },
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "b3",
+    "source": "ecu3",
+    "target": "gw"
+   },
+   {
+    "id": "n1",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "f1",
+    "source": "d1",
+    "target": "ecu1"
+   },
+   {
+    "id": "n4",
+    "source": "gw",
+    "target": "d1"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "z1",
+    "label": "Front",
+    "of": "z1",
+    "parent": null
+   },
+   {
+    "id": "z2",
+    "label": "Rear zone",
+    "of": "z2",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "edgeKinds": [
+     "lin2"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "inZone"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "busStyle": "bar",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "d1",
+   "d2",
+   "d3",
+   "ecu1",
+   "ecu2",
+   "ecu3",
+   "gw"
+  ],
+  "nets": {},
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "d1",
+     "target": "ecu1",
+     "weight": 1
+    },
+    {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "ecu1",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "ecu2",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "gw",
+     "target": "d1",
+     "weight": 2
+    },
+    {
+     "source": "gw",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "z1",
+     "target": "z2",
+     "weight": 1
+    },
+    {
+     "source": "z2",
+     "target": "z1",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "d1": [
+    "z1"
+   ],
+   "d2": [
+    "z1"
+   ],
+   "d3": [
+    "z2"
+   ],
+   "ecu1": [
+    "z1"
+   ],
+   "ecu2": [
+    "z1"
+   ],
+   "ecu3": [
+    "z2"
+   ],
+   "gw": [
+    "z1"
+   ]
+  },
+  "references": [],
+  "tapBuses": {
+   "lin": [
+    "t1",
+    "t2"
+   ]
+  }
+ },
+ "tapsFilteredNode": {
+  "buses": {
+   "can": [
+    "b2"
+   ]
+  },
+  "dropped": {
+   "edges": {
+    "an end is not a member": 5,
+    "grouping relation": 7
+   },
+   "nodes": {
+    "filtered": 3
+   }
+  },
+  "droppedBuses": 1,
+  "edges": [
+   {
+    "id": "b2",
+    "source": "ecu2",
+    "target": "gw"
+   },
+   {
+    "id": "n2",
+    "source": "gw",
+    "target": "d2"
+   },
+   {
+    "id": "n3",
+    "source": "gw",
+    "target": "d3"
+   },
+   {
+    "id": "s1",
+    "source": "d2",
+    "target": "d2"
+   }
+  ],
+  "graph": "vehicle",
+  "groups": [
+   {
+    "id": "z1",
+    "label": "Front",
+    "of": "z1",
+    "parent": null
+   },
+   {
+    "id": "z2",
+    "label": "Rear zone",
+    "of": "z2",
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodes": [
+     "ecu1",
+     "ecu3",
+     "d1"
+    ]
+   },
+   "grouping": [
+    {
+     "by": {
+      "container": "target",
+      "relation": "inZone"
+     }
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "busStyle": "bar",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "d2",
+   "d3",
+   "ecu2",
+   "gw"
+  ],
+  "nets": {},
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "d2",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "ecu2",
+     "target": "gw",
+     "weight": 1
+    },
+    {
+     "source": "gw",
+     "target": "d2",
+     "weight": 1
+    },
+    {
+     "source": "z1",
+     "target": "z2",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "d2": [
+    "z1"
+   ],
+   "d3": [
+    "z2"
+   ],
+   "ecu2": [
+    "z1"
+   ],
+   "gw": [
+    "z1"
+   ]
+  },
+  "references": [],
+  "tapBuses": {}
  },
  "threeLevels": {
   "collapse": {

@@ -130,6 +130,18 @@
    "kind": "feeds",
    "source": "d1",
    "target": "ecu1"
+  },
+  {
+   "id": "n4",
+   "kind": "sends",
+   "source": "gw",
+   "target": "d1"
+  },
+  {
+   "id": "s1",
+   "kind": "loop",
+   "source": "d2",
+   "target": "d2"
   }
  ],
  "buses": [
@@ -141,6 +153,29 @@
     "b3"
    ],
    "label": "CAN"
+  },
+  {
+   "id": "lin",
+   "taps": [
+    {
+     "edge": "t1",
+     "node": "ecu1",
+     "toBus": true,
+     "kind": "lin"
+    },
+    {
+     "edge": "t2",
+     "node": "ecu3",
+     "toBus": true,
+     "kind": "lin"
+    },
+    {
+     "edge": "t3",
+     "node": "d1",
+     "toBus": false,
+     "kind": "lin2"
+    }
+   ]
   }
  ]
 }

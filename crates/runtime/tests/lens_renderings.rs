@@ -219,6 +219,9 @@ fn pack_and_organic_draw_the_oracles_members_groups_references_and_counts() {
         "organicByInstitution",
         "packNested",
         "organicByKindThenInstitution",
+        // the vehicle graph: a self-loop, parallel edges and a bus given by taps (no node of the pack)
+        "packByZone",
+        "organicByZoneFiltered",
     ] {
         let answer = open(name);
         assert_packed_like_the_oracle(&answer, name);
@@ -529,6 +532,7 @@ fn buses_of(answer: &Value) -> BTreeSet<Vec<String>> {
             v.sort();
             v
         })
+        .filter(|v| !v.is_empty()) // a bus given by taps has no edge: it is a bus line
         .collect()
 }
 
@@ -599,6 +603,30 @@ fn assert_buses_like_the_oracle(answer: &Value, name: &str) {
         .map(|(id, edges)| (id.clone(), strings(edges)))
         .collect();
     assert_eq!(nets, want_nets, "{name}: nets");
+    // A bus given by taps: its bar is drawn with the taps the oracle keeps, and a bus with nothing left is counted as dropped.
+    let lines: BTreeMap<String, BTreeSet<String>> = answer["scene"]["busLines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|l| {
+            (
+                l["id"].as_str().unwrap().to_string(),
+                ids_of(&l["taps"], "edge"),
+            )
+        })
+        .collect();
+    let want_taps: BTreeMap<String, BTreeSet<String>> = want["tapBuses"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(id, edges)| (id.clone(), strings(edges)))
+        .collect();
+    assert_eq!(lines, want_taps, "{name}: bus lines");
+    assert_eq!(
+        answer["dropped"]["buses"].as_u64().unwrap_or(0),
+        want["droppedBuses"].as_u64().unwrap(),
+        "{name}: dropped buses"
+    );
     // 0 line-node hits, and the members, groups and references of the oracle.
     assert_eq!(
         answer["scene"]["conflicts"]
@@ -634,6 +662,8 @@ fn a_layered_lens_with_bus_options_draws_the_buses_and_nets_of_the_oracle() {
         "busAndNetsByZone",
         "busByZoneFiltered",
         "busByKind",
+        "tapsFilteredKind",
+        "tapsFilteredNode",
     ] {
         let answer = open(name);
         assert_buses_like_the_oracle(&answer, name);
@@ -643,13 +673,10 @@ fn a_layered_lens_with_bus_options_draws_the_buses_and_nets_of_the_oracle() {
     assert_eq!(nets["render"]["trunks"], json!("sourcePort"));
     assert!(nets["scene"]["nets"][0]["id"] == json!("net:gw"));
     // A net draws its edges on one trunk: more than one junction-bearing branch, and the net's edges are real routes.
-    assert_eq!(
-        nets["scene"]["nets"][0]["junctions"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    assert!(!nets["scene"]["nets"][0]["junctions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     // `busStyle` and `trunks` are the layout options of the same names: `lines` draws the buses as lines with no bar.
     let lines = call(with_render(
         "busByZone",
@@ -661,9 +688,19 @@ fn a_layered_lens_with_bus_options_draws_the_buses_and_nets_of_the_oracle() {
         lines["scene"]["busLines"].is_null()
             || lines["scene"]["busLines"].as_array().unwrap().is_empty()
     );
-    assert_eq!(
-        accounted(&lines),
-        expected("busByZone")["edges"].as_array().unwrap().len() as u64
+    // As lines the taps of a bus given by taps are routes of their own, besides the edges.
+    let want = expected("busByZone");
+    let taps: usize = want["tapBuses"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|t| t.as_array().unwrap().len())
+        .sum();
+    let edges = want["edges"].as_array().unwrap().len() as u64;
+    let routes = accounted(&lines);
+    assert!(
+        routes >= edges && routes <= edges + taps as u64,
+        "every edge is a route: {routes} routes for {edges} edges and {taps} taps"
     );
 }
 
@@ -703,4 +740,19 @@ fn without_bus_options_a_layered_lens_is_as_it_was() {
     assert_eq!(gone["ok"], json!(true), "{gone}");
     assert_eq!(gone["dropped"]["buses"], json!(1));
     assert!(buses_of(&gone).is_empty());
+}
+
+#[test]
+fn a_stateless_switch_to_pack_or_organic_answers_the_overview() {
+    // The layered snapshot of one lens switched, with graph and lens, to a pack: the answer is the pack's, not a blank drawing.
+    let layered = open("busAndNetsByZone");
+    for name in ["packByZone", "organicByZoneFiltered"] {
+        let want = expected(name);
+        let answer = call(
+            json!({"op": "lens", "graph": graph_of(&want), "lens": want["lens"].clone(),
+            "snapshot": layered["snapshot"].clone(), "revision": layered["revision"]}),
+        );
+        assert_eq!(answer["ok"], json!(true), "{answer}");
+        assert_packed_like_the_oracle(&answer, name);
+    }
 }

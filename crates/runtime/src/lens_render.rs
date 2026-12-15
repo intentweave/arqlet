@@ -517,14 +517,13 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
         let mut buses = std::mem::take(&mut base.buses);
         for bus in &mut buses {
             bus.edges.retain(|e| drawn.contains(e.as_str()));
+            // The taps of a bus given by taps stay where they attach a member and their kind is not filtered.
+            bus.taps.retain(|t| {
+                member_ids.contains(t.node.as_str())
+                    && !definition.filter.edge_kinds.contains(&t.kind)
+            });
         }
-        buses.retain(|b| {
-            if b.taps.is_empty() {
-                !b.edges.is_empty()
-            } else {
-                b.taps.iter().all(|t| member_ids.contains(t.node.as_str()))
-            }
-        });
+        buses.retain(|b| !b.edges.is_empty() || !b.taps.is_empty());
         if buses.len() < before {
             dropped["buses"] = json!(before - buses.len());
         }
@@ -541,8 +540,12 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
                 (member.clone(), Value::Array(paths))
             })
             .collect();
+        // The overview draws the members and their edges: a bus of the graph is not a member (a bus given by taps would become a
+        // node of the overview), so the pack holds none.
+        let mut pack_base = base.clone();
+        pack_base.buses.clear();
         Pack {
-            base: base.clone(),
+            base: pack_base,
             groups: Value::Object(groups),
         }
     });
@@ -567,7 +570,11 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
     // What differs from a layered lens without buses is part of the signature; a layered lens without it signs as before.
     let text = match (definition.strategy, &definition.bus) {
         (Strategy::Layered, None) => text,
-        (strategy, bus) => format!("{text}{strategy:?}{bus:?}"),
+        // The buses drawn (kept edges and taps) are part of what is drawn: a change of a bus alone is a changed lens.
+        (strategy, bus) => {
+            let buses = bus.as_ref().map(|_| format!("{:?}", derived.buses));
+            format!("{text}{strategy:?}{bus:?}{buses:?}")
+        }
     };
     Ok(Resolved {
         derived,
@@ -1494,13 +1501,11 @@ pub(crate) fn lens_response(v: &Value) -> Value {
             resolved.threads = threads_of(v);
             let (next, report) =
                 switch(&view, resolved, 1, view.source_revision, carry, tolerance)?;
-            return answer(
-                &next.snapshot,
-                Some((&next.groups, &next.dropped)),
+            return view_answer(
+                &next,
                 next.snapshot.revision,
-                1,
                 report,
-                true,
+                next.overview.is_none(),
             );
         }
         let graph = crate::overview::graph_of(v)?;
@@ -1514,4 +1519,26 @@ pub(crate) fn lens_response(v: &Value) -> Value {
         view_answer(&view, view.snapshot.revision, None, view.overview.is_none())
     })();
     result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A change of a bus alone (nothing else of the lens) is a changed lens when the lens draws buses, so a session redraws it.
+    #[test]
+    fn a_bus_only_edit_changes_the_signature_of_a_lens_with_bus_options() {
+        let graph: Graph =
+            serde_json::from_str(include_str!("../../../examples/lens/vehicle.json")).unwrap();
+        let lens = json!({"grouping": [{"by": {"relation": "inZone", "container": "target"}}],
+            "render": {"strategy": "layered", "busStyle": "bar"}});
+        let mut edited = graph.clone();
+        edited.buses[0].edges.pop();
+        let sign = |g: &Graph| resolve(g, &lens).unwrap().signature;
+        assert_ne!(sign(&graph), sign(&edited));
+        let mut edited = graph.clone();
+        edited.buses[1].taps.pop();
+        assert_ne!(sign(&graph), sign(&edited));
+        assert_eq!(sign(&graph), sign(&graph.clone()));
+    }
 }

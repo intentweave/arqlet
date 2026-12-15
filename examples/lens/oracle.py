@@ -81,6 +81,11 @@ VEHICLE_CASES = {
     "busAndNetsByZone": {"grouping": [BY_ZONE], "render": {**NETS, "busStyle": "bar"}},
     "busByZoneFiltered": {"grouping": [BY_ZONE], "filter": {"nodes": ["ecu3"]}, "render": BUS_BAR},
     "busByKind": {"grouping": [{"by": "kind"}], "render": BUS_BAR},
+    # taps: a bus given by taps keeps the taps at members, minus those of a filtered edge kind; and gone when none is left
+    "tapsFilteredKind": {"grouping": [BY_ZONE], "filter": {"edgeKinds": ["lin2"]}, "render": BUS_BAR},
+    "tapsFilteredNode": {"grouping": [BY_ZONE], "filter": {"nodes": ["ecu1", "ecu3", "d1"]}, "render": BUS_BAR},
+    "packByZone": {"grouping": [BY_ZONE], "render": PACK},
+    "organicByZoneFiltered": {"grouping": [BY_ZONE], "filter": {"nodes": ["ecu3"]}, "render": ORGANIC},
     "noBusOptions": {"grouping": [BY_ZONE], "render": LAYERED},
 }
 
@@ -264,24 +269,34 @@ def pack_links(groups, places, drawn):
     return [{"container": c, "a": x, "b": y, "count": n} for (c, x, y), n in sorted(counted.items(), key=lambda kv: (kv[0][0] or "", kv[0][1], kv[0][2]))]
 
 
-def bus_view(graph, places, drawn, trunks):
+def bus_view(graph, members, places, drawn, trunks, edge_kinds):
     """The explicit buses and the 1 to N nets the lens draws: a bus keeps the edges that are drawn (and is gone with none); a net
     (with `trunks: sourcePort` only) is the set of edges that leave one source and are in no bus, from two edges up (self-loops stay out), id `net:<source>`. An edge
     between members of different groups is not drawn on its own (the boxes of the groups are joined by one route for all such
     edges), so it is in no net: a net holds edges between members of one group."""
     ids = {e["id"] for e in drawn}
-    buses = {}
+    buses, taps, gone = {}, {}, 0
     for b in graph.get("buses", []):
+        if b.get("taps"):
+            # a bus given by taps keeps the taps at a member whose edge kind the lens does not filter
+            kept = [t["edge"] for t in b["taps"] if t["node"] in members and t["kind"] not in edge_kinds]
+            if kept:
+                taps[b["id"]] = kept
+            else:
+                gone += 1
+            continue
         kept = [e for e in b["edges"] if e in ids]
         if kept:
             buses[b["id"]] = kept
+        else:
+            gone += 1
     in_bus = {e for edges in buses.values() for e in edges}
     by_source = collections.defaultdict(list)
     for e in drawn:
         if e["id"] not in in_bus and e["source"] != e["target"] and places[e["source"]][0] == places[e["target"]][0]:
             by_source[e["source"]].append(e["id"])
     nets = {f"net:{s}": v for s, v in sorted(by_source.items()) if len(v) >= 2} if trunks == "sourcePort" else {}
-    return {"buses": buses, "nets": nets}
+    return {"buses": buses, "tapBuses": taps, "droppedBuses": gone, "nets": nets}
 
 
 def box_ids(members, groups, references, lens):
@@ -342,12 +357,20 @@ def expected():
     vehicle = json.load(open(VEHICLE))
     for name, lens in VEHICLE_CASES.items():
         members, groups, places, references, drawn, dropped = resolve(vehicle, lens)
+        if lens["render"]["strategy"] in ("pack", "overview", "organic"):
+            out[name] = {
+                "graph": "vehicle", "lens": lens, "members": members, "groups": [groups[g] for g in sorted(groups)],
+                "places": {m: places[m] for m in members}, "references": references, "dropped": dropped,
+                "edges": [{"id": e["id"], "source": e["source"], "target": e["target"]} for e in drawn],
+                **packed(name, lens, groups, places, drawn),
+            }
+            continue
         out[name] = {
             "graph": "vehicle", "lens": lens, "members": members, "groups": [groups[g] for g in sorted(groups)],
             "places": {m: places[m] for m in members}, "references": references, "dropped": dropped,
             "edges": [{"id": e["id"], "source": e["source"], "target": e["target"]} for e in drawn],
             "open": collapse(groups, places, references, drawn, set()),
-            **bus_view(vehicle, places, drawn, lens["render"].get("trunks")),
+            **bus_view(vehicle, set(members), places, drawn, lens["render"].get("trunks"), set(lens.get("filter", {}).get("edgeKinds", []))),
         }
     for a, b in SWITCHES:
         was = box_ids(resolved[a][0], resolved[a][1], resolved[a][3], CASES[a])
