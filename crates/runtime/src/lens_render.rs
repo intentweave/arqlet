@@ -1520,7 +1520,7 @@ fn appended(prev: &Snapshot, resolved: &Resolved) -> Result<Snapshot, String> {
         .collect();
     let sub: Graph = serde_json::from_value(json!({"nodes": sub_nodes, "edges": sub_edges}))
         .map_err(|e| e.to_string())?;
-    let options = crate::options_from_patch(&import_options(false, None))?;
+    let options = crate::options_from_patch(&import_options(false, None, None))?;
     let limit = new.nodes.len().max(1);
     let (own, _) = crate::import_graph_counted(sub, limit, &options)?;
     let (shown, _) = crate::defer_import(new.clone(), limit, &options)?;
