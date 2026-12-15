@@ -374,7 +374,10 @@ export interface PeekAnswer {
 }
 
 /** What `details` asks about: a node, or an edge (a drawn line or an edge of the source graph). */
-export type DetailTarget = {nodeId: string; edgeId?: never} | {edgeId: string; nodeId?: never};
+export type DetailTarget = ({nodeId: string; edgeId?: never} | {edgeId: string; nodeId?: never}) & {
+  /** Provisional (#647, ADR 0049 section 3a): answer only from this payload revision, else `{ok: false, error: 'stale', contentRevision}`. */
+  expectedContentRevision?: number;
+};
 
 /** The answer of a read-only request (`trace`, `neighbourhood`): its fields beside `ok: true`, or the error. */
 /**

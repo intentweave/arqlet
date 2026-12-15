@@ -141,7 +141,30 @@ If the structure is large, lens latency is the load time of the structure. It mu
 - **Reported.** `memory` has `payload: {bytes, budget, evicted: {nodes, edges}}` beside `parts` (the portable bytes; `parts.content`
   is the heap and already in `total`). Between a host's load and the next answer the payload may exceed the budget; after each
   answer with rows it does not.
-- **Not yet:** a payload revision of its own (an overlay on the pattern of ADR 0041), reads by `details` and `find`, a scope query
+
+**3a. The payload's own revision as an overlay (built, #647; provisional).** `Content` already has its own revision
+(`contentRevision`), copy-on-write sides and the `loaded` set; a published revision (ADR 0041) holds the content as of its
+publication, so a reader that holds one sees one payload revision, never a mix. This step makes that visible and checkable:
+
+- **A payload write** (`payload` set, unset, clear, a `change`'s or `diff`'s payload, an eviction) advances `contentRevision` by one
+  and nothing else: not the structure's `revision`, not `layoutVersion`, not the scene, snapshot or fingerprints. Marks of what was
+  loaded (a cache fill) are no change. The payload is an overlay keyed by the stable ids of the structure, not part of a snapshot.
+- **A reader's pin.** `details`, `find`, `query` and `content` accept `expectedContentRevision`. At the current revision they answer as
+  before (answers already carry `contentRevision`). At any other they answer
+  `{ok: false, error: "stale", contentRevision: <current>, message}` and no values, on the exclusive path and on shared readers alike.
+  Without the member nothing changes. The store keeps only the newest payload revision (an older one is not kept for pins): "old
+  values" are what a reader already holding a published revision has, "stale" is what a pinned request gets.
+- **Answers carry both numbers** where they did: `revision` and `layoutVersion` of the structure in scene and patch answers,
+  `contentRevision` in payload, content, details, find and query answers; a payload write answers no structure revision.
+- **Budget.** An eviction counts as a payload change (`contentRevision` moves, as since #662), so a pin taken before an eviction is
+  refused afterwards; the host re-reads without a pin (rows are those of an unbounded session) or pins the new revision. `memory`
+  reports the payload apart (`payload`) as before.
+- **Out of scope:** keeping older payload revisions for pins (history of values), a pin on `neighbourhood`, `trace` and the scene's
+  display fields, per-key or per-lens revisions, and a revision that does not move on eviction (a cache fill/evict that changes no
+  value could keep the number; left until measured to matter).
+- **Assumptions:** the pin is a name of the host's, not a lease; eviction moving the number is the simplest honest rule.
+
+- **Not yet:** reads by `details` and `find` under a budget, a scope query
   with `demand: {structure: true}` (its payload source does not forward the demand yet), eviction by lens, and a bound on the marks.
 
 ### 4. Queries continue in the store, not by reloading
@@ -211,6 +234,15 @@ open point above and uses ADR 0051's accepted rule (a coarse lens may stop at th
   without its ancestors being open; a session form (state across requests, eviction); an overlay delivered in pieces (links per
   level on demand); refresh to a newer overlay revision. The overlay itself is O(nodes) (boxes) plus O(distinct lifted pairs): it is
   not the compact form of ADR 0048.
+- **Built (2026-12-15, #650, provisional): what an overlay carries, decided.** The smallest carrier that meets the acceptance is the one above and nothing more:
+  boxes for every node, the grouping tree (group sizes are `below`, read from the tree, not stored), and the aggregated `links` with counts.
+  Counts of members need no field of their own. Kind, label and certified adjacency come by demand and only for what is shown.
+  Acceptance is `overlay_scene::` (the top-level answer follows one demand round naming the top-level ids; opening a group demands that
+  group's children only; the answer equals the resident-model answer; a stale revision is refused naming both) and the parity lines
+  "openOverlay ...". This slice adds the engine-client side: `openOverlayWith(run, overlay, loadBlocks, init)` in
+  `packages/engine-client/overlay.js` (types `overlay.d.ts`: `Overlay`, `OverlayNode`, `OverlayLink`, `OpenOverlayInit`), the demand loop
+  of the stateless operation, tested on the WASM engine in `overlay.test.mjs` (asked ids per round, places, equality with the resident
+  answer, `stale`). Still not built: the items under "Left".
 - **Assumption.** The overlay's coordinates are absolute and its boxes are final (the engine does not lay out or move them); no owner
   decision is needed for this step.
 
@@ -647,6 +679,16 @@ Lanes, collapse in one request and switching with carry are built in part (`lens
   ranks, or the local path for a change of members, is the next lever.
 - **Not built:** restoring the places before a collapse when a group is expanded again (a re-expansion keeps the places of the
   collapsed drawing, as in step 1); carry across forms; the rest of step 2's list is as in step 1's "Not built".
+
+#### Built (step 3, 2026-12-15, provisional; #803)
+
+Pack, organic and buses are built in part (`lens_render.rs`, tests `lens_renderings::`, oracle cases `pack*`, `overview*`, `organic*`, and the vehicle graph `examples/lens/vehicle.json` with `bus*` and `nets*`).
+
+- **Strategies:** `layered`, `pack`, `overview` (the other name of `pack`; the answer says `pack`) and `organic`; another is refused naming the built ones. `as: "lanes"` with `pack` or `organic` is refused as before.
+- **Pack and organic** resolve the lens once, as the layered rendering does, and ask the overview for the members with the oracle's places as `groups` (ids `parentId/id`, references `ref:<group>:<node>`), `communities: 0` and `leafShape: "box"`. The answer is `{render: {strategy, as: "containers", form: "pack", inside?: "organic"}, groups, references, dropped, overview, ...}`: no `scene`, and no `snapshot` in the stateless form; the edges between boxes are `overview.links` (child, child, count, per container). Organic differs from pack only by the overview's forces (`charge` 0.6 and `gravity` 0.03, against 0.05 and 0.1), which is the fallback of decision 7; it is not an organic layout in containers (#724).
+- **Refusals (row 9):** `toggle` and `containers` on a pack or organic lens, statelessly and in a session, name the operation and the strategy; `start.carry` to or from such a view is refused naming #749 (centres as seeds are not built). A pack view in a session has a `lensVersion` and is checked for stale versions as a layered one; its `layoutVersion` is that of an empty placeholder drawing (0).
+- **Buses in a layered lens:** `render.busStyle` (`bar`, `trunk`, `lines`) and `render.trunks` (`off`, `sourcePort`) are the layout options of the same names; the presence of either keeps the graph's buses, those with an edge the lens draws (`dropped.buses` counts the rest), and the options go to the import. Without them the buses of the graph are handed on as they were (so a bus lists an edge the lens dropped: the unchanged behaviour). The answer's `render` echoes a value that is not the default. A 1 to N net holds edges between members of one group; the edges between two groups are one lifted route (`weight`, `backWeight`) and are in no net.
+- **Not built:** `toggle` of a pack (the shut group as a disc), places kept across strategies (#749), bus routing in lanes, bus lines of a pack, the engine client's method.
 
 ### A13. Open questions (decided 2026-12-13)
 

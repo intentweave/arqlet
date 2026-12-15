@@ -30,6 +30,8 @@ mod circle_containers;
 mod collapsed_host_ports;
 #[path = "columnar_payload_bench.rs"]
 mod columnar_payload_bench;
+#[path = "deep_tree.rs"]
+mod deep_tree;
 #[path = "port_forwards.rs"]
 mod port_forwards;
 
@@ -137,6 +139,8 @@ mod lens_expression;
 mod lens_fields;
 #[path = "lens_render.rs"]
 mod lens_render;
+#[path = "lens_renderings.rs"]
+mod lens_renderings;
 #[path = "lens_subgraph.rs"]
 mod lens_subgraph;
 #[path = "lens_views.rs"]
@@ -237,6 +241,8 @@ mod parallel_straight;
 mod patch_change;
 #[path = "payload_budget.rs"]
 mod payload_budget;
+#[path = "payload_revision.rs"]
+mod payload_revision;
 #[path = "peek.rs"]
 mod peek;
 #[path = "petri_shapes.rs"]
@@ -309,6 +315,8 @@ mod scope_session;
 mod scope_subtree;
 #[path = "scope_subtree_demand.rs"]
 mod scope_subtree_demand;
+#[path = "scope_visible_budget.rs"]
+mod scope_visible_budget;
 #[path = "search_cost.rs"]
 mod search_cost;
 #[path = "separate_containers.rs"]

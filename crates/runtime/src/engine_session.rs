@@ -1303,6 +1303,9 @@ impl EngineSession {
         if self.partial.is_some() && crate::query::wants_structure(&v) {
             return None;
         }
+        if let Some(stale) = self.stale_content_pin(&v) {
+            return Some(stale.to_string());
+        }
         let cache = &self.query_cache;
         let answer = match v["op"].as_str()? {
             "neighbourhood" => crate::trace::neighbourhood_shared(snapshot, &v, cache)?,
@@ -1932,6 +1935,12 @@ impl EngineSession {
         if v["op"].as_str() == Some("query") && self.query_cache.configured_pending() {
             self.build_configured_indexes();
         }
+        // #698: a scope session takes no `visibleNodeBudget` on any request with options (an import ends the scope).
+        if self.partial.is_some() && !matches!(v["op"].as_str(), Some("import" | "load")) {
+            if let Some(error) = refuse_visible_node_budget(v) {
+                return json!({"ok": false, "error": error});
+            }
+        }
         // Provisional (#448, step 2): a request for another store revision than the scope was read at is refused, and the reads
         // that the cut can affect say what it cut.
         if let Some(partial) = self.partial.as_ref().filter(|_| v["op"] != "refreshScope") {
@@ -2426,6 +2435,9 @@ impl EngineSession {
     fn open_scope(&mut self, v: &Value) -> Result<Value, String> {
         if v.get("limit").is_some_and(|l| !l.is_null()) {
             return Err("openScope with open takes no `limit`: the scope is the bound".into());
+        }
+        if let Some(refusal) = refuse_visible_node_budget(v) {
+            return Err(refusal);
         }
         // Provisional (#598): the bounds that refuse by the member count are checked as the members become known, before the
         // blocks of the next level are asked for: the view limit of the session, and the nodes of a budget.
@@ -3092,7 +3104,27 @@ impl EngineSession {
         }
     }
 
+    /// Provisional (#647, ADR 0049 section 3a): a read that names `expectedContentRevision` (`details`, `find`, `query`, `content`)
+    /// is answered only from that revision of the payload: when the content is at another one, the refusal `error: "stale"` with
+    /// the current `contentRevision`, and no values. The structure's revision plays no part: a payload write never moves it.
+    fn stale_content_pin(&self, v: &Value) -> Option<Value> {
+        if !matches!(
+            v["op"].as_str(),
+            Some("details" | "find" | "query" | "content")
+        ) {
+            return None;
+        }
+        let expected = v.get("expectedContentRevision")?.as_u64()?;
+        (expected != self.content.revision).then(|| {
+            json!({"ok": false, "error": "stale", "contentRevision": self.content.revision,
+                "message": format!("Stale content: expected revision {expected}, the content is at {}", self.content.revision)})
+        })
+    }
+
     fn answer(&mut self, v: &Value) -> Result<Value, String> {
+        if let Some(stale) = self.stale_content_pin(v) {
+            return Ok(stale);
+        }
         // ADR 0053, slice 4: only a write and a read of the whole graph (`query`) run on the chunked source of an unbounded session;
         // any other request finds the flat source graph.
         if !matches!(
@@ -5613,17 +5645,13 @@ impl EngineSession {
                     view.source_revision
                 ));
             }
+            if view.overview.is_some() {
+                return Err(crate::lens_render::refuse_on(view, "toggle"));
+            }
             let (carry, tolerance) = crate::lens_render::carry_of(v)?;
             let (after, report) = crate::lens_render::toggle(view, &how, carry, tolerance)?;
             view.snapshot = after;
-            return crate::lens_render::answer(
-                &view.snapshot,
-                Some((&view.groups, &view.dropped)),
-                revision,
-                view.lens_version,
-                Some(report),
-                false,
-            );
+            return crate::lens_render::view_answer(view, revision, Some(report), false);
         }
         // A request that names the versions it saw is checked against the open view before anything is resolved, as a toggle is: a
         // switch built on an older view is refused, not diffed against a newer one.
@@ -5642,7 +5670,8 @@ impl EngineSession {
             }
         }
         let def = crate::lens_render::lens_of(v, None)?;
-        let resolved = crate::lens_render::resolve(self.current()?.whole_graph(), &def)?;
+        let mut resolved = crate::lens_render::resolve(self.current()?.whole_graph(), &def)?;
+        resolved.threads = crate::lens_render::threads_of(v);
         let (carry, tolerance) = crate::lens_render::carry_of(v)?;
         let unchanged = self
             .lens_view
@@ -5687,14 +5716,7 @@ impl EngineSession {
             report = made;
         }
         let view = self.lens_view.as_ref().ok_or("No lens view")?;
-        crate::lens_render::answer(
-            &view.snapshot,
-            Some((&view.groups, &view.dropped)),
-            revision,
-            view.lens_version,
-            report,
-            false,
-        )
+        crate::lens_render::view_answer(view, revision, report, false)
     }
 
     fn current(&self) -> Result<&Snapshot, String> {
@@ -6587,5 +6609,18 @@ fn renumbered<'a>(
             }
         },
         id_of,
+    )
+}
+
+/// #698: the older first-view budget lays out the aggregated drawing of the whole scope (N = 100 on 3,000 members took 8 to
+/// 17 s for a toggle, N = 500 did not finish); `levelOfDetail.nodes` is the budget that fits a scope.
+fn refuse_visible_node_budget(v: &Value) -> Option<String> {
+    v["options"]["visibleNodeBudget"]
+        .as_u64()
+        .filter(|&n| n > 0)?;
+    Some(
+        "a scope session takes no `visibleNodeBudget` (it does not finish on large scopes): use `levelOfDetail.nodes`, the same \
+         first-view budget in the time of a scope"
+            .into(),
     )
 }

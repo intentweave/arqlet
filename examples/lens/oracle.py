@@ -30,12 +30,20 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GRAPH = os.path.join(HERE, "people.json")
+VEHICLE = os.path.join(HERE, "vehicle.json")
 OUT = os.path.join(HERE, "expected.json")
 
 LAYERED = {"strategy": "layered", "as": "containers"}
 LANES = {"strategy": "layered", "as": "lanes"}
 BY_WORKPLACE = {"by": {"relation": "worksAt", "container": "target"}}
 BY_AWARD = {"by": {"relation": "award", "container": "target"}}
+
+PACK = {"strategy": "pack"}
+OVERVIEW = {"strategy": "overview"}
+ORGANIC = {"strategy": "organic"}
+BUS_BAR = {"strategy": "layered", "as": "containers", "busStyle": "bar"}
+NETS = {"strategy": "layered", "as": "containers", "trunks": "sourcePort"}
+BY_ZONE = {"by": {"relation": "inZone", "container": "target"}}
 
 # name -> lens definition, exactly as a request sends it
 CASES = {
@@ -57,6 +65,28 @@ CASES = {
     "lanesByInstitution": {"grouping": [BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": LANES},
     "lanesByInstitutionAll": {"grouping": [BY_WORKPLACE], "render": LANES},
     "lanesByKind": {"grouping": [{"by": "kind"}], "render": LANES},
+    # step 3 (#803): the same lenses as a pack of the groups (`overview` is its other name) and as the organic fallback
+    "packByInstitution": {"grouping": [BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": PACK},
+    "overviewByInstitution": {"grouping": [BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": OVERVIEW},
+    "organicByInstitution": {"grouping": [BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": ORGANIC},
+    "packNested": {"grouping": [BY_WORKPLACE, BY_AWARD], "render": PACK},
+    "organicByKindThenInstitution": {"grouping": [{"by": "kind"}, BY_WORKPLACE], "filter": {"nodeKinds": ["award"]}, "render": ORGANIC},
+}
+
+# step 3 (#803), buses in a layered lens, over the vehicle graph: an explicit bus (b1 to b3 into the gateway) and a 1 to N net (the
+# gateway's edges to the displays). The oracle states which edges are in which bus or net, not how they are drawn.
+VEHICLE_CASES = {
+    "busByZone": {"grouping": [BY_ZONE], "render": BUS_BAR},
+    "netsByZone": {"grouping": [BY_ZONE], "render": NETS},
+    "busAndNetsByZone": {"grouping": [BY_ZONE], "render": {**NETS, "busStyle": "bar"}},
+    "busByZoneFiltered": {"grouping": [BY_ZONE], "filter": {"nodes": ["ecu3"]}, "render": BUS_BAR},
+    "busByKind": {"grouping": [{"by": "kind"}], "render": BUS_BAR},
+    # taps: a bus given by taps keeps the taps at members, minus those of a filtered edge kind; and gone when none is left
+    "tapsFilteredKind": {"grouping": [BY_ZONE], "filter": {"edgeKinds": ["lin2"]}, "render": BUS_BAR},
+    "tapsFilteredNode": {"grouping": [BY_ZONE], "filter": {"nodes": ["ecu1", "ecu3", "d1"]}, "render": BUS_BAR},
+    "packByZone": {"grouping": [BY_ZONE], "render": PACK},
+    "organicByZoneFiltered": {"grouping": [BY_ZONE], "filter": {"nodes": ["ecu3"]}, "render": ORGANIC},
+    "noBusOptions": {"grouping": [BY_ZONE], "render": LAYERED},
 }
 
 # step 2, collapse in one request (`containers` and `to`, as the general toggle of #727): all groups, the groups a list names, and the groups at level n
@@ -213,11 +243,76 @@ def lane_view(groups, places, references, drawn):
     }
 
 
+def pack_links(groups, places, drawn):
+    """What the pack (the overview) draws between boxes: per container (a group id, or null for the top level), the pairs of its
+    children that edges join, with the number of edges, whatever their direction. An edge joins the two children of the lowest
+    container that holds both ends (the member's primary place is its box); an edge inside one box (a self-loop) joins nothing."""
+    primary = {m: p[0] for m, p in places.items()}
+
+    def chain(m):
+        out, g = [m], primary[m]
+        while g is not None:
+            out.append(g)
+            g = groups[g]["parent"]
+        return out[::-1]
+
+    counted = collections.Counter()
+    for e in drawn:
+        a, b = chain(e["source"]), chain(e["target"])
+        i = 0
+        while i < min(len(a), len(b)) and a[i] == b[i]:
+            i += 1
+        if i == len(a) or i == len(b):
+            continue
+        container = a[i - 1] if i else None
+        counted[(container, *sorted((a[i], b[i])))] += 1
+    return [{"container": c, "a": x, "b": y, "count": n} for (c, x, y), n in sorted(counted.items(), key=lambda kv: (kv[0][0] or "", kv[0][1], kv[0][2]))]
+
+
+def bus_view(graph, members, places, drawn, trunks, edge_kinds):
+    """The explicit buses and the 1 to N nets the lens draws: a bus keeps the edges that are drawn (and is gone with none); a net
+    (with `trunks: sourcePort` only) is the set of edges that leave one source and are in no bus, from two edges up (self-loops stay out), id `net:<source>`. An edge
+    between members of different groups is not drawn on its own (the boxes of the groups are joined by one route for all such
+    edges), so it is in no net: a net holds edges between members of one group."""
+    ids = {e["id"] for e in drawn}
+    buses, taps, gone = {}, {}, 0
+    for b in graph.get("buses", []):
+        if b.get("taps"):
+            # a bus given by taps keeps the taps at a member whose edge kind the lens does not filter
+            kept = [t["edge"] for t in b["taps"] if t["node"] in members and t["kind"] not in edge_kinds]
+            if kept:
+                taps[b["id"]] = kept
+            else:
+                gone += 1
+            continue
+        kept = [e for e in b["edges"] if e in ids]
+        if kept:
+            buses[b["id"]] = kept
+        else:
+            gone += 1
+    in_bus = {e for edges in buses.values() for e in edges}
+    by_source = collections.defaultdict(list)
+    for e in drawn:
+        if e["id"] not in in_bus and e["source"] != e["target"] and places[e["source"]][0] == places[e["target"]][0]:
+            by_source[e["source"]].append(e["id"])
+    nets = {f"net:{s}": v for s, v in sorted(by_source.items()) if len(v) >= 2} if trunks == "sourcePort" else {}
+    return {"buses": buses, "tapBuses": taps, "droppedBuses": gone, "nets": nets}
+
+
 def box_ids(members, groups, references, lens):
     ids = set(members) | {r["id"] for r in references}
-    if lens["render"]["as"] == "containers":
+    if lens["render"].get("as", "containers") == "containers":
         ids |= set(groups)
     return ids
+
+
+def packed(name, lens, groups, places, drawn):
+    """The pack and organic renderings: the form drawn and the links of every container."""
+    strategy = lens["render"]["strategy"]
+    form = {"strategy": "pack" if strategy == "overview" else strategy, "as": "containers", "form": "pack"}
+    if strategy == "organic":
+        form["inside"] = "organic"
+    return {"render": form, "links": pack_links(groups, places, drawn)}
 
 
 def expected():
@@ -228,6 +323,14 @@ def expected():
         members, groups, places, references, drawn, dropped = resolve(graph, lens)
         resolved[name] = (members, groups, places, references, drawn, dropped)
         top = sorted(g for g, v in groups.items() if v["parent"] is None)
+        if lens["render"]["strategy"] in ("pack", "overview", "organic"):
+            out[name] = {
+                "lens": lens, "members": members, "groups": [groups[g] for g in sorted(groups)],
+                "places": {m: places[m] for m in members}, "references": references, "dropped": dropped,
+                "edges": [{"id": e["id"], "source": e["source"], "target": e["target"]} for e in drawn],
+                **packed(name, lens, groups, places, drawn),
+            }
+            continue
         lanes = lens["render"]["as"] == "lanes"
         out[name] = {
             "lens": lens,
@@ -251,6 +354,24 @@ def expected():
                 str(n): collapse(groups, places, references, drawn, {g for g in groups if level(groups, g) == n})
                 for n in DEPTHS.get(name, [])
             }
+    vehicle = json.load(open(VEHICLE))
+    for name, lens in VEHICLE_CASES.items():
+        members, groups, places, references, drawn, dropped = resolve(vehicle, lens)
+        if lens["render"]["strategy"] in ("pack", "overview", "organic"):
+            out[name] = {
+                "graph": "vehicle", "lens": lens, "members": members, "groups": [groups[g] for g in sorted(groups)],
+                "places": {m: places[m] for m in members}, "references": references, "dropped": dropped,
+                "edges": [{"id": e["id"], "source": e["source"], "target": e["target"]} for e in drawn],
+                **packed(name, lens, groups, places, drawn),
+            }
+            continue
+        out[name] = {
+            "graph": "vehicle", "lens": lens, "members": members, "groups": [groups[g] for g in sorted(groups)],
+            "places": {m: places[m] for m in members}, "references": references, "dropped": dropped,
+            "edges": [{"id": e["id"], "source": e["source"], "target": e["target"]} for e in drawn],
+            "open": collapse(groups, places, references, drawn, set()),
+            **bus_view(vehicle, set(members), places, drawn, lens["render"].get("trunks"), set(lens.get("filter", {}).get("edgeKinds", []))),
+        }
     for a, b in SWITCHES:
         was = box_ids(resolved[a][0], resolved[a][1], resolved[a][3], CASES[a])
         now = box_ids(resolved[b][0], resolved[b][1], resolved[b][3], CASES[b])
