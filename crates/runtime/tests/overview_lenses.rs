@@ -621,3 +621,101 @@ fn a_focus_on_a_reference_anchors_the_reference_not_its_node() {
         .unwrap()
         .contains("no earlier place"));
 }
+
+// ---- #750: a switch with carry keeps a group's disc near the fresh overview's ----
+
+/// 6 source groups of 40 nodes, a ring inside each; the lens `mix` deals the nodes into 40 groups of 6, each member from
+/// another source group, so that the members of a target group come from groups far apart in lens `src`.
+fn far_apart() -> (Value, Value) {
+    let nodes: Vec<Value> = (0..240)
+        .map(|i| json!({"id": format!("n{i}"), "kind": "fn", "label": format!("n{i}"), "parentId": null}))
+        .collect();
+    let edges: Vec<Value> = (0..240)
+        .map(|i| (i, i / 40 * 40 + (i % 40 + 1) % 40))
+        // The focus n0 is linked to the other members of its target group m0, which lie in the other source groups.
+        .chain((1..6).map(|k| (0, 40 * k)))
+        .enumerate()
+        .map(|(k, (i, j))| json!({"id": format!("e{k}"), "kind": "call", "source": format!("n{i}"), "target": format!("n{j}")}))
+        .collect();
+    let lens = |name: &str, group: &dyn Fn(usize) -> usize| {
+        let groups: serde_json::Map<String, Value> = (0..240)
+            .map(|i| (format!("n{i}"), json!([format!("{name}{}", group(i))])))
+            .collect();
+        json!({"groups": groups, "options": {"communities": 0}})
+    };
+    (
+        json!({"nodes": nodes, "edges": edges}),
+        json!({"src": lens("s", &|i| i / 40), "mix": lens("m", &|i| i % 40)}),
+    )
+}
+
+fn disc(o: &Value, id: &str) -> (f64, f64, f64) {
+    let i = o["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|x| x == id)
+        .unwrap();
+    (
+        o["x"][i].as_f64().unwrap(),
+        o["y"][i].as_f64().unwrap(),
+        o["r"][i].as_f64().unwrap(),
+    )
+}
+
+/// Every member inside its group's disc, no two group discs overlapping; the largest ratio of a group's radius to the
+/// same group's radius in `fresh`.
+fn check_groups(o: &Value, fresh: &Value) -> f64 {
+    let mut worst: f64 = 0.;
+    for g in 0..40 {
+        let id = format!("group:#:m{g}");
+        let (gx, gy, gr) = disc(o, &id);
+        for i in (0..240).filter(|i| i % 40 == g) {
+            let (x, y, r) = disc(o, &format!("n{i}"));
+            assert!(
+                (x - gx).hypot(y - gy) + r <= gr + 0.05,
+                "{id}: n{i} outside"
+            );
+        }
+        for h in g + 1..40 {
+            let (hx, hy, hr) = disc(o, &format!("group:#:m{h}"));
+            assert!(
+                (gx - hx).hypot(gy - hy) >= gr + hr - 0.05,
+                "{id} overlaps m{h}"
+            );
+        }
+        worst = worst.max(gr / disc(fresh, &id).2);
+    }
+    worst
+}
+
+#[test]
+fn a_carried_switch_keeps_a_groups_disc_near_the_fresh_one() {
+    let (graph, lenses) = far_apart();
+    let switched = |focus: Option<&str>| {
+        let mut s = OverviewSession::default();
+        s.run(
+            &json!({"op": "overview", "graph": graph, "lenses": lenses, "lens": "src"}),
+            1,
+        );
+        let mut r = json!({"op": "overview", "lens": "mix", "start": {"carry": true}});
+        if let Some(f) = focus {
+            r["focus"] = json!(f);
+        }
+        s.run(&r, 1)
+    };
+    let fresh =
+        stateless(json!({"op": "overview", "graph": graph, "lenses": lenses, "lens": "mix"}));
+    for focus in [None, Some("n0")] {
+        let a = switched(focus);
+        assert_eq!(a["ok"], true, "{a}");
+        let ratio = check_groups(&a["overview"], &fresh["overview"]);
+        assert!(
+            ratio <= 1.5,
+            "focus {focus:?}: a disc is {ratio:.2} times the fresh one"
+        );
+        if focus.is_some() {
+            assert_eq!(a["overview"]["focusHeld"], true, "{a}");
+        }
+    }
+}
