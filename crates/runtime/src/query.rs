@@ -2250,7 +2250,12 @@ fn scoped_run(
     use std::cell::Cell as Flag;
     use std::collections::BTreeSet;
 
-    let overlay = match crate::scope::overlay::build(partial, snapshot.whole_graph(), v) {
+    let overlay = match crate::scope::overlay::build(
+        partial,
+        snapshot.whole_graph(),
+        || snapshot.whole_graph().shell(),
+        v,
+    ) {
         Ok(overlay) => overlay,
         Err(refusal) => return Ok(refusal),
     };
