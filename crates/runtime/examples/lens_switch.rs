@@ -169,7 +169,7 @@ fn main() {
             "| {name} | {} | {fresh_ms:.1} | {carry_ms:.1} | {} | {carried_kept} | {fresh_kept} | {} |",
             was.len(),
             shared.len(),
-            carried["carriedBy"].as_str().unwrap_or("-")
+            format!("{} {}", carried["carriedBy"].as_str().unwrap_or("-"), carried["appendDeclined"].as_str().unwrap_or(""))
         );
     }
 }

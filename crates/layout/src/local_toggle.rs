@@ -50,6 +50,9 @@ pub(crate) const PATCH_BUDGET_BASE: u64 = 20_000_000;
 pub(crate) const PATCH_BUDGET_FLOOR: u64 = 2_000_000;
 pub(crate) const PATCH_STEPS_PER_US: u64 = 100;
 
+/// Provisional (#749): new routes times old routes above which an append is not tried.
+const APPEND_WORK_LIMIT: usize = 1_500;
+
 /// The steps a patch's completion may take: `touched_routes` is the size of the touched areas, `graph` the view.
 pub(crate) fn patch_budget(graph: &Graph, touched_routes: usize) -> u64 {
     budget_of(graph, touched_routes, 4)
@@ -2329,6 +2332,24 @@ fn patch_in_place_with(
     added: Option<&Snapshot>,
 ) -> Result<Snapshot, String> {
     in_place_options_apply(graph, previous, options)?;
+    if added.is_some() {
+        // A doomed append costs more than the layout it falls back to: the router draws every new route around the old ones and the
+        // boxes that got a port have their routes built again, so the work grows with new routes times old routes. Provisional
+        // bound between two measured sizes (`benchmarks/results/lens-carry-20261215.md`): 100 persons gives 544 and applies, 300 gives 3168 and declines.
+        let had: BTreeSet<&str> = previous.graph.edges.iter().map(|e| e.id.as_str()).collect();
+        let fresh = graph
+            .edges
+            .iter()
+            .filter(|e| !had.contains(e.id.as_str()))
+            .count();
+        let work = fresh.saturating_mul(previous.routes.len());
+        if work > APPEND_WORK_LIMIT {
+            return Err(format!(
+                "{fresh} new routes among {} (estimated router work {work} over {APPEND_WORK_LIMIT})",
+                previous.routes.len()
+            ));
+        }
+    }
     let known: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
     // The plan of an area that still has children (a container that lost all of them is a box now).
     let holders: BTreeSet<&str> = graph

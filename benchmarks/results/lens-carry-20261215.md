@@ -52,3 +52,20 @@ fresh 2609 ms, carry 9687 ms, kept 25 of 1247, pins; drop the knows edges fresh 
 - The routes of an appended drawing are not those of a fresh layout (the router draws the new ones and those at boxes whose ports
   changed; no share of repairs is asked of an append); the plan of the root area is dropped from the snapshot, so a later toggle
   with carry lays out in full.
+
+## Addendum: a pre-check before the append (same day)
+
+The append is not tried when `new routes x old routes` exceeds `APPEND_WORK_LIMIT` (1 500; `local_toggle.rs`). Measured values:
+100 persons 8 x 68 = 544 (applies), 300 persons 16 x 198 = 3 168 and 1000 persons 38 x 771 = 29 298 (both decline); the limit lies
+between two measured points, so it is a provisional calibration, not a derived bound. Same build and machine, load 24 to 63
+(noisy). "Before" is the same binary with the limit at 0 (pins only, which is the path before the append existed); "after" has the limit.
+
+| size, add the awards (containers) | fresh ms | carry ms before (pins only) | carry ms after | carried by after |
+|---|---|---|---|---|
+| 100 persons | 20.6 | 120.2 | 21.8 (fresh 17.1) | append, 127 of 127 kept |
+| 300 persons | 210.1 (76.3 in the second run) | 553.3 | 200.5 | pins (pre-check) |
+| 1000 persons | 1203.1 | not run at limit 0 | 2669.5 | pins (pre-check) |
+
+At 300 and 1000 the declined switch costs the pins path again (about 2.2 to 2.6 times a fresh request, as in step 2); the
+attempt that made it 3 times is gone. At 100 persons the append is about 1.3 times a fresh request in this run (13.4 against 17.2
+ms in the earlier, quieter one): the cost clause is met only in the quieter run.
