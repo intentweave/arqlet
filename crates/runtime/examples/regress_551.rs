@@ -175,8 +175,21 @@ fn graph(nodes: usize, edges: usize, drop_edges: &[usize]) -> String {
     t
 }
 
+/// `HASH=1`: every answer is folded (FNV-1a) into `ANSWERS`, printed per measured operation and at the end, to compare two builds
+/// byte for byte.
+static ANSWERS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0xcbf29ce484222325);
+
 fn run(s: &mut EngineSession, request: &str) -> Value {
-    let a: Value = serde_json::from_str(&s.run(request)).unwrap();
+    let text = s.run(request);
+    if std::env::var("HASH").is_ok() {
+        let mut h = ANSWERS.load(std::sync::atomic::Ordering::Relaxed);
+        for b in text.bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
+        }
+        ANSWERS.store(h, std::sync::atomic::Ordering::Relaxed);
+    }
+    let a: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         a["ok"],
         true,
@@ -215,6 +228,12 @@ fn measure(name: &str, reps: usize, mut f: impl FnMut(usize)) {
             .map(|(k, t)| format!("{k} {t:.1}"))
             .collect();
         eprintln!("PHASES {name}: {}", v.join(", "));
+    }
+    if std::env::var("HASH").is_ok() {
+        eprintln!(
+            "ANSWERS after {name}: {:016x}",
+            ANSWERS.load(std::sync::atomic::Ordering::Relaxed)
+        );
     }
     let mut sorted = times.clone();
     sorted.sort_by(|x, y| x.partial_cmp(y).unwrap());
