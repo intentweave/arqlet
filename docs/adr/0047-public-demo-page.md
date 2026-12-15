@@ -160,7 +160,7 @@ layout are provisional too. Dispatch stays the only way to run an operation (CLA
   links are checked in a separate, non-blocking job so an outside outage does not fail a build.
 - **No isolation:** a test fails if the built page needs cross-origin isolation headers or `SharedArrayBuffer`.
 - **Size budget of the WASM bundle: to be measured, not set here.** `benchmarks/results/wasm-size-20261111.md` records the engine's size
-  at an earlier version (profiles, raw and gzip). The demo repeats that measurement with the modules it ships (the query-enabled engine is larger), records it in `benchmarks/results/`, and the budget is set from that result and checked in CI. Version 1: `benchmarks/results/demo-wasm-size-20261213.md` (13.1 MB raw, 3.4 MB gzip, engine 0.16.0); the budget in `apps/demo/figures.json` is set from it.
+  at an earlier version (profiles, raw and gzip). The demo repeats that measurement with the modules it ships (the query-enabled engine is larger), records it in `benchmarks/results/`, and the budget is set from that result and checked in CI. Version 1: `benchmarks/results/demo-wasm-size-20261213.md` (13.1 MB raw, 3.4 MB gzip, engine 0.16.0); the budget in `apps/demo/figures.json` was set from it. Version 2: `benchmarks/results/demo-wasm-size-20261215.md` (14.5 MB raw, 3.7 MB gzip, engine 0.17.0); the budget is set from it.
 - CI builds the demo on a pull request that touches `apps/demo/`, the WASM crates or the packages it uses, in the manner of the
   playground's build in `ci.yml`.
 

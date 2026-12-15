@@ -95,6 +95,7 @@ pub(crate) fn run(
         &mut copy
     };
     let asked = (from.options.local_toggle, from.options.local_toggle_widen);
+    let lanes_before = from.options.collapsed_lanes.clone();
     let _asked = (carry != Carry::Off).then(|| {
         from.options.local_toggle = true;
         from.options.local_toggle_widen = true;
@@ -121,9 +122,13 @@ pub(crate) fn run(
     };
     // A snapshot handed back as it was (nothing to toggle) was not laid out again: nothing was declined. A layout that
     // continued the earlier one says so in a note ("Local toggle: ...", also under `visibleNodeBudget`, `CARRY_ASKED`).
+    let lane_change = after.options.collapsed_lanes != lanes_before;
     let declined = (after.layout_version != before)
         .then(|| {
             let notes = &after.layout_diagnostics;
+            if lane_change {
+                return Some("a lane was collapsed or opened: the boxes of its band come or go, so the view was laid out whole (the local toggle continues a drawing of the same boxes)".to_string());
+            }
             notes
                 .iter()
                 .find(|d| d.starts_with("Local toggle declined"))
