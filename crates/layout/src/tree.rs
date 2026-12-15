@@ -10,43 +10,105 @@ use arqlet_model::math::PortableMath;
 use arqlet_model::{Graph, Mode, Orientation, Rect};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// The children of `parent` with their directed links (edges between two children, mapped to the children that own their
-/// endpoints), as `place` computes them. A self-loop on a child is kept by this function; the check ignores it.
-fn area_links(graph: &Graph, parent: Option<&str>) -> (Vec<String>, Vec<(String, String, bool)>) {
-    let mut children: Vec<String> = graph
+/// The children of every area and the links between them, in one pass over the nodes and edges (no scan per container).
+/// A link is an edge between two different children of an area, mapped to the children that own its endpoints. An edge
+/// has such a link in exactly one area: the one just above the lowest container that holds both endpoints (an edge whose
+/// endpoint contains the other, or a self-loop, has none; the tree check ignores self-loops). An endpoint whose chain of
+/// parents does not end at the root (a missing parent) is in no area. Keys are `None` for the root. Links keep edge order.
+type AreaLinks<'a> = (
+    BTreeMap<Option<&'a str>, Vec<&'a str>>,
+    BTreeMap<Option<&'a str>, Vec<(&'a str, &'a str)>>,
+);
+
+fn area_links(graph: &Graph) -> AreaLinks<'_> {
+    let mut children: BTreeMap<Option<&str>, Vec<&str>> = BTreeMap::new();
+    for n in &graph.nodes {
+        children
+            .entry(n.parent_id.as_deref())
+            .or_default()
+            .push(n.id.as_str());
+    }
+    for list in children.values_mut() {
+        list.sort_unstable();
+    }
+    let index: BTreeMap<&str, usize> = graph
         .nodes
         .iter()
-        .filter(|n| n.parent_id.as_deref() == parent)
-        .map(|n| n.id.clone())
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
         .collect();
-    children.sort();
-    let child_set: BTreeSet<&str> = children.iter().map(String::as_str).collect();
-    let parents: BTreeMap<&str, Option<&str>> = graph
+    let n = graph.nodes.len();
+    // The parent of each node (`None` at a top: no parent, or one the graph lacks) and its depth below its top.
+    let up: Vec<Option<usize>> = graph
         .nodes
         .iter()
-        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .map(|node| {
+            node.parent_id
+                .as_deref()
+                .and_then(|p| index.get(p).copied())
+        })
         .collect();
-    let owner = |id: &str| -> Option<String> {
-        let mut current = Some(id);
-        while let Some(c) = current {
-            if child_set.contains(c) {
-                return Some(c.to_string());
+    const UNSET: usize = usize::MAX;
+    const BUSY: usize = usize::MAX - 1;
+    let mut depth = vec![UNSET; n];
+    let mut path = Vec::new();
+    for start in 0..n {
+        let mut at = start;
+        // Walk up to a top or to a node with a known depth; a parent cycle (invalid) is cut where it closes.
+        let mut next = loop {
+            match depth[at] {
+                UNSET => {
+                    depth[at] = BUSY;
+                    path.push(at);
+                    match up[at] {
+                        Some(p) => at = p,
+                        None => break 0,
+                    }
+                }
+                BUSY => break 0,
+                known => break known + 1,
             }
-            current = *parents.get(c)?;
+        };
+        while let Some(i) = path.pop() {
+            depth[i] = next;
+            next += 1;
         }
-        None
-    };
-    let mut links = Vec::new();
+    }
+    let mut links: BTreeMap<Option<&str>, Vec<(&str, &str)>> = BTreeMap::new();
     for e in &graph.edges {
         let Some(target) = e.target.as_deref() else {
             continue;
         };
-        if let (Some(a), Some(b)) = (owner(&e.source), owner(target)) {
-            if a == b && e.source == target {
-                links.push((a.clone(), b, true));
-            } else if a != b {
-                links.push((a, b, false));
+        let (Some(&s), Some(&t)) = (index.get(e.source.as_str()), index.get(target)) else {
+            continue;
+        };
+        let (mut u, mut v) = (s, t);
+        while depth[u] > depth[v] {
+            u = up[u].unwrap_or(u);
+        }
+        while depth[v] > depth[u] {
+            v = up[v].unwrap_or(v);
+        }
+        // Climb together until both sit in the same area; one that contains the other (u == v) has no link.
+        let area = loop {
+            if u == v {
+                break None;
             }
+            match (up[u], up[v]) {
+                (Some(pu), Some(pv)) if pu == pv => break Some(Some(graph.nodes[pu].id.as_str())),
+                (Some(pu), Some(pv)) if depth[u] > 0 => (u, v) = (pu, pv),
+                // Two tops: in the root's area when both have no parent; a missing parent holds them in no area.
+                _ if graph.nodes[u].parent_id.is_none() && graph.nodes[v].parent_id.is_none() => {
+                    break Some(None)
+                }
+                _ => break None,
+            }
+        };
+        if let Some(area) = area {
+            links
+                .entry(area)
+                .or_default()
+                .push((graph.nodes[u].id.as_str(), graph.nodes[v].id.as_str()));
         }
     }
     (children, links)
@@ -69,6 +131,7 @@ pub fn check_tree_areas(graph: &Graph) -> Result<(), String> {
             .filter(|n| parents.contains(n.id.as_str()))
             .map(|n| Some(n.id.as_str())),
     );
+    let (all_children, all_links) = area_links(graph);
     for parent in areas {
         let mode = graph.area_mode(parent)?;
         let kind = match mode {
@@ -77,19 +140,13 @@ pub fn check_tree_areas(graph: &Graph) -> Result<(), String> {
             _ => continue,
         };
         let name = parent.unwrap_or("the root");
-        let (children, links) = area_links(graph, parent);
-        // A self-loop does not change the tree: the arrangement ignores it, and the router draws it (ADR 0011).
-        let links: Vec<(String, String, bool)> = links
-            .into_iter()
-            .filter(|(_, _, selfloop)| !*selfloop)
-            .collect();
-        let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
-        for (a, b, _) in &links {
-            let pair = if a < b {
-                (a.clone(), b.clone())
-            } else {
-                (b.clone(), a.clone())
-            };
+        // A self-loop does not change the tree: the arrangement ignores it, and the router draws it (ADR 0011); it has no
+        // link here.
+        let children: &[&str] = all_children.get(&parent).map_or(&[], Vec::as_slice);
+        let links: &[(&str, &str)] = all_links.get(&parent).map_or(&[], Vec::as_slice);
+        let mut pairs: BTreeSet<(&str, &str)> = BTreeSet::new();
+        for &(a, b) in links {
+            let pair = if a < b { (a, b) } else { (b, a) };
             if !pairs.insert(pair) {
                 return Err(format!(
                     "the {kind} arrangement of {name} refuses parallel or antiparallel links: the children do not form a tree"
@@ -97,8 +154,8 @@ pub fn check_tree_areas(graph: &Graph) -> Result<(), String> {
             }
         }
         let mut in_links: BTreeMap<&str, usize> = BTreeMap::new();
-        for (_, b, _) in &links {
-            *in_links.entry(b.as_str()).or_default() += 1;
+        for &(_, b) in links {
+            *in_links.entry(b).or_default() += 1;
         }
         if in_links.values().any(|&n| n > 1) {
             return Err(format!(
@@ -106,11 +163,8 @@ pub fn check_tree_areas(graph: &Graph) -> Result<(), String> {
             ));
         }
         // A forest has exactly as many undirected links as nodes minus components.
-        let index: BTreeMap<&str, usize> = children
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (c.as_str(), i))
-            .collect();
+        let index: BTreeMap<&str, usize> =
+            children.iter().enumerate().map(|(i, &c)| (c, i)).collect();
         let mut parent_of: Vec<usize> = (0..children.len()).collect();
         fn find(parent_of: &mut [usize], mut x: usize) -> usize {
             while parent_of[x] != x {
@@ -122,8 +176,8 @@ pub fn check_tree_areas(graph: &Graph) -> Result<(), String> {
         let mut components = children.len();
         for (a, b) in &pairs {
             let (ra, rb) = (
-                find(&mut parent_of, index[a.as_str()]),
-                find(&mut parent_of, index[b.as_str()]),
+                find(&mut parent_of, index[a]),
+                find(&mut parent_of, index[b]),
             );
             if ra != rb {
                 parent_of[ra] = rb;
@@ -1790,6 +1844,64 @@ mod tests {
         });
         // A self-loop is allowed in a tree area: the arrangement ignores it, and the router draws it.
         assert!(check_tree_areas(&looped).is_ok());
+    }
+
+    /// The links of a nested area come from edges between descendants of its children (#806); an edge from a container to
+    /// its own descendant has no link, and a deep chain is checked in one pass.
+    #[test]
+    fn links_of_nested_areas_follow_the_lowest_shared_container() {
+        let node = |id: &str, parent: Option<&str>| arqlet_model::Node {
+            id: id.into(),
+            kind: "symbol".into(),
+            label: id.into(),
+            parent_id: parent.map(String::from),
+            shape: Default::default(),
+            apex: Default::default(),
+            points: None,
+        };
+        let edge = |id: &str, s: &str, t: &str| arqlet_model::Edge {
+            id: id.into(),
+            kind: "flow".into(),
+            source: s.into(),
+            target: Some(t.into()),
+            weight: None,
+        };
+        let mut graph = fixture("tree.json");
+        graph.default_strategy =
+            arqlet_model::StrategyConstraint::Fixed(arqlet_model::LayoutStrategy::Tree);
+        graph.nodes = vec![
+            node("g", None),
+            node("h", Some("g")),
+            node("x", Some("h")),
+            node("y", Some("h")),
+            node("z", Some("g")),
+        ]
+        .into();
+        graph.edges = vec![edge("1", "g", "x"), edge("2", "x", "y")].into();
+        // g -> x (container to its descendant) is no link; x -> y is a link of h.
+        assert!(check_tree_areas(&graph).is_ok());
+        graph.edges.push(edge("3", "y", "x"));
+        let err = check_tree_areas(&graph).unwrap_err();
+        assert!(err.contains("parallel") && err.contains(" h "), "{err}");
+        // Endpoints in different children of g: the link belongs to g, between h and z.
+        graph.edges = vec![edge("1", "x", "z"), edge("2", "z", "y")].into();
+        let err = check_tree_areas(&graph).unwrap_err();
+        assert!(err.contains("parallel") && err.contains(" g "), "{err}");
+        // A chain of 20 000 nested containers.
+        graph.nodes = (0..20_000)
+            .map(|i| {
+                node(
+                    &format!("n{i}"),
+                    (i > 0).then(|| format!("n{}", i - 1)).as_deref(),
+                )
+            })
+            .collect::<Vec<_>>()
+            .into();
+        graph.edges = (1..20_000)
+            .map(|i| edge(&format!("e{i}"), &format!("n{}", i - 1), &format!("n{i}")))
+            .collect::<Vec<_>>()
+            .into();
+        assert!(check_tree_areas(&graph).is_ok());
     }
 
     /// A tree root composes a complete, valid drawing, for every direction the tree can take.
