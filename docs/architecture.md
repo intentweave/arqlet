@@ -481,7 +481,8 @@ unshared figure (`heap_bytes_unshared`, as `heap_estimate`), since `structureInd
 
 What is left, in the order of the estimated gain, each to be measured before it is built:
 
-1. **Id interning and prefix sharing (about -92 % of one copy).** A node or edge is 104 bytes of struct and about 300 bytes of
+1. **Id interning and prefix sharing (about -92 % of one copy; built behind `graphForm: "compact"`, PR 5 of ADR 0048: the compact
+   base serves `memory` only, 371 to 37 B per element measured, `benchmarks/results/graph-form-20261215.md`).** A node or edge is 104 bytes of struct and about 300 bytes of
    strings, because `parentId`, `source` and `target` are copies of the ids they name (75.8 + 14.9 MiB of 173.9 MiB). The design:
    an interned table of node ids in one arena (the path of a node is its parent's path plus a segment: `<source>::<type>:<path>`
    shares the head and the parent's path), `u32` positions for `parent`, `source` and `target`, `u8` kinds from a table of at most

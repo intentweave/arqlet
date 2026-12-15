@@ -26,6 +26,7 @@ mod fields;
 pub mod filter;
 pub mod find;
 pub mod frame;
+pub mod graph_form;
 pub mod guard;
 pub mod hierarchy;
 pub mod history;
@@ -6648,7 +6649,9 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
         }
         return estimate::estimate_response(input);
     }
-    if let Err(error) = protocol::refuse_deferred_import(input) {
+    if let Err(error) =
+        protocol::refuse_deferred_import(input).and_then(|()| protocol::refuse_graph_form(input))
+    {
         return protocol::Response::Error(error).to_json();
     }
     match protocol::Request::from_json_delivered_with(input, strip_timings) {
@@ -7128,6 +7131,7 @@ mod tests {
             partial: None,
             structure: None,
             separate_cache: None,
+            compact_whole: None,
             source_digest: None,
             geometry_issues: Vec::new(),
             resolved_ports: Vec::new(),

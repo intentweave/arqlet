@@ -34,6 +34,8 @@ path = "tests/lens_close_heap.rs"
 benchmark-timings = ["arqlet-layout/benchmark-timings"]
 # The operation `query` (ADR 0021, M5b; provisional). Off by default; the query crates are published as provisional.
 query = ["dep:arqlet-query-json"]
+# Tests only (#605): `ARQLET_GRAPH_FORM=compact` makes `compact` the form of a session whose import names none. Off by default.
+graph-form-env = []
 
 [dependencies]
 arqlet-model = { workspace = true }
