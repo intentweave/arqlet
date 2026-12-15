@@ -25,6 +25,7 @@ pub mod execution;
 mod fields;
 pub mod filter;
 pub mod find;
+mod focus;
 pub mod frame;
 pub mod graph_form;
 pub mod guard;
@@ -1544,6 +1545,14 @@ pub fn import_graph_counted(
     options: &LayoutOptions,
 ) -> Result<(Snapshot, arqlet_layout::SearchCounters), String> {
     let open = take_open_edges(&mut graph, options);
+    let mut focused;
+    let options = if options.focus_set.is_empty() {
+        options
+    } else {
+        focused = options.clone();
+        focus::apply(&graph, None, None, &mut focused)?;
+        &focused
+    };
     let (mut snapshot, counters) = layout_prepared(prepare_import(graph, limit, options)?)?;
     snapshot.open_edges = open;
     Ok((snapshot, counters))
@@ -3265,6 +3274,7 @@ fn local_toggle_auto_attempts(canonical: &Graph, view: &Graph, options: &LayoutO
         || options.hub_refs.is_some()
         || options.bundling != arqlet_model::Bundling::None
         || !options.pins.is_empty()
+        || !options.focus_places.is_empty()
         || options.fixed_blocks
     {
         return false;
@@ -3711,6 +3721,8 @@ fn recompute_source(snapshot: &Snapshot, source: Graph) -> Result<Snapshot, Stri
         snapshot.options.clone()
     };
     options.config_id = None;
+    // Provisional (#843): an edit of the source (direction, strategy, routing) changes the layout: the focus set is placed afresh.
+    focus::apply(&graph, Some(&source), None, &mut options)?;
     let mut result = arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?;
     result.source_graph = Some(source.into());
     result.collapsed_ids = collapsed.into_iter().collect();
@@ -4235,6 +4247,11 @@ pub fn configure_snapshot(
         if key == "preset" {
             continue;
         }
+        // Provisional (#843): `focusSet: null` (or `[]`) clears the set.
+        if key == "focusSet" && value.is_null() {
+            merged[key] = serde_json::json!([]);
+            continue;
+        }
         if key == "containerSizing" {
             // Per container (ADR 0010): an entry replaces that container's size, null removes it, and the others stay.
             let entries = value
@@ -4280,6 +4297,17 @@ pub fn configure_snapshot(
             .unwrap_or(&snapshot.graph)
             .memberships,
     );
+    // Provisional (#843): the places of a focus set follow the set and every change of the layout options.
+    if options.focus_set != snapshot.options.focus_set
+        || (!options.focus_set.is_empty() && focus::layout_changed(&snapshot.options, &options))
+    {
+        focus::apply(
+            &snapshot.graph,
+            snapshot.source_graph.as_deref(),
+            Some(snapshot),
+            &mut options,
+        )?;
+    }
     validate_pins(&snapshot.graph, &options.pins)?;
     validate_order_hints(&snapshot.graph, &options.order_hints)?;
     validate_layer_hints(&snapshot.graph, &options.layer_hints)?;
@@ -6979,6 +7007,17 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
             Ok(v) => lens_render::lens_response(&v).to_string(),
             Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
         };
+    }
+    // Provisional (#843): a `configure` that keeps the places (`start`), for a focus set that grows.
+    if input.contains("\"focusSet\"")
+        && input.contains("\"start\"")
+        && protocol::peek_op_early(input).as_deref() == Some("configure")
+    {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(input) {
+            if v["options"].get("focusSet").is_some() {
+                return focus::response(&v).to_string();
+            }
+        }
     }
     // Provisional (#727): a `toggle` that keeps the places (`start`) or sets many containers (`containers`).
     if (input.contains("\"start\"") || input.contains("\"containers\""))

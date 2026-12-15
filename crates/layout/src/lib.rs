@@ -540,6 +540,19 @@ fn compute_finished(
     lay: impl Fn(&LayoutOptions) -> Result<(Snapshot, SearchCounters), String>,
 ) -> Result<(Snapshot, SearchCounters), String> {
     let started = stage_timer_start();
+    // Provisional (#843): the places of a focus set are pins for this layout only; the snapshot keeps the host's `pins`.
+    if !options.focus_places.is_empty() {
+        let mut pinned = options.clone();
+        for (id, at) in &options.focus_places {
+            pinned.pins.entry(id.clone()).or_insert_with(|| at.clone());
+        }
+        pinned.focus_places.clear();
+        return compute_finished(&pinned, lay).map(|(mut s, stages)| {
+            s.options.pins = options.pins.clone();
+            s.options.focus_places = options.focus_places.clone();
+            (s, stages)
+        });
+    }
     let mut result = lay(options);
     // The completion found the lane orders cyclic and stopped at once (#152): the same as the fallback below.
     let cyclic = matches!(&result, Err(message) if message == SHARED_TRACKS_CYCLIC);

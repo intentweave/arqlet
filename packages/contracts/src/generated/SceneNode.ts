@@ -11,6 +11,10 @@ export type SceneNode = {
  */
 bounds: Rect, container: boolean, aggregate: boolean, collapsed: boolean, invalid: boolean,
 /**
+ * Provisional (#843): a focus set is given (`focusSet`) and this node is not in it; the host draws the fade. Omitted otherwise.
+ */
+faded?: boolean,
+/**
  * The rows of the node's content, top to bottom (empty for a node without rows).
  */
 rows?: Array<SceneRow>,
