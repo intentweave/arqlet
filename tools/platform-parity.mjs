@@ -1487,12 +1487,12 @@ let graphFormDiffer = 0;
   const anchor = base.nodes[0].id;
   const open = form => ({op: 'import', graph: base, limit: 8, layout: 'defer', scene: false, ...(form ? {graphForm: form} : {})});
   const query = {op: 'query', query: 'MATCH (n) RETURN n.kind, count(*) ORDER BY n.kind'};
+  const served = [query, {op: 'find', query: base.nodes[0].label ?? anchor, scene: false}, {op: 'neighbourhood', nodeId: anchor, hops: 2, scene: false}, {op: 'details', nodeId: anchor, scene: false}];
   const script = [
     open('compact'),
-    // PR 6: `query` is served on the compact base, in place, and gives what a flat session gives.
-    query,
+    // PR 6: `query`, `find`, `neighbourhood` and `details` are served on the compact base and give what a flat session gives.
+    ...served,
     {op: 'scene'},
-    {op: 'details', nodeId: anchor, scene: false},
     {op: 'patch', patch: {removeNodes: [anchor]}, expectedRevision: 0},
     {op: 'export'},
     open(),
@@ -1512,11 +1512,14 @@ let graphFormDiffer = 0;
   }
   const flat = wasmText.open();
   const flatImport = wasmText.session(flat, JSON.stringify(open()));
-  const flatQuery = wasmText.session(flat, JSON.stringify(query));
+  const flatServed = served.map(r => wasmText.session(flat, JSON.stringify(r)));
   wasmText.close(flat);
-  const refusals = [2, 3, 4, 5].map(i => JSON.parse(wasmAnswers[i]));
-  if (wasmAnswers[1] !== flatQuery || JSON.parse(flatQuery).ok !== true) { graphFormDiffer++; console.error('graph form: the query on the compact session differs from the flat one'); }
-  if (wasmAnswers[0] !== flatImport || !refusals.every((a, i) => a.ok === false && a.error === 'graphForm' && a.op === script[i + 2].op)) { graphFormDiffer++; console.error('graph form: the compact import differs from the flat one, or an operation was not refused as expected'); }
+  const first = served.length + 1;
+  const refusals = [0, 1, 2].map(i => JSON.parse(wasmAnswers[first + i]));
+  served.forEach((r, i) => {
+    if (wasmAnswers[i + 1] !== flatServed[i] || JSON.parse(flatServed[i]).ok !== true) { graphFormDiffer++; console.error(`graph form: ${r.op} on the compact session differs from the flat one`); }
+  });
+  if (wasmAnswers[0] !== flatImport || !refusals.every((a, i) => a.ok === false && a.error === 'graphForm' && a.op === script[first + i].op)) { graphFormDiffer++; console.error('graph form: the compact import differs from the flat one, or an operation was not refused as expected'); }
   script.forEach((r, i) => {
     if (binary[i] !== wasmAnswers[i]) { graphFormDiffer++; console.error(`graph form: native command and WASM differ: ${r.op} #${i}`); }
     if (node && viaNode[i] !== wasmAnswers[i]) { graphFormDiffer++; console.error(`graph form: native Node module and WASM differ: ${r.op} #${i}`); }

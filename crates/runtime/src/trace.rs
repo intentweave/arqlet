@@ -203,8 +203,23 @@ pub(crate) fn shared_ready(snapshot: &Snapshot, cache: &crate::query::QueryCache
 /// Whether a read of this snapshot may answer from the session's structures (see `kept_reads`), as far as the snapshot alone
 /// says: the graph has no buses given as data, and the options can be read (`reads::options_readable`).
 pub(crate) fn reads_apply(snapshot: &Snapshot) -> bool {
-    crate::reads::options_readable(&snapshot.options)
-        && !arqlet_layout::has_bus_nodes(snapshot.whole_ref().buses())
+    let buses = match snapshot.compact_whole.as_deref() {
+        Some(compact) => compact.rest().buses.as_slice(),
+        None => snapshot.whole_ref().buses(),
+    };
+    crate::reads::options_readable(&snapshot.options) && !arqlet_layout::has_bus_nodes(buses)
+}
+
+/// Provisional (#605, PR 6): whether a read of a snapshot that holds the compact base can be answered at all: from the structures the
+/// cache keeps over the columns. A read that would take the whole-graph path (buses given as data, a grouping priority, properties
+/// loaded on demand, two nodes with one id) has no flat graph to read, and is refused as every operation the base does not serve.
+pub(crate) fn compact_serves(
+    snapshot: &Snapshot,
+    cache: &mut crate::query::QueryCache,
+    whole_path: bool,
+) -> bool {
+    snapshot.compact_whole.is_none()
+        || (!whole_path && reads_apply(snapshot) && cache.reads(snapshot).is_some())
 }
 
 /// Provisional: how the current view shows the source graph: the visible box of every node (itself, or the outermost
@@ -488,7 +503,7 @@ impl<'a> ViewMap<'a> {
         let mut stack = vec![root];
         while let Some(v) = stack.pop() {
             for &c in reads.view_children(v) {
-                if collapsed || through_visible || !self.visible.contains(reads.view_id(c)) {
+                if collapsed || through_visible || !self.visible.contains(&*reads.view_id(c)) {
                     found.push(c);
                     stack.push(c);
                 }
@@ -501,9 +516,12 @@ impl<'a> ViewMap<'a> {
     }
 
     /// The parent of a node of the view's structure.
-    pub(crate) fn parent_of(&self, id: &str) -> Option<&str> {
+    pub(crate) fn parent_of(&self, id: &str) -> Option<std::borrow::Cow<'_, str>> {
         match &self.parent {
-            Parents::Map(m) => m.get(id).and_then(|p| p.as_deref()),
+            Parents::Map(m) => m
+                .get(id)
+                .and_then(|p| p.as_deref())
+                .map(std::borrow::Cow::Borrowed),
             Parents::Kept(r) => r.parent_id_of(id),
         }
     }
@@ -511,32 +529,38 @@ impl<'a> ViewMap<'a> {
     /// The visible box that shows node `id`: the outermost visible node on its way up, a collapsed one first; `None` when
     /// the view shows none of them.
     pub(crate) fn owner(&self, id: &str) -> Option<String> {
-        let mut shown = None;
+        let mut shown: Option<std::borrow::Cow<'_, str>> = None;
         for node in self.up(id) {
-            if self.visible.contains(node) {
+            if self.visible.contains(&*node) {
                 // The outermost visible one: a node inside an expanded container is visible as itself.
-                shown.get_or_insert(node);
-                if self.collapsed.contains(node) {
+                if self.collapsed.contains(&*node) {
+                    shown = Some(node);
+                } else if shown.is_none() {
                     shown = Some(node);
                 }
             }
         }
-        shown.map(String::from)
+        shown.map(std::borrow::Cow::into_owned)
     }
 
     /// `id` and the nodes above it, innermost first. Bounded by the number of nodes, so that a `parent_id` cycle in a snapshot that
     /// was loaded without validation ends (#364) instead of looping.
-    pub(crate) fn up<'s>(&'s self, id: &'s str) -> impl Iterator<Item = &'s str> + 's {
+    pub(crate) fn up<'s>(
+        &'s self,
+        id: &'s str,
+    ) -> impl Iterator<Item = std::borrow::Cow<'s, str>> + 's {
         let bound = match &self.parent {
             Parents::Map(m) => m.len(),
             Parents::Kept(r) => r.graph.node_count(),
         };
-        let mut at = Some(id);
+        let mut at = Some(std::borrow::Cow::Borrowed(id));
         let mut taken = 0usize;
         std::iter::from_fn(move || {
-            let node = at.filter(|_| taken <= bound)?;
+            let node = at.take().filter(|_| taken <= bound)?;
             taken += 1;
-            at = self.parent_of(node);
+            at = self
+                .parent_of(&node)
+                .map(|p| std::borrow::Cow::Owned(p.into_owned()));
             Some(node)
         })
     }
@@ -553,12 +577,15 @@ impl<'a> ViewMap<'a> {
         }
         let (s, t) = match &self.ends {
             Ends::Map(m) => match m.get(edge)? {
-                (s, Some(t)) => (s.as_str(), t.as_str()),
+                (s, Some(t)) => (
+                    std::borrow::Cow::Borrowed(s.as_str()),
+                    std::borrow::Cow::Borrowed(t.as_str()),
+                ),
                 _ => return None,
             },
             Ends::Kept(r) => r.edge_ends(edge)?,
         };
-        let (a, b) = (self.owner(s)?, self.owner(t)?);
+        let (a, b) = (self.owner(&s)?, self.owner(&t)?);
         if a == b {
             return None;
         }
@@ -573,7 +600,7 @@ impl<'a> ViewMap<'a> {
         // children of the lowest common container: the line that carries this edge joins those, not the boxes that show its
         // ends (as the view's `lift_edges` and `project_merged_indexed` do).
         let (a, b) = {
-            let (pa, pb): (Vec<&str>, Vec<&str>) = (
+            let (pa, pb): (Vec<std::borrow::Cow<str>>, Vec<std::borrow::Cow<str>>) = (
                 self.up(&a).collect::<Vec<_>>().into_iter().rev().collect(),
                 self.up(&b).collect::<Vec<_>>().into_iter().rev().collect(),
             );
@@ -639,7 +666,7 @@ pub(crate) fn on_view_with(
     let mut queue = VecDeque::new();
     for node in &nodes {
         for n in map.up(node) {
-            if visible.contains(n) && !distance.contains_key(n) {
+            if visible.contains(&*n) && !distance.contains_key(&*n) {
                 distance.insert(n.to_string(), 0);
                 queue.push_back(n.to_string());
             }
@@ -696,6 +723,9 @@ pub fn neighbourhood_cached(
     v: &Value,
     cache: &mut crate::query::QueryCache,
 ) -> Result<Value, String> {
+    if !compact_serves(snapshot, cache, false) {
+        return Ok(crate::graph_form::refusal(Some("neighbourhood")));
+    }
     neighbourhood_answer_with(snapshot, v, Some(CacheRef::Mut(cache)))
         .and_then(|answer| answered(&answer))
 }

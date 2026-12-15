@@ -1,7 +1,7 @@
 # ADR 0048: Id interning for the memory of a structure-only session
 
 Date: 2026-12-12.
-Status: proposed; stage 1 (the representation and its builder) is built, and stage 2 is under way: the read API (PRs 1 to 4b) and, since PR 5, the option `graphForm` with a compact base in the structure-only session (it serves `memory` and, since PR 6 slice 1, `query` in place; writes and the other reads wait for the delta). Provisional throughout.
+Status: proposed; stage 1 (the representation and its builder) is built, and stage 2 is under way: the read API (PRs 1 to 4b) and, since PR 5, the option `graphForm` with a compact base in the structure-only session (it serves `memory`, `query`, `find`, `neighbourhood` and `details` in place; writes and the other reads wait for the delta). Provisional throughout.
 Issue [#605](https://github.com/intentweave/arqlet/issues/605) (milestone 0.17), lever 3 of [#583](https://github.com/intentweave/arqlet/issues/583).
 Related: [ADR 0046](0046-binary-graph-and-snapshot-format.md) (the file columns), [ADR 0041](0041-revisions-as-versions.md) addendum
 (chunks, `SourceGraph::from_arc`), `docs/architecture.md` section "Memory of a structure-only session".
@@ -226,7 +226,14 @@ later minor version of the format may add a front-coded section; until then the 
       `details`, `trace` read the whole graph as `&Node` borrowed from a flat or chunked list (`GraphRef`, `Whole`, `Reads`, `ViewMap`,
       `navigable`), which a compact list cannot lend (it decodes); they need `Whole::Compact` with owned node references, or a
       redesign of `Reads` over ids. `exportRows` and `diffRows` are refused on any bounded session by `diff::bounded_reason` already
-      (a compact session is always bounded), `export` needs the flat whole graph. Slice 2 (writes through a delta) is not started.
+      (a compact session is always bounded), `export` needs the flat whole graph.
+      **(PR 6, reads, built, provisional)** The session now keeps the index over the columns (the same `ModelIndex`, `u32` and CSR, no id
+      copy: no smaller form exists to build) beside the tree and the view's structure, lazily on the first read as the flat one is, and
+      `find`, `neighbourhood` and `details` run on `Reads` over `ReadGraph` (owned `Node` and `Edge` per access for the columns, `&Node`
+      for the flat lists), answers equal to the flat ones (parametrised tests, parity). Measured: after the reads 55.5 MB against 246.5 MB
+      flat (the kept index +34 MB, as large as the flat one); an index-bound request about 1.3 times a flat one, a scan 3 to 8 times
+      (decoding). Refused still: `trace` and the reads that take the whole-graph path (grouping priority, properties loaded on demand,
+      buses as data, repeated node ids). Slice 3 (writes through a delta) is not started.
    6. Delta, compaction and the binary load (section 6).
    Rest of stage 2: `GraphRead` returns values; `ChunkedVec` of compact chunks with stable keys; `SourceGraph` holds them; `flat()` and `restrict` read them.
    Needs the fingerprints, the parity and the full test suite; touches the files other open work edits (`engine_session.rs`, `scope/*`).
