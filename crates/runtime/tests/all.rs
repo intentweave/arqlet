@@ -153,6 +153,8 @@ mod lens_carry;
 mod lens_expression;
 #[path = "lens_fields.rs"]
 mod lens_fields;
+#[path = "lens_query.rs"]
+mod lens_query;
 #[path = "lens_render.rs"]
 mod lens_render;
 #[path = "lens_renderings.rs"]
@@ -203,8 +205,12 @@ mod open_ends;
 mod open_ends_edge_types;
 #[path = "option_defaults.rs"]
 mod option_defaults;
+#[path = "organic_fallback.rs"]
+mod organic_fallback;
 #[path = "organic_forces.rs"]
 mod organic_forces;
+#[path = "organic_repair.rs"]
+mod organic_repair;
 #[path = "overlaps.rs"]
 mod overlaps;
 #[path = "overlay_scene.rs"]

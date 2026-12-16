@@ -28,9 +28,9 @@ const SLOW = {op: 'query', query: 'MATCH (a)-[*1..4]-(b) RETURN count(b) AS n', 
 
 test('a write does not wait for a slow read sent before it, and the read answers at its revision', {skip}, async () => {
   const engine = loadNativeEngine();
-  const serial = await open(engine, 20000);
+  const serial = await open(engine, 8000);
   const expected = await serial.text(JSON.stringify(SLOW));
-  const session = await open(engine, 20000);
+  const session = await open(engine, 8000);
   let readDone = false;
   const read = session.text(JSON.stringify(SLOW)).then(a => { readDone = true; return a; });
   const written = await session.run(write);
@@ -56,7 +56,7 @@ test('a read sent after the write sees it, and one pinned to a superseded revisi
 
 test('revisions held by readers stay within the revision budget and are counted in memory', {skip}, async () => {
   const engine = loadNativeEngine();
-  const session = await open(engine, 20000);
+  const session = await open(engine, 8000);
   const base = (await session.run({op: 'memory'})).heapBytes;
   const held = Array.from({length: 4}, () => session.text(JSON.stringify(SLOW)));
   for (let i = 0; i < 6; i++) {
@@ -93,4 +93,32 @@ test('with a revision budget a read naming a kept revision is answered from it, 
   assert.ok((await session.run({...write, patch: {nodes: [{id: 'extra2', kind: 'service', label: 'E'}], edges: []}})).ok);
   assert.equal(await named, serial, 'answered from the kept revision, byte for byte');
   assert.equal(await session.text(ask), serial, 'still, after the writes');
+});
+
+test('stress: reads (pinned or not, some cancelled) mixed with writes always settle', {skip, timeout: 60000}, async () => {
+  const engine = loadNativeEngine();
+  const session = await open(engine, 300);
+  const kinds = [
+    {op: 'exportRows', limit: 20},
+    {op: 'neighbourhood', nodeId: 'n1', hops: 1, direction: 'both'},
+    {op: 'neighbourhood', nodeId: 'n1', hops: 1, direction: 'both', timings: true},
+    {op: 'query', query: 'MATCH (a)-[:calls]->(b) RETURN count(b) AS n'},
+  ];
+  const pending = [];
+  for (let i = 0; i < 150; i++) {
+    const ask = JSON.stringify(kinds[i % kinds.length]);
+    if (i % 7 === 0) {
+      const abort = new AbortController();
+      pending.push(session.text(ask, {signal: abort.signal}));
+      abort.abort();
+    } else {
+      pending.push(session.text(ask));
+    }
+    if (i % 3 === 0) {
+      const patch = {nodes: [{id: `s${i}`, kind: 'service', label: 'S'}], edges: [{id: `se${i}`, kind: 'calls', source: 'n1', target: `s${i}`}]};
+      assert.ok((await session.run({...write, patch})).ok);
+    }
+  }
+  await Promise.all(pending);
+  assert.ok((await session.run({op: 'exportRows', limit: 10})).ok);
 });

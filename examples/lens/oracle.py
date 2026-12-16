@@ -16,6 +16,11 @@ Reading of the definition (ADR 0049 addendum A3, A9, A14):
   `{"by": {"relation": r, "container": "source" | "target"}}`: the node at the `container` end of the member's edges of kind r, ordered
   by id; that node is the group (id = node id, label = its label). A member without a value in a step is in the group `none:<step>`,
   labelled "No group".
+- `{"by": "query", "query": Q}` (#753): the rows of Q (columns `member`, a node, and `group`, a string or a node) in the result order of Q.
+  The oracle does not run Q: `QUERIES` states the rows of each query text that `CASES` uses, computed in Python from the kept graph (the
+  nodes the filter keeps and the edges between them whose kind it keeps). A string group is the group `query:<string>` labelled with the
+  string; a node group is that node (id = node id, label = its label, as for a relation). A member's values are its rows in order, a
+  repeated group once, so the first row is the primary place and the later rows give references. A member without a row is in `none:<step>`.
 - A member's places are the product of its values per step (first step slowest). The group of a place is the path of the ids joined by
   "/" (a top-level group is its id, a nested one `parent/id`). The first place is the primary (the member's own box); every other
   place is a leaf reference `ref:<group id>:<member id>` (`\\` and `:` escaped by `\\`) in that group.
@@ -37,6 +42,11 @@ LAYERED = {"strategy": "layered", "as": "containers"}
 LANES = {"strategy": "layered", "as": "lanes"}
 BY_WORKPLACE = {"by": {"relation": "worksAt", "container": "target"}}
 BY_AWARD = {"by": {"relation": "award", "container": "target"}}
+# #753: the queries of the lenses below; their rows are stated in `QUERIES`
+Q_NAMES = "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.label AS group ORDER BY p.id, o.id"
+Q_NAMES_DESC = "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.label AS group ORDER BY p.id, o.id DESC"
+Q_PROPS = "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.name AS group ORDER BY p.id, o.id"
+Q_NODES = "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o AS group ORDER BY p.id, o.id"
 
 PACK = {"strategy": "pack"}
 OVERVIEW = {"strategy": "overview"}
@@ -81,6 +91,44 @@ CASES = {
     "overviewBusPerGroup": {"grouping": [BY_WORKPLACE], "render": {**BUS, "strategy": "organic", "members": "perGroup"}},
     "overviewBusByEmployee": {"grouping": [{"by": {"relation": "worksAt", "container": "source"}}], "render": {**BUS, "strategy": "organic"}},
     "busByEmployee": {"grouping": [{"by": {"relation": "worksAt", "container": "source"}}], "render": BUS},
+    # #753: groups by the rows of a query: string groups (the first row is the primary place), the same in the other order, node groups
+    # (the same groups as byInstitution), and nested with a grouping by kind
+    "queryByWorkplaceName": {"grouping": [{"by": "query", "query": Q_NAMES}], "render": LAYERED},
+    "queryByWorkplaceNameDesc": {"grouping": [{"by": "query", "query": Q_NAMES_DESC}], "render": LAYERED},
+    "queryByWorkplaceNode": {"grouping": [{"by": "query", "query": Q_NODES}], "filter": {"nodeKinds": ["award"]}, "render": LAYERED},
+    # the group is a property of the content the request brings (`content`, as the operation query reads it)
+    "queryByWorkplaceProperty": {"grouping": [{"by": "query", "query": Q_PROPS}], "render": LAYERED},
+    "queryThenKind": {"grouping": [{"by": "query", "query": Q_NAMES}, {"by": "kind"}], "filter": {"nodeKinds": ["award"]}, "render": LAYERED},
+}
+
+
+# the content of queryByWorkplaceProperty: the property name of the institutions (the odd one has none: its rows are no rows of a string group)
+CASE_CONTENT = {
+    "queryByWorkplaceProperty": {"nodes": {"i1": {"name": "Acme"}, "i2": {"name": "Beta"}, "inst/3:b\\c": {"name": "Odd"}}},
+}
+
+
+def worksat_rows(nodes, edges, descending, as_node):
+    """The rows of Q_NAMES, Q_NAMES_DESC and Q_NODES: one per worksAt edge, by the person's id, then the institution's id."""
+    rows = sorted((e["source"], e["target"]) for e in edges if e["kind"] == "worksAt")
+    rows.sort(key=lambda r: r[0])  # stable: the institution order within a person stays ascending
+    if descending:
+        by_person = {}
+        for p, o in rows:
+            by_person.setdefault(p, []).append(o)
+        rows = [(p, o) for p in sorted(by_person) for o in sorted(by_person[p], reverse=True)]
+    return [(m, ("node", g) if as_node else ("str", nodes[g]["label"])) for m, g in rows]
+
+
+# the rows of each query text that CASES uses: (kept nodes by id, kept edges) -> [(member id, ("str", s) | ("node", id))]
+QUERIES = {
+    Q_NAMES: lambda nodes, edges: worksat_rows(nodes, edges, False, False),
+    Q_NAMES_DESC: lambda nodes, edges: worksat_rows(nodes, edges, True, False),
+    Q_PROPS: lambda nodes, edges: [
+        (m, ("str", CASE_CONTENT["queryByWorkplaceProperty"]["nodes"][g[1]]["name"]))
+        for m, g in worksat_rows(nodes, edges, False, True)
+    ],
+    Q_NODES: lambda nodes, edges: worksat_rows(nodes, edges, False, True),
 }
 
 # step 3 (#803), buses in a layered lens, over the vehicle graph: an explicit bus (b1 to b3 into the gateway) and a 1 to N net (the
@@ -138,12 +186,22 @@ def resolve(graph, lens):
     edges = [e for e in graph["edges"] if e.get("target") in nodes and e["source"] in nodes]
     unresolved = [e for e in graph["edges"] if e not in edges]
     steps = lens.get("grouping", [])
-    relations = {s["by"]["relation"] for s in steps if s["by"] != "kind"}
+    relations = {s["by"]["relation"] for s in steps if isinstance(s["by"], dict)}
+    # the query layer sees the kept nodes and the edges between them whose kind is kept
+    seen_nodes = {i: nodes[i] for i in kept}
+    seen_edges = [e for e in edges if e["source"] in kept and e["target"] in kept and e["kind"] not in dropped_edges]
 
     def values(member, step):
         by = step["by"]
         if by == "kind":
             return [(f"kind:{nodes[member]['kind']}", nodes[member]["kind"], None)]
+        if by == "query":
+            out = []
+            for m, (form, g) in QUERIES[step["query"]](seen_nodes, seen_edges):
+                value = (f"query:{g}", g, None) if form == "str" else (g, nodes[g]["label"], g)
+                if m == member and not (form == "node" and g == member) and value not in out:
+                    out.append(value)
+            return out
         near, far = ("source", "target") if by["container"] == "target" else ("target", "source")
         ends = sorted({e[far] for e in edges if e["kind"] == by["relation"] and e[near] == member and e["source"] != e["target"]})
         return [(i, nodes[i]["label"], i) for i in ends]
@@ -153,7 +211,7 @@ def resolve(graph, lens):
     for step in steps:
         if step["by"] != "kind":
             for member in kept:
-                group_nodes.update(i for i, _, _ in values(member, step))
+                group_nodes.update(i for i, _, of in values(member, step) if of)
     members = sorted(kept - group_nodes)
     # nothing is dropped silently: what the lens leaves out is counted by reason (the answer's `dropped`)
     dropped = {"nodes": collections.Counter(), "edges": collections.Counter()}
@@ -406,6 +464,8 @@ def expected():
                 str(n): collapse(groups, places, references, drawn, {g for g in groups if level(groups, g) == n})
                 for n in DEPTHS.get(name, [])
             }
+    for name, content in CASE_CONTENT.items():
+        out[name]["content"] = content
     vehicle = json.load(open(VEHICLE))
     for name, lens in VEHICLE_CASES.items():
         members, groups, places, references, drawn, dropped = resolve(vehicle, lens)

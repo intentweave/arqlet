@@ -9,7 +9,7 @@ use arqlet_model::math::PortableMath;
 use arqlet_model::outline::{within, Outline};
 use arqlet_model::{
     container_extent, AxisSize, GeometryIssue, Graph, LayoutOptions, Mode, NodeShape, NodeSize,
-    Rect,
+    OrganicFallback, Rect,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -821,6 +821,8 @@ const SCAN_BUDGET: usize = 200_000;
 /// The budget when the layout is force-directed: every step of a drag recomputes, so a step may spend little on the repair and
 /// report what remains; the next step goes on from there.
 const FORCE_SCAN_BUDGET: usize = 15_000;
+/// Provisional (`organicFallback`): the budget of the first attempt.
+const FALLBACK_SCAN_BUDGET: usize = 100_000;
 
 /// The budget of a local repair (a step of a drag): a few thousand scans keep a step quick.
 const LOCAL_SCAN_BUDGET: usize = 1_500;
@@ -1838,6 +1840,11 @@ impl Memo {
         }
     }
 
+    /// Whether the repairs of this layout used the whole scan budget of a full repair.
+    pub(crate) fn exhausted(&self, options: &LayoutOptions) -> bool {
+        self.scans.get() >= scan_budget(options, self.effort, Lines::All)
+    }
+
     /// `grow` lets a container follow its content (see `repair_areas`); the last round of a re-arranging passes `false`.
     pub(crate) fn run(
         &mut self,
@@ -2177,6 +2184,32 @@ enum Lines {
 /// cleared the rest: what it does not clear is left to the detours.
 const NESTED_SCAN_BUDGET: usize = MODERATE_SCAN_BUDGET;
 
+/// The scans a repair of this effort may make (`Memo::exhausted` asks whether they were used).
+fn scan_budget(options: &LayoutOptions, effort: Effort, lines: Lines) -> usize {
+    if lines == Lines::Bounded && effort != Effort::Local {
+        NESTED_SCAN_BUDGET
+    } else if effort == Effort::Local {
+        LOCAL_SCAN_BUDGET
+    } else if effort == Effort::Moderate {
+        MODERATE_SCAN_BUDGET
+    } else if options.scalable_stress {
+        // Experimental (scalable organic placement): the force refinement pushes nodes off edges already, and every
+        // trial costs in proportion to the conflicts that remain; the moderate budget took twice the time for the same
+        // result at 500 to 2000 children (benchmarks/results/organic-scalable-20261109.md).
+        LOCAL_SCAN_BUDGET
+    } else if options.force_directed {
+        FORCE_SCAN_BUDGET
+    } else if options.organic_fallback == OrganicFallback::ScalableStress {
+        // `organicFallback`: the fallback replaces the drawing, so the first attempt need not spend the full budget. The
+        // views that stay within their repair used at most 83,540 scans (organic-300, of 76 organic views); the ones that
+        // exhaust the full budget stop at 200,000 (benchmarks/results/organic-722-cba-20261216.md). A force-directed
+        // layout keeps its own, smaller budget. A view that cannot fall back runs without the option.
+        FALLBACK_SCAN_BUDGET
+    } else {
+        SCAN_BUDGET
+    }
+}
+
 /// One repair of the organic areas on the current boxes (see `repair_areas`).
 fn repair_once(
     graph: &Graph,
@@ -2423,22 +2456,7 @@ fn repair_once(
         port_resolution_nanos,
         // The nested lines have a budget of their own, but no more than the effort allows: a step of a drag repairs locally
         // (the nested budget made every drag step on mixed-large take 0.8 s).
-        budget: if lines == Lines::Bounded && effort != Effort::Local {
-            NESTED_SCAN_BUDGET
-        } else if effort == Effort::Local {
-            LOCAL_SCAN_BUDGET
-        } else if effort == Effort::Moderate {
-            MODERATE_SCAN_BUDGET
-        } else if options.scalable_stress {
-            // Experimental (scalable organic placement): the force refinement pushes nodes off edges already, and every
-            // trial costs in proportion to the conflicts that remain; the moderate budget took twice the time for the same
-            // result at 500 to 2000 children (benchmarks/results/organic-scalable-20261109.md).
-            LOCAL_SCAN_BUDGET
-        } else if options.force_directed {
-            FORCE_SCAN_BUDGET
-        } else {
-            SCAN_BUDGET
-        },
+        budget: scan_budget(options, effort, lines),
     };
     let start: Vec<(f64, f64)> = ids
         .iter()
@@ -2471,6 +2489,10 @@ fn repair_once(
     if effort == Effort::Local && options.force_directed {
         return search.issues(&found);
     }
+    // Provisional (`organicRepair: false`): the placement stands; the overlaps and the lines over nodes it leaves are reported.
+    if !options.organic_repair {
+        return search.issues(&found);
+    }
     let settled = if options.vpsc_overlap_removal {
         settle_with_constraints(&search, &geometry, start.clone(), true, gap)
     } else {
@@ -2500,6 +2522,26 @@ fn repair_once(
 mod tests {
     use super::*;
     use crate::ports::facing_sides;
+
+    #[test]
+    fn the_fallback_budget_is_only_for_a_first_attempt_that_is_not_force_directed() {
+        let fallback = LayoutOptions {
+            organic_fallback: OrganicFallback::ScalableStress,
+            ..LayoutOptions::default()
+        };
+        let full = |o: &LayoutOptions| scan_budget(o, Effort::Full, Lines::All);
+        assert_eq!(full(&LayoutOptions::default()), SCAN_BUDGET);
+        assert_eq!(full(&fallback), FALLBACK_SCAN_BUDGET);
+        let directed = LayoutOptions {
+            force_directed: true,
+            ..fallback.clone()
+        };
+        assert_eq!(full(&directed), FORCE_SCAN_BUDGET);
+        assert_eq!(
+            scan_budget(&fallback, Effort::Local, Lines::All),
+            LOCAL_SCAN_BUDGET
+        );
+    }
     use arqlet_model::PortSide;
 
     /// A small geometry for the search tests: straight edges between centres, with the port rule of the layout (a rectangle's

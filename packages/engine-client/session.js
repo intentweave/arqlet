@@ -8,6 +8,14 @@
 
 import {columnsOfScene} from './columns.js';
 
+// Request ids count per wrapper, and every wrapper reads all messages of its worker: two wrappers on one worker would take
+// each other's answers for their own (#881). The second is refused.
+const claimedWorkers = new WeakSet();
+function claimWorker(worker) {
+  if (claimedWorkers.has(worker)) throw Error('This worker already has a workerRun (or workerRefineRun): share that run, or start another worker with createEngineWorker()');
+  claimedWorkers.add(worker);
+}
+
 /**
  * Wraps a worker of `createEngineWorker` as an asynchronous `run`: each request gets an id, and the answer with that id
  * resolves it. Progressive publications are passed to `onPublication(requestId, message)`.
@@ -19,6 +27,7 @@ import {columnsOfScene} from './columns.js';
  * aborted request resolves at once as cancelled; the worker finishes it in the background and its answer is dropped.
  */
 export function workerRefineRun(worker) {
+  claimWorker(worker);
   let next = 0;
   const waiting = new Map();
   worker.addEventListener('message', ({data}) => {
@@ -41,6 +50,7 @@ export function workerRefineRun(worker) {
 }
 
 export function workerRun(worker, {onPublication} = {}) {
+  claimWorker(worker);
   let next = 0;
   const waiting = new Map();
   worker.addEventListener('message', ({data}) => {

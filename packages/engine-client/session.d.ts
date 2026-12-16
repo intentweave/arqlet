@@ -1547,10 +1547,6 @@ export interface SessionRecoveryState {
   unreplayable: string | null;
 }
 
-/**
- * Wraps a worker of `createEngineWorker` as an asynchronous run. `onPublication` receives the progressive publications
- * of a running request.
- */
 /** Provisional: what `createViewController({refine})` runs refinements with. */
 export type RefineRun = (
   request: EngineRequest,
@@ -1560,6 +1556,16 @@ export type RefineRun = (
 /** Provisional: a refinement engine on its own worker, with each progressive request's intermediate results. */
 export function workerRefineRun(worker: Worker): RefineRun;
 
+/**
+ * Wraps a worker of `createEngineWorker` as an asynchronous run. `onPublication` receives the progressive publications
+ * of a running request.
+ *
+ * One `workerRun` serves any number of sessions, sources and overview sessions on its worker (#881). The worker runs the
+ * messages one after the other in the order they were sent, so the requests of all of them queue in that order; each answer
+ * goes to the call that made the request, and no session sees another's. A worker takes one wrapper only: a second
+ * `workerRun` (or `workerRefineRun`) on a worker that has one throws, because two wrappers number their requests apart and
+ * would take each other's answers. Share the returned run. It ignores the `WorkerReady` message.
+ */
 export function workerRun(
   worker: Worker,
   init?: {onPublication?: (requestId: number, message: unknown) => void},
@@ -1803,3 +1809,14 @@ export type RowDiff =
 /** Provisional (#588): the body of a `change` that `rowsToChange` makes (without `op`); both parts are left out when empty. */
 export interface RowsChange {patch?: Record<string, unknown>; payload?: {set?: Record<string, unknown>; unset?: Record<string, unknown>}}
 export interface RowPage<R> {ok: true; hashVersion: 1; revision: number; contentRevision: number; rows: R[]; next: string | null}
+/**
+ * Provisional (#753, ADR 0049 addendum): a grouping step of a lens (`lens.grouping[i]`, operation `lens`) that groups by the rows of
+ * a Cypher query. Each row puts the node of the column `member` into the group of the column `group` (a string: the group
+ * `query:<text>`; or a node: that node is the group). A member in several rows has its first row (in the result order: the host
+ * controls it with `ORDER BY`; without one, the query layer's deterministic order) as its primary place and the later rows as references.
+ * A member without a row is in the group `none:<step>`. The query runs over the nodes the lens's `filter` keeps and the edges between
+ * them, with the query layer's limits, over the model fields of the nodes and the properties of the content (a session's, or
+ * `content: {nodes, edges}` in a stateless `lens` request), as the operation `query` reads them. Needs the cargo feature `query` of the engine; a write query, a query over the limits, a syntax error, missing
+ * columns, a `member` that is no node and a `group` that is neither a non-empty string nor a node are refused.
+ */
+export interface LensQueryGroupingStep {by: 'query'; query: string}

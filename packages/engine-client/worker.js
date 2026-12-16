@@ -3,13 +3,24 @@ import {createEngine} from './wasm-client.js';
 const wasmUrl=new URL(self.location.href).searchParams.get('wasm');
 // The request being run. Publications are forwarded while its call is still executing; the final reply follows it.
 let running=null;
-// The browser's HTTP cache applies: an unchanged engine is not downloaded again for every worker.
-const engine=fetch(wasmUrl).then(r=>{if(!r.ok)throw Error(`Engine not available: ${wasmUrl}`);return r.arrayBuffer();})
- .then(bytes=>createEngine(bytes,{onPublish:text=>{
+// The browser's HTTP cache applies: an unchanged engine is not downloaded again for every worker, if the server sends
+// validators or a cache lifetime for the module (docs/integration-guide.md). With the content type `application/wasm` the
+// browser compiles while it downloads (and may cache the compiled code); otherwise the bytes are compiled from a buffer.
+const started=performance.now();
+const engine=fetch(wasmUrl).then(async r=>{
+ if(!r.ok)throw Error(`Engine not available: ${wasmUrl}`);
+ const streaming=typeof WebAssembly.compileStreaming==='function'&&(r.headers?.get('content-type')??'').split(';')[0].trim().toLowerCase()==='application/wasm';
+ return {streaming,module:streaming?await WebAssembly.compileStreaming(r):await r.arrayBuffer()};
+}).then(async({streaming,module})=>{
+ const run=await createEngine(module,{onPublish:text=>{
   if(running===null) return;
   // emittedAt and bytes let the page split the latency into computation, transfer and display.
   self.postMessage({requestId:running,publication:JSON.parse(text).publication,emittedAt:Date.now(),bytes:text.length});
- }}));
+ }});
+ // The engine's own start (download and compile), before any answer: a host tells it from the time of its first import.
+ self.postMessage({ready:true,startMs:performance.now()-started,streaming});
+ return run;
+});
 // Provisional (ADR 0019, step 3): sessions kept in this worker, by handle. `{requestId, session: 'open'}` answers
 // `{session: id}`; `{requestId, session: id, request}` runs a request in it; `{requestId, session: id, close: true}` ends it.
 const sessions=new Map();

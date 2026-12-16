@@ -109,7 +109,8 @@ test('the worker hands the columns over as transferred copies', {skip: !engine},
   await import('./worker.js');
   // The page side: a worker object that hands messages to the worker's handler.
   const worker = {addEventListener: (_, l) => listeners.push(l), postMessage: data => globalThis.self.onmessage({data})};
-  const session = createSession(workerRun(worker));
+  const run = workerRun(worker);
+  const session = createSession(run);
   await session.import(graph);
   const columns = await session.columns();
   const reference = columnsOfScene(await session.scene());
@@ -119,7 +120,7 @@ test('the worker hands the columns over as transferred copies', {skip: !engine},
   assert.equal(columns.nodeBounds.buffer.byteLength, columns.nodeBounds.byteLength, 'a copy of the column, not the whole memory');
   // The overview through the worker: typed arrays that were transferred, equal to the JSON arrays of a plain session.
   const options = {communities: 0};
-  const viaWorker = createOverviewSession(workerRun(worker), {columns: true});
+  const viaWorker = createOverviewSession(run, {columns: true});
   const direct = createOverviewSession(engine);
   const w = await viaWorker.open(overviewGraph, {options});
   const p = await direct.open(overviewGraph, {options});
