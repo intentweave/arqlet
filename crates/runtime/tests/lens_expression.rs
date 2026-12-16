@@ -82,8 +82,8 @@ fn serve(
             demanded.push(
                 b["ids"]
                     .as_array()
-                    .unwrap()
-                    .iter()
+                    .into_iter()
+                    .flatten()
                     .map(|i| i.as_str().unwrap().to_string())
                     .collect(),
             );
@@ -801,4 +801,60 @@ fn an_expression_scope_is_not_expanded_or_evicted_yet() {
         .as_str()
         .unwrap()
         .contains("expression scope"));
+}
+
+// ADR 0050 section 3 and log 4: the golden test for the `labels` rewrite. The old kind and its spelling as an expression give the
+// same members, boundary, stubs, completeness and scene (the scope kind is the oracle). One field differs by design: `rounds`, the
+// number of demand rounds (the `labels` resolver certifies a kind with a block of its own, the query seed reads the session's whole
+// graph), so it is dropped from the comparison. Per decision 4 the code of `labels` is not changed here.
+#[cfg(feature = "query")]
+#[test]
+fn labels_and_its_expression_agree() {
+    let same = |a: &Value, b: &Value, what: &Value| {
+        let (mut a, mut b) = (a.clone(), b.clone());
+        for v in [&mut a, &mut b] {
+            v.as_object_mut().unwrap().remove("rounds");
+        }
+        for k in ["scope", "scopeKey", "q"] {
+            for v in [&mut a, &mut b] {
+                v.as_object_mut().unwrap().remove(k);
+            }
+        }
+        for (k, v) in a.as_object().unwrap() {
+            assert_eq!(v, &b[k], "key {k} of {what}");
+        }
+        assert_eq!(a, b);
+    };
+    let g = graph();
+    let kinds_query = "MATCH (n) WHERE n.kind IN $kinds RETURN n";
+    let ids_query = "MATCH (n) WHERE n.id IN $ids RETURN n";
+    // labels {kinds}: all nodes of the kinds, no expansion.
+    for kinds in [json!(["svc"]), json!(["fn"]), json!(["svc", "mod"])] {
+        let old = json!({"kind": "labels", "kinds": kinds});
+        let new = expression(
+            json!({"query": kinds_query, "params": {"kinds": kinds}}),
+            None,
+        );
+        let (_, a, _) = open_expression(&g, &old);
+        let (_, b, _) = open_expression(&g, &new);
+        assert_eq!(a["ok"], true, "{a}");
+        assert_eq!(b["ok"], true, "{b}");
+        same(&a, &b, &old);
+    }
+    // labels {kinds, anchors, hops} with anchors of the kinds. (Anchors outside the kinds, as hub with kinds fn, differ in `boundary`: ADR 0050 log 4.)
+    for (anchors, hops, kinds) in [
+        (json!(["hub"]), 1, json!(["svc"])),
+        (json!(["n3"]), 2, json!(["fn", "svc"])),
+    ] {
+        let old = json!({"kind": "labels", "kinds": kinds, "anchors": anchors, "hops": hops});
+        let new = expression(
+            json!({"query": ids_query, "params": {"ids": anchors}}),
+            Some(json!({"hops": hops, "nodeKinds": kinds})),
+        );
+        let (_, a, _) = open_expression(&g, &old);
+        let (_, b, _) = open_expression(&g, &new);
+        assert_eq!(a["ok"], true, "{a}");
+        assert_eq!(b["ok"], true, "{b}");
+        same(&a, &b, &old);
+    }
 }
