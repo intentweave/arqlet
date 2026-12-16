@@ -206,6 +206,12 @@ route enters a foreign container's interior except through its border.
 - **Step 2 (not built): hold along the flow.** The bands (rank offsets) of the area would take the previous run's offsets as
   lower bounds before placement, never a move of placed boxes (a lesson of the packing in rank space). Needs a measure of what
   it costs in area against the unfocused view.
+- **Step 2, option B (measured, `focusHoldRanks`, prototype dropped).** The rank starts of the drawing it continues were
+  lower bounds for the ranks of every layered area, applied before routing. Result (`benchmarks/results/focus-hold-ranks-20261216.md`):
+  members still move in 19 of 25 growths, as without it (the same ones); the shift comes from a new rank or a changed rank
+  assignment inside the block, which a bound on positions cannot hold, and where the option changed the result it was mostly
+  worse (`can-bus` 100 to 1372 units across the flow, `petri-net` by 5 392 to 2270). Not built. Open: fixing the rank
+  assignment of the old members, not their positions.
 - **Step 3 (not built): organic and bus regions (#398).** The same block as an element of a force or bus region: space is
   planned by the region's size before the forces run, instead of repair rounds.
 - **#220 (not solved by the block).** The taps of a bus line are drawn from the bars after the layout (`bus_line.rs`). The three
