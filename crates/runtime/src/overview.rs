@@ -103,6 +103,12 @@ fn options_of(v: &Value) -> Result<OverviewOptions, String> {
                     .filter(|x| x.is_finite() && *x > 0.)
                     .ok_or_else(|| format!("Overview option {key} must be a number > 0"))?;
             }
+            // Provisional (#906): read where the graph is ordered (`canonical_order_of`); here only checked.
+            "canonicalOrder" => {
+                value
+                    .as_bool()
+                    .ok_or("Overview option canonicalOrder must be true or false")?;
+            }
             "chains" => {
                 options.chains = value
                     .as_bool()
@@ -1281,6 +1287,10 @@ fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
     if reference_edges_of(v) {
         key["referenceEdges"] = json!("attributed");
     }
+    // Provisional (#906): only a request with the option has this key.
+    if canonical_order_of(v) {
+        key["canonicalOrder"] = json!(true);
+    }
     // Provisional (ADR 0050): only a lens with a subgraph has this key (the hash of the expression), as the hierarchy is of the members.
     if let Some(subgraph) = v.get("subgraph").filter(|s| !s.is_null()) {
         if let Ok(hash) = crate::subgraph::hash(subgraph) {
@@ -1288,6 +1298,23 @@ fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
         }
     }
     key
+}
+
+/// Provisional (#906): whether the request orders the graph's nodes and edges by id before the overview is made (`canonicalOrder`).
+fn canonical_order_of(v: &Value) -> bool {
+    v["options"]
+        .get("canonicalOrder")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Provisional (#906): the graph with its nodes and edges ordered by id (byte order of the id; ids are unique), so that the overview
+/// does not depend on the order a session's history left the lists in.
+fn in_id_order(graph: &Graph) -> Graph {
+    let mut sorted = graph.clone();
+    sorted.nodes.sort_by(|a, b| a.id.cmp(&b.id));
+    sorted.edges.sort_by(|a, b| a.id.cmp(&b.id));
+    sorted
 }
 
 /// Provisional (#464, ADR 0034 section 15): reads the option `referenceEdges`: `"none"` (false here) or `"attributed"` (true).
@@ -1417,6 +1444,13 @@ pub(crate) struct Base {
 
 /// The graph with the groups the data gives and its base hierarchy (what `hierarchy_of` builds first, and what the index keeps).
 fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> {
+    let ordered;
+    let graph = if canonical_order_of(v) {
+        ordered = std::sync::Arc::new(in_id_order(graph));
+        &ordered
+    } else {
+        graph
+    };
     // Groups the data gives (node id → path of group names), as containers of kind `group`, the same as an import's
     // `groups`; communities then divide what is still large.
     let given_groups: BTreeMap<String, arqlet_model::GroupPaths> = match v["options"].get("groups") {
@@ -1538,6 +1572,9 @@ fn hierarchy_of(
     // Provisional (#464): attribution changes the base's edges, so it is part of the lens's base key.
     if reference_edges_of(v) {
         base_key_value["referenceEdges"] = json!("attributed");
+    }
+    if canonical_order_of(v) {
+        base_key_value["canonicalOrder"] = json!(true);
     }
     let base_key = base_key_value.to_string();
     let base = match derived.base(&base_key) {

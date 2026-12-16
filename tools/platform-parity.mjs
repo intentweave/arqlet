@@ -162,6 +162,8 @@ const requests = [
       .map(([id, parentId]) => ({id, kind: parentId ? 'file' : 'package', label: id, ...(parentId ? {parentId} : {})})),
     edges: [['c1', 'calls', 'p0/a', 'p1/a'], ['r1', 'reads_from', 'p0/b', 'p1/a'], ['c2', 'calls', 'p0/a', 'p1/b'], ['w1', 'writes', 'p1/b', 'p0/a'], ['x', 'calls', 'p0/a', 'p2'], ['l', 'calls', 'p1/a', 'p1/a']]
       .map(([id, kind, source, target]) => ({id, kind, source, target}))}}],
+  // Canonical order (#906): the same graph listed in another order gives one overview.
+  ['overview canonicalOrder', {op: 'overview', graph: {nodes: [...labelled.nodes].reverse(), edges: [...labelled.edges].reverse()}, options: {communities: 0, canonicalOrder: true}}],
   ['overview edgeLabels', {op: 'overview', graph: labelled, options: {communities: 0, gap: 80, edgeLabels: labelledSpecs}}],
   ['elkLayout', {op: 'elkLayout', graph: elk}],
   ['elkLayout refined', {op: 'elkLayout', graph: elk, refine: true}],

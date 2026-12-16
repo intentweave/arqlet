@@ -1757,7 +1757,7 @@ export function overviewProgressively(
  * Creates an overview session on an engine `run`; `resident` as for `createSession`. Without a resident session the client
  * decides whether a continuation keeps the last clusters from the options that make them (`communities`,
  * `communityAlgorithm`, `communityResolution`, `satellites`, `groups`, `hubs`, `compressGroups`, `containment`,
- * `referenceEdges`, or the `lens`'s). Not among them: `workBudget`. A small `workBudget` can make the engine rebuild its
+ * `referenceEdges`, `canonicalOrder`, or the `lens`'s). Not among them: `workBudget`. A small `workBudget` can make the engine rebuild its
  * hierarchy where the client keeps the clusters and converts the start to places by id, so the two sessions can then differ in the work they report.
  */
 export function createOverviewSession(
