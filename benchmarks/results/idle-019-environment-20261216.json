@@ -1,0 +1,18 @@
+{
+ "date": "2026-12-16T00:30:06Z",
+ "machine": "Apple M3",
+ "cores": "8",
+ "memBytes": "17179869184",
+ "perfCores": "4",
+ "macOS": "27.2.1",
+ "kernel": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+ "revision": "d6d54cb3bee4336e49bf3964438322254fcb0339",
+ "dirty": false,
+ "readsRef": "reads-cap-788",
+ "readsRefRevision": "d256a6c53b36a5c44fe2f7b723d5a97221e46645",
+ "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+ "node": "v24.21.0",
+ "python": "3.13.2",
+ "build": "cargo --release (thin LTO), node module with --features query",
+ "load1AtStart": "1.43"
+}
