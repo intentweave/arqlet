@@ -454,10 +454,13 @@ fn hide(snapshot: &Snapshot, scene: &mut Scene) -> Result<(), String> {
                     .iter()
                     .map(|p| edges_between.get(*p).copied().unwrap_or(0))
                     .sum::<usize>();
-                route.kinds = if edges > 1 {
-                    kind_count.get(&pair).cloned().unwrap_or_default()
+                (route.kinds, route.back_kinds) = if edges > 1 {
+                    (
+                        kind_count.get(&pair).cloned().unwrap_or_default(),
+                        kind_count.get(&back).cloned().unwrap_or_default(),
+                    )
                 } else {
-                    BTreeMap::new()
+                    Default::default()
                 };
                 true
             }

@@ -1373,7 +1373,8 @@ mod pair_tests {
             AggregateWeight {
                 forward: 2,
                 backward: 1,
-                kinds: BTreeMap::from([("k".to_string(), 2)])
+                kinds: BTreeMap::from([("k".to_string(), 2)]),
+                back_kinds: BTreeMap::from([("k".to_string(), 1)])
             }
         );
         assert_eq!(weights.len(), 1);

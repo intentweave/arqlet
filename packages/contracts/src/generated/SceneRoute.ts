@@ -20,6 +20,11 @@ backWeight?: number | null,
  */
 kinds?: { [key in string]: number },
 /**
+ * Provisional (#882): the same for the edges the other way (`backWeight`); the counts add up to it. Omitted when there
+ * are none.
+ */
+backKinds?: { [key in string]: number },
+/**
  * True when the engine reported a structured conflict for this route.
  */
 invalid: boolean,

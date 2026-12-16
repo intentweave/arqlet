@@ -3240,6 +3240,9 @@ pub struct AggregateWeight {
     /// Empty when the edge stands for one edge only (nothing was merged into it). Sorted by kind.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub kinds: BTreeMap<String, usize>,
+    /// Provisional (#882): the same for the `backward` edges (the counts add up to `backward`). Empty when there are none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub back_kinds: BTreeMap<String, usize>,
 }
 
 impl AggregateWeight {
@@ -3256,6 +3259,8 @@ impl AggregateWeight {
             *n = n.saturating_add(count);
         } else {
             self.backward = self.backward.saturating_add(count);
+            let n = self.back_kinds.entry(kind.to_string()).or_insert(0);
+            *n = n.saturating_add(count);
         }
     }
 }

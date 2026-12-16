@@ -131,11 +131,26 @@ fn check(scene: &Value, graph: &Value, up: &dyn Fn(&str) -> String) {
                 assert_eq!(weight, forward.len(), "{r}");
                 let keys: Vec<&String> = r["kinds"].as_object().unwrap().keys().collect();
                 assert!(keys.windows(2).all(|w| w[0] < w[1]), "sorted: {r}");
-                let back = list.len() - forward.len();
+                let backward: Vec<&Value> =
+                    list.iter().filter(|x| x.0 != rs).map(|x| x.2).collect();
+                let back = backward.len();
                 assert_eq!(r["backWeight"].as_u64().unwrap_or(0) as usize, back, "{r}");
+                // The other direction is counted by kind too, and has no key when there is none.
+                if back == 0 {
+                    assert!(r.get("backKinds").is_none(), "{r}");
+                } else {
+                    let got: BTreeMap<String, usize> = r["backKinds"]
+                        .as_object()
+                        .unwrap_or_else(|| panic!("edges both ways have backKinds: {r}"))
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.as_u64().unwrap() as usize))
+                        .collect();
+                    assert_eq!(got, by_kind(&backward), "{r}");
+                    assert_eq!(got.values().sum::<usize>(), back, "{r}");
+                }
             }
             None => assert!(
-                r.get("kinds").is_none(),
+                r.get("kinds").is_none() && r.get("backKinds").is_none(),
                 "a route of one edge has no kinds: {r}"
             ),
         }
@@ -174,6 +189,7 @@ fn closed_packages_count_their_edges_by_kind() {
     assert_eq!(route["kinds"], json!({"calls": 3, "reads_from": 1}));
     assert_eq!(route["weight"], 4);
     assert_eq!(route["backWeight"], 2);
+    assert_eq!(route["backKinds"], json!({"writes": 2}));
 }
 
 #[test]
@@ -216,6 +232,7 @@ fn kinds_follow_a_filter() {
         .map(|v| v.as_u64().unwrap())
         .sum();
     assert_eq!(sum, route["weight"].as_u64().unwrap(), "{route}");
+    assert_eq!(route["backKinds"], json!({"writes": 2}), "{route}");
 }
 
 /// A lens that groups by node kind: the routes between the groups. Members of one kind: `fn`, of the other: `tbl`.
@@ -262,4 +279,5 @@ fn a_lens_route_between_groups_counts_its_edges_by_kind() {
     assert_eq!(route["kinds"], json!({"calls": 2, "reads_from": 1}));
     assert_eq!(route["weight"], 3);
     assert_eq!(route["backWeight"], 1);
+    assert_eq!(route["backKinds"], json!({"writes": 1}));
 }

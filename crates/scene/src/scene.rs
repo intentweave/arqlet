@@ -327,6 +327,10 @@ pub struct SceneRoute {
     /// with the members of a bundle it leads). Omitted for a route that stands for one edge.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub kinds: BTreeMap<String, usize>,
+    /// Provisional (#882): the same for the edges the other way (`backWeight`); the counts add up to it. Omitted when there
+    /// are none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub back_kinds: BTreeMap<String, usize>,
     /// True when the engine reported a structured conflict for this route.
     pub invalid: bool,
     /// True when the route is drawn with rounded corners (styles `roundedOrthogonal` and `roundedPolyline`). Its points
@@ -636,6 +640,12 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
                 .aggregate_weights
                 .get(&route.id)
                 .map(|w| w.kinds.clone())
+                .unwrap_or_default(),
+            back_kinds: snapshot
+                .options
+                .aggregate_weights
+                .get(&route.id)
+                .map(|w| w.back_kinds.clone())
                 .unwrap_or_default(),
             invalid: conflicted.contains(route.id.as_str()),
             rounded: rounds,

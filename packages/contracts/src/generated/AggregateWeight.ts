@@ -8,4 +8,8 @@ export type AggregateWeight = { forward: number, backward: number,
  * Provisional (#882): of the `forward` edges, how many there are of each edge kind (the counts add up to `forward`).
  * Empty when the edge stands for one edge only (nothing was merged into it). Sorted by kind.
  */
-kinds?: { [key in string]: number }, };
+kinds?: { [key in string]: number },
+/**
+ * Provisional (#882): the same for the `backward` edges (the counts add up to `backward`). Empty when there are none.
+ */
+backKinds?: { [key in string]: number }, };
