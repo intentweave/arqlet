@@ -235,19 +235,20 @@ pub fn graph_split_beside(g: &Graph, other: Option<&Graph>) -> Split {
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct RevisionWeight {
     /// Node and edge chunks the published revision does not hold, with their strings.
-    pub chunks: usize,
+    pub chunks: u64,
     /// The spines and tombstone bits that are not shared, and the part of the graph that is neither a node nor an edge.
-    pub tails: usize,
+    pub tails: u64,
     /// The flat form: the lists of a flat session beyond their shared prefix, or the flat form a reader made of a chunked source.
-    pub flat: usize,
+    pub flat: u64,
     /// The compact twin of a source with tombstones (a reader by position made it).
-    pub dense: usize,
+    pub dense: u64,
     /// The view graph, boxes and routes, content and the structures its readers built.
-    pub other: usize,
+    pub other: u64,
 }
 
 impl RevisionWeight {
-    pub fn total(&self) -> usize {
+    /// The sum in `u64` (a sum of bytes over many revisions must not wrap where `usize` is 32 bits).
+    pub fn total(&self) -> u64 {
         self.chunks + self.tails + self.flat + self.dense + self.other
     }
     pub fn add(&mut self, o: RevisionWeight) {
@@ -316,15 +317,21 @@ fn edge_chunk_bytes(c: &[arqlet_model::Edge]) -> usize {
 fn chunks_beside<T: Clone, const K: usize>(
     held: &arqlet_model::chunked::ChunkedVec<T, K>,
     published: Option<&arqlet_model::chunked::ChunkedVec<T, K>>,
+    own: Option<&arqlet_model::chunked::ChunkedVec<T, K>>,
     memo: &WeightMemo,
     weigh: fn(&[T]) -> usize,
-) -> usize {
-    let other = published.map_or(&[][..], |p| p.chunk_arcs());
+) -> u64 {
+    // A chunk is counted unless the published revision holds it at the same place, or (for the compact twin) the source it was made
+    // from does, which counts it itself.
+    let shared = |list: Option<&arqlet_model::chunked::ChunkedVec<T, K>>, i: usize, c: &_| {
+        list.and_then(|l| l.chunk_arcs().get(i))
+            .is_some_and(|o| std::sync::Arc::ptr_eq(o, c))
+    };
     held.chunk_arcs()
         .iter()
         .enumerate()
-        .filter(|(i, c)| !other.get(*i).is_some_and(|o| std::sync::Arc::ptr_eq(o, c)))
-        .map(|(_, c)| memo.get_or(std::sync::Arc::as_ptr(c) as usize, || weigh(c)))
+        .filter(|(i, c)| !shared(published, *i, c) && !shared(own, *i, c))
+        .map(|(_, c)| memo.get_or(std::sync::Arc::as_ptr(c) as usize, || weigh(c)) as u64)
         .sum()
 }
 
@@ -333,6 +340,7 @@ fn chunks_beside<T: Clone, const K: usize>(
 pub fn source_beside(
     held: &arqlet_model::SourceGraph,
     published: Option<&arqlet_model::SourceGraph>,
+    own: Option<&arqlet_model::SourceGraph>,
     memo: &WeightMemo,
     twin: usize,
 ) -> RevisionWeight {
@@ -340,11 +348,13 @@ pub fn source_beside(
         chunks: chunks_beside(
             held.nodes(),
             published.map(|p| p.nodes()),
+            own.map(|o| o.nodes()),
             memo,
             node_chunk_bytes,
         ) + chunks_beside(
             held.edges(),
             published.map(|p| p.edges()),
+            own.map(|o| o.edges()),
             memo,
             edge_chunk_bytes,
         ),
@@ -354,25 +364,26 @@ pub fn source_beside(
         held.nodes().spine_shared(p.nodes()) && held.edges().spine_shared(p.edges())
     });
     if !spines_shared {
-        w.tails += held.nodes().spine_bytes()
+        w.tails += (held.nodes().spine_bytes()
             + held.edges().spine_bytes()
             + held.nodes().dead_bytes()
-            + held.edges().dead_bytes();
+            + held.edges().dead_bytes()) as u64;
     }
     w.tails += memo.get_or(KEY_REST - twin, || {
         graph_split_beside(held.rest(), None).total()
-    });
+    }) as u64;
     if let Some(flat) = held.pinned_flat() {
         let shared = published
             .and_then(|p| p.pinned_flat())
             .is_some_and(|pf| std::sync::Arc::ptr_eq(pf, flat));
         if !shared {
-            w.flat += memo.get_or(KEY_FLAT - twin, || graph_split_beside(flat, None).total());
+            w.flat +=
+                memo.get_or(KEY_FLAT - twin, || graph_split_beside(flat, None).total()) as u64;
         }
     }
     if twin == 0 {
         if let Some(copy) = held.pinned_dense() {
-            w.dense += source_beside(copy, published, memo, TWIN).total();
+            w.dense += source_beside(copy, published, Some(held), memo, TWIN).total();
         }
     }
     w
@@ -380,7 +391,7 @@ pub fn source_beside(
 
 /// The bytes of the flat graph `held` beyond what it shares with `published`: the entries of the lists after their shared prefix,
 /// and the rest of the graph (ports, buses, memberships) unless it is the same object.
-pub fn graph_unshared(held: &Graph, published: Option<&Graph>, memo: &WeightMemo) -> usize {
+pub fn graph_unshared(held: &Graph, published: Option<&Graph>, memo: &WeightMemo) -> u64 {
     if published.is_some_and(|p| std::ptr::eq(p, held)) {
         return 0;
     }
@@ -391,29 +402,29 @@ pub fn graph_unshared(held: &Graph, published: Option<&Graph>, memo: &WeightMemo
         )
     });
     if n == 0 && e == 0 {
-        return memo.get_or(KEY_GRAPH, || graph_split_beside(held, None).total());
+        return memo.get_or(KEY_GRAPH, || graph_split_beside(held, None).total()) as u64;
     }
-    let nodes: usize = held.nodes[n..]
+    let nodes: u64 = held.nodes[n..]
         .iter()
         .map(|x| {
-            size_of::<arqlet_model::Node>()
+            (size_of::<arqlet_model::Node>()
                 + x.id.capacity()
                 + opt_string(&x.parent_id)
                 + x.kind.capacity()
-                + x.label.capacity()
+                + x.label.capacity()) as u64
         })
         .sum();
-    let edges: usize = held.edges[e..]
+    let edges: u64 = held.edges[e..]
         .iter()
         .map(|x| {
-            size_of::<arqlet_model::Edge>()
+            (size_of::<arqlet_model::Edge>()
                 + x.id.capacity()
                 + x.source.capacity()
                 + opt_string(&x.target)
-                + x.kind.capacity()
+                + x.kind.capacity()) as u64
         })
         .sum();
-    nodes + edges + memo.get_or(KEY_GRAPH_OTHER, || graph_split_beside(held, None).other)
+    nodes + edges + memo.get_or(KEY_GRAPH_OTHER, || graph_split_beside(held, None).other) as u64
 }
 
 /// The heap of an overview's cluster hierarchy (ids, parents, children, edges, weights, links).
@@ -649,20 +660,20 @@ mod source_graph_tests {
             nodes.get_mut(n - 1).unwrap().label.push('!');
         }
         let memo = WeightMemo::default();
-        let w = source_beside(&held, Some(&published), &memo, 0);
-        let chunk = arqlet_model::chunked::NODE_CHUNK * size_of::<arqlet_model::Node>();
+        let w = source_beside(&held, Some(&published), None, &memo, 0);
+        let chunk = (arqlet_model::chunked::NODE_CHUNK * size_of::<arqlet_model::Node>()) as u64;
         assert!(w.chunks >= chunk && w.chunks < 2 * chunk, "{w:?}");
         assert_eq!((w.flat, w.dense), (0, 0), "{w:?}");
         // Weighed again (from the memo) it is the same.
-        assert_eq!(source_beside(&held, Some(&published), &memo, 0), w);
+        assert_eq!(source_beside(&held, Some(&published), None, &memo, 0), w);
         // Beside nothing it weighs all of its chunks.
-        let all = source_beside(&held, None, &WeightMemo::default(), 0);
+        let all = source_beside(&held, None, None, &WeightMemo::default(), 0);
         assert!(all.chunks >= 3 * chunk, "{all:?}");
         // A reader made the flat form of the held revision: its own part; shared with the published one it is not counted.
         let _ = held.flat();
-        let with_flat = source_beside(&held, Some(&published), &WeightMemo::default(), 0);
+        let with_flat = source_beside(&held, Some(&published), None, &WeightMemo::default(), 0);
         assert!(
-            with_flat.flat > n * size_of::<arqlet_model::Node>(),
+            with_flat.flat > (n * size_of::<arqlet_model::Node>()) as u64,
             "{with_flat:?}"
         );
         assert_eq!(with_flat.chunks, w.chunks);
@@ -671,9 +682,16 @@ mod source_graph_tests {
         dead.parts_mut().1.kill(&[1]);
         let _ = dead.dense();
         assert!(dead.pinned_dense().is_some());
-        let twin = source_beside(&dead, None, &WeightMemo::default(), 0);
+        let twin = source_beside(&dead, None, None, &WeightMemo::default(), 0);
         assert!(twin.dense >= 3 * chunk, "{twin:?}");
         assert!(twin.chunks >= 3 * chunk, "{twin:?}");
+        // A tombstone in the last chunk only: the twin shares the first chunks with the held source, which counts them in `chunks`
+        // already, so the twin weighs its own last chunk (and spines), not all of them again.
+        let mut late = SourceGraph::from_graph(make(n));
+        late.parts_mut().1.kill(&[n - 1]);
+        let _ = late.dense();
+        let w = source_beside(&late, None, None, &WeightMemo::default(), 0);
+        assert!(w.dense >= chunk && w.dense < 2 * chunk, "{w:?}");
     }
 }
 

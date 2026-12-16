@@ -1539,7 +1539,7 @@ impl EngineSession {
         if let Some(full) = &s.full_graph {
             let pf = p.and_then(|p| p.full_graph.as_ref());
             if !pf.is_some_and(|pf| std::sync::Arc::ptr_eq(pf, full)) {
-                w.add(memory::source_beside(full, pf.map(|a| &**a), memo, 0));
+                w.add(memory::source_beside(full, pf.map(|a| &**a), None, memo, 0));
             }
         }
         if self.snapshot.address() != published.snapshot.address() {
@@ -1555,12 +1555,13 @@ impl EngineSession {
             if s.source_graph.is_some() {
                 w.other += memory::graph_unshared(&s.graph, p.map(|p| &p.graph), memo);
             }
-            w.other += memory::boxes(&s.boxes) + memory::routes(&s.routes, s.routes.capacity());
+            w.other +=
+                (memory::boxes(&s.boxes) + memory::routes(&s.routes, s.routes.capacity())) as u64;
         }
         if self.content.revision != published.content.revision {
-            w.other += self.content.heap_bytes();
+            w.other += self.content.heap_bytes() as u64;
         }
-        w.other += self.cache_bytes();
+        w.other += self.cache_bytes() as u64;
         w
     }
 

@@ -122,23 +122,41 @@ impl Pin {
     }
 }
 
-/// Provisional (ADR 0054, S0): a revision pinned by `SharedSessionStore::pin` until this is dropped.
+/// Provisional (ADR 0054, S0): a revision pinned by `SharedSessionStore::pin_read` until this is dropped. The read answers from
+/// this `Arc` and from nothing else.
 pub struct PinnedRead {
     session: Arc<Session>,
-    revision: Arc<Revision>,
+    /// Taken out only by `drop`, which lets go of it before the session looks at what is still held.
+    revision: Option<Arc<Revision>>,
+    /// The budget when the revision was pinned: when it ends and the budget is on, the revision no one holds is evicted at once.
+    budget: RevisionBudget,
 }
 
 impl PinnedRead {
+    fn revision_arc(&self) -> &Arc<Revision> {
+        self.revision.as_ref().expect("held until dropped")
+    }
+
     /// The revision number (the structure's) this read answers at.
     pub fn revision(&self) -> u64 {
-        self.revision.key.0
+        self.revision_arc().key.0
     }
 }
 
 impl Drop for PinnedRead {
     fn drop(&mut self) {
-        self.revision.pins.fetch_sub(1, Ordering::AcqRel);
+        drop(self.revision.take());
+        if self.budget.count > 0 {
+            self.session.trim(self.budget);
+        }
     }
+}
+
+/// What `Session::pinned` finds.
+enum Pinned {
+    Found(Arc<Revision>),
+    Gone(Key),
+    Unavailable,
 }
 
 /// What `EngineSession::publish_key` gives.
@@ -158,9 +176,6 @@ struct Revision {
     key: Key,
     /// The weights of this revision's own chunks and parts, kept for weighing it beside later revisions (`weight_beside`).
     memo: crate::memory::WeightMemo,
-    /// The pinned reads of the loader (`PinnedRead`) that hold this revision: while any does, a write that replaces it keeps it in
-    /// `held`, so that it is weighed and counted.
-    pins: AtomicUsize,
 }
 
 impl Revision {
@@ -192,6 +207,8 @@ struct Published {
     /// share with the published one as of the last publish. Only the writer (under its lock) adds or removes entries; a reader
     /// clones an `Arc` under this lock, which is what pins a revision (its count is then above 1).
     held: VecDeque<Held>,
+    /// Revisions evicted when a pin ended (no write was there to say so): the next write's answer reports them.
+    unreported: Vec<u64>,
 }
 
 /// A replaced revision the session keeps (`Published::held`).
@@ -205,7 +222,15 @@ struct Held {
 struct Outcome {
     /// The weight of a copy of the view the replaced revision still holds, and of the kept revisions beside the published one.
     bytes: usize,
+    reported: Reported,
+}
+
+/// What a write says of the kept revisions in its answer: the revisions evicted since the last answer, and, when every revision
+/// that could go is pinned and the budget is still exceeded, how many are held and how much they weigh.
+#[derive(Default)]
+struct Reported {
     evicted: Vec<u64>,
+    over: Option<(usize, u64)>,
 }
 
 /// A session of the store: the writer's state behind a mutex of its own (one write at a time, as ever), and the revision readers
@@ -237,7 +262,6 @@ impl Session {
             bytes: 0,
             cache_bytes: 0,
             memo: Default::default(),
-            pins: AtomicUsize::new(0),
         });
         Session {
             in_place: writes == Writes::InPlace,
@@ -249,6 +273,7 @@ impl Session {
                 taken: 0,
                 failed: false,
                 held: VecDeque::new(),
+                unreported: Vec::new(),
             }),
             changed: Condvar::new(),
         }
@@ -331,6 +356,7 @@ impl Session {
     /// Like `current`, for a caller that must not wait (the loader's thread): `None` while a write edits in place (or when the session
     /// failed), and the revision is then not pinned.
     fn try_current(&self) -> Option<Arc<Revision>> {
+        // (the clone is made under the lock, which is what pins the revision)
         let p = self.published();
         if p.building {
             return None;
@@ -421,7 +447,6 @@ impl Session {
             session,
             bytes,
             memo: Default::default(),
-            pins: AtomicUsize::new(0),
         });
         let (old, kept) = {
             let mut p = self.published();
@@ -431,12 +456,11 @@ impl Session {
             self.changed.notify_all();
             // The replaced revision is kept when it differs from the new one (a publish that only built caches has the same key).
             // Not the empty revision a session starts with (it holds no snapshot).
-            // A revision a pinned read holds is kept in any case (it is alive, and is to be counted).
-            let keep = old.as_ref().is_some_and(|o| {
-                (budget.count > 0 || o.pins.load(Ordering::Acquire) > 0)
-                    && o.key != revision.key
-                    && o.key.5 != 0
-            });
+            // With no budget the reader's own `Arc` is all that keeps a replaced revision alive: nothing is kept or counted.
+            let keep = budget.count > 0
+                && old
+                    .as_ref()
+                    .is_some_and(|o| o.key != revision.key && o.key.5 != 0);
             if let Some(o) = old.as_ref().filter(|_| keep) {
                 p.held.push_front(Held {
                     revision: Arc::clone(o),
@@ -455,22 +479,22 @@ impl Session {
         } else {
             release(old);
         }
-        let (held_bytes, mut evicted) = self.keep_within(&revision, budget);
-        // Without a budget the entries that go are pinned reads that have finished: nothing a host asked to keep.
-        if budget.count == 0 {
-            evicted.clear();
-        }
+        let (held_bytes, reported) = self.keep_within(&revision, budget);
         Outcome {
-            bytes: beside + held_bytes,
-            evicted,
+            bytes: beside.saturating_add(usize::try_from(held_bytes).unwrap_or(usize::MAX)),
+            reported,
         }
     }
 
-    /// Weighs the kept revisions beside `published` and evicts the oldest unpinned ones while the budget is exceeded. Only the
-    /// writer calls it. Answers the weight of what is kept and the numbers of the evicted revisions.
-    fn keep_within(&self, published: &Arc<Revision>, budget: RevisionBudget) -> (usize, Vec<u64>) {
-        let mut evicted = Vec::new();
-        // Weighed outside the lock (a walk over the unshared chunks); entries are only ever removed by this writer.
+    /// Weighs the kept revisions beside `published` and evicts the oldest unpinned ones while the budget is exceeded. Answers the
+    /// weight of what is kept (in `u64`) and what the answer of the write says of it. With no budget nothing is kept and nothing
+    /// is said.
+    fn keep_within(&self, published: &Arc<Revision>, budget: RevisionBudget) -> (u64, Reported) {
+        if budget.count == 0 {
+            return (0, Reported::default());
+        }
+        // Weighed outside the lock (a walk over the unshared chunks). The list may change meanwhile (a pin that ends evicts), so the
+        // weights are matched to their revisions by address.
         let kept: Vec<Arc<Revision>> = self
             .published()
             .held
@@ -479,16 +503,40 @@ impl Session {
             .collect();
         let weights: Vec<crate::memory::RevisionWeight> =
             kept.iter().map(|r| r.weight_beside(published)).collect();
+        let mut p = self.published();
+        for (r, w) in kept.iter().zip(&weights) {
+            if let Some(h) = p.held.iter_mut().find(|h| Arc::ptr_eq(&h.revision, r)) {
+                h.weight = *w;
+            }
+        }
         // Our clones must not count as readers when the oldest unpinned one is chosen.
         drop(kept);
+        let (total, mut evicted, over) = self.evict_over(p, budget);
         let mut p = self.published();
-        for (h, w) in p.held.iter_mut().zip(&weights) {
-            h.weight = *w;
-        }
+        let mut said = std::mem::take(&mut p.unreported);
+        said.append(&mut evicted);
+        (
+            total,
+            Reported {
+                evicted: said,
+                over,
+            },
+        )
+    }
+
+    /// Evicts, oldest first, the revisions no reader holds while the count or the weight is over the budget. Answers the weight kept,
+    /// the numbers evicted, and `Some((revisions, bytes))` when it is still over (what is left is pinned).
+    fn evict_over<'a>(
+        &'a self,
+        mut p: MutexGuard<'a, Published>,
+        budget: RevisionBudget,
+    ) -> (u64, Vec<u64>, Option<(usize, u64)>) {
+        let mut evicted = Vec::new();
         loop {
-            let total: usize = p.held.iter().map(|h| h.weight.total()).sum();
-            if p.held.len() <= budget.count && total <= budget.bytes {
-                return (total, evicted);
+            let total: u64 = p.held.iter().map(|h| h.weight.total()).sum();
+            let over = p.held.len() > budget.count || total > budget.bytes as u64;
+            if !over {
+                return (total, evicted, None);
             }
             // The oldest first; one a reader holds (its count is above the list's own) is pinned and stays.
             let at = p
@@ -504,31 +552,42 @@ impl Session {
                     release(Some(gone.revision));
                     p = self.published();
                 }
-                None => return (total, evicted),
+                None => return (total, evicted, Some((p.held.len(), total))),
             }
         }
     }
 
-    /// Provisional (ADR 0054, S0): the revision a read that names `pin` is for, when it is not the published one: `Ok(None)` when
-    /// the published one is (or the session has none to compare), `Ok(Some(revision))` for a kept one (pinned by the caller's
-    /// clone), `Err(published key)` when none is held. The newest match wins.
-    fn pinned(&self, pin: &Pin) -> Result<Option<Arc<Revision>>, Key> {
+    /// A pin ended: with a budget, the revision it held goes when it is over the budget and nobody else holds it. The write that
+    /// follows reports it.
+    fn trim(&self, budget: RevisionBudget) {
+        let p = self.published();
+        let (_, evicted, _) = self.evict_over(p, budget);
+        if !evicted.is_empty() {
+            self.published().unreported.extend(evicted);
+        }
+    }
+
+    /// Provisional (ADR 0054, S0): the revision a read that names `pin` is for. `Found(revision)`: the published one or a kept one
+    /// (the caller's clone pins it); `Gone(published key)`: none that fits is held; `Unavailable`: no revision is published (a write
+    /// is editing the session in place, or it failed). The newest match wins.
+    fn pinned(&self, pin: &Pin) -> Pinned {
         let p = self.published();
         let Some(current) = p.revision.as_ref() else {
-            return Ok(None);
+            return Pinned::Unavailable;
         };
         if pin.matches(&current.key) {
-            return Ok(None);
+            return Pinned::Found(Arc::clone(current));
         }
         match p.held.iter().find(|h| pin.matches(&h.revision.key)) {
-            Some(h) => Ok(Some(Arc::clone(&h.revision))),
-            None => Err(current.key),
+            Some(h) => Pinned::Found(Arc::clone(&h.revision)),
+            None => Pinned::Gone(current.key),
         }
     }
 
     /// The weight of the kept revisions as of the last publish.
     fn kept_bytes(&self) -> usize {
-        self.published().held.iter().map(|h| h.weight.total()).sum()
+        let total: u64 = self.published().held.iter().map(|h| h.weight.total()).sum();
+        usize::try_from(total).unwrap_or(usize::MAX)
     }
 
     /// A write that panicked or found its lock poisoned: readers get no revision (the session is answered as failed), and no
@@ -642,26 +701,42 @@ impl SharedSessionStore {
         }
     }
 
-    /// Provisional (ADR 0054, S0, #788 step 1): pins the published revision of session `id` for a read to be answered later
-    /// (`run_at`), on the caller's thread and without waiting: an `Arc` clone. A write that follows does not wait for the read, and
-    /// the read answers from this revision whatever is published meanwhile. `None`: no such session, or a write is editing it in
-    /// place (the read is then to be run with `run`, after that write).
-    pub fn pin(&self, id: u64) -> Option<PinnedRead> {
+    /// Provisional (ADR 0054, S0, #788 step 1): pins the published revision of session `id` for the read `request`, to be answered
+    /// later by `run_at`, on the caller's thread and without waiting: an `Arc` clone made under the session's lock. A write that
+    /// follows does not wait for the read, and the read answers from this revision whatever is published meanwhile. The engine
+    /// decides what is a read that may be pinned (`EngineSession::is_shared_read`, the one rule; a host's own idea of a read does
+    /// not matter). `None`: not such a read, no such session, or a write is editing the session in place (the request is then to be
+    /// run with `run`, after that write).
+    pub fn pin_read(&self, id: u64, request: &str) -> Option<PinnedRead> {
+        if !EngineSession::is_shared_read(request) {
+            return None;
+        }
         let session = Arc::clone(&self.book().open.get(&id)?.session);
         let revision = session.try_current()?;
-        revision.pins.fetch_add(1, Ordering::AcqRel);
-        Some(PinnedRead { session, revision })
+        Some(PinnedRead {
+            session,
+            revision: Some(revision),
+            budget: self.revision_budget(),
+        })
     }
 
-    /// Provisional (ADR 0054, S0): answers `request` (a read) from the revision `pinned` holds, as the same read issued serially at
-    /// that revision. A read that needs a structure only the writer can build (the exclusive way) is answered by the usual way while
-    /// the pinned revision is still the published one, and refused as `superseded` (with its revision number) when it is not: it is
-    /// never answered from a newer one.
+    /// Provisional (ADR 0054, S0): answers `request` (the read that was pinned) from the revision `pinned` holds, as the same read
+    /// issued serially at that revision, from that `Arc` and nothing else: it never runs against the session again. A read that
+    /// needs a structure only the writer can build gets it built by the writer when the session still stands at the pinned revision
+    /// (the structure is then made for a revision with the same key, which answers the same), and is refused as `superseded`, with
+    /// the revision number, when it does not.
     pub fn run_at(&self, id: u64, pinned: &PinnedRead, request: &str) -> String {
+        let revision = pinned.revision_arc();
+        let n = revision.key.0;
+        let superseded = || {
+            json!({"ok": false, "error": "superseded", "revision": n,
+                "message": format!("Revision {n} was superseded before this read could build what it needs; ask again")})
+            .to_string()
+        };
         if !EngineSession::is_shared_read(request) {
-            return self.run(id, request);
+            return superseded();
         }
-        let read = &pinned.revision.session;
+        let read = &revision.session;
         let mut answer = read.run_shared(request);
         if answer.is_none() && read.prepare_read_shared(request) {
             answer = read.run_shared(request);
@@ -669,13 +744,16 @@ impl SharedSessionStore {
         if let Some(answer) = answer {
             return answer;
         }
-        if pinned.session.is_current(&pinned.revision.key) {
-            return self.run(id, request);
+        // What only the writer can do (a structure to build, a refusal such as an open build) is done by the writer, under its lock
+        // and only while the session still stands at this revision (the same key, compared under that lock: nothing publishes
+        // between the comparison and the answer). Otherwise the read is refused with the number.
+        let key = revision.key;
+        match self.exclusive(id, false, |writer| {
+            (writer.publish_key() == key).then(|| writer.run(request))
+        }) {
+            Ok((Some(answer), _)) => answer,
+            _ => superseded(),
         }
-        let n = pinned.revision.key.0;
-        json!({"ok": false, "error": "superseded", "revision": n,
-            "message": format!("Revision {n} was superseded before this read could build what it needs; ask again")})
-        .to_string()
     }
 
     /// Provisional (ADR 0054, S0): sets how many replaced revisions each session keeps for reads that name them, and the most they
@@ -846,7 +924,7 @@ impl SharedSessionStore {
         id: u64,
         write: bool,
         work: impl FnOnce(&mut EngineSession) -> R,
-    ) -> Result<(R, usize, Vec<u64>), Missing> {
+    ) -> Result<(R, usize, Reported), Missing> {
         let budget = self.revision_budget();
         let session = {
             let mut book = self.book();
@@ -880,13 +958,13 @@ impl SharedSessionStore {
                         && guard.publish_key() == before
                         && guard.cache_total_bytes() == built
                         && session.is_current(&before);
-                    let mut evicted = Vec::new();
+                    let mut reported = Reported::default();
                     if !unchanged {
                         let outcome = session.publish(guard, bytes, budget);
                         bytes += outcome.bytes;
-                        evicted = outcome.evicted;
+                        reported = outcome.reported;
                     }
-                    Some((answer, bytes, evicted))
+                    Some((answer, bytes, reported))
                 })) {
                     Ok(Some(done)) => Ok(done),
                     // The session failed while this request waited for the writer's lock: nothing is run or published.
@@ -922,7 +1000,7 @@ impl SharedSessionStore {
                 }
                 Err(Missing::Failed)
             }
-            Ok((answer, bytes, evicted)) => {
+            Ok((answer, bytes, reported)) => {
                 if let Some(kept) = book.open.get_mut(&id) {
                     kept.active -= 1;
                     kept.bytes = bytes;
@@ -930,7 +1008,7 @@ impl SharedSessionStore {
                     kept.used = clock;
                 }
                 let dropped = self.keep_within_limit(&mut book, id);
-                Ok((answer, dropped, evicted))
+                Ok((answer, dropped, reported))
             }
         }
     }
@@ -1063,18 +1141,18 @@ impl SharedSessionStore {
             Some("patch" | "change" | "queryWrite")
         );
         match self.exclusive_with(id, write, |session| session.run(request)) {
-            Ok((answer, dropped, evicted)) => {
+            Ok((answer, dropped, reported)) => {
                 let answer = match dropped {
                     0 => answer,
                     n => with_field(answer, "evictedSessions", n),
                 };
-                let answer = with_revisions(answer, &evicted);
+                let answer = with_revisions(answer, &reported);
                 // `memory` says how many replaced revisions the session still holds (kept for reads, or pinned), and their weight.
                 if crate::protocol::peek_op_early(request).as_deref() == Some("memory") {
                     if let Some(held) = self.kept_revisions(id).filter(|h| !h.is_empty()) {
-                        let bytes: usize = held.iter().map(|h| h.2.total()).sum();
+                        let bytes: u64 = held.iter().map(|h| h.2.total()).sum();
                         let answer = with_field(answer, "revisionsHeld", held.len());
-                        return with_field(answer, "revisionsHeldBytes", bytes);
+                        return with_raw(answer, "revisionsHeldBytes", &bytes.to_string());
                     }
                 }
                 answer
@@ -1094,27 +1172,42 @@ impl SharedSessionStore {
         }
         let pin = Pin::of(request)?;
         let session = Arc::clone(&self.book().open.get(&id)?.session);
+        let refuse = |n: u64, why: String| {
+            json!({"ok": false, "error": "stale", "revision": n, "message": why}).to_string()
+        };
         match session.pinned(&pin) {
-            Ok(None) => None,
-            Ok(Some(revision)) => {
+            Pinned::Found(revision) => {
                 let read = &revision.session;
                 let mut answer = read.run_shared(request);
                 if answer.is_none() && read.prepare_read_shared(request) {
                     answer = read.run_shared(request);
                 }
-                Some(answer.unwrap_or_else(|| {
-                    json!({"ok": false, "error": "stale", "revision": revision.key.0,
-                        "message": format!("Revision {} is held, but this read cannot be answered from it", revision.key.0)})
-                    .to_string()
-                }))
+                match answer {
+                    Some(answer) => Some(answer),
+                    // The published revision with a cold structure: the usual way builds it (and checks the pin itself).
+                    None if session.is_current(&revision.key) => None,
+                    None => Some(refuse(
+                        revision.key.0,
+                        format!("Revision {} is held, but this read cannot be answered from it", revision.key.0),
+                    )),
+                }
             }
             // The structure's revision is named and none that fits is kept: the refusal says which. When only the content
             // revision or the sequence do not fit, the session's own refusal names the number it expected.
-            Err(current) => pin.revision.filter(|n| *n != current.0).map(|n| {
+            Pinned::Gone(current) => pin.revision.filter(|n| *n != current.0).map(|n| {
                 json!({"ok": false, "error": "stale", "revision": n, "publishedRevision": current.0,
                     "message": format!("Stale edit revision: revision {n} is not held (evicted, or never held); the session is at {}", current.0)})
                 .to_string()
             }),
+            // No revision is published (a write edits the session in place): the read neither waits nor is answered from what the
+            // write publishes.
+            Pinned::Unavailable => {
+                let n = pin.revision.or(pin.content).unwrap_or(0);
+                Some(refuse(
+                    n,
+                    format!("Revision {n} is not available: a write is editing the session in place"),
+                ))
+            }
         }
     }
 
@@ -1124,12 +1217,12 @@ impl SharedSessionStore {
         match self.exclusive_with(id, !bytes.is_empty(), |session| {
             session.run_framed(request, bytes)
         }) {
-            Ok(((answer, out), dropped, evicted)) => {
+            Ok(((answer, out), dropped, reported)) => {
                 let answer = match dropped {
                     0 => answer,
                     n => with_field(answer, "evictedSessions", n),
                 };
-                (with_revisions(answer, &evicted), out)
+                (with_revisions(answer, &reported), out)
             }
             Err(missing) => (missing.answer(), None),
         }
@@ -1172,11 +1265,29 @@ fn with_field(mut answer: String, name: &str, value: usize) -> String {
     answer
 }
 
-/// Adds `"evictedRevisions": [numbers]` (ADR 0054, S0) when the write evicted revisions kept for reads; otherwise the answer as it is.
-fn with_revisions(mut answer: String, evicted: &[u64]) -> String {
-    if !evicted.is_empty() && answer.ends_with('}') && answer.len() > 2 {
+/// Adds `"evictedRevisions": [numbers]` (ADR 0054, S0) when revisions kept for reads were evicted, and `"overBudget"` when what is
+/// held is pinned and over the budget; otherwise the answer as it is.
+fn with_revisions(mut answer: String, reported: &Reported) -> String {
+    if !reported.evicted.is_empty() && answer.ends_with('}') && answer.len() > 2 {
         answer.pop();
-        answer.push_str(&format!(",\"evictedRevisions\":{evicted:?}}}"));
+        answer.push_str(&format!(",\"evictedRevisions\":{:?}}}", reported.evicted));
+    }
+    // Every revision that could go is pinned and the budget is still exceeded: the host is told what is held.
+    if let Some((revisions, bytes)) = reported.over {
+        answer = with_raw(
+            answer,
+            "overBudget",
+            &format!("{{\"revisions\":{revisions},\"bytes\":{bytes}}}"),
+        );
+    }
+    answer
+}
+
+/// Adds `"name": raw` (text that is already JSON) to a JSON object given as text.
+fn with_raw(mut answer: String, name: &str, raw: &str) -> String {
+    if answer.ends_with('}') && answer.len() > 2 {
+        answer.pop();
+        answer.push_str(&format!(",\"{name}\":{raw}}}"));
     }
     answer
 }
@@ -3050,8 +3161,8 @@ mod tests {
         // A small write: the last chunks of both lists are copied, the others shared.
         assert!(store.run(id, &deferred("w0")).contains("\"ok\":true"));
         let small = store.kept_revisions(id).unwrap()[0].2;
-        let node_chunk = NODE_CHUNK * std::mem::size_of::<arqlet_model::Node>();
-        let edge_chunk = EDGE_CHUNK * std::mem::size_of::<arqlet_model::Edge>();
+        let node_chunk = (NODE_CHUNK * std::mem::size_of::<arqlet_model::Node>()) as u64;
+        let edge_chunk = (EDGE_CHUNK * std::mem::size_of::<arqlet_model::Edge>()) as u64;
         assert!(small.chunks >= node_chunk + edge_chunk, "{small:?}");
         assert!(small.chunks < 2 * (node_chunk + edge_chunk), "{small:?}");
         assert_eq!(small.flat, 0, "{small:?}");
@@ -3062,7 +3173,7 @@ mod tests {
                 crate::memory::source_graph(s.snapshot_ref().unwrap().full_graph.as_ref().unwrap())
             })
             .unwrap();
-        assert!(small.total() < whole / 2, "{small:?} of {whole}");
+        assert!(small.total() < whole as u64 / 2, "{small:?} of {whole}");
         // A large write: every node changes, so no node chunk is shared with what comes after.
         let changes: Vec<String> = (0..n)
             .map(|i| format!(r#"{{"id":"n{i}","label":"Changed {i}"}}"#))
@@ -3240,6 +3351,119 @@ mod tests {
             std::thread::available_parallelism().map_or(0, |c| c.get()),
         );
         assert!(l <= a * factor, "factor {} over {factor}", l / a);
+        crate::engine_session::set_chunk_after_for_tests(4);
+    }
+
+    // ---- review of #874 ----------------------------------------------------------------------------------------------------
+
+    /// Rust decides what a pinned read is: a request `is_shared_read` refuses (`timings`, a write, a scene) is not pinned, so that
+    /// the loader makes the next write wait for it.
+    #[test]
+    fn only_what_the_engine_takes_for_a_shared_read_is_pinned() {
+        let (store, id, _alone) = opened(30);
+        let timed = r#"{"op":"query","query":"RETURN 1","timings":true}"#;
+        assert!(store.pin_read(id, timed).is_none());
+        assert!(store.pin_read(id, r#"{"op":"scene"}"#).is_none());
+        assert!(store.pin_read(id, &change("x")).is_none());
+        assert!(store.pin_read(id, NEIGHBOURS).is_some());
+    }
+
+    /// A pinned read answers from the revision it pinned or is refused with its number, whatever is published meanwhile: never
+    /// from the newer one, and never by running again against the session.
+    #[test]
+    fn a_pinned_read_is_answered_at_its_revision_never_from_a_newer_one() {
+        let (store, id, mut alone) = opened(60);
+        let serial = alone.run(NEIGHBOURS);
+        let pinned = store.pin_read(id, NEIGHBOURS).unwrap();
+        let w = r#"{"op":"patch","scene":false,"patch":{"nodes":[{"id":"extra","kind":"service","label":"Extra"}],"edges":[{"id":"ex","kind":"calls","source":"n1","target":"extra"}]}}"#;
+        assert!(store.run(id, w).contains("\"ok\":true"));
+        alone.run(w);
+        let newer = alone.run(NEIGHBOURS);
+        assert_ne!(serial, newer);
+        let a = store.run_at(id, &pinned, NEIGHBOURS);
+        assert_ne!(a, newer, "answered from the newer revision");
+        assert!(
+            a == serial || (a.contains("superseded") && a.contains("\"revision\":")),
+            "{a}"
+        );
+    }
+
+    /// With no budget a revision a reader holds is the reader's alone: nothing is kept in the session's list, so nothing is counted
+    /// or evicted for it.
+    #[test]
+    fn with_no_budget_a_pinned_reader_leaves_nothing_in_the_list() {
+        let (store, id, _alone) = opened(30);
+        let pinned = store.pin_read(id, NEIGHBOURS).unwrap();
+        assert!(store.run(id, &change("w1")).contains("\"ok\":true"));
+        assert!(store.run(id, &change("w2")).contains("\"ok\":true"));
+        assert!(store.kept_revisions(id).unwrap().is_empty());
+        drop(pinned);
+    }
+
+    /// With a budget a revision is released when its last pin ends, and the next write's answer reports it; when every kept revision
+    /// is pinned and the budget is over, the write's answer says so.
+    #[test]
+    fn a_pin_that_ends_releases_its_revision_and_all_pinned_over_budget_is_reported() {
+        let (store, id, _alone) = chunked_store(60, 1, usize::MAX);
+        let rows = r#"{"op":"exportRows","limit":3}"#;
+        let first = revision_of(&store, id);
+        let pa = store.pin_read(id, rows).unwrap();
+        assert!(store.run(id, &deferred("w0")).contains("\"ok\":true"));
+        let second = revision_of(&store, id);
+        let pb = store.pin_read(id, rows).unwrap();
+        let a: Value = serde_json::from_str(&store.run(id, &deferred("w1"))).unwrap();
+        // Two kept, both pinned, over the count of one: nothing can go, and the answer says so.
+        assert_eq!(a["overBudget"]["revisions"], 2, "{a}");
+        assert!(a["overBudget"]["bytes"].as_u64().unwrap() > 0, "{a}");
+        assert!(a.get("evictedRevisions").is_none(), "{a}");
+        // The first pin ends: its revision goes at once, and the next write says so.
+        drop(pa);
+        let kept: Vec<u64> = store
+            .kept_revisions(id)
+            .unwrap()
+            .iter()
+            .map(|k| k.0)
+            .collect();
+        assert_eq!(kept, vec![second], "{first} {kept:?}");
+        drop(pb);
+        let a: Value = serde_json::from_str(&store.run(id, &deferred("w2"))).unwrap();
+        let gone: Vec<u64> = a["evictedRevisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_u64().unwrap())
+            .collect();
+        assert!(gone.contains(&first), "{a}");
+        crate::engine_session::set_chunk_after_for_tests(4);
+    }
+
+    /// While a write edits the session in place (no revision to read), a read that names a revision is refused with its number: it
+    /// neither waits nor answers from what the write publishes.
+    #[test]
+    fn a_named_read_is_refused_by_number_while_no_revision_is_published() {
+        let (store, id, _alone) = chunked_store(60, 4, usize::MAX);
+        let r = revision_of(&store, id);
+        let session = Arc::clone(&store.book().open.get(&id).unwrap().session);
+        let saved = {
+            let mut p = session.published();
+            p.building = true;
+            p.revision.take()
+        };
+        let a = finishes(|| {
+            store.run(
+                id,
+                &format!(r#"{{"op":"exportRows","expectedRevision":{r}}}"#),
+            )
+        });
+        {
+            let mut p = session.published();
+            p.building = false;
+            p.revision = saved;
+        }
+        assert!(
+            a.contains("\"ok\":false") && a.contains(&format!("\"revision\":{r}")),
+            "{a}"
+        );
         crate::engine_session::set_chunk_after_for_tests(4);
     }
 }

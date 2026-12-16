@@ -300,7 +300,7 @@ impl NativeEngine {
         // ADR 0054, S0 (#788 step 1): the read takes its revision here, on the calling thread (an `Arc` clone, no waiting), so that
         // a write sent after it need not wait for it. `false` when a write is editing the session in place: the read is then not
         // pinned and runs when a thread takes it, as before, and the loader orders the next write after it.
-        let pinned = store.pin(u64::from(id));
+        let pinned = store.pin_read(u64::from(id), &request);
         let is_pinned = pinned.is_some();
         read_pool().submit(
             heavy,
