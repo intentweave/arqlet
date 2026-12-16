@@ -624,6 +624,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       ...(answer.batch !== undefined ? {batch: answer.batch} : {}),
       // Provisional (#588): what a sealed build says it was made of.
       ...(answer.build !== undefined ? {build: answer.build} : {}),
+      // Provisional (ADR 0054, S1): what a `fold` did, and a write's recommendation to fold.
+      ...Object.fromEntries(['folded', 'fold', 'reason', 'foldRecommended'].filter(k => answer[k] !== undefined).map(k => [k, answer[k]])),
       // Provisional (#448, ADR 0043): what `openScope` (with `open`) and `expandScope` answer besides the state.
       ...(answer.scopeKey !== undefined || answer.expanded !== undefined || answer.refreshed !== undefined
         || answer.evicted !== undefined ? scopeFieldsOf(answer) : {})};
@@ -1090,6 +1092,15 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     async memory() {
       if (!resident) return {ok: false, error: 'memory needs a resident session'};
       return call({op: 'memory'});
+    },
+
+    /**
+     * Provisional (ADR 0054, S1): folds the chunked source of the session into a new base and publishes it as the next revision
+     * with an empty delta (tombstones removed); no answer changes. Needs a resident session.
+     */
+    async fold(init = {}) {
+      if (!resident) return {ok: false, error: 'fold needs a resident session'};
+      return call({op: 'fold', ...(init.expectedRevision !== undefined ? {expectedRevision: init.expectedRevision} : {})});
     },
 
     /**

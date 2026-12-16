@@ -109,6 +109,8 @@ mod find;
 mod fixed_blocks;
 #[path = "focus_set.rs"]
 mod focus_set;
+#[path = "fold.rs"]
+mod fold;
 #[path = "force_directed.rs"]
 mod force_directed;
 #[path = "geometry_update.rs"]

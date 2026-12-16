@@ -46,8 +46,22 @@ export interface ToggleResult extends Omit<SessionResult, 'kept' | 'dropped'> {
   declined?: string;
 }
 
+/** Provisional (ADR 0054, S1): what a `fold` rebuilt: the elements the writes touched, the tombstones removed, and the chunks of each list kept (same `Arc`) against all. */
+export interface FoldStats {
+  delta: number;
+  tombstonesRemoved: number;
+  nodeChunks: number;
+  nodeChunksKept: number;
+  edgeChunks: number;
+  edgeChunksKept: number;
+  nodes: number;
+  edges: number;
+}
+
 export interface SessionResult {
   ok: boolean;
+  /** Provisional (ADR 0054, S1): on the answer of a write to a chunked source: the writes since its last fold passed their share of its elements; the host decides when to `fold`. */
+  foldRecommended?: true;
   snapshot?: SessionSnapshot;
   error?: string;
   stale?: boolean;
@@ -175,6 +189,8 @@ export interface SessionMemory {
   perNode: number;
   /** Provisional (#605): `'compact'` while the session holds its whole graph as the compact base; absent for the flat form. */
   graphForm?: 'compact';
+  /** Provisional (ADR 0054, S1): while the source is chunked: the elements touched since its last fold, its live elements, and whether a fold is recommended. */
+  fold?: {delta: number; base: number; recommended: boolean; recommendAtPerMille: number};
   /** Provisional (#605): the form was asked for and the session holds the flat form, with the reason (`unbounded`, `layoutNow`, `tooManyKinds`, `tooLarge`, `shapeGeometry`). */
   graphFormRequested?: 'compact';
   graphFormReason?: 'unbounded' | 'layoutNow' | 'tooManyKinds' | 'tooLarge' | 'shapeGeometry';
@@ -1259,6 +1275,15 @@ export interface Session {
   recycle(newEngine: Run): Promise<{ok: true; unchanged: true; sequence: number; contentRevision: number} | {ok: false; error?: string; stale?: true}>;
   /** Provisional (ADR 0023, R7): what the session holds, part by part (estimated), and from WASM the module's heap. */
   memory(): Promise<SessionMemory | {ok: false; error?: string}>;
+  /**
+   * Provisional (ADR 0054, S1): folds the chunked source (the graph of an unbounded session after deferred writes) into a new base:
+   * tombstones are removed and the result is published as the next revision with an empty delta. It changes no answer (the content
+   * and the digest stay; the revision number advances). The engine never folds on its own: a write's answer carries
+   * `foldRecommended: true` once the writes since the last fold touched more than a share of the live elements, and `memory`
+   * answers `fold` (`delta`, `base`, `recommended`). `folded: false` with a `reason` (`notChunked`, `emptyDelta`) publishes nothing.
+   * `expectedRevision` is checked as a patch checks it. Needs a resident session.
+   */
+  fold(init?: {expectedRevision?: number}): Promise<SessionResult & {folded?: boolean; reason?: 'notChunked' | 'emptyDelta'; fold?: FoldStats}>;
   /**
    * Provisional (ADR 0024, C3, read only): the heap `request` will need at its peak, estimated before it runs, on the
    * current view; `request` as the session would send it (`{op: 'toggle', nodeId}`). Changes nothing. An operation it

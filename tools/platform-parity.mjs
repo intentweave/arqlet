@@ -1006,6 +1006,55 @@ let batchDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${batchDiffer ? 'DIFFERENT' : 'same     '} batch session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// The fold (ADR 0054, S1, provisional) of a chunked session: deferred writes start the chunked source (the sixth), removals leave
+// tombstones, `fold` removes them and publishes the next revision; the answers before and after, the recommendation of a fold and the
+// reads of the folded session must be the same bytes in WASM (serial) and in the native `layout-command --sessions` and, with --node,
+// in the native Node module.
+let foldDiffer = 0;
+{
+  const nodes = Array.from({length: 3000}, (_, i) => ({id: `n${i}`, kind: `k${i % 5}`, label: `node ${i}`, ...(i % 10 ? {parentId: `n${i - i % 10}`} : {})}));
+  const edges = Array.from({length: 4000}, (_, e) => ({id: `e${e}`, kind: 'calls', source: `n${(e * 7) % 3000}`, target: `n${((e * 7) % 3000 + 1 + e % 9) % 3000}`}));
+  const write = patch => ({op: 'patch', patch, layout: 'defer', scene: false});
+  const script = [
+    {op: 'import', graph: {nodes, edges}, limit: 3000, layout: 'defer', scene: false, options: {levelOfDetail: {depth: 0}}},
+    {op: 'layout', scene: false},
+    ...[1, 2, 3, 4, 5].map(t => write({changeNodes: [{id: 'n1', label: `w${t}`}]})),
+    write({nodes: [{id: 'x0', kind: 'k1', label: 'x0', parentId: 'n0'}], edges: [{id: 'xe0', kind: 'uses', source: 'x0', target: 'n7'}]}),
+    write({removeNodes: ['n1503', 'n2507'], removeEdges: ['e5', 'e3000']}),
+    {op: 'fold', expectedRevision: 0},
+    {op: 'fold'},
+    write({changeNodes: [{id: 'n9', label: 'after the fold'}]}),
+    {op: 'fold'},
+    write({removeNodes: ['x0']}),
+    {op: 'fold'},
+    {op: 'find', query: 'node 15', scene: false},
+    {op: 'details', nodeId: 'n9', scene: false},
+    {op: 'exportRows', limit: 100000},
+    {op: 'fold'},
+    {op: 'changesSince', sequence: 0},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const folded = wasmAnswers.map(a => JSON.parse(a)).filter((a, i) => script[i].op === 'fold' && a.folded === true);
+  if (folded.length !== 3 || folded[0].fold.tombstonesRemoved < 4) { foldDiffer++; console.error(`fold: the folds did not apply: ${folded.length}`); }
+  script.forEach((request, i) => {
+    const tag = `${request.op} #${i}`;
+    if (binary[i] !== wasmAnswers[i]) { foldDiffer++; console.error(`fold session: native command and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { foldDiffer++; console.error(`fold session: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${foldDiffer ? 'DIFFERENT' : 'same     '} fold session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // The build buffer (#588, ADR 0045, provisional) in a session: begin, batches (edges before their ends, a retried batch, a gap, a
 // batch over the budget, a read refused on the open buffer), seal, and the rows of the result. Every answer text must be the
 // same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.
@@ -2454,4 +2503,4 @@ let graphFileDiffer = 0;
   }
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer ? 1 : 0);

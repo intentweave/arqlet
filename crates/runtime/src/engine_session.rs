@@ -137,6 +137,10 @@ pub struct EngineSession {
     /// Provisional (ADR 0053, slice 4): the deferred writes that took the flat path since the last layout or other read of the
     /// source graph; the chunked state starts after `CHUNK_AFTER` of them (`enter_chunks`).
     flat_deferred: u32,
+    /// Provisional (ADR 0054, S1): the elements (nodes and edges added, changed or removed) the writes of the chunked source have
+    /// touched since it was made or last folded; with the live elements of the source it says when a fold is recommended
+    /// (`fold_state`). Meaningful only while the source is chunked (`chunked_pending`).
+    fold_delta: u64,
     /// Provisional (#778): what is at a node of the chunked source of an unbounded session while it holds tombstones, made by the
     /// first removal of a stretch of writes and kept up by each write after it; dropped when the chunks are made flat or compact.
     chunk_adj: Option<crate::patch::bounded::Adjacency>,
@@ -349,6 +353,26 @@ pub(crate) fn disable_chunks_for_tests(off: bool) {
 /// chunks cost about 1,400 Minstr (180k nodes, `benchmarks/results/node-writes-chunks-20261214.md`) on the first write and the first
 /// flat read, a flat deferred write about 330: starting after four of them bounds the loss of a stretch that ends there at about
 /// two times, and a stretch of one write per layout costs what it did.
+/// Provisional (ADR 0054, S1): the share of the live elements of a chunked source, in thousandths, that the writes since its last
+/// fold may touch before the answers of the writes recommend one (`foldRecommended`). Set from the measurement
+/// `benchmarks/results/fold-s1-20261216.md`.
+pub const FOLD_RECOMMEND_PER_MILLE: u64 = 50;
+
+/// Whether `delta` touched elements are past the share of `base` live elements. `u64` throughout (32-bit `usize` in WASM).
+fn fold_due(delta: u64, base: u64) -> bool {
+    delta > 0 && delta.saturating_mul(1000) >= base.max(1).saturating_mul(FOLD_RECOMMEND_PER_MILLE)
+}
+
+/// The elements a patch touches: added, changed and removed nodes and edges, as named (a removed node's own edges are not counted).
+fn patch_elements(patch: &arqlet_model::GraphPatch) -> u64 {
+    (patch.nodes.len()
+        + patch.edges.len()
+        + patch.change_nodes.len()
+        + patch.change_edges.len()
+        + patch.remove_nodes.len()
+        + patch.remove_edges.len()) as u64
+}
+
 const CHUNK_AFTER: u32 = 4;
 
 #[cfg(test)]
@@ -3250,13 +3274,22 @@ impl EngineSession {
         // `changesSince` reads the change log only, so it leaves the source as it is: the source cache's ping (#824) costs O(1).
         if !matches!(
             v["op"].as_str(),
-            Some("patch" | "change" | "query" | "payload" | "content" | "memory" | "changesSince")
+            Some(
+                "patch"
+                    | "change"
+                    | "query"
+                    | "payload"
+                    | "content"
+                    | "memory"
+                    | "changesSince"
+                    | "fold"
+            )
         ) {
             self.materialise_chunks(false);
             self.flat_deferred = 0;
         } else if !matches!(
             v["op"].as_str(),
-            Some("patch" | "change" | "memory" | "changesSince")
+            Some("patch" | "change" | "memory" | "changesSince" | "fold")
         ) {
             // Removed entries are tombstones in the chunks (#778); a reader that counts or walks the lists by position needs them
             // compact.
@@ -3461,6 +3494,8 @@ impl EngineSession {
             }
             // Provisional (ADR 0023, R7): what the session holds, part by part, and giving parts back.
             Some("memory") => Ok(self.memory()),
+            // Provisional (ADR 0054, S1): folds the chunked source into a new base; see `fold`.
+            Some("fold") => self.fold(v),
             // Provisional (#344, item 7): property indexes built ahead of the first query.
             Some("index") => self.index_config(v),
             // Provisional (ADR 0024, C3): the peak a request will need, before it runs, on this session's view.
@@ -3949,6 +3984,11 @@ impl EngineSession {
         let total: u64 = parts.values().filter_map(Value::as_u64).sum();
         let mut answer = json!({"ok": true, "estimated": true, "parts": parts, "total": total, "nodes": nodes,
             "perNode": if nodes == 0 { 0 } else { total / nodes as u64 }});
+        // Provisional (ADR 0054, S1): the delta of a chunked source since it was made or last folded, against its live elements.
+        if let Some((delta, base)) = self.fold_state() {
+            answer["fold"] = json!({"delta": delta, "base": base, "recommended": fold_due(delta, base),
+                "recommendAtPerMille": FOLD_RECOMMEND_PER_MILLE});
+        }
         // Provisional (#605, PR 5): the form the whole graph is held in, named only when it is not the default; and, when `compact`
         // was asked for and the session holds the flat form, why.
         if self.holds_compact() {
@@ -4429,6 +4469,109 @@ impl EngineSession {
         }
     }
 
+    /// Provisional (ADR 0054, S1): the elements the writes of the chunked source touched since it was made or last folded, and the
+    /// live elements it holds (nodes and edges); `None` while the session's source is not chunked.
+    fn fold_state(&self) -> Option<(u64, u64)> {
+        let snapshot = self.snapshot.as_ref().filter(|s| s.chunked_pending())?;
+        let full = snapshot.full_graph.as_ref()?;
+        Some((
+            self.fold_delta,
+            full.live_nodes() as u64 + full.live_edges() as u64,
+        ))
+    }
+
+    /// Provisional (ADR 0054, S1): a fold of the chunked source: the tombstones are removed (the live entries are numbered from 0, the
+    /// id tables follow, as every reader by position does it first), and the result is published as the next revision with an empty
+    /// delta. The chunks in front of the first tombstone keep their `Arc`; the ones behind it move down (the entries behind a removal
+    /// change their position) and are rebuilt. It changes no answer: the content and the digest stay, the revision number advances.
+    /// `expectedRevision` is checked as a patch checks it. A session whose source is not chunked, or has no delta, is not folded
+    /// (`folded: false`, nothing is published). The answer says what was rebuilt (`fold`).
+    fn fold(&mut self, v: &Value) -> Result<Value, String> {
+        let current = self.current()?;
+        if v.get("expectedRevision")
+            .filter(|x| !x.is_null())
+            .is_some_and(|x| x.as_u64() != Some(current.revision))
+        {
+            return Err("Stale edit revision".into());
+        }
+        let revision = current.revision;
+        let tombstones = current
+            .full_graph
+            .as_ref()
+            .filter(|_| current.chunked_pending())
+            .map(|f| f.nodes().dead_len() + f.edges().dead_len());
+        let reason = match (self.fold_state(), tombstones) {
+            (None, _) => Some("notChunked"),
+            (Some((0, _)), Some(0)) => Some("emptyDelta"),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            let mut answer = self.summary(false)?;
+            answer["op"] = json!("fold");
+            answer["folded"] = json!(false);
+            answer["reason"] = json!(reason);
+            return Ok(answer);
+        }
+        let revision = revision.checked_add(1).ok_or("Revision overflow")?;
+        // The chunks as they are, held weakly (a weak count keeps the address from being reused and leaves a sole owner able to move
+        // the entries out), to say afterwards which the fold kept.
+        let weak = |full: &arqlet_model::SourceGraph| {
+            (
+                full.nodes()
+                    .chunk_arcs()
+                    .iter()
+                    .map(std::sync::Arc::downgrade)
+                    .collect::<Vec<_>>(),
+                full.edges()
+                    .chunk_arcs()
+                    .iter()
+                    .map(std::sync::Arc::downgrade)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let before = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.full_graph.as_deref())
+            .map(weak)
+            .ok_or("The session has no chunked source")?;
+        let delta = self.fold_delta;
+        self.compact_chunks();
+        let full = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.full_graph.clone())
+            .ok_or("The session has no chunked source")?;
+        fn kept<T>(old: &[std::sync::Weak<Vec<T>>], new: &[std::sync::Arc<Vec<T>>]) -> usize {
+            let old: std::collections::HashSet<usize> =
+                old.iter().map(|w| w.as_ptr() as usize).collect();
+            new.iter()
+                .filter(|c| old.contains(&(std::sync::Arc::as_ptr(c) as usize)))
+                .count()
+        }
+        let (node_chunks, edge_chunks) = (full.nodes().chunk_arcs(), full.edges().chunk_arcs());
+        let stats = json!({
+            "delta": delta,
+            "tombstonesRemoved": tombstones.unwrap_or(0),
+            "nodeChunks": node_chunks.len(), "nodeChunksKept": kept(&before.0, node_chunks),
+            "edgeChunks": edge_chunks.len(), "edgeChunksKept": kept(&before.1, edge_chunks),
+            "nodes": full.live_nodes(), "edges": full.live_edges(),
+        });
+        drop(before);
+        drop(full);
+        self.snapshot
+            .as_mut()
+            .ok_or("The session has no view yet")?
+            .revision = revision;
+        self.fold_delta = 0;
+        self.columns = None;
+        let mut answer = self.summary(false)?;
+        answer["op"] = json!("fold");
+        answer["folded"] = json!(true);
+        answer["fold"] = stats;
+        Ok(answer)
+    }
+
     /// Provisional (#778): the chunked source of an unbounded session without its tombstones: the live entries are numbered from 0
     /// again, as in the flat form, and the id tables are renumbered with them (their slots keep their place, no id is hashed). O(N)
     /// at the worst; a no-op for a source with none. A reader that counts or walks the lists by position calls it first.
@@ -4739,6 +4882,12 @@ impl EngineSession {
             snapshot.structure = staged.structure;
         }
         snapshot.revision = revision;
+        if chunked && !bounded {
+            if entered {
+                self.fold_delta = 0;
+            }
+            self.fold_delta = self.fold_delta.saturating_add(patch_elements(&patch));
+        }
         self.columns = None;
         if !defer {
             #[cfg(test)]
@@ -4758,6 +4907,13 @@ impl EngineSession {
         // Provisional (#349): added nodes the view's limit left out of the drawing (they are in the whole graph).
         if left_out > 0 {
             answer["droppedFromView"] = json!(left_out);
+        }
+        // Provisional (ADR 0054, S1): the delta of the chunked source has passed its share of the base; the host decides when to fold.
+        if self
+            .fold_state()
+            .is_some_and(|(delta, base)| fold_due(delta, base))
+        {
+            answer["foldRecommended"] = json!(true);
         }
         Ok(Some(answer))
     }
