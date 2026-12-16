@@ -1,7 +1,7 @@
 # ADR 0054: One write model for sessions: an immutable base plus a chunked delta
 
 Date: 2026-12-16.
-Status: proposed. Nothing in this ADR is built; the steps in section 6 are the plan. Provisional throughout.
+Status: accepted 2026-12-16 (owner): the model of section 3 with the answers of section 7a. Nothing in this ADR is built yet; the steps in section 6 are the plan. Provisional throughout.
 Issue [#859](https://github.com/intentweave/arqlet/issues/859) (milestone 0.19).
 Re-cuts: [#528](https://github.com/intentweave/arqlet/issues/528), [#580](https://github.com/intentweave/arqlet/issues/580), [#856](https://github.com/intentweave/arqlet/issues/856), [#252](https://github.com/intentweave/arqlet/issues/252), [#813](https://github.com/intentweave/arqlet/issues/813), [#788](https://github.com/intentweave/arqlet/issues/788), [#838](https://github.com/intentweave/arqlet/issues/838); constrains [#845](https://github.com/intentweave/arqlet/issues/845), [#827](https://github.com/intentweave/arqlet/issues/827) (closed), [#550](https://github.com/intentweave/arqlet/issues/550).
 Relates to: [ADR 0041](0041-revisions-as-versions.md) (revisions, sections 3 and 7.4), [ADR 0053](0053-view-source-split-unbounded.md) (the chunked source, slices 1 to 5 and the 2026-12-15 amendment), [ADR 0048](0048-id-interning.md) (section 6: base plus delta), [ADR 0046](0046-binary-graph-and-snapshot-format.md) (the file as a base), [ADR 0045](0045-ingest-build-buffer.md) (row diff), [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (W1).
@@ -119,6 +119,20 @@ Acceptance: `diffRows` after a one-node change at 1M in release, idle, same mach
 | (constraint) | A derived edge layer is a second immutable overlay keyed by the tuple of its members' revisions and by stable keys; it is stored beside the base, and an incremental join takes its input from S4's diff | #845 | #845 stays an issue; it gets no write model of its own |
 
 Order: S0, S1 and S3 can start together; S4 after S1; S2, S5 and S6 after S1. Each step lands behind the existing options, with the flat form as the oracle (ADR 0048 section 6), the fingerprints, the platform parity and a results file with machine and revision.
+
+## 7a. Decided (owner, 2026-12-16)
+
+The model of section 3 (a revision is an immutable base plus a chunked delta) is accepted, with these answers:
+
+1. **Fold trigger (question 1):** the host asks for a fold (`fold`, provisional). The engine does not fold on its own; it recommends one in its answers once the delta passes a share of the base, set from the measurement of S1. Folds at `exportSnapshot` and at a batch stage boundary stay as in section 4.
+2. **In place (question 4):** kept as the host's opt-in for write-only sessions, outside this model, and not developed further.
+3. **Memory premium of chunks (question 5):** accepted for writer processes; sessions that mostly serve hold a compact base.
+4. **Delta over a compact base (question 3):** flat entries first; how large deltas grow between folds is measured, and compact chunks follow only if that measurement asks for them.
+5. **Held-revision budget (question 7):** the weight counts unshared bytes; over the budget the oldest unpinned revision is evicted and the eviction is reported; a read of an evicted revision is refused with its number.
+
+Questions 2, 6, 8, 9 and 10 stay open and are answered by the step that needs them.
+
+**Reading and writing at the same time.** Within a process the model is snapshot isolation: a reader holds its revision and reads with no lock, the one writer of a session publishes new revisions beside it, and neither waits for the other. A reader sees the revision published when its request started. Out of scope here, each a topic of its own: several concurrent writers of one session; a graph shared across processes (the immutable base as a file read by mapping, ADR 0046, plus the change log of S5; in the browser the optional columnar path of ADR 0019); and a graph held in the host's own memory and read through the store seam (`GraphStore`).
 
 ## 7. Open questions for the owner
 
