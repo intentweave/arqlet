@@ -5840,6 +5840,14 @@ impl EngineSession {
     /// the open view. `revision`, `lensVersion` and `layoutVersion` name what the host saw: another value is refused naming both.
     fn lens_op(&mut self, v: &Value) -> Result<Value, String> {
         if let Some(close) = v.get("close").filter(|c| !c.is_null()) {
+            if let Some(key) = ["view", "lens", "toggle", "containers"]
+                .iter()
+                .find(|k| v.get(**k).is_some_and(|x| !x.is_null()))
+            {
+                return Err(format!(
+                    "A lens request with close names no {key}: close a view alone, then ask for the lens"
+                ));
+            }
             return self.lens_close(close);
         }
         // The model bytes of the lens views other than the one this request works on (for the byte cap).
@@ -5870,6 +5878,11 @@ impl EngineSession {
             0
         };
         let mut slot = self.lens_views.remove(&name);
+        if slot.is_none() && crate::lens_render::collapse_of(v)?.is_some() {
+            return Err(format!(
+                "No lens view named {name} is open: ask for the lens with view {name} before a toggle"
+            ));
+        }
         std::mem::swap(&mut self.lens_view, &mut slot);
         let result = self.lens_op_one(v, others);
         std::mem::swap(&mut self.lens_view, &mut slot);
@@ -5886,7 +5899,7 @@ impl EngineSession {
     /// Provisional (ADR 0055 L3): `{op: "lens", close: name}` closes a named lens view (`close: true` the unnamed one) and releases
     /// the members no other view needs. Answers what was released and kept, and the union that is left.
     fn lens_close(&mut self, close: &Value) -> Result<Value, String> {
-        let before = self.lens_union_counts()?.len();
+        let before = self.lens_union_counts().len();
         let name = match close {
             Value::Bool(true) => {
                 self.lens_view
@@ -5904,7 +5917,7 @@ impl EngineSession {
                 return Err("close is the name of a lens view, or true for the unnamed one".into())
             }
         };
-        let after = self.lens_union_counts()?.len();
+        let after = self.lens_union_counts().len();
         // Released: what the closed view held and no view holds now; kept: what another view still needs.
         let released = before - after;
         Ok(
@@ -5912,34 +5925,26 @@ impl EngineSession {
         )
     }
 
-    /// The reference count of every member the open lens views need: how many views hold it (a view without `subgraph` holds the
-    /// whole graph).
-    fn lens_union_counts(&self) -> Result<std::collections::BTreeMap<&str, u32>, String> {
+    /// The reference count of every member the open lens views need: how many views hold it. A view holds the members it recorded when
+    /// it was drawn (ADR 0055 L3); a write that came after changes none of them (re-deriving the views is L4).
+    fn lens_union_counts(&self) -> std::collections::BTreeMap<&str, u32> {
         let mut counts: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
-        let mut whole: Option<&arqlet_model::Graph> = None;
         for view in self.lens_view.iter().chain(self.lens_views.values()) {
-            match &view.members {
-                Some(ids) => {
-                    for id in ids {
-                        *counts.entry(id.as_str()).or_insert(0) += 1;
-                    }
-                }
-                None => {
-                    let graph = *whole.get_or_insert(self.current()?.whole_graph());
-                    for n in &graph.nodes {
-                        *counts.entry(n.id.as_str()).or_insert(0) += 1;
-                    }
-                }
+            for id in view.members.iter().flatten() {
+                *counts.entry(id.as_str()).or_insert(0) += 1;
             }
         }
-        Ok(counts)
+        counts
     }
 
     /// Provisional (ADR 0055 L3): the union of the members of the open lens views, each once: the views, their members, the members
     /// by the number of views that need them, and the bytes of the members (the portable model of `cap`: a node, and an edge that
-    /// joins two members of one view) held once against the bytes the views would hold apart.
+    /// joins two members of one view) held once against the bytes the views would hold apart. Counts come from the members the views
+    /// recorded; the bytes are read from the source as it is now, so a member a write removed has no bytes. A view drawn at another
+    /// revision than the source's says `behind` and its `sourceRevision`.
     fn lens_union(&self) -> Result<Value, String> {
-        let graph = self.current()?.whole_graph();
+        let current = self.current()?;
+        let graph = current.whole_graph();
         let views: Vec<(Option<&str>, &crate::lens_render::LensView)> = self
             .lens_view
             .iter()
@@ -5950,35 +5955,30 @@ impl EngineSession {
                     .map(|(n, view)| (Some(n.as_str()), view)),
             )
             .collect();
-        let sets: Vec<Option<std::collections::BTreeSet<&str>>> = views
+        let sets: Vec<std::collections::BTreeSet<&str>> = views
             .iter()
-            .map(|(_, view)| {
-                view.members
-                    .as_ref()
-                    .map(|m| m.iter().map(String::as_str).collect())
-            })
+            .map(|(_, view)| view.members.iter().flatten().map(String::as_str).collect())
             .collect();
-        let holds = |set: &Option<std::collections::BTreeSet<&str>>, id: &str| {
-            set.as_ref().is_none_or(|s| s.contains(id))
+        let held_by = |id: &str| -> Vec<usize> {
+            (0..sets.len()).filter(|i| sets[*i].contains(id)).collect()
         };
-        let mut per_view = vec![(0u64, 0u64); views.len()];
+        let mut per_view: Vec<(u64, u64)> = sets.iter().map(|s| (s.len() as u64, 0)).collect();
         let mut counts: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
-        let (mut members, mut refs, mut once, mut apart) = (0u64, 0u64, 0u64, 0u64);
+        let (mut refs, mut once, mut apart) = (0u64, 0u64, 0u64);
+        let members = self.lens_union_counts();
+        for c in members.values() {
+            refs += u64::from(*c);
+            *counts.entry(*c).or_insert(0) += 1;
+        }
         for node in &graph.nodes {
-            let bytes = crate::scope::evict::node_bytes(node);
-            let held: Vec<usize> = (0..sets.len())
-                .filter(|i| holds(&sets[*i], &node.id))
-                .collect();
+            let held = held_by(&node.id);
             if held.is_empty() {
                 continue;
             }
-            members += 1;
-            refs += held.len() as u64;
+            let bytes = crate::scope::evict::node_bytes(node);
             once += bytes;
             apart += bytes * held.len() as u64;
-            *counts.entry(held.len() as u32).or_insert(0) += 1;
             for i in held {
-                per_view[i].0 += 1;
                 per_view[i].1 += bytes;
             }
         }
@@ -5986,13 +5986,13 @@ impl EngineSession {
             let Some(target) = edge.target.as_deref() else {
                 continue;
             };
-            let bytes = crate::scope::evict::edge_bytes(edge);
             let held: Vec<usize> = (0..sets.len())
-                .filter(|i| holds(&sets[*i], &edge.source) && holds(&sets[*i], target))
+                .filter(|i| sets[*i].contains(edge.source.as_str()) && sets[*i].contains(target))
                 .collect();
             if held.is_empty() {
                 continue;
             }
+            let bytes = crate::scope::evict::edge_bytes(edge);
             once += bytes;
             apart += bytes * held.len() as u64;
             for i in held {
@@ -6006,15 +6006,22 @@ impl EngineSession {
             .sum();
         Ok(json!({
             "views": views.len(),
-            "members": members,
+            "members": members.len(),
             "memberRefs": refs,
             "shared": shared,
             "counts": counts.iter().map(|(c, n)| (c.to_string(), json!(n))).collect::<serde_json::Map<_, _>>(),
             "bytes": once,
             "bytesApart": apart,
-            "perView": views.iter().zip(&per_view).map(|((name, view), (m, b))| json!({
-                "view": name, "members": m, "bytes": b, "lensVersion": view.lens_version,
-            })).collect::<Vec<_>>(),
+            "perView": views.iter().zip(&per_view).map(|((name, view), (m, b))| {
+                let mut entry = json!({
+                    "view": name, "members": m, "bytes": b, "lensVersion": view.lens_version,
+                    "sourceRevision": view.source_revision,
+                });
+                if view.source_revision != current.revision {
+                    entry["behind"] = json!(true);
+                }
+                entry
+            }).collect::<Vec<_>>(),
         }))
     }
 

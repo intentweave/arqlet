@@ -79,7 +79,26 @@ export interface LensUnion {
   bytes: number;
   bytesApart: number;
   /** `view` is null for the unnamed view. */
-  perView: {view: string | null; members: number; bytes: number; lensVersion: number}[];
+  /**
+   * `view` is null for the unnamed view. `sourceRevision` is the source revision the view was drawn at; `behind` is true once the source moved
+   * on (a write): the view still holds the members it recorded when drawn (re-deriving views after a write is ADR 0055 L4).
+   */
+  perView: {view: string | null; members: number; bytes: number; lensVersion: number; sourceRevision: number; behind?: true}[];
+}
+
+/** Provisional (ADR 0055 L3): the answer of `{op: 'lens', close}`. `released`: members no other view needs; `kept`: members the union still holds (equal to `union.members`). */
+export interface LensCloseAnswer {
+  ok: true;
+  /** The name of the closed view; null for the unnamed one. */
+  closed: string | null;
+  released: number;
+  kept: number;
+  union: LensUnion;
+}
+
+/** Provisional (ADR 0055 L3): a lens answer of a named view carries `view`, its name; the unnamed view's answer has none. */
+export interface LensViewEcho {
+  view?: string;
 }
 
 /**
@@ -218,10 +237,13 @@ export type GraphForm = 'flat' | 'compact';
 export interface SessionMemory {
   ok: true;
   estimated: true;
-  parts: Record<string, number>;
+  /** `parts.lensViews` (ADR 0055 L3): the drawings of the open lens views, present while one is open. */
+  parts: Record<string, number> & {lensViews?: number};
   total: number;
   nodes: number;
   perNode: number;
+  /** Provisional (ADR 0055 L3): the union of the members of the open lens views; present while a view is open, not part of `total`. */
+  lensUnion?: LensUnion;
   /** Provisional (#605): `'compact'` while the session holds its whole graph as the compact base; absent for the flat form. */
   graphForm?: 'compact';
   /** Provisional (#605): the form was asked for and the session holds the flat form, with the reason (`unbounded`, `layoutNow`, `tooManyKinds`, `tooLarge`, `shapeGeometry`). */

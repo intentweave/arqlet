@@ -406,6 +406,66 @@ fn what_the_adr_refuses_is_refused_by_name() {
 }
 
 #[test]
+fn after_a_patch_the_views_are_behind_and_the_counts_use_their_recorded_members() {
+    let mut s = session();
+    open(&mut s, "A", lens("a1", 1));
+    // B has no subgraph: it holds the whole graph as drawn, recorded at draw time.
+    let whole = json!({"grouping": [{"by": "kind"}], "render": {"strategy": "layered", "as": "containers"}});
+    open(&mut s, "W", whole);
+    let a = members("a1", 1);
+    let all: BTreeSet<String> = graph()["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect();
+    let revision =
+        run(&mut s, json!({"op": "memory"}))["lensUnion"]["perView"][0]["sourceRevision"].clone();
+    // The source adds a node and removes one of A's members (and its edges).
+    let p = run(
+        &mut s,
+        json!({"op": "patch", "patch": {"nodes": [{"id": "new1", "kind": "person", "label": "new1"}],
+            "removeEdges": ["a1.m3", "a1.k2", "a1.k3"], "removeNodes": ["a1.p3"]}}),
+    );
+    assert_eq!(p["ok"], true, "{p}");
+    let u = union(&mut s);
+    for view in u["perView"].as_array().unwrap() {
+        assert_eq!(view["behind"], true, "{u}");
+        assert_eq!(view["sourceRevision"], revision, "{u}");
+    }
+    // The views hold what they drew: the union is that, with the removed node still in it and the new one not.
+    let want: BTreeSet<String> = a.union(&all).cloned().collect();
+    assert_eq!(u["members"], want.len(), "{u}");
+    let closed = run(&mut s, json!({"op": "lens", "close": "W"}));
+    assert_eq!(closed["ok"], true, "{closed}");
+    assert_eq!(closed["kept"], a.len());
+    assert_eq!(closed["kept"], closed["union"]["members"]);
+    assert_eq!(closed["released"], all.difference(&a).count());
+}
+
+#[test]
+fn a_toggle_of_an_unknown_view_and_a_close_with_other_keys_are_refused_by_name() {
+    let mut s = session();
+    let e = run(
+        &mut s,
+        json!({"op": "lens", "view": "Nope", "toggle": "a1.t0"}),
+    );
+    assert_eq!(e["ok"], false);
+    assert!(e["error"].as_str().unwrap().contains("Nope"), "{e}");
+    open(&mut s, "A", lens("a1", 0));
+    for extra in [json!({"view": "A"}), json!({"lens": lens("a1", 0)})] {
+        let mut r = json!({"op": "lens", "close": "A"});
+        for (k, v) in extra.as_object().unwrap() {
+            r[k] = v.clone();
+        }
+        let e = run(&mut s, r);
+        assert_eq!(e["ok"], false, "{e}");
+        assert!(e["error"].as_str().unwrap().contains("close"), "{e}");
+    }
+    assert_eq!(union(&mut s)["views"], 1, "a refused close closed nothing");
+}
+
+#[test]
 fn a_request_without_view_answers_as_before() {
     let mut s = session();
     let a = run(&mut s, json!({"op": "lens", "lens": lens("a1", 1)}));

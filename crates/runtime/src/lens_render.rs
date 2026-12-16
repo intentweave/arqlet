@@ -443,8 +443,8 @@ pub(crate) struct Resolved {
     pub pack: Option<Pack>,
     /// The `threads` of the request (the pack's arrangement runs its containers in parallel, with the same result for any value).
     pub threads: usize,
-    /// ADR 0055 L3 (provisional): the ids of the members after `subgraph` and before `filter`, sorted; `None` when the lens has no
-    /// `subgraph` (its members are the session's whole resident graph).
+    /// ADR 0055 L3 (provisional): the ids of the members after `subgraph` and before `filter`, sorted (the whole graph when the lens has no
+    /// `subgraph`, as drawn).
     pub members: Option<Vec<String>>,
 }
 
@@ -477,6 +477,12 @@ pub(crate) fn resolve_with(
         }
         None => graph,
     };
+    // A lens without `subgraph` holds the whole graph as drawn: recorded now, so that a later write does not change what the view holds.
+    let subgraph_members = subgraph_members.or_else(|| {
+        let mut ids: Vec<String> = graph.nodes.iter().map(|n| n.id.clone()).collect();
+        ids.sort_unstable();
+        Some(ids)
+    });
     let definition = parse(def, graph)?;
     let by_id: BTreeMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     // Unresolved edges (no target, or an end the graph lacks) are left out before anything else.
