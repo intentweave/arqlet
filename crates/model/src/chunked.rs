@@ -35,6 +35,12 @@ pub struct ChunkedVec<T, const K: usize = CHUNK> {
     dead_n: usize,
 }
 
+/// Provisional (ADR 0054, S1): the chunks of a list and their tombstone bits at one moment, held weakly (`ChunkedVec::marks`).
+pub struct ChunkMarks<T> {
+    chunks: Vec<std::sync::Weak<Vec<T>>>,
+    dead: Vec<Option<std::sync::Weak<Vec<u64>>>>,
+}
+
 /// The passes over a list of chunks: the live entries from a position on, with their positions (`positions`) or without.
 pub struct Iter<'a, T, const K: usize> {
     chunks: std::slice::Iter<'a, Arc<Vec<T>>>,
@@ -272,6 +278,62 @@ impl<T, const K: usize> ChunkedVec<T, K> {
 
     pub fn chunk_count(&self) -> usize {
         self.spine.len()
+    }
+
+    /// Provisional (ADR 0054, S1): the chunks and the tombstone bits of each as they are now, held weakly (they keep their addresses
+    /// from being reused and do not keep the entries alive); `touched_since` says how many differ later.
+    pub fn marks(&self) -> ChunkMarks<T> {
+        ChunkMarks {
+            chunks: self.spine.iter().map(Arc::downgrade).collect(),
+            dead: (0..self.spine.len())
+                .map(|c| {
+                    self.dead
+                        .as_ref()
+                        .and_then(|d| d.get(c))
+                        .and_then(|b| b.as_ref())
+                        .map(Arc::downgrade)
+                })
+                .collect(),
+        }
+    }
+
+    /// Provisional (ADR 0054, S1): how many chunks are those of `marks` (the same allocation at the same place), whatever their bits.
+    pub fn kept_chunks(&self, marks: &ChunkMarks<T>) -> usize {
+        self.spine
+            .iter()
+            .enumerate()
+            .filter(|(c, a)| {
+                marks
+                    .chunks
+                    .get(*c)
+                    .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(a)))
+            })
+            .count()
+    }
+
+    /// Provisional (ADR 0054, S1): the chunks that are not those of `marks` (a new chunk, a chunk a write copied) or whose tombstone
+    /// bits are not (a removal set one): the chunks the writes since `marks` touched.
+    pub fn touched_since(&self, marks: &ChunkMarks<T>) -> usize {
+        (0..self.spine.len())
+            .filter(|&c| {
+                let same_chunk = marks
+                    .chunks
+                    .get(c)
+                    .is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&self.spine[c])));
+                let bits = self
+                    .dead
+                    .as_ref()
+                    .and_then(|d| d.get(c))
+                    .and_then(|b| b.as_ref())
+                    .map(Arc::as_ptr);
+                let same_bits = match (marks.dead.get(c), bits) {
+                    (Some(None), None) => true,
+                    (Some(Some(w)), Some(p)) => std::ptr::eq(w.as_ptr(), p),
+                    _ => false,
+                };
+                !(same_chunk && same_bits)
+            })
+            .count()
     }
 
     /// The bytes of the spine alone (what a write copies besides the chunks it touches).
