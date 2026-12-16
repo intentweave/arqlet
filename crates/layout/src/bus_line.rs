@@ -9,6 +9,7 @@
 //! its node on the side facing the bar and meets the bar square; a node beyond the bar's ends meets it at the nearer end
 //! with one bend. Edges keep their logical direction.
 
+use crate::box_grid::BoxGrid;
 use arqlet_model::{Bus, BusLine, BusTap, Edge, Graph, Node, NodeShape, Point, Rect, Snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,6 +41,18 @@ pub(crate) fn draw(
         .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
         .collect();
     let bus_set: BTreeSet<&str> = buses.iter().map(String::as_str).collect();
+    // The edges (indices, in order) that touch each bus.
+    let mut edges_at: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, e) in graph.edges.iter().enumerate() {
+        if bus_set.contains(e.source.as_str()) {
+            edges_at.entry(e.source.as_str()).or_default().push(i);
+        }
+        if let Some(t) = e.target.as_deref() {
+            if bus_set.contains(t) && t != e.source {
+                edges_at.entry(t).or_default().push(i);
+            }
+        }
+    }
     // First every bar's plan: its axis, its span along it, the line across it, and the side away from its nodes.
     struct Plan {
         bus: String,
@@ -54,11 +67,14 @@ pub(crate) fn draw(
     let mut plans: Vec<Plan> = Vec::new();
     for bus in &buses {
         let own = &absolute[bus];
-        // The edges between the bus and another visible node, with that node.
-        let attached: Vec<(String, String, bool)> = graph
-            .edges
+        // The edges between the bus and another visible node, with that node (in the order of the graph's edges).
+        let attached: Vec<(String, String, bool)> = edges_at
+            .get(bus.as_str())
+            .map(|ids| ids.as_slice())
+            .unwrap_or(&[])
             .iter()
-            .filter_map(|e| {
+            .filter_map(|&i| {
+                let e = &graph.edges[i];
                 let target = e.target.as_deref()?;
                 let (other, from_member) = if e.source == *bus && target != bus {
                     (target, false)
@@ -136,11 +152,11 @@ pub(crate) fn draw(
             false
         };
         for (id, r) in &absolute {
-            if bus_set.contains(id.as_str()) || members.contains(id.as_str()) || holds_bus(id) {
-                continue;
-            }
             let (a, c) = axes(r, horizontal);
             if c.1 <= band.0 || c.0 >= band.1 || a.1 <= lo || a.0 >= hi {
+                continue;
+            }
+            if bus_set.contains(id.as_str()) || members.contains(id.as_str()) || holds_bus(id) {
                 continue;
             }
             if a.0 >= bus_centre {
@@ -239,6 +255,7 @@ pub(crate) fn draw(
         out
     };
     let mut placed_bars: Vec<Rect> = Vec::new();
+    let grid = BoxGrid::new(&absolute);
     for (i, plan) in plans.iter().enumerate() {
         let members: BTreeSet<&str> = plan.attached.iter().map(|(_, m, _)| m.as_str()).collect();
         let around_bus = ancestors(&plan.bus);
@@ -267,9 +284,11 @@ pub(crate) fn draw(
         };
         let none = BTreeSet::new();
         let bar_free = |r: &Rect| {
-            absolute
-                .iter()
-                .all(|(id, b)| !blocks(id, &none) || !overlaps(r, b))
+            grid.near(r.x, r.y, r.x + r.width, r.y + r.height)
+                .into_iter()
+                .all(|k| {
+                    !overlaps(r, grid.rects[k as usize]) || !blocks(grid.ids[k as usize], &none)
+                })
                 && placed_bars.iter().all(|b| !overlaps(r, b))
         };
         // On its lane, or the nearest free one beside it (away from its nodes first).
@@ -310,21 +329,46 @@ pub(crate) fn draw(
                     && !around_bus.contains(id)
                     && !around_member.contains(id)
             };
-            let clear = |points: &[Point]| {
-                absolute
-                    .iter()
-                    .all(|(id, b)| !tap_blocks(id) || !path_hits(points, b))
-            };
             let mut points = tap(&absolute[member], &bar, plan.horizontal);
-            if !clear(&points) {
-                let obstacles: Vec<Rect> = absolute
-                    .iter()
-                    .filter(|(id, _)| tap_blocks(id))
-                    .map(|(_, r)| r.clone())
-                    .collect();
+            // Every way of a tap lies within the member, the bar and the straight tap's extent; a box outside them is
+            // never in a way (a routed tap looks 240 units further).
+            let m = &absolute[member];
+            let (mut x0, mut y0) = (m.x.min(bar.x), m.y.min(bar.y));
+            let (mut x1, mut y1) = (
+                (m.x + m.width).max(bar.x + bar.width),
+                (m.y + m.height).max(bar.y + bar.height),
+            );
+            for p in &points {
+                x0 = x0.min(p.x);
+                y0 = y0.min(p.y);
+                x1 = x1.max(p.x);
+                y1 = y1.max(p.y);
+            }
+            let near = grid.near(x0 - 1., y0 - 1., x1 + 1., y1 + 1.);
+            // The straight tap is checked box by box, the cheap geometry first.
+            let straight_clear = near.iter().all(|&k| {
+                !path_hits(&points, grid.rects[k as usize]) || !tap_blocks(grid.ids[k as usize])
+            });
+            if !straight_clear {
+                let obstacles_in = |k: &[u32]| -> Vec<Rect> {
+                    k.iter()
+                        .filter(|&&k| tap_blocks(grid.ids[k as usize]))
+                        .map(|&k| grid.rects[k as usize].clone())
+                        .collect()
+                };
+                let close = obstacles_in(&near);
+                let clear = |points: &[Point]| !close.iter().any(|b| path_hits(points, b));
                 if let Some(better) = tap_beside(&absolute[member], &bar, plan.horizontal, &clear)
                     .or_else(|| tap_around(&absolute[member], &bar, plan.horizontal, &clear))
-                    .or_else(|| tap_routed(&absolute[member], &bar, plan.horizontal, &obstacles))
+                    .or_else(|| {
+                        let wide = grid.near(x0 - 241., y0 - 241., x1 + 241., y1 + 241.);
+                        tap_routed(
+                            &absolute[member],
+                            &bar,
+                            plan.horizontal,
+                            &obstacles_in(&wide),
+                        )
+                    })
                 {
                     points = better;
                 }
@@ -814,20 +858,53 @@ fn root_of<'a>(
     }
     // The exact middle: the member whose farthest member is nearest, then the one on more edges, then the earliest.
     if network.len() <= EXACT_MIDDLE_MAX {
-        return network
-            .keys()
-            .copied()
-            .map(|id| {
-                let reach = bfs(id, adjacent, order).0;
-                (reach.values().copied().max().unwrap_or(0), id)
-            })
-            .min_by(|(ea, a), (eb, b)| {
-                ea.cmp(eb)
-                    .then(adjacent[b].len().cmp(&adjacent[a].len()))
-                    .then(order[a].cmp(&order[b]))
-            })
-            .map(|(_, id)| id)
-            .expect("a member");
+        // The farthest member's level from every member: plain searches over indices (a level does not depend on the order
+        // of the neighbours).
+        let ids: Vec<&'a str> = network.keys().copied().collect();
+        let index: BTreeMap<&str, u32> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (*id, i as u32))
+            .collect();
+        let neighbours: Vec<Vec<u32>> = ids
+            .iter()
+            .map(|id| adjacent[id].iter().map(|n| index[n]).collect())
+            .collect();
+        let mut level = vec![u32::MAX; ids.len()];
+        let mut queue: Vec<u32> = Vec::with_capacity(ids.len());
+        let mut best: Option<(u32, &'a str)> = None;
+        for (start, id) in ids.iter().enumerate() {
+            level.iter_mut().for_each(|l| *l = u32::MAX);
+            queue.clear();
+            level[start] = 0;
+            queue.push(start as u32);
+            let mut head = 0;
+            let mut reach = 0;
+            while head < queue.len() {
+                let at = queue[head] as usize;
+                head += 1;
+                reach = level[at];
+                for &n in &neighbours[at] {
+                    if level[n as usize] == u32::MAX {
+                        level[n as usize] = reach + 1;
+                        queue.push(n);
+                    }
+                }
+            }
+            // The queue is in order of level, so the last member reached has the farthest level.
+            let better = match best {
+                None => true,
+                Some((e, b)) => reach
+                    .cmp(&e)
+                    .then(adjacent[b].len().cmp(&adjacent[id].len()))
+                    .then(order[id].cmp(&order[b]))
+                    .is_lt(),
+            };
+            if better {
+                best = Some((reach, id));
+            }
+        }
+        return best.expect("a member").1;
     }
     let (_, parent, end) = bfs(far, adjacent, order);
     let mut path = vec![end];

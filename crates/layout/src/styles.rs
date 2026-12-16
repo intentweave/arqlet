@@ -427,6 +427,30 @@ pub fn apply_straight_edges(
             snapshot.options.row_port_order,
         );
     let absolute = absolute_all(graph, &snapshot.boxes);
+    // The first port of every end of every edge, the first node of every id, the first route of every id and the routes
+    // that bundle another (each was a search of the whole list for every edge).
+    let mut port_of: BTreeMap<(&str, bool), &Point> = BTreeMap::new();
+    for p in &resolved {
+        port_of
+            .entry((p.edge_id.as_str(), p.endpoint == "source"))
+            .or_insert(&p.position);
+    }
+    let mut parent_of: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    for n in &graph.nodes {
+        parent_of
+            .entry(n.id.as_str())
+            .or_insert(n.parent_id.as_deref());
+    }
+    let mut route_of: BTreeMap<&str, &Route> = BTreeMap::new();
+    for r in &snapshot.routes {
+        route_of.entry(r.id.as_str()).or_insert(r);
+    }
+    let bundled: BTreeSet<&str> = snapshot
+        .routes
+        .iter()
+        .filter_map(|r| r.bundle_of.as_deref())
+        .collect();
+    let grid = crate::box_grid::BoxGrid::new(&absolute);
     // Each node's real outline: a circle is its disc, so a segment through the empty corner of its box is not an entry.
     let outlines: BTreeMap<&str, Outline> = graph
         .nodes
@@ -447,13 +471,7 @@ pub fn apply_straight_edges(
             let holding = [e.source.as_str(), target]
                 .into_iter()
                 .flat_map(|id| {
-                    std::iter::successors(Some(id), |id| {
-                        graph
-                            .nodes
-                            .iter()
-                            .find(|n| n.id == *id)
-                            .and_then(|n| n.parent_id.as_deref())
-                    })
+                    std::iter::successors(Some(id), |id| parent_of.get(id).copied().flatten())
                 })
                 .collect::<BTreeSet<&str>>();
             if e.source == target {
@@ -462,22 +480,27 @@ pub fn apply_straight_edges(
                     e.id
                 ));
             }
-            let position = |endpoint: &str| {
-                resolved
-                    .iter()
-                    .find(|p| p.edge_id == e.id && p.endpoint == endpoint)
-                    .map(|p| p.position.clone())
-            };
-            let (Some(start), Some(end)) = (position("source"), position("target")) else {
+            let position =
+                |source: bool| port_of.get(&(e.id.as_str(), source)).map(|p| (*p).clone());
+            let (Some(start), Some(end)) = (position(true), position(false)) else {
                 continue;
             };
-            let blocked: Vec<&str> = outlines
-                .iter()
-                .filter(|(node, outline)| {
-                    !holding.contains(*node)
-                        && outline.segment_enters(start.x, start.y, end.x, end.y, 0.)
+            // Only a node whose box meets the segment's box can be entered; they are taken in the order of the ids.
+            let blocked: Vec<&str> = grid
+                .near(
+                    start.x.min(end.x) - 1.,
+                    start.y.min(end.y) - 1.,
+                    start.x.max(end.x) + 1.,
+                    start.y.max(end.y) + 1.,
+                )
+                .into_iter()
+                .map(|k| grid.ids[k as usize])
+                .filter(|node| !holding.contains(node))
+                .filter(|node| {
+                    outlines
+                        .get(node)
+                        .is_some_and(|o| o.segment_enters(start.x, start.y, end.x, end.y, 0.))
                 })
-                .map(|(node, _)| *node)
                 .collect();
             // Experimental (`straightDetours`, ADR 0020 S1-1b): around the blockers, on the edge's earlier route pulled taut
             // around every node the edge does not end at or lie in; kept only when that route is clear of them.
@@ -507,13 +530,8 @@ pub fn apply_straight_edges(
                 weight: 1,
                 bundle_of: None,
             });
-        } else if let Some(route) = snapshot.routes.iter().find(|r| r.id == e.id) {
-            if route.bundle_of.is_some()
-                || snapshot
-                    .routes
-                    .iter()
-                    .any(|r| r.bundle_of.as_deref() == Some(e.id.as_str()))
-            {
+        } else if let Some(&route) = route_of.get(e.id.as_str()) {
+            if route.bundle_of.is_some() || bundled.contains(e.id.as_str()) {
                 return Err(format!(
                     "bundled orthogonal edge {} cannot be mixed with straight edges yet",
                     e.id
@@ -592,8 +610,9 @@ pub fn apply_straight_edges(
     snapshot
         .routing_issues
         .retain(|issue| !issue.starts_with(STRAIGHT_ISSUE));
+    let mut present: BTreeSet<String> = snapshot.routing_issues.iter().cloned().collect();
     for issue in issues {
-        if !snapshot.routing_issues.contains(&issue) {
+        if present.insert(issue.clone()) {
             snapshot.routing_issues.push(issue);
         }
     }
