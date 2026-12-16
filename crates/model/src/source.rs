@@ -206,6 +206,11 @@ impl SourceGraph {
         self.flat.get()
     }
 
+    /// The compact twin this source itself holds (a reader by position made it), without making it (measurements, ADR 0054 S0).
+    pub fn pinned_dense(&self) -> Option<&Arc<SourceGraph>> {
+        self.dense.get()
+    }
+
     /// A copy as a plain `Graph` (O(N)).
     pub fn to_graph(&self) -> Graph {
         let mut graph = self.rest.clone();

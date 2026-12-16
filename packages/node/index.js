@@ -119,15 +119,25 @@ function typed(listed, buffers) {
 // the last call that is not a read, and every other call waits for the reads before it. Two reads in flight need two threads of
 // the engine's own read threads (#553; `ARQLET_READ_THREADS`, default max(16, 4 x cores)), not libuv's pool (default 4), which
 // four slow reads would fill and a short read then waits for. Everything else runs on libuv's pool.
+//
+// Provisional (ADR 0054, S0; #788 step 1): a write waits for the reads before it only until they have *pinned* their revision
+// (`sessionRead` takes it on this thread, synchronously, and answers whether it did): the read then answers from that revision
+// whatever the write publishes, byte for byte as if it had run before it. A read that is not pinned (the session is being edited
+// in place, or the call is not a `sessionRead`) is waited for until it is done, as before. `step` of a read gets a function to
+// call when the read has pinned.
 function orderedCalls() {
   let writeTail = Promise.resolve();
   let reads = new Set();
   const schedule = (isRead, step) => {
     if (isRead) {
-      const result = writeTail.then(step);
+      let pinned;
+      const gate = new Promise(resolve => { pinned = resolve; });
+      const result = writeTail.then(() => step(pinned));
       const done = result.catch(() => {});
-      reads.add(done);
-      done.then(() => reads.delete(done));
+      // Pinned, or over (a read that is never pinned, or fails, must not hold the writes back for ever).
+      const settled = Promise.race([gate, done]);
+      reads.add(settled);
+      settled.then(() => reads.delete(settled));
       return result;
     }
     const result = Promise.all([writeTail, ...reads]).then(step);
@@ -156,9 +166,11 @@ const isRead = body => {
 
 // Provisional (#553): a read on the engine's own read threads (libuv's pool of four would be filled by four slow reads, and a read of
 // a millisecond would wait for them); the answer text comes through a callback on this thread.
-const readOnReadThreads = (engine, id, body, token) => new Promise((resolve, reject) => {
+const readOnReadThreads = (engine, id, body, token, pinned) => new Promise((resolve, reject) => {
   try {
-    engine.sessionRead(id, body, token, (error, text) => (error ? reject(error) : resolve(text)));
+    const held = engine.sessionRead(id, body, token, (error, text) => (error ? reject(error) : resolve(text)));
+    // An engine that does not say (an older module) counts as not pinned.
+    if (held === true && pinned) pinned();
   } catch (error) { reject(error); }
 });
 
@@ -171,14 +183,14 @@ const noFramed = 'this engine build has no framed requests';
 // keeps, with the `signal` of the call: see `NativeSession.run`.
 function call(schedule, CancelToken, send, body, {signal} = {}) {
   const read = isRead(body);
-  if (!signal) return schedule(read, () => send(body));
+  if (!signal) return schedule(read, pinned => send(body, undefined, pinned));
   if (signal.aborted) return Promise.resolve(cancelledText);
   // A call that is not one of the reads does not take the token (the engine would not look at it); it is only not sent if the
   // signal was aborted before.
   if (!read) return schedule(false, () => (signal.aborted ? cancelledText : send(body)));
   const token = new CancelToken();
   let started = false;
-  const result = schedule(true, () => { started = true; return send(body, token); });
+  const result = schedule(true, pinned => { started = true; return send(body, token, pinned); });
   return new Promise((resolve, reject) => {
     const onAbort = () => {
       token.cancel();
@@ -208,13 +220,15 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
   run.sessions = () => JSON.parse(engine.sessions());
   // Provisional (#491): how many reads took the engine's exclusive way so far (a measurement).
   run.exclusiveReads = () => engine.exclusiveReads();
+  // Provisional (ADR 0054, S0): `{count, bytes}` replaced revisions each session keeps for reads that name them (default: none).
+  run.setRevisionBudget = ({count, bytes} = {}) => engine.setRevisionBudget(count ?? 0, bytes ?? undefined);
   // Provisional (ADR 0041, decision 5, addendum): `{writes: 'inPlace'}` makes this session's writes edit in place (see `NativeOpenOptions`).
   // Provisional (#590): `{maxBytes}` gives the session a byte cap in the engine's portable model (see `NativeOpenOptions`).
   run.openSession = async ({writes, maxBytes} = {}) => {
     const id = engine.openSession(writes ?? undefined, maxBytes ?? undefined);
     const schedule = orderedCalls();
     const serial = step => schedule(false, step);
-    const text = (body, init) => call(schedule, CancelToken, (b, token) => (engine.sessionRead && isRead(b) ? readOnReadThreads(engine, id, b, token) : engine.sessionRun(id, b, token)), body, init);
+    const text = (body, init) => call(schedule, CancelToken, (b, token, pinned) => (engine.sessionRead && isRead(b) ? readOnReadThreads(engine, id, b, token, pinned) : engine.sessionRun(id, b, token)), body, init);
     return {
       id,
       run: (request, init) => text(stringify(request), init).then(JSON.parse),

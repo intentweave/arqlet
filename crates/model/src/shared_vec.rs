@@ -101,6 +101,17 @@ impl<T> SharedVec<T> {
             _ => false,
         }
     }
+    /// Provisional (ADR 0054, S0): how many leading entries both lists hold in the same memory (all of them for the same list, the
+    /// shorter length for lists over one storage, `0` otherwise): what a held revision shares with the published one.
+    pub fn shared_prefix(&self, other: &Self) -> usize {
+        match (&self.0, &other.0) {
+            (Repr::Plain(a), Repr::Plain(b)) if Arc::ptr_eq(a, b) => a.len(),
+            (Repr::Prefix(a), Repr::Prefix(b)) if Arc::ptr_eq(&a.buf, &b.buf) => {
+                a.view.len().min(b.view.len())
+            }
+            _ => 0,
+        }
+    }
     /// Trims the list's room to its length, unless another copy shares it (trimming would copy it for nothing).
     pub fn shrink_to_fit_if_unshared(&mut self) {
         if let Repr::Plain(list) = &mut self.0 {
