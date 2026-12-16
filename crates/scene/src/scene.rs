@@ -1830,6 +1830,10 @@ fn hub_refs_of(snapshot: &Snapshot, positions: &BTreeMap<&str, Rect>) -> Vec<Sce
     out
 }
 
+/// The absolute rectangle of `id`: its own box plus each parent's offset, outermost last. Walked up to the first rectangle
+/// already known and back down with a list of its own, so a chain of nested containers does not use the thread's stack (#806).
+/// Errors come in the order the recursion gave them: the checks of the nodes on the way up (cycle, missing node or box), then
+/// the rectangles from the outermost down.
 fn absolute<'a>(
     id: &'a str,
     by_id: &BTreeMap<&'a str, &'a Node>,
@@ -1840,33 +1844,47 @@ fn absolute<'a>(
     if let Some(known) = positions.get(id) {
         return Ok(known.clone());
     }
-    if !visiting.insert(id) {
-        return Err(format!("Cyclic scene containment: {id}"));
+    // From `id` up: each entry is a node not yet known, with its own box.
+    let mut chain: Vec<(&'a str, Rect)> = Vec::new();
+    let mut at = Some(id);
+    while let Some(current) = at {
+        if positions.contains_key(current) {
+            break;
+        }
+        if !visiting.insert(current) {
+            return Err(format!("Cyclic scene containment: {current}"));
+        }
+        let node = by_id
+            .get(current)
+            .ok_or_else(|| format!("Missing scene geometry: {current}"))?;
+        let rect = snapshot
+            .boxes
+            .get(current)
+            .ok_or_else(|| format!("Missing scene geometry: {current}"))?
+            .clone();
+        chain.push((current, rect));
+        at = node.parent_id.as_deref();
     }
-    let node = by_id
-        .get(id)
-        .ok_or_else(|| format!("Missing scene geometry: {id}"))?;
-    let mut rect = snapshot
-        .boxes
-        .get(id)
-        .ok_or_else(|| format!("Missing scene geometry: {id}"))?
-        .clone();
-    if let Some(parent) = node.parent_id.as_deref() {
-        let p = absolute(parent, by_id, snapshot, positions, visiting)?;
-        rect.x += p.x;
-        rect.y += p.y;
+    // The offset of the first known ancestor, if the walk ended on one.
+    let mut above = at.and_then(|known| positions.get(known).cloned());
+    while let Some((current, mut rect)) = chain.pop() {
+        if let Some(p) = &above {
+            rect.x += p.x;
+            rect.y += p.y;
+        }
+        if ![rect.x, rect.y, rect.width, rect.height]
+            .iter()
+            .all(|v| v.is_finite())
+            || rect.width <= 0.
+            || rect.height <= 0.
+        {
+            return Err(format!("Invalid rectangle: {current}"));
+        }
+        visiting.remove(current);
+        positions.insert(current, rect.clone());
+        above = Some(rect);
     }
-    if ![rect.x, rect.y, rect.width, rect.height]
-        .iter()
-        .all(|v| v.is_finite())
-        || rect.width <= 0.
-        || rect.height <= 0.
-    {
-        return Err(format!("Invalid rectangle: {id}"));
-    }
-    visiting.remove(id);
-    positions.insert(id, rect.clone());
-    Ok(rect)
+    Ok(positions[id].clone())
 }
 
 #[cfg(test)]
