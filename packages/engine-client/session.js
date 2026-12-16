@@ -580,11 +580,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   let openBatch = null;
   const batchRun = (action, extra = {}) => enqueue(async () => {
     if (!resident) return {ok: false, error: 'batch needs a resident session'};
-    if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
+    // A resident session whose engine session was loaded outside this wrapper (#903) has no state here: the engine answers for itself.
     const lostBatch = () => { openBatch = null; return {ok: false, lost: true, error: 'The batch was lost when the engine session was rebuilt or lost; begin again (nothing of it was applied)'}; };
     const needsOpen = action === 'write' || action === 'commit' || action === 'abort';
     if (needsOpen && openBatch && openBatch.epoch !== rec.epoch) return lostBatch();
-    const answer = await call({op: 'batch', action, ...(action === 'begin' && extra.expectedRevision === undefined ? {expectedRevision: snapshot.revision} : {}),
+    const answer = await call({op: 'batch', action, ...(action === 'begin' && extra.expectedRevision === undefined && snapshot ? {expectedRevision: snapshot.revision} : {}),
       ...extra, ...(action === 'commit' && recovers ? {journal: true} : {})});
     if (!answer.ok) {
       if (needsOpen && openBatch && (openBatch.epoch !== rec.epoch || isUnknown(answer))) return lostBatch();
@@ -1072,10 +1072,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       if (graph == null && (revisionKey === undefined || !resident)) return Promise.resolve({ok: false, error: 'diff needs a graph (or, in a resident session, the revisionKey held for the source graph)'});
       if (payload !== undefined && !resident) return Promise.resolve({ok: false, error: 'diff with a payload needs a resident session'});
       return enqueue(async () => {
-        if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
+        if (!snapshot && !resident) return {ok: false, error: 'Nothing imported yet.'};
         const request = {op: 'diff', ...(graph != null ? {graph} : {}), apply, ...(payload !== undefined ? {payload} : {}), ...(layout ? {layout} : {}),
           ...(revisionKey !== undefined ? {revisionKey} : {}),
-          expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion};
+          ...(snapshot ? {expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion} : {})};
         if (!resident) {
           const answer = await run({...request, snapshot});
           if (!answer.ok || !answer.applied) return answer;
