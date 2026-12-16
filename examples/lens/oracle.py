@@ -113,6 +113,10 @@ SWITCHES = [
     ("byInstitution", "byKindThenInstitution"),
     ("lanesByInstitution", "lanesByInstitutionAll"),
     ("lanesByInstitution", "lanesByKind"),
+    # L2 (ADR 0055): a regroup from kind to a relation, and back, and to a nested grouping
+    ("byKind", "byInstitution"),
+    ("byInstitution", "byKind"),
+    ("byKind", "byInstitutionAndAward"),
 ]
 
 
@@ -425,6 +429,9 @@ def expected():
         now = box_ids(resolved[b][0], resolved[b][1], resolved[b][3], CASES[b])
         out.setdefault("switch", {})[f"{a}->{b}"] = {
             "from": a, "to": b, "shared": sorted(was & now), "added": sorted(now - was), "removed": sorted(was - now),
+            # L2 (ADR 0055): the containers (groups) of the two group trees, the new and the dropped ones
+            "groupsAdded": sorted(set(resolved[b][1]) - set(resolved[a][1])) if CASES[b]["render"].get("as", "containers") == "containers" else [],
+            "groupsRemoved": sorted(set(resolved[a][1]) - set(resolved[b][1])) if CASES[a]["render"].get("as", "containers") == "containers" else [],
         }
     return out
 

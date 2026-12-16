@@ -46,6 +46,25 @@ export interface ToggleResult extends Omit<SessionResult, 'kept' | 'dropped'> {
   declined?: string;
 }
 
+/**
+ * Provisional (ADR 0055 L1, #726): the `render` key of an operation `lens` request. It replaces the `render` of the lens (its default) for this
+ * answer and for the view the request opens or switches; the lens definition is not changed and `lensVersion` advances. A strategy that does
+ * not allow a form (`organic` with `as: 'lanes'`) is refused naming both.
+ */
+export interface LensRenderKey {
+  strategy: 'layered' | 'pack' | 'overview' | 'organic';
+  as?: 'containers' | 'lanes' | 'bus';
+  [option: string]: unknown;
+}
+
+/** Provisional (ADR 0055 L2, #726): the containers of a lens switch with `start.carry`, beside `kept`, `moved`, `added` and `removed`. */
+export interface LensContainersReport {
+  /** Containers (groups) the new drawing has and the earlier one has not; `carriedMembers` of their members had a place before. */
+  added: {id: string; placed: 'new'; carriedMembers: number}[];
+  /** Containers the earlier drawing had and the new one has not (its members keep their places where the layout allows). */
+  removed: string[];
+}
+
 export interface SessionResult {
   ok: boolean;
   snapshot?: SessionSnapshot;

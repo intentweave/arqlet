@@ -766,3 +766,101 @@ fn a_stateless_switch_to_pack_or_organic_answers_the_overview() {
         assert_packed_like_the_oracle(&answer, name);
     }
 }
+
+/// ADR 0055 L1 (#726): `render` is a key of the request; the lens carries a default.
+#[test]
+fn the_request_names_the_rendering_of_a_stored_lens_and_every_rendering_has_the_oracles_boxes() {
+    let want = expected("byInstitution");
+    let mut stored = want["lens"].clone();
+    stored["render"] = json!({"strategy": "layered", "as": "containers"});
+    let ask = |render: Option<Value>| {
+        let mut r = json!({"op": "lens", "lens": "people", "lenses": {"people": stored.clone()}});
+        if let Some(render) = render {
+            r["render"] = render;
+        }
+        r
+    };
+    let mut session = session_of(serde_json::from_str(PEOPLE).unwrap());
+    let a = run(&mut session, ask(None));
+    let organic = run(&mut session, ask(Some(json!({"strategy": "organic"}))));
+    let pack = run(&mut session, ask(Some(json!({"strategy": "pack"}))));
+    let again = run(&mut session, ask(Some(json!({"strategy": "layered"}))));
+    let mut drawn: Vec<BTreeSet<String>> = Vec::new();
+    for answer in [&a, &organic, &pack, &again] {
+        assert_eq!(answer["ok"], json!(true), "{answer}");
+        // Group ids and reference ids are the oracle's, in every rendering.
+        assert_eq!(answer["references"], want["references"]);
+        assert_eq!(
+            ids_of(&answer["groups"], "id"),
+            ids_of(&want["groups"], "id")
+        );
+        drawn.push(if answer.get("scene").is_some() {
+            scene_ids(answer)
+        } else {
+            strings(&answer["overview"]["ids"])
+        });
+    }
+    // Members: every box of the oracle (members, references and groups) is drawn in all four.
+    let mut boxes: BTreeSet<String> = strings(&want["members"]);
+    boxes.extend(ids_of(&want["references"], "id"));
+    boxes.extend(ids_of(&want["groups"], "id"));
+    for d in &drawn {
+        assert_eq!(*d, boxes);
+    }
+    assert_eq!(organic["render"]["inside"], json!("organic"));
+    assert_eq!(pack["render"]["form"], json!("pack"));
+    assert_eq!(again["render"]["form"], json!("layered"));
+    // A request's `render` does not change the stored lens; each switch advances the version of the view.
+    let versions: Vec<u64> = [&a, &organic, &pack, &again]
+        .iter()
+        .map(|x| x["lensVersion"].as_u64().unwrap())
+        .collect();
+    assert!(versions.windows(2).all(|w| w[0] < w[1]), "{versions:?}");
+    // The second layered answer is a fresh request's.
+    let fresh = run(
+        &mut session_of(serde_json::from_str(PEOPLE).unwrap()),
+        ask(None),
+    );
+    assert_eq!(without_versions(again), without_versions(fresh.clone()));
+    assert_eq!(without_versions(a), without_versions(fresh));
+    // A stateless request takes the key too.
+    let stateless = call(
+        json!({"op": "lens", "graph": serde_json::from_str::<Value>(PEOPLE).unwrap(),
+        "lens": stored.clone(), "render": {"strategy": "pack"}}),
+    );
+    assert_eq!(stateless["render"]["form"], json!("pack"), "{stateless}");
+}
+
+fn refusal_in(session: &mut EngineSession, request: Value) -> String {
+    let answer = run(session, request);
+    assert_eq!(answer["ok"], json!(false), "{answer}");
+    answer["error"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_rendering_the_strategy_does_not_allow_is_refused_naming_both_and_a_lens_without_the_key_is_as_before(
+) {
+    let want = expected("byInstitution");
+    let mut session = session_of(serde_json::from_str(PEOPLE).unwrap());
+    let e = refusal_in(
+        &mut session,
+        json!({"op": "lens", "lens": want["lens"].clone(), "render": {"strategy": "organic", "as": "lanes"}}),
+    );
+    assert!(e.contains("organic") && e.contains("lanes"), "{e}");
+    let e = refusal_in(
+        &mut session,
+        json!({"op": "lens", "lens": want["lens"].clone(), "render": "pack"}),
+    );
+    assert!(e.contains("render"), "{e}");
+    // `render: null` is no key: the lens's own rendering answers.
+    let plain = run(
+        &mut session,
+        json!({"op": "lens", "lens": want["lens"].clone()}),
+    );
+    let null = run(
+        &mut session_of(serde_json::from_str(PEOPLE).unwrap()),
+        json!({"op": "lens", "lens": want["lens"].clone(), "render": null}),
+    );
+    assert_eq!(plain["ok"], json!(true), "{plain}");
+    assert_eq!(without_versions(plain), without_versions(null));
+}

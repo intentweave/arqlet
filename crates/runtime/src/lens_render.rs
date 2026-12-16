@@ -1152,6 +1152,59 @@ pub(crate) struct Report {
     pub(crate) declined: Option<String>,
     /// Provisional (#749): how a switch kept the places (`"append"`, `"removal"`, `"pins"`), and why the append did not apply when pins did.
     pub(crate) by: Option<(&'static str, Option<String>)>,
+    /// Provisional (ADR 0055 L2): the containers of a switch that are new or left (`containers_changed`); a toggle has none.
+    pub(crate) containers: Option<Value>,
+}
+
+/// ADR 0055 L2 (provisional): the containers (groups) the second drawing has and the first has not, and the other way round. A new
+/// container is `placed: "new"` (the layout places it around its members; `carriedMembers` of its members had a place before); an
+/// id that was a leaf and is a container now is new, one that was a container and is a leaf now has left.
+pub(crate) fn containers_changed(before: &Snapshot, after: &Snapshot) -> Value {
+    let groups = |s: &Snapshot| -> BTreeSet<String> {
+        s.whole_graph()
+            .nodes
+            .iter()
+            .filter(|n| n.kind == arqlet_layout::communities::GROUP_KIND)
+            .map(|n| n.id.clone())
+            .collect()
+    };
+    let (was, now) = (groups(before), groups(after));
+    let was_ids: BTreeSet<&str> = before
+        .whole_graph()
+        .nodes
+        .iter()
+        .map(|n| n.id.as_str())
+        .collect();
+    let graph = after.whole_graph();
+    let parent: BTreeMap<&str, Option<&str>> = graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    let mut carried: BTreeMap<&str, usize> = BTreeMap::new();
+    for n in graph.nodes.iter().filter(|n| {
+        n.kind != arqlet_layout::communities::GROUP_KIND && was_ids.contains(n.id.as_str())
+    }) {
+        let mut up = n.parent_id.as_deref();
+        let mut steps = 0usize;
+        while let Some(p) = up {
+            *carried.entry(p).or_insert(0) += 1;
+            up = parent.get(p).copied().flatten();
+            steps += 1;
+            if steps > parent.len() {
+                break;
+            }
+        }
+    }
+    let added: Vec<Value> = now
+        .difference(&was)
+        .map(|id| {
+            json!({"id": id, "placed": "new",
+                "carriedMembers": carried.get(id.as_str()).copied().unwrap_or(0)})
+        })
+        .collect();
+    let removed: Vec<&String> = was.difference(&now).collect();
+    json!({"added": added, "removed": removed})
 }
 
 pub(crate) fn places(snapshot: &Snapshot) -> Result<BTreeMap<String, (f64, f64)>, String> {
@@ -1343,6 +1396,7 @@ pub(crate) fn report_of(
             .collect(),
         declined,
         by: None,
+        containers: None,
     };
     for (key, (x, y)) in &now {
         let Some((px, py)) = was.get(key) else {
@@ -1682,6 +1736,7 @@ pub(crate) fn switch(
     };
     let mut report = report_of(&prev.snapshot, &snapshot, tolerance, declined)?;
     report.by = by;
+    report.containers = Some(containers_changed(&prev.snapshot, &snapshot));
     // A group that was collapsed is open now, a different box whatever its corner: it moved, it was not kept.
     for id in &prev.snapshot.collapsed_ids {
         if let Some(at) = report.kept.iter().position(|k| k == id) {
@@ -1778,6 +1833,9 @@ pub(crate) fn answer(
         out.insert("added".into(), json!(r.added));
         out.insert("removed".into(), json!(r.removed));
         out.insert("keptCount".into(), json!(r.kept.len()));
+        if let Some(c) = r.containers {
+            out.insert("containers".into(), c);
+        }
         if let Some(d) = r.declined {
             out.insert("declined".into(), json!(d));
         }
@@ -1877,18 +1935,32 @@ fn named(v: &Value, key: &str) -> Option<u64> {
 
 /// The lens a request names or gives: an object, or the name of one of the request's `lenses`.
 pub(crate) fn lens_of(v: &Value, known: Option<&BTreeMap<String, Value>>) -> Result<Value, String> {
-    match v.get("lens") {
-        Some(def @ Value::Object(_)) => Ok(def.clone()),
+    let mut def = match v.get("lens") {
+        Some(def @ Value::Object(_)) => def.clone(),
         Some(Value::String(name)) => v
             .get("lenses")
             .and_then(|l| l.get(name))
             .or_else(|| known.and_then(|k| k.get(name)))
             .cloned()
-            .ok_or_else(|| format!("The lens {name} is not among the lenses")),
-        _ => Err(
-            "The lens operation needs a lens (an object, or the name of one of the lenses)".into(),
-        ),
+            .ok_or_else(|| format!("The lens {name} is not among the lenses"))?,
+        _ => {
+            return Err(
+                "The lens operation needs a lens (an object, or the name of one of the lenses)"
+                    .into(),
+            )
+        }
+    };
+    // ADR 0055 L1 (provisional): `render` of the request replaces the lens's own `render` (its default) for this answer and view.
+    match v.get("render") {
+        None | Some(Value::Null) => {}
+        Some(render @ Value::Object(_)) => {
+            if let Some(map) = def.as_object_mut() {
+                map.insert("render".into(), render.clone());
+            }
+        }
+        Some(_) => return Err("The request render must be an object {strategy, as}".into()),
     }
+    Ok(def)
 }
 
 /// Whether a snapshot is one this operation made: it has the options the lens sets (`import_options`). A host's own snapshot is not, unless it
