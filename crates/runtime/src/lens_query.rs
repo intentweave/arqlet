@@ -34,6 +34,13 @@ pub(crate) fn rows(
         Some(crate::guard::stopped),
     )?;
     let answer = outcome.answer;
+    // Content that loads on demand (`loaded`): what is not loaded is a demand of the query layer, and a lens does not read it as null.
+    if answer["ok"] == json!(false) {
+        return Err(format!(
+            "the query reads properties that are not loaded (content.loaded names what is): {}",
+            answer["demand"]
+        ));
+    }
     let columns: Vec<&str> = answer["columns"]
         .as_array()
         .map(|c| c.iter().filter_map(Value::as_str).collect())
@@ -98,6 +105,25 @@ impl Properties<'_> {
 
 #[cfg(feature = "query")]
 impl arqlet_query_model::PayloadSource for Properties<'_> {
+    fn on_demand(&self) -> bool {
+        self.0.is_some_and(|c| c.loaded.is_some())
+    }
+    fn column_loaded(
+        &self,
+        nodes: bool,
+        key: &str,
+        kinds: Option<&std::collections::BTreeSet<String>>,
+    ) -> bool {
+        self.0
+            .and_then(|c| c.loaded.as_ref())
+            .is_some_and(|l| l.column_covers(nodes, key, kinds))
+    }
+    fn node_known(&self, id: &str, kind: &str, key: &str) -> bool {
+        self.0.is_none_or(|c| c.known(true, id, kind, key))
+    }
+    fn edge_known(&self, id: &str, kind: &str, key: &str) -> bool {
+        self.0.is_none_or(|c| c.known(false, id, kind, key))
+    }
     fn node_property(&self, id: &str, key: &str) -> arqlet_query::Value {
         self.read(true, id, key)
     }

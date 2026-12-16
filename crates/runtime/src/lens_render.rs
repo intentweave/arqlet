@@ -482,7 +482,19 @@ pub(crate) fn resolve_with(
         .any(|s| matches!(s, Step::Query(_)))
         .then(|| {
             let mut seen = graph.shell();
-            seen.nodes = graph.nodes.iter().filter(|n| kept(n)).cloned().collect();
+            // A parent the lens does not keep reads as no parent (the query sees the lens, not what the filter dropped).
+            seen.nodes = graph
+                .nodes
+                .iter()
+                .filter(|n| kept(n))
+                .map(|n| Node {
+                    parent_id: n
+                        .parent_id
+                        .clone()
+                        .filter(|p| by_id.get(p.as_str()).is_some_and(|q| kept(q))),
+                    ..n.clone()
+                })
+                .collect();
             seen.edges = resolved
                 .iter()
                 .filter(|e| {
@@ -514,8 +526,14 @@ pub(crate) fn resolve_with(
                 };
                 let place = match group {
                     crate::lens_query::Group::Text(text) => {
+                        let id = format!("query:{text}");
+                        if by_id.contains_key(id.as_str()) {
+                            return Err(format!(
+                                "Grouping step {s} by query: the text group {id} has the id of the node {id}: a group id and a node id must differ"
+                            ));
+                        }
                         per_node.entry(near).or_default();
-                        (format!("query:{text}"), text, None)
+                        (id, text, None)
                     }
                     crate::lens_query::Group::Node(id) => {
                         // A node is not its own group (as for a relation).
@@ -2005,6 +2023,18 @@ fn is_lens_snapshot(snapshot: &Snapshot) -> bool {
 
 /// The stateless operation: `{op: "lens", graph, lens}` opens a lens view of the graph and answers with its snapshot;
 /// `{op: "lens", snapshot, toggle}` toggles a group of such a snapshot. Stale `revision` or `layoutVersion` is refused naming both.
+/// The request's `content`, only for a lens with a query step (#753): any other lens ignores the key, as before.
+fn content_for(v: &Value, def: &Value) -> Result<Option<crate::content::Content>, String> {
+    let queries = def["grouping"]
+        .as_array()
+        .is_some_and(|g| g.iter().any(|s| s["by"] == "query"));
+    if queries {
+        crate::query::content_of(&v["content"]).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 pub(crate) fn lens_response(v: &Value) -> Value {
     let result = (|| -> Result<Value, String> {
         if let Some(raw) = v.get("snapshot").filter(|s| !s.is_null()) {
@@ -2069,8 +2099,9 @@ pub(crate) fn lens_response(v: &Value) -> Value {
             }
             // A switch: the lens of the request over the graph of the request, the places of the snapshot carried.
             let graph = crate::overview::graph_of(v)?;
-            let content = crate::query::content_of(&v["content"])?;
-            let mut resolved = resolve_with(&graph, &lens_of(v, None)?, Some(&content))?;
+            let def = lens_of(v, None)?;
+            let content = content_for(v, &def)?;
+            let mut resolved = resolve_with(&graph, &def, content.as_ref())?;
             resolved.threads = threads_of(v);
             let (next, report) =
                 switch(&view, resolved, 1, view.source_revision, carry, tolerance)?;
@@ -2083,8 +2114,8 @@ pub(crate) fn lens_response(v: &Value) -> Value {
         }
         let graph = crate::overview::graph_of(v)?;
         let def = lens_of(v, None)?;
-        let content = crate::query::content_of(&v["content"])?;
-        let mut resolved = resolve_with(&graph, &def, Some(&content))?;
+        let content = content_for(v, &def)?;
+        let mut resolved = resolve_with(&graph, &def, content.as_ref())?;
         resolved.threads = threads_of(v);
         let view = view_of(resolved, 1, 1)?;
         if collapse_of(v)?.is_some() && view.overview.is_some() {

@@ -109,6 +109,70 @@ mod with_the_feature {
     }
 
     #[test]
+    fn a_lens_without_a_query_step_ignores_the_content_key_as_before() {
+        // A content shape the operation query refuses (a key of the model itself) is no business of a lens that does not query.
+        let mut plain = open_request("byInstitution");
+        let want = call(plain.clone());
+        plain["content"] = json!({"nodes": {"p1": {"id": "x"}}});
+        let got = call(plain);
+        assert_eq!(got["ok"], json!(true), "{got}");
+        assert_eq!(got["scene"], want["scene"]);
+        // With a query step the same content is refused.
+        let mut asked = open_request("queryByWorkplaceName");
+        asked["content"] = json!({"nodes": {"p1": {"id": "x"}}});
+        assert_eq!(call(asked)["ok"], json!(false));
+    }
+
+    #[test]
+    fn content_that_is_not_fully_loaded_is_a_refusal_never_a_null() {
+        let name = "queryByWorkplaceProperty";
+        let mut request = open_request(name);
+        let nodes = crate::lens_render::expected(name)["content"]["nodes"].clone();
+        // Only one institution has its name: the others are not loaded, and are no nulls.
+        request["content"] = json!({"nodes": {"i1": nodes["i1"].clone()}, "loaded": {}});
+        let e = call(request.clone());
+        assert_eq!(e["ok"], json!(false), "{e}");
+        assert!(e["error"].as_str().unwrap().contains("not loaded"), "{e}");
+        // Complete content is read as it is.
+        request["content"] = json!({"nodes": nodes, "loaded": {"complete": true}});
+        let ok = call(request);
+        assert_eq!(ok["ok"], json!(true), "{ok}");
+        assert_resolved_like_the_oracle(&ok, name);
+    }
+
+    #[test]
+    fn a_text_group_may_not_take_the_id_of_a_group_node() {
+        let graph = json!({"nodes": [
+            {"id": "p", "kind": "person", "label": "P"},
+            {"id": "query:Acme", "kind": "org", "label": "Acme"}],
+            "edges": [{"id": "w", "kind": "worksAt", "source": "p", "target": "query:Acme"}]});
+        let query = "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o AS group UNION MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.label AS group";
+        let e = call(json!({"op": "lens", "graph": graph, "lens": lens_of(query)}));
+        assert_eq!(e["ok"], json!(false), "{e}");
+        assert!(
+            e["error"]
+                .as_str()
+                .unwrap()
+                .contains("has the id of the node query:Acme"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_model_fields_the_query_reads_stay_inside_the_lens() {
+        // The parent of a kept node is filtered out: its id must not leak as a group.
+        let graph = json!({"nodes": [
+            {"id": "pk", "kind": "package", "label": "pk"},
+            {"id": "a", "kind": "fn", "label": "a", "parentId": "pk"}], "edges": []});
+        let lens = json!({"grouping": [{"by": "query", "query": "MATCH (n) RETURN n AS member, n.parentId AS group"}],
+            "filter": {"nodeKinds": ["package"]}, "render": {"strategy": "layered", "as": "containers"}});
+        let e = call(json!({"op": "lens", "graph": graph, "lens": lens}));
+        assert_eq!(e["ok"], json!(false), "{e}");
+        assert!(e["error"].as_str().unwrap().contains("group"), "{e}");
+        assert!(!e.to_string().contains("pk\\\""), "{e}");
+    }
+
+    #[test]
     fn criterion_3_the_columns_member_and_group_are_required_and_member_is_a_node() {
         let e = ask("MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.label AS name");
         assert_eq!(e["ok"], json!(false));
