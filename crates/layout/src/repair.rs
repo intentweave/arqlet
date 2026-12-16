@@ -9,7 +9,7 @@ use arqlet_model::math::PortableMath;
 use arqlet_model::outline::{within, Outline};
 use arqlet_model::{
     container_extent, AxisSize, GeometryIssue, Graph, LayoutOptions, Mode, NodeShape, NodeSize,
-    Rect,
+    OrganicFallback, Rect,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -821,6 +821,8 @@ const SCAN_BUDGET: usize = 200_000;
 /// The budget when the layout is force-directed: every step of a drag recomputes, so a step may spend little on the repair and
 /// report what remains; the next step goes on from there.
 const FORCE_SCAN_BUDGET: usize = 15_000;
+/// Provisional (`organicFallback`): the budget of the first attempt.
+const FALLBACK_SCAN_BUDGET: usize = 100_000;
 
 /// The budget of a local repair (a step of a drag): a few thousand scans keep a step quick.
 const LOCAL_SCAN_BUDGET: usize = 1_500;
@@ -2195,6 +2197,11 @@ fn scan_budget(options: &LayoutOptions, effort: Effort, lines: Lines) -> usize {
         // trial costs in proportion to the conflicts that remain; the moderate budget took twice the time for the same
         // result at 500 to 2000 children (benchmarks/results/organic-scalable-20261109.md).
         LOCAL_SCAN_BUDGET
+    } else if options.organic_fallback == OrganicFallback::ScalableStress {
+        // `organicFallback`: the fallback replaces the drawing, so the first attempt need not spend the full budget. The
+        // views that stay within their repair used at most 83,540 scans (organic-300, of 76 organic views); the ones that
+        // exhaust the full budget stop at 200,000 (benchmarks/results/organic-722-cba-20261216.md).
+        FALLBACK_SCAN_BUDGET
     } else if options.force_directed {
         FORCE_SCAN_BUDGET
     } else {
