@@ -44,6 +44,23 @@ try {
     await page.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: sx, y: sy});
     for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', {type, x: sx, y: sy, button: 'left', clickCount: 1});
     await sleep(800);
+    // Deselecting: a drag over the empty corner keeps the selection, a click there clears it, Escape clears it too.
+    const key = () => evaluate(`document.body.dataset.selected`);
+    const mouse = (type, x, y) => page.send('Input.dispatchMouseEvent', {type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1});
+    const bx = stage.x + 4, by = stage.y + 4;
+    check('a click selects a cluster', !!(await key()), await key());
+    await mouse('mousePressed', bx, by); await mouse('mouseMoved', bx + 40, by + 30); await mouse('mouseReleased', bx + 40, by + 30); await sleep(300);
+    check('a drag over the background keeps the selection', !!(await key()), await key());
+    await mouse('mousePressed', bx, by); await mouse('mouseReleased', bx, by); await sleep(300);
+    check('a click on the background clears the selection', (await key()) === '', await key());
+    for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', {type, x: sx, y: sy, button: 'left', clickCount: 1});
+    await sleep(500);
+    check('the cluster is selected again', !!(await key()), await key());
+    for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', {type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
+    await sleep(300);
+    check('Escape clears the selection', (await key()) === '', await key());
+    for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', {type, x: sx, y: sy, button: 'left', clickCount: 1});
+    await sleep(500);
     // The panel's button structures the selected cluster (its layered layout in place).
     await evaluate(`document.querySelector('button[data-rep="structured"]')?.click()`);
     await sleep(3000);

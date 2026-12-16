@@ -685,6 +685,40 @@ console.log('Port visibility changes appearance without moving routes.');
   console.log('Route selection passed: click names the route, a second click clears it.');
 }
 
+// Deselecting: a click on the empty background and Escape clear every selection (node, several nodes, route) and the dimming
+// that goes with it; a click on a route, a node or a button does not reach the background handler.
+{
+  const state=()=>JSON.parse(runInNewContext('JSON.stringify({selected,selectedRoute,nodes:selection.nodes.length,route:selection.route??null})',context));
+  const dimmed=()=>get('graph').children.filter(e=>e.points!==undefined&&e.class!=='route-hit'&&e['stroke-opacity']===0.2).length;
+  const leaves=runInNewContext('snapshot.graph.nodes.filter(n=>!snapshot.graph.nodes.some(c=>c.parentId===n.id)).map(n=>n.id)',context);
+  const background=()=>get('graph').onclick({target:get('graph')});
+  const escape=()=>listeners.keydown.forEach(h=>h({key:'Escape',target:{tagName:'DIV'},preventDefault(){}}));
+  for(const how of ['click','Escape']){
+    const clear=how==='click'?background:escape;
+    runInNewContext(`selectNode(${JSON.stringify(leaves[0])})`,context);await settle();
+    assert.equal(state().selected,leaves[0],'a node is selected');
+    clear();await settle();
+    assert.deepEqual(state(),{selected:null,selectedRoute:null,nodes:0,route:null},`${how} clears a single selection`);
+    runInNewContext(`selectNode(${JSON.stringify(leaves[0])});selectNode(${JSON.stringify(leaves[1])},true)`,context);await settle();
+    assert.equal(state().nodes,2,'two nodes are selected');
+    clear();await settle();
+    assert.deepEqual(state(),{selected:null,selectedRoute:null,nodes:0,route:null},`${how} clears a multi-selection`);
+    get('graph').children.find(e=>e.class==='route-hit').onclick();await settle();
+    assert.ok(state().selectedRoute&&dimmed()>0,'a selected route dims the others');
+    clear();await settle();
+    assert.deepEqual(state(),{selected:null,selectedRoute:null,nodes:0,route:null},`${how} clears the route`);
+    assert.equal(dimmed(),0,`${how} leaves nothing dimmed`);
+    assert.match(get('route-info').textContent,/to highlight it/,`${how} resets the details line`);
+    assert.equal(get('add').disabled,true,`${how} leaves no node to add to`);
+  }
+  // A click that is not on the background (an element inside the drawing) must not clear.
+  runInNewContext(`selectNode(${JSON.stringify(leaves[0])})`,context);await settle();
+  get('graph').onclick({target:get('graph').children[0]??{}});await settle();
+  assert.equal(state().selected,leaves[0],'a click on an element of the drawing keeps the selection');
+  background();await settle();
+  console.log('Deselect passed: background click and Escape clear node, multi and route selections and the dimming.');
+}
+
 // A conflict partner is a button in the details line; clicking a route partner selects that route.
 {
   let clicked=null;
@@ -726,6 +760,9 @@ console.log('Port visibility changes appearance without moving routes.');
   view.nextPick={kind:'node',id:node};sceneNavigation.onClick(10,10);await settle();
   assert.equal(view.states.at(-1).selected,node,'a pick in the far layer selects the node');
   assert.ok(view.scenes.length>=2,'the redraw reaches the scene view');
+  view.nextPick=null;sceneNavigation.onClick(10,10);await settle();
+  assert.equal(view.states.at(-1).selected,null,'a click on the far background clears the selection');
+  view.nextPick={kind:'node',id:node};sceneNavigation.onClick(10,10);await settle();
   const route=runInNewContext('sceneOf(sceneRun,snapshot).routes[0].id',context);
   view.options.svg.onSelectRoute(route);await settle();
   assert.equal(view.states.at(-1).selectedRoute,route,'a route chosen in the near layer is selected');
