@@ -10281,13 +10281,14 @@ fn place_after(
                     lines.entry(key).or_insert(line);
                 }
             }
-            tree::octilinear_arrange(
+            tree::octilinear_arrange_aspect(
                 &ids,
                 &link_set,
                 &sizes,
                 grid,
                 &lines,
                 options.octilinear_refine,
+                options.octilinear_aspect,
             )
         }
     };

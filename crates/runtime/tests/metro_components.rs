@@ -95,3 +95,51 @@ fn the_packing_is_the_same_for_any_thread_count() {
     let g = graph(7, 3);
     assert_eq!(answer(&g, 1), answer(&g, 4));
 }
+
+fn aspect_of(g: &Value, options: Value) -> (f64, Boxes) {
+    let r: Value = serde_json::from_str(&arqlet_runtime::dispatch(
+        &json!({"op": "import", "graph": g, "limit": 1000, "options": options}).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let mut v: Boxes = r["snapshot"]["boxes"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, b)| {
+            let f = |n: &str| b[n].as_f64().unwrap();
+            (k.clone(), [f("x"), f("y"), f("width"), f("height")])
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    let (x0, y0, x1, y1) = extent(&v, |_| true);
+    ((x1 - x0) / (y1 - y0), v)
+}
+
+#[test]
+fn the_aspect_option_steers_the_shelves_and_the_default_is_unchanged() {
+    let g = graph(12, 4);
+    let (default, boxes_default) = aspect_of(&g, json!({}));
+    let (same, boxes_same) = aspect_of(&g, json!({"octilinearAspect": 1.5}));
+    assert_eq!(boxes_default, boxes_same);
+    assert_eq!(default, same);
+    let (wide, _) = aspect_of(&g, json!({"octilinearAspect": 4.}));
+    let (tall, boxes_tall) = aspect_of(&g, json!({"octilinearAspect": 0.5}));
+    assert!(tall < default && default < wide, "{tall} {default} {wide}");
+    assert!(tall < 1.2, "{tall}");
+    // Each component is still only translated, and nothing overlaps.
+    let one = boxes(&graph(1, 4));
+    let (u0, v0, ..) = extent(&one, |_| true);
+    for c in 0..12 {
+        let inside = |k: &str| k == format!("h{c}") || k.starts_with(&format!("n{c}_"));
+        let (x0, y0, ..) = extent(&boxes_tall, |k| inside(k));
+        for (k, r) in boxes_tall.iter().filter(|(k, _)| inside(k)) {
+            let base = k.replacen(&c.to_string(), "0", 1);
+            let o = &one.iter().find(|(n, _)| *n == base).unwrap().1;
+            assert!(
+                (r[0] - x0 - (o[0] - u0)).abs() < 1e-6 && (r[1] - y0 - (o[1] - v0)).abs() < 1e-6,
+                "{k}"
+            );
+        }
+    }
+}

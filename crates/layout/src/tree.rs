@@ -574,6 +574,25 @@ pub fn octilinear_arrange(
     lines: &BTreeMap<(String, String), String>,
     refine: bool,
 ) -> (BTreeMap<String, Rect>, (f64, f64)) {
+    octilinear_arrange_aspect(ids, links, sizes, grid, lines, refine, 0.)
+}
+
+/// As `octilinear_arrange`, with the width to height the shelves of several groups aim at (provisional, option
+/// `octilinearAspect`; at most 0 or not finite: the built-in 3:2).
+pub fn octilinear_arrange_aspect(
+    ids: &[String],
+    links: &BTreeSet<(String, String)>,
+    sizes: &BTreeMap<String, (f64, f64)>,
+    grid: f64,
+    lines: &BTreeMap<(String, String), String>,
+    refine: bool,
+    aspect: f64,
+) -> (BTreeMap<String, Rect>, (f64, f64)) {
+    let aspect = if aspect.is_finite() && aspect > 0. {
+        aspect.clamp(0.1, 100.)
+    } else {
+        1.5
+    };
     let line_of = |a: &str, b: &str| -> Option<&String> {
         let key = if a < b {
             (a.to_string(), b.to_string())
@@ -775,8 +794,8 @@ pub fn octilinear_arrange(
         }
         groups.push(cell);
     }
-    // Groups in shelves (rows), each group keeping its own drawing. The row is as wide as a drawing of about 3:2 would
-    // be, so that several groups make a compact map, not one wide row. One group, or groups that fit one row, are
+    // Groups in shelves (rows), each group keeping its own drawing. The row is as wide as a drawing of the aspect (3:2
+    // by default) would be, so that several groups make a compact map, not one wide row. One group, or groups that fit one row, are
     // placed side by side as before.
     let extent = |cell: &BTreeMap<&str, (i64, i64)>| {
         let lo = (
@@ -791,7 +810,7 @@ pub fn octilinear_arrange(
     };
     let total_area: i64 = groups.iter().map(|g| extent(g).1 .0 * extent(g).1 .1).sum();
     let widest = groups.iter().map(|g| extent(g).1 .0).max().unwrap_or(0);
-    let row_limit = (((total_area as f64) * 1.5).sqrt().ceil() as i64).max(widest);
+    let row_limit = (((total_area as f64) * aspect).sqrt().ceil() as i64).max(widest);
     let single_row = groups.iter().map(|g| extent(g).1 .0).sum::<i64>() <= row_limit;
     // The shelf of each group and its offset (in cells): tallest first, stable.
     let mut by_height: Vec<usize> = (0..groups.len()).collect();
