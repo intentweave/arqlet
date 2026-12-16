@@ -105,6 +105,8 @@ export type NativeRun = ((request: EngineRequest) => Promise<EngineResponse>) & 
   sessions(): SessionList;
   /** Provisional (#491): how many reads took the engine's exclusive way so far (a measurement). */
   exclusiveReads(): number;
+  /** Provisional (ADR 0054, S0): how many replaced revisions each session keeps for reads that name them (`expectedRevision`, a rows cursor), and their most weight in bytes; default none. */
+  setRevisionBudget(budget: {count: number; bytes?: number}): void;
   /**
    * Provisional (ADR 0033 step 2, #366): opens a source on a graph: the graph, its read structures and its content once, with any
    * number of views (`source.openView({limit, options})`) that hold only their own drawing. Reads of one view and of different

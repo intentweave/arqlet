@@ -220,6 +220,8 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
   run.sessions = () => JSON.parse(engine.sessions());
   // Provisional (#491): how many reads took the engine's exclusive way so far (a measurement).
   run.exclusiveReads = () => engine.exclusiveReads();
+  // Provisional (ADR 0054, S0): `{count, bytes}` replaced revisions each session keeps for reads that name them (default: none).
+  run.setRevisionBudget = ({count, bytes} = {}) => engine.setRevisionBudget(count ?? 0, bytes ?? undefined);
   // Provisional (ADR 0041, decision 5, addendum): `{writes: 'inPlace'}` makes this session's writes edit in place (see `NativeOpenOptions`).
   // Provisional (#590): `{maxBytes}` gives the session a byte cap in the engine's portable model (see `NativeOpenOptions`).
   run.openSession = async ({writes, maxBytes} = {}) => {

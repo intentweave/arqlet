@@ -342,6 +342,17 @@ impl NativeEngine {
         self.store.exclusive_reads() as f64
     }
 
+    /// Provisional (ADR 0054, S0): how many replaced revisions each session keeps for reads that name them, and the most bytes they
+    /// may weigh together beside the published one (`bytes` omitted: no limit). `0` (the default) keeps none.
+    #[napi]
+    pub fn set_revision_budget(&self, count: u32, bytes: Option<f64>) {
+        self.store
+            .set_revision_budget(arqlet_runtime::shared_sessions::RevisionBudget {
+                count: count as usize,
+                bytes: bytes.map_or(usize::MAX, |b| b as usize),
+            });
+    }
+
     /// The open sessions: `{"ok": true, "sessions": [ids], "bytes": n, "evicted": n}` (JSON text).
     #[napi]
     pub fn sessions(&self) -> String {

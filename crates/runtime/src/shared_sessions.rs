@@ -712,11 +712,25 @@ impl SharedSessionStore {
             return None;
         }
         let session = Arc::clone(&self.book().open.get(&id)?.session);
-        let revision = session.try_current()?;
+        let budget = self.revision_budget();
+        // A read that names a revision (`expectedRevision`, a rows cursor, `expectedContentRevision`) is pinned to the kept revision it
+        // names, as `run_pinned` answers it; when none is held (or none is published) it is not pinned, and `run` refuses it by number.
+        let named = if budget.count > 0 {
+            Pin::of(request)
+        } else {
+            None
+        };
+        let revision = match named {
+            Some(pin) => match session.pinned(&pin) {
+                Pinned::Found(revision) => revision,
+                Pinned::Gone(_) | Pinned::Unavailable => return None,
+            },
+            None => session.try_current()?,
+        };
         Some(PinnedRead {
             session,
             revision: Some(revision),
-            budget: self.revision_budget(),
+            budget,
         })
     }
 
@@ -3464,6 +3478,26 @@ mod tests {
             a.contains("\"ok\":false") && a.contains(&format!("\"revision\":{r}")),
             "{a}"
         );
+        crate::engine_session::set_chunk_after_for_tests(4);
+    }
+
+    /// A read that names a kept revision is pinned to it (not to the published one), so that the node path answers it from there.
+    #[test]
+    fn a_pinned_read_that_names_a_kept_revision_is_answered_from_it() {
+        let (store, id, mut alone) = chunked_store(60, 4, usize::MAX);
+        let r = revision_of(&store, id);
+        let read = format!(r#"{{"op":"exportRows","limit":7,"expectedRevision":{r}}}"#);
+        alone.run(r#"{"op":"exportRows","limit":3}"#);
+        let serial = alone.run(&read);
+        assert!(store.run(id, &deferred("w0")).contains("\"ok\":true"));
+        let pinned = store
+            .pin_read(id, &read)
+            .expect("a kept revision is pinned");
+        assert_eq!(pinned.revision(), r);
+        assert_eq!(store.run_at(id, &pinned, &read), serial);
+        // One that is not kept is not pinned: `run` refuses it by number.
+        let gone = format!(r#"{{"op":"exportRows","expectedRevision":{}}}"#, r + 1000);
+        assert!(store.pin_read(id, &gone).is_none());
         crate::engine_session::set_chunk_after_for_tests(4);
     }
 }

@@ -57,6 +57,10 @@ that copies the lists is weighed once, O(entries).
   `shared_sessions` and `memory`).
 - `packages/node`: `pinned-reads`, `heavy-reads`, `concurrent` tests pass (native module built with `--features query`).
 
+## Known limit
+
+Known limit: a pinned read whose structure is cold and cannot be built from the pinned revision alone (`prepare_read_shared` builds only into an empty store; a partial or stale store, an open build, a property index a query builds for itself) is answered by the writer under its lock, only while the session still stands at that revision, so it serializes with writes; otherwise it is refused `superseded` with the revision number. No writer-free build exists for those yet.
+
 ## Not done
 
 A budget option of `openSession`; a read that waits when the budget is exceeded (the budget is soft for pinned revisions, they are

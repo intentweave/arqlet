@@ -80,3 +80,17 @@ test('a read the engine does not pin (timings) keeps the write behind it: it ans
     assert.ok(!(await read).includes(`"t${i}"`), 'the read must not see the write sent after it');
   }
 });
+
+test('with a revision budget a read naming a kept revision is answered from it, not refused', {skip}, async () => {
+  const engine = loadNativeEngine();
+  engine.setRevisionBudget({count: 4});
+  const session = await open(engine, 2000);
+  const first = JSON.parse(await session.text(JSON.stringify({op: 'exportRows', limit: 5})));
+  const ask = JSON.stringify({op: 'exportRows', limit: 5, expectedRevision: first.revision});
+  const serial = await session.text(ask);
+  assert.ok((await session.run(write)).ok);
+  const named = session.text(ask);
+  assert.ok((await session.run({...write, patch: {nodes: [{id: 'extra2', kind: 'service', label: 'E'}], edges: []}})).ok);
+  assert.equal(await named, serial, 'answered from the kept revision, byte for byte');
+  assert.equal(await session.text(ask), serial, 'still, after the writes');
+});
