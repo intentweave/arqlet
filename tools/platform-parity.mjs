@@ -346,6 +346,11 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['lens request render organic', {op: 'lens', graph: people, lens: 'stored', lenses: {stored: byInstitution}, render: {strategy: 'organic'}}],
     ['lens request render lanes organic refused', {op: 'lens', graph: people, lens: byInstitution, render: {strategy: 'organic', as: 'lanes'}}],
     ['lens regroup kind to workplace containers', {op: 'lens', graph: people, lens: byInstitution, snapshot: openedKind.snapshot, revision: openedKind.revision, layoutVersion: openedKind.layoutVersion, start: {carry: true}}]);
+  // ADR 0055 L3 (#726): a lens over a `subgraph`, the members of one view of the union (two views of overlapping subgraphs).
+  const subOf = (id, hops) => ({...byKind, subgraph: {seeds: {subtree: id}, expand: {hops}}});
+  requests.push(['lens subgraph i1 one hop', {op: 'lens', graph: people, lens: subOf('i1', 1)}],
+    ['lens subgraph i2 one hop', {op: 'lens', graph: people, lens: subOf('i2', 1)}],
+    ['lens subgraph set operation refused', {op: 'lens', graph: people, lens: {...byKind, subgraph: {union: [], seeds: {subtree: 'i1'}}}}]);
   // The other renderings (#803): the pack of the groups (`overview` is its other name), the organic fallback, a refused toggle of
   // a pack, and the buses and the 1 to N nets of a layered lens (the vehicle graph has one explicit bus and one net).
   const vehicle = graph('examples/lens/vehicle.json');
