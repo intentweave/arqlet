@@ -12,7 +12,6 @@ pub mod constructive;
 mod engine_choice;
 mod global;
 pub mod hierarchy_order;
-mod hold_ranks;
 pub mod holding;
 mod id;
 mod labels;
@@ -175,9 +174,6 @@ struct Run<'a> {
     capacity_seeds: Vec<CapacitySeed>,
     /// `pinsInSinglePass`: what the pins of the view being computed ask of their areas (`pinned`).
     pins: std::rc::Rc<pinned::Places>,
-    /// Provisional (#855 step 2, `focusHoldRanks`): by node id, the start along the flow of the drawing this one continues
-    /// and whether that area flowed vertically; the ranks of the areas are not placed before these (`hold_ranks`).
-    floors: std::rc::Rc<BTreeMap<String, (bool, f64)>>,
     /// Provisional (consistent layered pipeline): the preparation of the last track count, which found no channel too
     /// narrow, so that the routing of the same drawing starts from it. The next `route_all` takes it, whichever engine it
     /// uses; the construction checks that boxes and ports are those it was computed on.
@@ -387,7 +383,6 @@ impl<'a> Run<'a> {
             narrow: Vec::new(),
             capacity_seeds: Vec::new(),
             pins: Default::default(),
-            floors: Default::default(),
             prepared: None,
             plans_only: false,
             #[cfg(test)]
@@ -1766,13 +1761,6 @@ fn compute_requested(
     };
     let pinned_nodes = !places.is_empty();
     run.pins = std::rc::Rc::new(places);
-    // Provisional (#855 step 2, `focusHoldRanks`): the ranks of the drawing this one continues are lower bounds.
-    run.floors = std::rc::Rc::new(match previous {
-        Some(drawing) if options.focus_block && options.focus_hold_ranks => {
-            hold_ranks::floors(graph, drawing)
-        }
-        _ => Default::default(),
-    });
     let (selected_options, layout_diagnostics) =
         select_pipeline(graph, options).map_err(Abort::from)?;
     if options.single_pass && !options.abstract_routing {
@@ -1812,11 +1800,6 @@ fn compute_requested(
         snapshot
             .layout_diagnostics
             .extend(pinned::diagnostics(&snapshot, &requested_options.pins));
-    }
-    if !run.floors.is_empty() {
-        snapshot
-            .layout_diagnostics
-            .extend(hold_ranks::report(&snapshot, &run.floors));
     }
     Ok(snapshot)
 }
@@ -5471,7 +5454,6 @@ fn compute_once(
     run.search.layout_passes += 1;
     let mut ordering = placement_order::Memo::default();
     ordering.pins = run.pins.clone();
-    ordering.floors = run.floors.clone();
     #[cfg(test)]
     {
         ordering.disabled = run.disable_phase_reuse;
@@ -9855,10 +9837,6 @@ fn place_after(
                     grid,
                 ),
             };
-        }
-        // Provisional (#855 step 2, `focusHoldRanks`): the ranks stand where the drawing this one continues had them, or later.
-        if !ordering.floors.is_empty() {
-            primary += hold_ranks::apply(&mut placed, &level_list, vertical, &ordering.floors);
         }
         let mut size = if vertical {
             (snap(cross_extent, grid), snap(primary - 40., grid))
