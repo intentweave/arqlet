@@ -607,19 +607,43 @@ pub fn octilinear_arrange(
     let (step_x, step_y) = (step, step);
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut groups: Vec<BTreeMap<&str, (i64, i64)>> = Vec::new();
-    // The sum of the distances from a node to the nodes it reaches (smaller: more central).
-    let spread = |from: &str| -> usize {
-        let mut depth: BTreeMap<&str, usize> = BTreeMap::from([(from, 0)]);
-        let mut queue = std::collections::VecDeque::from([from]);
-        while let Some(node) = queue.pop_front() {
-            for &n in &neighbours[node] {
-                if !depth.contains_key(n) {
-                    depth.insert(n, depth[node] + 1);
-                    queue.push_back(n);
+    // The sum of the distances from a node to the nodes it reaches (smaller: more central), once per node: a search over
+    // indices, asked for again by every comparison of the middles below.
+    let index: BTreeMap<&str, usize> = ids
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(k, i)| (i.as_str(), k))
+        .collect();
+    let adjacent: Vec<Vec<usize>> = ids
+        .iter()
+        .map(|i| neighbours[i.as_str()].iter().map(|n| index[n]).collect())
+        .collect();
+    let spreads: std::cell::RefCell<Vec<Option<u64>>> =
+        std::cell::RefCell::new(vec![None; ids.len()]);
+    let spread = |from: &str| -> u64 {
+        let from = index[from];
+        if let Some(known) = spreads.borrow()[from] {
+            return known;
+        }
+        let mut depth = vec![usize::MAX; ids.len()];
+        depth[from] = 0;
+        let mut queue = vec![from];
+        let mut head = 0;
+        let mut total = 0;
+        while head < queue.len() {
+            let node = queue[head];
+            head += 1;
+            total += depth[node] as u64;
+            for &n in &adjacent[node] {
+                if depth[n] == usize::MAX {
+                    depth[n] = depth[node] + 1;
+                    queue.push(n);
                 }
             }
         }
-        depth.values().sum()
+        spreads.borrow_mut()[from] = Some(total);
+        total
     };
     // The middles in order: the most linked node of what is left, the more central of equals, then the smaller id;
     // again and again for the groups left.
