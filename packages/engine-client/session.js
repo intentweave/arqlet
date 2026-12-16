@@ -1099,9 +1099,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * `total`, `perNode`); from the WASM engine also the module's live heap (`heapBytes`) and its linear memory
      * (`linearMemoryBytes`), which WebAssembly never gives back (only a new worker does).
      */
-    async memory() {
+    async memory({recommendations} = {}) {
       if (!resident) return {ok: false, error: 'memory needs a resident session'};
-      return call({op: 'memory'});
+      return call({op: 'memory', ...(recommendations === true ? {recommendations: true} : {})});
     },
 
     /**
@@ -1322,9 +1322,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * list, the subtree, the ports and the view state stay (#292). The view keeps its state; with a level of detail,
      * communities or groups it is laid out as a toggle lays it out, otherwise again from where it was.
      */
-    patch(patch, {layout} = {}) {
+    patch(patch, {layout, recommendations} = {}) {
       if (layout === 'defer' && !resident) return Promise.resolve({ok: false, error: 'a deferred layout needs a resident session'});
-      return change({op: 'patch', patch, ...(layout ? {layout} : {})});
+      return change({op: 'patch', patch, ...(layout ? {layout} : {}), ...(recommendations === true ? {recommendations: true} : {})});
     },
 
     /**

@@ -43,6 +43,21 @@ fn patch(store: &SharedSessionStore, id: u64, body: Value) -> Value {
     a
 }
 
+/// A write that asks for the recommendations (`recommendations: true`; without it the answer carries none).
+fn patch_asking(store: &SharedSessionStore, id: u64, body: Value) -> Value {
+    let a = run(
+        store,
+        id,
+        json!({"op": "patch", "patch": body, "layout": "defer", "scene": false, "recommendations": true}),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    a
+}
+
+fn memory_asking(store: &SharedSessionStore, id: u64) -> Value {
+    run(store, id, json!({"op": "memory", "recommendations": true}))
+}
+
 /// A session whose source is chunked (five deferred writes after the first layout start the chunks) and has seen writes of every
 /// kind: adds, changes, and removals in the middle of the lists (tombstones).
 fn chunked_with_writes(store: &SharedSessionStore) -> u64 {
@@ -209,7 +224,7 @@ fn a_compaction_publishes_a_revision_without_tombstones_and_changes_no_answer() 
 fn fold_changes_no_answer(compact: bool) {
     let store = SharedSessionStore::with_limit(None);
     let (folded, plain) = (chunked_with_writes(&store), chunked_with_writes(&store));
-    let before = run(&store, folded, json!({"op": "memory"}));
+    let before = memory_asking(&store, folded);
     let delta = before["fold"]["delta"].as_u64().unwrap();
     assert!(
         delta >= 12,
@@ -254,7 +269,7 @@ fn fold_changes_no_answer(compact: bool) {
         assert_eq!(a["fold"]["edgeChunksKept"], a["fold"]["edgeChunks"]);
     }
     // The delta is empty, the source is still chunked, a second fold has nothing to do.
-    let after = run(&store, folded, json!({"op": "memory"}));
+    let after = memory_asking(&store, folded);
     assert_eq!(after["fold"]["delta"], 0, "{after}");
     assert_eq!(after["fold"]["recommended"], false);
     assert!(chunked(&store, folded));
@@ -339,7 +354,7 @@ fn a_fold_keeps_every_chunk_and_the_tombstones_after_spread_removals() {
         id,
         json!({"removeNodes": leaves, "removeEdges": ["e17", "e4000", "e7900"]}),
     );
-    let before = run(&store, id, json!({"op": "memory"}))["fold"].clone();
+    let before = memory_asking(&store, id)["fold"].clone();
     let a = run(&store, id, json!({"op": "fold"}));
     assert_eq!(a["folded"], true, "{a}");
     let f = &a["fold"];
@@ -476,8 +491,8 @@ fn the_answers_of_the_writes_recommend_a_fold_once_the_delta_passes_its_share() 
         let nodes: Vec<Value> = (0..50)
             .map(|i| json!({"id": format!("a{next}_{i}"), "kind": "k1", "label": "a", "parentId": "n0"}))
             .collect();
-        let a = patch(&store, id, json!({"nodes": nodes}));
-        let m = run(&store, id, json!({"op": "memory"}))["fold"].clone();
+        let a = patch_asking(&store, id, json!({"nodes": nodes}));
+        let m = memory_asking(&store, id)["fold"].clone();
         let (delta, base) = (m["delta"].as_u64().unwrap(), m["base"].as_u64().unwrap());
         let due = delta * 1000 >= base * share;
         assert_eq!(
@@ -494,19 +509,19 @@ fn the_answers_of_the_writes_recommend_a_fold_once_the_delta_passes_its_share() 
     assert!(first.is_some(), "the recommendation comes");
     // The engine does not fold on its own: a further write leaves the delta where it was and the recommendation stands; a fold
     // clears it.
-    let a = patch(
+    let a = patch_asking(
         &store,
         id,
         json!({"changeNodes": [{"id": "n9", "label": "z"}]}),
     );
     assert_eq!(a["foldRecommended"], true);
     assert_eq!(
-        run(&store, id, json!({"op": "memory"}))["fold"]["delta"].as_u64(),
+        memory_asking(&store, id)["fold"]["delta"].as_u64(),
         Some(first.unwrap().0 + 1)
     );
     let f = run(&store, id, json!({"op": "fold"}));
     assert_eq!(f["folded"], true);
-    let a = patch(
+    let a = patch_asking(
         &store,
         id,
         json!({"changeNodes": [{"id": "n9", "label": "y"}]}),
@@ -550,8 +565,8 @@ fn the_answers_of_the_writes_recommend_a_compaction_once_the_tombstones_pass_the
         if next * 10 > NODES {
             break;
         }
-        let a = patch(&store, id, json!({"removeNodes": leaves}));
-        let m = run(&store, id, json!({"op": "memory"}))["fold"].clone();
+        let a = patch_asking(&store, id, json!({"removeNodes": leaves}));
+        let m = memory_asking(&store, id)["fold"].clone();
         let (dead, positions) = (
             m["tombstones"].as_u64().unwrap(),
             m["positions"].as_u64().unwrap(),
@@ -567,14 +582,14 @@ fn the_answers_of_the_writes_recommend_a_compaction_once_the_tombstones_pass_the
             seen = true;
             // A fold keeps the tombstones, so it does not clear the recommendation; a compaction does. The engine does neither itself.
             run(&store, id, json!({"op": "fold"}));
-            let a = patch(
+            let a = patch_asking(
                 &store,
                 id,
                 json!({"changeNodes": [{"id": "n9", "label": "z"}]}),
             );
             assert_eq!(a["compactRecommended"], true);
             run(&store, id, json!({"op": "fold", "compact": true}));
-            let a = patch(
+            let a = patch_asking(
                 &store,
                 id,
                 json!({"changeNodes": [{"id": "n9", "label": "y"}]}),
@@ -584,4 +599,61 @@ fn the_answers_of_the_writes_recommend_a_compaction_once_the_tombstones_pass_the
         }
     }
     assert!(seen, "the recommendation comes");
+}
+
+#[test]
+fn the_default_answers_carry_no_recommendation_and_memory_no_fold() {
+    let store = SharedSessionStore::with_limit(None);
+    let id = chunked_with_writes(&store);
+    // Enough writes to pass both shares, and the removals spread over the lists.
+    for next in 0..40 {
+        let nodes: Vec<Value> = (0..50)
+            .map(|i| json!({"id": format!("b{next}_{i}"), "kind": "k1", "label": "a", "parentId": "n0"}))
+            .collect();
+        let a = patch(&store, id, json!({"nodes": nodes}));
+        assert!(a.get("foldRecommended").is_none(), "{a}");
+        assert!(a.get("compactRecommended").is_none(), "{a}");
+    }
+    let leaves: Vec<String> = (0..300)
+        .map(|k| format!("n{}", k * 10 + 1 + k % 9))
+        .collect();
+    let a = patch(&store, id, json!({"removeNodes": leaves}));
+    assert!(a.get("compactRecommended").is_none(), "{a}");
+    assert!(run(&store, id, json!({"op": "memory"}))
+        .get("fold")
+        .is_none());
+    // The same session, asked, does recommend.
+    let m = memory_asking(&store, id);
+    assert_eq!(m["fold"]["recommended"], true, "{m}");
+    let a = patch_asking(
+        &store,
+        id,
+        json!({"changeNodes": [{"id": "n9", "label": "z"}]}),
+    );
+    assert_eq!(a["foldRecommended"], true);
+}
+
+#[test]
+fn a_cursor_made_before_a_fold_is_refused_as_stale_once_its_revision_is_not_kept() {
+    let store = SharedSessionStore::with_limit(None);
+    let id = chunked_with_writes(&store);
+    let a = run(&store, id, json!({"op": "exportRows", "limit": 5}));
+    assert_eq!(a["ok"], true, "{a}");
+    let cursor = a["next"].clone();
+    assert!(cursor.is_string(), "{a}");
+    let f = run(&store, id, json!({"op": "fold"}));
+    assert_eq!(f["folded"], true, "{f}");
+    let b = run(
+        &store,
+        id,
+        json!({"op": "exportRows", "limit": 5, "cursor": cursor}),
+    );
+    assert_eq!(b["ok"], false, "{b}");
+    assert!(
+        b["error"].as_str().unwrap().starts_with("Stale cursor"),
+        "{b}"
+    );
+    // A walk begun after the fold goes through.
+    let c = run(&store, id, json!({"op": "exportRows", "limit": 5}));
+    assert_eq!(c["ok"], true, "{c}");
 }

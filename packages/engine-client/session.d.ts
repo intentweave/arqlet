@@ -96,9 +96,9 @@ export interface LensContainersReport {
 
 export interface SessionResult {
   ok: boolean;
-  /** Provisional (ADR 0054, S1): on the answer of a write to a chunked source: the writes since its last fold passed their share of its elements; the host decides when to `fold`. */
+  /** Provisional (ADR 0054, S1): on the answer of a write to a chunked source that asked for `recommendations`: the writes since its last fold passed their share of its elements; the host decides when to `fold`. */
   foldRecommended?: true;
-  /** Provisional (ADR 0054, S1): on the answer of a write to a chunked source: the tombstones passed their share of its positions; the host decides when to `fold({compact: true})`. */
+  /** Provisional (ADR 0054, S1): on the answer of a write to a chunked source that asked for `recommendations`: the tombstones passed their share of its positions; the host decides when to `fold({compact: true})`. */
   compactRecommended?: true;
   snapshot?: SessionSnapshot;
   error?: string;
@@ -1312,7 +1312,7 @@ export interface Session {
    */
   recycle(newEngine: Run): Promise<{ok: true; unchanged: true; sequence: number; contentRevision: number} | {ok: false; error?: string; stale?: true}>;
   /** Provisional (ADR 0023, R7): what the session holds, part by part (estimated), and from WASM the module's heap. */
-  memory(): Promise<SessionMemory | {ok: false; error?: string}>;
+  memory(init?: {recommendations?: boolean}): Promise<SessionMemory | {ok: false; error?: string}>;
   /**
    * Provisional (ADR 0054, S1): folds the chunked source (the graph of an unbounded session after deferred writes): the writes since
    * the last fold become the base and the result is published as the next revision with an empty delta. The tombstones stay and
@@ -1320,7 +1320,11 @@ export interface Session {
    * the first one move down and are rebuilt: O(entries behind it), whatever the delta). Neither changes an answer (the content and
    * the digest stay; the revision number advances). The engine never folds or compacts on its own: a write's answer carries
    * `foldRecommended: true` once the writes since the last fold touched more than a share of the live elements, and
-   * `compactRecommended: true` once the tombstones passed a share of the positions; `memory` answers `fold`.
+   * `compactRecommended: true` once the tombstones passed a share of the positions, and `memory` answers `fold`, but only for a
+   * request with `recommendations: true` (without it every answer is what a flat source gives). A fold changes the revision: an
+   * `exportRows` or `diffRows` cursor made before it is refused (`Stale cursor: it was made at state ...`); start the walk again.
+   * `fold` keeps the query store and the weights; a compaction drops them (the positions move) and, under a `maxBytes` cap, is
+   * refused with `tooLarge` when the new source beside the old one would not fit.
    * `folded: false` with a `reason` (`notChunked`, `emptyDelta`) publishes nothing. `expectedRevision` is checked as a patch checks
    * it. Needs a resident session.
    */
@@ -1342,7 +1346,7 @@ export interface Session {
    * edges along); the view keeps its state and is laid out as a toggle lays it out (abstracting views and views with
    * buses) or again from where it was.
    */
-  patch(patch: GraphPatch, init?: {layout?: 'defer' | 'now'}): Promise<SessionResult>;
+  patch(patch: GraphPatch, init?: {layout?: 'defer' | 'now'; recommendations?: boolean}): Promise<SessionResult>;
   /**
    * Provisional (#294): makes the layout that deferred changes left pending, once for all of them; the next layout version
    * and the scene. With `compute: false` only the state (`layoutPending`). Needs a resident session.

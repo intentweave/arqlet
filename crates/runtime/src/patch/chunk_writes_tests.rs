@@ -27,15 +27,10 @@ pub(super) fn session(g: &Value, extra: Value) -> EngineSession {
     s
 }
 
-/// The answer of the chunked session without `foldRecommended` and `compactRecommended` (ADR 0054, S1): only a chunked source says
-/// them, so they are the fields the flat twin does not have.
+/// The answer of the chunked session: the same as the flat twin's, with nothing added (the recommendations of ADR 0054, S1, are
+/// opt-in).
 pub(super) fn chunked_run(s: &mut EngineSession, request: &Value) -> Value {
-    let mut a = s.run_value(request);
-    if let Some(m) = a.as_object_mut() {
-        m.remove("foldRecommended");
-        m.remove("compactRecommended");
-    }
-    a
+    s.run_value(request)
 }
 
 pub(super) fn flat_twin(s: &mut EngineSession, request: &Value) -> Value {

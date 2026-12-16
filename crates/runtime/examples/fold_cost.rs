@@ -232,7 +232,7 @@ fn main() {
     s.run(&patch(
         "{\"changeNodes\":[{\"id\":\"warm\",\"label\":\"warm\"}]}",
     ));
-    let memory = s.run("{\"op\":\"memory\"}");
+    let memory = s.run("{\"op\":\"memory\",\"recommendations\":true}");
     assert!(
         memory["fold"].is_object(),
         "the source is chunked: {memory}"
@@ -284,14 +284,19 @@ fn main() {
         written += 1;
         (a, c, r) = (a + ka, c + kc, r + kr);
     }
-    let memory = s.run("{\"op\":\"memory\"}");
+    let memory = s.run("{\"op\":\"memory\",\"recommendations\":true}");
     println!(
         "{}",
         json!({"measure": "writes", "nodes": nodes, "delta": delta, "mode": mode, "rep": rep, "patches": written,
         "wallMs": (t0.elapsed().as_secs_f64() * 1e5).round() / 100., "heldBytes": memory["total"], "fold": memory["fold"],
         "maxRss": max_rss()})
     );
-    if mode == "fold" || mode == "compact" {
+    if mode == "foldwarm" {
+        // The query store is built before the fold: a fold keeps it, so the first query after it is warm.
+        let q = "{\"op\":\"query\",\"query\":\"MATCH (n) RETURN n.kind AS k, count(*) AS c ORDER BY k\"}";
+        timed("query_before_fold", nodes, delta, mode, rep, &s, q);
+    }
+    if mode == "fold" || mode == "foldwarm" || mode == "compact" {
         // `fold`: the fold that keeps the tombstones (variant B); `compact`: the compaction that removes them (the fold of the
         // first measurement of this step, which renumbered).
         let request = if mode == "compact" {
@@ -301,7 +306,7 @@ fn main() {
         };
         let a = timed(mode, nodes, delta, mode, rep, &s, request);
         assert_eq!(a["ok"], json!(true), "{a}");
-        let memory = s.run("{\"op\":\"memory\"}");
+        let memory = s.run("{\"op\":\"memory\",\"recommendations\":true}");
         println!(
             "{}",
             json!({"measure": "after", "nodes": nodes, "delta": delta, "mode": mode, "rep": rep, "heldBytes": memory["total"],
@@ -329,7 +334,7 @@ fn main() {
             hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
         }
     }
-    let memory = s.run("{\"op\":\"memory\"}");
+    let memory = s.run("{\"op\":\"memory\",\"recommendations\":true}");
     println!(
         "{}",
         json!({"measure": "end", "nodes": nodes, "delta": delta, "mode": mode, "rep": rep, "heldBytes": memory["total"],

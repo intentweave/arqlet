@@ -3527,7 +3527,14 @@ impl EngineSession {
                 Ok(self.log.since(since))
             }
             // Provisional (ADR 0023, R7): what the session holds, part by part, and giving parts back.
-            Some("memory") => Ok(self.memory()),
+            Some("memory") => {
+                let mut answer = self.memory();
+                // Provisional (ADR 0054, S1), opt-in (`recommendations: true`): the delta of a chunked source against its live elements.
+                if asks_recommendations(v) {
+                    self.add_fold_state(&mut answer);
+                }
+                Ok(answer)
+            }
             // Provisional (ADR 0054, S1): folds the chunked source into a new base; see `fold`.
             Some("fold") => self.fold(v),
             // Provisional (#344, item 7): property indexes built ahead of the first query.
@@ -4018,13 +4025,6 @@ impl EngineSession {
         let total: u64 = parts.values().filter_map(Value::as_u64).sum();
         let mut answer = json!({"ok": true, "estimated": true, "parts": parts, "total": total, "nodes": nodes,
             "perNode": if nodes == 0 { 0 } else { total / nodes as u64 }});
-        // Provisional (ADR 0054, S1): the delta of a chunked source since it was made or last folded, against its live elements.
-        if let Some(f) = self.fold_state() {
-            answer["fold"] = json!({"delta": f.delta, "base": f.live, "recommended": f.fold_due(),
-                "recommendAtPerMille": FOLD_RECOMMEND_PER_MILLE,
-                "tombstones": f.dead, "positions": f.positions, "compactRecommended": f.compact_due(),
-                "compactAtPerMille": COMPACT_RECOMMEND_PER_MILLE});
-        }
         // Provisional (#605, PR 5): the form the whole graph is held in, named only when it is not the default; and, when `compact`
         // was asked for and the session holds the flat form, why.
         if self.holds_compact() {
@@ -4512,6 +4512,15 @@ impl EngineSession {
 
     /// Provisional (ADR 0054, S1): what a chunked source holds: the elements its writes touched since it was made or last folded,
     /// its live elements (nodes and edges), its tombstones and its positions (live and dead); `None` while the source is not chunked.
+    fn add_fold_state(&self, answer: &mut Value) {
+        if let Some(f) = self.fold_state() {
+            answer["fold"] = json!({"delta": f.delta, "base": f.live, "recommended": f.fold_due(),
+                "recommendAtPerMille": FOLD_RECOMMEND_PER_MILLE,
+                "tombstones": f.dead, "positions": f.positions, "compactRecommended": f.compact_due(),
+                "compactAtPerMille": COMPACT_RECOMMEND_PER_MILLE});
+        }
+    }
+
     fn fold_state(&self) -> Option<FoldState> {
         let snapshot = self.snapshot.as_ref().filter(|s| s.chunked_pending())?;
         let full = snapshot.full_graph.as_ref()?;
@@ -4558,6 +4567,24 @@ impl EngineSession {
         let revision = revision.checked_add(1).ok_or("Revision overflow")?;
         let delta = self.fold_delta;
         let compacted = compact && self.fold_state().is_some_and(|s| s.dead > 0);
+        // A compaction builds the compact source beside the one it replaces, which a capped request keeps to put back (and a reader
+        // pinned to the previous revision keeps in any case): the session holds both. Under a cap that must fit, or the request is
+        // refused (`tooLarge`) and nothing changes.
+        if let (true, Some(cap)) = (compacted, self.max_bytes) {
+            let copy = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.full_graph.as_deref())
+                .map(|g| crate::cap::graph_ref_model(arqlet_model::GraphRef::Chunked(g)));
+            if let Some(copy) = copy {
+                let held = self.model_total();
+                if held + copy > cap {
+                    let refusal = crate::cap::refusal(held + copy, cap, held);
+                    self.refused = Some(refusal.clone());
+                    return Ok(refusal);
+                }
+            }
+        }
         // The chunks as they are, held weakly (a weak count keeps the address from being reused and leaves a sole owner able to move
         // the entries out), to say afterwards which the fold kept.
         let (kept_before, touched) = {
@@ -4611,6 +4638,13 @@ impl EngineSession {
             .revision = revision;
         self.fold_delta = 0;
         self.columns = None;
+        // A compaction moved the positions the query store and the weights were made on; a fold moved nothing.
+        if compacted {
+            self.query_cache.clear();
+            self.weight_rest.set(None);
+        } else {
+            self.query_cache.restamp(revision);
+        }
         let mut answer = self.summary(false)?;
         answer["op"] = json!("fold");
         answer["folded"] = json!(true);
@@ -4956,12 +4990,14 @@ impl EngineSession {
             answer["droppedFromView"] = json!(left_out);
         }
         // Provisional (ADR 0054, S1): the delta of the chunked source has passed its share of the base; the host decides when to fold.
-        if let Some(f) = self.fold_state() {
-            if f.fold_due() {
-                answer["foldRecommended"] = json!(true);
-            }
-            if f.compact_due() {
-                answer["compactRecommended"] = json!(true);
+        if asks_recommendations(v) {
+            if let Some(f) = self.fold_state() {
+                if f.fold_due() {
+                    answer["foldRecommended"] = json!(true);
+                }
+                if f.compact_due() {
+                    answer["compactRecommended"] = json!(true);
+                }
             }
         }
         Ok(Some(answer))
@@ -6276,11 +6312,19 @@ fn moves_revision(op: Option<&str>, action: impl FnOnce() -> Option<String>) -> 
     }
 }
 
+/// Provisional (ADR 0054, S1): whether the host asked for the fold recommendations (`recommendations: true` on a write or on
+/// `memory`). Without it the answers are those of a flat source.
+fn asks_recommendations(v: &Value) -> bool {
+    v.get("recommendations").and_then(Value::as_bool) == Some(true)
+}
+
 fn keeps_query_index(op: Option<&str>) -> bool {
     reads_only(op)
         || matches!(
             op,
-            Some("patch" | "change" | "diff" | "payload" | "queryWrite" | "index" | "batch")
+            Some(
+                "patch" | "change" | "diff" | "payload" | "queryWrite" | "index" | "batch" | "fold"
+            )
         )
 }
 
@@ -6290,6 +6334,7 @@ fn keeps_query_index(op: Option<&str>) -> bool {
 /// against 1 us for the write). `begin` and `commit` weigh again (they may make the id tables or change the session).
 fn keeps_weight(op: Option<&str>, action: impl FnOnce() -> Option<String>) -> bool {
     reads_only(op)
+        || op == Some("fold")
         || (op == Some("batch") && matches!(action().as_deref(), Some("write" | "abort")))
 }
 
