@@ -166,6 +166,8 @@ pub struct SearchCounters {
     pub separation_nanos: u64,
     /// Organic areas whose force continuation (`organicForces`) changed the arrangement. Provisional.
     pub organic_forces_taken: usize,
+    /// Whether the repair of a layout spent its whole scan budget (`organicFallback`). Provisional.
+    pub repair_exhausted: bool,
     /// Cumulative time in geometric repair.
     pub repair_nanos: u64,
     /// Cumulative time resolving ports, including calls made during repair.
