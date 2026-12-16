@@ -107,6 +107,18 @@ async function rawWasm(bytes) {
 }
 const wasmText = await rawWasm(readFileSync(wasm));
 const graph = f => JSON.parse(readFileSync(join(ROOT, f), 'utf8'));
+// `n` components, each a hub with `leaves` leaves, as an octilinear area.
+const componentsGraph = (n, leaves) => {
+  const nodes = [], edges = [];
+  for (let c = 0; c < n; c++) {
+    nodes.push({id: `h${c}`, kind: 'k', label: 'hub'});
+    for (let l = 0; l < leaves; l++) {
+      nodes.push({id: `n${c}_${l}`, kind: 'k', label: 'leaf'});
+      edges.push({id: `e${c}_${l}`, kind: 'line', source: `h${c}`, target: `n${c}_${l}`});
+    }
+  }
+  return {nodes, edges, defaultDirection: 'auto', defaultStrategy: 'octilinear'};
+};
 // A 5 by 5 complete bipartite graph with big labels on every edge: some of them find no place.
 const labelledIds = side => Array.from({length: 5}, (_, i) => `${side}${i}`);
 const labelled = {nodes: [...labelledIds('l'), ...labelledIds('r')].map(id => ({id, kind: 'k', label: id})),
@@ -137,6 +149,8 @@ const requests = [
   // as an octilinear area, and the vehicle's buses as metro lines.
   ['import metro-map octilinear refined', {op: 'import', graph: {...graph('benchmarks/datasets/metro-map.json'), defaultDirection: 'auto', defaultStrategy: 'octilinear', defaultRouting: 'straight'}, limit: 100, options: {octilinearRefine: true}}],
   ['import vehicle-metro refined', {op: 'import', graph: graph('benchmarks/datasets/vehicle-metro.json'), limit: 100, options: {octilinearRefine: true}}],
+  // Several components of an octilinear drawing packed in shelves towards a width to height (octilinearAspect, #717).
+  ['import octilinear components aspect', {op: 'import', graph: componentsGraph(9, 4), limit: 100, options: {octilinearAspect: 0.6}}],
   // Edge labels beyond the layered import (#714): the scene's omitted labels, and the overview's label boxes.
   ['import edgeLabels dense', {op: 'import', graph: labelled, limit: 200, options: {edgeLabels: labelledSpecs}}],
   ['import block diagram (text, anchors, declared ports)', {op: 'import', graph: block, limit: 40, options: blockOptions}],

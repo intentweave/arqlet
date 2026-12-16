@@ -451,6 +451,13 @@ sizeAwareStress?: boolean,
  */
 octilinearRefine?: boolean,
 /**
+ * Provisional: the width to height the `octilinear` strategy aims at when an area holds several connected groups: the
+ * groups are packed in rows (shelves) as wide as a drawing of this aspect would be (about, in lattice cells; a group
+ * wider than that sets the row). Each group's drawing is only translated. 0 (the default, omitted) is the built-in
+ * 1.5 (3:2); other values are limited to 0.1 to 100.
+ */
+octilinearAspect?: number,
+/**
  * Use the hierarchical layered pipeline where the graph's area modes support it. Set false to use the previous
  * layered layout for comparison. The pipeline does not change explicit tree, radial or organic area strategies.
  */

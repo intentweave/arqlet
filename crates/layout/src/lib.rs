@@ -10476,13 +10476,14 @@ fn place_after(
             }
             // Provisional (phase timings, #880): not under a placement timer of the stages, so the `placement` phase is told here.
             let started = stage_timer_start();
-            let arranged = tree::octilinear_arrange(
+            let arranged = tree::octilinear_arrange_aspect(
                 &ids,
                 &link_set,
                 &sizes,
                 grid,
                 &lines,
                 options.octilinear_refine,
+                options.octilinear_aspect,
             );
             arqlet_model::clock::add(arqlet_model::clock::Phases {
                 placement: elapsed_nanos(started) as f64 / 1e6,
