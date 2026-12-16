@@ -1153,6 +1153,46 @@ let nowDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${nowDiffer ? 'DIFFERENT' : 'same     '} now-path session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// An overview on a session loaded from a snapshot needs no graph (#905, provisional): the answer is the one of a session sent the graph,
+// and the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.
+let recordDiffer = 0;
+{
+  const nodes = [{id: 'a', kind: 'dir', label: 'a'}];
+  const edges = [];
+  for (let i = 0; i < 30; i++) {
+    nodes.push({id: `n${i}`, kind: 'fn', label: `n${i}`, parentId: 'a'});
+    edges.push({id: `e${i}`, kind: 'calls', source: `n${i}`, target: `n${(i * 7 + 1) % 30}`});
+  }
+  const g = {nodes, edges};
+  const overviews = [{op: 'overview'}, {op: 'overview', start: {nodes: {n1: {x: 3, y: 4, r: 5}}}}, {op: 'overview', lenses: {flat: {options: {communities: 0}}}, lens: 'flat'}];
+  const make = wasmText.open();
+  wasmText.session(make, JSON.stringify({op: 'import', graph: g, limit: 1000, scene: false}));
+  const snapshot = JSON.parse(wasmText.session(make, JSON.stringify({op: 'export'}))).snapshot;
+  wasmText.close(make);
+  const script = [{op: 'load', snapshot, scene: false}, ...overviews];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const fresh = wasmText.open();
+  const expected = wasmText.session(fresh, JSON.stringify({...overviews[0], graph: g}));
+  wasmText.close(fresh);
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  if (wasmAnswers[1] !== expected) { recordDiffer++; console.error('record session: the overview differs from the one sent the graph'); }
+  script.forEach((request, i) => {
+    if (binary[i] !== wasmAnswers[i]) { recordDiffer++; console.error(`record session: native command and WASM differ: ${request.op} #${i}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { recordDiffer++; console.error(`record session: native Node module and WASM differ: ${request.op} #${i}`); }
+  });
+  if (!wasmAnswers.every(a => JSON.parse(a).ok)) { recordDiffer++; console.error('record session: a request was refused: ' + wasmAnswers.map(a => a.slice(0, 160)).join(' / ')); }
+  console.log(`${recordDiffer ? 'DIFFERENT' : 'same     '} overview on a loaded snapshot (${script.length} requests)`);
+}
 // The build buffer (#588, ADR 0045, provisional) in a session: begin, batches (edges before their ends, a retried batch, a gap, a
 // batch over the budget, a read refused on the open buffer), seal, and the rows of the result. Every answer text must be the
 // same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.
@@ -2601,4 +2641,4 @@ let graphFileDiffer = 0;
   }
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer ? 1 : 0);

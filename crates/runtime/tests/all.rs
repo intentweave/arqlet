@@ -241,6 +241,8 @@ mod overview_cut;
 mod overview_digest;
 #[path = "overview_fill.rs"]
 mod overview_fill;
+#[path = "overview_from_record.rs"]
+mod overview_from_record;
 #[path = "overview_index.rs"]
 mod overview_index;
 #[path = "overview_index_carry.rs"]
