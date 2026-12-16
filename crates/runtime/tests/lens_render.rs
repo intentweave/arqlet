@@ -1456,3 +1456,85 @@ fn a_single_id_inside_a_collapsed_group_is_not_visible_and_a_toggle_is_not_a_swi
     let e = refused(both, |_| {});
     assert!(e.contains("not both"), "{e}");
 }
+
+/// ADR 0055 L2 (#726, criterion 5): a regroup says which containers are new and which left, by the oracle's two group trees.
+fn assert_containers_reported_like_the_oracle(after: &Value, key: &str) {
+    let sw = &expected("switch")[key];
+    let c = &after["containers"];
+    let form = expected(sw["to"].as_str().unwrap())["lens"]["render"]["as"].clone();
+    assert_eq!(c["kind"], form, "{key}: the form of the groups");
+    let added: Vec<(String, Value)> = c["added"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key}: no containers.added in {after}"))
+        .iter()
+        .map(|a| (a["id"].as_str().unwrap().to_string(), a["placed"].clone()))
+        .collect();
+    let mut added_ids: Vec<String> = added.iter().map(|(i, _)| i.clone()).collect();
+    added_ids.sort();
+    assert_eq!(
+        added_ids,
+        sorted_strings(&sw["groupsAdded"]),
+        "{key}: new containers"
+    );
+    assert!(
+        added.iter().all(|(_, p)| *p == json!("new")),
+        "{key}: {added:?}"
+    );
+    assert_eq!(
+        sorted_strings(&c["removed"]),
+        sorted_strings(&sw["groupsRemoved"]),
+        "{key}: dropped containers"
+    );
+    // Every leaf both drawings share keeps its place or is listed as moved with a cause.
+    for m in after["moved"].as_array().unwrap() {
+        assert!(m["cause"].is_string(), "{key}: a move without a cause: {m}");
+    }
+}
+
+#[test]
+fn a_regroup_reports_the_containers_that_are_new_and_those_that_left() {
+    for key in [
+        "byKind->byInstitution",
+        "byInstitution->byKind",
+        "byKind->byInstitutionAndAward",
+        "byInstitution->byKindThenInstitution",
+        "byInstitution->byInstitutionAndAward",
+        "byInstitution->byInstitutionAll",
+        "lanesByInstitution->lanesByKind",
+        "lanesByInstitution->lanesByInstitutionAll",
+    ] {
+        let sw = &expected("switch")[key];
+        let before = open(sw["from"].as_str().unwrap());
+        let after = call(switch_request(&before, sw["to"].as_str().unwrap()));
+        assert_switch_like_the_oracle(&before, &after, key);
+        assert_containers_reported_like_the_oracle(&after, key);
+    }
+    // Without start.carry the answer has no report, and so no containers key.
+    let before = open("byKind");
+    let mut plain = switch_request(&before, "byInstitution");
+    plain.as_object_mut().unwrap().remove("start");
+    assert!(call(plain).get("containers").is_none());
+    // In a session, with `start: {carry: true}`.
+    let mut session = session_with_people();
+    let first = run(
+        &mut session,
+        json!({"op": "lens", "lens": expected("byKind")["lens"].clone()}),
+    );
+    assert_eq!(first["ok"], json!(true), "{first}");
+    assert!(first.get("containers").is_none());
+    let second = run(
+        &mut session,
+        json!({"op": "lens", "lens": expected("byInstitution")["lens"].clone(), "start": {"carry": true}}),
+    );
+    assert_eq!(second["ok"], json!(true), "{second}");
+    assert_containers_reported_like_the_oracle(&second, "byKind->byInstitution");
+    // The same lens again: nothing is new and nothing left.
+    let same = run(
+        &mut session,
+        json!({"op": "lens", "lens": expected("byInstitution")["lens"].clone(), "start": {"carry": true}}),
+    );
+    assert_eq!(
+        same["containers"],
+        json!({"kind": "containers", "added": [], "removed": []})
+    );
+}

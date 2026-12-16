@@ -5844,12 +5844,17 @@ impl EngineSession {
                 // The same lens again: every box is where it was (also with `carry: "required"`: nothing was laid out, so
                 // nothing was declined).
                 if carry != crate::lens_render::Carry::Off {
-                    report = Some(crate::lens_render::report_of(
+                    let mut same = crate::lens_render::report_of(
                         &view.snapshot,
                         &view.snapshot,
                         tolerance,
                         None,
-                    )?);
+                    )?;
+                    same.containers = Some(crate::lens_render::containers_changed(
+                        &view.snapshot,
+                        &view.snapshot,
+                    ));
+                    report = Some(same);
                 }
             }
         } else {

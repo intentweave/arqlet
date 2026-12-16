@@ -150,6 +150,16 @@ fn main() {
             ),
         ),
         (
+            "containers: regroup from kind to workplace (grouping, ADR 0055 L2)",
+            lens(json!([{"by": "kind"}]), json!({}), "containers"),
+            lens(json!([by_work]), json!({}), "containers"),
+        ),
+        (
+            "containers: regroup from workplace to kind (grouping, ADR 0055 L2)",
+            lens(json!([by_work]), json!({}), "containers"),
+            lens(json!([{"by": "kind"}]), json!({}), "containers"),
+        ),
+        (
             "lanes: add the awards (filter)",
             lens(json!([by_work]), json!({"nodeKinds": ["award"]}), "lanes"),
             lens(json!([by_work]), json!({}), "lanes"),
@@ -160,8 +170,8 @@ fn main() {
             lens(json!([{"by": "kind"}]), json!({}), "lanes"),
         ),
     ];
-    println!("| switch | boxes before | fresh ms | fresh with the snapshot ms | carry ms | shared | kept with carry | kept by a fresh layout | carried by |");
-    println!("|---|---|---|---|---|---|---|---|---|");
+    println!("| switch | boxes before | fresh ms | fresh with the snapshot ms | carry ms | shared | kept with carry | kept by a fresh layout | carried by | new containers | containers left |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|");
     // `ONLY=text` keeps the cases whose name contains the text (the large views take long).
     let only = std::env::var("ONLY").unwrap_or_default();
     for (name, from, to) in cases {
@@ -210,10 +220,12 @@ fn main() {
             .count();
         let carried_kept = carried["kept"].as_array().unwrap().len();
         println!(
-            "| {name} | {} | {fresh_ms:.1} | {plain_ms:.1} | {carry_ms:.1} | {} | {carried_kept} | {fresh_kept} | {} |",
+            "| {name} | {} | {fresh_ms:.1} | {plain_ms:.1} | {carry_ms:.1} | {} | {carried_kept} | {fresh_kept} | {} | {} | {} |",
             was.len(),
             shared.len(),
-            format!("{} {}", carried["carriedBy"].as_str().unwrap_or("-"), carried["appendDeclined"].as_str().unwrap_or(""))
+            format!("{} {}", carried["carriedBy"].as_str().unwrap_or("-"), carried["appendDeclined"].as_str().unwrap_or("")),
+            carried["containers"]["added"].as_array().map_or(0, Vec::len),
+            carried["containers"]["removed"].as_array().map_or(0, Vec::len)
         );
     }
 }

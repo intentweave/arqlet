@@ -7747,6 +7747,8 @@
     "a2"
    ],
    "from": "byInstitution",
+   "groupsAdded": [],
+   "groupsRemoved": [],
    "removed": [],
    "shared": [
     "c1",
@@ -7777,6 +7779,16 @@
     "ref:inst/3\\:b\\\\c/none\\:1:p5"
    ],
    "from": "byInstitution",
+   "groupsAdded": [
+    "i1/a1",
+    "i1/a2",
+    "i1/none:1",
+    "i2/a1",
+    "i2/none:1",
+    "inst/3:b\\c/none:1",
+    "none:0/none:1"
+   ],
+   "groupsRemoved": [],
    "removed": [
     "ref:i2:p1",
     "ref:inst/3\\:b\\\\c:p5"
@@ -7798,6 +7810,8 @@
   "byInstitution->byInstitutionNoKnows": {
    "added": [],
    "from": "byInstitution",
+   "groupsAdded": [],
+   "groupsRemoved": [],
    "removed": [],
    "shared": [
     "c1",
@@ -7815,6 +7829,46 @@
    ],
    "to": "byInstitutionNoKnows"
   },
+  "byInstitution->byKind": {
+   "added": [
+    "a1",
+    "a2",
+    "kind:award",
+    "kind:city",
+    "kind:institution",
+    "kind:person"
+   ],
+   "from": "byInstitution",
+   "groupsAdded": [
+    "kind:award",
+    "kind:city",
+    "kind:institution",
+    "kind:person"
+   ],
+   "groupsRemoved": [
+    "i1",
+    "i2",
+    "inst/3:b\\c",
+    "none:0"
+   ],
+   "removed": [
+    "none:0",
+    "ref:i2:p1",
+    "ref:inst/3\\:b\\\\c:p5"
+   ],
+   "shared": [
+    "c1",
+    "i1",
+    "i2",
+    "inst/3:b\\c",
+    "p1",
+    "p2",
+    "p3",
+    "p4",
+    "p5"
+   ],
+   "to": "byKind"
+  },
   "byInstitution->byKindThenInstitution": {
    "added": [
     "kind:city",
@@ -7828,6 +7882,21 @@
     "ref:kind\\:person/inst/3\\:b\\\\c:p5"
    ],
    "from": "byInstitution",
+   "groupsAdded": [
+    "kind:city",
+    "kind:city/none:1",
+    "kind:person",
+    "kind:person/i1",
+    "kind:person/i2",
+    "kind:person/inst/3:b\\c",
+    "kind:person/none:1"
+   ],
+   "groupsRemoved": [
+    "i1",
+    "i2",
+    "inst/3:b\\c",
+    "none:0"
+   ],
    "removed": [
     "i1",
     "i2",
@@ -7846,12 +7915,108 @@
    ],
    "to": "byKindThenInstitution"
   },
+  "byKind->byInstitution": {
+   "added": [
+    "none:0",
+    "ref:i2:p1",
+    "ref:inst/3\\:b\\\\c:p5"
+   ],
+   "from": "byKind",
+   "groupsAdded": [
+    "i1",
+    "i2",
+    "inst/3:b\\c",
+    "none:0"
+   ],
+   "groupsRemoved": [
+    "kind:award",
+    "kind:city",
+    "kind:institution",
+    "kind:person"
+   ],
+   "removed": [
+    "a1",
+    "a2",
+    "kind:award",
+    "kind:city",
+    "kind:institution",
+    "kind:person"
+   ],
+   "shared": [
+    "c1",
+    "i1",
+    "i2",
+    "inst/3:b\\c",
+    "p1",
+    "p2",
+    "p3",
+    "p4",
+    "p5"
+   ],
+   "to": "byInstitution"
+  },
+  "byKind->byInstitutionAndAward": {
+   "added": [
+    "i1/a1",
+    "i1/a2",
+    "i1/none:1",
+    "i2/a1",
+    "i2/none:1",
+    "inst/3:b\\c/none:1",
+    "none:0",
+    "none:0/none:1",
+    "ref:i2/a1:p1",
+    "ref:inst/3\\:b\\\\c/none\\:1:p5"
+   ],
+   "from": "byKind",
+   "groupsAdded": [
+    "i1",
+    "i1/a1",
+    "i1/a2",
+    "i1/none:1",
+    "i2",
+    "i2/a1",
+    "i2/none:1",
+    "inst/3:b\\c",
+    "inst/3:b\\c/none:1",
+    "none:0",
+    "none:0/none:1"
+   ],
+   "groupsRemoved": [
+    "kind:award",
+    "kind:city",
+    "kind:institution",
+    "kind:person"
+   ],
+   "removed": [
+    "a1",
+    "a2",
+    "kind:award",
+    "kind:city",
+    "kind:institution",
+    "kind:person"
+   ],
+   "shared": [
+    "c1",
+    "i1",
+    "i2",
+    "inst/3:b\\c",
+    "p1",
+    "p2",
+    "p3",
+    "p4",
+    "p5"
+   ],
+   "to": "byInstitutionAndAward"
+  },
   "lanesByInstitution->lanesByInstitutionAll": {
    "added": [
     "a1",
     "a2"
    ],
    "from": "lanesByInstitution",
+   "groupsAdded": [],
+   "groupsRemoved": [],
    "removed": [],
    "shared": [
     "c1",
@@ -7874,6 +8039,18 @@
     "inst/3:b\\c"
    ],
    "from": "lanesByInstitution",
+   "groupsAdded": [
+    "kind:award",
+    "kind:city",
+    "kind:institution",
+    "kind:person"
+   ],
+   "groupsRemoved": [
+    "i1",
+    "i2",
+    "inst/3:b\\c",
+    "none:0"
+   ],
    "removed": [
     "ref:i2:p1",
     "ref:inst/3\\:b\\\\c:p5"
