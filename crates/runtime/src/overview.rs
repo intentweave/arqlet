@@ -2116,8 +2116,10 @@ fn name_merged_edges(o: &mut Overview, graph: &Grouped) {
             let mut members = members.clone();
             members.sort_unstable();
             let mut kinds: Vec<String> = Vec::new();
+            let mut kind_counts: BTreeMap<String, u32> = BTreeMap::new();
             for &m in &members {
                 let kind = &resolved[m as usize].kind;
+                *kind_counts.entry(kind.clone()).or_insert(0) += 1;
                 if !kinds.contains(kind) {
                     kinds.push(kind.clone());
                 }
@@ -2129,6 +2131,7 @@ fn name_merged_edges(o: &mut Overview, graph: &Grouped) {
                     .map(|&m| resolved[m as usize].id.clone())
                     .collect(),
                 kinds,
+                kind_counts,
                 count: members.len() as u32,
             }
         })

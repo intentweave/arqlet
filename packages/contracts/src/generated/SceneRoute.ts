@@ -14,6 +14,12 @@ kind?: string, source: string, target: string, points: Array<Point>, weight: num
  */
 backWeight?: number | null,
 /**
+ * Provisional (#882): a route that stands for several edges (collapsed content, in communities and lenses) says how many
+ * of them there are of each edge kind, sorted by kind; the counts add up to `weight` (the edges in its own direction,
+ * with the members of a bundle it leads). Omitted for a route that stands for one edge.
+ */
+kinds?: { [key in string]: number },
+/**
  * True when the engine reported a structured conflict for this route.
  */
 invalid: boolean,

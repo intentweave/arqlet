@@ -141,6 +141,13 @@ const requests = [
   ['import edgeLabels dense', {op: 'import', graph: labelled, limit: 200, options: {edgeLabels: labelledSpecs}}],
   ['import block diagram (text, anchors, declared ports)', {op: 'import', graph: block, limit: 40, options: blockOptions}],
   ['lens aggregate count labels', {op: 'lens', graph: graph('examples/lens/people.json'), lens: {grouping: [{by: {container: 'target', relation: 'worksAt'}}, {by: {container: 'target', relation: 'award'}}], render: {strategy: 'layered', as: 'containers', edgeLabels: {'aggregate:count': {text: '', width: 56, height: 16}}}}}],
+  // Routes that stand for several edges count them by kind (#882): lifted between lens groups, collapsed packages, and merged overview lines.
+  ['lens routes with kinds', {op: 'lens', graph: graph('examples/lens/people.json'), lens: {grouping: [{by: {container: 'target', relation: 'worksAt'}}, {by: {container: 'target', relation: 'award'}}], render: {strategy: 'layered', as: 'containers'}}}],
+  ['import collapsed packages, routes with kinds', {op: 'import', limit: 100, options: {levelOfDetail: {depth: 0}}, graph: {
+    nodes: [['p0', null], ['p0/a', 'p0'], ['p0/b', 'p0'], ['p1', null], ['p1/a', 'p1'], ['p1/b', 'p1'], ['p2', null]]
+      .map(([id, parentId]) => ({id, kind: parentId ? 'file' : 'package', label: id, ...(parentId ? {parentId} : {})})),
+    edges: [['c1', 'calls', 'p0/a', 'p1/a'], ['r1', 'reads_from', 'p0/b', 'p1/a'], ['c2', 'calls', 'p0/a', 'p1/b'], ['w1', 'writes', 'p1/b', 'p0/a'], ['x', 'calls', 'p0/a', 'p2'], ['l', 'calls', 'p1/a', 'p1/a']]
+      .map(([id, kind, source, target]) => ({id, kind, source, target}))}}],
   ['overview edgeLabels', {op: 'overview', graph: labelled, options: {communities: 0, gap: 80, edgeLabels: labelledSpecs}}],
   ['elkLayout', {op: 'elkLayout', graph: elk}],
   ['elkLayout refined', {op: 'elkLayout', graph: elk, refine: true}],

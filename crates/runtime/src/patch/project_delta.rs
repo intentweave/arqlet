@@ -62,6 +62,7 @@ thread_local! {
 struct Rep {
     at: usize,
     source: usize,
+    kind: String,
     weight: AggregateWeight,
 }
 
@@ -121,7 +122,7 @@ pub(crate) fn project(
     let mut representative: HashMap<(usize, usize), usize> = HashMap::new();
     let mut reps: Vec<Rep> = Vec::new();
     for (at, e) in p.edges.iter().enumerate() {
-        let Some(&weight) = base.weights.get(&e.id) else {
+        let Some(weight) = base.weights.get(&e.id).cloned() else {
             continue;
         };
         let (Some(a), Some(b)) = (
@@ -134,6 +135,7 @@ pub(crate) fn project(
         reps.push(Rep {
             at,
             source: a,
+            kind: e.kind.clone(),
             weight,
         });
     }
@@ -192,19 +194,18 @@ pub(crate) fn project(
                     reps.push(Rep {
                         at: edges.len(),
                         source: a,
+                        kind: edge.kind.clone(),
                         weight: AggregateWeight {
                             forward: edge.count(),
-                            backward: 0,
+                            ..Default::default()
                         },
                     });
                 }
                 Some(&first) => {
                     let first = &mut reps[first];
-                    if first.source == a {
-                        first.weight.forward = first.weight.forward.saturating_add(edge.count());
-                    } else {
-                        first.weight.backward = first.weight.backward.saturating_add(edge.count());
-                    }
+                    first
+                        .weight
+                        .merge(&first.kind, first.source == a, &edge.kind, edge.count());
                     continue;
                 }
             }
@@ -215,7 +216,7 @@ pub(crate) fn project(
         edges.push(out);
     }
     let weights = reps
-        .iter()
+        .into_iter()
         .map(|r| (edges[r.at].id.clone(), r.weight))
         .collect();
     graph.edges = edges.into();

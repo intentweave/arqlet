@@ -3,4 +3,9 @@
 /**
  * The edges one aggregated edge stands for, by direction (see `LayoutOptions::aggregate_weights`).
  */
-export type AggregateWeight = { forward: number, backward: number, };
+export type AggregateWeight = { forward: number, backward: number,
+/**
+ * Provisional (#882): of the `forward` edges, how many there are of each edge kind (the counts add up to `forward`).
+ * Empty when the edge stands for one edge only (nothing was merged into it). Sorted by kind.
+ */
+kinds?: { [key in string]: number }, };

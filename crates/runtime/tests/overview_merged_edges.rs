@@ -155,3 +155,23 @@ fn edges_a_node_budget_aggregates_below_a_shut_container_are_not_named() {
         assert_eq!(o["stats"]["edges"], 1);
     }
 }
+
+#[test]
+fn a_merged_line_counts_its_edges_by_kind() {
+    // #882: the counts per kind add up to `count`; checked against the graph's edges of that pair.
+    let o = overview(&parallel(), json!({"leafShape": "box"}));
+    let lines = o["mergedEdges"].as_array().unwrap();
+    assert_eq!(lines.len(), 2);
+    for line in lines {
+        let counts = line["kindCounts"].as_object().unwrap();
+        assert_eq!(
+            counts.values().map(|v| v.as_u64().unwrap()).sum::<u64>(),
+            line["count"].as_u64().unwrap()
+        );
+    }
+    let ab = lines
+        .iter()
+        .find(|l| pair(&o, l["edge"].as_u64().unwrap()) == key("a", "b"))
+        .unwrap();
+    assert_eq!(ab["kindCounts"], json!({"calls": 2, "imports": 1}));
+}

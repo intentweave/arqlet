@@ -322,6 +322,11 @@ pub struct SceneRoute {
     /// runs one way; a renderer draws an arrow at the start too when it is above 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back_weight: Option<usize>,
+    /// Provisional (#882): a route that stands for several edges (collapsed content, in communities and lenses) says how many
+    /// of them there are of each edge kind, sorted by kind; the counts add up to `weight` (the edges in its own direction,
+    /// with the members of a bundle it leads). Omitted for a route that stands for one edge.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kinds: BTreeMap<String, usize>,
     /// True when the engine reported a structured conflict for this route.
     pub invalid: bool,
     /// True when the route is drawn with rounded corners (styles `roundedOrthogonal` and `roundedPolyline`). Its points
@@ -626,6 +631,12 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
                 .aggregate_weights
                 .get(&route.id)
                 .map(|w| w.backward),
+            kinds: snapshot
+                .options
+                .aggregate_weights
+                .get(&route.id)
+                .map(|w| w.kinds.clone())
+                .unwrap_or_default(),
             invalid: conflicted.contains(route.id.as_str()),
             rounded: rounds,
             members: Vec::new(),
@@ -640,6 +651,13 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
     {
         if let Some(leader) = routes.iter_mut().find(|r| &r.id == member.0) {
             leader.members.push(member.1.clone());
+            // The edges bundled into a route that stands for merged ones are counted by their kind too (the sum is `weight`; only where the weight counts them, see `Snapshot::weighted_routes`).
+            if weighted.is_some() && !leader.kinds.is_empty() {
+                if let Some(edge) = edges.get(member.1.as_str()) {
+                    let n = leader.kinds.entry(edge.kind.clone()).or_insert(0);
+                    *n = n.saturating_add(edge.count());
+                }
+            }
         }
     }
 

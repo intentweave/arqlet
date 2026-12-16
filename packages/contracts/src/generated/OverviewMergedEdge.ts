@@ -5,4 +5,8 @@
  * `edgeIds` the ids of the edges it stands for (in the graph's order) and `kinds` their kinds, each once, in order of first
  * use; `count` is `edgeIds.len()`, the number of edges (`edgeWeight` of the line adds up what those edges stand for, so it differs when an edge itself has a weight).
  */
-export type OverviewMergedEdge = { edge: number, edgeIds: Array<string>, kinds: Array<string>, count: number, };
+export type OverviewMergedEdge = { edge: number, edgeIds: Array<string>, kinds: Array<string>,
+/**
+ * Provisional (#882): how many of the edges there are of each kind, sorted by kind; the counts add up to `count`.
+ */
+kindCounts: { [key in string]: number }, count: number, };

@@ -299,6 +299,8 @@ mod region_ports;
 mod reproduce;
 #[path = "route_crossings.rs"]
 mod route_crossings;
+#[path = "route_kinds.rs"]
+mod route_kinds;
 #[path = "row_diff.rs"]
 mod row_diff;
 #[path = "rows.rs"]
