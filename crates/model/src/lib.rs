@@ -3866,6 +3866,16 @@ pub struct LayoutOptions {
     /// as controls. Omitted when empty, so default output does not change.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pins: BTreeMap<String, Point>,
+    /// Provisional (#843): a host-given set of top-level node ids drawn close together as one group; every other node is
+    /// marked `faded` in the scene. The runtime lays the set out alone and keeps its places in `focus_places` (so they stay as the
+    /// set grows; `pins` stay the host's). Omitted when empty, so default output does not change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub focus_set: Vec<String>,
+    /// Provisional (#843), derived from `focus_set` by the runtime and kept apart from `pins`: the places of the set's members.
+    /// The layout reads them as pins where the host has not pinned the member (a host pin wins); clearing or shrinking the set
+    /// removes them, and `pins` stay as the host wrote them. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub focus_places: BTreeMap<String, Point>,
     /// Provisional: orders the user chose by a drag in a layered area, keyed by node id. The node stands in its rank right
     /// after the named sibling, or first. A hint whose sibling is in another rank has no effect. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -4310,6 +4320,8 @@ impl Default for LayoutOptions {
             free_placement: false,
             placement_search: 0,
             pins: BTreeMap::new(),
+            focus_set: Vec::new(),
+            focus_places: BTreeMap::new(),
             order_hints: BTreeMap::new(),
             layer_hints: BTreeMap::new(),
         }
@@ -4926,7 +4938,7 @@ pub struct CorridorGap {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlacedLabel {
     pub id: String,
-    /// `edge`, `port`, `bus`, or (#772) `node`: the text block of a node (`LayoutOptions::node_text`), inside the node's box.
+    /// `edge`, `port`, `bus`, (#712, in an overview) `group` or `leaf`, or (#772) `node`: the text block of a node (`LayoutOptions::node_text`), inside the node's box.
     pub kind: String,
     pub text: String,
     pub bounds: Rect,
@@ -5267,7 +5279,8 @@ pub struct Overview {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub hint: Option<OverviewHint>,
     /// Provisional (#714), for a request with `options.edgeLabels`: a box per labelled edge that is drawn (edge id, text, absolute
-    /// bounds; kind `edge`), in the order of the edges. Omitted without the option.
+    /// bounds; kind `edge`), in the order of the edges; then (#712, `labels`) one per group and leaf (node id, kinds `group` and
+    /// `leaf`), by priority. Omitted without either option.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub placed_labels: Option<Vec<PlacedLabel>>,
@@ -5275,6 +5288,11 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub labels_omitted: Option<Vec<String>>,
+    /// Provisional (#712), for a request with `labels: {place: true, drop: true}`: the nodes whose label found no room, lowest
+    /// priority first. Omitted when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub labels_dropped: Option<Vec<OverviewLabelDropped>>,
     /// Provisional (ADR 0050, step 1, #657), when the request's lens has a `subgraph`: what its evaluation selected. The overview
     /// holds the members and the edges among them only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6287,10 +6305,69 @@ pub struct OverviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub node_rows: Option<BTreeMap<String, Vec<Row>>>,
+    /// Provisional (#712): place a label rectangle for each group and leaf (`Overview::placed_labels`, kinds `group` and `leaf`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub labels: Option<OverviewLabels>,
     /// Worker threads (native only); the answer is the same for any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub threads: Option<u32>,
+}
+
+/// Provisional (#712): the `labels` of an overview request. A label is the node's label from the data (`Overview::labels`) as one
+/// or more lines; its rectangle is the size of its text plus a padding, or the size the host measured. A group's rectangle lies
+/// inside the group's disc; a leaf's inside its box (when it fits) or beside its shape. No two rectangles of the answer overlap
+/// (also not those of `options.edgeLabels`). Priority, highest first: the shallower node, then the larger shape, then the earlier
+/// in `ids`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewLabels {
+    /// Whether to place the labels (false: as without `labels`).
+    pub place: bool,
+    /// The font the engine sizes unmeasured text for: `{size}` (default 12). A line is taken as 7 units per character, 15 per line
+    /// and 4 padding on each side at size 12, in proportion for other sizes (as for `fields.text`, #725).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub font: Option<OverviewLabelFont>,
+    /// The size the host measured, by node id: used instead of the engine's estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub measure: Option<BTreeMap<String, OverviewLabelSize>>,
+    /// Allow dropping labels that find no room (`Overview::labels_dropped`). Without it, a label that finds no room refuses the
+    /// request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub drop: Option<bool>,
+}
+
+/// Provisional (#712): `OverviewLabels::font`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewLabelFont {
+    pub size: f64,
+}
+
+/// Provisional (#712): a measured label size.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewLabelSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Provisional (#712): a label of `Overview::labels_dropped`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewLabelDropped {
+    /// The node's id.
+    pub id: String,
+    /// Why: `no room` (no place inside or beside the shape is free of the labels placed before it).
+    pub reason: String,
 }
 
 /// Provisional (#532, ADR 0034 section 14): how the leaves of an overview are drawn.

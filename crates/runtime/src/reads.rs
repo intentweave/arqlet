@@ -535,6 +535,34 @@ impl<'a> Reads<'a> {
         }
     }
 
+    /// `arqlet_view::trace_set_bounded` over the edge rows (#844): the same trace under the same budget and errors.
+    pub(crate) fn trace_set(
+        &self,
+        members: &[&str],
+        hops: usize,
+        follow: impl Fn(&arqlet_model::Edge) -> bool,
+        bound: &Bound,
+    ) -> Result<(Trace, Option<Cut>), String> {
+        let mut ends = Vec::new();
+        for id in members {
+            ends.push(self.node(id).ok_or_else(|| format!("Unknown node: {id}"))?);
+        }
+        let mut scratch: Vec<(u32, u32, bool)> = Vec::new();
+        let mut steps_of = |v: u32, forward: bool, list: &mut Vec<(usize, u32)>| {
+            scratch.clear();
+            self.steps(v, forward, &follow, &mut scratch);
+            list.extend(scratch.iter().map(|&(e, w, _)| (e as usize, w)));
+        };
+        arqlet_view::trace_set_with(
+            &ends,
+            hops,
+            &mut steps_of,
+            |v| self.graph.node_id(v as usize).into_owned(),
+            |e| self.graph.edge(e).id.clone(),
+            bound,
+        )
+    }
+
     fn trace_directed(
         &self,
         s: u32,

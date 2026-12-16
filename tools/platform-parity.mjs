@@ -349,6 +349,9 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['lens bus lines per group', {op: 'lens', graph: people, lens: asBus({strategy: 'layered', as: 'bus', members: 'perGroup'})}],
     ['lens organic bus lines', {op: 'lens', graph: people, lens: asBus({strategy: 'organic', as: 'bus'})}],
     ['lens bus lines bad members', {op: 'lens', graph: people, lens: asBus({strategy: 'layered', as: 'bus', members: 'twice'})}],
+    ['overview bus relation', {op: 'overview', graph: people, busRelation: {relation: 'worksAt', container: 'target'}}],
+    ['overview bus relation per group', {op: 'overview', graph: people, busRelation: {relation: 'worksAt', members: 'perGroup'}}],
+    ['overview bus relation bad members', {op: 'overview', graph: people, busRelation: {relation: 'worksAt', members: 'twice'}}],
     ['lens bus lines by kind refused', {op: 'lens', graph: people, lens: {grouping: [{by: 'kind'}], render: {strategy: 'layered', as: 'bus'}}}]);
   // Step 2: lanes (one lane per group, references in the further lanes), collapse in one request (all, depth, a list), and a switch
   // of the filter or the grouping with carry; a lane is not collapsed yet (#727).
@@ -477,6 +480,24 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
     ['toggle set expanded', {...toggleOf(first.snapshot, 'p0'), nodeId: undefined, containers: ['p0', 'p3'], to: 'expanded'}],
     ['toggle set with carry', {...toggleOf(first.snapshot, 'p0'), nodeId: undefined, containers: {depth: 0}, to: 'expanded', start: {carry: true}}],
     ['toggle set all collapsed', {...toggleOf(opened.snapshot, 'p0'), nodeId: undefined, containers: 'all', to: 'collapsed'}]);
+}
+// #843: a focus set (`options.focusSet`): laid out close together, the rest faded; the set grows with its places kept (`kept`,
+// `moved`); a cycle, a self-loop and parallel edges; an unknown id and an empty set are refused.
+{
+  const nodes = Array.from({length: 24}, (_, i) => ({id: `n${i}`, kind: 'unit', label: `Unit ${i}`}));
+  const edges = [];
+  const add = (s, t) => edges.push({id: `e${edges.length}`, kind: 'uses', source: `n${s}`, target: `n${t}`});
+  for (let i = 0; i < 23; i++) add(i, i + 1);
+  for (let i = 0; i < 24; i += 3) add(i, (i * 7 + 5) % 24);
+  add(5, 5); add(9, 8); add(3, 4); add(3, 4);
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const focusSet = ['n3', 'n4', 'n12', 'n13'];
+  const first = nativeCall({op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet}});
+  if (!first.ok) { console.error(`focus import: ${first.error}`); process.exit(1); }
+  requests.push(['focus set import', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet}}],
+    ['focus set grown with carry', {op: 'configure', snapshot: first.snapshot, expectedRevision: first.snapshot.revision, expectedLayoutVersion: first.snapshot.layoutVersion, options: {focusSet: [...focusSet, 'n20']}, start: {carry: {tolerance: 0}}}],
+    ['focus set unknown id refused', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: ['n1', 'nope']}}],
+    ['focus set empty is no focus', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: []}}]);
 }
 // #727: collapsible lanes (a lane of `groupingPriority` `as: lanes` collapses into one aggregated box and expands again), with
 // a cycle across the lanes, parallel edges and a self-loop; one toggle, a set, a carry and a second toggle back.
@@ -623,6 +644,9 @@ requests.push(['overview with boxes, parallel edges of two kinds named', {op: 'o
   nodes: ['a', 'b', 'c'].map(id => ({id, kind: 'fn', label: id})),
   edges: [['p1', 'calls', 'a', 'b'], ['p2', 'imports', 'a', 'b'], ['p3', 'calls', 'a', 'b'], ['q', 'calls', 'b', 'a'], ['s1', 'calls', 'a', 'a'], ['s2', 'imports', 'a', 'a']]
     .map(([id, kind, source, target]) => ({id, kind, source, target}))}}]);
+// Label rectangles of groups and leaves (#712): discs and boxes, a measured size, and drops allowed.
+requests.push(['overview with labels placed', {op: 'overview', graph: changed, labels: {place: true, font: {size: 12}, drop: true}}]);
+requests.push(['overview with boxes and labels placed', {op: 'overview', graph: changed, leafShape: 'box', labels: {place: true, font: {size: 14}, drop: true}}]);
 requests.push(['overview with boxes of another size, 4 threads', {op: 'overview', graph: changed, leafShape: 'box', options: {boxWidth: 60, boxHeight: 10}, threads: 4}]);
 requests.push(['overview with boxes, cut by a node budget', {op: 'overview', graph: changed, leafShape: 'box', nodeBudget: 300}]);
 // Level 3 (#532, ADR 0034 section 14, second step): boxes sized by rows, declared ports on their sides, edges attached to ports.
@@ -1198,6 +1222,11 @@ let scopeDiffer = 0;
     {op: 'neighbourhood', nodeId: anchor, hops: 0},
     {op: 'find', query: anchor},
     {op: 'trace', from: anchor, to: cut.member},
+    // #844: a trace over a set of nodes (with a hop limit, over a budget, and refused).
+    {op: 'trace', nodeIds: [anchor, cut.member]},
+    {op: 'trace', nodeIds: [anchor, cut.member], hops: 2},
+    {op: 'trace', nodeIds: [anchor, cut.member], maxSteps: 3, overBudget: 'answer'},
+    {op: 'trace', nodeIds: [anchor]},
     {op: 'query', query: 'MATCH (n) RETURN count(n) AS n'},
     frontierQuery,
     {...frontierQuery, blocks: stubBlocks, round: 1},

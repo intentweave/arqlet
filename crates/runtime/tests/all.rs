@@ -107,6 +107,8 @@ mod filter;
 mod find;
 #[path = "fixed_blocks.rs"]
 mod fixed_blocks;
+#[path = "focus_set.rs"]
+mod focus_set;
 #[path = "force_directed.rs"]
 mod force_directed;
 #[path = "geometry_update.rs"]
@@ -175,6 +177,8 @@ mod memberships;
 mod memory_breakdown;
 #[path = "memory_release.rs"]
 mod memory_release;
+#[path = "metro_components.rs"]
+mod metro_components;
 #[path = "move_gesture.rs"]
 mod move_gesture;
 #[path = "move_only.rs"]
@@ -235,6 +239,8 @@ mod overview_lenses;
 mod overview_merged_edges;
 #[path = "overview_naming.rs"]
 mod overview_naming;
+#[path = "overview_node_labels.rs"]
+mod overview_node_labels;
 #[path = "overview_parallel.rs"]
 mod overview_parallel;
 #[path = "overview_ports.rs"]
@@ -375,6 +381,10 @@ mod text_ports_labels;
 mod text_requests;
 #[path = "toggle_carry.rs"]
 mod toggle_carry;
+#[path = "toggle_room.rs"]
+mod toggle_room;
+#[path = "trace_set.rs"]
+mod trace_set;
 #[path = "view_cache.rs"]
 mod view_cache;
 #[path = "view_catchup.rs"]

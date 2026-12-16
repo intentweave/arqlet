@@ -644,7 +644,7 @@ fn local_patch_layout(
     if !before.hub_refs.is_empty()
         || !before.straight_edges.is_empty()
         || !before.bus_lines.is_empty()
-        || !options.pins.is_empty()
+        || (!options.pins.is_empty() || !options.focus_places.is_empty())
         || options.trunks != arqlet_model::Trunks::Off
         || options.bundling != arqlet_model::Bundling::None
     {
@@ -773,7 +773,7 @@ fn plain_patch_layout(
     if !before.hub_refs.is_empty()
         || !before.straight_edges.is_empty()
         || !before.bus_lines.is_empty()
-        || !options.pins.is_empty()
+        || (!options.pins.is_empty() || !options.focus_places.is_empty())
         || options.bundling != arqlet_model::Bundling::None
     {
         return Err("pins, bundles, buses, hubs or straight edges".into());

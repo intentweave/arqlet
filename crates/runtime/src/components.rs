@@ -43,7 +43,9 @@ pub fn refine_by_components(
         return Err("the component prototype does not handle explicit ports yet".into());
     }
     // A pin or an authored size is an explicit requirement the prototype does not read; it refuses instead of moving or resizing.
-    if !options.pins.is_empty() || !options.container_sizing.is_empty() {
+    if (!options.pins.is_empty() || !options.focus_places.is_empty())
+        || !options.container_sizing.is_empty()
+    {
         return Err(
             "the component prototype does not handle pins or authored container sizes yet".into(),
         );

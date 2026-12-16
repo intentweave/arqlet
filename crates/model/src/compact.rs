@@ -101,16 +101,24 @@ impl std::fmt::Debug for CompactGraph {
 impl CompactGraph {
     /// Compacts the lists. O(total id bytes); the lists are not changed.
     pub fn build(nodes: &[Node], edges: &[Edge]) -> Result<CompactGraph, CompactError> {
-        if nodes.len() > MAX_IDS || edges.len() > MAX_IDS {
+        CompactGraph::build_by(nodes.len(), |i| &nodes[i], edges.len(), |i| &edges[i])
+    }
+
+    /// `build` for lists read by position (the chunks of a source, #839: no flat copy of the graph is made to compact it).
+    pub fn build_by<'a>(
+        node_count: usize,
+        node_at: impl Fn(usize) -> &'a Node,
+        edge_count: usize,
+        edge_at: impl Fn(usize) -> &'a Edge,
+    ) -> Result<CompactGraph, CompactError> {
+        if node_count > MAX_IDS || edge_count > MAX_IDS {
             return Err(CompactError::TooLarge);
         }
-        if nodes
-            .iter()
-            .any(|n| n.apex != crate::Apex::default() || n.points.is_some())
-        {
+        let nodes = || (0..node_count).map(&node_at);
+        if nodes().any(|n| n.apex != crate::Apex::default() || n.points.is_some()) {
             return Err(CompactError::ShapeGeometry);
         }
-        let by_id = IdIndex::first(nodes.iter().map(|n| n.id.as_str()));
+        let by_id = IdIndex::first(nodes().map(|n| n.id.as_str()));
         let mut g = CompactGraph::default();
         // A reference that names no node goes to the foreign table, once per distinct id. Lookups only: no order depends on the map.
         let mut foreign_at: HashMap<String, u32> = HashMap::new();
@@ -132,17 +140,17 @@ impl CompactGraph {
         };
 
         let mut kind_seen = HashMap::new();
-        let mut depth: Vec<u8> = Vec::with_capacity(nodes.len());
+        let mut depth: Vec<u8> = Vec::with_capacity(node_count);
         g.node_id_off.push(0);
         g.label_off.push(0);
-        for (i, n) in nodes.iter().enumerate() {
+        for (i, n) in nodes().enumerate() {
             let parent = match &n.parent_id {
                 None => NONE,
                 Some(p) => resolve(&mut g, p)?,
             };
             let (mut pre, mut lcp, mut d) = (0usize, 0usize, 0u8);
             if parent < FOREIGN && (parent as usize) < i && depth[parent as usize] < MAX_REF_DEPTH {
-                let (id, pid) = (n.id.as_bytes(), nodes[parent as usize].id.as_bytes());
+                let (id, pid) = (n.id.as_bytes(), node_at(parent as usize).id.as_bytes());
                 let common =
                     |a: &[u8], b: &[u8]| a.iter().zip(b).take_while(|(x, y)| x == y).count();
                 // Form 1: the id starts with the parent's id. Form 2: the heads differ (`<source>::<type>:`), the paths share a prefix.
@@ -181,7 +189,7 @@ impl CompactGraph {
         let mut kind_seen = HashMap::new();
         let mut head_seen: HashMap<String, u16> = HashMap::new();
         g.edge_id_off.push(0);
-        for (i, e) in edges.iter().enumerate() {
+        for (i, e) in (0..edge_count).map(&edge_at).enumerate() {
             let source = resolve(&mut g, &e.source)?;
             let target = match &e.target {
                 None => NONE,
@@ -443,8 +451,19 @@ impl CompactWhole {
         let dense = source.dense();
         // The flat form of the source: the graph it was made from while another holder keeps it (nothing copied), else one made
         // from the chunks for the build and dropped with the source.
-        let flat = dense.flat();
-        let lists = CompactGraph::build(&flat.nodes, &flat.edges)?;
+        let lists = match dense.has_flat() {
+            true => {
+                let flat = dense.flat();
+                CompactGraph::build(&flat.nodes, &flat.edges)?
+            }
+            // No flat form to read: the columns are built from the chunks, and no copy of every id is made for it (#839).
+            false => CompactGraph::build_by(
+                dense.nodes().len(),
+                |i| dense.nodes().raw(i),
+                dense.edges().len(),
+                |i| dense.edges().raw(i),
+            )?,
+        };
         Ok(CompactWhole {
             rest: dense.rest().clone(),
             lists,

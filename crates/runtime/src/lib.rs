@@ -25,6 +25,7 @@ pub mod execution;
 mod fields;
 pub mod filter;
 pub mod find;
+mod focus;
 pub mod frame;
 pub mod graph_form;
 pub mod guard;
@@ -1544,6 +1545,14 @@ pub fn import_graph_counted(
     options: &LayoutOptions,
 ) -> Result<(Snapshot, arqlet_layout::SearchCounters), String> {
     let open = take_open_edges(&mut graph, options);
+    let mut focused;
+    let options = if options.focus_set.is_empty() {
+        options
+    } else {
+        focused = options.clone();
+        focus::apply(&graph, None, None, &mut focused)?;
+        &focused
+    };
     let (mut snapshot, counters) = layout_prepared(prepare_import(graph, limit, options)?)?;
     snapshot.open_edges = open;
     Ok((snapshot, counters))
@@ -1593,9 +1602,15 @@ pub(crate) fn defer_prepared(
     limit: usize,
 ) -> (Snapshot, deferred::Initial) {
     let laid_out = prepared.take_laid_out();
-    let snapshot = prepared.placeholder(laid_out);
-    // (#583) The placeholder holds the whole graph (chunked); the prepared import does not hold it a second time.
-    prepared.release_whole();
+    // (#583) The placeholder holds the whole graph (chunked); the prepared import does not hold it a second time. (#839) The prepared
+    // import lets go first, so that the chunks take the graph's nodes and edges where this is its last holder: no copy of every id.
+    let whole = prepared.release_whole();
+    let mut snapshot = prepared.placeholder(laid_out);
+    if let Some(whole) = whole {
+        snapshot.full_graph = Some(std::sync::Arc::new(arqlet_model::SourceGraph::from_shared(
+            whole,
+        )));
+    }
     (snapshot, deferred::Initial { prepared, limit })
 }
 
@@ -1698,17 +1713,17 @@ impl PreparedImport {
 
     /// (#583) Lets go of the whole graph of a bounded import (the pending first layout of a session holds it in the placeholder
     /// snapshot, chunked, and the import would hold it flat as well: the structure twice until the first layout).
-    pub(crate) fn release_whole(&mut self) {
+    pub(crate) fn release_whole(&mut self) -> Option<std::sync::Arc<Graph>> {
         // With `detailSecondGate: simplify` the retry record holds the same graph (`Retry.graph`): letting `full` go would free
         // nothing and the first layout would then copy the graph again, so such an import keeps it (a limit, noted in the
         // results file of #583).
         if self.retry().is_some() {
-            return;
+            return None;
         }
-        if let Some(bounds) = self.bounds_mut() {
-            bounds.full = std::sync::Arc::new(bounds.full.shell());
-            bounds.released = true;
-        }
+        let bounds = self.bounds_mut()?;
+        bounds.released = true;
+        let shell = std::sync::Arc::new(bounds.full.shell());
+        Some(std::mem::replace(&mut bounds.full, shell))
     }
 
     /// (#583) Whether the whole graph was let go (`release_whole`): the layout does not read it, and the snapshot it makes keeps
@@ -3259,6 +3274,7 @@ fn local_toggle_auto_attempts(canonical: &Graph, view: &Graph, options: &LayoutO
         || options.hub_refs.is_some()
         || options.bundling != arqlet_model::Bundling::None
         || !options.pins.is_empty()
+        || !options.focus_places.is_empty()
         || options.fixed_blocks
     {
         return false;
@@ -3428,6 +3444,9 @@ fn relayout_collapsed(
     } else {
         None
     };
+    // Provisional (#828): a request that asked to keep the places (`toggle_carry`) and opens containers makes room where the
+    // local toggle does not continue the drawing (a small view, edges that are not lifted): see `arqlet_layout::make_room`.
+    let carry_room = CARRY_ASKED.with(std::cell::Cell::get) && expanding;
     let mut result = if let Some(laid) = separated {
         laid
     } else if continued {
@@ -3435,9 +3454,20 @@ fn relayout_collapsed(
         with.continue_toggle = true;
         match attempt(&changed, &with) {
             Err(e) if e.starts_with(arqlet_layout::LOCAL_TOGGLE_DECLINED) => {
-                let mut full = arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?;
-                full.layout_diagnostics.push(e);
-                full
+                match carry_room
+                    .then(|| arqlet_layout::make_room(&graph, snapshot, opened, &options))
+                {
+                    Some(Ok(room)) => room,
+                    other => {
+                        let mut full =
+                            arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?;
+                        full.layout_diagnostics.push(match other {
+                            Some(Err(why)) => format!("{e}; {why}"),
+                            _ => e,
+                        });
+                        full
+                    }
+                }
             }
             other => {
                 let mut kept = other?;
@@ -3455,7 +3485,16 @@ fn relayout_collapsed(
         }
         laid
     } else {
-        arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?
+        match carry_room.then(|| arqlet_layout::make_room(&graph, snapshot, opened, &options)) {
+            Some(Ok(room)) => room,
+            other => {
+                let mut full = arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?;
+                if let Some(Err(why)) = other {
+                    full.layout_diagnostics.push(why);
+                }
+                full
+            }
+        }
     };
     // The options of the request, not those the rule tried it with.
     result.options.local_toggle = asked.local_toggle;
@@ -3682,6 +3721,8 @@ fn recompute_source(snapshot: &Snapshot, source: Graph) -> Result<Snapshot, Stri
         snapshot.options.clone()
     };
     options.config_id = None;
+    // Provisional (#843): an edit of the source (direction, strategy, routing) changes the layout: the focus set is placed afresh.
+    focus::apply(&graph, Some(&source), None, &mut options)?;
     let mut result = arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?;
     result.source_graph = Some(source.into());
     result.collapsed_ids = collapsed.into_iter().collect();
@@ -4206,6 +4247,11 @@ pub fn configure_snapshot(
         if key == "preset" {
             continue;
         }
+        // Provisional (#843): `focusSet: null` (or `[]`) clears the set.
+        if key == "focusSet" && value.is_null() {
+            merged[key] = serde_json::json!([]);
+            continue;
+        }
         if key == "containerSizing" {
             // Per container (ADR 0010): an entry replaces that container's size, null removes it, and the others stay.
             let entries = value
@@ -4251,6 +4297,17 @@ pub fn configure_snapshot(
             .unwrap_or(&snapshot.graph)
             .memberships,
     );
+    // Provisional (#843): the places of a focus set follow the set and every change of the layout options.
+    if options.focus_set != snapshot.options.focus_set
+        || (!options.focus_set.is_empty() && focus::layout_changed(&snapshot.options, &options))
+    {
+        focus::apply(
+            &snapshot.graph,
+            snapshot.source_graph.as_deref(),
+            Some(snapshot),
+            &mut options,
+        )?;
+    }
     validate_pins(&snapshot.graph, &options.pins)?;
     validate_order_hints(&snapshot.graph, &options.order_hints)?;
     validate_layer_hints(&snapshot.graph, &options.layer_hints)?;
@@ -6951,9 +7008,23 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
             Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
         };
     }
+    // Provisional (#843): a `configure` that keeps the places (`start`), for a focus set that grows.
+    if input.contains("\"focusSet\"")
+        && input.contains("\"start\"")
+        && protocol::peek_op_early(input).as_deref() == Some("configure")
+    {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(input) {
+            if v["options"].get("focusSet").is_some() {
+                return focus::response(&v).to_string();
+            }
+        }
+    }
     // Provisional (#727): a `toggle` that keeps the places (`start`) or sets many containers (`containers`).
     if (input.contains("\"start\"") || input.contains("\"containers\""))
-        && protocol::peek_op_early(input).as_deref() == Some("toggle")
+        && matches!(
+            protocol::peek_op_early(input).as_deref(),
+            Some("toggle" | "reveal")
+        )
         // As a top-level key (a node id or a property of that name does not count).
         && (protocol::peek_field(input, "containers").is_some()
             || protocol::peek_field(input, "start").is_some_and(|s| !s.is_null()))

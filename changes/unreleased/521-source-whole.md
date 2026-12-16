@@ -1,1 +1,0 @@
-- **The source of a structured view is a `Whole` on the unbounded path (#521, ADR 0053, provisional).** Rust API: `ViewStructure::source` has type `arqlet_model::Whole` (always `Whole::Flat` for now) instead of `Arc<Graph>`; use `source.flat()` for the shared graph. Documents, snapshots and answers are unchanged.

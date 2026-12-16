@@ -114,6 +114,19 @@ test('a session traces a path and reveals it', {skip: !engine}, async () => {
   assert.ok(again.visible.nodes.includes('a') && again.visible.nodes.includes('b'));
 });
 
+test('a session traces a set of nodes in one call (#844)', {skip: !engine}, async () => {
+  const session = createSession(engine);
+  await session.import(graph);
+  const pair = await session.trace('a', 'b', {mode: 'all'});
+  const set = await session.traceSet(['a', 'b']);
+  assert.equal(set.ok, true, set.error);
+  assert.deepEqual([...set.nodes].sort(), [...pair.nodes].sort());
+  assert.deepEqual([...set.edges].sort(), [...pair.edges].sort());
+  const refused = await session.traceSet(['a']);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /at least two/);
+});
+
 test('a session hides by id and kind and keeps the place of the rest', {skip: !engine}, async () => {
   for (const resident of [false, true]) {
     const session = createSession(engine, {resident});

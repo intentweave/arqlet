@@ -1100,6 +1100,17 @@ export interface Session {
     init?: {mode?: 'shortest' | 'all'; edgeKinds?: string[]} & BudgetInit,
   ): Promise<ReadAnswer<TraceAnswer>>;
   /**
+   * Provisional (#844): everything on the directed paths between any two of `nodeIds` (at least two different ones; unknown
+   * ids and a smaller set are refused by name), up to `hops` edges per path (0 to 1000; default no limit), in one call: the
+   * union of `trace` with `mode: 'all'` over all ordered pairs, answered and mapped to the view as `trace`; `found` is false
+   * when no path joins two members, `length` is the shortest path between two members. A work budget cut is reported as for
+   * `trace` (`truncated`). Also on scope sessions (with `completeness`).
+   */
+  traceSet(
+    nodeIds: string[],
+    init?: {hops?: number; edgeKinds?: string[]} & BudgetInit,
+  ): Promise<ReadAnswer<TraceAnswer>>;
+  /**
    * Provisional: the nodes within `hops` edges (default 1) of a node or of each of a list, read only, answered as
    * `trace` (`nodes`, `edges`, `visible`, `distance`) plus the `hops` of every node; `nodes` can go to `reveal`.
    * `direction`: `out` (what it leads to), `in` (what leads to it) or `both` (default); `edgeKinds`: only these kinds.

@@ -961,6 +961,18 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     },
 
     /**
+     * Provisional (#844): everything on the paths between any two of the nodes `nodeIds` (at least two different ones), up to
+     * `hops` edges each (0 to 1000; default no limit), in one call: the union of `trace` with `mode: 'all'` over all ordered
+     * pairs. The answer is that of `trace` (`nodes` and `edges` listed once, `found` false without a path between two members).
+     * `edgeKinds`, `maxSteps`, `overBudget` and `signal` as for `trace`.
+     */
+    async traceSet(nodeIds, {hops, edgeKinds, maxSteps, overBudget, signal} = {}) {
+      if (!snapshot) return {ok: false, error: 'Nothing imported yet.'};
+      return call({op: 'trace', snapshot, nodeIds, ...(hops === undefined ? {} : {hops}),
+        ...(edgeKinds ? {edgeKinds} : {}), ...budgetOf({maxSteps, overBudget})}, {signal});
+    },
+
+    /**
      * Provisional: the nodes within `hops` edges (default 1) of `nodeId` (a node id or a list), read only:
      * `{ok, nodes, edges, hops, visible: {nodes, routes}, distance}` as for `trace`; `nodes` can go to `reveal`.
      * `direction`: `out`, `in` or `both` (default); `edgeKinds`: follow only edges of these kinds.
