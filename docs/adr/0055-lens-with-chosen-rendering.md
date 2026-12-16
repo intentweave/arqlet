@@ -1,0 +1,140 @@
+# ADR 0055: A lens with a chosen rendering: the union scope, rendering as a request key, carry between lenses
+
+Date: 2026-12-16.
+Status: proposed. The five decisions of section 2 were taken by the owner on 2026-12-16 and are written as decisions; the open questions of section 6 each carry a proposed answer. Nothing in this ADR is built. Provisional throughout: every request shape is a sketch.
+Issue [#726](https://github.com/intentweave/arqlet/issues/726) (grouping plus filter as a lens, rendered with every layout).
+Amends: [ADR 0049](0049-lenses-over-partial-graphs.md) (the addendum "A lens rendered with any layout": A2 decision 4, A8, A14 item 8, and A5 for carry), [ADR 0034](0034-overview-lenses.md) (section 7: "a lens view has no layered drawing"), [ADR 0050](0050-lens-expression.md) (section 4 and decision 4: the lens references the session's one scope).
+Relates to: [ADR 0037](0037-local-toggle-default.md) (local toggle), [ADR 0044](0044-scope-demand-queries.md) (demand), [ADR 0053](0053-view-source-split-unbounded.md) (chunked source), [ADR 0054](0054-one-write-model-for-sessions.md) (revisions as an immutable base plus a chunked delta; accepted 2026-12-16, on its own branch until merged).
+
+## Why
+
+#726 asks for a lens defined as a subgraph (ADR 0050) plus a grouping (`grouping`, by kind or by relation, #711) plus a filter, with a rendering the host can choose, and for a regroup without a new import. The addendum of ADR 0049 already accepted most of the design (2026-12-13), and its steps 1 to 3 are built in part. Five points were open or are now answered differently:
+
+- who owns the resident members when several lens views exist (A8 said "one scope per session"; a layered rendering needs its members resident, so the answer decides memory);
+- where the rendering is stated (A14 item 8: no request-level override);
+- what carry does across lenses for groups that exist in one lens only (A5, #749);
+- how a write reaches the lens views, now that ADR 0054 fixes what a revision is;
+- which operations a layered lens view takes (A6, built in part).
+
+This ADR decides these and leaves the rest of the addendum as it is. It builds nothing.
+
+## 1. What exists today (checked on main, 2026-12-16)
+
+| Part | State | Where |
+|---|---|---|
+| Operation `lens` with `grouping` (`kind`; `relation` with `container` source or target), `filter`, `render {strategy, as}` | built in part, provisional | `crates/runtime/src/lens_render.rs`, tests `lens_render::`, oracle `examples/lens/oracle.py` |
+| Layered containers, lanes, `toggle` (one id, or `containers: all / depth / list`), `start.carry` on toggle | built in part; lanes cannot collapse (#727) | same |
+| `pack`, `overview` (alias), `organic` (pack with organic forces inside; `form` says so) | built in part (#803) | `lens_renderings::` |
+| A group that is a node: drawn once as a container with the node's label, never also a leaf | built | `lens_render.rs` header |
+| Carry on a switch of grouping or filter | built in part: append (#833) and removal (#866) keep every shared box; other switches use pins and keep few boxes | `lens-carry-20261215.md`, `lens-carry-removals-20261216.md`, `lens-switch-20261213.md` |
+| Carry across strategies | refused, naming #749 | addendum step 3 notes |
+| `subgraph` as a key of a lens | a key exists (ADR 0050 step 1b); `lens` does not render it | `specification.md` row "Lens expression, step 1b" |
+| Lens view over a shared source (`openView`) | overview form only; a layered lens view lives in an `EngineSession` | ADR 0034 section 7 |
+| Scope | one per session (ADR 0043); a lens references it | ADR 0049 A8, ADR 0050 decision log 5 |
+
+Measured so far (loaded Apple M3, read as orders of magnitude): a switch that only removes keeps 127 of 127 and 376 of 376 boxes at 100 and 300 persons and costs 6 to 32 ms against a fresh 4 to 58 ms (`lens-carry-removals-20261216.md`); an add-only switch at 100 persons costs 13 to 22 ms against a fresh 17 to 21 ms, and at 300 and 1,000 persons the pins path keeps 20 of 376 and 25 of 1,247 boxes at 1.2 to 2.6 times a fresh request (`lens-carry-20261215.md`). An overview lens view that shares the graph costs about a third of the source when laid out (`lenses-shared-20261205.md`).
+
+**Not measured:** the memory of one layered lens view beside another; the union scope against one scope per view; a regroup against a fresh import on a lens with `subgraph`; re-derivation after a write on a chunked or compact base; carry across strategies.
+
+## 2. Decisions at a glance
+
+| # | Question | Decision (owner, 2026-12-16) |
+|---|---|---|
+| 1 | Scope | The session holds the **union of the members** resident for its lens views, each counted once and reference-counted by the lenses that need it. A lens is a filter over the union. |
+| 2 | Where is the rendering stated | A **key of the request**, with a **default in the lens**. |
+| 3 | Carry between lenses | By node id; containers that exist in only one lens are placed new and reported. |
+| 4 | Operations of a layered lens view | `scene`, `toggle`, `refine`. `patch` goes to the source and the lens re-derives. No direct lens edits. |
+| 5 | A group that is a node of the graph | Drawn as a container carrying the node's label. |
+
+## 3. Decisions
+
+### 3.1 Scope: a union, counted once
+
+The session holds one set of resident members: the union over its open lens views of each view's members (after `subgraph`, before `filter`). Each member and its adjacency are held once; a count says how many lens views need it. A lens view is a **filter and a grouping over the union**; it owns no members.
+
+- Several lens views side by side are possible, in any renderings. Memory holds each member once; what a view adds is its own groups, references, places and drawing.
+- Opening a view adds the members it needs that are not resident (a demand, ADR 0044, on a partial graph) and raises their counts. Closing or re-defining a view lowers them; a member whose count reaches zero is released (`evictScope`, ADR 0043). Re-definition adds first and releases after, so a switch never drops a member the new lens needs.
+- This **amends** ADR 0049 A8 and ADR 0050 decision log 5 ("the session holds one scope; a lens references it"): the session's scope is the union. A lens without `subgraph` still uses the session's whole resident graph (unchanged). The answer to "one scope per lens view" stays no: the cost ADR 0034 section 9 removed does not return, because the union is not multiplied by the number of views.
+- **A write** (ADR 0054) publishes a new revision: an immutable base plus a chunked delta. Every lens view holds the revision it was derived from. A view does not edit anything. After a write each lens view **re-derives from the new revision** (members, groups, references, drawing), on its next request or when the host asks (`catchUp`, provisional). Until then it answers as ADR 0034 section 7 says: reads in the source's terms with `behind` and `viewRevision`; `lens`, `scene` and `toggle` refused naming both revisions. A request that carries an older `revision` or `lensVersion` is refused naming the old and the current value; nothing is applied silently (ADR 0049 A7, unchanged). The union is recomputed from the views' new member sets, so a member a write removed leaves every view that held it.
+- A view pinned to an older revision (ADR 0054 section 4) reads that revision's base and delta, does not delay the write, and is released with the revision.
+
+### 3.2 Rendering is a key of the request, with a default in the lens
+
+`render: {strategy, as}` stays a key of the lens, as the default for views of that lens (ADR 0050: the parts are independently switchable). A `lens` request may carry `render` too; its value is then used for that answer and for the view it opens or switches. A switch of rendering does not change the lens definition; it advances `lensVersion` of the view.
+
+- This **amends** ADR 0049 A2 decision 4 and A14 item 8 ("a switch is another definition under another name; no request-level override"). Reason: the same lens rendered three ways side by side would need three names, and the members, groups and references would still be the one resolved lens (A2 decision 5).
+- The resolved lens is computed once and read by every rendering, so members, group ids and reference ids are identical in every answer (unchanged). `render.form` still says the form drawn.
+- A `render` the strategy does not allow (`lanes` with `organic`) is refused naming both, as today.
+
+### 3.3 Carry between lenses, by node id
+
+A switch of grouping, filter or rendering within the layered strategy carries by id: node ids, group ids and reference ids (ADR 0049 A5, with the paths of #833 and #866 where they apply). The answer lists `kept`, `moved` (with `cause`), `added` and `removed`.
+
+- A **container that exists in only one lens** is not carried. If it is new, it is placed new: around the carried places of its members when it has some, fresh when it has none; the answer lists it in `added` with `placed: "new"` (provisional name). If it existed only in the lens before, it is dropped, its members keep their places, and it is listed in `removed`.
+- A box present in both lenses under a different parent is a move between containers; it keeps its place only where the layout allows, and is listed as `moved` with the cause.
+- Where the local paths do not apply, the pins path runs and the answer says so (`carriedBy`, `declined`); `start.carry: "required"` refuses (unchanged, #749).
+- Across strategies the carry is by centres as seeds, a weaker guarantee that the answer states (ADR 0049 A14 item 5, unchanged). It is not built.
+
+### 3.4 Operations on a layered lens view
+
+| Operation | Layered lens view |
+|---|---|
+| `lens`, `scene`, `toggle` (also `containers`), `refine` | allowed. `refine` works on the derived graph and writes nothing |
+| `find`, `details`, `query` | allowed as today; `query` reads the whole graph at the source's revision |
+| `patch`, `add`, `change`, direction, route edits | refused naming the operation and the lens: the edit goes to the **source**; the lens view falls behind and re-derives (3.1) |
+| `filter` operation | refused naming the lens: its `filter` is the filter |
+
+There are no direct lens edits: a lens is a derived graph, and a lens whose groups come from edges has other groups after a patch of an edge, which only a re-derivation gives. Pack and organic lens views keep the refusal of `scene` and `toggle` until a step builds them. This **amends** ADR 0034 section 7 ("a lens view has no layered drawing") for the layered strategy, as ADR 0049 A6 already stated.
+
+### 3.5 A group that is a node of the graph
+
+With `by: {relation, container}` the node at the container end is the group: drawn once, as a **container carrying the node's own label**, never also as a leaf. Its group id is the node id (nested `parentId/id`), and `groups[].of` in the answer names the node (built; ADR 0049 A2 decision 3). In the union scope the group node is demanded as a group, not added as a member (A8).
+
+## 4. Steps
+
+Each step lands behind the existing options. Acceptance is written first, as requests and answers through `dispatch`, to hold in split, browser-only and backend-only mode and for any `threads` value. The expected answer comes from outside the implementation: `examples/lens/oracle.py` and, for the subgraph, the same lens as a Cypher query on the full graph. The smallest step (groups by kind as containers in a layered rendering) exists already (L0); the steps below are what remains.
+
+| Step | What | Acceptance (#726 criteria as request and answer) | Measure |
+|---|---|---|---|
+| L0 | **Built, for the record:** groups by kind or relation as containers, layered, `toggle`, node as group | criteria 1, 2 and 6 in part; the existing `lens_render::` tests | none new |
+| L1 | `render` as a key of the request with a default in the lens | the same stored lens with `render` layered, organic, pack, layered: members, group ids and reference ids equal in all four and equal the oracle's; the second layered answer equals a fresh request's (criterion 4); `lensVersion` advances; `lanes` with `organic` refused naming both | none |
+| L2 | Carry report for containers: `added` with `placed` for a container in one lens only, `removed` for one that left | switch `grouping` from kind to a relation with `start: {carry: true}`: shared leaves keep their places or are listed as `moved` with a cause; every new container is in `added`, every dropped one in `removed`; the counts equal the difference of the oracle's two group trees (criterion 5) | regroup against a fresh import at 100, 300 and 1,000 persons, same machine, interleaved, as `lens-carry-removals-20261216.md`; no figure for criterion 5 before it |
+| L3 | Union scope with reference counts; two layered lens views side by side in one session | views A and B over overlapping subgraphs: a `memory` request names members, counts and bytes, each shared member once; closing A releases only members B does not need; re-defining B adds before it releases; each view's members and scene equal those of the same lens alone | memory of the union against the sum of two single-lens sessions, 10k and 100k members, overlap 0, 50 and 100 %; decides question 6.1 |
+| L4 | A write reaches the lens views on ADR 0054 revisions | after a `patch` that adds a `worksAt` edge, view A (`catchUp`) shows the member in its new group and `lensVersion` advanced; view B, not caught up, answers `find` with `behind` and refuses `scene` naming both revisions; `lens` with `revision` 6 on a source at 7 is refused naming both; `patch` sent to a lens view is refused naming `patch` and the lens (criteria 6 and 7); the same over a chunked and a compact base | re-derivation after a one-node patch against a fresh `lens`, 100k and 1M members, chunked base; depends on ADR 0054 step S0 |
+| L5 | `subgraph` inside the lens, partial graphs and demand over the union | criterion 8: with only p1 resident, `lens` answers a demand for the relation's adjacency and the group nodes; after the blocks the answer equals the full-graph answer; while blocks are missing it says what it did not cover | demand rounds against a fresh scope session; waits for ADR 0050 step 1 (#657) |
+| L6 | Carry across strategies by centres; `toggle` of a pack as a shut disc; `refine` on a layered lens view tested | A, B, A of criterion 4 with `start.carry`: centres of shared nodes are the seeds and the answer states what was kept; `toggle` of `i1` in the pack form shuts disc `i1` | carry across strategies on the 300-person fixture |
+| L7 | Container levels 3 and 4 of ADR 0034 as a lens with `subgraph: {seeds: {subtree: id}}` and carry from the lens above | ADR 0049 criterion 11 | none |
+
+Order: L1 and L2 are independent and small; L3 before L4; L5 after L3; L6 and L7 last. When L1 or L3 is built, `docs/specification.md` section 8 gets its row.
+
+## 5. What must be measured
+
+| Question | How | Until then |
+|---|---|---|
+| Memory of the union scope, one view beside another | `memory` request on a session with one, two and three views; overlap 0, 50, 100 %; native and WASM; 10k, 100k, 1M members | no claim that the union is cheaper than one scope per view |
+| Cost of a regroup against a fresh import | the interleaved rounds of `lens_switch` (fresh, fresh with snapshot, carried), with and without `subgraph`; 100, 300, 1,000 persons and a 100k graph | no claim that a regroup is below a fresh import (criterion 5 stays open; the pins path costs 1.2 to 2.6 times a fresh request at 300 persons or more) |
+| Cost of re-deriving after a write | one-node patch, then `lens` on each view, against a fresh `lens`; chunked and compact base (ADR 0054) | no claim that views follow a write cheaply |
+| Boxes kept by carry | `kept` of total on removals, appends and regroups, tolerance 0 | the tolerance of `start.carry` stays open (ADR 0049 A10) |
+
+Every figure goes into `benchmarks/results/` with machine, build, seed and request, on an idle machine. A lens without the new keys answers byte for byte as before; the stored fingerprints are checked after any change.
+
+## 6. Open questions, each with a proposed answer
+
+| # | Question | Proposed answer |
+|---|---|---|
+| 6.1 | Does the union count against the session's memory budget, and what happens at the cap? | Yes, together with the views' drawings. Over it, the open of the view that would exceed it is refused naming the budget, or the view opens collapsed (ADR 0049 A14 item 6); no view is evicted silently. Decided after the L3 measurement. |
+| 6.2 | Is the reference count a count of views or of lens definitions? | Of open views: two views of one lens count twice, so closing one does not release what the other shows. |
+| 6.3 | Are communities computed on the union or on a view's members? | On the view's members (after `subgraph` and `filter`), so a view's groups do not depend on the other views; ADR 0050 section 4 left it open. |
+| 6.4 | Does a stale lens view re-derive on its own? | No. On its next request or on `catchUp`; the engine does no work unasked (as ADR 0054 for folds). The answer recommends a catch-up when a view is behind. |
+| 6.5 | Restoring places when a group is expanded again | Out of scope here; a re-expansion keeps the places of the collapsed drawing. Revisit after L2. |
+| 6.6 | Multiple membership and overlap as regions (#733) | Unchanged: a primary place plus references in every rendering; overlap is its own option and out of scope. |
+| 6.7 | Same mechanism for levels 3 and 4 of ADR 0034? | Yes: a lens with a subtree `subgraph`, rendered layered, with carry from the lens above (ADR 0049 A2 decision 15); step L7. |
+| 6.8 | A `patch` of a group node's label | An edit of the source; the lens re-derives and the container shows the new label. No lens-side rename. |
+| 6.9 | Where do several layered lens views live: an `EngineSession` or the shared store (`openView`)? | The layered lens view moves into the shared store with L3 so the union has one owner; until then a union exists per `EngineSession`. |
+
+## 7. Consequences
+
+- The addendum's text is not rewritten. This ADR is the amendment; where they differ, this ADR holds. A later edit of the addendum should point here at A2 decision 4, A8 and A14 item 8.
+- Defaults and fingerprints stay: every new key is optional.
+- Provisional names: `render` on the request, `catchUp`, `placed`, the union's `memory` fields.
+- Not claimed: any speed or memory figure for the union or for a regroup. None exists.
