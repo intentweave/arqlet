@@ -206,6 +206,12 @@ route enters a foreign container's interior except through its border.
 - **Step 2 (not built): hold along the flow.** The bands (rank offsets) of the area would take the previous run's offsets as
   lower bounds before placement, never a move of placed boxes (a lesson of the packing in rank space). Needs a measure of what
   it costs in area against the unfocused view.
+- **Step 2, option C (measured with the prototype option `focusReserve`, commit 7ece3225 on branch `focus-reserve-855`, not merged).** The block reserves N member slots as edgeless placeholders of a
+  member's size. Result (`benchmarks/results/focus-reserve-20261216.md`): members still move along the flow in most growths
+  (zero movement in 5 to 6 of 25 growths, as without a reserve), because the shift comes from the ranks outside the block
+  (the new member leaves its place, channels of its edges change), which a reserve inside the block cannot hold; the area grows
+  by up to 90 % over step 1 and the non-single-pass `organic-100` fails the gates with the larger reserve. Not a candidate for
+  the default; option B was measured next (below).
 - **Step 2, option B (measured, `focusHoldRanks`, prototype dropped).** The rank starts of the drawing it continues were
   lower bounds for the ranks of every layered area, applied before routing. Result (`benchmarks/results/focus-hold-ranks-20261216.md`):
   members still move in 19 of 25 growths, as without it (the same ones); the shift comes from a new rank or a changed rank
