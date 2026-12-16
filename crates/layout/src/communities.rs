@@ -315,12 +315,15 @@ pub fn with_given_groups(
 /// The node kind and the id of the container that `with_focus_block` adds.
 pub const FOCUS_KIND: &str = "focus";
 pub const FOCUS_ID: &str = "focus:block";
+/// Provisional (#855 option C): the kind and the id prefix of a free slot of the block's reserve.
+pub const RESERVE_KIND: &str = "focus-reserve";
+pub const RESERVE_ID: &str = "focus:reserve:";
 
 /// Provisional (#855, option `focusBlock`): `graph` with the top-level nodes among `members` as the children of one container
 /// (`FOCUS_ID`, kind `focus`, open). The container is one element of the root area, so the single-pass arrangement reserves
 /// its space before placing the others: no other node can stand inside the area of the set. `None` when fewer than two
 /// members are top-level nodes of the graph (nothing to gather), or a node has the container's id.
-pub fn with_focus_block(graph: &Graph, members: &[String]) -> Option<Graph> {
+pub fn with_focus_block(graph: &Graph, members: &[String], reserve: usize) -> Option<Graph> {
     let mut held = 0;
     let mut out = graph.clone();
     for n in &mut out.nodes {
@@ -334,6 +337,28 @@ pub fn with_focus_block(graph: &Graph, members: &[String]) -> Option<Graph> {
     }
     if held < 2 {
         return None;
+    }
+    // Provisional (#855 option C, `focusReserve`): the slots of the reserve that no member fills are edgeless leaves of the
+    // block, each labelled like the longest label among the members, so each takes the room of one member. A member that
+    // joins the set replaces one, and the block keeps its size while the reserve lasts.
+    let label = out
+        .nodes
+        .iter()
+        .filter(|n| n.parent_id.as_deref() == Some(FOCUS_ID))
+        .map(|n| &n.label)
+        .max_by_key(|l| (l.chars().count(), (*l).clone()))
+        .cloned()
+        .unwrap_or_default();
+    for i in 0..reserve.saturating_sub(held) {
+        out.nodes.push(Node {
+            apex: Default::default(),
+            points: None,
+            id: format!("{RESERVE_ID}{i}"),
+            kind: RESERVE_KIND.into(),
+            label: label.clone(),
+            parent_id: Some(FOCUS_ID.into()),
+            shape: Default::default(),
+        });
     }
     out.nodes.push(Node {
         apex: Default::default(),

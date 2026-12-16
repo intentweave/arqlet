@@ -724,6 +724,231 @@ fn growing_the_block_keeps_the_places_of_its_members() {
     }
 }
 
+/// The top-level nodes of a view that are not bus lines, best connected first (degree lifted to the top level; the taps of a
+/// bus line given as data count as links; ties by id).
+fn ranked_by_degree(plain: &Value) -> Vec<String> {
+    let view = &plain["graph"];
+    let parent: BTreeMap<&str, Option<&str>> = view["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n["id"].as_str().unwrap(), n["parentId"].as_str()))
+        .collect();
+    let root = |id: &str| -> String {
+        let mut at = id;
+        while let Some(Some(p)) = parent.get(at) {
+            at = p;
+        }
+        at.to_string()
+    };
+    let bus: BTreeMap<&str, bool> = view["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n["id"].as_str().unwrap(), n["shape"] == json!("busLine")))
+        .collect();
+    let mut degree: BTreeMap<String, usize> = BTreeMap::new();
+    for e in view["edges"].as_array().unwrap() {
+        let (Some(s), Some(t)) = (e["source"].as_str(), e["target"].as_str()) else {
+            continue;
+        };
+        let (rs, rt) = (root(s), root(t));
+        if rs != rt {
+            *degree.entry(rs).or_default() += 1;
+            *degree.entry(rt).or_default() += 1;
+        }
+    }
+    // A bus line given as data is not a node of the view: its taps count as links of their nodes.
+    for bus in view["buses"].as_array().unwrap_or(&vec![]) {
+        for tap in bus["taps"].as_array().unwrap_or(&vec![]) {
+            if let Some(n) = tap["node"].as_str() {
+                *degree.entry(root(n)).or_default() += 1;
+            }
+        }
+    }
+    // The five best-connected top-level nodes (lifted degree) that are not bus lines.
+    let mut ranked: Vec<(&String, &usize)> = degree
+        .iter()
+        .filter(|(id, _)| bus.get(id.as_str()) == Some(&false))
+        .collect();
+    ranked.sort_by_key(|(id, n)| (std::cmp::Reverse(**n), (*id).clone()));
+    ranked.into_iter().map(|(id, _)| id.clone()).collect()
+}
+
+/// A reserve (`focusReserve`, #855 option C): the block holds `slots` members; the free slots are placeholders of the kind
+/// `focus-reserve`.
+const RESERVE: &str = "focus:reserve:";
+
+#[test]
+fn a_reserve_keeps_the_block_while_it_lasts_and_says_so_when_it_is_exceeded() {
+    let g = graph();
+    let first = &SET[..3];
+    let with = |reserve: usize| {
+        let mut o = json!({"focusSet": first, "focusBlock": true});
+        if reserve > 0 {
+            o["focusReserve"] = json!(reserve);
+        }
+        import(&g, o)
+    };
+    let (plain, reserved) = (snapshot(&with(0)), snapshot(&with(5)));
+    // A reserve the members already fill adds no slot: the drawing is step 1's, down to the box (only the option differs).
+    let filled = snapshot(&with(3));
+    assert_eq!(boxes(&scene(&filled)), boxes(&scene(&plain)));
+    assert_eq!(filled["routes"], plain["routes"]);
+    // Free slots stand in the block as placeholders; a member that fills one removes it.
+    let b = boxes(&scene(&reserved));
+    assert_eq!(b.keys().filter(|id| id.starts_with(RESERVE)).count(), 2);
+    assert!(!boxes(&scene(&plain))
+        .keys()
+        .any(|id| id.starts_with(RESERVE)));
+    assert!(!reserved["layoutDiagnostics"]
+        .to_string()
+        .contains("focusReserve"));
+    let grow = |snap: &Value, set: &[&str]| {
+        call(json!({"op": "configure", "snapshot": snap,
+            "expectedRevision": snap["revision"], "expectedLayoutVersion": snap["layoutVersion"],
+            "options": {"focusSet": set}, "start": {"carry": {"tolerance": 0.0}}}))
+    };
+    let fits = grow(&reserved, &SET[..5]);
+    assert_eq!(fits["ok"], json!(true), "{fits}");
+    let fb = boxes(&scene(&fits["snapshot"]));
+    assert_eq!(fb.keys().filter(|id| id.starts_with(RESERVE)).count(), 0);
+    assert!(!fits["snapshot"]["layoutDiagnostics"]
+        .to_string()
+        .contains("focusReserve"));
+    // Past the reserve the block grows and the snapshot says so.
+    let over = grow(&reserved, &SET);
+    assert_eq!(over["ok"], json!(true), "{over}");
+    assert!(over["snapshot"]["layoutDiagnostics"]
+        .to_string()
+        .contains("focusReserve: 6 members in a block of 5 slots"));
+    // Without the option a block is as before: no placeholder, no field.
+    assert!(plain["options"].get("focusReserve").is_none());
+}
+
+/// Growth of the block with and without a reserve (#855 option C), one JSON line per dataset and per growth on stderr:
+/// `cargo test --profile fast -p arqlet-runtime --test all focus_set::reserve_gates -- --ignored --nocapture 2>&1 | grep '^RESERVE'`
+/// (reads `benchmarks/datasets`). The set is the five best-connected top-level nodes (as in `gates`), the growth the next ones
+/// in that order; reserve 0 (step 1), 5 + 2 and 5 + 5 slots.
+#[test]
+#[ignore]
+fn reserve_gates() {
+    let names = std::env::var("GATE_DATASETS").unwrap_or_else(|_| {
+        "org-chart,workflow-dag,petri-net,state-tcp,er-diagram,uml-class,cloud-architecture,bpmn-pools,network-vlan,activity-order,state-order,arqlet-pipeline,deployment-cluster,can-bus,vehicle-buses,vehicle-trunk,vehicle-zonal,organic-100,synthetic-2k".into()
+    });
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../benchmarks/datasets/");
+    let seconds = |t: std::time::Instant| (t.elapsed().as_secs_f64() * 1000.).round() / 1000.;
+    for name in names.split(',') {
+        let text = std::fs::read_to_string(format!("{dir}{name}.json")).unwrap();
+        let g: Value = serde_json::from_str(&text).unwrap();
+        let run = |options: Value| {
+            call(json!({"op": "import", "graph": g, "limit": 100, "options": options}))
+        };
+        let plain = run(json!({}));
+        if plain["ok"] == json!(false) {
+            continue;
+        }
+        let plain = snapshot(&plain);
+        let ranked = ranked_by_degree(&plain);
+        if ranked.len() < 3 {
+            continue;
+        }
+        let first: Vec<&str> = ranked.iter().take(5).map(String::as_str).collect();
+        let measure = |s: &Value| -> Value {
+            let snap: arqlet_model::Snapshot = serde_json::from_value(s.clone()).unwrap();
+            let m = serde_json::to_value(arqlet_layout::published_metrics(&snap).unwrap()).unwrap();
+            json!({
+                "hits": m["lineNodeHits"], "crossings": m["crossings"], "bends": m["bends"],
+                "area": m["area"], "overlaps": m["siblingOverlaps"],
+                "issues": s["geometryIssues"].as_array().unwrap().len(),
+                "ends": ends(&scene(s)).len(),
+                "singlePass": s["options"]["singlePass"] != json!(false),
+            })
+        };
+        let unfocused = measure(&plain);
+        let plain_ends = ends(&scene(&plain));
+        let direction = |s: &Value| s["graph"]["defaultDirection"].clone();
+        for reserve in [0usize, first.len() + 2, first.len() + 5] {
+            let mut o = json!({"focusSet": first, "focusBlock": true});
+            if reserve > 0 {
+                o["focusReserve"] = json!(reserve);
+            }
+            let started = std::time::Instant::now();
+            let a = run(o);
+            let fresh_first = seconds(started);
+            if a["ok"] == json!(false) {
+                eprintln!(
+                    "RESERVE {}",
+                    json!({"dataset": name, "reserve": reserve, "error": a["error"]})
+                );
+                continue;
+            }
+            let snap = snapshot(&a);
+            let before = boxes(&scene(&snap));
+            let mut line = json!({"dataset": name, "reserve": reserve, "set": first,
+                "unfocused": unfocused, "initial": measure(&snap), "seconds": fresh_first,
+                "edgesLikeUnfocused": ends(&scene(&snap)) == plain_ends, "direction": direction(&snap)});
+            for g_by in [1usize, 2, 5] {
+                let bigger: Vec<&str> = ranked.iter().take(5 + g_by).map(String::as_str).collect();
+                if bigger.len() < 5 + g_by {
+                    continue;
+                }
+                let t = std::time::Instant::now();
+                let grown = call(json!({"op": "configure", "snapshot": snap,
+                    "expectedRevision": snap["revision"], "expectedLayoutVersion": snap["layoutVersion"],
+                    "options": {"focusSet": bigger}, "start": {"carry": {"tolerance": 0.0}}}));
+                let growth = seconds(t);
+                if grown["ok"] == json!(false) {
+                    line[format!("grow{g_by}")] = json!({"error": grown["error"]});
+                    continue;
+                }
+                let gs = &grown["snapshot"];
+                let after = boxes(&scene(gs));
+                // The members of the first set and the block: the largest shift on each axis, and how many moved.
+                let (mut moved, mut dx, mut dy) = (0, 0f64, 0f64);
+                for id in first.iter().copied().chain([BLOCK]) {
+                    let (a, b) = (before[id], after[id]);
+                    let (x, y) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
+                    moved += usize::from(x != 0. || y != 0.);
+                    (dx, dy) = (dx.max(x), dy.max(y));
+                }
+                if std::env::var("RESERVE_DEBUG").is_ok() {
+                    for (id, b) in &before {
+                        if let Some(a) = after.get(id) {
+                            if a != b {
+                                eprintln!("MOVE {name} r{reserve} g{g_by} {id} {b:?} -> {a:?}");
+                            }
+                        }
+                    }
+                }
+                let others = before
+                    .iter()
+                    .filter(|(id, _)| {
+                        !first.contains(&id.as_str()) && !id.starts_with(RESERVE) && *id != BLOCK
+                    })
+                    .filter(|(id, b)| after.get(*id).is_some_and(|a| a != *b))
+                    .count();
+                let t = std::time::Instant::now();
+                let mut fresh = json!({"focusSet": bigger, "focusBlock": true});
+                if reserve > 0 {
+                    fresh["focusReserve"] = json!(reserve);
+                }
+                let f = run(fresh);
+                let fresh_seconds = seconds(t);
+                line[format!("grow{g_by}")] = json!({
+                    "movedOfSetAndBlock": moved, "maxDx": dx, "maxDy": dy, "othersMoved": others,
+                    "exceeded": gs["layoutDiagnostics"].to_string().contains("focusReserve"),
+                    "metrics": measure(gs), "edgesLikeUnfocused": ends(&scene(gs)) == plain_ends,
+                    "seconds": growth, "freshSeconds": fresh_seconds,
+                    "freshArea": f.get("snapshot").map(|s| measure(s)["area"].clone()),
+                    "reportedMoves": grown["moved"].as_array().map_or(0, Vec::len),
+                });
+            }
+            eprintln!("RESERVE {line}");
+        }
+    }
+}
+
 /// The quality gates of `focusBlock` (#855), one JSON line per dataset on stderr: `cargo test --profile fast -p arqlet-runtime
 /// --test all focus_set::gates -- --ignored --nocapture 2>&1 | grep '^GATE'` (reads `benchmarks/datasets`, which is local).
 /// The set is the best-connected top-level node and up to four of its top-level neighbours. Three drawings of each view: the
@@ -751,52 +976,8 @@ fn gates() {
             continue;
         }
         let plain = snapshot(&plain);
-        let view = &plain["graph"];
-        let parent: BTreeMap<&str, Option<&str>> = view["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|n| (n["id"].as_str().unwrap(), n["parentId"].as_str()))
-            .collect();
-        let root = |id: &str| -> String {
-            let mut at = id;
-            while let Some(Some(p)) = parent.get(at) {
-                at = p;
-            }
-            at.to_string()
-        };
-        let bus: BTreeMap<&str, bool> = view["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|n| (n["id"].as_str().unwrap(), n["shape"] == json!("busLine")))
-            .collect();
-        let mut degree: BTreeMap<String, usize> = BTreeMap::new();
-        for e in view["edges"].as_array().unwrap() {
-            let (Some(s), Some(t)) = (e["source"].as_str(), e["target"].as_str()) else {
-                continue;
-            };
-            let (rs, rt) = (root(s), root(t));
-            if rs != rt {
-                *degree.entry(rs).or_default() += 1;
-                *degree.entry(rt).or_default() += 1;
-            }
-        }
-        // A bus line given as data is not a node of the view: its taps count as links of their nodes.
-        for bus in view["buses"].as_array().unwrap_or(&vec![]) {
-            for tap in bus["taps"].as_array().unwrap_or(&vec![]) {
-                if let Some(n) = tap["node"].as_str() {
-                    *degree.entry(root(n)).or_default() += 1;
-                }
-            }
-        }
-        // The five best-connected top-level nodes (lifted degree) that are not bus lines.
-        let mut ranked: Vec<(&String, &usize)> = degree
-            .iter()
-            .filter(|(id, _)| bus.get(id.as_str()) == Some(&false))
-            .collect();
-        ranked.sort_by_key(|(id, n)| (std::cmp::Reverse(**n), (*id).clone()));
-        let set_owned: Vec<String> = ranked.iter().take(5).map(|(id, _)| (*id).clone()).collect();
+        let ranked = ranked_by_degree(&plain);
+        let set_owned: Vec<String> = ranked.iter().take(5).cloned().collect();
         if set_owned.len() < 3 {
             eprintln!(
                 "GATE {}",

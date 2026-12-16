@@ -700,6 +700,12 @@ focusPlaces?: { [key in string]: Point },
  */
 focusBlock?: boolean,
 /**
+ * Provisional (#855, option C, a measurement prototype): with `focus_block`, the block holds this many member slots; the
+ * slots no member fills are invisible-to-the-set placeholders of a member's size, which a member that joins replaces, so
+ * the block keeps its size while the reserve lasts. 0 (omitted) reserves nothing.
+ */
+focusReserve?: number,
+/**
  * Provisional: orders the user chose by a drag in a layered area, keyed by node id. The node stands in its rank right
  * after the named sibling, or first. A hint whose sibling is in another rank has no effect. Omitted when empty.
  */

@@ -206,6 +206,12 @@ route enters a foreign container's interior except through its border.
 - **Step 2 (not built): hold along the flow.** The bands (rank offsets) of the area would take the previous run's offsets as
   lower bounds before placement, never a move of placed boxes (a lesson of the packing in rank space). Needs a measure of what
   it costs in area against the unfocused view.
+- **Step 2, option C (measured, `focusReserve`, prototype).** The block reserves N member slots as edgeless placeholders of a
+  member's size. Result (`benchmarks/results/focus-reserve-20261216.md`): members still move along the flow in most growths
+  (zero movement in 5 to 6 of 25 growths, as without a reserve), because the shift comes from the ranks outside the block
+  (the new member leaves its place, channels of its edges change), which a reserve inside the block cannot hold; the area grows
+  by up to 90 % over step 1 and the non-single-pass `organic-100` fails the gates with the larger reserve. Not a candidate for
+  the default; option B (above, "Step 2") is the open one.
 - **Step 3 (not built): organic and bus regions (#398).** The same block as an element of a force or bus region: space is
   planned by the region's size before the forces run, instead of repair rounds.
 - **#220 (not solved by the block).** The taps of a bus line are drawn from the bars after the layout (`bus_line.rs`). The three

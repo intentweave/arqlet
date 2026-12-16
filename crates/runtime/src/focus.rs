@@ -220,6 +220,21 @@ pub(crate) fn check_held(snapshot: &Snapshot) -> Result<(), String> {
     ))
 }
 
+/// Provisional (#855 option C): a block with more members than `focusReserve` slots grew; the layout says so in its diagnostics
+/// (never silent), and `moved` of a carry answer lists what the growth moved.
+pub(crate) fn note_reserve(snapshot: &mut Snapshot) {
+    let o = &snapshot.options;
+    if !o.focus_block || o.focus_reserve == 0 || o.focus_set.len() <= o.focus_reserve {
+        return;
+    }
+    let note = format!(
+        "focusReserve: {} members in a block of {} slots, the reserve is exceeded and the block grew",
+        o.focus_set.len(),
+        o.focus_reserve
+    );
+    snapshot.layout_diagnostics.push(note);
+}
+
 /// A `configure` with `start: {carry}`: the snapshot and what the change did to the places.
 pub(crate) fn response(v: &Value) -> Value {
     let answer = || -> Result<Value, String> {

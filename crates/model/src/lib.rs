@@ -3887,6 +3887,11 @@ pub struct LayoutOptions {
     /// a graph with bus lines is not refused. Omitted when off, so default output does not change.
     #[serde(default, skip_serializing_if = "is_false")]
     pub focus_block: bool,
+    /// Provisional (#855, option C, a measurement prototype): with `focus_block`, the block holds this many member slots; the
+    /// slots no member fills are invisible-to-the-set placeholders of a member's size, which a member that joins replaces, so
+    /// the block keeps its size while the reserve lasts. 0 (omitted) reserves nothing.
+    #[serde(default, skip_serializing_if = "is_zero_count")]
+    pub focus_reserve: usize,
     /// Provisional: orders the user chose by a drag in a layered area, keyed by node id. The node stands in its rank right
     /// after the named sibling, or first. A hint whose sibling is in another rank has no effect. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -4334,6 +4339,7 @@ impl Default for LayoutOptions {
             focus_set: Vec::new(),
             focus_places: BTreeMap::new(),
             focus_block: false,
+            focus_reserve: 0,
             order_hints: BTreeMap::new(),
             layer_hints: BTreeMap::new(),
         }

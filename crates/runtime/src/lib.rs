@@ -244,10 +244,12 @@ pub fn structured<'a>(
     };
     // Provisional (#855): the focus set as one container of the root area (`focusBlock`).
     let given: Cow<'a, Graph> = match focus_block(options) {
-        Some(set) => match arqlet_layout::communities::with_focus_block(&given, set) {
-            Some(blocked) => Cow::Owned(blocked),
-            None => given,
-        },
+        Some(set) => {
+            match arqlet_layout::communities::with_focus_block(&given, set, options.focus_reserve) {
+                Some(blocked) => Cow::Owned(blocked),
+                None => given,
+            }
+        }
         None => given,
     };
     let grouped = arqlet_layout::communities::with_community_containers_cow(
@@ -670,6 +672,7 @@ fn structure_key(options: &LayoutOptions) -> String {
         &options.grouping_priority,
         &options.collapsed_lanes,
         focus_block(options),
+        options.focus_reserve,
     ))
     .expect("options serialize")
 }
@@ -1572,6 +1575,7 @@ pub fn import_graph_counted(
     };
     let (mut snapshot, counters) = layout_prepared(prepare_import(graph, limit, options)?)?;
     focus::check_held(&snapshot)?;
+    focus::note_reserve(&mut snapshot);
     snapshot.open_edges = open;
     Ok((snapshot, counters))
 }
@@ -4330,8 +4334,9 @@ pub fn configure_snapshot(
     validate_pins(&snapshot.graph, &options.pins)?;
     validate_order_hints(&snapshot.graph, &options.order_hints)?;
     validate_layer_hints(&snapshot.graph, &options.layer_hints)?;
-    let after = recompute_with(snapshot, &options)?;
+    let mut after = recompute_with(snapshot, &options)?;
     focus::check_held(&after)?;
+    focus::note_reserve(&mut after);
     Ok(after)
 }
 
