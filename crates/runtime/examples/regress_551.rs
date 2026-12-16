@@ -248,6 +248,7 @@ fn measure(name: &str, reps: usize, mut f: impl FnMut(usize)) {
 
 /// `measure` for a repetition that has an untimed part first: the closure calls `start()` where the timed part begins.
 fn measure_after(name: &str, reps: usize, mut f: impl FnMut(usize, &mut dyn FnMut())) {
+    let _ = arqlet_runtime::patch::phases::take();
     let mut ins = Vec::new();
     let mut cpu = Vec::new();
     for r in 0..reps {
@@ -260,6 +261,18 @@ fn measure_after(name: &str, reps: usize, mut f: impl FnMut(usize, &mut dyn FnMu
         if let (Some(a), Some(b)) = (a, instructions()) {
             ins.push((b - a) / 1_000_000);
         }
+    }
+    if std::env::var("PH").is_ok() {
+        let mut agg: std::collections::BTreeMap<&str, f64> = Default::default();
+        for (k, t) in arqlet_runtime::patch::phases::take() {
+            *agg.entry(k).or_default() += t / reps as f64;
+        }
+        let v: Vec<String> = agg
+            .iter()
+            .filter(|(_, t)| **t >= 1.)
+            .map(|(k, t)| format!("{k} {t:.1}"))
+            .collect();
+        eprintln!("PHASES {name}: {}", v.join(", "));
     }
     ins.sort();
     cpu.sort_by(|x, y| x.partial_cmp(y).unwrap());
@@ -460,6 +473,77 @@ fn main() {
             start();
             run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
         });
+    }
+    // ADR 0054 S2: `now` writes by index (changes of nodes and edges, removals) on a source that is flat, and on one that deferred
+    // writes made chunked. Leaves 1 or 2 flat copies; the request after the stretch is measured.
+    if want("s2") {
+        let now = |s: &mut EngineSession, patch: String| {
+            run(
+                s,
+                &format!(
+                    "{{\"op\":\"patch\",\"patch\":{patch},\"layout\":\"now\",\"scene\":false}}"
+                ),
+            );
+        };
+        let defer = |s: &mut EngineSession, patch: String| {
+            run(
+                s,
+                &format!(
+                    "{{\"op\":\"patch\",\"patch\":{patch},\"layout\":\"defer\",\"scene\":false}}"
+                ),
+            );
+        };
+        for chunked in [false, true] {
+            let tag = if chunked { "chunked" } else { "flat" };
+            run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+            if chunked {
+                for k in 0..6 {
+                    defer(&mut s, format!("{{\"nodes\":[{{\"id\":\"c{tag}{k}\",\"kind\":\"fn\",\"label\":\"q\",\"parentId\":\"n7\"}}]}}"));
+                }
+            }
+            measure_after(
+                &format!("s2_change_10_nodes_now_{tag}"),
+                reps,
+                |r, start| {
+                    run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+                    start();
+                    let c: Vec<String> = (0..10)
+                        .map(|i| {
+                            format!(
+                                "{{\"id\":\"n{}\",\"label\":\"z{tag}{r}_{i}\"}}",
+                                500 + i * 13
+                            )
+                        })
+                        .collect();
+                    now(&mut s, format!("{{\"changeNodes\":[{}]}}", c.join(",")));
+                },
+            );
+            measure_after(
+                &format!("s2_change_10_edges_now_{tag}"),
+                reps,
+                |r, start| {
+                    run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+                    start();
+                    let c: Vec<String> = (0..10)
+                        .map(|i| {
+                            format!(
+                                "{{\"id\":\"e{}\",\"kind\":\"k{tag}{r}_{i}\"}}",
+                                1000 + i * 17
+                            )
+                        })
+                        .collect();
+                    now(&mut s, format!("{{\"changeEdges\":[{}]}}", c.join(",")));
+                },
+            );
+            measure_after(&format!("s2_remove_edges_now_{tag}"), reps, |r, start| {
+                run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+                start();
+                let ids: Vec<String> = (0..10)
+                    .map(|i| format!("\"e{}\"", 3000 + usize::from(chunked) * 5000 + r * 10 + i))
+                    .collect();
+                now(&mut s, format!("{{\"removeEdges\":[{}]}}", ids.join(",")));
+            });
+        }
     }
     // #521, ADR 0053 slice 4: a stretch of W deferred writes of 10 nodes and the layout that follows (the whole cost of the stretch).
     if want("stretch") {

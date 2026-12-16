@@ -195,6 +195,8 @@ mod nested_edges_by_detour;
 mod nets;
 #[path = "node_shapes.rs"]
 mod node_shapes;
+#[path = "now_path.rs"]
+mod now_path;
 #[path = "objectives.rs"]
 mod objectives;
 #[path = "open_end_levels.rs"]

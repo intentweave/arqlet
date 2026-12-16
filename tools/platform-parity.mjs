@@ -1084,6 +1084,56 @@ let foldDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${foldDiffer ? 'DIFFERENT' : 'same     '} fold session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// Writes by index with `layout: "now"` (ADR 0054, S2, provisional): changes of nodes (label, kind, a move) and edges (kind, weight,
+// ends), removed edges and a removed subtree, one request each, then reads. Every answer text must be the same bytes in WASM, in the
+// native `layout-command --sessions` and, with --node, in the native Node module; refused writes are in the script and are named.
+let nowDiffer = 0;
+{
+  const nodes = [{id: 'a', kind: 'dir', label: 'a'}, {id: 'b', kind: 'dir', label: 'b'}];
+  const edges = [];
+  for (let i = 0; i < 40; i++) {
+    nodes.push({id: `n${i}`, kind: 'fn', label: `n${i}`, parentId: i % 2 ? 'b' : 'a'});
+    if (i) edges.push({id: `e${i}`, kind: 'calls', source: `n${i - 1}`, target: `n${i}`});
+  }
+  edges.push({id: 'loop', kind: 'calls', source: 'n3', target: 'n3'}, {id: 'par', kind: 'calls', source: 'n3', target: 'n4'});
+  const now = patch => ({op: 'patch', patch, layout: 'now', scene: false});
+  const script = [
+    {op: 'import', graph: {nodes, edges}, limit: 1000, layout: 'now', scene: false, options: {communities: 8}},
+    now({changeNodes: [{id: 'n7', label: 'renamed'}, {id: 'n8', kind: 'method'}]}),
+    now({changeEdges: [{id: 'e10', weight: 5}, {id: 'e11', kind: 'owns'}]}),
+    now({changeNodes: [{id: 'n9', parentId: 'b'}], changeEdges: [{id: 'e20', source: 'n1', target: 'n30'}]}),
+    now({changeNodes: [{id: 'nope', label: 'x'}]}),
+    now({changeEdges: [{id: 'e3', weight: 0}]}),
+    now({removeEdges: ['e25', 'par']}),
+    now({removeNodes: ['n14', 'n15'], nodes: [{id: 'x3', kind: 'fn', label: 'x3'}]}),
+    {op: 'digest'},
+    {op: 'exportRows', limit: 10000},
+    {op: 'find', query: 'renamed', scene: false},
+    {op: 'layout', scene: false},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const parsed = wasmAnswers.map(a => JSON.parse(a));
+  const refused = parsed.filter((a, i) => a.ok === false && script[i].op === 'patch').map(a => a.error);
+  if (refused.length !== 2 || !refused[0].includes('Unknown node: nope') || !refused[1].includes('Edge weight must be at least 1: e3') || parsed.filter((a, i) => !a.ok && script[i].op !== 'patch').length) { nowDiffer++; console.error(`now session: the writes did not apply or were not refused by name: ${JSON.stringify(refused)} ${JSON.stringify(parsed.map((a, i) => a.ok ? null : [i, a.error]).filter(Boolean))}`); }
+  script.forEach((request, i) => {
+    const tag = `${request.op} #${i}`;
+    if (binary[i] !== wasmAnswers[i]) { nowDiffer++; console.error(`now session: native command and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { nowDiffer++; console.error(`now session: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${nowDiffer ? 'DIFFERENT' : 'same     '} now-path session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // The build buffer (#588, ADR 0045, provisional) in a session: begin, batches (edges before their ends, a retried batch, a gap, a
 // batch over the budget, a read refused on the open buffer), seal, and the rows of the result. Every answer text must be the
 // same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.
@@ -2532,4 +2582,4 @@ let graphFileDiffer = 0;
   }
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer ? 1 : 0);
