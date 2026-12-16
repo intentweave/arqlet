@@ -1,7 +1,7 @@
 # ADR 0055: A lens with a chosen rendering: the union scope, rendering as a request key, carry between lenses
 
 Date: 2026-12-16.
-Status: proposed. The five decisions of section 2 were taken by the owner on 2026-12-16 and are written as decisions; the open questions of section 6 each carry a proposed answer. Nothing in this ADR is built. Provisional throughout: every request shape is a sketch.
+Status: accepted 2026-12-16 (owner): the five decisions of section 2, and the proposed answers of section 6 as the answers (6.1 is confirmed by the L3 measurement). Nothing beyond L0 is built. Provisional throughout: every request shape is a sketch.
 Issue [#726](https://github.com/intentweave/arqlet/issues/726) (grouping plus filter as a lens, rendered with every layout).
 Amends: [ADR 0049](0049-lenses-over-partial-graphs.md) (the addendum "A lens rendered with any layout": A2 decision 4, A8, A14 item 8, and A5 for carry), [ADR 0034](0034-overview-lenses.md) (section 7: "a lens view has no layered drawing"), [ADR 0050](0050-lens-expression.md) (section 4 and decision 4: the lens references the session's one scope).
 Relates to: [ADR 0037](0037-local-toggle-default.md) (local toggle), [ADR 0044](0044-scope-demand-queries.md) (demand), [ADR 0053](0053-view-source-split-unbounded.md) (chunked source), [ADR 0054](0054-one-write-model-for-sessions.md) (revisions as an immutable base plus a chunked delta; accepted 2026-12-16, on its own branch until merged).
