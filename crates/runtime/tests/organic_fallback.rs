@@ -97,3 +97,111 @@ fn a_repair_within_its_budget_is_not_replaced() {
     assert_eq!(plain.boxes, with.boxes);
     assert_eq!(plain.routes.len(), with.routes.len());
 }
+
+/// The advisor input inside a container `box`, with a node `side` outside it that has an edge into the container. `root` is the
+/// strategy of the view: `organic` (every area organic) or `none` (layered root, organic container: a mixed view).
+fn boxed(root: &str) -> Value {
+    let g = advisor();
+    let mut nodes = vec![
+        json!({"id": "box", "kind": "group", "label": "Box"}),
+        json!({"id": "side", "kind": "node", "label": "Side"}),
+    ];
+    for n in g["nodes"].as_array().unwrap() {
+        let mut n = n.clone();
+        n["parentId"] = json!("box");
+        nodes.push(n);
+    }
+    let mut edges = g["edges"].as_array().unwrap().clone();
+    edges.push(json!({"id": "x0", "kind": "link", "source": "side", "target": "box"}));
+    let mut graph =
+        json!({"nodes": nodes, "edges": edges, "containerStrategies": {"box": "organic"}});
+    if root == "organic" {
+        graph["defaultStrategy"] = json!("organic");
+    }
+    graph
+}
+
+fn call(request: Value) -> Value {
+    let r: Value = serde_json::from_str(&dispatch(&request.to_string())).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    r
+}
+
+fn snapshot_of(r: &Value) -> Snapshot {
+    serde_json::from_value(r["snapshot"].clone()).unwrap()
+}
+
+#[test]
+fn a_mixed_view_does_not_fall_back_and_says_why() {
+    // A layered root with an organic container whose repair uses the whole budget: the scalable stress would also stop the
+    // whole-drawing re-routing of the layered areas, so the answer is the one without the option, plus the reason.
+    let graph = boxed("none");
+    let plain = import(&graph, json!({}));
+    let with = import(&graph, json!({"organicFallback": "scalableStress"}));
+    assert!(!with.options.scalable_stress);
+    assert!(!with
+        .layout_diagnostics
+        .iter()
+        .any(|d| d.contains("was made again")));
+    assert!(
+        with.layout_diagnostics.iter().any(|d| d
+            .starts_with("organicFallback: the repair used its whole budget; no fallback:")
+            && d.contains("the root is not organic")),
+        "{:?}",
+        with.layout_diagnostics
+    );
+    assert_eq!(plain.boxes, with.boxes);
+    assert_eq!(plain.routes.len(), with.routes.len());
+    assert_eq!(
+        serde_json::to_value(&with.options).unwrap()["organicFallback"],
+        "scalableStress"
+    );
+}
+
+#[test]
+fn continuations_of_a_fallback_keep_the_scalable_stress_and_do_not_run_it_again() {
+    let graph = boxed("organic");
+    let first = call(
+        json!({"op": "import", "graph": graph, "limit": 300, "scene": false,
+        "options": {"organicFallback": "scalableStress"}}),
+    );
+    let s = snapshot_of(&first);
+    assert!(says(&s) && s.options.scalable_stress);
+    let stays = |name: &str, r: &Value| {
+        let t = snapshot_of(r);
+        assert!(t.options.scalable_stress, "{name}");
+        assert_eq!(
+            serde_json::to_value(&t.options).unwrap()["organicFallback"],
+            "scalableStress",
+            "{name}"
+        );
+        assert!(
+            !t.layout_diagnostics
+                .iter()
+                .any(|d| d.contains("was made again")),
+            "{name}: {:?}",
+            t.layout_diagnostics
+        );
+        t
+    };
+    let with = |mut request: Value| {
+        request["snapshot"] = first["snapshot"].clone();
+        request["expectedRevision"] = json!(s.revision);
+        request["expectedLayoutVersion"] = json!(s.layout_version);
+        request
+    };
+    let patch = json!({"nodes": [{"id": "z", "kind": "node", "label": "Z", "parentId": "box"}],
+        "edges": [{"id": "ez", "kind": "link", "source": "z", "target": "q0"}]});
+    let patched = call(with(json!({"op": "patch", "patch": patch, "scene": false})));
+    assert!(stays("patch", &patched).boxes.contains_key("z"));
+    let carried = call(with(json!({"op": "patch", "patch": patch, "scene": false,
+        "options": {"continueLocalPatch": true}})));
+    stays("carry", &carried);
+    stays(
+        "toggle",
+        &call(with(
+            json!({"op": "toggle", "nodeId": "box", "scene": false}),
+        )),
+    );
+    stays("refine", &call(with(json!({"op": "refine", "threads": 1}))));
+}

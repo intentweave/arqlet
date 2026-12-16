@@ -2197,13 +2197,14 @@ fn scan_budget(options: &LayoutOptions, effort: Effort, lines: Lines) -> usize {
         // trial costs in proportion to the conflicts that remain; the moderate budget took twice the time for the same
         // result at 500 to 2000 children (benchmarks/results/organic-scalable-20261109.md).
         LOCAL_SCAN_BUDGET
+    } else if options.force_directed {
+        FORCE_SCAN_BUDGET
     } else if options.organic_fallback == OrganicFallback::ScalableStress {
         // `organicFallback`: the fallback replaces the drawing, so the first attempt need not spend the full budget. The
         // views that stay within their repair used at most 83,540 scans (organic-300, of 76 organic views); the ones that
-        // exhaust the full budget stop at 200,000 (benchmarks/results/organic-722-cba-20261216.md).
+        // exhaust the full budget stop at 200,000 (benchmarks/results/organic-722-cba-20261216.md). A force-directed
+        // layout keeps its own, smaller budget. A view that cannot fall back runs without the option.
         FALLBACK_SCAN_BUDGET
-    } else if options.force_directed {
-        FORCE_SCAN_BUDGET
     } else {
         SCAN_BUDGET
     }
@@ -2521,6 +2522,26 @@ fn repair_once(
 mod tests {
     use super::*;
     use crate::ports::facing_sides;
+
+    #[test]
+    fn the_fallback_budget_is_only_for_a_first_attempt_that_is_not_force_directed() {
+        let fallback = LayoutOptions {
+            organic_fallback: OrganicFallback::ScalableStress,
+            ..LayoutOptions::default()
+        };
+        let full = |o: &LayoutOptions| scan_budget(o, Effort::Full, Lines::All);
+        assert_eq!(full(&LayoutOptions::default()), SCAN_BUDGET);
+        assert_eq!(full(&fallback), FALLBACK_SCAN_BUDGET);
+        let directed = LayoutOptions {
+            force_directed: true,
+            ..fallback.clone()
+        };
+        assert_eq!(full(&directed), FORCE_SCAN_BUDGET);
+        assert_eq!(
+            scan_budget(&fallback, Effort::Local, Lines::All),
+            LOCAL_SCAN_BUDGET
+        );
+    }
     use arqlet_model::PortSide;
 
     /// A small geometry for the search tests: straight edges between centres, with the port rule of the layout (a rectangle's

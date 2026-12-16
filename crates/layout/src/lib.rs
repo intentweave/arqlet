@@ -938,7 +938,65 @@ pub(crate) fn seen_by_layout(snapshot: &Snapshot) -> Snapshot {
     seen
 }
 
+/// Provisional (`organicFallback`): why a view cannot fall back to the scalable stress, when it cannot. The scalable stress
+/// changes more than the placement of an organic area (`scalable_stress` also stops the whole-drawing re-routing that
+/// layered areas have), so only a view whose areas are all organic may take it.
+fn fallback_refusal(graph: &Graph) -> Option<String> {
+    if let Err(e) = organic::check_organic_areas(graph, false, true) {
+        return Some(e);
+    }
+    let parents: BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| n.parent_id.as_deref())
+        .collect();
+    let areas = std::iter::once(None).chain(parents.into_iter().map(Some));
+    for area in areas {
+        match graph.area_mode(area) {
+            Ok(Mode::Organic) => {}
+            Ok(_) => {
+                return Some(format!(
+                    "{} is not organic, and the scalable stress also changes how the other areas are routed",
+                    area.unwrap_or("the root")
+                ))
+            }
+            Err(e) => return Some(e),
+        }
+    }
+    None
+}
+
 fn compute_counted_forced(
+    graph: &Graph,
+    previous: Option<&Snapshot>,
+    dirty: &BTreeSet<String>,
+    options: &LayoutOptions,
+    lines_only: bool,
+) -> Result<(Snapshot, SearchCounters), String> {
+    let wants = options.organic_fallback == OrganicFallback::ScalableStress
+        && !options.scalable_stress
+        && previous.is_none();
+    let Some(why) = wants.then(|| fallback_refusal(graph)).flatten() else {
+        return compute_counted_forced_inner(graph, previous, dirty, options, lines_only);
+    };
+    // The view cannot fall back: the first attempt is the layout without the option (budget included), and the answer says
+    // why nothing else happened when its repair used the whole budget.
+    let plain = LayoutOptions {
+        organic_fallback: OrganicFallback::None,
+        ..options.clone()
+    };
+    let (mut snapshot, stages) =
+        compute_counted_forced_inner(graph, previous, dirty, &plain, lines_only)?;
+    if stages.repair_exhausted {
+        snapshot.layout_diagnostics.push(format!(
+            "organicFallback: the repair used its whole budget; no fallback: {why}"
+        ));
+    }
+    snapshot.options.organic_fallback = options.organic_fallback;
+    Ok((snapshot, stages))
+}
+
+fn compute_counted_forced_inner(
     graph: &Graph,
     previous: Option<&Snapshot>,
     dirty: &BTreeSet<String>,
@@ -953,7 +1011,6 @@ fn compute_counted_forced(
         && !options.scalable_stress
         && previous.is_none()
         && forced.1.repair_exhausted
-        && organic::check_organic_areas(graph, false, true).is_ok()
     {
         let scaled = LayoutOptions {
             scalable_stress: true,
