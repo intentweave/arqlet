@@ -377,7 +377,7 @@ function showFar(scene,fit){
   const unbind=bindSceneNavigation(host,view,{onClick:(x,y)=>{
    if(view.layer!=='far')return;
    const hit=view.pick(x,y);
-   if(hit?.kind==='node')farHandlers.onSelect?.(hit.id);else if(hit?.kind==='route')farHandlers.onSelectRoute?.(hit.id);
+   if(hit?.kind==='node')farHandlers.onSelect?.(hit.id);else if(hit?.kind==='route')farHandlers.onSelectRoute?.(hit.id);else clearSelection();
   }});
   unbindFar=()=>{unbind();for(const t of ['wheel','pointerdown','pointermove'])host.removeEventListener(t,stop);};
   const next=farNext;farNext=null;
@@ -1181,9 +1181,16 @@ $('load-ref').onchange=async()=>{
  catch(e){status(e.message);}
 };
 $('reset').onclick=reset;
-// Empty canvas or Escape clears the route selection; clicks on nodes and routes bubble to their own handlers.
-$('graph').onclick=e=>{if(e.target===$('graph')&&(selectedRoute||!selection.empty)){selection.clear();selectedRoute=null;selectionKey=null;draw();}};
-document.addEventListener?.('keydown',e=>{if(e.key==='Escape'&&(selectedRoute||!selection.empty)){selection.clear();selectedRoute=null;selectionKey=null;draw();}});
+// Empty canvas or Escape clears every selection (node, several nodes, route) and with it the dimming of the rest. A click that
+// ended a pan never gets here (the navigation swallows it), and clicks on nodes and routes bubble to their own handlers.
+function clearSelection(){
+ if(!selected&&!selectedRoute&&selection.empty)return false;
+ selected=null;selectedRoute=null;selectionKey=null;selection.clear();
+ $('selected').textContent='Select a node in the diagram.';
+ selectDetails(null);viewController.closePeek();syncPeekButton();draw();return true;
+}
+$('graph').onclick=e=>{if(e.target===$('graph'))clearSelection();};
+document.addEventListener?.('keydown',e=>{if(e.key==='Escape'&&!drag)clearSelection();});
 // The inspector shows the selection; its buttons lock a selected route, pin a selected node's size, or note the selection.
 function noteTarget(){return selection.route??(selection.nodes.length===1?selection.nodes[0]:null);}
 function renderInspector(){

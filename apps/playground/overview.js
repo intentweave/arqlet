@@ -547,6 +547,7 @@ function select(i, event) {
     decide(cluster, collapsed.has(cluster) || decisions.get(label(cluster)) === 'collapsed' ? 'organic' : 'collapsed');
     return;
   }
+  // A click on the empty background (not a pan: the renderer sends no click for those) deselects.
   selected = cluster;
   redraw();
   renderPanel();
@@ -670,6 +671,7 @@ function decide(i, representation) {
 
 function renderPanel() {
   const i = selected, buttons = [...document.querySelectorAll('[data-rep]')];
+  document.body.dataset.selected = i >= 0 ? label(i) : '';
   $('zoom-cluster').disabled = $('direction').disabled = i < 0 || !model;
   updateHistory();
   if (i < 0 || !model) {
@@ -789,6 +791,7 @@ $('canvas').addEventListener('wheel', e => { pointer = [e.clientX, e.clientY]; }
 $('canvas').addEventListener('pointerleave', () => { pointer = null; });
 addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) step(redo, undo); else step(undo, redo); return; }
+  if (e.key === 'Escape' && model && selected >= 0) { selected = -1; redraw(); renderPanel(); return; }
   if (e.key === 'Escape' && model && focus >= 0) { focus = model.overview.parent[focus]; zoomTo(focus); crumbs(); }
 });
 addEventListener('resize', () => { renderer?.resize(); schedule(); });
