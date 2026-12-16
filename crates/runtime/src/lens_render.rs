@@ -1150,7 +1150,7 @@ pub(crate) struct Report {
     pub(crate) added: Vec<String>,
     pub(crate) removed: Vec<String>,
     pub(crate) declined: Option<String>,
-    /// Provisional (#749): how a switch kept the places (`"append"`, `"pins"`), and why the append did not apply when pins did.
+    /// Provisional (#749): how a switch kept the places (`"append"`, `"removal"`, `"pins"`), and why the append did not apply when pins did.
     pub(crate) by: Option<(&'static str, Option<String>)>,
 }
 
@@ -1357,6 +1357,36 @@ pub(crate) fn report_of(
                 .push(json!({"id": key, "dx": round(dx), "dy": round(dy)}));
         }
     }
+    // Provisional (#749): the cause of each move, from the two drawings' groups: another group, a group that moved, or a place that
+    // the new layout chose (a rank or an order that changed).
+    let parent_of = |s: &Snapshot| -> BTreeMap<String, Option<String>> {
+        s.whole_graph()
+            .nodes
+            .iter()
+            .map(|n| (n.id.clone(), n.parent_id.clone()))
+            .collect()
+    };
+    let (was_parent, now_parent) = (parent_of(before), parent_of(after));
+    let moved_ids: BTreeSet<String> = report
+        .moved
+        .iter()
+        .filter_map(|m| m["id"].as_str().map(String::from))
+        .collect();
+    for m in report.moved.iter_mut() {
+        let id = m["id"].as_str().unwrap_or_default().to_string();
+        let (was, now) = (was_parent.get(&id), now_parent.get(&id));
+        let cause = if was != now {
+            "its group changed"
+        } else if now
+            .and_then(|p| p.as_ref())
+            .is_some_and(|p| moved_ids.contains(p))
+        {
+            "its group moved"
+        } else {
+            "its rank or order in the new layout changed"
+        };
+        m["cause"] = json!(cause);
+    }
     Ok(report)
 }
 
@@ -1417,9 +1447,10 @@ fn round(x: f64) -> f64 {
 /// snapshot, which is an ordinary lens snapshot afterwards. Boxes that change their group, and the boxes of groups that are new,
 /// are placed by the arrangement around the pinned ones.
 fn carried(
-    prev: &Snapshot,
+    view: &LensView,
     resolved: &Resolved,
 ) -> Result<(Snapshot, (&'static str, Option<String>)), String> {
+    let prev = &view.snapshot;
     if is_lanes(prev) != resolved.lanes {
         return Err(
             "the lens changes its form between containers and lanes: places do not carry across forms, so a new layout was made"
@@ -1430,6 +1461,11 @@ fn carried(
     let why = match appended(prev, resolved) {
         Ok(snapshot) => return Ok((snapshot, ("append", None))),
         Err(why) => why,
+    };
+    // Provisional (#749): a switch that only removes members or edges continues the old drawing without them.
+    let why = match removed(view, resolved) {
+        Ok(snapshot) => return Ok((snapshot, ("removal", None))),
+        Err(removal) => format!("{why}; removal: {removal}"),
     };
     let at = places(prev)?;
     let old: BTreeMap<&str, &Node> = prev
@@ -1525,7 +1561,12 @@ fn appended(prev: &Snapshot, resolved: &Resolved) -> Result<Snapshot, String> {
     let (own, _) = crate::import_graph_counted(sub, limit, &options)?;
     let (shown, _) = crate::defer_import(new.clone(), limit, &options)?;
     let mut snapshot = arqlet_layout::append_in_place(&shown.graph, prev, &shown.options, &own)?;
-    // What an import of the new lens would say beside the drawing.
+    beside_the_import(&mut snapshot, &shown);
+    Ok(snapshot)
+}
+
+/// What an import of the new lens would say beside a drawing that continues the old one.
+fn beside_the_import(snapshot: &mut Snapshot, shown: &Snapshot) {
     snapshot.source_graph = shown.source_graph.clone();
     snapshot.collapsed_ids = shown.collapsed_ids.clone();
     snapshot.omitted_unresolved_edges = shown.omitted_unresolved_edges;
@@ -1533,6 +1574,70 @@ fn appended(prev: &Snapshot, resolved: &Resolved) -> Result<Snapshot, String> {
     snapshot.revision = 0;
     snapshot.base_revision = None;
     snapshot.layout_version = 0;
+}
+
+/// Provisional (#749 criterion 2, ADR 0049 A5): the new drawing of a lens whose derived graph only lost members, groups and edges
+/// (a filter that removes members or an edge kind): the old drawing without them, as the local patch continues it
+/// (`arqlet_layout::patch_in_place`: the boxes that stay keep their places and sizes, so every box whose rank and order would
+/// not change keeps its place, and so do those that would; the routes at what went are drawn again around the routes that stay).
+/// `Err` says why not (a member added or changed, lanes, buses, a collapsed group, a gate of the completion); the caller then holds
+/// the places by pins.
+fn removed(view: &LensView, resolved: &Resolved) -> Result<Snapshot, String> {
+    let prev = &view.snapshot;
+    // The same rendering as the drawing continued: what a lens draws beside its members (the strategy, bus lines, the options of
+    // the import) is not carried by the patch.
+    if view.strategy != resolved.strategy || view.group_buses != resolved.group_buses {
+        return Err("the rendering (strategy or bus lines) changes".into());
+    }
+    if resolved.lanes || resolved.bus.is_some() || !prev.whole_graph().buses.is_empty() {
+        return Err("removal is built for containers without buses".into());
+    }
+    if !prev.collapsed_ids.is_empty() {
+        return Err("a group of the drawing is collapsed".into());
+    }
+    let (old, new) = (prev.whole_graph(), &resolved.derived);
+    let old_nodes: BTreeMap<&str, &Node> = old.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    if new
+        .nodes
+        .iter()
+        .any(|n| old_nodes.get(n.id.as_str()) != Some(&n))
+    {
+        return Err("a member or group was added or changed".into());
+    }
+    let old_edges: BTreeMap<&str, &Edge> = old.edges.iter().map(|e| (e.id.as_str(), e)).collect();
+    if new
+        .edges
+        .iter()
+        .any(|e| old_edges.get(e.id.as_str()) != Some(&e))
+    {
+        return Err("an edge was added or changed".into());
+    }
+    if new.nodes.len() == old.nodes.len() && new.edges.len() == old.edges.len() {
+        return Err("nothing was removed".into());
+    }
+    let options =
+        crate::options_from_patch(&import_options(false, None, resolved.labels.as_ref()))?;
+    let limit = new.nodes.len().max(1);
+    let (shown, _) = crate::defer_import(new.clone(), limit, &options)?;
+    // The import options of the lens are those of the drawing (the weights of merged edges are the drawing's own outcome).
+    let (mut was, mut now) = (prev.options.clone(), shown.options.clone());
+    (was.aggregate_weights, now.aggregate_weights) = Default::default();
+    if was != now {
+        return Err(
+            "the options of the lens differ from those of the drawing (labels, buses)".into(),
+        );
+    }
+    let mut snapshot = arqlet_layout::patch_in_place(&shown.graph, prev, &shown.options)?;
+    // Not worse than the drawing it continues, by item: a hit or overlap that is new is a reason to lay out again. The earlier
+    // drawing is measured only when the new one has any.
+    let now = arqlet_layout::quality_items(&snapshot);
+    if !now.is_empty() {
+        let was = arqlet_layout::quality_items(prev);
+        if let Some(item) = now.iter().find(|i| !was.contains(*i)) {
+            return Err(format!("the continued drawing has a new defect ({item})"));
+        }
+    }
+    beside_the_import(&mut snapshot, &shown);
     Ok(snapshot)
 }
 
@@ -1559,7 +1664,14 @@ pub(crate) fn switch(
             resolved.strategy.name()
         ));
     }
-    let (snapshot, declined, by) = match carried(&prev.snapshot, &resolved) {
+    let (snapshot, declined, by) = match carried(prev, &resolved) {
+        // Pins keep a place only where the layout leaves it (a few boxes): "required" asks for the boxes to stay.
+        Ok((_, ("pins", why))) if carry == Carry::Required => {
+            return Err(format!(
+                "carry was required and the switch did not keep the places: {}",
+                why.unwrap_or_default()
+            ))
+        }
         Ok((s, by)) => (s, None, Some(by)),
         Err(reason) if carry == Carry::Required => {
             return Err(format!(
@@ -1576,7 +1688,7 @@ pub(crate) fn switch(
             report.kept.remove(at);
             report
                 .moved
-                .push(json!({"id": id, "dx": 0.0, "dy": 0.0, "opened": true}));
+                .push(json!({"id": id, "dx": 0.0, "dy": 0.0, "opened": true, "cause": "a collapsed group is open now"}));
         }
     }
     Ok((
