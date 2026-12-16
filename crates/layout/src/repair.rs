@@ -1838,6 +1838,11 @@ impl Memo {
         }
     }
 
+    /// Whether the repairs of this layout used the whole scan budget of a full repair.
+    pub(crate) fn exhausted(&self, options: &LayoutOptions) -> bool {
+        self.scans.get() >= scan_budget(options, self.effort, Lines::All)
+    }
+
     /// `grow` lets a container follow its content (see `repair_areas`); the last round of a re-arranging passes `false`.
     pub(crate) fn run(
         &mut self,
@@ -2177,6 +2182,26 @@ enum Lines {
 /// cleared the rest: what it does not clear is left to the detours.
 const NESTED_SCAN_BUDGET: usize = MODERATE_SCAN_BUDGET;
 
+/// The scans a repair of this effort may make (`Memo::exhausted` asks whether they were used).
+fn scan_budget(options: &LayoutOptions, effort: Effort, lines: Lines) -> usize {
+    if lines == Lines::Bounded && effort != Effort::Local {
+        NESTED_SCAN_BUDGET
+    } else if effort == Effort::Local {
+        LOCAL_SCAN_BUDGET
+    } else if effort == Effort::Moderate {
+        MODERATE_SCAN_BUDGET
+    } else if options.scalable_stress {
+        // Experimental (scalable organic placement): the force refinement pushes nodes off edges already, and every
+        // trial costs in proportion to the conflicts that remain; the moderate budget took twice the time for the same
+        // result at 500 to 2000 children (benchmarks/results/organic-scalable-20261109.md).
+        LOCAL_SCAN_BUDGET
+    } else if options.force_directed {
+        FORCE_SCAN_BUDGET
+    } else {
+        SCAN_BUDGET
+    }
+}
+
 /// One repair of the organic areas on the current boxes (see `repair_areas`).
 fn repair_once(
     graph: &Graph,
@@ -2423,22 +2448,7 @@ fn repair_once(
         port_resolution_nanos,
         // The nested lines have a budget of their own, but no more than the effort allows: a step of a drag repairs locally
         // (the nested budget made every drag step on mixed-large take 0.8 s).
-        budget: if lines == Lines::Bounded && effort != Effort::Local {
-            NESTED_SCAN_BUDGET
-        } else if effort == Effort::Local {
-            LOCAL_SCAN_BUDGET
-        } else if effort == Effort::Moderate {
-            MODERATE_SCAN_BUDGET
-        } else if options.scalable_stress {
-            // Experimental (scalable organic placement): the force refinement pushes nodes off edges already, and every
-            // trial costs in proportion to the conflicts that remain; the moderate budget took twice the time for the same
-            // result at 500 to 2000 children (benchmarks/results/organic-scalable-20261109.md).
-            LOCAL_SCAN_BUDGET
-        } else if options.force_directed {
-            FORCE_SCAN_BUDGET
-        } else {
-            SCAN_BUDGET
-        },
+        budget: scan_budget(options, effort, lines),
     };
     let start: Vec<(f64, f64)> = ids
         .iter()

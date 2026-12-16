@@ -18,6 +18,7 @@ import type { LevelOfDetail } from "./LevelOfDetail";
 import type { NodeSize } from "./NodeSize";
 import type { Objective } from "./Objective";
 import type { OrderHint } from "./OrderHint";
+import type { OrganicFallback } from "./OrganicFallback";
 import type { PackComponents } from "./PackComponents";
 import type { Point } from "./Point";
 import type { PortPlacement } from "./PortPlacement";
@@ -395,6 +396,14 @@ organicForces?: boolean,
  * `false` when turned off.
  */
 organicRepair?: boolean,
+/**
+ * Provisional (#722): what a fresh layout does when the repair of its organic areas used its whole scan budget with the
+ * stress it was given. `scalableStress`: the layout is made again with the scalable stress (which places the boxes
+ * apart and the straight lines clear of them, at 2 to 10 times the area on the dense inputs), and the answer says so in
+ * its layout diagnostics and keeps `scalableStress` in its options. `none` (the default, omitted): the drawing stays
+ * with the conflicts it has.
+ */
+organicFallback?: OrganicFallback,
 /**
  * The loops of a node take the corner of the node where no other box lies in their way (then the corner whose sides
  * carry the fewest other edges, as before); the loops take no part in the placement, and a blocked corner made the

@@ -3608,6 +3608,13 @@ pub struct LayoutOptions {
     /// `false` when turned off.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub organic_repair: bool,
+    /// Provisional (#722): what a fresh layout does when the repair of its organic areas used its whole scan budget with the
+    /// stress it was given. `scalableStress`: the layout is made again with the scalable stress (which places the boxes
+    /// apart and the straight lines clear of them, at 2 to 10 times the area on the dense inputs), and the answer says so in
+    /// its layout diagnostics and keeps `scalableStress` in its options. `none` (the default, omitted): the drawing stays
+    /// with the conflicts it has.
+    #[serde(default, skip_serializing_if = "OrganicFallback::is_none")]
+    pub organic_fallback: OrganicFallback,
     /// The loops of a node take the corner of the node where no other box lies in their way (then the corner whose sides
     /// carry the fewest other edges, as before); the loops take no part in the placement, and a blocked corner made the
     /// router take them around the neighbour, with bends. On by default since 0.6.0; written as `false` when turned off.
@@ -4287,6 +4294,7 @@ impl Default for LayoutOptions {
             directed_repair: false,
             organic_forces: true,
             organic_repair: true,
+            organic_fallback: OrganicFallback::None,
             loop_space: true,
             node_edge_repulsion: false,
             sparse_stress: false,
@@ -4507,6 +4515,23 @@ pub enum EdgeRouting {
 pub enum SharedTracks {
     /// The edges into the same node.
     Target,
+}
+
+/// Provisional (#722): the fallback of a fresh organic layout whose repair used its whole budget
+/// (`LayoutOptions::organic_fallback`).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum OrganicFallback {
+    #[default]
+    None,
+    ScalableStress,
+}
+
+impl OrganicFallback {
+    pub fn is_none(&self) -> bool {
+        *self == OrganicFallback::None
+    }
 }
 
 /// Provisional: how a bus kept as a node of shape `busLine` is drawn (`LayoutOptions::bus_style`).

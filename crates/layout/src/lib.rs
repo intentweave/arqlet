@@ -946,6 +946,26 @@ fn compute_counted_forced(
     lines_only: bool,
 ) -> Result<(Snapshot, SearchCounters), String> {
     let forced = compute_counted_body(graph, previous, dirty, options, lines_only)?;
+    // Provisional (`organicFallback`): the repair of a fresh layout used its whole budget with the stress it was given, so the
+    // layout is made again with the scalable stress, which leaves little to repair (the drawing of the first attempt keeps
+    // its conflicts). The answer says so, and keeps the option, so that its continuations place alike.
+    if options.organic_fallback == OrganicFallback::ScalableStress
+        && !options.scalable_stress
+        && previous.is_none()
+        && forced.1.repair_exhausted
+        && organic::check_organic_areas(graph, false, true).is_ok()
+    {
+        let scaled = LayoutOptions {
+            scalable_stress: true,
+            ..options.clone()
+        };
+        let (mut snapshot, stages) =
+            compute_counted_body(graph, previous, dirty, &scaled, lines_only)?;
+        snapshot.layout_diagnostics.push(
+            "organicFallback: the repair used its whole budget; the layout was made again with scalableStress".into(),
+        );
+        return Ok((snapshot, stages));
+    }
     // Experimental (`organicForces`): the forces are chosen per area before the repair, which cannot be foreseen there. A
     // drawing that keeps a geometry issue is laid out again without them, and the one with fewer issues is kept (mixed-large:
     // one straight edge through a node in a deeply nested container). Only then does the layout run twice.
@@ -4629,6 +4649,7 @@ fn repair_and_replace(
             .zip(&before)
             .any(|(id, b)| boxes[*id].width > b.0 + 1e-9 || boxes[*id].height > b.1 + 1e-9);
         if !grew || round >= REPLACE_ROUNDS {
+            search.repair_exhausted |= memo.exhausted(options);
             search.port_resolution_nanos = search
                 .port_resolution_nanos
                 .saturating_add(port_resolution_nanos.get());
