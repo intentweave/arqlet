@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync, existsSync} from 'node:fs';
-import {createSession, createOverviewSession, workerRun, httpRun} from './session.js';
+import {createSession, createOverviewSession, workerRun, workerRefineRun, httpRun} from './session.js';
 import {createEngine} from './wasm-client.js';
 import {syntheticGraph} from './synthetic-graph.mjs';
 
@@ -194,6 +194,42 @@ test('workerRun opens a session in the worker and sends its requests with the ha
   assert.deepEqual(await session.run({op: 'scene'}), {ok: true, echo: {op: 'scene'}, session: 7});
   await session.close();
   assert.deepEqual(posted.map(m => [m.session, m.request?.op ?? null, m.close ?? false]), [['open', null, false], [7, 'scene', false], [7, null, true]]);
+});
+
+test('two sessions over one workerRun get their own answers, in request order (#881)', async () => {
+  const listeners = [];
+  const posted = [];
+  // A worker that runs messages one after the other, in the order they arrive (as worker.js does), and numbers each session's requests.
+  const counts = new Map();
+  let nextHandle = 0;
+  const worker = {addEventListener: (type, f) => listeners.push(f), postMessage: m => {
+    posted.push(m);
+    queueMicrotask(() => {
+      let reply;
+      if (m.session === 'open') reply = {ok: true, session: ++nextHandle};
+      else if (m.close) reply = {ok: true};
+      else { counts.set(m.session, (counts.get(m.session) ?? 0) + 1); reply = {ok: true, session: m.session, op: m.request.op, nth: counts.get(m.session)}; }
+      listeners.forEach(f => f({data: {requestId: m.requestId, ...reply}}));
+    });
+  }};
+  const run = workerRun(worker);
+  const [a, b] = await Promise.all([run.openSession(), run.openSession()]);
+  const answers = await Promise.all([a.run({op: 'x'}), b.run({op: 'y'}), a.run({op: 'z'}), b.run({op: 'w'})]);
+  assert.deepEqual(answers.map(r => [r.session, r.op, r.nth]), [[1, 'x', 1], [2, 'y', 1], [1, 'z', 2], [2, 'w', 2]]);
+  assert.deepEqual(posted.filter(m => m.request).map(m => m.requestId), [3, 4, 5, 6], 'request ids increase in the order of the calls');
+  await Promise.all([a.close(), b.close()]);
+});
+
+test('a second workerRun on one worker is refused, and the first keeps working (#881)', async () => {
+  const listeners = [];
+  const worker = {addEventListener: (type, f) => listeners.push(f), postMessage: m => queueMicrotask(() => listeners.forEach(f => f({data: {requestId: m.requestId, ok: true}})))};
+  const run = workerRun(worker);
+  assert.throws(() => workerRun(worker), /already has a workerRun/);
+  assert.throws(() => workerRefineRun(worker), /already has a workerRun/);
+  assert.equal(listeners.length, 1, 'the refused calls added no listener');
+  assert.deepEqual(await run({op: 'scene'}), {ok: true});
+  const other = {addEventListener() {}, postMessage() {}};
+  assert.doesNotThrow(() => workerRun(other), 'another worker is not affected');
 });
 
 test('without sessions in the engine, a session sends the snapshot; resident: true then refuses', () => {

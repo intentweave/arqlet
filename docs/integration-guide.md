@@ -1243,7 +1243,7 @@ await source.cache({leaseToken: leased.lease.token, request});                  
   `refine` (jobs) and on `overview` (units, [above](#bounding-an-overviews-work-provisional)).
 - Output is identical for any thread count (`threads` on refinement) and on every platform.
 
-### Starting the worker (provisional)
+### Starting the worker, and sharing it between views (provisional)
 
 **Start.** `createEngineWorker` fetches the module itself. When the server answers with the content type
 `application/wasm`, the worker compiles it while it downloads (`WebAssembly.compileStreaming`) and the browser may cache
@@ -1254,6 +1254,13 @@ that wants the number listens on the worker (`worker.addEventListener('message',
 it sends the first request; `workerRun` ignores the message. The HTTP cache applies only if the server of the module
 sends validators (`ETag` or `Last-Modified`) or a long cache lifetime (`Cache-Control: max-age`, `immutable` for a
 versioned file name); without them every new worker downloads the module again.
+
+**Sharing.** One `workerRun(worker)` serves any number of sessions, sources and overview sessions. The worker runs the
+messages one after the other, in the order the host sent them, so the requests of all views queue on that one thread
+(a long request delays the others: give each view its own worker where that matters). Each answer carries the request
+id of its call, and a session's handle is part of its requests, so no view receives another's answers. Only one wrapper
+may read a worker: `workerRun` (and `workerRefineRun`) on a worker that already has one throws, since two wrappers
+number their requests independently and would take each other's answers for their own. Share the `run` object instead.
 
 ## 9. Memory
 
