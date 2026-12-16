@@ -31,6 +31,7 @@ pub mod graph_form;
 pub mod guard;
 pub mod hierarchy;
 pub mod history;
+mod lens_query;
 mod lens_render;
 pub mod memory;
 pub mod overview;

@@ -1,0 +1,74 @@
+//! Provisional (#753, ADR 0049 addendum): the rows of a lens grouping step `{by: "query", query}`.
+//!
+//! The query runs on the query layer (ADR 0021) over the graph the lens keeps (after its filter), with the layer's limits and
+//! without the content: it reads the model fields of the nodes (`id`, `kind`, `label`, `weight`, `parentId`). Each row puts the
+//! node of the column `member` into the group of the column `group` (a string, or a node, whose id is then the group's). The rows
+//! come in the order of the result: the host controls it with `ORDER BY`, and without one it is the query layer's own order, which
+//! is deterministic.
+use arqlet_model::Graph;
+
+/// The group a row names.
+#[cfg_attr(not(feature = "query"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Group {
+    /// A string: the group `query:<text>`, labelled with the text.
+    Text(String),
+    /// A node: the group is that node (id and label), as for a grouping by relation.
+    Node(String),
+}
+
+/// The rows of `query` over `graph` as (member id, group), in result order. `graph` is the graph the lens keeps. Errors name the
+/// column or carry the query layer's message.
+#[cfg(feature = "query")]
+pub(crate) fn rows(graph: &Graph, query: &str) -> Result<Vec<(String, Group)>, String> {
+    use serde_json::{json, Value};
+    let outcome = arqlet_query_json::run_stoppable(
+        graph,
+        &arqlet_query_model::Payload::default(),
+        &json!({"query": query}),
+        Some(crate::guard::stopped),
+    )?;
+    let answer = outcome.answer;
+    let columns: Vec<&str> = answer["columns"]
+        .as_array()
+        .map(|c| c.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let column = |name: &str| {
+        columns.iter().position(|c| *c == name).ok_or_else(|| {
+            format!(
+                "the query must return the columns member and group; it has no column {name} (its columns: {})",
+                columns.join(", ")
+            )
+        })
+    };
+    let (member, group) = (column("member")?, column("group")?);
+    let mut out = Vec::new();
+    for (n, row) in answer["rows"].as_array().into_iter().flatten().enumerate() {
+        let node = |v: &Value| v.get("node").and_then(Value::as_str).map(String::from);
+        let m = node(&row[member]).ok_or_else(|| {
+            format!(
+                "the column member must be a node, and row {n} has {}",
+                row[member]
+            )
+        })?;
+        let g = match (&row[group], node(&row[group])) {
+            (_, Some(id)) => Group::Node(id),
+            (Value::String(s), _) if !s.is_empty() => Group::Text(s.clone()),
+            (other, _) => {
+                return Err(format!(
+                    "the column group must be a non-empty string or a node, and row {n} has {other}"
+                ))
+            }
+        };
+        out.push((m, g));
+    }
+    Ok(out)
+}
+
+/// The refusal of a build without the cargo feature `query`.
+pub(crate) const NEEDS_FEATURE: &str = "it needs the cargo feature `query` of arqlet-runtime (the query layer, ADR 0021); this engine is built without it";
+
+#[cfg(not(feature = "query"))]
+pub(crate) fn rows(_: &Graph, _: &str) -> Result<Vec<(String, Group)>, String> {
+    Err(NEEDS_FEATURE.into())
+}

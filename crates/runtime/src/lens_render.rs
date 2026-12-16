@@ -91,6 +91,8 @@ enum Step {
     Kind,
     /// An edge kind and whether the group is the target end (else the source end).
     Relation(String, bool),
+    /// Provisional (#753): the rows of a Cypher query, `member` and `group` (`crate::lens_query`).
+    Query(String),
 }
 
 #[derive(Default)]
@@ -284,9 +286,35 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
     {
         let step = step
             .as_object()
-            .filter(|s| s.len() == 1 && s.contains_key("by"))
+            .filter(|s| s.contains_key("by"))
             .ok_or_else(|| format!("Grouping step {i} must be {{by: ...}}"))?;
+        let by_query = step["by"] == "query";
+        if step.len() != if by_query { 2 } else { 1 } {
+            return Err(if by_query {
+                format!("Grouping step {i} by query must be {{by: \"query\", query: ...}}")
+            } else {
+                format!("Grouping step {i} must be {{by: ...}}")
+            });
+        }
         match &step["by"] {
+            Value::String(_) if by_query => {
+                let query = step
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .filter(|q| !q.trim().is_empty())
+                    .ok_or_else(|| {
+                        format!(
+                            "Grouping step {i} by query: query must be the text of a Cypher query"
+                        )
+                    })?;
+                if !cfg!(feature = "query") {
+                    return Err(format!(
+                        "Grouping step {i} by query: {}",
+                        crate::lens_query::NEEDS_FEATURE
+                    ));
+                }
+                steps.push(Step::Query(query.into()));
+            }
             Value::String(by) if by == "kind" => steps.push(Step::Kind),
             Value::String(by) if by == "containment" => {
                 return Err(format!(
@@ -372,8 +400,11 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
         return Err(format!(
             "The lens render.as bus draws each group of one relation as a bus line, so it needs exactly one grouping step by relation; the lens has {} step(s){}",
             steps.len(),
-            if steps.iter().any(|s| matches!(s, Step::Kind)) {
-                " (a grouping by kind is not a relation)"
+            if steps
+                .iter()
+                .any(|s| matches!(s, Step::Kind | Step::Query(_)))
+            {
+                " (a grouping by kind or by query is not a relation)"
             } else {
                 ""
             }
@@ -435,11 +466,67 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
     let kept = |n: &Node| {
         !definition.filter.node_kinds.contains(&n.kind) && !definition.filter.nodes.contains(&n.id)
     };
-    // The group nodes of the relation steps, and each node's values per step (sorted by id, once each).
+    // The graph a query step sees (#753): what the lens keeps, the nodes its filter keeps and the edges between them.
+    let seen = definition
+        .steps
+        .iter()
+        .any(|s| matches!(s, Step::Query(_)))
+        .then(|| {
+            let mut seen = graph.shell();
+            seen.nodes = graph.nodes.iter().filter(|n| kept(n)).cloned().collect();
+            seen.edges = resolved
+                .iter()
+                .filter(|e| {
+                    !definition.filter.edge_kinds.contains(&e.kind)
+                        && by_id.get(e.source.as_str()).is_some_and(|n| kept(n))
+                        && e.target
+                            .as_deref()
+                            .and_then(|t| by_id.get(t))
+                            .is_some_and(|n| kept(n))
+                })
+                .map(|e| (*e).clone())
+                .collect();
+            seen
+        });
+    // The places a query step gives each member: (group id, label, the node it stands for), in the order of the rows, once each.
+    let mut queried: BTreeMap<usize, BTreeMap<String, Vec<(String, String, Option<String>)>>> =
+        BTreeMap::new();
+    // The group nodes of the relation and query steps, and each node's values per step (relations: sorted by id, once each).
     let mut values: Vec<BTreeMap<&str, BTreeSet<&str>>> = Vec::new();
     let mut group_nodes: BTreeSet<&str> = BTreeSet::new();
-    for step in &definition.steps {
+    for (s, step) in definition.steps.iter().enumerate() {
         let mut per_node: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        if let (Step::Query(query), Some(seen)) = (step, &seen) {
+            let rows = crate::lens_query::rows(seen, query)
+                .map_err(|e| format!("Grouping step {s} by query: {e}"))?;
+            for (member, group) in rows {
+                let Some((&near, _)) = by_id.get_key_value(member.as_str()) else {
+                    continue;
+                };
+                let place = match group {
+                    crate::lens_query::Group::Text(text) => {
+                        per_node.entry(near).or_default();
+                        (format!("query:{text}"), text, None)
+                    }
+                    crate::lens_query::Group::Node(id) => {
+                        // A node is not its own group (as for a relation).
+                        let Some((&far, node)) = by_id.get_key_value(id.as_str()) else {
+                            continue;
+                        };
+                        if far == near {
+                            continue;
+                        }
+                        per_node.entry(near).or_default().insert(far);
+                        group_nodes.insert(far);
+                        (id, node.label.clone(), Some(far.to_string()))
+                    }
+                };
+                let list = queried.entry(s).or_default().entry(member).or_default();
+                if !list.contains(&place) {
+                    list.push(place);
+                }
+            }
+        }
         if let Step::Relation(kind, target) = step {
             for e in resolved.iter().filter(|e| &e.kind == kind) {
                 // A node is not its own group: a relation of a node to itself groups nothing (the edge stays an edge).
@@ -487,6 +574,13 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
             .enumerate()
             .map(|(s, step)| match step {
                 Step::Kind => vec![(format!("kind:{}", member.kind), member.kind.clone(), None)],
+                Step::Query(_) => match queried.get(&s).and_then(|m| m.get(&member.id)) {
+                    Some(places) => places
+                        .iter()
+                        .map(|(id, label, of)| (id.clone(), label.clone(), of.as_deref()))
+                        .collect(),
+                    None => vec![(format!("none:{s}"), "No group".to_string(), None)],
+                },
                 Step::Relation(..) => match values[s].get(member.id.as_str()) {
                     Some(far) => far
                         .iter()
@@ -916,7 +1010,7 @@ fn dropped_of(
         .iter()
         .filter_map(|s| match s {
             Step::Relation(kind, _) => Some(kind.as_str()),
-            Step::Kind => None,
+            Step::Kind | Step::Query(_) => None,
         })
         .collect();
     let mut edges: BTreeMap<&str, u64> = BTreeMap::new();

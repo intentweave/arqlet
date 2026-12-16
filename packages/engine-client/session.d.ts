@@ -1737,3 +1737,14 @@ export type RowDiff =
 /** Provisional (#588): the body of a `change` that `rowsToChange` makes (without `op`); both parts are left out when empty. */
 export interface RowsChange {patch?: Record<string, unknown>; payload?: {set?: Record<string, unknown>; unset?: Record<string, unknown>}}
 export interface RowPage<R> {ok: true; hashVersion: 1; revision: number; contentRevision: number; rows: R[]; next: string | null}
+/**
+ * Provisional (#753, ADR 0049 addendum): a grouping step of a lens (`lens.grouping[i]`, operation `lens`) that groups by the rows of
+ * a Cypher query. Each row puts the node of the column `member` into the group of the column `group` (a string: the group
+ * `query:<text>`; or a node: that node is the group). A member in several rows has its first row (in the result order: the host
+ * controls it with `ORDER BY`; without one, the query layer's deterministic order) as its primary place and the later rows as references.
+ * A member without a row is in the group `none:<step>`. The query runs over the nodes the lens's `filter` keeps and the edges between
+ * them, with the query layer's limits and without the content (the model fields of the nodes: `id`, `kind`, `label`, `weight`,
+ * `parentId`). Needs the cargo feature `query` of the engine; a write query, a query over the limits, a syntax error, missing
+ * columns, a `member` that is no node and a `group` that is neither a non-empty string nor a node are refused.
+ */
+export interface LensQueryGroupingStep {by: 'query'; query: string}
