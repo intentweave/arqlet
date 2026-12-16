@@ -811,10 +811,12 @@ test('an overview session continues a new graph with an empty start by id, and a
 
 test('diff returns the patch without a change, applies it as one change, and refuses properties without a resident session', async () => {
   const sent = [];
+  let imported = false;
   const open = () => ({
     run: async request => {
       sent.push(request);
-      if (request.op === 'import') return {ok: true, revision: 0, layoutVersion: 0, collapsedIds: []};
+      if (request.op === 'import') { imported = true; return {ok: true, revision: 0, layoutVersion: 0, collapsedIds: []}; }
+      if (!imported) return {ok: false, error: 'The session has no view yet: import or load one first.'};
       if (!request.apply) return {ok: true, applied: false, patch: {nodes: [{id: 'z'}]}, expressible: true, empty: false};
       return {ok: true, applied: true, patch: {nodes: [{id: 'z'}]}, expressible: true, revision: 1, layoutVersion: 1,
         collapsedIds: [], sequence: 3, contentRevision: 2, scene: {nodes: []}};
@@ -823,7 +825,7 @@ test('diff returns the patch without a change, applies it as one change, and ref
   const run = async () => ({ok: false});
   run.openSession = open;
   const session = createSession(run, {resident: true});
-  assert.equal((await session.diff({nodes: []})).error, 'Nothing imported yet.');
+  assert.match((await session.diff({nodes: []})).error, /no view yet/);
   await session.import(graph);
   const peek = await session.diff({nodes: []}, {payload: {nodes: {a: {k: 1}}}});
   assert.equal(peek.applied, false);

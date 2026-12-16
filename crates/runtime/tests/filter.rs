@@ -523,3 +523,68 @@ fn drop_orphans_is_a_boolean_and_works_in_a_session() {
     let s = session.run_value(&json!({"op": "scene"}));
     assert_eq!(node_ids(&s["scene"]), ["p0", "p1", "p3"], "{s}");
 }
+
+/// #904: rows of a node that a filter hides are ignored, with `compact` (the node leaves the view) and without; and a refused filter
+/// leaves the view as it was: the next request on the same snapshot answers as if the filter had not been sent.
+#[test]
+fn rows_of_a_hidden_node_are_ignored_and_a_refused_filter_changes_nothing() {
+    let rows = json!([{"id": "r1", "label": "r1", "width": 80, "height": 20}]);
+    let options = json!({"nodeRows": {"e0/f0": rows}});
+    let snapshot = ok(call(
+        json!({"op": "import", "graph": catalog(), "limit": 100, "options": options}),
+    ));
+    let before = scene(&snapshot);
+    for compact in [true, false] {
+        let hidden = filter(&snapshot, json!({"nodes": ["e0/f0"], "compact": compact}));
+        assert_eq!(hidden["ok"], true, "compact {compact}: {hidden}");
+        let shown = scene(&hidden["snapshot"]);
+        assert!(
+            !node_ids(&shown).contains(&"e0/f0".to_string()),
+            "compact {compact}"
+        );
+        // The view that the filter left is a view like any other: it takes a next request.
+        let again = filter(&hidden["snapshot"], json!({}));
+        assert_eq!(again["ok"], true, "compact {compact}: {again}");
+        assert_eq!(
+            node_ids(&scene(&again["snapshot"])),
+            node_ids(&before),
+            "compact {compact}"
+        );
+    }
+    // The same with the rows of a node that is hidden already: a view like any other.
+    for compact in [true, false] {
+        let options = json!({"nodeRows": {"e0/f0": rows}, "hidden": {"nodes": ["e0/f0"], "compact": compact}});
+        let hidden =
+            call(json!({"op": "import", "graph": catalog(), "limit": 100, "options": options}));
+        assert_eq!(hidden["ok"], true, "compact {compact}: {hidden}");
+        let next = filter(
+            &hidden["snapshot"],
+            json!({"nodes": ["e0/f0"], "edgeKinds": ["imports"], "compact": compact}),
+        );
+        assert_eq!(next["ok"], true, "compact {compact}: {next}");
+        assert!(!node_ids(&scene(&next["snapshot"])).contains(&"e0/f0".to_string()));
+    }
+    // Refused (an unknown node), the same snapshot answers as before.
+    let refused = filter(&snapshot, json!({"nodes": ["e0/nope"], "compact": false}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(scene(&snapshot), before);
+    // In a session too: the next request answers as if the refused filter was never sent.
+    let mut session = arqlet_runtime::engine_session::EngineSession::new();
+    let opened = session
+        .run_value(&json!({"op": "import", "graph": catalog(), "limit": 100, "options": options}));
+    assert_eq!(opened["ok"], true, "{opened}");
+    let first = session.run_value(&json!({"op": "scene"}));
+    let refused = session
+        .run_value(&json!({"op": "filter", "hide": {"nodes": ["e0/nope"], "compact": false}}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(session.run_value(&json!({"op": "scene"})), first);
+    let hidden =
+        session.run_value(&json!({"op": "filter", "hide": {"nodes": ["e0/f0"], "compact": false}}));
+    assert_eq!(hidden["ok"], true, "{hidden}");
+    let next = session.run_value(&json!({"op": "filter", "hide": {}}));
+    assert_eq!(next["ok"], true, "{next}");
+    assert_eq!(
+        node_ids(&session.run_value(&json!({"op": "scene"}))["scene"]),
+        node_ids(&first["scene"])
+    );
+}
