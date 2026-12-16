@@ -45,6 +45,7 @@ BY_AWARD = {"by": {"relation": "award", "container": "target"}}
 # #753: the queries of the lenses below; their rows are stated in `QUERIES`
 Q_NAMES = "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.label AS group ORDER BY p.id, o.id"
 Q_NAMES_DESC = "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.label AS group ORDER BY p.id, o.id DESC"
+Q_PROPS = "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.name AS group ORDER BY p.id, o.id"
 Q_NODES = "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o AS group ORDER BY p.id, o.id"
 
 PACK = {"strategy": "pack"}
@@ -95,7 +96,15 @@ CASES = {
     "queryByWorkplaceName": {"grouping": [{"by": "query", "query": Q_NAMES}], "render": LAYERED},
     "queryByWorkplaceNameDesc": {"grouping": [{"by": "query", "query": Q_NAMES_DESC}], "render": LAYERED},
     "queryByWorkplaceNode": {"grouping": [{"by": "query", "query": Q_NODES}], "filter": {"nodeKinds": ["award"]}, "render": LAYERED},
+    # the group is a property of the content the request brings (`content`, as the operation query reads it)
+    "queryByWorkplaceProperty": {"grouping": [{"by": "query", "query": Q_PROPS}], "render": LAYERED},
     "queryThenKind": {"grouping": [{"by": "query", "query": Q_NAMES}, {"by": "kind"}], "filter": {"nodeKinds": ["award"]}, "render": LAYERED},
+}
+
+
+# the content of queryByWorkplaceProperty: the property name of the institutions (the odd one has none: its rows are no rows of a string group)
+CASE_CONTENT = {
+    "queryByWorkplaceProperty": {"nodes": {"i1": {"name": "Acme"}, "i2": {"name": "Beta"}, "inst/3:b\\c": {"name": "Odd"}}},
 }
 
 
@@ -115,6 +124,10 @@ def worksat_rows(nodes, edges, descending, as_node):
 QUERIES = {
     Q_NAMES: lambda nodes, edges: worksat_rows(nodes, edges, False, False),
     Q_NAMES_DESC: lambda nodes, edges: worksat_rows(nodes, edges, True, False),
+    Q_PROPS: lambda nodes, edges: [
+        (m, ("str", CASE_CONTENT["queryByWorkplaceProperty"]["nodes"][g[1]]["name"]))
+        for m, g in worksat_rows(nodes, edges, False, True)
+    ],
     Q_NODES: lambda nodes, edges: worksat_rows(nodes, edges, False, True),
 }
 
@@ -447,6 +460,8 @@ def expected():
                 str(n): collapse(groups, places, references, drawn, {g for g in groups if level(groups, g) == n})
                 for n in DEPTHS.get(name, [])
             }
+    for name, content in CASE_CONTENT.items():
+        out[name]["content"] = content
     vehicle = json.load(open(VEHICLE))
     for name, lens in VEHICLE_CASES.items():
         members, groups, places, references, drawn, dropped = resolve(vehicle, lens)

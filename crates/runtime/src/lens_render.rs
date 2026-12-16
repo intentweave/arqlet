@@ -452,6 +452,15 @@ pub(crate) struct Pack {
 
 /// The pure evaluation (ADR 0049 A4): the same graph and lens give the same result on every platform and for every thread count.
 pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
+    resolve_with(graph, def, None)
+}
+
+/// `resolve` with the content a query step may read the properties of (#753).
+pub(crate) fn resolve_with(
+    graph: &Graph,
+    def: &Value,
+    content: Option<&crate::content::Content>,
+) -> Result<Resolved, String> {
     let definition = parse(def, graph)?;
     let by_id: BTreeMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     // Unresolved edges (no target, or an end the graph lacks) are left out before anything else.
@@ -497,7 +506,7 @@ pub(crate) fn resolve(graph: &Graph, def: &Value) -> Result<Resolved, String> {
     for (s, step) in definition.steps.iter().enumerate() {
         let mut per_node: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         if let (Step::Query(query), Some(seen)) = (step, &seen) {
-            let rows = crate::lens_query::rows(seen, query)
+            let rows = crate::lens_query::rows(seen, content, query)
                 .map_err(|e| format!("Grouping step {s} by query: {e}"))?;
             for (member, group) in rows {
                 let Some((&near, _)) = by_id.get_key_value(member.as_str()) else {
@@ -2060,7 +2069,8 @@ pub(crate) fn lens_response(v: &Value) -> Value {
             }
             // A switch: the lens of the request over the graph of the request, the places of the snapshot carried.
             let graph = crate::overview::graph_of(v)?;
-            let mut resolved = resolve(&graph, &lens_of(v, None)?)?;
+            let content = crate::query::content_of(&v["content"])?;
+            let mut resolved = resolve_with(&graph, &lens_of(v, None)?, Some(&content))?;
             resolved.threads = threads_of(v);
             let (next, report) =
                 switch(&view, resolved, 1, view.source_revision, carry, tolerance)?;
@@ -2073,7 +2083,8 @@ pub(crate) fn lens_response(v: &Value) -> Value {
         }
         let graph = crate::overview::graph_of(v)?;
         let def = lens_of(v, None)?;
-        let mut resolved = resolve(&graph, &def)?;
+        let content = crate::query::content_of(&v["content"])?;
+        let mut resolved = resolve_with(&graph, &def, Some(&content))?;
         resolved.threads = threads_of(v);
         let view = view_of(resolved, 1, 1)?;
         if collapse_of(v)?.is_some() && view.overview.is_some() {

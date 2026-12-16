@@ -2,7 +2,7 @@
 //! groups. Acceptance criteria 1 to 8 of the issue, as requests and answers through `dispatch` (stateless) and through a session.
 //! The expected groups come from the independent oracle (`examples/lens/oracle.py`, which states the rows of each query itself and
 //! never runs the engine); the refusals of the query layer are compared with the message the operation `query` gives for the same text.
-//! The lens reads the nodes' model fields (`id`, `kind`, `label`, `weight`, `parentId`), not the content (provisional).
+//! The lens reads the nodes' model fields and the content's properties (a session's, or the request's `content`).
 #![cfg_attr(not(feature = "query"), allow(dead_code, unused_imports))]
 use crate::lens_render::{
     assert_resolved_like_the_oracle, call, nodes, open, open_request, people,
@@ -79,6 +79,33 @@ mod with_the_feature {
             assert_eq!(again["scene"], first["scene"], "threads {threads}");
             assert_eq!(again["references"], first["references"]);
         }
+    }
+
+    #[test]
+    fn the_query_reads_the_properties_of_the_content_as_the_operation_query_does() {
+        // `o.name` of the issue: the request's `content` (stateless) and the session's content give the oracle's groups.
+        let name = "queryByWorkplaceProperty";
+        let mut request = open_request(name);
+        request["content"] = crate::lens_render::expected(name)["content"].clone();
+        let answer = call(request.clone());
+        assert_eq!(answer["ok"], json!(true), "{answer}");
+        assert_resolved_like_the_oracle(&answer, name);
+        let mut s = session();
+        let set = run(
+            &mut s,
+            json!({"op": "payload", "set": request["content"].clone()}),
+        );
+        assert_eq!(set["ok"], json!(true), "{set}");
+        let in_session = run(
+            &mut s,
+            json!({"op": "lens", "lens": request["lens"].clone()}),
+        );
+        assert_eq!(in_session["ok"], json!(true), "{in_session}");
+        assert_resolved_like_the_oracle(&in_session, name);
+        assert_eq!(in_session["scene"], answer["scene"]);
+        // Without the content the property is null: the group is refused, naming the column.
+        let e = call(open_request(name));
+        assert!(e["error"].as_str().unwrap().contains("group"), "{e}");
     }
 
     #[test]

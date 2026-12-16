@@ -43,7 +43,7 @@ pub fn query_response(v: &Value) -> Value {
 }
 
 /// The content a stateless request brings; it may not use the model's own keys, as a session's content may not.
-fn content_of(v: &Value) -> Result<Content, String> {
+pub(crate) fn content_of(v: &Value) -> Result<Content, String> {
     let table = |part: &str| -> Result<crate::content::Properties, String> {
         match v.get(part) {
             None | Some(Value::Null) => Ok(Default::default()),

@@ -1743,8 +1743,8 @@ export interface RowPage<R> {ok: true; hashVersion: 1; revision: number; content
  * `query:<text>`; or a node: that node is the group). A member in several rows has its first row (in the result order: the host
  * controls it with `ORDER BY`; without one, the query layer's deterministic order) as its primary place and the later rows as references.
  * A member without a row is in the group `none:<step>`. The query runs over the nodes the lens's `filter` keeps and the edges between
- * them, with the query layer's limits and without the content (the model fields of the nodes: `id`, `kind`, `label`, `weight`,
- * `parentId`). Needs the cargo feature `query` of the engine; a write query, a query over the limits, a syntax error, missing
+ * them, with the query layer's limits, over the model fields of the nodes and the properties of the content (a session's, or
+ * `content: {nodes, edges}` in a stateless `lens` request), as the operation `query` reads them. Needs the cargo feature `query` of the engine; a write query, a query over the limits, a syntax error, missing
  * columns, a `member` that is no node and a `group` that is neither a non-empty string nor a node are refused.
  */
 export interface LensQueryGroupingStep {by: 'query'; query: string}

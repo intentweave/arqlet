@@ -8825,6 +8825,504 @@
    }
   ]
  },
+ "queryByWorkplaceProperty": {
+  "collapse": {
+   "none:0": {
+    "closed": [
+     "none:0"
+    ],
+    "edges": [
+     {
+      "source": "none:0",
+      "target": "query:Acme",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme",
+      "target": "none:0",
+      "weight": 8
+     },
+     {
+      "source": "query:Acme",
+      "target": "query:Beta",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "none:0": 7
+    }
+   },
+   "query:Acme": {
+    "closed": [
+     "query:Acme"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "c1",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "query:Acme",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme",
+      "target": "none:0",
+      "weight": 8
+     },
+     {
+      "source": "query:Acme",
+      "target": "query:Beta",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Acme": 3
+    }
+   },
+   "query:Beta": {
+    "closed": [
+     "query:Beta"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "c1",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "query:Acme",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme",
+      "target": "none:0",
+      "weight": 8
+     },
+     {
+      "source": "query:Acme",
+      "target": "query:Beta",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Beta": 2
+    }
+   },
+   "query:Odd": {
+    "closed": [
+     "query:Odd"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "c1",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "query:Acme",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme",
+      "target": "none:0",
+      "weight": 8
+     },
+     {
+      "source": "query:Acme",
+      "target": "query:Beta",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Odd": 1
+    }
+   }
+  },
+  "collapseAll": {
+   "closed": [
+    "none:0",
+    "query:Acme",
+    "query:Beta",
+    "query:Odd"
+   ],
+   "edges": [
+    {
+     "source": "none:0",
+     "target": "query:Acme",
+     "weight": 1
+    },
+    {
+     "source": "query:Acme",
+     "target": "none:0",
+     "weight": 8
+    },
+    {
+     "source": "query:Acme",
+     "target": "query:Beta",
+     "weight": 1
+    },
+    {
+     "source": "query:Beta",
+     "target": "none:0",
+     "weight": 2
+    }
+   ],
+   "hiddenCount": {
+    "none:0": 7,
+    "query:Acme": 3,
+    "query:Beta": 2,
+    "query:Odd": 1
+   }
+  },
+  "collapseDepth": {},
+  "content": {
+   "nodes": {
+    "i1": {
+     "name": "Acme"
+    },
+    "i2": {
+     "name": "Beta"
+    },
+    "inst/3:b\\c": {
+     "name": "Odd"
+    }
+   }
+  },
+  "dropped": {
+   "edges": {
+    "unresolved": 2
+   },
+   "nodes": {}
+  },
+  "edges": [
+   {
+    "id": "w1",
+    "source": "p1",
+    "target": "i1"
+   },
+   {
+    "id": "w2",
+    "source": "p1",
+    "target": "i2"
+   },
+   {
+    "id": "w3",
+    "source": "p2",
+    "target": "i1"
+   },
+   {
+    "id": "w4",
+    "source": "p3",
+    "target": "i2"
+   },
+   {
+    "id": "x1",
+    "source": "p1",
+    "target": "a1"
+   },
+   {
+    "id": "x2",
+    "source": "p2",
+    "target": "a2"
+   },
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "w5",
+    "source": "p5",
+    "target": "i1"
+   },
+   {
+    "id": "w6",
+    "source": "p5",
+    "target": "inst/3:b\\c"
+   },
+   {
+    "id": "l1",
+    "source": "i1",
+    "target": "c1"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   },
+   {
+    "id": "y1",
+    "source": "p2",
+    "target": "i1"
+   }
+  ],
+  "groups": [
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Acme",
+    "label": "Acme",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Beta",
+    "label": "Beta",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Odd",
+    "label": "Odd",
+    "of": null,
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": "query",
+     "query": "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.name AS group ORDER BY p.id, o.id"
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "a1",
+   "a2",
+   "c1",
+   "i1",
+   "i2",
+   "inst/3:b\\c",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "i1",
+     "target": "c1",
+     "weight": 1
+    },
+    {
+     "source": "none:0",
+     "target": "query:Acme",
+     "weight": 1
+    },
+    {
+     "source": "p1",
+     "target": "p2",
+     "weight": 2
+    },
+    {
+     "source": "p2",
+     "target": "p1",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p3",
+     "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
+    },
+    {
+     "source": "query:Acme",
+     "target": "none:0",
+     "weight": 8
+    },
+    {
+     "source": "query:Acme",
+     "target": "query:Beta",
+     "weight": 1
+    },
+    {
+     "source": "query:Beta",
+     "target": "none:0",
+     "weight": 2
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "a1": [
+    "none:0"
+   ],
+   "a2": [
+    "none:0"
+   ],
+   "c1": [
+    "none:0"
+   ],
+   "i1": [
+    "none:0"
+   ],
+   "i2": [
+    "none:0"
+   ],
+   "inst/3:b\\c": [
+    "none:0"
+   ],
+   "p1": [
+    "query:Acme",
+    "query:Beta"
+   ],
+   "p2": [
+    "query:Acme"
+   ],
+   "p3": [
+    "query:Beta"
+   ],
+   "p4": [
+    "none:0"
+   ],
+   "p5": [
+    "query:Acme",
+    "query:Odd"
+   ]
+  },
+  "references": [
+   {
+    "group": "query:Beta",
+    "id": "ref:query\\:Beta:p1",
+    "of": "p1"
+   },
+   {
+    "group": "query:Odd",
+    "id": "ref:query\\:Odd:p5",
+    "of": "p5"
+   }
+  ]
+ },
  "queryThenKind": {
   "collapse": {
    "none:0": {

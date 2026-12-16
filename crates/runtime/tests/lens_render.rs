@@ -18,7 +18,7 @@ pub(crate) fn people() -> Value {
     serde_json::from_str(PEOPLE).unwrap()
 }
 
-fn expected(name: &str) -> Value {
+pub(crate) fn expected(name: &str) -> Value {
     let all: Value = serde_json::from_str(EXPECTED).unwrap();
     all[name].clone()
 }

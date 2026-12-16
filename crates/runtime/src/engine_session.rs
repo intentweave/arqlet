@@ -5828,7 +5828,11 @@ impl EngineSession {
             }
         }
         let def = crate::lens_render::lens_of(v, None)?;
-        let mut resolved = crate::lens_render::resolve(self.current()?.whole_graph(), &def)?;
+        let mut resolved = crate::lens_render::resolve_with(
+            self.current()?.whole_graph(),
+            &def,
+            Some(&self.content),
+        )?;
         resolved.threads = crate::lens_render::threads_of(v);
         let (carry, tolerance) = crate::lens_render::carry_of(v)?;
         let unchanged = self
