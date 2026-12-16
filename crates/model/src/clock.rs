@@ -39,6 +39,13 @@ pub struct Phases {
     /// Provisional (#880): a single pass that failed and was laid out again by the other pipeline: the time of the attempt,
     /// whose stage times are not kept.
     pub abandoned: f64,
+    /// Provisional (#880): the part of a layout after the layout proper (routes routed again, the choice of the routing
+    /// engine), without the phases it names itself.
+    pub reroute: f64,
+    /// Provisional (#880): the geometry check and the snapshot made of a placement and its routes.
+    pub assembly: f64,
+    /// Provisional (#880): the corridor-clearance gaps (`requiredClearance`), outside `routing`.
+    pub corridor_gaps: f64,
     /// Provisional (#880): an import's selection, structure and first projection, before its layout.
     pub prepare: f64,
     /// `elkLayout` (#152): translating the ELK graph and writing the result back, outside `layout`.
@@ -62,6 +69,9 @@ impl Phases {
             + self.exchange
             + self.finishing
             + self.abandoned
+            + self.reroute
+            + self.assembly
+            + self.corridor_gaps
             + self.prepare
             + self.elk_translation
             + self.refinement
@@ -86,6 +96,9 @@ static SPENT: Mutex<Phases> = Mutex::new(Phases {
     exchange: 0.,
     finishing: 0.,
     abandoned: 0.,
+    reroute: 0.,
+    assembly: 0.,
+    corridor_gaps: 0.,
     prepare: 0.,
     elk_translation: 0.,
     refinement: 0.,
@@ -123,12 +136,20 @@ pub fn add(phases: Phases) {
         spent.exchange += phases.exchange;
         spent.finishing += phases.finishing;
         spent.abandoned += phases.abandoned;
+        spent.reroute += phases.reroute;
+        spent.assembly += phases.assembly;
+        spent.corridor_gaps += phases.corridor_gaps;
         spent.prepare += phases.prepare;
         spent.elk_translation += phases.elk_translation;
         spent.refinement += phases.refinement;
         spent.batch_net += phases.batch_net;
         spent.batch_change += phases.batch_change;
     }
+}
+
+/// Provisional (#880): the time the phases added so far account for (`Phases::accounted`), to read a stretch's own phases.
+pub fn spent_accounted() -> f64 {
+    SPENT.lock().map(|spent| spent.accounted()).unwrap_or(0.)
 }
 
 /// The times added since the last `take`, and starts again from 0.

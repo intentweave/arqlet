@@ -99,15 +99,8 @@ fn phases_account_for_the_import_of_bus_networks() {
                 best["other"].as_f64().unwrap(),
             );
             assert!(total > 20., "too short to measure: {name}");
-            // Open (#880): after the bus speedups of #885, about 10 % (layered) and 25 % (octilinear) of an import of bus lines
-            // as nodes stay in no phase, inside the layout; the metro style and the organic strategy are within 5 %.
-            let allowed = if !lines && strategy != Some("organic") {
-                0.35
-            } else {
-                0.05
-            };
             assert!(
-                other <= allowed * total,
+                other <= 0.05 * total,
                 "unaccounted {other} of {total} ms: {name}"
             );
             assert!(best["buses"].as_f64().unwrap() > 0., "{name}");

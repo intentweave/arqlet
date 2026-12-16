@@ -107,6 +107,15 @@ pub(crate) type StageTimer = std::time::Instant;
 #[cfg(not(all(feature = "benchmark-timings", not(target_arch = "wasm32"))))]
 pub(crate) type StageTimer = Option<f64>;
 
+/// Provisional (phase timings, #880): a layout that was made and not kept (the other candidate, the first of two attempts):
+/// its time, in the `abandoned` phase, since its stage times are not kept with it.
+fn count_abandoned(nanos: u64) {
+    arqlet_model::clock::add(arqlet_model::clock::Phases {
+        abandoned: nanos as f64 / 1e6,
+        ..Default::default()
+    });
+}
+
 /// Provisional (phase timings, #880): adds the time since `started` to the `edgeStyles` phase.
 fn count_edge_styles(started: StageTimer) {
     arqlet_model::clock::add(arqlet_model::clock::Phases {
@@ -625,6 +634,7 @@ fn compute_finished(
             repair: ms(stages.repair_nanos),
             port_resolution: ms(stages.port_resolution_nanos),
             routing: ms(stages.routing_nanos),
+            corridor_gaps: ms(stages.corridor_gap_nanos),
             plan: ms(stages.abstract_completion.abstract_plan_nanos),
             channel_growth: ms(stages.abstract_completion.growth_nanos),
             construction: ms(stages.abstract_completion.construction_nanos),
@@ -1050,7 +1060,9 @@ fn compute_counted_forced_inner(
     options: &LayoutOptions,
     lines_only: bool,
 ) -> Result<(Snapshot, SearchCounters), String> {
+    let forced_started = stage_timer_start();
     let forced = compute_counted_body(graph, previous, dirty, options, lines_only)?;
+    let forced_nanos = elapsed_nanos(forced_started);
     // Provisional (`organicFallback`): the repair of a fresh layout used its whole budget with the stress it was given, so the
     // layout is made again with the scalable stress, which leaves little to repair (the drawing of the first attempt keeps
     // its conflicts). The answer says so, and keeps the option, so that its continuations place alike.
@@ -1063,6 +1075,7 @@ fn compute_counted_forced_inner(
             scalable_stress: true,
             ..options.clone()
         };
+        count_abandoned(forced_nanos);
         let (mut snapshot, stages) =
             compute_counted_body(graph, previous, dirty, &scaled, lines_only)?;
         snapshot.layout_diagnostics.push(
@@ -1087,12 +1100,16 @@ fn compute_counted_forced_inner(
         organic_forces: false,
         ..options.clone()
     };
+    let plain_started = stage_timer_start();
     let (mut plain, stages) = compute_counted_body(graph, previous, dirty, &without, lines_only)?;
+    let plain_nanos = elapsed_nanos(plain_started);
     if plain.geometry_issues.len() < forced.0.geometry_issues.len() {
         // The option stays in the snapshot: a later layout of it goes on as configured.
         plain.options.organic_forces = true;
+        count_abandoned(forced_nanos);
         return Ok((plain, stages));
     }
+    count_abandoned(plain_nanos);
     Ok(forced)
 }
 
@@ -1129,6 +1146,7 @@ fn compute_counted_body(
             SearchCounters,
             BTreeMap<String, Orientation>,
         )> = None;
+        let mut best_nanos = 0;
         for chosen in candidates {
             let fixed = with_chosen_directions(graph, &chosen);
             // The whole pipeline for each candidate, with every other option (region ports, reversed flows, …): before,
@@ -1137,12 +1155,18 @@ fn compute_counted_body(
                 directions_first: false,
                 ..options.clone()
             };
+            let candidate_started = stage_timer_start();
             let (mut snapshot, stages) =
                 compute_counted_body(&fixed, previous, dirty, &inner, false)?;
             snapshot.options.directions_first = true;
             let key = published_key(&snapshot)?;
+            let nanos = elapsed_nanos(candidate_started);
             if best.as_ref().is_none_or(|(b, ..)| key < *b) {
+                count_abandoned(best_nanos);
+                best_nanos = nanos;
                 best = Some((key, snapshot, stages, chosen));
+            } else {
+                count_abandoned(nanos);
             }
         }
         let (_, mut snapshot, stages, chosen) = best.expect("one candidate at least");
@@ -1168,8 +1192,11 @@ fn compute_counted_body(
             // the second puts each port at its node, in the order of the nodes. The better of the two by the published key
             // is kept: ports in the order of the nodes keep the inner legs straight and apart, ports in the order outside
             // cross less there.
+            let first_started = stage_timer_start();
             let (mut first, first_stages) =
                 compute_counted_composed(&split, earlier.as_ref(), dirty, &inner)?;
+            let first_nanos = elapsed_nanos(first_started);
+            let second_started = stage_timer_start();
             let placed = region_ports::with_ports(&split, &moved, &first);
             let (mut second, stages) =
                 compute_counted_composed(&placed, earlier.as_ref(), dirty, &inner)?;
@@ -1178,9 +1205,12 @@ fn compute_counted_body(
             for snapshot in [&mut first, &mut second] {
                 region_ports::join(snapshot, graph, &moved);
             }
+            let second_nanos = elapsed_nanos(second_started);
             return Ok(if published_key(&first)? < published_key(&second)? {
+                count_abandoned(second_nanos);
                 (first, first_stages)
             } else {
+                count_abandoned(first_nanos);
                 (second, stages)
             });
         }
@@ -1328,11 +1358,35 @@ fn compute_counted_inner(
     };
     organic::check_organic_areas(graph, options.sparse_stress, options.scalable_stress)?;
     let mut run = Run::new(&|| false);
-    let mut snapshot = uninterrupted(compute_mode(graph, previous, dirty, 0, options, &mut run))?;
+    let snapshot = uninterrupted(compute_mode(graph, previous, dirty, 0, options, &mut run))?;
     let stages = run.search.clone();
     // An edit that laid out and routed only part of the drawing must not leave it worse than it was. Routes that run into a node
     // are counted before and after. If the local result has more, the complete layout decides and is kept when it has fewer; a
     // step of a drag only reports it (a preview), because the step that ends the gesture decides.
+    let tail_started = stage_timer_start();
+    let tail_before = arqlet_model::clock::spent_accounted();
+    let tailed = compute_tail(graph, previous, options, lines_only, &run, snapshot, stages);
+    // Provisional (phase timings, #880): what follows the layout proper (the check against the earlier drawing, the routes
+    // routed again, the choice of the engine) is `reroute`, without what its own phases name.
+    arqlet_model::clock::add(arqlet_model::clock::Phases {
+        reroute: (elapsed_nanos(tail_started) as f64 / 1e6
+            - (arqlet_model::clock::spent_accounted() - tail_before))
+            .max(0.),
+        ..Default::default()
+    });
+    tailed
+}
+
+/// The part of `compute_counted_inner` after the layout proper.
+fn compute_tail(
+    graph: &Graph,
+    previous: Option<&Snapshot>,
+    options: &LayoutOptions,
+    lines_only: bool,
+    run: &Run,
+    mut snapshot: Snapshot,
+    stages: SearchCounters,
+) -> Result<(Snapshot, SearchCounters), String> {
     let used_local = run.search.routes_kept + run.search.routes_rerouted > 0;
     if let Some(earlier) = previous.filter(|_| used_local) {
         // Only edges the earlier drawing had are compared: the route of a new edge may be unresolved without the edit being worse.
@@ -5605,6 +5659,8 @@ fn compute_once(
     run: &mut Run,
 ) -> Result<Snapshot, Abort> {
     run.search.layout_passes += 1;
+    // Provisional (phase timings, #880): the setup of the pass up to its placement is part of the `assembly` phase.
+    let setup_started = stage_timer_start();
     let mut ordering = placement_order::Memo::default();
     ordering.pins = run.pins.clone();
     #[cfg(test)]
@@ -5782,6 +5838,10 @@ fn compute_once(
             });
     }
     let order_only = ordering.order_only;
+    arqlet_model::clock::add(arqlet_model::clock::Phases {
+        assembly: elapsed_nanos(setup_started) as f64 / 1e6,
+        ..Default::default()
+    });
     let placement_started = stage_timer_start();
     run.search.next_placement_pass_reason = Some(
         if order_only {
@@ -6380,6 +6440,7 @@ fn compute_once(
                 .search
                 .port_resolution_nanos
                 .saturating_add(elapsed_nanos(started));
+            let input_started = stage_timer_start();
             let mut input = placed_snapshot(
                 graph,
                 previous,
@@ -6413,6 +6474,10 @@ fn compute_once(
                 &run.plans,
             );
             input.resolved_ports = resolved;
+            arqlet_model::clock::add(arqlet_model::clock::Phases {
+                assembly: elapsed_nanos(input_started) as f64 / 1e6,
+                ..Default::default()
+            });
             // Provisional (`localToggle`, ADR 0037): a toggle continues the drawing; only the routes at the container and those
             // the push cut are built, the others are carried along. A drawing that cannot be continued this way is declined and
             // the runtime lays the view out as before.
@@ -7114,6 +7179,8 @@ fn compute_once(
             routes = route_result?;
         }
     }
+    // Provisional (phase timings, #880): the geometry check and the snapshot made of the placement are the `assembly` phase.
+    let assembly_started = stage_timer_start();
     let mut geometry_issues =
         arqlet_scene::validate_geometry(graph, &boxes, arqlet_scene::GeometryRules::default());
     geometry_issues.extend(repair_issues);
@@ -7129,6 +7196,10 @@ fn compute_once(
         changed,
         &run.plans,
     );
+    arqlet_model::clock::add(arqlet_model::clock::Phases {
+        assembly: elapsed_nanos(assembly_started) as f64 / 1e6,
+        ..Default::default()
+    });
     finish_routes(&mut snapshot, true);
     labels::decorate(&mut snapshot);
     Ok(snapshot)

@@ -7022,6 +7022,9 @@ pub fn timed(run: impl FnOnce() -> String) -> String {
                 "exchange": round(p.exchange),
                 "finishing": round(p.finishing),
                 "abandoned": round(p.abandoned),
+                "reroute": round(p.reroute),
+                "assembly": round(p.assembly),
+                "corridorGaps": round(p.corridor_gaps),
                 "prepare": round(p.prepare),
                 // Provisional (#880): what no phase accounts for, so the phases add up to `total`.
                 "other": round((total - p.accounted()).max(0.)),
