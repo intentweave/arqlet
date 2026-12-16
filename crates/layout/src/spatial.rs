@@ -100,6 +100,39 @@ impl SpatialHash {
         next
     }
 
+    /// Every candidate from index `start` on other than `exclude`, in ascending index: the sequence that repeated
+    /// `next_neighbor` calls from `start` give while the hash does not change, in one pass.
+    pub(crate) fn neighbors_from(
+        &self,
+        centre: (f64, f64),
+        start: usize,
+        exclude: usize,
+        result: &mut Vec<usize>,
+    ) {
+        result.clear();
+        let (cx, cy) = self.cell(centre);
+        let reach = self.cell_size + COORD_EPSILON;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                let cell = (cx.saturating_add(dx), cy.saturating_add(dy));
+                let Some(nodes) = self.buckets.get(&cell) else {
+                    continue;
+                };
+                let start_at = nodes.partition_point(|&index| index < start);
+                for &index in &nodes[start_at..] {
+                    let position = self.positions[index];
+                    if index != exclude
+                        && (position.0 - centre.0).abs() <= reach
+                        && (position.1 - centre.1).abs() <= reach
+                    {
+                        result.push(index);
+                    }
+                }
+            }
+        }
+        result.sort_unstable();
+    }
+
     /// Every candidate with an index above `after` whose centre is within one cell on each axis, in ascending index: the
     /// sequence that repeated `next_neighbor` calls from `after + 1` give while the hash does not change, in one pass.
     pub(crate) fn neighbors_after(
@@ -320,6 +353,19 @@ mod neighbors_after_tests {
             }
             hash.neighbors_after(points[i], i, &mut batch);
             assert_eq!(batch, one_by_one, "neighbours of {i}");
+        }
+        // From any start, leaving out any node: the sequence of `next_neighbor` as well.
+        for i in (0..points.len()).step_by(7) {
+            for start in [0, i / 2, i + 1] {
+                let mut one_by_one = Vec::new();
+                let mut next = start;
+                while let Some(j) = hash.next_neighbor(points[i], next, i) {
+                    one_by_one.push(j);
+                    next = j + 1;
+                }
+                hash.neighbors_from(points[i], start, i, &mut batch);
+                assert_eq!(batch, one_by_one, "neighbours of {i} from {start}");
+            }
         }
     }
 }

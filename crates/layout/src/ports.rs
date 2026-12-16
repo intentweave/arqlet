@@ -52,12 +52,16 @@ pub(crate) struct PortContext<'g> {
     /// The node indices of every edge's source and target, in the order of `edges` (`None` for an end outside the graph).
     edge_ends: Vec<[Option<usize>; 2]>,
     explicit: BTreeMap<&'g str, &'g Port>,
-    bindings: BTreeMap<&'g str, &'g EdgePorts>,
     shapes: BTreeMap<&'g str, NodeShape>,
+    /// The shape of every node by index, and the port binding of every edge by index (in the order of `edges`), so that a
+    /// port does not look them up by id.
+    node_shape: Vec<NodeShape>,
+    edge_binding: Vec<Option<&'g EdgePorts>>,
+    /// Whether an edge (in the order of `edges`) is a self-loop.
+    edge_loop: Vec<bool>,
     parents: BTreeMap<&'g str, Option<&'g str>>,
     edges: Vec<&'g Edge>,
     family: BTreeMap<(&'g str, &'g str), Vec<&'g str>>,
-    peers: BTreeMap<&'g str, (&'g str, &'g str)>,
     loop_indices: BTreeMap<&'g str, usize>,
     loop_counts: BTreeMap<&'g str, usize>,
     /// Experimental (plan section 4a, `layeredConstruction`): an automatic port of an edge that runs forward through areas
@@ -100,6 +104,8 @@ pub(crate) struct PortResolveScratch {
     /// Whether a node (by index) is one of the nodes asked for (`only`).
     selected: Vec<bool>,
     row_ports: Vec<(usize, String, String, PortSide, f64, String)>,
+    /// By resolved port: its edge (index into `edges`) and end (0 source, 1 target).
+    port_meta: Vec<(usize, usize)>,
 }
 
 impl PortResolveScratch {
@@ -118,12 +124,12 @@ impl<'g> PortContext<'g> {
             .map(|(index, id)| (*id, index))
             .collect();
         let explicit = graph.ports.iter().map(|p| (p.id.as_str(), p)).collect();
-        let bindings = graph
+        let bindings: BTreeMap<&str, &EdgePorts> = graph
             .edge_ports
             .iter()
             .map(|p| (p.edge_id.as_str(), p))
             .collect();
-        let shapes = graph
+        let shapes: BTreeMap<&str, NodeShape> = graph
             .nodes
             .iter()
             .map(|n| (n.id.as_str(), n.shape))
@@ -135,12 +141,22 @@ impl<'g> PortContext<'g> {
             .collect();
         let mut edges: Vec<_> = graph.edges.iter().filter(|e| e.target.is_some()).collect();
         edges.sort_by(|a, b| a.id.cmp(&b.id));
+        let node_shape: Vec<NodeShape> = node_ids
+            .iter()
+            .map(|id| shapes.get(id).copied().unwrap_or_default())
+            .collect();
+        let edge_loop: Vec<bool> = edges
+            .iter()
+            .map(|e| e.target.as_deref() == Some(e.source.as_str()))
+            .collect();
+        let edge_binding: Vec<Option<&EdgePorts>> = edges
+            .iter()
+            .map(|e| bindings.get(e.id.as_str()).copied())
+            .collect();
 
         let mut family: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
-        let mut peers = BTreeMap::new();
         for edge in &edges {
             let target = edge.target.as_deref().unwrap_or_default();
-            peers.insert(edge.id.as_str(), (edge.source.as_str(), target));
             if edge.source != target {
                 let key = if edge.source.as_str() < target {
                     (edge.source.as_str(), target)
@@ -224,12 +240,13 @@ impl<'g> PortContext<'g> {
             parent_index,
             edge_ends,
             explicit,
-            bindings,
             shapes,
+            node_shape,
+            edge_binding,
+            edge_loop,
             parents,
             edges,
             family,
-            peers,
             loop_indices,
             loop_counts,
             flow_sides: false,
@@ -460,14 +477,12 @@ impl<'g> PortContext<'g> {
     ) {
         let graph = self.graph;
         let explicit = &self.explicit;
-        let bindings = &self.bindings;
         let parents = &self.parents;
         let rects = &scratch.rects;
         let rect_for = |id: &str| &rects[self.node_index[id]];
         let shapes = &self.shapes;
         let edges = &self.edges;
         let family = &self.family;
-        let peers = &self.peers;
         let loop_indices = &self.loop_indices;
         // The sides of an edge's automatic ports, by the flow-side rule (when on) or the facing sides.
         let automatic_sides = |k: usize| -> (PortSide, PortSide) {
@@ -476,7 +491,7 @@ impl<'g> PortContext<'g> {
             let [a, b] = self.edge_ends[k];
             let src = a.map_or_else(|| rect_for(edge.source.as_str()), |i| &rects[i]);
             let dst = b.map_or_else(|| rect_for(edge.target.as_deref().unwrap()), |i| &rects[i]);
-            let self_loop = edge.source == edge.target.as_deref().unwrap();
+            let self_loop = self.edge_loop[k];
             let sides = self
                 .flow_sides
                 .then(|| {
@@ -621,8 +636,25 @@ impl<'g> PortContext<'g> {
         }
         // Row ports, with their node, row, side, the peer's height and the edge (see the ordering below).
         scratch.row_ports.clear();
+        scratch.port_meta.clear();
         let row_ports = &mut scratch.row_ports;
-        for (k, edge) in edges.iter().enumerate() {
+        let port_meta = &mut scratch.port_meta;
+        // The edges asked for, in the order of `edges`: those that end at a selected node, not all of them.
+        let asked: Vec<usize> = match only {
+            Some(nodes) => {
+                let mut asked: Vec<usize> = nodes
+                    .iter()
+                    .filter_map(|node| self.node_index.get(node))
+                    .flat_map(|&i| self.incident[i].iter().copied())
+                    .collect();
+                asked.sort_unstable();
+                asked.dedup();
+                asked
+            }
+            None => (0..edges.len()).collect(),
+        };
+        for k in asked {
+            let edge = edges[k];
             for (side_index, (endpoint, node)) in [
                 ("source", edge.source.as_str()),
                 ("target", edge.target.as_deref().unwrap()),
@@ -633,8 +665,8 @@ impl<'g> PortContext<'g> {
                 if only.is_some() && !self.edge_ends[k][side_index].is_some_and(|i| selected[i]) {
                     continue;
                 }
-                let configured = bindings
-                    .get(edge.id.as_str())
+                let binding = self.edge_binding[k];
+                let configured = binding
                     .and_then(|b| {
                         if endpoint == "source" {
                             b.source_port.as_deref()
@@ -644,8 +676,7 @@ impl<'g> PortContext<'g> {
                     })
                     .and_then(|id| explicit.get(id).copied());
                 // Provisional (#769): the member ports a lifted end stands for (set by the view, empty otherwise).
-                let stands_for = bindings
-                    .get(edge.id.as_str())
+                let stands_for = binding
                     .map(|b| {
                         if endpoint == "source" {
                             &b.source_stands_for
@@ -655,7 +686,7 @@ impl<'g> PortContext<'g> {
                     })
                     .cloned()
                     .unwrap_or_default();
-                let self_loop = edge.source == edge.target.as_deref().unwrap();
+                let self_loop = self.edge_loop[k];
                 let (source_side, target_side) = match loop_corner.get(edge.source.as_str()) {
                     Some(&corner) if self_loop => corner,
                     _ => automatic_sides(k),
@@ -669,8 +700,14 @@ impl<'g> PortContext<'g> {
                     });
                 // Automatic endpoints are distributed together per physical side below.
                 let offset = configured.map(|p| p.offset).unwrap_or(0.5);
-                let r = rect_for(node);
-                let shape = shapes.get(node).copied().unwrap_or_default();
+                // The end's node by index where the edge has it (every edge of the context does), else by id as before.
+                let end = self.edge_ends[k][side_index];
+                let r = end.map_or_else(|| rect_for(node), |i| &rects[i]);
+                let shape = end.map_or_else(
+                    || shapes.get(node).copied().unwrap_or_default(),
+                    |i| self.node_shape[i],
+                );
+                port_meta.push((k, side_index));
                 if shape == NodeShape::Circle {
                     // A circle port lies on the outline. An automatic port faces its peer; a configured side and offset
                     // map to the arc of that side (offset 0.5 is the middle of the side).
@@ -933,22 +970,29 @@ impl<'g> PortContext<'g> {
         // By node index and side: every side is placed on its own, so the order of the sides does not matter.
         let mut groups: BTreeMap<(usize, u8), Vec<usize>> = BTreeMap::new();
         // Circle ports keep their place on the outline; the rectangle sides below do not move them.
-        for (i, port) in result.iter().enumerate().filter(|(_, p)| {
+        let port_node = |i: usize| -> Option<usize> {
+            let (k, side_index) = port_meta[i];
+            self.edge_ends[k][side_index]
+        };
+        for (i, port) in result.iter().enumerate().filter(|(i, p)| {
             !p.explicit
-                && shapes.get(p.node_id.as_str()).copied().unwrap_or_default() != NodeShape::Circle
+                && port_node(*i).map_or_else(
+                    || shapes.get(p.node_id.as_str()).copied().unwrap_or_default(),
+                    |at| self.node_shape[at],
+                ) != NodeShape::Circle
         }) {
-            let node = self
-                .node_index
-                .get(port.node_id.as_str())
-                .copied()
-                .unwrap_or(usize::MAX);
+            let node = port_node(i).unwrap_or(usize::MAX);
             groups.entry((node, port.side as u8)).or_default().push(i);
         }
         // Ports on one side keep the order of their peers along that side, so that edges do not cross
         // at the node. Ties (same peer position) fall back to the edge id.
         let peer_key = |i: usize| -> f64 {
             let port = &result[i];
-            let (source, target) = peers[port.edge_id.as_str()];
+            let (k, side_index) = port_meta[i];
+            let (source, target) = (
+                edges[k].source.as_str(),
+                edges[k].target.as_deref().unwrap(),
+            );
             // Experimental (flow sides): a self-loop's port goes to the end of its side at the corner it shares with the
             // loop's other side, so that the loops of a node lie at that corner, nested, and other edges do not pass them.
             if self.flow_sides && source == target {
@@ -967,11 +1011,13 @@ impl<'g> PortContext<'g> {
             } else {
                 source
             };
-            let c = rect_for(other);
+            let c =
+                self.edge_ends[k][1 - side_index].map_or_else(|| rect_for(other), |at| &rects[at]);
             if placement == PortPlacement::Angular {
                 // Slope of the peer seen from the node centre, along the side: increasing slope moves the port down or
                 // right, which is the order of the directions around the node.
-                let own = rect_for(port.node_id.as_str());
+                let own =
+                    port_node(i).map_or_else(|| rect_for(port.node_id.as_str()), |at| &rects[at]);
                 let dx = (c.x + c.width / 2.) - (own.x + own.width / 2.);
                 let dy = (c.y + c.height / 2.) - (own.y + own.height / 2.);
                 return match port.side {
@@ -1077,8 +1123,9 @@ impl<'g> PortContext<'g> {
         }
         // Provisional (#771): a port of a triangle or polygon lies on the outline, where the line through its place on the
         // side of the box meets it first (the bounding box is only where the slots were counted).
-        for port in result.iter_mut() {
-            let Some(&at) = self.node_index.get(port.node_id.as_str()) else {
+        for (i, port) in result.iter_mut().enumerate() {
+            let (k, side_index) = port_meta[i];
+            let Some(at) = self.edge_ends[k][side_index] else {
                 continue;
             };
             let node = &self.graph.nodes[at];
