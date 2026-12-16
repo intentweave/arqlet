@@ -284,7 +284,8 @@ impl NativeEngine {
     /// libuv's pool has four threads by default and also serves the other calls: four slow reads in flight fill it, and a read
     /// that takes a millisecond then waits for one of them to finish (seconds). The read threads outnumber the cores
     /// (`ARQLET_READ_THREADS`, default `max(16, 4 * cores)`), so the system's scheduler gives a short read its share of the
-    /// cores while long reads run. The answers are the bytes of `sessionRun`; the loader (`packages/node`) sends only reads here.
+    /// cores while long reads run. A full-pass read (`query`, `exportRows`, `diffRows`; #788) waits for a slot when
+    /// `ARQLET_HEAVY_READS` of them run already (see `heavy_limit`) and one of them has run for less than a quarter of a second; the other reads are not held back. The answers are the bytes of `sessionRun`; the loader (`packages/node`) sends only reads here.
     #[napi]
     pub fn session_read(
         &self,
@@ -295,15 +296,19 @@ impl NativeEngine {
     ) {
         let store = Arc::clone(&self.store);
         let flag = cancel.map(|t| Arc::clone(&t.flag));
-        read_pool().submit(Box::new(move || {
-            let answer = guarded(|| {
-                let answer = arqlet_runtime::guard::run_cancellable(flag, || {
-                    store.run(u64::from(id), &request)
+        let heavy = is_heavy_read(&request);
+        read_pool().submit(
+            heavy,
+            Box::new(move || {
+                let answer = guarded(|| {
+                    let answer = arqlet_runtime::guard::run_cancellable(flag, || {
+                        store.run(u64::from(id), &request)
+                    });
+                    with_heap(&request, answer)
                 });
-                with_heap(&request, answer)
-            });
-            callback.call(Ok(fit(answer)), ThreadsafeFunctionCallMode::NonBlocking);
-        }));
+                callback.call(Ok(fit(answer)), ThreadsafeFunctionCallMode::NonBlocking);
+            }),
+        );
     }
 
     /// Runs a `columns` request, or an `overview` request with `columns: true` (`overview`), on session `id` and copies
@@ -453,6 +458,8 @@ struct ReadPool {
     state: std::sync::Mutex<ReadPoolState>,
     wake: std::sync::Condvar,
     limit: usize,
+    /// Provisional (#788): how many full-pass reads run at once.
+    heavy_limit: usize,
 }
 
 #[derive(Default)]
@@ -460,10 +467,109 @@ struct ReadPoolState {
     queue: std::collections::VecDeque<ReadJob>,
     threads: usize,
     idle: usize,
+    /// Full-pass reads over the cap, in the order sent; they take no thread while they wait.
+    heavy_queue: std::collections::VecDeque<ReadJob>,
+    /// The full-pass reads that run: an id and when each started.
+    heavy_running: Vec<(u64, std::time::Instant)>,
+    next_heavy: u64,
+    /// Whether a thread watches the waiting full-pass reads.
+    watching: bool,
 }
 
+/// Provisional (#788): a running full-pass read that has run this long no longer counts against the cap for a waiting one, so that
+/// a short read is never held for long behind slow ones (#553), and the cap only governs reads of the hundreds of milliseconds.
+const HEAVY_LONG: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl ReadPool {
-    fn submit(&'static self, job: ReadJob) {
+    /// `heavy` marks a full-pass read (#788): it runs when fewer than `heavy_limit` of them run, or when all that run have run
+    /// for `HEAVY_LONG` already (a short read must not wait for long ones: #553); else it waits (first come, first served) and
+    /// takes no thread meanwhile. A finishing one hands its place to the next waiting one on its own thread.
+    fn submit(&'static self, heavy: bool, job: ReadJob) {
+        if !heavy {
+            return self.enqueue(job);
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.heavy_queue.is_empty() || !self.heavy_free(&state) {
+            state.heavy_queue.push_back(job);
+            if !state.watching {
+                state.watching = true;
+                drop(state);
+                self.watch();
+            }
+            return;
+        }
+        let job = self.register(&mut state, job);
+        drop(state);
+        self.enqueue(job);
+    }
+
+    fn heavy_free(&self, state: &ReadPoolState) -> bool {
+        state.heavy_running.len() < self.heavy_limit
+            || state
+                .heavy_running
+                .iter()
+                .all(|(_, t)| t.elapsed() >= HEAVY_LONG)
+    }
+
+    /// Counts a full-pass read as running; the job it returns runs it and then the waiting ones that a place is free for.
+    fn register(&'static self, state: &mut ReadPoolState, job: ReadJob) -> ReadJob {
+        state.next_heavy += 1;
+        let mut id = state.next_heavy;
+        state.heavy_running.push((id, std::time::Instant::now()));
+        Box::new(move || {
+            let mut job = job;
+            loop {
+                job();
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.heavy_running.retain(|(i, _)| *i != id);
+                if state.heavy_running.len() >= self.heavy_limit {
+                    return;
+                }
+                let Some(next) = state.heavy_queue.pop_front() else {
+                    return;
+                };
+                state.next_heavy += 1;
+                id = state.next_heavy;
+                state.heavy_running.push((id, std::time::Instant::now()));
+                job = next;
+            }
+        })
+    }
+
+    /// Starts a thread that admits waiting full-pass reads once every running one is long, until none waits.
+    fn watch(&'static self) {
+        let started = std::thread::Builder::new()
+            .name("arqlet-read-watch".into())
+            .spawn(move || loop {
+                std::thread::sleep(HEAVY_LONG / 5);
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut admitted = Vec::new();
+                while !state.heavy_queue.is_empty() && self.heavy_free(&state) {
+                    let job = state.heavy_queue.pop_front().expect("not empty");
+                    admitted.push(self.register(&mut state, job));
+                }
+                if state.heavy_queue.is_empty() {
+                    state.watching = false;
+                }
+                let done = !state.watching;
+                drop(state);
+                for job in admitted {
+                    self.enqueue(job);
+                }
+                if done {
+                    return;
+                }
+            });
+        if started.is_err() {
+            // No watcher: the waiting reads wait for a finishing one (a place frees then).
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .watching = false;
+        }
+    }
+
+    fn enqueue(&'static self, job: ReadJob) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.queue.push_back(job);
         // An idle thread takes it; otherwise one more starts, up to the limit.
@@ -519,8 +625,50 @@ fn read_pool() -> &'static ReadPool {
             state: Default::default(),
             wake: std::sync::Condvar::new(),
             limit,
+            heavy_limit: heavy_limit(cores),
         }
     })
+}
+
+/// Provisional (#788): the full-pass reads are `query`, `exportRows` and `diffRows` (they scan the graph or its rows; `neighbourhood`,
+/// `details`, `find`, `trace` and a plain `content` stay short). Decided by the operation only: a `query` that is a short walk
+/// counts as one too.
+fn is_heavy_read(request: &str) -> bool {
+    matches!(
+        serde_json::from_str::<serde_json::Value>(request)
+            .ok()
+            .as_ref()
+            .and_then(|v| v.get("op"))
+            .and_then(|v| v.as_str()),
+        Some("query" | "exportRows" | "diffRows")
+    )
+}
+
+/// Provisional (#788): `ARQLET_HEAVY_READS`, else the performance cores (macOS: `hw.perflevel0.physicalcpu`), else half of the
+/// available parallelism; at least 1. More heavy reads than that at once ran slower than one after the other (the efficiency
+/// cores and the shared caches; `benchmarks/results/parallel-reads-20261215-idle.md`).
+fn heavy_limit(cores: usize) -> usize {
+    std::env::var("ARQLET_HEAVY_READS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .or_else(performance_cores)
+        .unwrap_or(cores / 2)
+        .max(1)
+}
+
+#[cfg(target_os = "macos")]
+fn performance_cores() -> Option<usize> {
+    let out = std::process::Command::new("sysctl")
+        .args(["-n", "hw.perflevel0.physicalcpu"])
+        .output()
+        .ok()?;
+    String::from_utf8(out.stdout).ok()?.trim().parse().ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn performance_cores() -> Option<usize> {
+    None
 }
 
 /// What a `ViewTask` does.
