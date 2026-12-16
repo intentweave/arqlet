@@ -1,0 +1,6 @@
+bar-100-layered 6931573889 0,70
+bar-100-octilinear 33494531215 2,84
+bar-100-organic 13091332484 2,17
+lines-100-layered 5131886181 0,54
+lines-100-octilinear 4424998837 0,38
+lines-100-organic 6417822130 0,63
