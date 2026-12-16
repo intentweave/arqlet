@@ -7462,6 +7462,2393 @@
    "strategy": "pack"
   }
  },
+ "queryByWorkplaceName": {
+  "collapse": {
+   "none:0": {
+    "closed": [
+     "none:0"
+    ],
+    "edges": [
+     {
+      "source": "none:0",
+      "target": "query:Acme Lab",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "none:0",
+      "weight": 8
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "query:Beta University",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta University",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "none:0": 7
+    }
+   },
+   "query:Acme Lab": {
+    "closed": [
+     "query:Acme Lab"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "c1",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "query:Acme Lab",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "none:0",
+      "weight": 8
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "query:Beta University",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta University",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Acme Lab": 3
+    }
+   },
+   "query:Beta University": {
+    "closed": [
+     "query:Beta University"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "c1",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "query:Acme Lab",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "none:0",
+      "weight": 8
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "query:Beta University",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta University",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Beta University": 2
+    }
+   },
+   "query:Odd Institute": {
+    "closed": [
+     "query:Odd Institute"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "c1",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "query:Acme Lab",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "none:0",
+      "weight": 8
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "query:Beta University",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta University",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Odd Institute": 1
+    }
+   }
+  },
+  "collapseAll": {
+   "closed": [
+    "none:0",
+    "query:Acme Lab",
+    "query:Beta University",
+    "query:Odd Institute"
+   ],
+   "edges": [
+    {
+     "source": "none:0",
+     "target": "query:Acme Lab",
+     "weight": 1
+    },
+    {
+     "source": "query:Acme Lab",
+     "target": "none:0",
+     "weight": 8
+    },
+    {
+     "source": "query:Acme Lab",
+     "target": "query:Beta University",
+     "weight": 1
+    },
+    {
+     "source": "query:Beta University",
+     "target": "none:0",
+     "weight": 2
+    }
+   ],
+   "hiddenCount": {
+    "none:0": 7,
+    "query:Acme Lab": 3,
+    "query:Beta University": 2,
+    "query:Odd Institute": 1
+   }
+  },
+  "collapseDepth": {},
+  "dropped": {
+   "edges": {
+    "unresolved": 2
+   },
+   "nodes": {}
+  },
+  "edges": [
+   {
+    "id": "w1",
+    "source": "p1",
+    "target": "i1"
+   },
+   {
+    "id": "w2",
+    "source": "p1",
+    "target": "i2"
+   },
+   {
+    "id": "w3",
+    "source": "p2",
+    "target": "i1"
+   },
+   {
+    "id": "w4",
+    "source": "p3",
+    "target": "i2"
+   },
+   {
+    "id": "x1",
+    "source": "p1",
+    "target": "a1"
+   },
+   {
+    "id": "x2",
+    "source": "p2",
+    "target": "a2"
+   },
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "w5",
+    "source": "p5",
+    "target": "i1"
+   },
+   {
+    "id": "w6",
+    "source": "p5",
+    "target": "inst/3:b\\c"
+   },
+   {
+    "id": "l1",
+    "source": "i1",
+    "target": "c1"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   },
+   {
+    "id": "y1",
+    "source": "p2",
+    "target": "i1"
+   }
+  ],
+  "groups": [
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Acme Lab",
+    "label": "Acme Lab",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Beta University",
+    "label": "Beta University",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Odd Institute",
+    "label": "Odd Institute",
+    "of": null,
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": "query",
+     "query": "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.label AS group ORDER BY p.id, o.id"
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "a1",
+   "a2",
+   "c1",
+   "i1",
+   "i2",
+   "inst/3:b\\c",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "i1",
+     "target": "c1",
+     "weight": 1
+    },
+    {
+     "source": "none:0",
+     "target": "query:Acme Lab",
+     "weight": 1
+    },
+    {
+     "source": "p1",
+     "target": "p2",
+     "weight": 2
+    },
+    {
+     "source": "p2",
+     "target": "p1",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p3",
+     "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
+    },
+    {
+     "source": "query:Acme Lab",
+     "target": "none:0",
+     "weight": 8
+    },
+    {
+     "source": "query:Acme Lab",
+     "target": "query:Beta University",
+     "weight": 1
+    },
+    {
+     "source": "query:Beta University",
+     "target": "none:0",
+     "weight": 2
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "a1": [
+    "none:0"
+   ],
+   "a2": [
+    "none:0"
+   ],
+   "c1": [
+    "none:0"
+   ],
+   "i1": [
+    "none:0"
+   ],
+   "i2": [
+    "none:0"
+   ],
+   "inst/3:b\\c": [
+    "none:0"
+   ],
+   "p1": [
+    "query:Acme Lab",
+    "query:Beta University"
+   ],
+   "p2": [
+    "query:Acme Lab"
+   ],
+   "p3": [
+    "query:Beta University"
+   ],
+   "p4": [
+    "none:0"
+   ],
+   "p5": [
+    "query:Acme Lab",
+    "query:Odd Institute"
+   ]
+  },
+  "references": [
+   {
+    "group": "query:Beta University",
+    "id": "ref:query\\:Beta University:p1",
+    "of": "p1"
+   },
+   {
+    "group": "query:Odd Institute",
+    "id": "ref:query\\:Odd Institute:p5",
+    "of": "p5"
+   }
+  ]
+ },
+ "queryByWorkplaceNameDesc": {
+  "collapse": {
+   "none:0": {
+    "closed": [
+     "none:0"
+    ],
+    "edges": [
+     {
+      "source": "none:0",
+      "target": "query:Beta University",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "none:0",
+      "weight": 3
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "query:Beta University",
+      "weight": 2
+     },
+     {
+      "source": "query:Beta University",
+      "target": "none:0",
+      "weight": 5
+     },
+     {
+      "source": "query:Beta University",
+      "target": "query:Acme Lab",
+      "weight": 2
+     },
+     {
+      "source": "query:Odd Institute",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "none:0": 7
+    }
+   },
+   "query:Acme Lab": {
+    "closed": [
+     "query:Acme Lab"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "c1",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "query:Beta University",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "none:0",
+      "weight": 3
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "query:Beta University",
+      "weight": 2
+     },
+     {
+      "source": "query:Beta University",
+      "target": "none:0",
+      "weight": 5
+     },
+     {
+      "source": "query:Beta University",
+      "target": "query:Acme Lab",
+      "weight": 2
+     },
+     {
+      "source": "query:Odd Institute",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Acme Lab": 3
+    }
+   },
+   "query:Beta University": {
+    "closed": [
+     "query:Beta University"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "c1",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "query:Beta University",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "none:0",
+      "weight": 3
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "query:Beta University",
+      "weight": 2
+     },
+     {
+      "source": "query:Beta University",
+      "target": "none:0",
+      "weight": 5
+     },
+     {
+      "source": "query:Beta University",
+      "target": "query:Acme Lab",
+      "weight": 2
+     },
+     {
+      "source": "query:Odd Institute",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Beta University": 2
+    }
+   },
+   "query:Odd Institute": {
+    "closed": [
+     "query:Odd Institute"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "c1",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "query:Beta University",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "none:0",
+      "weight": 3
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "query:Beta University",
+      "weight": 2
+     },
+     {
+      "source": "query:Beta University",
+      "target": "none:0",
+      "weight": 5
+     },
+     {
+      "source": "query:Beta University",
+      "target": "query:Acme Lab",
+      "weight": 2
+     },
+     {
+      "source": "query:Odd Institute",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Odd Institute": 1
+    }
+   }
+  },
+  "collapseAll": {
+   "closed": [
+    "none:0",
+    "query:Acme Lab",
+    "query:Beta University",
+    "query:Odd Institute"
+   ],
+   "edges": [
+    {
+     "source": "none:0",
+     "target": "query:Beta University",
+     "weight": 1
+    },
+    {
+     "source": "query:Acme Lab",
+     "target": "none:0",
+     "weight": 3
+    },
+    {
+     "source": "query:Acme Lab",
+     "target": "query:Beta University",
+     "weight": 2
+    },
+    {
+     "source": "query:Beta University",
+     "target": "none:0",
+     "weight": 5
+    },
+    {
+     "source": "query:Beta University",
+     "target": "query:Acme Lab",
+     "weight": 2
+    },
+    {
+     "source": "query:Odd Institute",
+     "target": "none:0",
+     "weight": 2
+    }
+   ],
+   "hiddenCount": {
+    "none:0": 7,
+    "query:Acme Lab": 3,
+    "query:Beta University": 2,
+    "query:Odd Institute": 1
+   }
+  },
+  "collapseDepth": {},
+  "dropped": {
+   "edges": {
+    "unresolved": 2
+   },
+   "nodes": {}
+  },
+  "edges": [
+   {
+    "id": "w1",
+    "source": "p1",
+    "target": "i1"
+   },
+   {
+    "id": "w2",
+    "source": "p1",
+    "target": "i2"
+   },
+   {
+    "id": "w3",
+    "source": "p2",
+    "target": "i1"
+   },
+   {
+    "id": "w4",
+    "source": "p3",
+    "target": "i2"
+   },
+   {
+    "id": "x1",
+    "source": "p1",
+    "target": "a1"
+   },
+   {
+    "id": "x2",
+    "source": "p2",
+    "target": "a2"
+   },
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "w5",
+    "source": "p5",
+    "target": "i1"
+   },
+   {
+    "id": "w6",
+    "source": "p5",
+    "target": "inst/3:b\\c"
+   },
+   {
+    "id": "l1",
+    "source": "i1",
+    "target": "c1"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   },
+   {
+    "id": "y1",
+    "source": "p2",
+    "target": "i1"
+   }
+  ],
+  "groups": [
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Acme Lab",
+    "label": "Acme Lab",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Beta University",
+    "label": "Beta University",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Odd Institute",
+    "label": "Odd Institute",
+    "of": null,
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": "query",
+     "query": "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.label AS group ORDER BY p.id, o.id DESC"
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "a1",
+   "a2",
+   "c1",
+   "i1",
+   "i2",
+   "inst/3:b\\c",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "i1",
+     "target": "c1",
+     "weight": 1
+    },
+    {
+     "source": "none:0",
+     "target": "query:Beta University",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p3",
+     "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
+    },
+    {
+     "source": "query:Acme Lab",
+     "target": "none:0",
+     "weight": 3
+    },
+    {
+     "source": "query:Acme Lab",
+     "target": "query:Beta University",
+     "weight": 2
+    },
+    {
+     "source": "query:Beta University",
+     "target": "none:0",
+     "weight": 5
+    },
+    {
+     "source": "query:Beta University",
+     "target": "query:Acme Lab",
+     "weight": 2
+    },
+    {
+     "source": "query:Odd Institute",
+     "target": "none:0",
+     "weight": 2
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "a1": [
+    "none:0"
+   ],
+   "a2": [
+    "none:0"
+   ],
+   "c1": [
+    "none:0"
+   ],
+   "i1": [
+    "none:0"
+   ],
+   "i2": [
+    "none:0"
+   ],
+   "inst/3:b\\c": [
+    "none:0"
+   ],
+   "p1": [
+    "query:Beta University",
+    "query:Acme Lab"
+   ],
+   "p2": [
+    "query:Acme Lab"
+   ],
+   "p3": [
+    "query:Beta University"
+   ],
+   "p4": [
+    "none:0"
+   ],
+   "p5": [
+    "query:Odd Institute",
+    "query:Acme Lab"
+   ]
+  },
+  "references": [
+   {
+    "group": "query:Acme Lab",
+    "id": "ref:query\\:Acme Lab:p1",
+    "of": "p1"
+   },
+   {
+    "group": "query:Acme Lab",
+    "id": "ref:query\\:Acme Lab:p5",
+    "of": "p5"
+   }
+  ]
+ },
+ "queryByWorkplaceNode": {
+  "collapse": {
+   "i1": {
+    "closed": [
+     "i1"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "i1": 3
+    }
+   },
+   "i2": {
+    "closed": [
+     "i2"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "i2": 2
+    }
+   },
+   "inst/3:b\\c": {
+    "closed": [
+     "inst/3:b\\c"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "inst/3:b\\c": 1
+    }
+   },
+   "none:0": {
+    "closed": [
+     "none:0"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "i2",
+      "weight": 1
+     },
+     {
+      "source": "i2",
+      "target": "none:0",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "i1",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     }
+    ],
+    "hiddenCount": {
+     "none:0": 2
+    }
+   }
+  },
+  "collapseAll": {
+   "closed": [
+    "i1",
+    "i2",
+    "inst/3:b\\c",
+    "none:0"
+   ],
+   "edges": [
+    {
+     "source": "i1",
+     "target": "i2",
+     "weight": 1
+    },
+    {
+     "source": "i2",
+     "target": "none:0",
+     "weight": 1
+    },
+    {
+     "source": "none:0",
+     "target": "i1",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {
+    "i1": 3,
+    "i2": 2,
+    "inst/3:b\\c": 1,
+    "none:0": 2
+   }
+  },
+  "collapseDepth": {},
+  "dropped": {
+   "edges": {
+    "an end is not a member": 10,
+    "unresolved": 2
+   },
+   "nodes": {
+    "filtered": 2
+   }
+  },
+  "edges": [
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   }
+  ],
+  "groups": [
+   {
+    "id": "i1",
+    "label": "Acme Lab",
+    "of": "i1",
+    "parent": null
+   },
+   {
+    "id": "i2",
+    "label": "Beta University",
+    "of": "i2",
+    "parent": null
+   },
+   {
+    "id": "inst/3:b\\c",
+    "label": "Odd Institute",
+    "of": "inst/3:b\\c",
+    "parent": null
+   },
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodeKinds": [
+     "award"
+    ]
+   },
+   "grouping": [
+    {
+     "by": "query",
+     "query": "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o AS group ORDER BY p.id, o.id"
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "c1",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "i1",
+     "target": "i2",
+     "weight": 1
+    },
+    {
+     "source": "i2",
+     "target": "none:0",
+     "weight": 1
+    },
+    {
+     "source": "none:0",
+     "target": "i1",
+     "weight": 1
+    },
+    {
+     "source": "p1",
+     "target": "p2",
+     "weight": 2
+    },
+    {
+     "source": "p2",
+     "target": "p1",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p3",
+     "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "c1": [
+    "none:0"
+   ],
+   "p1": [
+    "i1",
+    "i2"
+   ],
+   "p2": [
+    "i1"
+   ],
+   "p3": [
+    "i2"
+   ],
+   "p4": [
+    "none:0"
+   ],
+   "p5": [
+    "i1",
+    "inst/3:b\\c"
+   ]
+  },
+  "references": [
+   {
+    "group": "i2",
+    "id": "ref:i2:p1",
+    "of": "p1"
+   },
+   {
+    "group": "inst/3:b\\c",
+    "id": "ref:inst/3\\:b\\\\c:p5",
+    "of": "p5"
+   }
+  ]
+ },
+ "queryByWorkplaceProperty": {
+  "collapse": {
+   "none:0": {
+    "closed": [
+     "none:0"
+    ],
+    "edges": [
+     {
+      "source": "none:0",
+      "target": "query:Acme",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme",
+      "target": "none:0",
+      "weight": 8
+     },
+     {
+      "source": "query:Acme",
+      "target": "query:Beta",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "none:0": 7
+    }
+   },
+   "query:Acme": {
+    "closed": [
+     "query:Acme"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "c1",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "query:Acme",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme",
+      "target": "none:0",
+      "weight": 8
+     },
+     {
+      "source": "query:Acme",
+      "target": "query:Beta",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Acme": 3
+    }
+   },
+   "query:Beta": {
+    "closed": [
+     "query:Beta"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "c1",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "query:Acme",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme",
+      "target": "none:0",
+      "weight": 8
+     },
+     {
+      "source": "query:Acme",
+      "target": "query:Beta",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Beta": 2
+    }
+   },
+   "query:Odd": {
+    "closed": [
+     "query:Odd"
+    ],
+    "edges": [
+     {
+      "source": "i1",
+      "target": "c1",
+      "weight": 1
+     },
+     {
+      "source": "none:0",
+      "target": "query:Acme",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme",
+      "target": "none:0",
+      "weight": 8
+     },
+     {
+      "source": "query:Acme",
+      "target": "query:Beta",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Odd": 1
+    }
+   }
+  },
+  "collapseAll": {
+   "closed": [
+    "none:0",
+    "query:Acme",
+    "query:Beta",
+    "query:Odd"
+   ],
+   "edges": [
+    {
+     "source": "none:0",
+     "target": "query:Acme",
+     "weight": 1
+    },
+    {
+     "source": "query:Acme",
+     "target": "none:0",
+     "weight": 8
+    },
+    {
+     "source": "query:Acme",
+     "target": "query:Beta",
+     "weight": 1
+    },
+    {
+     "source": "query:Beta",
+     "target": "none:0",
+     "weight": 2
+    }
+   ],
+   "hiddenCount": {
+    "none:0": 7,
+    "query:Acme": 3,
+    "query:Beta": 2,
+    "query:Odd": 1
+   }
+  },
+  "collapseDepth": {},
+  "content": {
+   "nodes": {
+    "i1": {
+     "name": "Acme"
+    },
+    "i2": {
+     "name": "Beta"
+    },
+    "inst/3:b\\c": {
+     "name": "Odd"
+    }
+   }
+  },
+  "dropped": {
+   "edges": {
+    "unresolved": 2
+   },
+   "nodes": {}
+  },
+  "edges": [
+   {
+    "id": "w1",
+    "source": "p1",
+    "target": "i1"
+   },
+   {
+    "id": "w2",
+    "source": "p1",
+    "target": "i2"
+   },
+   {
+    "id": "w3",
+    "source": "p2",
+    "target": "i1"
+   },
+   {
+    "id": "w4",
+    "source": "p3",
+    "target": "i2"
+   },
+   {
+    "id": "x1",
+    "source": "p1",
+    "target": "a1"
+   },
+   {
+    "id": "x2",
+    "source": "p2",
+    "target": "a2"
+   },
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "w5",
+    "source": "p5",
+    "target": "i1"
+   },
+   {
+    "id": "w6",
+    "source": "p5",
+    "target": "inst/3:b\\c"
+   },
+   {
+    "id": "l1",
+    "source": "i1",
+    "target": "c1"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   },
+   {
+    "id": "y1",
+    "source": "p2",
+    "target": "i1"
+   }
+  ],
+  "groups": [
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Acme",
+    "label": "Acme",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Beta",
+    "label": "Beta",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Odd",
+    "label": "Odd",
+    "of": null,
+    "parent": null
+   }
+  ],
+  "lens": {
+   "grouping": [
+    {
+     "by": "query",
+     "query": "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.name AS group ORDER BY p.id, o.id"
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "a1",
+   "a2",
+   "c1",
+   "i1",
+   "i2",
+   "inst/3:b\\c",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "i1",
+     "target": "c1",
+     "weight": 1
+    },
+    {
+     "source": "none:0",
+     "target": "query:Acme",
+     "weight": 1
+    },
+    {
+     "source": "p1",
+     "target": "p2",
+     "weight": 2
+    },
+    {
+     "source": "p2",
+     "target": "p1",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p3",
+     "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
+    },
+    {
+     "source": "query:Acme",
+     "target": "none:0",
+     "weight": 8
+    },
+    {
+     "source": "query:Acme",
+     "target": "query:Beta",
+     "weight": 1
+    },
+    {
+     "source": "query:Beta",
+     "target": "none:0",
+     "weight": 2
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "a1": [
+    "none:0"
+   ],
+   "a2": [
+    "none:0"
+   ],
+   "c1": [
+    "none:0"
+   ],
+   "i1": [
+    "none:0"
+   ],
+   "i2": [
+    "none:0"
+   ],
+   "inst/3:b\\c": [
+    "none:0"
+   ],
+   "p1": [
+    "query:Acme",
+    "query:Beta"
+   ],
+   "p2": [
+    "query:Acme"
+   ],
+   "p3": [
+    "query:Beta"
+   ],
+   "p4": [
+    "none:0"
+   ],
+   "p5": [
+    "query:Acme",
+    "query:Odd"
+   ]
+  },
+  "references": [
+   {
+    "group": "query:Beta",
+    "id": "ref:query\\:Beta:p1",
+    "of": "p1"
+   },
+   {
+    "group": "query:Odd",
+    "id": "ref:query\\:Odd:p5",
+    "of": "p5"
+   }
+  ]
+ },
+ "queryThenKind": {
+  "collapse": {
+   "none:0": {
+    "closed": [
+     "none:0"
+    ],
+    "edges": [
+     {
+      "source": "none:0",
+      "target": "query:Acme Lab",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "none:0",
+      "weight": 6
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "query:Beta University",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta University",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "none:0": 3
+    }
+   },
+   "query:Acme Lab": {
+    "closed": [
+     "query:Acme Lab"
+    ],
+    "edges": [
+     {
+      "source": "none:0",
+      "target": "query:Acme Lab",
+      "weight": 1
+     },
+     {
+      "source": "none:0/kind:institution",
+      "target": "none:0/kind:city",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "none:0",
+      "weight": 6
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "query:Beta University",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta University",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Acme Lab": 1
+    }
+   },
+   "query:Beta University": {
+    "closed": [
+     "query:Beta University"
+    ],
+    "edges": [
+     {
+      "source": "none:0",
+      "target": "query:Acme Lab",
+      "weight": 1
+     },
+     {
+      "source": "none:0/kind:institution",
+      "target": "none:0/kind:city",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "none:0",
+      "weight": 6
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "query:Beta University",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta University",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Beta University": 1
+    }
+   },
+   "query:Odd Institute": {
+    "closed": [
+     "query:Odd Institute"
+    ],
+    "edges": [
+     {
+      "source": "none:0",
+      "target": "query:Acme Lab",
+      "weight": 1
+     },
+     {
+      "source": "none:0/kind:institution",
+      "target": "none:0/kind:city",
+      "weight": 1
+     },
+     {
+      "source": "p1",
+      "target": "p2",
+      "weight": 2
+     },
+     {
+      "source": "p2",
+      "target": "p1",
+      "weight": 1
+     },
+     {
+      "source": "p3",
+      "target": "p3",
+      "weight": 1
+     },
+     {
+      "source": "p4",
+      "target": "p4",
+      "weight": 1
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "none:0",
+      "weight": 6
+     },
+     {
+      "source": "query:Acme Lab",
+      "target": "query:Beta University",
+      "weight": 1
+     },
+     {
+      "source": "query:Beta University",
+      "target": "none:0",
+      "weight": 2
+     }
+    ],
+    "hiddenCount": {
+     "query:Odd Institute": 1
+    }
+   }
+  },
+  "collapseAll": {
+   "closed": [
+    "none:0",
+    "none:0/kind:city",
+    "none:0/kind:institution",
+    "none:0/kind:person",
+    "query:Acme Lab",
+    "query:Acme Lab/kind:person",
+    "query:Beta University",
+    "query:Beta University/kind:person",
+    "query:Odd Institute",
+    "query:Odd Institute/kind:person"
+   ],
+   "edges": [
+    {
+     "source": "none:0",
+     "target": "query:Acme Lab",
+     "weight": 1
+    },
+    {
+     "source": "query:Acme Lab",
+     "target": "none:0",
+     "weight": 6
+    },
+    {
+     "source": "query:Acme Lab",
+     "target": "query:Beta University",
+     "weight": 1
+    },
+    {
+     "source": "query:Beta University",
+     "target": "none:0",
+     "weight": 2
+    }
+   ],
+   "hiddenCount": {
+    "none:0": 3,
+    "none:0/kind:city": 1,
+    "none:0/kind:institution": 3,
+    "none:0/kind:person": 1,
+    "query:Acme Lab": 1,
+    "query:Acme Lab/kind:person": 3,
+    "query:Beta University": 1,
+    "query:Beta University/kind:person": 2,
+    "query:Odd Institute": 1,
+    "query:Odd Institute/kind:person": 1
+   }
+  },
+  "collapseDepth": {},
+  "dropped": {
+   "edges": {
+    "an end is not a member": 2,
+    "unresolved": 2
+   },
+   "nodes": {
+    "filtered": 2
+   }
+  },
+  "edges": [
+   {
+    "id": "w1",
+    "source": "p1",
+    "target": "i1"
+   },
+   {
+    "id": "w2",
+    "source": "p1",
+    "target": "i2"
+   },
+   {
+    "id": "w3",
+    "source": "p2",
+    "target": "i1"
+   },
+   {
+    "id": "w4",
+    "source": "p3",
+    "target": "i2"
+   },
+   {
+    "id": "k1",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k2",
+    "source": "p2",
+    "target": "p1"
+   },
+   {
+    "id": "k3",
+    "source": "p1",
+    "target": "p2"
+   },
+   {
+    "id": "k4",
+    "source": "p3",
+    "target": "p3"
+   },
+   {
+    "id": "k5",
+    "source": "p3",
+    "target": "p4"
+   },
+   {
+    "id": "k6",
+    "source": "p4",
+    "target": "p1"
+   },
+   {
+    "id": "k7",
+    "source": "p2",
+    "target": "p3"
+   },
+   {
+    "id": "w5",
+    "source": "p5",
+    "target": "i1"
+   },
+   {
+    "id": "w6",
+    "source": "p5",
+    "target": "inst/3:b\\c"
+   },
+   {
+    "id": "l1",
+    "source": "i1",
+    "target": "c1"
+   },
+   {
+    "id": "m1",
+    "source": "p4",
+    "target": "p4"
+   },
+   {
+    "id": "y1",
+    "source": "p2",
+    "target": "i1"
+   }
+  ],
+  "groups": [
+   {
+    "id": "none:0",
+    "label": "No group",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "none:0/kind:city",
+    "label": "city",
+    "of": null,
+    "parent": "none:0"
+   },
+   {
+    "id": "none:0/kind:institution",
+    "label": "institution",
+    "of": null,
+    "parent": "none:0"
+   },
+   {
+    "id": "none:0/kind:person",
+    "label": "person",
+    "of": null,
+    "parent": "none:0"
+   },
+   {
+    "id": "query:Acme Lab",
+    "label": "Acme Lab",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Acme Lab/kind:person",
+    "label": "person",
+    "of": null,
+    "parent": "query:Acme Lab"
+   },
+   {
+    "id": "query:Beta University",
+    "label": "Beta University",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Beta University/kind:person",
+    "label": "person",
+    "of": null,
+    "parent": "query:Beta University"
+   },
+   {
+    "id": "query:Odd Institute",
+    "label": "Odd Institute",
+    "of": null,
+    "parent": null
+   },
+   {
+    "id": "query:Odd Institute/kind:person",
+    "label": "person",
+    "of": null,
+    "parent": "query:Odd Institute"
+   }
+  ],
+  "lens": {
+   "filter": {
+    "nodeKinds": [
+     "award"
+    ]
+   },
+   "grouping": [
+    {
+     "by": "query",
+     "query": "MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.label AS group ORDER BY p.id, o.id"
+    },
+    {
+     "by": "kind"
+    }
+   ],
+   "render": {
+    "as": "containers",
+    "strategy": "layered"
+   }
+  },
+  "members": [
+   "c1",
+   "i1",
+   "i2",
+   "inst/3:b\\c",
+   "p1",
+   "p2",
+   "p3",
+   "p4",
+   "p5"
+  ],
+  "open": {
+   "closed": [],
+   "edges": [
+    {
+     "source": "none:0",
+     "target": "query:Acme Lab",
+     "weight": 1
+    },
+    {
+     "source": "none:0/kind:institution",
+     "target": "none:0/kind:city",
+     "weight": 1
+    },
+    {
+     "source": "p1",
+     "target": "p2",
+     "weight": 2
+    },
+    {
+     "source": "p2",
+     "target": "p1",
+     "weight": 1
+    },
+    {
+     "source": "p3",
+     "target": "p3",
+     "weight": 1
+    },
+    {
+     "source": "p4",
+     "target": "p4",
+     "weight": 1
+    },
+    {
+     "source": "query:Acme Lab",
+     "target": "none:0",
+     "weight": 6
+    },
+    {
+     "source": "query:Acme Lab",
+     "target": "query:Beta University",
+     "weight": 1
+    },
+    {
+     "source": "query:Beta University",
+     "target": "none:0",
+     "weight": 2
+    }
+   ],
+   "hiddenCount": {}
+  },
+  "places": {
+   "c1": [
+    "none:0/kind:city"
+   ],
+   "i1": [
+    "none:0/kind:institution"
+   ],
+   "i2": [
+    "none:0/kind:institution"
+   ],
+   "inst/3:b\\c": [
+    "none:0/kind:institution"
+   ],
+   "p1": [
+    "query:Acme Lab/kind:person",
+    "query:Beta University/kind:person"
+   ],
+   "p2": [
+    "query:Acme Lab/kind:person"
+   ],
+   "p3": [
+    "query:Beta University/kind:person"
+   ],
+   "p4": [
+    "none:0/kind:person"
+   ],
+   "p5": [
+    "query:Acme Lab/kind:person",
+    "query:Odd Institute/kind:person"
+   ]
+  },
+  "references": [
+   {
+    "group": "query:Beta University/kind:person",
+    "id": "ref:query\\:Beta University/kind\\:person:p1",
+    "of": "p1"
+   },
+   {
+    "group": "query:Odd Institute/kind:person",
+    "id": "ref:query\\:Odd Institute/kind\\:person:p5",
+    "of": "p5"
+   }
+  ]
+ },
  "selfRelation": {
   "collapse": {
    "none:0": {

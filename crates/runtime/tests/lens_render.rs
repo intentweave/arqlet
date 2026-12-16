@@ -14,24 +14,24 @@ use std::collections::{BTreeMap, BTreeSet};
 const PEOPLE: &str = include_str!("../../../examples/lens/people.json");
 const EXPECTED: &str = include_str!("../../../examples/lens/expected.json");
 
-fn people() -> Value {
+pub(crate) fn people() -> Value {
     serde_json::from_str(PEOPLE).unwrap()
 }
 
-fn expected(name: &str) -> Value {
+pub(crate) fn expected(name: &str) -> Value {
     let all: Value = serde_json::from_str(EXPECTED).unwrap();
     all[name].clone()
 }
 
-fn call(request: Value) -> Value {
+pub(crate) fn call(request: Value) -> Value {
     serde_json::from_str(&dispatch(&request.to_string())).unwrap()
 }
 
-fn open_request(name: &str) -> Value {
+pub(crate) fn open_request(name: &str) -> Value {
     json!({"op": "lens", "graph": people(), "lens": expected(name)["lens"].clone()})
 }
 
-fn open(name: &str) -> Value {
+pub(crate) fn open(name: &str) -> Value {
     let answer = call(open_request(name));
     assert_eq!(answer["ok"], json!(true), "{name}: {answer}");
     answer
@@ -44,7 +44,7 @@ fn ids(values: &[Value], key: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn nodes(answer: &Value) -> &Vec<Value> {
+pub(crate) fn nodes(answer: &Value) -> &Vec<Value> {
     answer["scene"]["nodes"].as_array().unwrap()
 }
 
@@ -98,7 +98,7 @@ fn oracle_counts(side: &Value) -> BTreeMap<(String, String), usize> {
 }
 
 /// What the oracle says of members, groups, places and references, checked on an answer's scene and lists.
-fn assert_resolved_like_the_oracle(answer: &Value, name: &str) {
+pub(crate) fn assert_resolved_like_the_oracle(answer: &Value, name: &str) {
     let want = expected(name);
     let lanes = want["lens"]["render"]["as"] == json!("lanes");
     let scene_nodes = nodes(answer);

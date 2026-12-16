@@ -361,6 +361,19 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['overview bus relation per group', {op: 'overview', graph: people, busRelation: {relation: 'worksAt', members: 'perGroup'}}],
     ['overview bus relation bad members', {op: 'overview', graph: people, busRelation: {relation: 'worksAt', members: 'twice'}}],
     ['lens bus lines by kind refused', {op: 'lens', graph: people, lens: {grouping: [{by: 'kind'}], render: {strategy: 'layered', as: 'bus'}}}]);
+  // A grouping by the rows of a query (#753; the parity builds have the cargo feature `query`): string groups, node groups, nested with a
+  // kind, and refusals (a missing column, a member that is no node, a write, a syntax error).
+  const rowsQuery = 'MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.label AS group ORDER BY p.id, o.id';
+  const byQuery = (query, ...more) => ({grouping: [{by: 'query', query}, ...more], render: {strategy: 'layered', as: 'containers'}});
+  requests.push(['lens by query strings', {op: 'lens', graph: people, lens: byQuery(rowsQuery)}],
+    ['lens by query nodes', {op: 'lens', graph: people, lens: {...byQuery('MATCH (p)-[:worksAt]->(o) RETURN p AS member, o AS group ORDER BY p.id, o.id DESC'), filter: {nodeKinds: ['award']}}}],
+    ['lens by query nested', {op: 'lens', graph: people, lens: byQuery(rowsQuery, {by: 'kind'})}],
+    ['lens by query pack', {op: 'lens', graph: people, lens: {...byQuery(rowsQuery), render: {strategy: 'pack'}}}],
+    ['lens by query property', {op: 'lens', graph: people, content: {nodes: {i1: {name: 'Acme'}, i2: {name: 'Beta'}}}, lens: byQuery('MATCH (p)-[:worksAt]->(o) RETURN p AS member, o.name AS group ORDER BY p.id, o.id')}],
+    ['lens by query no group column', {op: 'lens', graph: people, lens: byQuery('MATCH (p)-[:worksAt]->(o) RETURN p AS member')}],
+    ['lens by query member no node', {op: 'lens', graph: people, lens: byQuery('MATCH (p)-[:worksAt]->(o) RETURN p.label AS member, o.label AS group')}],
+    ['lens by query write refused', {op: 'lens', graph: people, lens: byQuery('CREATE (n:x) RETURN n AS member, n AS group')}],
+    ['lens by query syntax refused', {op: 'lens', graph: people, lens: byQuery('MATCH (p RETURN p')}]);
   // Step 2: lanes (one lane per group, references in the further lanes), collapse in one request (all, depth, a list), and a switch
   // of the filter or the grouping with carry; a lane is not collapsed yet (#727).
   const lanes = {...byInstitution, render: {strategy: 'layered', as: 'lanes'}};
