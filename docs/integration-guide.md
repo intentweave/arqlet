@@ -1243,6 +1243,18 @@ await source.cache({leaseToken: leased.lease.token, request});                  
   `refine` (jobs) and on `overview` (units, [above](#bounding-an-overviews-work-provisional)).
 - Output is identical for any thread count (`threads` on refinement) and on every platform.
 
+### Starting the worker (provisional)
+
+**Start.** `createEngineWorker` fetches the module itself. When the server answers with the content type
+`application/wasm`, the worker compiles it while it downloads (`WebAssembly.compileStreaming`) and the browser may cache
+the compiled code; with any other content type it falls back to compiling from a buffer, with the same answers. Before
+its first answer the worker posts one message without a `requestId`, `{ready: true, startMs, streaming}`: `startMs` is
+the engine's own start (download and compile, from the worker's first line), `streaming` says which path ran. A host
+that wants the number listens on the worker (`worker.addEventListener('message', ({data}) => data.ready && ...)`), before
+it sends the first request; `workerRun` ignores the message. The HTTP cache applies only if the server of the module
+sends validators (`ETag` or `Last-Modified`) or a long cache lifetime (`Cache-Control: max-age`, `immutable` for a
+versioned file name); without them every new worker downloads the module again.
+
 ## 9. Memory
 
 A resident session answers what it holds (`session.memory()`: its parts in estimated heap bytes; from the WASM engine

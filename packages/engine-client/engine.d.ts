@@ -55,9 +55,21 @@ export function importGraph(
 /**
  * Starts a module worker that answers engine requests (browser only). Post `{requestId, request}`; the worker answers
  * `{requestId, ...response}` and, while a request runs, `{requestId, publication, emittedAt, bytes}` for each
- * progressive publication.
+ * progressive publication. Before the first answer it posts one `WorkerReady` message. One `workerRun` serves all sessions
+ * of the worker (see `workerRun`).
  */
 export function createEngineWorker(which?: EngineModule): Worker;
+
+/**
+ * The first message of the worker of `createEngineWorker` (it has no `requestId`), posted when the engine is ready and
+ * before the first answer (#879). `startMs` is the engine's own start in milliseconds (download and compile); `streaming`
+ * is true when the module was compiled while it downloaded (the server sent `application/wasm`), false for the buffer path.
+ */
+export interface WorkerReady {
+  ready: true;
+  startMs: number;
+  streaming: boolean;
+}
 
 /** A message to the worker of `createEngineWorker`. */
 export interface WorkerRequest {
