@@ -330,6 +330,9 @@ fn hide(snapshot: &Snapshot, scene: &mut Scene) -> Result<(), String> {
     };
     // The edges still shown, counted between the nodes that stand for their ends.
     let mut count: BTreeMap<(String, String), usize> = BTreeMap::new();
+    // Provisional (#882): the same by edge kind, for the routes that stand for collapsed content.
+    let mut kind_count: BTreeMap<(String, String), BTreeMap<String, usize>> = BTreeMap::new();
+    let mut edges_between: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut edge_kind: BTreeMap<&str, &str> = BTreeMap::new();
     let mut edge_count: BTreeMap<&str, usize> = BTreeMap::new();
     // (#387) The first edge still shown between the nodes that stand for its ends, and the edges still shown at all: a route
@@ -351,6 +354,13 @@ fn hide(snapshot: &Snapshot, scene: &mut Scene) -> Result<(), String> {
             first_shown
                 .entry((a.clone(), b.clone()))
                 .or_insert((edge.id.as_str(), edge.kind.as_str()));
+            let k = kind_count
+                .entry((a.clone(), b.clone()))
+                .or_default()
+                .entry(edge.kind.clone())
+                .or_insert(0);
+            *k = k.saturating_add(edge.count());
+            *edges_between.entry((a.clone(), b.clone())).or_insert(0) += 1;
             let n = count.entry((a, b)).or_default();
             *n = n.saturating_add(edge.count());
         }
@@ -437,6 +447,21 @@ fn hide(snapshot: &Snapshot, scene: &mut Scene) -> Result<(), String> {
                         route.kind = kind.to_string();
                     }
                 }
+                // The kinds of the edges still shown in the route's direction; a route left with one edge has none.
+                let pair = (route.source.clone(), route.target.clone());
+                let back = (pair.1.clone(), pair.0.clone());
+                let edges = [&pair, &back]
+                    .iter()
+                    .map(|p| edges_between.get(*p).copied().unwrap_or(0))
+                    .sum::<usize>();
+                (route.kinds, route.back_kinds) = if edges > 1 {
+                    (
+                        kind_count.get(&pair).cloned().unwrap_or_default(),
+                        kind_count.get(&back).cloned().unwrap_or_default(),
+                    )
+                } else {
+                    Default::default()
+                };
                 true
             }
         } else {

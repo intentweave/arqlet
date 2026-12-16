@@ -337,6 +337,7 @@ pub fn project_merged_indexed(
     struct Representative {
         at: usize,
         source: usize,
+        kind: String,
         weight: AggregateWeight,
     }
     let mut representative: PairMap<usize> = PairMap::default();
@@ -381,20 +382,19 @@ pub fn project_merged_indexed(
                     representatives.push(Representative {
                         at: edges.len(),
                         source: a,
+                        kind: e.kind.clone(),
                         weight: AggregateWeight {
                             forward: e.count(),
-                            backward: 0,
+                            ..Default::default()
                         },
                     });
                 }
                 Some(&first) => {
                     let first = &mut representatives[first];
                     // By weight (`Edge::weight`); saturating, as `usize` is 32-bit in WASM.
-                    if first.source == a {
-                        first.weight.forward = first.weight.forward.saturating_add(e.count());
-                    } else {
-                        first.weight.backward = first.weight.backward.saturating_add(e.count());
-                    }
+                    first
+                        .weight
+                        .merge(&first.kind, first.source == a, &e.kind, e.count());
                     continue;
                 }
             }
@@ -405,7 +405,7 @@ pub fn project_merged_indexed(
         edges.push(edge);
     }
     let weights = representatives
-        .iter()
+        .into_iter()
         .map(|r| (edges[r.at].id.clone(), r.weight))
         .collect();
     edges.shrink_to_fit();
@@ -501,7 +501,7 @@ pub fn merge_aggregated_pairs(
     type Pair = ((String, String), (Option<String>, Option<String>));
     let mut representative: BTreeMap<Pair, String> = BTreeMap::new();
     let mut weights: BTreeMap<String, AggregateWeight> = BTreeMap::new();
-    let mut endpoints: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut endpoints: BTreeMap<String, (String, String, String)> = BTreeMap::new();
     let mut stands: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
     let mut at = 0;
     projected.edges.retain(|e| {
@@ -521,12 +521,15 @@ pub fn merge_aggregated_pairs(
         match representative.get(&key) {
             None => {
                 representative.insert(key, e.id.clone());
-                endpoints.insert(e.id.clone(), (e.source.clone(), target.clone()));
+                endpoints.insert(
+                    e.id.clone(),
+                    (e.source.clone(), target.clone(), e.kind.clone()),
+                );
                 weights.insert(
                     e.id.clone(),
                     AggregateWeight {
                         forward: e.count(),
-                        backward: 0,
+                        ..Default::default()
                     },
                 );
                 true
@@ -535,11 +538,7 @@ pub fn merge_aggregated_pairs(
                 let same = endpoints[first].0 == e.source;
                 let weight = weights.get_mut(first).expect("a weight per representative");
                 // By weight (`Edge::weight`); saturating, as `usize` is 32-bit in WASM.
-                if same {
-                    weight.forward = weight.forward.saturating_add(e.count());
-                } else {
-                    weight.backward = weight.backward.saturating_add(e.count());
-                }
+                weight.merge(&endpoints[first].2, same, &e.kind, e.count());
                 // Provisional (#769): the representative's ends also stand for the member ports of the merged edge's ends.
                 if let Some(merged) = binding_at.get(&e.id).map(|&i| &projected.edge_ports[i]) {
                     let (from, to) = (
@@ -1373,7 +1372,9 @@ mod pair_tests {
             weights["e1"],
             AggregateWeight {
                 forward: 2,
-                backward: 1
+                backward: 1,
+                kinds: BTreeMap::from([("k".to_string(), 2)]),
+                back_kinds: BTreeMap::from([("k".to_string(), 1)])
             }
         );
         assert_eq!(weights.len(), 1);

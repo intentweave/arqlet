@@ -3230,12 +3230,39 @@ pub struct PackComponents {
 }
 
 /// The edges one aggregated edge stands for, by direction (see `LayoutOptions::aggregate_weights`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AggregateWeight {
     pub forward: usize,
     pub backward: usize,
+    /// Provisional (#882): of the `forward` edges, how many there are of each edge kind (the counts add up to `forward`).
+    /// Empty when the edge stands for one edge only (nothing was merged into it). Sorted by kind.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kinds: BTreeMap<String, usize>,
+    /// Provisional (#882): the same for the `backward` edges (the counts add up to `backward`). Empty when there are none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub back_kinds: BTreeMap<String, usize>,
+}
+
+impl AggregateWeight {
+    /// Merges one more edge of `count` (its `Edge::count`) and `kind` into the aggregate of an edge of kind `first_kind`
+    /// (the one that represents it): in the representative's own direction when `forward`, else the other. Saturating, as
+    /// `usize` is 32-bit in WASM.
+    pub fn merge(&mut self, first_kind: &str, forward: bool, kind: &str, count: usize) {
+        if self.kinds.is_empty() {
+            self.kinds.insert(first_kind.to_string(), self.forward);
+        }
+        if forward {
+            self.forward = self.forward.saturating_add(count);
+            let n = self.kinds.entry(kind.to_string()).or_insert(0);
+            *n = n.saturating_add(count);
+        } else {
+            self.backward = self.backward.saturating_add(count);
+            let n = self.back_kinds.entry(kind.to_string()).or_insert(0);
+            *n = n.saturating_add(count);
+        }
+    }
 }
 
 /// View configuration. Part of the portable snapshot, so backend and browser compute identically.
@@ -5141,6 +5168,8 @@ pub struct OverviewMergedEdge {
     pub edge: u32,
     pub edge_ids: Vec<String>,
     pub kinds: Vec<String>,
+    /// Provisional (#882): how many of the edges there are of each kind, sorted by kind; the counts add up to `count`.
+    pub kind_counts: BTreeMap<String, u32>,
     pub count: u32,
 }
 
