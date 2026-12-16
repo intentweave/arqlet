@@ -255,7 +255,9 @@ pub(crate) fn apply(
     let mut g = phases::time("apply.clone", || s.clone());
     let mut changes = Changes::default();
     if !patch.change_nodes.is_empty() || !patch.change_edges.is_empty() {
-        match resolve_changes(patch, s, idx, real_old, &mut g)? {
+        match phases::time("apply.changes", || {
+            resolve_changes(patch, s, idx, real_old, &mut g)
+        })? {
             Some(done) => changes = done,
             None => return Ok(None),
         }
@@ -268,10 +270,12 @@ pub(crate) fn apply(
         });
     }
     if dropped_count > 0 {
-        let mut i = 0;
-        g.edges.retain(|_| {
-            i += 1;
-            !dropped[i - 1]
+        phases::time("apply.drop_edges", || {
+            let mut i = 0;
+            g.edges.retain(|_| {
+                i += 1;
+                !dropped[i - 1]
+            });
         });
     }
     phases::time("apply.edit", || {
