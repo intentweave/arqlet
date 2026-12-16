@@ -430,8 +430,9 @@ def expected():
         out.setdefault("switch", {})[f"{a}->{b}"] = {
             "from": a, "to": b, "shared": sorted(was & now), "added": sorted(now - was), "removed": sorted(was - now),
             # L2 (ADR 0055): the containers (groups) of the two group trees, the new and the dropped ones
-            "groupsAdded": sorted(set(resolved[b][1]) - set(resolved[a][1])) if CASES[b]["render"].get("as", "containers") == "containers" else [],
-            "groupsRemoved": sorted(set(resolved[a][1]) - set(resolved[b][1])) if CASES[a]["render"].get("as", "containers") == "containers" else [],
+            # (the groups of a lanes lens are its lanes: the same ids, the form says how they are drawn)
+            "groupsAdded": sorted(set(resolved[b][1]) - set(resolved[a][1])),
+            "groupsRemoved": sorted(set(resolved[a][1]) - set(resolved[b][1])),
         }
     return out
 

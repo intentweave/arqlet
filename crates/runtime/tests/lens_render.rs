@@ -1461,6 +1461,8 @@ fn a_single_id_inside_a_collapsed_group_is_not_visible_and_a_toggle_is_not_a_swi
 fn assert_containers_reported_like_the_oracle(after: &Value, key: &str) {
     let sw = &expected("switch")[key];
     let c = &after["containers"];
+    let form = expected(sw["to"].as_str().unwrap())["lens"]["render"]["as"].clone();
+    assert_eq!(c["kind"], form, "{key}: the form of the groups");
     let added: Vec<(String, Value)> = c["added"]
         .as_array()
         .unwrap_or_else(|| panic!("{key}: no containers.added in {after}"))
@@ -1499,6 +1501,7 @@ fn a_regroup_reports_the_containers_that_are_new_and_those_that_left() {
         "byInstitution->byInstitutionAndAward",
         "byInstitution->byInstitutionAll",
         "lanesByInstitution->lanesByKind",
+        "lanesByInstitution->lanesByInstitutionAll",
     ] {
         let sw = &expected("switch")[key];
         let before = open(sw["from"].as_str().unwrap());
@@ -1530,5 +1533,8 @@ fn a_regroup_reports_the_containers_that_are_new_and_those_that_left() {
         &mut session,
         json!({"op": "lens", "lens": expected("byInstitution")["lens"].clone(), "start": {"carry": true}}),
     );
-    assert_eq!(same["containers"], json!({"added": [], "removed": []}));
+    assert_eq!(
+        same["containers"],
+        json!({"kind": "containers", "added": [], "removed": []})
+    );
 }

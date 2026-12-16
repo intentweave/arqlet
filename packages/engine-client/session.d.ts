@@ -49,7 +49,8 @@ export interface ToggleResult extends Omit<SessionResult, 'kept' | 'dropped'> {
 /**
  * Provisional (ADR 0055 L1, #726): the `render` key of an operation `lens` request. It replaces the `render` of the lens (its default) for this
  * answer and for the view the request opens or switches; the lens definition is not changed and `lensVersion` advances. A strategy that does
- * not allow a form (`organic` with `as: 'lanes'`) is refused naming both.
+ * not allow a form (`organic` with `as: 'lanes'`) is refused naming both. It **replaces** the lens's `render` wholesale: `as`, bus options
+ * (`busStyle`, `trunks`) and the rest of the stored `render` are not kept, and `strategy` is required (as in a lens's own `render`).
  */
 export interface LensRenderKey {
   strategy: 'layered' | 'pack' | 'overview' | 'organic';
@@ -57,10 +58,15 @@ export interface LensRenderKey {
   [option: string]: unknown;
 }
 
-/** Provisional (ADR 0055 L2, #726): the containers of a lens switch with `start.carry`, beside `kept`, `moved`, `added` and `removed`. */
+/**
+ * Provisional (ADR 0055 L2, #726): the groups of a lens switch with `start.carry`, beside `kept`, `moved`, `added` and `removed`.
+ * `kind` is the form of the new drawing: `containers` (group boxes), `lanes` (the lanes of the memberships dimension) or `bus` (bus lines).
+ * No request or result type of the operation `lens` exists in the packages yet, so these two are not attached to one.
+ */
 export interface LensContainersReport {
+  kind: 'containers' | 'lanes' | 'bus';
   /** Containers (groups) the new drawing has and the earlier one has not; `carriedMembers` of their members had a place before. */
-  added: {id: string; placed: 'new'; carriedMembers: number}[];
+  added: {id: string; placed: 'new'; /** Not given for `bus`. */ carriedMembers?: number}[];
   /** Containers the earlier drawing had and the new one has not (its members keep their places where the layout allows). */
   removed: string[];
 }

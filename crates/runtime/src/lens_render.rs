@@ -1160,13 +1160,34 @@ pub(crate) struct Report {
 /// container is `placed: "new"` (the layout places it around its members; `carriedMembers` of its members had a place before); an
 /// id that was a leaf and is a container now is new, one that was a container and is a leaf now has left.
 pub(crate) fn containers_changed(before: &Snapshot, after: &Snapshot) -> Value {
+    // The groups of a drawing, by its form: group boxes (`containers`), the lanes of the memberships dimension, or the bus lines.
     let groups = |s: &Snapshot| -> BTreeSet<String> {
-        s.whole_graph()
-            .nodes
-            .iter()
-            .filter(|n| n.kind == arqlet_layout::communities::GROUP_KIND)
-            .map(|n| n.id.clone())
-            .collect()
+        let g = s.whole_graph();
+        if is_lanes(s) {
+            g.memberships
+                .dimension(LANE_DIMENSION)
+                .map(|d| d.groups.iter().map(|x| x.id.clone()).collect())
+                .unwrap_or_default()
+        } else if is_group_buses(s) {
+            g.buses
+                .iter()
+                .filter(|b| b.kind.as_deref() == Some(GROUP_BUS_KIND))
+                .map(|b| b.id.clone())
+                .collect()
+        } else {
+            g.nodes
+                .iter()
+                .filter(|n| n.kind == arqlet_layout::communities::GROUP_KIND)
+                .map(|n| n.id.clone())
+                .collect()
+        }
+    };
+    let kind = if is_lanes(after) {
+        "lanes"
+    } else if is_group_buses(after) {
+        "bus"
+    } else {
+        "containers"
     };
     let (was, now) = (groups(before), groups(after));
     let was_ids: BTreeSet<&str> = before
@@ -1196,15 +1217,31 @@ pub(crate) fn containers_changed(before: &Snapshot, after: &Snapshot) -> Value {
             }
         }
     }
+    if kind == "lanes" {
+        // A lane's members are the leaves it holds (the dimension's group), not children of a box.
+        if let Some(d) = graph.memberships.dimension(LANE_DIMENSION) {
+            for lane in &d.groups {
+                let n = lane
+                    .members
+                    .iter()
+                    .filter(|m| was_ids.contains(m.as_str()))
+                    .count();
+                carried.insert(lane.id.as_str(), n);
+            }
+        }
+    }
     let added: Vec<Value> = now
         .difference(&was)
         .map(|id| {
-            json!({"id": id, "placed": "new",
-                "carriedMembers": carried.get(id.as_str()).copied().unwrap_or(0)})
+            let mut a = json!({"id": id, "placed": "new"});
+            if kind != "bus" {
+                a["carriedMembers"] = json!(carried.get(id.as_str()).copied().unwrap_or(0));
+            }
+            a
         })
         .collect();
     let removed: Vec<&String> = was.difference(&now).collect();
-    json!({"added": added, "removed": removed})
+    json!({"kind": kind, "added": added, "removed": removed})
 }
 
 pub(crate) fn places(snapshot: &Snapshot) -> Result<BTreeMap<String, (f64, f64)>, String> {

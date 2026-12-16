@@ -864,3 +864,36 @@ fn a_rendering_the_strategy_does_not_allow_is_refused_naming_both_and_a_lens_wit
     assert_eq!(plain["ok"], json!(true), "{plain}");
     assert_eq!(without_versions(plain), without_versions(null));
 }
+
+/// ADR 0055 L1: a request's `render` replaces the stored one wholesale (its `as` and bus options are not kept).
+#[test]
+fn a_request_render_replaces_the_stored_render_wholesale() {
+    let want = expected("byInstitution");
+    let mut stored = want["lens"].clone();
+    stored["render"] = json!({"strategy": "layered", "as": "lanes"});
+    let mut session = session_of(serde_json::from_str(PEOPLE).unwrap());
+    let lanes = run(&mut session, json!({"op": "lens", "lens": stored.clone()}));
+    assert_eq!(lanes["render"]["as"], json!("lanes"), "{lanes}");
+    let by_request = run(
+        &mut session,
+        json!({"op": "lens", "lens": stored.clone(), "render": {"strategy": "layered"}}),
+    );
+    assert_eq!(by_request["ok"], json!(true), "{by_request}");
+    assert_eq!(by_request["render"]["as"], json!("containers"));
+    assert_eq!(by_request["groups"], lanes["groups"]);
+    // Bus options of the stored render are not kept either.
+    stored["render"] = json!({"strategy": "layered", "as": "containers", "busStyle": "lines"});
+    let with_bus = run(&mut session, json!({"op": "lens", "lens": stored.clone()}));
+    assert_eq!(with_bus["render"]["busStyle"], json!("lines"), "{with_bus}");
+    let replaced = run(
+        &mut session,
+        json!({"op": "lens", "lens": stored, "render": {"strategy": "layered"}}),
+    );
+    assert!(replaced["render"].get("busStyle").is_none(), "{replaced}");
+    // `strategy` is required, as in a lens's own render.
+    let e = refusal_in(
+        &mut session,
+        json!({"op": "lens", "lens": want["lens"].clone(), "render": {"as": "lanes"}}),
+    );
+    assert!(e.contains("strategy"), "{e}");
+}
