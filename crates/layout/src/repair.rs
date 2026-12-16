@@ -1390,9 +1390,9 @@ impl RootDrawing<'_> {
         }
         // The container's pairs with its siblings (the nodes inside it have their siblings inside it too).
         let new_center = outline_center(&base.outlines[moved]);
-        let mut next = 0;
-        while let Some(other) = base.spatial.next_neighbor(new_center, next, moved) {
-            next = other + 1;
+        let mut near = Vec::new();
+        base.spatial.neighbors_from(new_center, 0, moved, &mut near);
+        for other in near {
             if self.parents[moved] == self.parents[other] {
                 scratch.pair_changed[other] = true;
                 scratch.pair_dirty.push(other);
@@ -1548,9 +1548,9 @@ impl RootDrawing<'_> {
             .moved_outline
             .take()
             .expect("the moved outline was prepared");
-        let mut next = 0;
-        while let Some(other) = base.spatial.next_neighbor(new_center, next, moved) {
-            next = other + 1;
+        let mut near = Vec::new();
+        base.spatial.neighbors_from(new_center, 0, moved, &mut near);
+        for other in near {
             if self.parents[moved] == self.parents[other] {
                 scratch.pair_changed[other] = true;
                 scratch.pair_dirty.push(other);
