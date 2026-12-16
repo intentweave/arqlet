@@ -107,6 +107,14 @@ pub(crate) type StageTimer = std::time::Instant;
 #[cfg(not(all(feature = "benchmark-timings", not(target_arch = "wasm32"))))]
 pub(crate) type StageTimer = Option<f64>;
 
+/// Provisional (phase timings, #880): adds the time since `started` to the `edgeStyles` phase.
+fn count_edge_styles(started: StageTimer) {
+    arqlet_model::clock::add(arqlet_model::clock::Phases {
+        edge_styles: elapsed_nanos(started) as f64 / 1e6,
+        ..Default::default()
+    });
+}
+
 /// Why a candidate construction ended without a snapshot: the stop signal fired, or the construction failed.
 #[derive(Debug)]
 enum Abort {
@@ -10342,14 +10350,21 @@ fn place_after(
                     lines.entry(key).or_insert(line);
                 }
             }
-            tree::octilinear_arrange(
+            // Provisional (phase timings, #880): not under a placement timer of the stages, so the `placement` phase is told here.
+            let started = stage_timer_start();
+            let arranged = tree::octilinear_arrange(
                 &ids,
                 &link_set,
                 &sizes,
                 grid,
                 &lines,
                 options.octilinear_refine,
-            )
+            );
+            arqlet_model::clock::add(arqlet_model::clock::Phases {
+                placement: elapsed_nanos(started) as f64 / 1e6,
+                ..Default::default()
+            });
+            arranged
         }
     };
     // A pinned child keeps its position in this container's frame whatever the arrangement (ADR 0009), and the container
@@ -11584,6 +11599,7 @@ fn reroute_with(
         counters.port_resolution_nanos = counters
             .port_resolution_nanos
             .saturating_add(elapsed_nanos(port_started));
+        count_edge_styles(port_started);
         return Ok(result);
     }
     if snapshot.options.routing_engine == RoutingEngine::Channel {
@@ -11611,6 +11627,7 @@ fn reroute_with(
         counters.port_resolution_nanos = counters
             .port_resolution_nanos
             .saturating_add(elapsed_nanos(port_started));
+        count_edge_styles(port_started);
         finish_routes(&mut result, true);
         result.recomputed_containers.clear();
         labels::decorate(&mut result);
@@ -11618,7 +11635,9 @@ fn reroute_with(
     }
     if !straight.is_empty() {
         // The orthogonal edges are improved around the straight segments, which stay where the ports put them.
+        let styled_from = stage_timer_start();
         styles::route_orthogonal_around(&mut result, &straight, stop, counters)?;
+        count_edge_styles(styled_from);
         finish_routes(&mut result, false);
         result.recomputed_containers.clear();
         labels::decorate(&mut result);
@@ -11704,6 +11723,7 @@ fn reroute_with(
     counters.port_resolution_nanos = counters
         .port_resolution_nanos
         .saturating_add(elapsed_nanos(port_started));
+    count_edge_styles(port_started);
     // The legacy re-route maps bundle members onto their leaders itself, so no bundling step runs here.
     finish_routes(&mut result, false);
     result.recomputed_containers.clear();
