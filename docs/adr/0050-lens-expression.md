@@ -324,7 +324,7 @@ to the model, the layout or the three modes.
 3. **No normalisation of `q`.** The hash of a lens token is of the expression as written, so two spellings of one rule give two
    hashes and a token of the other spelling is refused. That costs a new token at worst and needs no normal form to maintain.
 4. **`labels` stays on its own path** until a golden test pins that the expression rewrite of section 3 answers byte for byte as
-   `labels` does. Follow-up; no code change now.
+   `labels` does. Follow-up; no code change now. **Golden test written (2026-12-16, `labels_and_its_expression_agree`):** `labels {kinds}` and `labels {kinds, anchors, hops}` with anchors of the kinds answer as their rewrite, except `rounds`; with anchors outside the kinds (`anchors: [hub, z1]`, `kinds: [fn]`) the `boundary` differs. The rewrite of section 3 is therefore not yet exact for that case, and `labels` stays on its own path.
 5. **Step 2: the scope owns the subgraph definition; the lens (ADR 0034) references the scope.** The expression is not copied into
    the lens as a second source of truth: a lens names the scope whose definition it shows, and switching grouping or rendering keeps
    that reference (this refines section 4 and decision C, where the lens carried the expression as a value).
