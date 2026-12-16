@@ -40,6 +40,12 @@ fn timings_are_reported_on_request_and_change_nothing_else() {
         "fallbackRouting",
         "finalization",
         "buses",
+        "edgeStyles",
+        "exchange",
+        "finishing",
+        "abandoned",
+        "prepare",
+        "other",
         "elkTranslation",
         "refinement",
     ] {

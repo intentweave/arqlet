@@ -80,6 +80,32 @@ pub(crate) fn elapsed_nanos(start: Option<f64>) -> u64 {
     }
 }
 
+/// Provisional (phase timings, #880): runs `f` and adds its time to the `buses` phase. For the steps that turn bus lines into
+/// nodes and back, find their roots and draw them, which run around the layout's own stage timers. Only reported.
+fn count_buses<T>(f: impl FnOnce() -> T) -> T {
+    let started = stage_timer_start();
+    let result = f();
+    arqlet_model::clock::add(arqlet_model::clock::Phases {
+        buses: elapsed_nanos(started) as f64 / 1e6,
+        ..Default::default()
+    });
+    result
+}
+
+/// Provisional (phase timings, #880): adds the time since `started` to the `finishing` phase (the labels and diagnostics, the
+/// bundles, ports and boundary crossings of the finished routes). Only reported.
+pub(crate) fn count_finishing(started: StageTimer) {
+    arqlet_model::clock::add(arqlet_model::clock::Phases {
+        finishing: elapsed_nanos(started) as f64 / 1e6,
+        ..Default::default()
+    });
+}
+
+#[cfg(all(feature = "benchmark-timings", not(target_arch = "wasm32")))]
+pub(crate) type StageTimer = std::time::Instant;
+#[cfg(not(all(feature = "benchmark-timings", not(target_arch = "wasm32"))))]
+pub(crate) type StageTimer = Option<f64>;
+
 /// Why a candidate construction ended without a snapshot: the stop signal fired, or the construction failed.
 #[derive(Debug)]
 enum Abort {
@@ -597,6 +623,12 @@ fn compute_finished(
             finalization: ms(stages.abstract_completion.finalization_nanos),
             ..Default::default()
         });
+    } else {
+        // A layout that failed (a caller may lay out again another way): its time, whose stage times are not kept.
+        arqlet_model::clock::add(arqlet_model::clock::Phases {
+            abandoned: elapsed_nanos(started) as f64 / 1e6,
+            ..Default::default()
+        });
     }
     result
 }
@@ -774,7 +806,7 @@ fn compute_counted_buses(
     // Provisional (ADR 0019 view model): a node of shape `busLine` is a bus line in the view (`Bus::taps`), without its node
     // and edges; the layout sees it as a node again, and its bar and taps come back in `Snapshot::bus_lines`.
     // A view drawn with trunks is a view with bars again; the trunks are drawn anew below when the options ask for them.
-    let projected = bus_line::project(graph).or_else(|| bus_line::untrunk(graph));
+    let projected = count_buses(|| bus_line::project(graph).or_else(|| bus_line::untrunk(graph)));
     let mut view = projected.as_ref().unwrap_or(graph);
     // With `busStyle: trunk` a bus with a head is a shared line from it (`bus_line::trunks`); a bus at the root of its
     // tree keeps its bar.
@@ -795,10 +827,12 @@ fn compute_counted_buses(
         } else {
             options.bus_roots.as_slice()
         };
-        let with_nodes = bus_line::expand(view);
-        let (roots, levels) = bus_line::orient(with_nodes.as_ref().unwrap_or(graph), kept)
-            .map(|(_, _, roots, levels)| (roots, levels))
-            .unwrap_or_default();
+        let (roots, levels) = count_buses(|| {
+            let with_nodes = bus_line::expand(view);
+            bus_line::orient(with_nodes.as_ref().unwrap_or(graph), kept)
+                .map(|(_, _, roots, levels)| (roots, levels))
+                .unwrap_or_default()
+        });
         // A bus in an area that is not layered is laid out as a bar and turned into lines afterwards
         // (`bus_line::bars_to_lines`): the bar keeps clear of the boxes, and the lines follow it orthogonally.
         let layered = |b: &arqlet_model::Bus| {
@@ -808,12 +842,12 @@ fn compute_counted_buses(
             )
         };
         let always = options.bus_style == arqlet_model::BusStyle::Lines;
-        organic_heads = bus_line::heads(view, &levels, always, &|b| !layered(b));
+        organic_heads = count_buses(|| bus_line::heads(view, &levels, always, &|b| !layered(b)));
         if !organic_heads.is_empty() {
             organic_roots = Some(roots.clone());
         }
-        if let Some(t) = bus_line::trunks(view, &levels, always, &|b| !layered(b)) {
-            let (oriented, flipped) = bus_line::orient_joining(&t, &levels);
+        if let Some(t) = count_buses(|| bus_line::trunks(view, &levels, always, &|b| !layered(b))) {
+            let (oriented, flipped) = count_buses(|| bus_line::orient_joining(&t, &levels));
             trunked = Some(t);
             joined = oriented;
             joining = flipped;
@@ -824,9 +858,11 @@ fn compute_counted_buses(
     // The earlier layout as the layout left it, with the bus nodes and its trunks in the layout's direction.
     // A drawing without a bus given as taps is read as it is (the expansion would change nothing, and copy all of it).
     let expanded_earlier = previous.filter(|p| bus_line::has_tap_buses(p)).map(|p| {
-        let mut p = p.clone();
-        bus_line::expand_snapshot(&mut p);
-        p
+        count_buses(|| {
+            let mut p = p.clone();
+            bus_line::expand_snapshot(&mut p);
+            p
+        })
     });
     let earlier: Option<&Snapshot> = match &expanded_earlier {
         Some(p) => Some(p),
@@ -841,11 +877,11 @@ fn compute_counted_buses(
             .iter()
             .filter(|b| !b.taps.is_empty() && b.edges.is_empty())
             .all(|b| organic_heads.contains_key(&b.id));
-    let (mut snapshot, stages) = match bus_line::expand(view) {
+    let (mut snapshot, stages) = match count_buses(|| bus_line::expand(view)) {
         Some(expanded) => {
             let (mut snapshot, stages) =
                 compute_counted_forced(&expanded, earlier, dirty, options, lines_only)?;
-            bus_line::collapse(&mut snapshot, view);
+            count_buses(|| bus_line::collapse(&mut snapshot, view));
             (snapshot, stages)
         }
         None if trunk_roots.is_some() => {
@@ -855,19 +891,19 @@ fn compute_counted_buses(
     };
     if let Some(roots) = trunk_roots {
         if let Some(view) = trunked.as_ref().filter(|_| !joining.is_empty()) {
-            bus_line::restore(&mut snapshot, view, &joining);
+            count_buses(|| bus_line::restore(&mut snapshot, view, &joining));
         }
         snapshot.bus_taps.roots = roots;
-        bus_line::turn_trunks(&mut snapshot, true);
+        count_buses(|| bus_line::turn_trunks(&mut snapshot, true));
     }
     if !organic_heads.is_empty() {
-        bus_line::bars_to_lines(&mut snapshot, &organic_heads);
+        count_buses(|| bus_line::bars_to_lines(&mut snapshot, &organic_heads));
         if let Some(roots) = organic_roots {
             snapshot.bus_taps.roots = roots;
         }
     }
     // A bar that stayed after all would hand its tap routes to a later operation: laid out again with nothing left out.
-    if lines_only && bus_line::expand(&snapshot.graph).is_some() {
+    if lines_only && count_buses(|| bus_line::expand(&snapshot.graph).is_some()) {
         return compute_counted_buses(graph, previous, dirty, options, true);
     }
     Ok((snapshot, stages))
@@ -877,7 +913,7 @@ fn compute_counted_buses(
 /// operation on `expand_bus_lines`'s snapshot leaves it) becomes the view, and the bars and taps are drawn anew from the
 /// boxes (`Snapshot::bus_lines`); applying it again changes nothing. Nothing changes without a bus.
 pub fn apply_bus_lines(snapshot: &mut Snapshot) {
-    bus_line::collapse_snapshot(snapshot);
+    count_buses(|| bus_line::collapse_snapshot(snapshot));
 }
 
 /// Provisional (buses as data): whether `with_bus_nodes` would make nodes of these buses (some bus is given as members only). A
@@ -892,22 +928,24 @@ pub fn has_bus_nodes(buses: &[arqlet_model::Bus]) -> bool {
 /// such bus as a node of shape `busLine` and one edge per tap, as the layout sees it, so that queries on the graph
 /// (`trace`, `neighbourhood`) cross a bus as a shared medium. `None` without such a bus.
 pub fn with_bus_nodes(graph: &Graph) -> Option<Graph> {
-    bus_line::expand(graph)
+    count_buses(|| bus_line::expand(graph))
 }
 
 /// Provisional: the root of every bus network of a graph with nodes of shape `busLine` (a gateway, else the network's
 /// middle), for `LayoutOptions::bus_roots`. Empty without such a node.
 pub fn bus_roots(graph: &Graph) -> Vec<String> {
-    bus_line::orient(graph, &[])
-        .map(|(_, _, roots, _)| roots)
-        .unwrap_or_default()
+    count_buses(|| {
+        bus_line::orient(graph, &[])
+            .map(|(_, _, roots, _)| roots)
+            .unwrap_or_default()
+    })
 }
 
 /// Provisional: the snapshot of a view with bus lines turned back into the one of the graph the layout sees, with the bus
 /// nodes, their edges, boxes and routes, for an operation that continues a layout; `apply_bus_lines` gives the view back.
 /// `false`, and nothing changes, without a bus line.
 pub fn expand_bus_lines(snapshot: &mut Snapshot) -> bool {
-    bus_line::expand_snapshot(snapshot)
+    count_buses(|| bus_line::expand_snapshot(snapshot))
 }
 
 /// Whether this drawing is one with backbone buses placed by the layout that single pass did not take and that asks for it
@@ -1514,6 +1552,10 @@ fn undrawn_routes(snapshot: &Snapshot, engine_choice_fits: bool) -> bool {
 /// The steps that give a complete layout its drawn routes, labels and diagnostics. The port search uses the same steps for
 /// every candidate, so a candidate is judged on what would be drawn.
 fn finish(mut snapshot: Snapshot) -> Result<Snapshot, String> {
+    // Provisional (phase timings, #880): the styled edges' steps are the `edgeStyles` phase; the buses drawn again below
+    // are counted by `buses`, so the two do not overlap.
+    let mut styled = 0;
+    let started = stage_timer_start();
     let straight = styles::plan_straight_edges(&snapshot)?;
     styles::apply_straight_edges(&mut snapshot, &straight)?;
     // The legacy improvement would replace the channel router's routes; the channel engine keeps its own.
@@ -1526,6 +1568,7 @@ fn finish(mut snapshot: Snapshot) -> Result<Snapshot, String> {
         )
         .map_err(|_| "uninterrupted search was interrupted".to_string())?;
     }
+    styled += elapsed_nanos(started);
     // The labels and the route diagnostics were derived from the routes before the straight segments replaced them. With
     // straight edges they are derived again from the drawn routes, and the buses are drawn again on the orthogonal routes that
     // were routed anew. Without, nothing changes.
@@ -1533,11 +1576,17 @@ fn finish(mut snapshot: Snapshot) -> Result<Snapshot, String> {
         labels::decorate(&mut snapshot);
         apply_buses(&mut snapshot);
     }
+    let started = stage_timer_start();
     for diagnostic in styles::capability_diagnostics(&snapshot) {
         if !snapshot.routing_issues.contains(&diagnostic) {
             snapshot.routing_issues.push(diagnostic);
         }
     }
+    styled += elapsed_nanos(started);
+    arqlet_model::clock::add(arqlet_model::clock::Phases {
+        edge_styles: styled as f64 / 1e6,
+        ..Default::default()
+    });
     Ok(snapshot)
 }
 
@@ -1590,9 +1639,10 @@ fn compute_mode(
     } else {
         options.bus_roots.as_slice()
     };
-    if let Some((oriented, flipped, roots, _)) = bus_line::orient(graph, kept_roots) {
+    if let Some((oriented, flipped, roots, _)) = count_buses(|| bus_line::orient(graph, kept_roots))
+    {
         let mut snapshot = compute_mode_buses(&oriented, previous, dirty, optimize, options, run)?;
-        bus_line::restore(&mut snapshot, graph, &flipped);
+        count_buses(|| bus_line::restore(&mut snapshot, graph, &flipped));
         snapshot.bus_taps.roots = roots;
         return Ok(snapshot);
     }
@@ -1608,7 +1658,9 @@ fn compute_mode_buses(
     run: &mut Run,
 ) -> Result<Snapshot, Abort> {
     // Backbone buses take part in the layout as virtual nodes (`bus_layout`); the result is given back in the canonical graph.
-    if let Some((expanded, mut expanded_options, expansion)) = bus_layout::expand(graph, options) {
+    if let Some((expanded, mut expanded_options, expansion)) =
+        count_buses(|| bus_layout::expand(graph, options))
+    {
         // Such a view asks for single pass at every layout while `singlePassAuto` is on, also where the drawing it continues
         // fell back, whose options say so: an edit that removes the reason gets single pass again. Other views stay on the
         // pipeline that drew them until the next import or `configure`; these never did (#205).
@@ -1616,7 +1668,7 @@ fn compute_mode_buses(
             expanded_options.abstract_routing = true;
             expanded_options.single_pass = true;
         }
-        let earlier = previous.map(|p| bus_layout::expand_previous(p, &expanded));
+        let earlier = previous.map(|p| count_buses(|| bus_layout::expand_previous(p, &expanded)));
         let snapshot = compute_mode_plain(
             &expanded,
             earlier.as_ref(),
@@ -1625,7 +1677,8 @@ fn compute_mode_buses(
             &expanded_options,
             run,
         )?;
-        let mut snapshot = bus_layout::collapse(snapshot, graph, options, &expansion);
+        let mut snapshot =
+            count_buses(|| bus_layout::collapse(snapshot, graph, options, &expansion));
         apply_buses(&mut snapshot);
         return Ok(snapshot);
     }
@@ -1714,6 +1767,7 @@ fn compute_mode_plain(
         reason
     } else {
         let earlier = run.earlier.clone();
+        let attempt_started = stage_timer_start();
         match compute_requested(graph, previous, dirty, optimize, options, run) {
             // A declined local toggle is the runtime's to answer (it lays the view out as before), not a reason to leave
             // single pass.
@@ -1725,6 +1779,11 @@ fn compute_mode_plain(
                 return Err(Abort::Failed(reason))
             }
             Err(Abort::Failed(reason)) => {
+                // Provisional (phase timings, #880): the attempt's stage times go with its counters; its time is `abandoned`.
+                arqlet_model::clock::add(arqlet_model::clock::Phases {
+                    abandoned: elapsed_nanos(attempt_started) as f64 / 1e6,
+                    ..Default::default()
+                });
                 *run = Run {
                     earlier,
                     ..Run::new(run.stop)
@@ -4671,6 +4730,8 @@ fn repair_and_replace(
 ) -> Vec<arqlet_model::GeometryIssue> {
     let repair_started = stage_timer_start();
     let port_resolution_nanos = std::cell::Cell::new(0);
+    // The placements the repair makes again are counted as `placement`, not twice (#880).
+    let mut replaced_nanos = 0u64;
     // The containers whose parent area is not organic: only they need the parent to make room.
     let held: Vec<&str> = graph
         .nodes
@@ -4712,7 +4773,7 @@ fn repair_and_replace(
                 .saturating_add(port_resolution_nanos.get());
             search.repair_nanos = search
                 .repair_nanos
-                .saturating_add(elapsed_nanos(repair_started));
+                .saturating_add(elapsed_nanos(repair_started).saturating_sub(replaced_nanos));
             return issues;
         }
         round += 1;
@@ -4736,9 +4797,9 @@ fn repair_and_replace(
             ordering,
             capacity_seeds,
         );
-        search.placement_nanos = search
-            .placement_nanos
-            .saturating_add(elapsed_nanos(placement_started));
+        let placed = elapsed_nanos(placement_started);
+        replaced_nanos = replaced_nanos.saturating_add(placed);
+        search.placement_nanos = search.placement_nanos.saturating_add(placed);
     }
 }
 
@@ -11755,13 +11816,17 @@ fn apply_buses(snapshot: &mut Snapshot) {
 /// The post-routing tail shared by every candidate: bundling (when `bundle`), port resolution, port alignment
 /// to bundle leaders, and boundary crossings. Routes, ports and crossings all come from the same final routes.
 fn finish_routes(snapshot: &mut Snapshot, bundle: bool) {
+    // Provisional (phase timings, #880): the steps around the buses' drawing are the `finishing` phase; the buses are `buses`.
+    let started = stage_timer_start();
     let routes = std::mem::take(&mut snapshot.routes);
     let mut routes = match (bundle, snapshot.options.bundling) {
         (true, Bundling::Complete) => bundle_complete(&snapshot.graph, routes),
         _ => routes,
     };
+    count_finishing(started);
     // Explicit buses (provisional): their edges share a trunk on the finished routes; the ports below follow the routes.
     draw_buses_on(snapshot, &mut routes);
+    let started = stage_timer_start();
     // The same port rule as the routing: with the experimental layered construction, automatic ports of forward edges sit
     // on the flow sides, so the published ports are the ones the routes start and end at.
     let mut resolved = ports::PortContext::new(&snapshot.graph)
@@ -11824,6 +11889,7 @@ fn finish_routes(snapshot: &mut Snapshot, bundle: bool) {
         ports::boundaries(&snapshot.graph, &snapshot.boxes, drawn, &BTreeSet::new());
     snapshot.resolved_ports = resolved;
     snapshot.routes = routes;
+    count_finishing(started);
 }
 
 const EPS: f64 = 1e-9;

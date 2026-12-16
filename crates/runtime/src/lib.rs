@@ -1571,7 +1571,7 @@ pub fn import_graph_counted(
         focus::apply(&graph, None, None, &mut focused)?;
         &focused
     };
-    let (mut snapshot, counters) = layout_prepared(prepare_import(graph, limit, options)?)?;
+    let (mut snapshot, counters) = layout_prepared(prepare_import_timed(graph, limit, options)?)?;
     focus::check_held(&snapshot)?;
     snapshot.open_edges = open;
     Ok((snapshot, counters))
@@ -1610,7 +1610,8 @@ pub(crate) fn defer_import(
     options: &LayoutOptions,
 ) -> Result<(Snapshot, deferred::Initial), String> {
     let open = take_open_edges(&mut graph, options);
-    let (mut snapshot, initial) = defer_prepared(prepare_import(graph, limit, options)?, limit);
+    let (mut snapshot, initial) =
+        defer_prepared(prepare_import_timed(graph, limit, options)?, limit);
     snapshot.open_edges = open;
     Ok((snapshot, initial))
 }
@@ -1858,6 +1859,23 @@ impl PreparedImport {
             PreparedImport::Plain { graph, .. } => graph,
         }
     }
+}
+
+/// Provisional (phase timings, #880): `prepare_import`, its time reported as the `prepare` phase.
+fn prepare_import_timed(
+    graph: Graph,
+    limit: usize,
+    options: &LayoutOptions,
+) -> Result<PreparedImport, String> {
+    let started = arqlet_model::clock::now();
+    let prepared = prepare_import(graph, limit, options);
+    if let (Some(start), Some(now)) = (started, arqlet_model::clock::now()) {
+        arqlet_model::clock::add(arqlet_model::clock::Phases {
+            prepare: now - start,
+            ..Default::default()
+        });
+    }
+    prepared
 }
 
 /// The import up to its layout: validation, selection within the limit, the structure and the first view's projection.
@@ -7000,6 +7018,13 @@ pub fn timed(run: impl FnOnce() -> String) -> String {
                 "fallbackRouting": round(p.fallback_routing),
                 "finalization": round(p.finalization),
                 "buses": round(p.buses),
+                "edgeStyles": round(p.edge_styles),
+                "exchange": round(p.exchange),
+                "finishing": round(p.finishing),
+                "abandoned": round(p.abandoned),
+                "prepare": round(p.prepare),
+                // Provisional (#880): what no phase accounts for, so the phases add up to `total`.
+                "other": round((total - p.accounted()).max(0.)),
                 "elkTranslation": round(p.elk_translation),
                 "refinement": round(p.refinement),
             }),
@@ -7077,7 +7102,19 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
     {
         return protocol::Response::Error(error).to_json();
     }
-    match protocol::Request::from_json_delivered_with(input, strip_timings) {
+    // Provisional (phase timings, #880): reading the request and writing the answer are the `exchange` phase.
+    let exchange = |since: Option<f64>| {
+        if let (Some(start), Some(now)) = (since, arqlet_model::clock::now()) {
+            arqlet_model::clock::add(arqlet_model::clock::Phases {
+                exchange: now - start,
+                ..Default::default()
+            });
+        }
+    };
+    let read_from = arqlet_model::clock::now();
+    let read = protocol::Request::from_json_delivered_with(input, strip_timings);
+    exchange(read_from);
+    match read {
         Ok((request, delivery)) => {
             let import = matches!(request, protocol::Request::Import { .. });
             let response = delivery.deliver(protocol::handle(request));
@@ -7088,10 +7125,16 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
                     if let (Some(map), Some(extra)) = (answer.as_object_mut(), counts.as_object()) {
                         map.extend(extra.clone());
                     }
-                    return answer.to_string();
+                    let written_from = arqlet_model::clock::now();
+                    let text = answer.to_string();
+                    exchange(written_from);
+                    return text;
                 }
             }
-            response.to_json()
+            let written_from = arqlet_model::clock::now();
+            let text = response.to_json();
+            exchange(written_from);
+            text
         }
         Err(error) => protocol::Response::Error(error).to_json(),
     }
