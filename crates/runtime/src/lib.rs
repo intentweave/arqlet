@@ -242,6 +242,14 @@ pub fn structured<'a>(
             &options.groups,
         )?)
     };
+    // Provisional (#855): the focus set as one container of the root area (`focusBlock`).
+    let given: Cow<'a, Graph> = match focus_block(options) {
+        Some(set) => match arqlet_layout::communities::with_focus_block(&given, set) {
+            Some(blocked) => Cow::Owned(blocked),
+            None => given,
+        },
+        None => given,
+    };
     let grouped = arqlet_layout::communities::with_community_containers_cow(
         given,
         options.communities,
@@ -423,7 +431,15 @@ fn resolve_lift_edges(graph: &Graph, options: &LayoutOptions) -> Option<LayoutOp
 
 /// Whether the view adds containers of its own (communities, given groups, rests of partly shown containers).
 fn derives_groups(options: &LayoutOptions) -> bool {
-    options.communities > 0 || !options.groups.is_empty() || !options.partial.is_empty()
+    options.communities > 0
+        || !options.groups.is_empty()
+        || !options.partial.is_empty()
+        || focus_block(options).is_some()
+}
+
+/// Provisional (#855): the members of the focus set when the view holds them as one block.
+pub(crate) fn focus_block(options: &LayoutOptions) -> Option<&[String]> {
+    (options.focus_block && !options.focus_set.is_empty()).then_some(options.focus_set.as_slice())
 }
 
 /// Whether the view abstracts (provisional): with derived groups or an initial collapse, the edges between collapsed
@@ -653,6 +669,7 @@ fn structure_key(options: &LayoutOptions) -> String {
         &options.hidden,
         &options.grouping_priority,
         &options.collapsed_lanes,
+        focus_block(options),
     ))
     .expect("options serialize")
 }
@@ -1554,6 +1571,7 @@ pub fn import_graph_counted(
         &focused
     };
     let (mut snapshot, counters) = layout_prepared(prepare_import(graph, limit, options)?)?;
+    focus::check_held(&snapshot)?;
     snapshot.open_edges = open;
     Ok((snapshot, counters))
 }
@@ -4308,10 +4326,13 @@ pub fn configure_snapshot(
             &mut options,
         )?;
     }
+    focus::refuse_pins(&options)?;
     validate_pins(&snapshot.graph, &options.pins)?;
     validate_order_hints(&snapshot.graph, &options.order_hints)?;
     validate_layer_hints(&snapshot.graph, &options.layer_hints)?;
-    recompute_with(snapshot, &options)
+    let after = recompute_with(snapshot, &options)?;
+    focus::check_held(&after)?;
+    Ok(after)
 }
 
 /// A drag of one node on a drawing that single pass made (`single_pass_auto`), or on one with backbone buses that fell
@@ -4429,6 +4450,7 @@ fn move_on_single_pass(snapshot: &Snapshot, step: &MoveStep) -> Option<Result<Sn
                         }
                     }
                 }
+                focus::refuse_pins(&options)?;
                 validate_pins(&snapshot.graph, &options.pins)?;
                 let mut result = recompute_with(&from, &options)?;
                 result.gesture = Some(next);
@@ -4589,6 +4611,7 @@ pub fn move_node(
             next
         }
     };
+    focus::refuse_pins(&options)?;
     validate_pins(&snapshot.graph, &options.pins)?;
     // The layout reads an active gesture of the snapshot it continues as "this is a step of a drag" and repairs locally. The
     // steps between the begin and the end are such steps; the step that ends the gesture continues a snapshot marked as

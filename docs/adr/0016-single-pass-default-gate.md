@@ -184,3 +184,32 @@ Measured ([pins-containers-20261125.md](../../benchmarks/results/pins-containers
 - Pins in a view within a node budget or with communities: the pin names a node that may be hidden or aggregated; today
   `validate_pins` refuses unknown nodes, and the mapping would apply only to visible ones.
 - Whether the diagnostic per pinned node is enough for a host, or whether a pinned node's offset belongs in the scene.
+
+## Amendment: a fixed block in single pass, the focus set (#855, #398, #220; 2026-12-16)
+
+Provisional plan of the 0.19 package; step 1 is built behind `focusBlock`.
+
+### The idea: reserve space before placement
+
+Single pass plans the space of a layered area before it places anything (the ranks' bands, the channels between them, the
+size of every element). A fixed block fits that order if it is one element of its parent's area: its size comes from its own
+inside, the rank and order of the block are chosen like those of a container, and the others are placed around it. Nothing
+can then stand in its area, because the area is an element, and routes treat it as the container they already treat: no
+route enters a foreign container's interior except through its border.
+
+- **Step 1 (built, `focusBlock`).** The focus set is wrapped in one derived container `focus:block` (kind `focus`, in the view
+  only, like the containers of `groups`: `communities::with_focus_block`, `structured`). Single pass places it with
+  everything else; the view stays on single pass; buses are drawn by the single-pass bus routing, so the refusal of #855 goes.
+  Growth holds the block and its members by pins relative to the block (`pinsInSinglePass`, P2). Limit: pins hold places
+  across the flow only; along the flow the rank bands are the arrangement's, so a grown set can move members, reported in
+  `moved`.
+- **Step 2 (not built): hold along the flow.** The bands (rank offsets) of the area would take the previous run's offsets as
+  lower bounds before placement, never a move of placed boxes (a lesson of the packing in rank space). Needs a measure of what
+  it costs in area against the unfocused view.
+- **Step 3 (not built): organic and bus regions (#398).** The same block as an element of a force or bus region: space is
+  planned by the region's size before the forces run, instead of repair rounds.
+- **#220 (not solved by the block).** The taps of a bus line are drawn from the bars after the layout (`bus_line.rs`). The three
+  causes of the taps through boxes (the half-unit tolerance, the failing tap search on the 40 000-cell grid, bars over
+  members) stay there. What the block gives: the focus path no longer adds taps through nodes (it was refused for that reason),
+  and, with the boxes placed first, the tap search has the channels the single pass planned. A fix of the tap drawing is a
+  separate option with its own gates (line-node hits first).

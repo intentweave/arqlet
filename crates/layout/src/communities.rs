@@ -312,6 +312,41 @@ pub fn with_given_groups(
     with_identified_groups(graph, &steps, false)
 }
 
+/// The node kind and the id of the container that `with_focus_block` adds.
+pub const FOCUS_KIND: &str = "focus";
+pub const FOCUS_ID: &str = "focus:block";
+
+/// Provisional (#855, option `focusBlock`): `graph` with the top-level nodes among `members` as the children of one container
+/// (`FOCUS_ID`, kind `focus`, open). The container is one element of the root area, so the single-pass arrangement reserves
+/// its space before placing the others: no other node can stand inside the area of the set. `None` when fewer than two
+/// members are top-level nodes of the graph (nothing to gather), or a node has the container's id.
+pub fn with_focus_block(graph: &Graph, members: &[String]) -> Option<Graph> {
+    let mut held = 0;
+    let mut out = graph.clone();
+    for n in &mut out.nodes {
+        if n.parent_id.is_none() && members.contains(&n.id) {
+            n.parent_id = Some(FOCUS_ID.into());
+            held += 1;
+        }
+        if n.id == FOCUS_ID {
+            return None;
+        }
+    }
+    if held < 2 {
+        return None;
+    }
+    out.nodes.push(Node {
+        apex: Default::default(),
+        points: None,
+        id: FOCUS_ID.into(),
+        kind: FOCUS_KIND.into(),
+        label: String::new(),
+        parent_id: None,
+        shape: Default::default(),
+    });
+    Some(out)
+}
+
 /// Provisional (#355): one step of a path: the group's own id (else derived from the path) and its label.
 pub type GroupStep = (Option<String>, String);
 

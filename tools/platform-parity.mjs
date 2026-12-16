@@ -498,6 +498,17 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
     ['focus set grown with carry', {op: 'configure', snapshot: first.snapshot, expectedRevision: first.snapshot.revision, expectedLayoutVersion: first.snapshot.layoutVersion, options: {focusSet: [...focusSet, 'n20']}, start: {carry: {tolerance: 0}}}],
     ['focus set unknown id refused', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: ['n1', 'nope']}}],
     ['focus set empty is no focus', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: []}}]);
+  // #855: the set as one block of the single-pass placement (`focusBlock`), on this graph and on one with bus lines.
+  const block = nativeCall({op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet, focusBlock: true}});
+  if (!block.ok) { console.error(`focus block import: ${block.error}`); process.exit(1); }
+  requests.push(['focus block import', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet, focusBlock: true}}],
+    ['focus block grown with carry', {op: 'configure', snapshot: block.snapshot, expectedRevision: block.snapshot.revision, expectedLayoutVersion: block.snapshot.layoutVersion, options: {focusSet: [...focusSet, 'n20']}, start: {carry: {tolerance: 0}}}]);
+  const busNodes = [{id: 'can', kind: 'bus', label: 'CAN', shape: 'busLine'}, ...Array.from({length: 8}, (_, i) => ({id: `ecu${i}`, kind: 'ecu', label: `ECU ${i}`}))];
+  const busEdges = Array.from({length: 8}, (_, i) => ({id: `in${i}`, kind: 'connects', source: `ecu${i}`, target: 'can'}));
+  for (let i = 1; i < 8; i++) busEdges.push({id: `l${i}`, kind: 'links', source: `ecu${i - 1}`, target: `ecu${i}`});
+  for (const options of [{}, {busStyle: 'trunk'}, {trunks: 'sourcePort'}]) {
+    requests.push([`focus block on a graph with bus lines ${JSON.stringify(options)}`, {op: 'import', graph: {defaultDirection: 'tb', nodes: busNodes, edges: busEdges}, limit: 100, options: {...options, focusSet: ['ecu1', 'ecu2', 'ecu5'], focusBlock: true}}]);
+  }
 }
 // #727: collapsible lanes (a lane of `groupingPriority` `as: lanes` collapses into one aggregated box and expands again), with
 // a cycle across the lanes, parallel edges and a self-loop; one toggle, a set, a carry and a second toggle back.

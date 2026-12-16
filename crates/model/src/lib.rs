@@ -3876,6 +3876,11 @@ pub struct LayoutOptions {
     /// removes them, and `pins` stay as the host wrote them. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub focus_places: BTreeMap<String, Point>,
+    /// Provisional (#855, ADR 0016 amendment): with a `focus_set`, the set is held by the single-pass arrangement
+    /// (`pins_in_single_pass` for the set's places) instead of the earlier pin pipeline, so the view stays on single pass and
+    /// a graph with bus lines is not refused. Omitted when off, so default output does not change.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub focus_block: bool,
     /// Provisional: orders the user chose by a drag in a layered area, keyed by node id. The node stands in its rank right
     /// after the named sibling, or first. A hint whose sibling is in another rank has no effect. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -4322,6 +4327,7 @@ impl Default for LayoutOptions {
             pins: BTreeMap::new(),
             focus_set: Vec::new(),
             focus_places: BTreeMap::new(),
+            focus_block: false,
             order_hints: BTreeMap::new(),
             layer_hints: BTreeMap::new(),
         }
