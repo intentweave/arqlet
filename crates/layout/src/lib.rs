@@ -11,7 +11,6 @@ mod bus_line;
 pub mod constructive;
 mod engine_choice;
 mod global;
-mod hold_layers;
 pub mod hierarchy_order;
 pub mod holding;
 mod id;
@@ -175,9 +174,6 @@ struct Run<'a> {
     capacity_seeds: Vec<CapacitySeed>,
     /// `pinsInSinglePass`: what the pins of the view being computed ask of their areas (`pinned`).
     pins: std::rc::Rc<pinned::Places>,
-    /// Provisional (#855 step 2, `focusHoldLayers`): by node id, the layer the drawing this one continues gave it in its
-    /// area (`hold_layers`).
-    held: std::rc::Rc<BTreeMap<String, usize>>,
     /// Provisional (consistent layered pipeline): the preparation of the last track count, which found no channel too
     /// narrow, so that the routing of the same drawing starts from it. The next `route_all` takes it, whichever engine it
     /// uses; the construction checks that boxes and ports are those it was computed on.
@@ -387,7 +383,6 @@ impl<'a> Run<'a> {
             narrow: Vec::new(),
             capacity_seeds: Vec::new(),
             pins: Default::default(),
-            held: Default::default(),
             prepared: None,
             plans_only: false,
             #[cfg(test)]
@@ -1766,12 +1761,6 @@ fn compute_requested(
     };
     let pinned_nodes = !places.is_empty();
     run.pins = std::rc::Rc::new(places);
-    run.held = std::rc::Rc::new(match previous {
-        Some(drawing) if options.focus_block && options.focus_hold_layers => {
-            hold_layers::held(graph, drawing)
-        }
-        _ => Default::default(),
-    });
     let (selected_options, layout_diagnostics) =
         select_pipeline(graph, options).map_err(Abort::from)?;
     if options.single_pass && !options.abstract_routing {
@@ -1811,11 +1800,6 @@ fn compute_requested(
         snapshot
             .layout_diagnostics
             .extend(pinned::diagnostics(&snapshot, &requested_options.pins));
-    }
-    if let (Some(drawing), false) = (previous, run.held.is_empty()) {
-        snapshot
-            .layout_diagnostics
-            .extend(hold_layers::report(drawing, &snapshot));
     }
     Ok(snapshot)
 }
@@ -5470,7 +5454,6 @@ fn compute_once(
     run.search.layout_passes += 1;
     let mut ordering = placement_order::Memo::default();
     ordering.pins = run.pins.clone();
-    ordering.held = run.held.clone();
     #[cfg(test)]
     {
         ordering.disabled = run.disable_phase_reuse;
@@ -5632,7 +5615,7 @@ fn compute_once(
         && options.hierarchical_ordering
         && previous.is_none();
     if let Some(reversals) = reversals_known
-        .then(|| known_reversals(graph, &index, options, &ordering.pins, &ordering.held))
+        .then(|| known_reversals(graph, &index, options, &ordering.pins))
         .flatten()
     {
         ordering.reversals = std::rc::Rc::new(reversals);
@@ -7420,7 +7403,6 @@ fn known_reversals(
     index: &GraphIndex<'_>,
     options: &LayoutOptions,
     pins: &pinned::Places,
-    held: &BTreeMap<String, usize>,
 ) -> Option<BTreeMap<String, BTreeSet<(String, String)>>> {
     let mut out = BTreeMap::new();
     for parent in std::iter::once(None).chain(index.nodes.iter().map(|n| Some(n.id.as_str()))) {
@@ -7446,7 +7428,7 @@ fn known_reversals(
             BTreeMap::new()
         };
         let (_, links, ranks) =
-            area_ranks(&children, index, options, false, 1., false, pins, held, &phase);
+            area_ranks(&children, index, options, false, 1., false, pins, &phase);
         out.insert(
             parent.unwrap_or("<root>").to_string(),
             links
@@ -7575,7 +7557,6 @@ fn area_ranks(
     isolated_pitch: f64,
     vertical: bool,
     pins: &pinned::Places,
-    held: &BTreeMap<String, usize>,
     phase: &BTreeMap<String, usize>,
 ) -> (
     ChildOwners,
@@ -7821,12 +7802,6 @@ fn area_ranks(
         && !flattened
     {
         spread_isolated(&ids, &outgoing, &incoming, isolated_pitch, &mut ranks);
-    }
-    // Provisional (#855 step 2, `focusHoldLayers`): the nodes of the drawing continued keep their layers.
-    if !flattened && !hinted && !phased && !held.is_empty() {
-        if let Some(kept) = hold_layers::apply(&ids, &outgoing, &incoming, held, &ranks) {
-            ranks = kept;
-        }
     }
     if !flattened && !hinted {
         pinned::rank(&mut ranks, &links, pins);
@@ -8334,7 +8309,6 @@ fn place_after(
             isolated_pitch,
             matches!(direction_for(graph, parent), Mode::Orientation(o) if o.vertical()),
             &pins,
-            &ordering.held,
             &if parent.is_none() && flattening.is_empty() {
                 crate::lanes::phases(graph, options)
             } else {
