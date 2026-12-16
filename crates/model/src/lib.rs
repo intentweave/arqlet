@@ -3635,6 +3635,13 @@ pub struct LayoutOptions {
     /// `false` when turned off.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub organic_repair: bool,
+    /// Provisional (#723): a layout that continues an earlier drawing (a patch, a filter that compacts, a configure) keeps the
+    /// boxes of the children of an organic area that the earlier drawing had where they were, and places the others (the new
+    /// nodes) next to the earlier boxes of their neighbours; the placement runs no stress and does not seed again from the
+    /// pivots. Only the repair, which resolves overlaps and straight lines through boxes, may move a kept box. A fresh import is
+    /// unchanged. Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub organic_warm_start: bool,
     /// Provisional (#722): what a fresh layout does when the repair of its organic areas used its whole scan budget with the
     /// stress it was given. `scalableStress`: the layout is made again with the scalable stress (which places the boxes
     /// apart and the straight lines clear of them, at 2 to 10 times the area on the dense inputs), and the answer says so in
@@ -4324,6 +4331,7 @@ impl Default for LayoutOptions {
             directed_repair: false,
             organic_forces: true,
             organic_repair: true,
+            organic_warm_start: false,
             organic_fallback: OrganicFallback::None,
             loop_space: true,
             node_edge_repulsion: false,

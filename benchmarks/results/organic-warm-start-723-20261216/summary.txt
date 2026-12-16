@@ -1,0 +1,29 @@
+views 76, imports ok 76, import answers identical with the option 76
+
+## add2: 68 views, 5 refused in both modes (a tree or radial area refuses the added node or edge), 26 unchanged by the option (laid out from scratch), 37 continued
+kept within 1 unit, median share: default 0.000, warm 0.958; after the common shift: default 0.000, warm 0.958; views with warm >= 0.9: 26 abs, 27 shifted, of 37
+totals over the continued views (earlier drawing / default edit / warm edit): overlaps 162 / 109 / 108; hits 46718 / 36513 / 40013; crossings 347303 / 366537 / 367313; bends 33455 / 36253 / 36893; area(k) 323872 / 424117 / 340085; geometry issues 592 / 520 / 388
+views where warm is worse than the default edit: overlaps 2, hits 3, crossings 16, bends 9, geometry 1, area > 5 %: 8; worse than the earlier drawing: overlaps 0, geometry 2
+edges: drawn < edges: warm 0, default 0; direction not kept: 0
+instructions warm / default: median 0.728, cheaper in 22 of 37; total 362e9 default, 321e9 warm
+
+## remove3: 68 views, 0 refused in both modes (a tree or radial area refuses the added node or edge), 44 unchanged by the option (laid out from scratch), 24 continued
+kept within 1 unit, median share: default 0.936, warm 1.000; after the common shift: default 0.936, warm 1.000; views with warm >= 0.9: 20 abs, 20 shifted, of 24
+totals over the continued views (earlier drawing / default edit / warm edit): overlaps 162 / 15 / 93; hits 46718 / 20054 / 35187; crossings 346513 / 458730 / 366846; bends 32518 / 49302 / 37478; area(k) 260678 / 276987 / 273960; geometry issues 592 / 114 / 340
+views where warm is worse than the default edit: overlaps 3, hits 5, crossings 3, bends 7, geometry 3, area > 5 %: 0; worse than the earlier drawing: overlaps 0, geometry 2
+edges: drawn < edges: warm 0, default 0; direction not kept: 0
+instructions warm / default: median 0.993, cheaper in 15 of 24; total 266e9 default, 293e9 warm
+
+## addEdge: 68 views, 5 refused in both modes (a tree or radial area refuses the added node or edge), 40 unchanged by the option (laid out from scratch), 23 continued
+kept within 1 unit, median share: default 0.900, warm 0.960; after the common shift: default 0.900, warm 0.960; views with warm >= 0.9: 21 abs, 21 shifted, of 23
+totals over the continued views (earlier drawing / default edit / warm edit): overlaps 162 / 15 / 102; hits 46718 / 21787 / 38560; crossings 346455 / 493206 / 379092; bends 32206 / 49948 / 36240; area(k) 239365 / 275246 / 268146; geometry issues 592 / 124 / 366
+views where warm is worse than the default edit: overlaps 3, hits 7, crossings 5, bends 5, geometry 4, area > 5 %: 0; worse than the earlier drawing: overlaps 0, geometry 3
+edges: drawn < edges: warm 0, default 0; direction not kept: 0
+instructions warm / default: median 0.991, cheaper in 17 of 23; total 286e9 default, 304e9 warm
+
+## compact: 68 views, 1 refused in both modes (a tree or radial area refuses the added node or edge), 35 unchanged by the option (laid out from scratch), 32 continued
+kept within 1 unit, median share: default 0.963, warm 1.000; after the common shift: default 0.963, warm 1.000; views with warm >= 0.9: 25 abs, 25 shifted, of 32
+totals over the continued views (earlier drawing / default edit / warm edit): overlaps 159 / 15 / 102; hits 45184 / 18690 / 32782; crossings 340580 / 368041 / 286616; bends 30328 / 39632 / 28710; area(k) 247448 / 247631 / 244487; geometry issues 548 / 116 / 354
+views where warm is worse than the default edit: overlaps 3, hits 4, crossings 1, bends 1, geometry 3, area > 5 %: 2; worse than the earlier drawing: overlaps 0, geometry 0
+edges: drawn < edges: warm 0, default 0; direction not kept: 0
+instructions warm / default: median 0.991, cheaper in 22 of 32; total 217e9 default, 230e9 warm

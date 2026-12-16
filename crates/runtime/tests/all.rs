@@ -209,6 +209,8 @@ mod organic_fallback;
 mod organic_forces;
 #[path = "organic_repair.rs"]
 mod organic_repair;
+#[path = "organic_warm_start.rs"]
+mod organic_warm_start;
 #[path = "overlaps.rs"]
 mod overlaps;
 #[path = "overlay_scene.rs"]

@@ -10136,15 +10136,68 @@ fn place_after(
             let link_set: BTreeSet<(String, String)> = id::pair_strings(&links);
             // A warm start: children that already have a box from an earlier layout begin where they are. The centre of
             // the earlier box is kept, so a child whose size changed stays centred where it was.
-            let start: Option<BTreeMap<String, (f64, f64)>> = ids
+            let centre_of = |id: &String| {
+                boxes
+                    .get(id)
+                    .map(|r| (r.x + r.width / 2., r.y + r.height / 2.))
+            };
+            let mut start: Option<BTreeMap<String, (f64, f64)>> = ids
                 .iter()
-                .map(|id| {
-                    boxes
-                        .get(id)
-                        .map(|r| (id.clone(), (r.x + r.width / 2., r.y + r.height / 2.)))
-                })
+                .map(|id| centre_of(id).map(|c| (id.clone(), c)))
                 .collect();
             let mut fixed = organic_fixed(options, &children, &sizes);
+            // Provisional (`organicWarmStart`, #723): an area that continues an earlier drawing and has children without a
+            // box (new nodes), or all of them, is not seeded again from the pivots: the children that have a box keep it (they are held, as
+            // pinned ones are), and each new child starts next to the earlier boxes of its neighbours, on a deterministic
+            // direction by its index; the separation then moves only the new ones.
+            if options.organic_warm_start && !full && !options.force_directed {
+                let held: BTreeMap<String, (f64, f64)> = ids
+                    .iter()
+                    .filter_map(|id| centre_of(id).map(|c| (id.clone(), c)))
+                    .collect();
+                if !held.is_empty() {
+                    let mean = |points: &[(f64, f64)]| {
+                        let n = points.len() as f64;
+                        let (x, y) = points.iter().fold((0., 0.), |(a, b), p| (a + p.0, b + p.1));
+                        (x / n, y / n)
+                    };
+                    let all: Vec<(f64, f64)> = held.values().copied().collect();
+                    let whole = mean(&all);
+                    let mut seeded = held.clone();
+                    for (k, id) in ids
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, id)| !held.contains_key(*id))
+                    {
+                        let near: Vec<(f64, f64)> = link_set
+                            .iter()
+                            .filter_map(|(a, b)| {
+                                if a == id {
+                                    held.get(b)
+                                } else if b == id {
+                                    held.get(a)
+                                } else {
+                                    None
+                                }
+                            })
+                            .copied()
+                            .collect();
+                        let at = if near.is_empty() { whole } else { mean(&near) };
+                        // The golden angle, in portable math, spreads the new children around the same neighbour.
+                        let angle = (k as f64) * 2.399_963_229_728_653;
+                        let (w, h) = sizes[id];
+                        let reach = (w + h) / 2. + organic::GAP;
+                        seeded.insert(
+                            id.clone(),
+                            (at.0 + reach * angle.p_cos(), at.1 + reach * angle.p_sin()),
+                        );
+                    }
+                    for (id, c) in held {
+                        fixed.entry(id).or_insert(c);
+                    }
+                    start = Some(seeded);
+                }
+            }
             // Force-directed: a continuation relaxes the stress from the positions for a few steps and holds only the pins.
             let relax = if options.force_directed {
                 FORCE_STEPS
