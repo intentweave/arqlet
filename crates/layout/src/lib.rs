@@ -954,6 +954,11 @@ fn compute_counted_forced(
     if !options.organic_forces || previous.is_some() || forced.0.geometry_issues.is_empty() {
         return Ok(forced);
     }
+    // No force continuation changed an arrangement and no other path reads the option on a fresh layout: the layout
+    // without the forces would be the same computation, so it is not run again (the answer is byte-identical).
+    if forced.1.organic_forces_taken == 0 {
+        return Ok(forced);
+    }
     let without = LayoutOptions {
         organic_forces: false,
         ..options.clone()
