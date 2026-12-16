@@ -701,7 +701,7 @@ fn introduced<T: Ord + Clone>(before: &BTreeSet<T>, after: &BTreeSet<T>) -> Vec<
     after.difference(before).cloned().collect()
 }
 
-/// Provisional (#749): the items that make a drawing worse, by identity: `hit|route` for a route over a box, `overlap|a|b` for two
+/// Provisional (#749): the items that make a drawing worse, by identity: `hit|route|box` for a route over a box, `overlap|a|b` for two
 /// boxes that overlap and do not nest, `issue|kind|ids` for a geometry issue. What a continued drawing has that the earlier one or a
 /// fresh layout of the same view did not have is new, whatever the counts say.
 pub fn quality_items(snapshot: &Snapshot) -> BTreeSet<String> {
@@ -715,19 +715,33 @@ pub fn quality_items(snapshot: &Snapshot) -> BTreeSet<String> {
     hits.chain(overlaps).chain(issues).collect()
 }
 
-/// The routes that run over a box they may not (by the rule of the repair).
+/// The (route, box) pairs where a route runs over a box it may not (by the rule of the repair), as `route|box`: a route that hit
+/// box A before and hits box B now is a new item.
 fn hit_routes(snapshot: &Snapshot) -> BTreeSet<String> {
     let rects = absolute_all(&snapshot.graph, &snapshot.boxes);
-    let counter = arqlet_routing::NodeHitCounter::new(
+    hit_pairs(
         &snapshot.graph,
         &rects,
+        &snapshot.routes,
         crate::routing_params(&snapshot.options),
-    );
-    snapshot
-        .routes
+    )
+}
+
+fn hit_pairs(
+    graph: &Graph,
+    rects: &BTreeMap<String, Rect>,
+    routes: &[Route],
+    params: arqlet_routing::Params,
+) -> BTreeSet<String> {
+    let counter = arqlet_routing::NodeHitCounter::new(graph, rects, params);
+    routes
         .iter()
-        .filter(|r| counter.hits(r))
-        .map(|r| r.id.clone())
+        .flat_map(|r| {
+            counter
+                .hit_nodes(r)
+                .into_iter()
+                .map(|n| format!("{}|{n}", r.id))
+        })
         .collect()
 }
 
@@ -797,6 +811,47 @@ mod tests {
         assert_eq!(before.len(), after.len());
         assert_eq!(introduced(&before, &after), ["hit b".to_string()]);
         assert!(introduced(&before, &before).is_empty());
+    }
+
+    /// A route that ran over box A and now runs over box B is a new hit, though the route is the same one.
+    #[test]
+    fn a_route_that_hits_another_box_now_is_a_new_hit() {
+        let g: Graph = serde_json::from_value(serde_json::json!({
+            "nodes": [
+                {"id": "s", "kind": "k", "label": "s"},
+                {"id": "t", "kind": "k", "label": "t"},
+                {"id": "a", "kind": "k", "label": "a"},
+                {"id": "b", "kind": "k", "label": "b"}
+            ],
+            "edges": [{"id": "e", "kind": "k", "source": "s", "target": "t"}]
+        }))
+        .unwrap();
+        let rect = |x, y| Rect {
+            x,
+            y,
+            width: 20.,
+            height: 20.,
+        };
+        let boxes: BTreeMap<String, Rect> = [
+            ("s".to_string(), rect(0., 0.)),
+            ("t".to_string(), rect(300., 0.)),
+            ("a".to_string(), rect(100., 0.)),
+            ("b".to_string(), rect(100., 100.)),
+        ]
+        .into();
+        let route = |points: serde_json::Value| -> Route {
+            serde_json::from_value(serde_json::json!({"id": "e", "points": points})).unwrap()
+        };
+        let straight = route(serde_json::json!([{"x": 20., "y": 10.}, {"x": 300., "y": 10.}]));
+        let below = route(serde_json::json!([
+            {"x": 10., "y": 20.}, {"x": 10., "y": 110.}, {"x": 310., "y": 110.}, {"x": 310., "y": 20.}
+        ]));
+        let params = crate::routing_params(&LayoutOptions::default());
+        let over_a = hit_pairs(&g, &boxes, &[straight], params);
+        let over_b = hit_pairs(&g, &boxes, &[below], params);
+        assert_eq!(over_a, BTreeSet::from(["e|a".to_string()]));
+        assert_eq!(over_b, BTreeSet::from(["e|b".to_string()]));
+        assert_eq!(introduced(&over_a, &over_b), ["e|b".to_string()]);
     }
 
     #[test]

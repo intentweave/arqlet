@@ -2556,11 +2556,20 @@ impl<'a> NodeHitCounter<'a> {
 
     /// Whether the route (not a bundle's) hits a node it must not.
     pub fn hits(&self, route: &Route) -> bool {
+        !self.scan(route, true).is_empty()
+    }
+
+    /// Provisional (#749): the nodes the route (not a bundle's) hits and must not, by id.
+    pub fn hit_nodes(&self, route: &Route) -> Vec<String> {
+        self.scan(route, false)
+    }
+
+    fn scan(&self, route: &Route, first_only: bool) -> Vec<String> {
         if route.bundle_of.is_some() {
-            return false;
+            return Vec::new();
         }
         let Some(edge) = self.edges.get(route.id.as_str()) else {
-            return false;
+            return Vec::new();
         };
         let (info, params) = (&self.info, self.params);
         // An obstacle is its node's box grown by the clearance: a node whose grown box does not meet the route's box cannot be
@@ -2583,14 +2592,15 @@ impl<'a> NodeHitCounter<'a> {
             })
             .collect();
         if near.is_empty() {
-            return false;
+            return Vec::new();
         }
         let skip = excluded_with(info, edge);
-        near.into_iter()
+        let mut hit = near
+            .into_iter()
             .filter(|(id, _)| {
                 !skip.contains(*id) || *id == &edge.source || edge.target.as_ref() == Some(*id)
             })
-            .any(|(id, r)| {
+            .filter(|(id, r)| {
                 hits_outline(
                     route,
                     &obstacle_corners(
@@ -2603,6 +2613,12 @@ impl<'a> NodeHitCounter<'a> {
                     ),
                 )
             })
+            .map(|(id, _)| id.clone());
+        if first_only {
+            hit.next().into_iter().collect()
+        } else {
+            hit.collect()
+        }
     }
 }
 

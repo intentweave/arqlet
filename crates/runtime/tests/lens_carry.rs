@@ -299,6 +299,23 @@ fn a_filter_that_removes_members_and_an_edge_kind_keeps_every_shared_box_exactly
 }
 
 #[test]
+fn a_removal_that_also_changes_the_import_options_of_the_lens_is_not_continued() {
+    // The same removal as above, but the target lens draws edge labels: the drawing continued would not be the lens's.
+    let g = graph(30, 4, 1);
+    let before = open(&g, lens(json!({})));
+    let mut to = no_awards();
+    to["render"]["edgeLabels"] =
+        json!({"aggregate:count": {"text": "", "width": 56, "height": 16}});
+    let after = switch(&g, &before, to);
+    assert_eq!(after["ok"], json!(true), "{}", after["error"]);
+    assert_eq!(after["carriedBy"], json!("pins"));
+    assert!(after["appendDeclined"]
+        .as_str()
+        .unwrap()
+        .contains("options of the lens differ"));
+}
+
+#[test]
 fn required_carry_is_met_by_a_removal_and_refuses_by_name_where_the_places_cannot_be_kept() {
     let g = graph(30, 4, 1);
     let before = open(&g, lens(json!({})));

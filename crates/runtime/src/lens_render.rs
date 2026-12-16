@@ -1447,9 +1447,10 @@ fn round(x: f64) -> f64 {
 /// snapshot, which is an ordinary lens snapshot afterwards. Boxes that change their group, and the boxes of groups that are new,
 /// are placed by the arrangement around the pinned ones.
 fn carried(
-    prev: &Snapshot,
+    view: &LensView,
     resolved: &Resolved,
 ) -> Result<(Snapshot, (&'static str, Option<String>)), String> {
+    let prev = &view.snapshot;
     if is_lanes(prev) != resolved.lanes {
         return Err(
             "the lens changes its form between containers and lanes: places do not carry across forms, so a new layout was made"
@@ -1462,7 +1463,7 @@ fn carried(
         Err(why) => why,
     };
     // Provisional (#749): a switch that only removes members or edges continues the old drawing without them.
-    let why = match removed(prev, resolved) {
+    let why = match removed(view, resolved) {
         Ok(snapshot) => return Ok((snapshot, ("removal", None))),
         Err(removal) => format!("{why}; removal: {removal}"),
     };
@@ -1581,7 +1582,13 @@ fn beside_the_import(snapshot: &mut Snapshot, shown: &Snapshot) {
 /// not change keeps its place, and so do those that would; the routes at what went are drawn again around the routes that stay).
 /// `Err` says why not (a member added or changed, lanes, buses, a collapsed group, a gate of the completion); the caller then holds
 /// the places by pins.
-fn removed(prev: &Snapshot, resolved: &Resolved) -> Result<Snapshot, String> {
+fn removed(view: &LensView, resolved: &Resolved) -> Result<Snapshot, String> {
+    let prev = &view.snapshot;
+    // The same rendering as the drawing continued: what a lens draws beside its members (the strategy, bus lines, the options of
+    // the import) is not carried by the patch.
+    if view.strategy != resolved.strategy || view.group_buses != resolved.group_buses {
+        return Err("the rendering (strategy or bus lines) changes".into());
+    }
     if resolved.lanes || resolved.bus.is_some() || !prev.whole_graph().buses.is_empty() {
         return Err("removal is built for containers without buses".into());
     }
@@ -1608,9 +1615,18 @@ fn removed(prev: &Snapshot, resolved: &Resolved) -> Result<Snapshot, String> {
     if new.nodes.len() == old.nodes.len() && new.edges.len() == old.edges.len() {
         return Err("nothing was removed".into());
     }
-    let options = crate::options_from_patch(&import_options(false, None, None))?;
+    let options =
+        crate::options_from_patch(&import_options(false, None, resolved.labels.as_ref()))?;
     let limit = new.nodes.len().max(1);
     let (shown, _) = crate::defer_import(new.clone(), limit, &options)?;
+    // The import options of the lens are those of the drawing (the weights of merged edges are the drawing's own outcome).
+    let (mut was, mut now) = (prev.options.clone(), shown.options.clone());
+    (was.aggregate_weights, now.aggregate_weights) = Default::default();
+    if was != now {
+        return Err(
+            "the options of the lens differ from those of the drawing (labels, buses)".into(),
+        );
+    }
     let mut snapshot = arqlet_layout::patch_in_place(&shown.graph, prev, &shown.options)?;
     // Not worse than the drawing it continues, by item: a hit or overlap that is new is a reason to lay out again. The earlier
     // drawing is measured only when the new one has any.
@@ -1648,7 +1664,7 @@ pub(crate) fn switch(
             resolved.strategy.name()
         ));
     }
-    let (snapshot, declined, by) = match carried(&prev.snapshot, &resolved) {
+    let (snapshot, declined, by) = match carried(prev, &resolved) {
         // Pins keep a place only where the layout leaves it (a few boxes): "required" asks for the boxes to stay.
         Ok((_, ("pins", why))) if carry == Carry::Required => {
             return Err(format!(

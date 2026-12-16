@@ -472,7 +472,8 @@ after `subgraph` and `grouping` after `filter`). It is deterministic for any blo
 - **Places kept on toggle** (#727 part 1, `start: {carry: true}` as the overview has it): boxes outside the toggled group keep their
   place within the stated tolerance (`start.carry.tolerance`; the number comes from the first measurement, not from this ADR), except
   where the group's growth pushes a neighbour; the answer lists `kept` and `moved`. Where the local path declines (ADR 0037), the answer
-  says `declined: reason` and the places are those of a new layout, or, with `carry: "required"`, the request is refused. Route ends
+  says `declined: reason` and the places are those of a new layout, or, with `carry: "required"`, the request is refused (for a toggle: where the local path declines; for a lens switch: where only the
+  pins carry could answer, see "Switching with carry"). Route ends
   still lie on their boxes (#720).
 - **Switching lens or grouping** (#721): carry is by id. Nodes and references present in both keep their place; a group in only one is
   dropped (its members keep theirs) or, if new, is placed around the carried places of its members, and a group with no carried member
@@ -619,7 +620,8 @@ was built, and where it differs from the sketches above:
   references: [{id, of, group}], scene, snapshot?}` and, after a toggle, `kept` (ids whose place did not move), `moved: [{id, dx, dy}]`,
   `added`, `removed`, `declined?`. `snapshot` only in the stateless form; a stateless toggle has no `groups`.
 - **Carry:** `start.carry` `true` tries the local toggle (ADR 0037, widening on) and says `declined` with its reason; `"required"`
-  refuses where it declines; `{tolerance}` (px, default 0) is the tolerance of `kept`. Without `start.carry` the engine's own full
+  refuses where it declines (a lens switch: where neither the append nor the removal path applies and only the pins carry could
+  answer, #749); `{tolerance}` (px, default 0) is the tolerance of `kept`. Without `start.carry` the engine's own full
   layout is made. A re-expansion after a collapse keeps the places of the collapsed drawing; it does not restore the scene before the
   collapse (measured on the people lens: a neighbour that closed up stays closed up). Whether it should is for step 2's tolerance.
 - **Members are flat:** a member's own `parentId` is dropped; the groups are the containment of the drawing (`by: "containment"` is
@@ -672,7 +674,15 @@ Lanes, collapse in one request and switching with carry are built in part (`lens
   and the previous answer's `snapshot`. The new derived graph is laid out with every box both drawings have under the same parent
   pinned at its place (single-pass pins, ADR 0016; the pins are not kept in the snapshot). The answer reports `kept`, `moved`
   (`dx`, `dy`), `added`, `removed` as for a toggle. A change of form (containers to lanes) cannot carry: the answer says
-  `declined` and why, and `"required"` refuses. **Provisional, and measured: the guarantee is not met.** Today it keeps few places on real views and costs about twice a fresh request ([results](../../benchmarks/results/lens-switch-20261213.md)). The 12-box fixture keeps all its boxes when
+  `declined` and why, and `"required"` refuses. **Update (#749, 2026-12-16):** a switch whose new derived graph only adds whole top-level
+  groups and edges is drawn by appending to the old drawing (`carriedBy: "append"`, small views), and one that only removes members,
+  groups or edges continues the old drawing without them (`carriedBy: "removal"`, `arqlet_layout::patch_in_place`): every shared box
+  keeps its place and size exactly. A group that lost members keeps its size (no compaction). The removal path needs the same
+  rendering and import options as the drawing and takes no result that has a hit, overlap or geometry issue (by item) the earlier
+  drawing lacked. `"required"` now refuses a switch that only the pins carry could answer (`carry was required and the switch did
+  not keep the places: <why>`); it used to accept the pins result. Every `moved` box has a `cause`. Measured:
+  [results](../../benchmarks/results/lens-carry-removals-20261216.md). **The paragraph below is the measurement of 2026-12-13, before
+  these paths: provisional, and measured: the guarantee is not met there.** Today it keeps few places on real views and costs about twice a fresh request ([results](../../benchmarks/results/lens-switch-20261213.md)). The 12-box fixture keeps all its boxes when
   members are only added, but at 300 and 1000 persons the pins hold across the flow only and 0 to 25 of 376 to 1247 boxes keep
   their place, and the switch costs about twice a fresh request. A patch of the difference into the lens snapshot (tried first)
   lays the whole view out again and kept fewer. No cost below a new import is claimed (criterion 7 stays open); a layout that keeps
