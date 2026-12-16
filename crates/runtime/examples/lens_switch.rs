@@ -55,16 +55,32 @@ fn median(mut v: Vec<f64>) -> f64 {
     v[v.len() / 2]
 }
 
-fn timed(mut f: impl FnMut() -> Value) -> (f64, Value) {
-    let mut times = Vec::new();
-    let mut last = Value::Null;
+/// Three requests alternate (interleaved), five rounds each, so that the load of a shared machine is on all of them: the target
+/// lens asked bare, the same request with the earlier snapshot beside it and without `start` (the same input to parse, a fresh
+/// layout), and the carried switch. Medians in ms, and the answers of the last round.
+fn timed_triple(
+    mut bare: impl FnMut() -> Value,
+    mut plain: impl FnMut() -> Value,
+    mut carry: impl FnMut() -> Value,
+) -> ([f64; 3], Value, Value) {
+    let mut t: [Vec<f64>; 3] = Default::default();
+    let (mut last_bare, mut last_carry) = (Value::Null, Value::Null);
     for _ in 0..5 {
         let at = Instant::now();
-        last = f();
-        times.push(at.elapsed().as_secs_f64() * 1000.);
+        last_bare = bare();
+        t[0].push(at.elapsed().as_secs_f64() * 1000.);
+        let at = Instant::now();
+        let p = plain();
+        t[1].push(at.elapsed().as_secs_f64() * 1000.);
+        assert_eq!(p["ok"], json!(true), "{p}");
+        let at = Instant::now();
+        last_carry = carry();
+        t[2].push(at.elapsed().as_secs_f64() * 1000.);
     }
-    assert_eq!(last["ok"], json!(true), "{last}");
-    (median(times), last)
+    assert_eq!(last_bare["ok"], json!(true), "{last_bare}");
+    assert_eq!(last_carry["ok"], json!(true), "{last_carry}");
+    let [a, b, c] = t;
+    ([median(a), median(b), median(c)], last_bare, last_carry)
 }
 
 fn main() {
@@ -103,6 +119,24 @@ fn main() {
             ),
         ),
         (
+            "containers: drop the awards (filter)",
+            lens(json!([by_work]), json!({}), "containers"),
+            lens(
+                json!([by_work]),
+                json!({"nodeKinds": ["award"]}),
+                "containers",
+            ),
+        ),
+        (
+            "containers: drop the awards and the knows edges (filter)",
+            lens(json!([by_work]), json!({}), "containers"),
+            lens(
+                json!([by_work]),
+                json!({"nodeKinds": ["award"], "edgeKinds": ["knows"]}),
+                "containers",
+            ),
+        ),
+        (
             "containers: workplace, then award (grouping)",
             lens(
                 json!([by_work]),
@@ -126,16 +160,26 @@ fn main() {
             lens(json!([{"by": "kind"}]), json!({}), "lanes"),
         ),
     ];
-    println!("| switch | boxes before | fresh ms | carry ms | shared | kept with carry | kept by a fresh layout | carried by |");
-    println!("|---|---|---|---|---|---|---|---|");
+    println!("| switch | boxes before | fresh ms | fresh with the snapshot ms | carry ms | shared | kept with carry | kept by a fresh layout | carried by |");
+    println!("|---|---|---|---|---|---|---|---|---|");
+    // `ONLY=text` keeps the cases whose name contains the text (the large views take long).
+    let only = std::env::var("ONLY").unwrap_or_default();
     for (name, from, to) in cases {
+        if !name.contains(&only) {
+            continue;
+        }
         let first = call(json!({"op": "lens", "graph": graph, "lens": from}));
         assert_eq!(first["ok"], json!(true), "{first}");
-        let (fresh_ms, fresh) = timed(|| call(json!({"op": "lens", "graph": graph, "lens": to})));
         let request = json!({"op": "lens", "graph": graph, "lens": to, "snapshot": first["snapshot"],
             "revision": first["revision"], "layoutVersion": first["layoutVersion"],
-            "start": {"carry": {"tolerance": 1.0}}});
-        let (carry_ms, carried) = timed(|| call(request.clone()));
+            "start": {"carry": {"tolerance": 0.0}}});
+        let mut plain_request = request.clone();
+        plain_request.as_object_mut().unwrap().remove("start");
+        let ([fresh_ms, plain_ms, carry_ms], fresh, carried) = timed_triple(
+            || call(json!({"op": "lens", "graph": graph, "lens": to})),
+            || call(plain_request.clone()),
+            || call(request.clone()),
+        );
         let at = |a: &Value| -> std::collections::BTreeMap<String, (f64, f64)> {
             a["scene"]["nodes"]
                 .as_array()
@@ -166,7 +210,7 @@ fn main() {
             .count();
         let carried_kept = carried["kept"].as_array().unwrap().len();
         println!(
-            "| {name} | {} | {fresh_ms:.1} | {carry_ms:.1} | {} | {carried_kept} | {fresh_kept} | {} |",
+            "| {name} | {} | {fresh_ms:.1} | {plain_ms:.1} | {carry_ms:.1} | {} | {carried_kept} | {fresh_kept} | {} |",
             was.len(),
             shared.len(),
             format!("{} {}", carried["carriedBy"].as_str().unwrap_or("-"), carried["appendDeclined"].as_str().unwrap_or(""))

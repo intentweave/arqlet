@@ -356,6 +356,8 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
   // Step 2: lanes (one lane per group, references in the further lanes), collapse in one request (all, depth, a list), and a switch
   // of the filter or the grouping with carry; a lane is not collapsed yet (#727).
   const lanes = {...byInstitution, render: {strategy: 'layered', as: 'lanes'}};
+  const openedAll = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'lens', graph: people, lens: {...byInstitution, filter: {}}}), maxBuffer: 1 << 30}).toString());
+  if (!openedAll.ok) { console.error(`lens all: ${openedAll.error}`); process.exit(1); }
   const lanesOpened = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'lens', graph: people, lens: lanes}), maxBuffer: 1 << 30}).toString());
   if (!lanesOpened.ok) { console.error(`lens lanes: ${lanesOpened.error}`); process.exit(1); }
   const batch = (opened, containers, to) => ({op: 'lens', snapshot: opened.snapshot, containers, to, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}});
@@ -370,6 +372,10 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['lens collapse a list', batch(opened, ['i2', 'i1'], 'collapsed')],
     ['lens collapse refused list', batch(opened, ['i1', 'p1'], 'collapsed')],
     ['lens switch the filter with carry', {op: 'lens', graph: people, lens: {...byInstitution, filter: {}}, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: {tolerance: 1}}}],
+    ['lens switch removing members with carry', {op: 'lens', graph: people, lens: byInstitution, snapshot: openedAll.snapshot, revision: openedAll.revision, layoutVersion: openedAll.layoutVersion, start: {carry: {tolerance: 0}}}],
+    ['lens switch removing an edge kind with carry', {op: 'lens', graph: people, lens: {...byInstitution, filter: {nodeKinds: ['award'], edgeKinds: ['knows']}}, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: {tolerance: 0}}}],
+    ['lens switch removing members with carry required', {op: 'lens', graph: people, lens: byInstitution, snapshot: openedAll.snapshot, revision: openedAll.revision, layoutVersion: openedAll.layoutVersion, start: {carry: 'required'}}],
+    ['lens switch regrouping with carry required refused', {op: 'lens', graph: people, lens: nested, snapshot: openedAll.snapshot, revision: openedAll.revision, layoutVersion: openedAll.layoutVersion, start: {carry: 'required'}}],
     ['lens switch the grouping with carry', {op: 'lens', graph: people, lens: nested, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
     ['lens switch to lanes declined', {op: 'lens', graph: people, lens: lanes, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
     ['lens switch to lanes refused when carry is required', {op: 'lens', graph: people, lens: lanes, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: 'required'}}]);

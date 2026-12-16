@@ -701,6 +701,20 @@ fn introduced<T: Ord + Clone>(before: &BTreeSet<T>, after: &BTreeSet<T>) -> Vec<
     after.difference(before).cloned().collect()
 }
 
+/// Provisional (#749): the items that make a drawing worse, by identity: `hit|route` for a route over a box, `overlap|a|b` for two
+/// boxes that overlap and do not nest, `issue|kind|ids` for a geometry issue. What a continued drawing has that the earlier one or a
+/// fresh layout of the same view did not have is new, whatever the counts say.
+pub fn quality_items(snapshot: &Snapshot) -> BTreeSet<String> {
+    let hits = hit_routes(snapshot).into_iter().map(|r| format!("hit|{r}"));
+    let overlaps = overlap_pairs(&snapshot.graph, &snapshot.boxes)
+        .into_iter()
+        .map(|(a, b)| format!("overlap|{a}|{b}"));
+    let issues = issue_keys(&snapshot.geometry_issues)
+        .into_iter()
+        .map(|i| format!("issue|{i}"));
+    hits.chain(overlaps).chain(issues).collect()
+}
+
 /// The routes that run over a box they may not (by the rule of the repair).
 fn hit_routes(snapshot: &Snapshot) -> BTreeSet<String> {
     let rects = absolute_all(&snapshot.graph, &snapshot.boxes);
