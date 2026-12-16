@@ -331,6 +331,14 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['lens nested by institution and award', {op: 'lens', graph: people, lens: nested}],
     ['lens toggle with carry', {op: 'lens', snapshot: opened.snapshot, toggle: 'i1', revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
     ['lens refused strategy', {op: 'lens', graph: people, lens: {...byInstitution, render: {strategy: 'radial', as: 'containers'}}}]);
+  // ADR 0055 L1 and L2 (#726): `render` as a key of the request over a stored lens, and the containers of a regroup with carry.
+  const byKind = {grouping: [{by: 'kind'}], render: {strategy: 'layered', as: 'containers'}};
+  const openedKind = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'lens', graph: people, lens: byKind}), maxBuffer: 1 << 30}).toString());
+  if (!openedKind.ok) { console.error(`lens by kind: ${openedKind.error}`); process.exit(1); }
+  requests.push(['lens request render pack', {op: 'lens', graph: people, lens: 'stored', lenses: {stored: byInstitution}, render: {strategy: 'pack'}}],
+    ['lens request render organic', {op: 'lens', graph: people, lens: 'stored', lenses: {stored: byInstitution}, render: {strategy: 'organic'}}],
+    ['lens request render lanes organic refused', {op: 'lens', graph: people, lens: byInstitution, render: {strategy: 'organic', as: 'lanes'}}],
+    ['lens regroup kind to workplace containers', {op: 'lens', graph: people, lens: byInstitution, snapshot: openedKind.snapshot, revision: openedKind.revision, layoutVersion: openedKind.layoutVersion, start: {carry: true}}]);
   // The other renderings (#803): the pack of the groups (`overview` is its other name), the organic fallback, a refused toggle of
   // a pack, and the buses and the 1 to N nets of a layered lens (the vehicle graph has one explicit bus and one net).
   const vehicle = graph('examples/lens/vehicle.json');
@@ -1023,10 +1031,11 @@ let foldDiffer = 0;
     write({removeNodes: ['n1503', 'n2507'], removeEdges: ['e5', 'e3000']}),
     {op: 'fold', expectedRevision: 0},
     {op: 'fold'},
+    {op: 'fold', compact: true},
     write({changeNodes: [{id: 'n9', label: 'after the fold'}]}),
     {op: 'fold'},
     write({removeNodes: ['x0']}),
-    {op: 'fold'},
+    {op: 'fold', compact: true},
     {op: 'find', query: 'node 15', scene: false},
     {op: 'details', nodeId: 'n9', scene: false},
     {op: 'exportRows', limit: 100000},
@@ -1046,7 +1055,7 @@ let foldDiffer = 0;
     await session.close();
   }
   const folded = wasmAnswers.map(a => JSON.parse(a)).filter((a, i) => script[i].op === 'fold' && a.folded === true);
-  if (folded.length !== 3 || folded[0].fold.tombstonesRemoved < 4) { foldDiffer++; console.error(`fold: the folds did not apply: ${folded.length}`); }
+  if (folded.length !== 4 || folded[0].fold.tombstones < 4 || folded[0].fold.tombstonesRemoved !== 0 || folded[1].fold.tombstonesRemoved < 4) { foldDiffer++; console.error(`fold: the folds did not apply: ${folded.length}`); }
   script.forEach((request, i) => {
     const tag = `${request.op} #${i}`;
     if (binary[i] !== wasmAnswers[i]) { foldDiffer++; console.error(`fold session: native command and WASM differ: ${tag}`); }

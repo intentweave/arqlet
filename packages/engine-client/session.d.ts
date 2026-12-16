@@ -46,22 +46,60 @@ export interface ToggleResult extends Omit<SessionResult, 'kept' | 'dropped'> {
   declined?: string;
 }
 
-/** Provisional (ADR 0054, S1): what a `fold` rebuilt: the elements the writes touched, the tombstones removed, and the chunks of each list kept (same `Arc`) against all. */
+/**
+ * Provisional (ADR 0054, S1): what a `fold` did. Without `compact` the tombstones stay (positions are stable) and no chunk is
+ * rebuilt: `nodeChunksKept` equals `nodeChunks` (the same `Arc`s), `nodeChunksTouched` counts the chunks the writes since the last
+ * fold had changed (they are the base from now on). With `compact: true` the tombstones are removed (`tombstonesRemoved`), the
+ * entries behind the first one move down and `nodeChunksKept` counts the chunks in front of it that kept their `Arc`.
+ */
 export interface FoldStats {
+  /** The elements the writes touched since the last fold. */
   delta: number;
+  compacted: boolean;
+  /** Tombstones left (the folded source) and removed (a compaction). */
+  tombstones: number;
   tombstonesRemoved: number;
   nodeChunks: number;
+  nodeChunksTouched: number;
   nodeChunksKept: number;
   edgeChunks: number;
+  edgeChunksTouched: number;
   edgeChunksKept: number;
   nodes: number;
   edges: number;
+}
+
+/**
+ * Provisional (ADR 0055 L1, #726): the `render` key of an operation `lens` request. It replaces the `render` of the lens (its default) for this
+ * answer and for the view the request opens or switches; the lens definition is not changed and `lensVersion` advances. A strategy that does
+ * not allow a form (`organic` with `as: 'lanes'`) is refused naming both. It **replaces** the lens's `render` wholesale: `as`, bus options
+ * (`busStyle`, `trunks`) and the rest of the stored `render` are not kept, and `strategy` is required (as in a lens's own `render`).
+ */
+export interface LensRenderKey {
+  strategy: 'layered' | 'pack' | 'overview' | 'organic';
+  as?: 'containers' | 'lanes' | 'bus';
+  [option: string]: unknown;
+}
+
+/**
+ * Provisional (ADR 0055 L2, #726): the groups of a lens switch with `start.carry`, beside `kept`, `moved`, `added` and `removed`.
+ * `kind` is the form of the new drawing: `containers` (group boxes), `lanes` (the lanes of the memberships dimension) or `bus` (bus lines).
+ * No request or result type of the operation `lens` exists in the packages yet, so these two are not attached to one.
+ */
+export interface LensContainersReport {
+  kind: 'containers' | 'lanes' | 'bus';
+  /** Containers (groups) the new drawing has and the earlier one has not; `carriedMembers` of their members had a place before. */
+  added: {id: string; placed: 'new'; /** Not given for `bus`. */ carriedMembers?: number}[];
+  /** Containers the earlier drawing had and the new one has not (its members keep their places where the layout allows). */
+  removed: string[];
 }
 
 export interface SessionResult {
   ok: boolean;
   /** Provisional (ADR 0054, S1): on the answer of a write to a chunked source: the writes since its last fold passed their share of its elements; the host decides when to `fold`. */
   foldRecommended?: true;
+  /** Provisional (ADR 0054, S1): on the answer of a write to a chunked source: the tombstones passed their share of its positions; the host decides when to `fold({compact: true})`. */
+  compactRecommended?: true;
   snapshot?: SessionSnapshot;
   error?: string;
   stale?: boolean;
@@ -190,7 +228,7 @@ export interface SessionMemory {
   /** Provisional (#605): `'compact'` while the session holds its whole graph as the compact base; absent for the flat form. */
   graphForm?: 'compact';
   /** Provisional (ADR 0054, S1): while the source is chunked: the elements touched since its last fold, its live elements, and whether a fold is recommended. */
-  fold?: {delta: number; base: number; recommended: boolean; recommendAtPerMille: number};
+  fold?: {delta: number; base: number; recommended: boolean; recommendAtPerMille: number; tombstones: number; positions: number; compactRecommended: boolean; compactAtPerMille: number};
   /** Provisional (#605): the form was asked for and the session holds the flat form, with the reason (`unbounded`, `layoutNow`, `tooManyKinds`, `tooLarge`, `shapeGeometry`). */
   graphFormRequested?: 'compact';
   graphFormReason?: 'unbounded' | 'layoutNow' | 'tooManyKinds' | 'tooLarge' | 'shapeGeometry';
@@ -1276,14 +1314,17 @@ export interface Session {
   /** Provisional (ADR 0023, R7): what the session holds, part by part (estimated), and from WASM the module's heap. */
   memory(): Promise<SessionMemory | {ok: false; error?: string}>;
   /**
-   * Provisional (ADR 0054, S1): folds the chunked source (the graph of an unbounded session after deferred writes) into a new base:
-   * tombstones are removed and the result is published as the next revision with an empty delta. It changes no answer (the content
-   * and the digest stay; the revision number advances). The engine never folds on its own: a write's answer carries
-   * `foldRecommended: true` once the writes since the last fold touched more than a share of the live elements, and `memory`
-   * answers `fold` (`delta`, `base`, `recommended`). `folded: false` with a `reason` (`notChunked`, `emptyDelta`) publishes nothing.
-   * `expectedRevision` is checked as a patch checks it. Needs a resident session.
+   * Provisional (ADR 0054, S1): folds the chunked source (the graph of an unbounded session after deferred writes): the writes since
+   * the last fold become the base and the result is published as the next revision with an empty delta. The tombstones stay and
+   * every position stays, so no chunk is rebuilt (O(chunks)). With `compact: true` the tombstones are removed too (the entries behind
+   * the first one move down and are rebuilt: O(entries behind it), whatever the delta). Neither changes an answer (the content and
+   * the digest stay; the revision number advances). The engine never folds or compacts on its own: a write's answer carries
+   * `foldRecommended: true` once the writes since the last fold touched more than a share of the live elements, and
+   * `compactRecommended: true` once the tombstones passed a share of the positions; `memory` answers `fold`.
+   * `folded: false` with a `reason` (`notChunked`, `emptyDelta`) publishes nothing. `expectedRevision` is checked as a patch checks
+   * it. Needs a resident session.
    */
-  fold(init?: {expectedRevision?: number}): Promise<SessionResult & {folded?: boolean; reason?: 'notChunked' | 'emptyDelta'; fold?: FoldStats}>;
+  fold(init?: {compact?: boolean; expectedRevision?: number}): Promise<SessionResult & {folded?: boolean; reason?: 'notChunked' | 'emptyDelta'; fold?: FoldStats}>;
   /**
    * Provisional (ADR 0024, C3, read only): the heap `request` will need at its peak, estimated before it runs, on the
    * current view; `request` as the session would send it (`{op: 'toggle', nodeId}`). Changes nothing. An operation it

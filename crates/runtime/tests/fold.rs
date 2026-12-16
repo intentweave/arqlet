@@ -198,6 +198,15 @@ fn imported_rows() -> Value {
 
 #[test]
 fn a_fold_publishes_a_revision_with_an_empty_delta_and_changes_no_answer() {
+    fold_changes_no_answer(false);
+}
+
+#[test]
+fn a_compaction_publishes_a_revision_without_tombstones_and_changes_no_answer() {
+    fold_changes_no_answer(true);
+}
+
+fn fold_changes_no_answer(compact: bool) {
     let store = SharedSessionStore::with_limit(None);
     let (folded, plain) = (chunked_with_writes(&store), chunked_with_writes(&store));
     let before = run(&store, folded, json!({"op": "memory"}));
@@ -221,7 +230,7 @@ fn a_fold_publishes_a_revision_with_an_empty_delta_and_changes_no_answer() {
     let a = run(
         &store,
         folded,
-        json!({"op": "fold", "expectedRevision": revision}),
+        json!({"op": "fold", "compact": compact, "expectedRevision": revision}),
     );
     assert_eq!(a["ok"], true, "{a}");
     assert_eq!(a["folded"], true, "{a}");
@@ -231,16 +240,25 @@ fn a_fold_publishes_a_revision_with_an_empty_delta_and_changes_no_answer() {
         "the revision number advances"
     );
     assert_eq!(a["fold"]["delta"], delta);
-    assert!(
-        a["fold"]["tombstonesRemoved"].as_u64().unwrap() >= 5 + 3,
-        "the 3 nodes and 5 edges named, and the edges that went with the nodes"
-    );
-    // The delta is empty, the source is still chunked, there is no tombstone left; a second fold has nothing to do.
+    // The 3 nodes and 5 edges named, and the edges that went with the nodes: tombstones. A fold keeps them (positions stay);
+    // a compaction removes them.
+    let tombstones = a["fold"]["tombstones"].as_u64().unwrap()
+        + a["fold"]["tombstonesRemoved"].as_u64().unwrap();
+    assert!(tombstones >= 5 + 3, "{}", a["fold"]);
+    assert_eq!(a["fold"]["compacted"], compact);
+    if compact {
+        assert_eq!(a["fold"]["tombstones"], 0);
+    } else {
+        assert_eq!(a["fold"]["tombstonesRemoved"], 0);
+        assert_eq!(a["fold"]["nodeChunksKept"], a["fold"]["nodeChunks"]);
+        assert_eq!(a["fold"]["edgeChunksKept"], a["fold"]["edgeChunks"]);
+    }
+    // The delta is empty, the source is still chunked, a second fold has nothing to do.
     let after = run(&store, folded, json!({"op": "memory"}));
     assert_eq!(after["fold"]["delta"], 0, "{after}");
     assert_eq!(after["fold"]["recommended"], false);
     assert!(chunked(&store, folded));
-    let again = run(&store, folded, json!({"op": "fold"}));
+    let again = run(&store, folded, json!({"op": "fold", "compact": compact}));
     assert_eq!(again["folded"], false, "{again}");
     assert_eq!(again["reason"], "emptyDelta");
     assert_eq!(
@@ -306,7 +324,59 @@ fn a_fold_publishes_a_revision_with_an_empty_delta_and_changes_no_answer() {
 }
 
 #[test]
-fn a_fold_rebuilds_only_the_chunks_behind_the_first_tombstone() {
+fn a_fold_keeps_every_chunk_and_the_tombstones_after_spread_removals() {
+    let store = SharedSessionStore::with_limit(None);
+    let id = chunked_with_writes(&store);
+    // Removals spread over the lists (leaves and edges), the writes of a stretch: positions are stable, so the fold rebuilds no chunk.
+    let leaves: Vec<String> = (0..200)
+        .map(|k| format!("n{}", (k * 7919 % 500) * 10 + 1 + k % 9))
+        .collect();
+    let mut leaves = leaves;
+    leaves.sort();
+    leaves.dedup();
+    patch(
+        &store,
+        id,
+        json!({"removeNodes": leaves, "removeEdges": ["e17", "e4000", "e7900"]}),
+    );
+    let before = run(&store, id, json!({"op": "memory"}))["fold"].clone();
+    let a = run(&store, id, json!({"op": "fold"}));
+    assert_eq!(a["folded"], true, "{a}");
+    let f = &a["fold"];
+    assert_eq!(f["compacted"], false);
+    assert_eq!(f["tombstonesRemoved"], 0);
+    assert_eq!(f["tombstones"], before["tombstones"], "the tombstones stay");
+    assert_eq!(f["nodeChunksKept"], f["nodeChunks"], "{f}");
+    assert_eq!(f["edgeChunksKept"], f["edgeChunks"], "{f}");
+    assert!(f["nodeChunksTouched"].as_u64().unwrap() >= 1, "{f}");
+    assert!(
+        f["nodeChunksTouched"].as_u64().unwrap() < f["nodeChunks"].as_u64().unwrap() + 1,
+        "{f}"
+    );
+    // A second stretch of writes: only the chunks it touches are counted.
+    patch(
+        &store,
+        id,
+        json!({"changeNodes": [{"id": "n2000", "label": "c"}]}),
+    );
+    let a = run(&store, id, json!({"op": "fold"}));
+    assert_eq!(a["fold"]["nodeChunksTouched"], 1, "{}", a["fold"]);
+    assert_eq!(a["fold"]["edgeChunksTouched"], 0);
+    assert_eq!(a["fold"]["nodeChunksKept"], a["fold"]["nodeChunks"]);
+    // The compaction removes them and rebuilds what lies behind the first (here: all but the front).
+    let c = run(&store, id, json!({"op": "fold", "compact": true}));
+    assert_eq!(c["folded"], true, "{c}");
+    assert_eq!(c["fold"]["tombstones"], 0);
+    assert_eq!(c["fold"]["tombstonesRemoved"], before["tombstones"]);
+    assert!(
+        c["fold"]["nodeChunksKept"].as_u64().unwrap() < c["fold"]["nodeChunks"].as_u64().unwrap(),
+        "{}",
+        c["fold"]
+    );
+}
+
+#[test]
+fn a_compaction_rebuilds_only_the_chunks_behind_the_first_tombstone() {
     let store = SharedSessionStore::with_limit(None);
     let id = store.open();
     run(
@@ -335,7 +405,7 @@ fn a_fold_rebuilds_only_the_chunks_behind_the_first_tombstone() {
         id,
         json!({"removeNodes": ["late"], "removeEdges": ["e7900"]}),
     );
-    let a = run(&store, id, json!({"op": "fold"}));
+    let a = run(&store, id, json!({"op": "fold", "compact": true}));
     assert_eq!(a["folded"], true, "{a}");
     let f = &a["fold"];
     assert_eq!(f["tombstonesRemoved"], 2, "the node and the edge named");
@@ -349,18 +419,8 @@ fn a_fold_rebuilds_only_the_chunks_behind_the_first_tombstone() {
         id,
         json!({"removeNodes": ["n1"], "removeEdges": []}),
     );
-    let a = run(&store, id, json!({"op": "fold"}));
+    let a = run(&store, id, json!({"op": "fold", "compact": true}));
     assert_eq!(a["fold"]["nodeChunksKept"], 0, "{a}");
-    // Writes that remove nothing leave nothing to rebuild: every chunk is kept.
-    patch(
-        &store,
-        id,
-        json!({"changeNodes": [{"id": "n2000", "label": "c"}]}),
-    );
-    let a = run(&store, id, json!({"op": "fold"}));
-    assert_eq!(a["fold"]["tombstonesRemoved"], 0);
-    assert_eq!(a["fold"]["nodeChunksKept"], a["fold"]["nodeChunks"]);
-    assert_eq!(a["fold"]["edgeChunksKept"], a["fold"]["edgeChunks"]);
 }
 
 #[test]
@@ -473,4 +533,55 @@ fn a_session_that_is_not_chunked_is_not_folded() {
     let mut text = String::new();
     write!(text, "{a}").unwrap();
     assert!(!text.contains("foldRecommended"));
+}
+
+#[test]
+fn the_answers_of_the_writes_recommend_a_compaction_once_the_tombstones_pass_their_share() {
+    let store = SharedSessionStore::with_limit(None);
+    let id = chunked_with_writes(&store);
+    let share = arqlet_runtime::engine_session::COMPACT_RECOMMEND_PER_MILLE;
+    let mut next = 0usize;
+    let mut seen = false;
+    for _ in 0..100 {
+        let leaves: Vec<String> = (0..50)
+            .map(|k| format!("n{}", (next + k) * 10 + 1 + k % 9))
+            .collect();
+        next += 50;
+        if next * 10 > NODES {
+            break;
+        }
+        let a = patch(&store, id, json!({"removeNodes": leaves}));
+        let m = run(&store, id, json!({"op": "memory"}))["fold"].clone();
+        let (dead, positions) = (
+            m["tombstones"].as_u64().unwrap(),
+            m["positions"].as_u64().unwrap(),
+        );
+        let due = dead * 1000 >= positions * share;
+        assert_eq!(
+            a.get("compactRecommended").is_some(),
+            due,
+            "{dead} tombstones of {positions}"
+        );
+        assert_eq!(m["compactRecommended"], due);
+        if due {
+            seen = true;
+            // A fold keeps the tombstones, so it does not clear the recommendation; a compaction does. The engine does neither itself.
+            run(&store, id, json!({"op": "fold"}));
+            let a = patch(
+                &store,
+                id,
+                json!({"changeNodes": [{"id": "n9", "label": "z"}]}),
+            );
+            assert_eq!(a["compactRecommended"], true);
+            run(&store, id, json!({"op": "fold", "compact": true}));
+            let a = patch(
+                &store,
+                id,
+                json!({"changeNodes": [{"id": "n9", "label": "y"}]}),
+            );
+            assert!(a.get("compactRecommended").is_none());
+            break;
+        }
+    }
+    assert!(seen, "the recommendation comes");
 }

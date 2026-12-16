@@ -8,7 +8,7 @@ use crate::engine_session::{disable_chunks_for_tests, set_chunk_after_for_tests,
 use serde_json::{json, Value};
 
 /// A session whose deferred writes start the chunks with the first one (the switch point has a test of its own).
-fn session(g: &Value, extra: Value) -> EngineSession {
+pub(super) fn session(g: &Value, extra: Value) -> EngineSession {
     set_chunk_after_for_tests(0);
     let mut s = EngineSession::new();
     let mut request = json!({"op": "import", "graph": g, "limit": 10000, "scene": false});
@@ -27,17 +27,18 @@ fn session(g: &Value, extra: Value) -> EngineSession {
     s
 }
 
-/// The answer of the chunked session without `foldRecommended` (ADR 0054, S1): only a chunked source says it, so it is the one field
-/// the flat twin does not have.
-fn chunked_run(s: &mut EngineSession, request: &Value) -> Value {
+/// The answer of the chunked session without `foldRecommended` and `compactRecommended` (ADR 0054, S1): only a chunked source says
+/// them, so they are the fields the flat twin does not have.
+pub(super) fn chunked_run(s: &mut EngineSession, request: &Value) -> Value {
     let mut a = s.run_value(request);
     if let Some(m) = a.as_object_mut() {
         m.remove("foldRecommended");
+        m.remove("compactRecommended");
     }
     a
 }
 
-fn flat_twin(s: &mut EngineSession, request: &Value) -> Value {
+pub(super) fn flat_twin(s: &mut EngineSession, request: &Value) -> Value {
     disable_chunks_for_tests(true);
     let a = s.run_value(request);
     disable_chunks_for_tests(false);
@@ -45,7 +46,7 @@ fn flat_twin(s: &mut EngineSession, request: &Value) -> Value {
 }
 
 /// The state after the next layout: the snapshot, the scene, the rows and the content.
-fn state(s: &mut EngineSession) -> Value {
+pub(super) fn state(s: &mut EngineSession) -> Value {
     let layout = s.run_value(&json!({"op": "layout", "scene": false}));
     assert_eq!(layout["ok"], true, "{layout}");
     assert!(s.chunked_whole().is_none(), "the layout made the flat form");
@@ -443,7 +444,7 @@ fn defer(patch: Value) -> Value {
 }
 
 /// What the session holds as tombstones now (nodes, edges); `(0, 0)` when it is not chunked.
-fn tombstones(s: &EngineSession) -> (usize, usize) {
+pub(super) fn tombstones(s: &EngineSession) -> (usize, usize) {
     s.chunked_whole()
         .map_or((0, 0), |g| (g.nodes().dead_len(), g.edges().dead_len()))
 }

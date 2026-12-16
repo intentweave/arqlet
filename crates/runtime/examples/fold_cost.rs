@@ -6,7 +6,7 @@
 //!
 //! NODES: nodes of the synthetic graph (the graph of `write_costs`: 2.2 edges per node). DELTA: elements the writes touch, split in
 //! thirds: nodes added (with an edge each), nodes changed, leaf nodes removed (their edges go with them, as tombstones); sent as
-//! patches of at most 1,500 elements, spread over the lists (stride 7,919). MODE: `fold` (fold, then the reads) or `read` (the reads
+//! patches of at most 1,500 elements, spread over the lists (stride 7,919). MODE: `fold` (the fold that keeps the tombstones, then the reads), `compact` (`fold` with `compact: true`, then the reads) or `read` (the reads
 //! on the session with the delta). Reads: the node and the edge pass of a `query` (cold, then warm) and the first page of
 //! `exportRows`. One process per run; one JSON line per measure. Nothing here is a result; results go to `benchmarks/results/`.
 use arqlet_runtime::shared_sessions::{SharedSessionStore, Writes};
@@ -195,7 +195,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let nodes: usize = args.get(1).and_then(|n| n.parse().ok()).expect("NODES");
     let delta: usize = args.get(2).and_then(|n| n.parse().ok()).expect("DELTA");
-    let mode = args.get(3).map(String::as_str).expect("MODE: fold or read");
+    let mode = args
+        .get(3)
+        .map(String::as_str)
+        .expect("MODE: fold, compact or read");
     let rep: usize = args.get(4).and_then(|r| r.parse().ok()).unwrap_or(0);
     let (text, edges) = graph(nodes);
     let store = SharedSessionStore::with_limit(None);
@@ -288,8 +291,15 @@ fn main() {
         "wallMs": (t0.elapsed().as_secs_f64() * 1e5).round() / 100., "heldBytes": memory["total"], "fold": memory["fold"],
         "maxRss": max_rss()})
     );
-    if mode == "fold" {
-        let a = timed("fold", nodes, delta, mode, rep, &s, "{\"op\":\"fold\"}");
+    if mode == "fold" || mode == "compact" {
+        // `fold`: the fold that keeps the tombstones (variant B); `compact`: the compaction that removes them (the fold of the
+        // first measurement of this step, which renumbered).
+        let request = if mode == "compact" {
+            "{\"op\":\"fold\",\"compact\":true}"
+        } else {
+            "{\"op\":\"fold\"}"
+        };
+        let a = timed(mode, nodes, delta, mode, rep, &s, request);
         assert_eq!(a["ok"], json!(true), "{a}");
         let memory = s.run("{\"op\":\"memory\"}");
         println!(

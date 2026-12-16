@@ -141,6 +141,8 @@ pub struct EngineSession {
     /// touched since it was made or last folded; with the live elements of the source it says when a fold is recommended
     /// (`fold_state`). Meaningful only while the source is chunked (`chunked_pending`).
     fold_delta: u64,
+    /// Provisional (ADR 0054, S1): the chunks of the source when it was made or last folded, to say which the writes touched.
+    fold_base: Option<FoldBase>,
     /// Provisional (#778): what is at a node of the chunked source of an unbounded session while it holds tombstones, made by the
     /// first removal of a stretch of writes and kept up by each write after it; dropped when the chunks are made flat or compact.
     chunk_adj: Option<crate::patch::bounded::Adjacency>,
@@ -358,9 +360,41 @@ pub(crate) fn disable_chunks_for_tests(off: bool) {
 /// `benchmarks/results/fold-s1-20261216.md`.
 pub const FOLD_RECOMMEND_PER_MILLE: u64 = 50;
 
-/// Whether `delta` touched elements are past the share of `base` live elements. `u64` throughout (32-bit `usize` in WASM).
-fn fold_due(delta: u64, base: u64) -> bool {
-    delta > 0 && delta.saturating_mul(1000) >= base.max(1).saturating_mul(FOLD_RECOMMEND_PER_MILLE)
+/// Provisional (ADR 0054, S1): what a chunked source holds (`EngineSession::fold_state`).
+struct FoldState {
+    delta: u64,
+    live: u64,
+    dead: u64,
+    positions: u64,
+}
+
+/// The chunks of the node and edge lists at one moment (`EngineSession::fold_base`).
+struct FoldBase {
+    nodes: arqlet_model::chunked::ChunkMarks<arqlet_model::Node>,
+    edges: arqlet_model::chunked::ChunkMarks<arqlet_model::Edge>,
+}
+
+/// Provisional (ADR 0054, S1): the share of the positions of a chunked source, in thousandths, that tombstones may take before the
+/// answers of the writes recommend a compaction (`compactRecommended`). Set from `benchmarks/results/fold-s1-20261216.md`.
+pub const COMPACT_RECOMMEND_PER_MILLE: u64 = 50;
+
+impl FoldState {
+    /// Whether the touched elements are past their share of the live ones (`u64` throughout: `usize` is 32 bits in WASM).
+    fn fold_due(&self) -> bool {
+        self.delta > 0
+            && self.delta.saturating_mul(1000)
+                >= self.live.max(1).saturating_mul(FOLD_RECOMMEND_PER_MILLE)
+    }
+
+    /// Whether the tombstones are past their share of the positions.
+    fn compact_due(&self) -> bool {
+        self.dead > 0
+            && self.dead.saturating_mul(1000)
+                >= self
+                    .positions
+                    .max(1)
+                    .saturating_mul(COMPACT_RECOMMEND_PER_MILLE)
+    }
 }
 
 /// The elements a patch touches: added, changed and removed nodes and edges, as named (a removed node's own edges are not counted).
@@ -3985,9 +4019,11 @@ impl EngineSession {
         let mut answer = json!({"ok": true, "estimated": true, "parts": parts, "total": total, "nodes": nodes,
             "perNode": if nodes == 0 { 0 } else { total / nodes as u64 }});
         // Provisional (ADR 0054, S1): the delta of a chunked source since it was made or last folded, against its live elements.
-        if let Some((delta, base)) = self.fold_state() {
-            answer["fold"] = json!({"delta": delta, "base": base, "recommended": fold_due(delta, base),
-                "recommendAtPerMille": FOLD_RECOMMEND_PER_MILLE});
+        if let Some(f) = self.fold_state() {
+            answer["fold"] = json!({"delta": f.delta, "base": f.live, "recommended": f.fold_due(),
+                "recommendAtPerMille": FOLD_RECOMMEND_PER_MILLE,
+                "tombstones": f.dead, "positions": f.positions, "compactRecommended": f.compact_due(),
+                "compactAtPerMille": COMPACT_RECOMMEND_PER_MILLE});
         }
         // Provisional (#605, PR 5): the form the whole graph is held in, named only when it is not the default; and, when `compact`
         // was asked for and the session holds the flat form, why.
@@ -4391,6 +4427,10 @@ impl EngineSession {
                 ids
             });
         }
+        self.fold_base = Some(FoldBase {
+            nodes: full.nodes().marks(),
+            edges: full.edges().marks(),
+        });
         if let Some(snapshot) = self.snapshot.as_mut() {
             snapshot.full_graph = Some(full);
         }
@@ -4415,6 +4455,7 @@ impl EngineSession {
         {
             return;
         }
+        self.fold_base = None;
         let Some(snapshot) = self.snapshot.as_mut() else {
             return;
         };
@@ -4469,23 +4510,29 @@ impl EngineSession {
         }
     }
 
-    /// Provisional (ADR 0054, S1): the elements the writes of the chunked source touched since it was made or last folded, and the
-    /// live elements it holds (nodes and edges); `None` while the session's source is not chunked.
-    fn fold_state(&self) -> Option<(u64, u64)> {
+    /// Provisional (ADR 0054, S1): what a chunked source holds: the elements its writes touched since it was made or last folded,
+    /// its live elements (nodes and edges), its tombstones and its positions (live and dead); `None` while the source is not chunked.
+    fn fold_state(&self) -> Option<FoldState> {
         let snapshot = self.snapshot.as_ref().filter(|s| s.chunked_pending())?;
         let full = snapshot.full_graph.as_ref()?;
-        Some((
-            self.fold_delta,
-            full.live_nodes() as u64 + full.live_edges() as u64,
-        ))
+        Some(FoldState {
+            delta: self.fold_delta,
+            live: full.live_nodes() as u64 + full.live_edges() as u64,
+            dead: (full.nodes().dead_len() + full.edges().dead_len()) as u64,
+            positions: (full.nodes().len() + full.edges().len()) as u64,
+        })
     }
 
-    /// Provisional (ADR 0054, S1): a fold of the chunked source: the tombstones are removed (the live entries are numbered from 0, the
-    /// id tables follow, as every reader by position does it first), and the result is published as the next revision with an empty
-    /// delta. The chunks in front of the first tombstone keep their `Arc`; the ones behind it move down (the entries behind a removal
-    /// change their position) and are rebuilt. It changes no answer: the content and the digest stay, the revision number advances.
-    /// `expectedRevision` is checked as a patch checks it. A session whose source is not chunked, or has no delta, is not folded
-    /// (`folded: false`, nothing is published). The answer says what was rebuilt (`fold`).
+    /// Provisional (ADR 0054, S1): a fold of the chunked source: the writes since the last fold become the base and the result is
+    /// published as the next revision with an empty delta. The tombstones stay and every position stays where it is, so no chunk is
+    /// rebuilt (the chunks the writes touched were copied when they were written; the others are shared with earlier revisions
+    /// and keep their `Arc`): the fold is O(chunks) and the answer says how many chunks the delta had touched. It changes no
+    /// answer: the content and the digest stay, the revision number advances. `expectedRevision` is checked as a patch checks it.
+    /// A session whose source is not chunked, or has no delta, is not folded (`folded: false`, nothing is published).
+    ///
+    /// With `compact: true` the fold is also a compaction: the tombstones are removed (the live entries are numbered from 0, the id
+    /// tables follow, as every reader by position does it first). The chunks in front of the first tombstone keep their `Arc`; the
+    /// ones behind it move down and are rebuilt, which is O(entries behind the first tombstone) whatever the delta (#890).
     fn fold(&mut self, v: &Value) -> Result<Value, String> {
         let current = self.current()?;
         if v.get("expectedRevision")
@@ -4494,15 +4541,11 @@ impl EngineSession {
         {
             return Err("Stale edit revision".into());
         }
+        let compact = v.get("compact").and_then(Value::as_bool) == Some(true);
         let revision = current.revision;
-        let tombstones = current
-            .full_graph
-            .as_ref()
-            .filter(|_| current.chunked_pending())
-            .map(|f| f.nodes().dead_len() + f.edges().dead_len());
-        let reason = match (self.fold_state(), tombstones) {
-            (None, _) => Some("notChunked"),
-            (Some((0, _)), Some(0)) => Some("emptyDelta"),
+        let reason = match self.fold_state() {
+            None => Some("notChunked"),
+            Some(s) if s.delta == 0 && !(compact && s.dead > 0) => Some("emptyDelta"),
             _ => None,
         };
         if let Some(reason) = reason {
@@ -4513,51 +4556,54 @@ impl EngineSession {
             return Ok(answer);
         }
         let revision = revision.checked_add(1).ok_or("Revision overflow")?;
+        let delta = self.fold_delta;
+        let compacted = compact && self.fold_state().is_some_and(|s| s.dead > 0);
         // The chunks as they are, held weakly (a weak count keeps the address from being reused and leaves a sole owner able to move
         // the entries out), to say afterwards which the fold kept.
-        let weak = |full: &arqlet_model::SourceGraph| {
-            (
-                full.nodes()
-                    .chunk_arcs()
-                    .iter()
-                    .map(std::sync::Arc::downgrade)
-                    .collect::<Vec<_>>(),
-                full.edges()
-                    .chunk_arcs()
-                    .iter()
-                    .map(std::sync::Arc::downgrade)
-                    .collect::<Vec<_>>(),
-            )
+        let (kept_before, touched) = {
+            let full = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.full_graph.as_deref())
+                .ok_or("The session has no chunked source")?;
+            let touched = match &self.fold_base {
+                Some(b) => (
+                    full.nodes().touched_since(&b.nodes),
+                    full.edges().touched_since(&b.edges),
+                ),
+                None => (full.nodes().chunk_count(), full.edges().chunk_count()),
+            };
+            ((full.nodes().marks(), full.edges().marks()), touched)
         };
-        let before = self
-            .snapshot
-            .as_ref()
-            .and_then(|s| s.full_graph.as_deref())
-            .map(weak)
-            .ok_or("The session has no chunked source")?;
-        let delta = self.fold_delta;
-        self.compact_chunks();
+        let removed = if compacted {
+            let dead = self.fold_state().map_or(0, |s| s.dead);
+            self.compact_chunks();
+            dead
+        } else {
+            0
+        };
         let full = self
             .snapshot
             .as_ref()
             .and_then(|s| s.full_graph.clone())
             .ok_or("The session has no chunked source")?;
-        fn kept<T>(old: &[std::sync::Weak<Vec<T>>], new: &[std::sync::Arc<Vec<T>>]) -> usize {
-            let old: std::collections::HashSet<usize> =
-                old.iter().map(|w| w.as_ptr() as usize).collect();
-            new.iter()
-                .filter(|c| old.contains(&(std::sync::Arc::as_ptr(c) as usize)))
-                .count()
-        }
-        let (node_chunks, edge_chunks) = (full.nodes().chunk_arcs(), full.edges().chunk_arcs());
+        // The chunks of the folded source that are those from before it: all of them without a compaction.
+        let kept = full.nodes().kept_chunks(&kept_before.0);
+        let kept_edges = full.edges().kept_chunks(&kept_before.1);
         let stats = json!({
             "delta": delta,
-            "tombstonesRemoved": tombstones.unwrap_or(0),
-            "nodeChunks": node_chunks.len(), "nodeChunksKept": kept(&before.0, node_chunks),
-            "edgeChunks": edge_chunks.len(), "edgeChunksKept": kept(&before.1, edge_chunks),
+            "compacted": compacted,
+            "tombstones": full.nodes().dead_len() + full.edges().dead_len(),
+            "tombstonesRemoved": removed,
+            "nodeChunks": full.nodes().chunk_count(), "nodeChunksTouched": touched.0, "nodeChunksKept": kept,
+            "edgeChunks": full.edges().chunk_count(), "edgeChunksTouched": touched.1, "edgeChunksKept": kept_edges,
             "nodes": full.live_nodes(), "edges": full.live_edges(),
         });
-        drop(before);
+        self.fold_base = Some(FoldBase {
+            nodes: full.nodes().marks(),
+            edges: full.edges().marks(),
+        });
+        drop(kept_before);
         drop(full);
         self.snapshot
             .as_mut()
@@ -4617,6 +4663,7 @@ impl EngineSession {
             self.graph_ids = None;
         }
         snapshot.full_graph = Some(compact);
+        self.fold_base = None;
         self.chunk_adj = None;
         self.columns = None;
     }
@@ -4909,11 +4956,13 @@ impl EngineSession {
             answer["droppedFromView"] = json!(left_out);
         }
         // Provisional (ADR 0054, S1): the delta of the chunked source has passed its share of the base; the host decides when to fold.
-        if self
-            .fold_state()
-            .is_some_and(|(delta, base)| fold_due(delta, base))
-        {
-            answer["foldRecommended"] = json!(true);
+        if let Some(f) = self.fold_state() {
+            if f.fold_due() {
+                answer["foldRecommended"] = json!(true);
+            }
+            if f.compact_due() {
+                answer["compactRecommended"] = json!(true);
+            }
         }
         Ok(Some(answer))
     }
@@ -6042,12 +6091,17 @@ impl EngineSession {
                 // The same lens again: every box is where it was (also with `carry: "required"`: nothing was laid out, so
                 // nothing was declined).
                 if carry != crate::lens_render::Carry::Off {
-                    report = Some(crate::lens_render::report_of(
+                    let mut same = crate::lens_render::report_of(
                         &view.snapshot,
                         &view.snapshot,
                         tolerance,
                         None,
-                    )?);
+                    )?;
+                    same.containers = Some(crate::lens_render::containers_changed(
+                        &view.snapshot,
+                        &view.snapshot,
+                    ));
+                    report = Some(same);
                 }
             }
         } else {
