@@ -12,6 +12,71 @@
 use arqlet_model::{Bus, BusLine, BusTap, Edge, Graph, Node, NodeShape, Point, Rect, Snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A uniform grid over boxes, to find those near a region without scanning all of them.
+struct BoxGrid<'a> {
+    ids: Vec<&'a str>,
+    rects: Vec<&'a Rect>,
+    cells: BTreeMap<(i64, i64), Vec<u32>>,
+    /// Boxes that cover many cells (containers): always candidates.
+    large: Vec<u32>,
+}
+
+impl<'a> BoxGrid<'a> {
+    const CELL: f64 = 256.;
+    const MANY: i64 = 64;
+
+    fn cell(v: f64) -> i64 {
+        (v / Self::CELL).floor() as i64
+    }
+
+    fn new(absolute: &'a BTreeMap<String, Rect>) -> Self {
+        let mut grid = BoxGrid {
+            ids: Vec::new(),
+            rects: Vec::new(),
+            cells: BTreeMap::new(),
+            large: Vec::new(),
+        };
+        for (id, r) in absolute {
+            let i = grid.ids.len() as u32;
+            grid.ids.push(id.as_str());
+            grid.rects.push(r);
+            let (x0, x1) = (Self::cell(r.x), Self::cell(r.x + r.width));
+            let (y0, y1) = (Self::cell(r.y), Self::cell(r.y + r.height));
+            if (x1 - x0 + 1).saturating_mul(y1 - y0 + 1) > Self::MANY {
+                grid.large.push(i);
+                continue;
+            }
+            for cx in x0..=x1 {
+                for cy in y0..=y1 {
+                    grid.cells.entry((cx, cy)).or_default().push(i);
+                }
+            }
+        }
+        grid
+    }
+
+    /// The indices (ascending, so in the order of the ids) of the boxes that may meet the region: a superset of those that
+    /// do.
+    fn near(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<u32> {
+        let mut out = self.large.clone();
+        let (cx0, cx1) = (Self::cell(x0), Self::cell(x1));
+        let (cy0, cy1) = (Self::cell(y0), Self::cell(y1));
+        if (cx1 - cx0 + 1).saturating_mul(cy1 - cy0 + 1) > 4096 {
+            return (0..self.ids.len() as u32).collect();
+        }
+        for cx in cx0..=cx1 {
+            for cy in cy0..=cy1 {
+                if let Some(v) = self.cells.get(&(cx, cy)) {
+                    out.extend_from_slice(v);
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
 /// How thick a bar is drawn.
 pub(crate) const THICKNESS: f64 = 8.;
 /// The gap a bar keeps from a box it stops short of.
@@ -40,6 +105,18 @@ pub(crate) fn draw(
         .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
         .collect();
     let bus_set: BTreeSet<&str> = buses.iter().map(String::as_str).collect();
+    // The edges (indices, in order) that touch each bus.
+    let mut edges_at: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, e) in graph.edges.iter().enumerate() {
+        if bus_set.contains(e.source.as_str()) {
+            edges_at.entry(e.source.as_str()).or_default().push(i);
+        }
+        if let Some(t) = e.target.as_deref() {
+            if bus_set.contains(t) && t != e.source {
+                edges_at.entry(t).or_default().push(i);
+            }
+        }
+    }
     // First every bar's plan: its axis, its span along it, the line across it, and the side away from its nodes.
     struct Plan {
         bus: String,
@@ -54,11 +131,14 @@ pub(crate) fn draw(
     let mut plans: Vec<Plan> = Vec::new();
     for bus in &buses {
         let own = &absolute[bus];
-        // The edges between the bus and another visible node, with that node.
-        let attached: Vec<(String, String, bool)> = graph
-            .edges
+        // The edges between the bus and another visible node, with that node (in the order of the graph's edges).
+        let attached: Vec<(String, String, bool)> = edges_at
+            .get(bus.as_str())
+            .map(|ids| ids.as_slice())
+            .unwrap_or(&[])
             .iter()
-            .filter_map(|e| {
+            .filter_map(|&i| {
+                let e = &graph.edges[i];
                 let target = e.target.as_deref()?;
                 let (other, from_member) = if e.source == *bus && target != bus {
                     (target, false)
@@ -136,11 +216,11 @@ pub(crate) fn draw(
             false
         };
         for (id, r) in &absolute {
-            if bus_set.contains(id.as_str()) || members.contains(id.as_str()) || holds_bus(id) {
-                continue;
-            }
             let (a, c) = axes(r, horizontal);
             if c.1 <= band.0 || c.0 >= band.1 || a.1 <= lo || a.0 >= hi {
+                continue;
+            }
+            if bus_set.contains(id.as_str()) || members.contains(id.as_str()) || holds_bus(id) {
                 continue;
             }
             if a.0 >= bus_centre {
@@ -239,6 +319,7 @@ pub(crate) fn draw(
         out
     };
     let mut placed_bars: Vec<Rect> = Vec::new();
+    let grid = BoxGrid::new(&absolute);
     for (i, plan) in plans.iter().enumerate() {
         let members: BTreeSet<&str> = plan.attached.iter().map(|(_, m, _)| m.as_str()).collect();
         let around_bus = ancestors(&plan.bus);
@@ -267,9 +348,11 @@ pub(crate) fn draw(
         };
         let none = BTreeSet::new();
         let bar_free = |r: &Rect| {
-            absolute
-                .iter()
-                .all(|(id, b)| !blocks(id, &none) || !overlaps(r, b))
+            grid.near(r.x, r.y, r.x + r.width, r.y + r.height)
+                .into_iter()
+                .all(|k| {
+                    !overlaps(r, grid.rects[k as usize]) || !blocks(grid.ids[k as usize], &none)
+                })
                 && placed_bars.iter().all(|b| !overlaps(r, b))
         };
         // On its lane, or the nearest free one beside it (away from its nodes first).
@@ -310,21 +393,46 @@ pub(crate) fn draw(
                     && !around_bus.contains(id)
                     && !around_member.contains(id)
             };
-            let clear = |points: &[Point]| {
-                absolute
-                    .iter()
-                    .all(|(id, b)| !tap_blocks(id) || !path_hits(points, b))
-            };
             let mut points = tap(&absolute[member], &bar, plan.horizontal);
-            if !clear(&points) {
-                let obstacles: Vec<Rect> = absolute
-                    .iter()
-                    .filter(|(id, _)| tap_blocks(id))
-                    .map(|(_, r)| r.clone())
-                    .collect();
+            // Every way of a tap lies within the member, the bar and the straight tap's extent; a box outside them is
+            // never in a way (a routed tap looks 240 units further).
+            let m = &absolute[member];
+            let (mut x0, mut y0) = (m.x.min(bar.x), m.y.min(bar.y));
+            let (mut x1, mut y1) = (
+                (m.x + m.width).max(bar.x + bar.width),
+                (m.y + m.height).max(bar.y + bar.height),
+            );
+            for p in &points {
+                x0 = x0.min(p.x);
+                y0 = y0.min(p.y);
+                x1 = x1.max(p.x);
+                y1 = y1.max(p.y);
+            }
+            let near = grid.near(x0 - 1., y0 - 1., x1 + 1., y1 + 1.);
+            // The straight tap is checked box by box, the cheap geometry first.
+            let straight_clear = near.iter().all(|&k| {
+                !path_hits(&points, grid.rects[k as usize]) || !tap_blocks(grid.ids[k as usize])
+            });
+            if !straight_clear {
+                let obstacles_in = |k: &[u32]| -> Vec<Rect> {
+                    k.iter()
+                        .filter(|&&k| tap_blocks(grid.ids[k as usize]))
+                        .map(|&k| grid.rects[k as usize].clone())
+                        .collect()
+                };
+                let close = obstacles_in(&near);
+                let clear = |points: &[Point]| !close.iter().any(|b| path_hits(points, b));
                 if let Some(better) = tap_beside(&absolute[member], &bar, plan.horizontal, &clear)
                     .or_else(|| tap_around(&absolute[member], &bar, plan.horizontal, &clear))
-                    .or_else(|| tap_routed(&absolute[member], &bar, plan.horizontal, &obstacles))
+                    .or_else(|| {
+                        let wide = grid.near(x0 - 241., y0 - 241., x1 + 241., y1 + 241.);
+                        tap_routed(
+                            &absolute[member],
+                            &bar,
+                            plan.horizontal,
+                            &obstacles_in(&wide),
+                        )
+                    })
                 {
                     points = better;
                 }
