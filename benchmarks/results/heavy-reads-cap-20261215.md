@@ -28,3 +28,7 @@ is the open question; the figures to decide it need an idle machine (repeat with
 ## Second round, with the 250 ms rule (HEAVY_LONG)
 
 The first version held a short `query` behind slow ones (the #553 test failed), so a waiting read now also starts when every running full-pass read has run 250 ms. Re-measured at load 65 to 180 (two runs per setting, medians of 3): cap 32 / cap 4, parallel wall: query 2391 / 2414 ms, exportRows 84 / 88 ms, diffRows 179 / 175 ms. No difference can be read from it; the load is far above the cores. The idle repetition (`ARQLET_HEAVY_READS` 32 against 4) is still to do.
+
+## Idle repeat (2026-12-16)
+
+The idle before/after is in `idle-019-20261216.md` (section "Parallel reads"): at 8 readers the cap cuts `query` wall time by 12 to 26 % and its CPU time by a third to a half, helps `exportRows` and `diffRows` at 180k, and makes `diffRows` at 1M 10 % slower at a third less CPU. At 4 readers the cap does not bind and the results agree.
