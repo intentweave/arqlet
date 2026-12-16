@@ -3887,6 +3887,12 @@ pub struct LayoutOptions {
     /// a graph with bus lines is not refused. Omitted when off, so default output does not change.
     #[serde(default, skip_serializing_if = "is_false")]
     pub focus_block: bool,
+    /// Provisional (#855 step 2): with `focus_block` and a drawing to continue, the members that stand in a layered area of
+    /// that drawing keep their layer (rank) when the set grows; only new members get layers, among or beside the old ones. A
+    /// link that then runs against the flow is turned for the layout and keeps its direction in the output; a member that
+    /// cannot keep its layer is named in the layout diagnostics. Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub focus_hold_layers: bool,
     /// Provisional: orders the user chose by a drag in a layered area, keyed by node id. The node stands in its rank right
     /// after the named sibling, or first. A hint whose sibling is in another rank has no effect. Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -4334,6 +4340,7 @@ impl Default for LayoutOptions {
             focus_set: Vec::new(),
             focus_places: BTreeMap::new(),
             focus_block: false,
+            focus_hold_layers: false,
             order_hints: BTreeMap::new(),
             layer_hints: BTreeMap::new(),
         }

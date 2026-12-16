@@ -724,6 +724,221 @@ fn growing_the_block_keeps_the_places_of_its_members() {
     }
 }
 
+/// The top-level nodes of a view that are not bus lines, best connected first (degree lifted to the top level; the taps of a
+/// bus line given as data count as links; ties by id).
+fn ranked_by_degree(plain: &Value) -> Vec<String> {
+    let view = &plain["graph"];
+    let parent: BTreeMap<&str, Option<&str>> = view["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n["id"].as_str().unwrap(), n["parentId"].as_str()))
+        .collect();
+    let root = |id: &str| -> String {
+        let mut at = id;
+        while let Some(Some(p)) = parent.get(at) {
+            at = p;
+        }
+        at.to_string()
+    };
+    let bus: BTreeMap<&str, bool> = view["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n["id"].as_str().unwrap(), n["shape"] == json!("busLine")))
+        .collect();
+    let mut degree: BTreeMap<String, usize> = BTreeMap::new();
+    for e in view["edges"].as_array().unwrap() {
+        let (Some(s), Some(t)) = (e["source"].as_str(), e["target"].as_str()) else {
+            continue;
+        };
+        let (rs, rt) = (root(s), root(t));
+        if rs != rt {
+            *degree.entry(rs).or_default() += 1;
+            *degree.entry(rt).or_default() += 1;
+        }
+    }
+    // A bus line given as data is not a node of the view: its taps count as links of their nodes.
+    for bus in view["buses"].as_array().unwrap_or(&vec![]) {
+        for tap in bus["taps"].as_array().unwrap_or(&vec![]) {
+            if let Some(n) = tap["node"].as_str() {
+                *degree.entry(root(n)).or_default() += 1;
+            }
+        }
+    }
+    // The five best-connected top-level nodes (lifted degree) that are not bus lines.
+    let mut ranked: Vec<(&String, &usize)> = degree
+        .iter()
+        .filter(|(id, _)| bus.get(id.as_str()) == Some(&false))
+        .collect();
+    ranked.sort_by_key(|(id, n)| (std::cmp::Reverse(**n), (*id).clone()));
+    ranked.into_iter().map(|(id, _)| id.clone()).collect()
+}
+
+/// The starts along the flow of the ranks of a drawing's root area (the first real member's start, by the ids of the rank):
+/// one entry per rank that holds a node of the view.
+fn rank_starts(snapshot: &Value) -> Vec<(Vec<String>, f64)> {
+    let Some(plan) = snapshot["layeredPlans"]["<root>"].as_object() else {
+        return Vec::new();
+    };
+    let vertical = plan["vertical"] == json!(true);
+    let b = &snapshot["boxes"];
+    plan["ranks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|rank| {
+            let ids: Vec<String> = rank
+                .as_array()?
+                .iter()
+                .filter_map(|i| i.as_str())
+                .filter(|i| b.get(*i).is_some())
+                .map(String::from)
+                .collect();
+            let at = ids
+                .iter()
+                .map(|i| b[i][if vertical { "y" } else { "x" }].as_f64().unwrap())
+                .fold(f64::INFINITY, f64::min);
+            at.is_finite().then_some((ids, at))
+        })
+        .collect()
+}
+
+/// Growth of the block with and without `focusHoldLayers` (#855 step 2, option B), one JSON line per dataset and variant on
+/// stderr: `cargo test --profile fast -p arqlet-runtime --test all focus_set::hold_layers_gates -- --ignored --nocapture 2>&1 | grep '^HOLD'`
+/// (reads `benchmarks/datasets`). The set is the five best-connected top-level nodes (as in `gates`), the growth the next ones
+/// in that order by 1, 2 and 5 members, `configure` with `start: {carry: {tolerance: 0}}`.
+#[test]
+#[ignore]
+fn hold_layers_gates() {
+    let names = std::env::var("GATE_DATASETS").unwrap_or_else(|_| {
+        "org-chart,workflow-dag,petri-net,state-tcp,er-diagram,uml-class,cloud-architecture,bpmn-pools,network-vlan,activity-order,state-order,arqlet-pipeline,deployment-cluster,can-bus,vehicle-buses,vehicle-trunk,vehicle-zonal,organic-100,synthetic-2k".into()
+    });
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../benchmarks/datasets/");
+    let seconds = |t: std::time::Instant| (t.elapsed().as_secs_f64() * 1000.).round() / 1000.;
+    for name in names.split(',') {
+        let text = std::fs::read_to_string(format!("{dir}{name}.json")).unwrap();
+        let g: Value = serde_json::from_str(&text).unwrap();
+        let run = |options: Value| {
+            call(json!({"op": "import", "graph": g, "limit": 100, "options": options}))
+        };
+        let plain = run(json!({}));
+        if plain["ok"] == json!(false) {
+            continue;
+        }
+        let plain = snapshot(&plain);
+        let ranked = ranked_by_degree(&plain);
+        if ranked.len() < 3 {
+            continue;
+        }
+        let first: Vec<&str> = ranked.iter().take(5).map(String::as_str).collect();
+        let measure = |s: &Value| -> Value {
+            let snap: arqlet_model::Snapshot = serde_json::from_value(s.clone()).unwrap();
+            let m = serde_json::to_value(arqlet_layout::published_metrics(&snap).unwrap()).unwrap();
+            json!({
+                "hits": m["lineNodeHits"], "crossings": m["crossings"], "bends": m["bends"],
+                "area": m["area"], "overlaps": m["siblingOverlaps"],
+                "issues": s["geometryIssues"].as_array().unwrap().len(),
+                "ends": ends(&scene(s)).len(),
+                "singlePass": s["options"]["singlePass"] != json!(false),
+            })
+        };
+        let unfocused = measure(&plain);
+        let plain_ends = ends(&scene(&plain));
+        for hold in [false, true] {
+            let options = |set: &[&str]| {
+                let mut o = json!({"focusSet": set, "focusBlock": true});
+                if hold {
+                    o["focusHoldLayers"] = json!(true);
+                }
+                o
+            };
+            let a = run(options(&first));
+            if a["ok"] == json!(false) {
+                eprintln!(
+                    "HOLDL {}",
+                    json!({"dataset": name, "hold": hold, "error": a["error"]})
+                );
+                continue;
+            }
+            let snap = snapshot(&a);
+            let before = boxes(&scene(&snap));
+            let starts = rank_starts(&snap);
+            let mut line = json!({"dataset": name, "hold": hold, "set": first,
+                "unfocused": unfocused, "initial": measure(&snap),
+                "edgesLikeUnfocused": ends(&scene(&snap)) == plain_ends});
+            for g_by in [1usize, 2, 5] {
+                let bigger: Vec<&str> = ranked.iter().take(5 + g_by).map(String::as_str).collect();
+                if bigger.len() < 5 + g_by {
+                    continue;
+                }
+                let t = std::time::Instant::now();
+                let grown = call(json!({"op": "configure", "snapshot": snap,
+                    "expectedRevision": snap["revision"], "expectedLayoutVersion": snap["layoutVersion"],
+                    "options": options(&bigger), "start": {"carry": {"tolerance": 0.0}}}));
+                let growth = seconds(t);
+                if grown["ok"] == json!(false) {
+                    line[format!("grow{g_by}")] = json!({"error": grown["error"]});
+                    continue;
+                }
+                let gs = &grown["snapshot"];
+                let after = boxes(&scene(gs));
+                // The members of the first set and the block: the largest shift on each axis, and how many moved.
+                let (mut moved, mut dx, mut dy) = (0, 0f64, 0f64);
+                for id in first.iter().copied().chain([BLOCK]) {
+                    let (a, b) = (before[id], after[id]);
+                    let (x, y) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
+                    moved += usize::from(x != 0. || y != 0.);
+                    (dx, dy) = (dx.max(x), dy.max(y));
+                }
+                if std::env::var("HOLD_DEBUG").is_ok() {
+                    for (id, b) in &before {
+                        if let Some(a) = after.get(id).filter(|a| *a != b) {
+                            eprintln!("MOVE {name} hold={hold} g{g_by} {id} {b:?} -> {a:?}");
+                        }
+                    }
+                    eprintln!("DIAG {:?}", gs["layoutDiagnostics"]);
+                }
+                let others = before
+                    .iter()
+                    .filter(|(id, _)| !first.contains(&id.as_str()) && *id != BLOCK)
+                    .filter(|(id, b)| after.get(*id).is_some_and(|a| a != *b))
+                    .count();
+                // The ranks of the root area that stand later than before (matched by a shared node), and how far.
+                let now = rank_starts(gs);
+                let (mut grew, mut grew_by) = (0, 0f64);
+                for (ids, at) in &now {
+                    let was = starts
+                        .iter()
+                        .filter(|(old, _)| old.iter().any(|i| ids.contains(i)))
+                        .map(|(_, a)| *a)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    if was.is_finite() && (at - was).abs() > 0.5 {
+                        grew += 1;
+                        grew_by = grew_by.max((at - was).abs());
+                    }
+                }
+                let reported = gs["layoutDiagnostics"].as_array().map_or(0, |d| {
+                    d.iter()
+                        .filter(|l| l.as_str().is_some_and(|l| l.starts_with("focusHoldLayers")))
+                        .count()
+                });
+                let t = std::time::Instant::now();
+                let f = run(options(&bigger));
+                let fresh_seconds = seconds(t);
+                line[format!("grow{g_by}")] = json!({
+                    "movedOfSetAndBlock": moved, "maxDx": dx, "maxDy": dy, "othersMoved": others,
+                    "ranksMoved": grew, "ranksMovedBy": grew_by, "reportedBands": reported,
+                    "metrics": measure(gs), "edgesLikeUnfocused": ends(&scene(gs)) == plain_ends,
+                    "seconds": growth, "freshSeconds": fresh_seconds,
+                    "freshArea": f.get("snapshot").map(|s| measure(s)["area"].clone()),
+                });
+            }
+            eprintln!("HOLDL {line}");
+        }
+    }
+}
+
 /// The quality gates of `focusBlock` (#855), one JSON line per dataset on stderr: `cargo test --profile fast -p arqlet-runtime
 /// --test all focus_set::gates -- --ignored --nocapture 2>&1 | grep '^GATE'` (reads `benchmarks/datasets`, which is local).
 /// The set is the best-connected top-level node and up to four of its top-level neighbours. Three drawings of each view: the
