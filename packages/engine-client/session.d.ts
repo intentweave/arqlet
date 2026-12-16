@@ -1506,10 +1506,6 @@ export interface SessionRecoveryState {
   unreplayable: string | null;
 }
 
-/**
- * Wraps a worker of `createEngineWorker` as an asynchronous run. `onPublication` receives the progressive publications
- * of a running request.
- */
 /** Provisional: what `createViewController({refine})` runs refinements with. */
 export type RefineRun = (
   request: EngineRequest,
@@ -1519,6 +1515,16 @@ export type RefineRun = (
 /** Provisional: a refinement engine on its own worker, with each progressive request's intermediate results. */
 export function workerRefineRun(worker: Worker): RefineRun;
 
+/**
+ * Wraps a worker of `createEngineWorker` as an asynchronous run. `onPublication` receives the progressive publications
+ * of a running request.
+ *
+ * One `workerRun` serves any number of sessions, sources and overview sessions on its worker (#881). The worker runs the
+ * messages one after the other in the order they were sent, so the requests of all of them queue in that order; each answer
+ * goes to the call that made the request, and no session sees another's. A worker takes one wrapper only: a second
+ * `workerRun` (or `workerRefineRun`) on a worker that has one throws, because two wrappers number their requests apart and
+ * would take each other's answers. Share the returned run. It ignores the `WorkerReady` message.
+ */
 export function workerRun(
   worker: Worker,
   init?: {onPublication?: (requestId: number, message: unknown) => void},
