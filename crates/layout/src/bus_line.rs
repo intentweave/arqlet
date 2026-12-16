@@ -922,20 +922,53 @@ fn root_of<'a>(
     }
     // The exact middle: the member whose farthest member is nearest, then the one on more edges, then the earliest.
     if network.len() <= EXACT_MIDDLE_MAX {
-        return network
-            .keys()
-            .copied()
-            .map(|id| {
-                let reach = bfs(id, adjacent, order).0;
-                (reach.values().copied().max().unwrap_or(0), id)
-            })
-            .min_by(|(ea, a), (eb, b)| {
-                ea.cmp(eb)
-                    .then(adjacent[b].len().cmp(&adjacent[a].len()))
-                    .then(order[a].cmp(&order[b]))
-            })
-            .map(|(_, id)| id)
-            .expect("a member");
+        // The farthest member's level from every member: plain searches over indices (a level does not depend on the order
+        // of the neighbours).
+        let ids: Vec<&'a str> = network.keys().copied().collect();
+        let index: BTreeMap<&str, u32> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (*id, i as u32))
+            .collect();
+        let neighbours: Vec<Vec<u32>> = ids
+            .iter()
+            .map(|id| adjacent[id].iter().map(|n| index[n]).collect())
+            .collect();
+        let mut level = vec![u32::MAX; ids.len()];
+        let mut queue: Vec<u32> = Vec::with_capacity(ids.len());
+        let mut best: Option<(u32, &'a str)> = None;
+        for (start, id) in ids.iter().enumerate() {
+            level.iter_mut().for_each(|l| *l = u32::MAX);
+            queue.clear();
+            level[start] = 0;
+            queue.push(start as u32);
+            let mut head = 0;
+            let mut reach = 0;
+            while head < queue.len() {
+                let at = queue[head] as usize;
+                head += 1;
+                reach = level[at];
+                for &n in &neighbours[at] {
+                    if level[n as usize] == u32::MAX {
+                        level[n as usize] = reach + 1;
+                        queue.push(n);
+                    }
+                }
+            }
+            // The queue is in order of level, so the last member reached has the farthest level.
+            let better = match best {
+                None => true,
+                Some((e, b)) => reach
+                    .cmp(&e)
+                    .then(adjacent[b].len().cmp(&adjacent[id].len()))
+                    .then(order[id].cmp(&order[b]))
+                    .is_lt(),
+            };
+            if better {
+                best = Some((reach, id));
+            }
+        }
+        return best.expect("a member").1;
     }
     let (_, parent, end) = bfs(far, adjacent, order);
     let mut path = vec![end];
