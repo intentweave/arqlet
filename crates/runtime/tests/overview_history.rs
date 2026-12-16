@@ -201,3 +201,42 @@ fn a_patched_source_and_a_source_opened_at_the_graph_give_the_same_overview() {
         }
     }
 }
+
+/// With `canonicalOrder` the lists' order is the ids' order: a source patched in steps and one opened at the host's order of the same
+/// content give the same bytes. Without it the two may differ (the pinning test above holds for equal lists only).
+#[test]
+fn canonical_order_gives_the_same_overview_for_any_history() {
+    for lens in [Some("plain"), Some("dirs")] {
+        for base in [json!({"communities": 0}), json!({})] {
+            let mut options = base.clone();
+            options["canonicalOrder"] = json!(true);
+            let steps = [
+                graph(false, &[]),
+                graph(true, &["d1/n2"]),
+                graph(false, &["d3"]),
+                graph(true, &[]),
+            ];
+            let patched = opened(&steps[0], lens);
+            let mut current = steps[0].clone();
+            for w in steps.windows(2) {
+                current = patch_to(&patched, &current, &w[1]);
+                overview(&patched, &options, None);
+            }
+            let fresh = opened(&steps[3], lens);
+            let start = places(&overview(&fresh, &options, None));
+            for use_start in [false, true] {
+                let start = use_start.then_some(&start);
+                assert_eq!(
+                    overview(&patched, &options, start).to_string(),
+                    overview(&fresh, &options, start).to_string(),
+                    "lens {lens:?}, options {options}, start {use_start}"
+                );
+            }
+        }
+    }
+    let r = parse(&opened(&graph(false, &[]), None).store.view_run(
+        opened(&graph(false, &[]), None).view,
+        &json!({"op": "overview", "options": {"canonicalOrder": 1}}).to_string(),
+    ));
+    assert_ne!(r["ok"], json!(true));
+}

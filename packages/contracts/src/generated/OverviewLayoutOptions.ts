@@ -71,6 +71,12 @@ communityAlgorithm?: CommunityAlgorithm,
  */
 communityResolution?: number,
 /**
+ * Provisional (#906): the engine orders the graph's nodes and edges by id before it makes the overview, so the same graph
+ * and start give the same overview whatever the history of the source (patched, or opened anew). Off (omitted) keeps the
+ * graph's list order, which a patch changes.
+ */
+canonicalOrder?: boolean,
+/**
  * Provisional (#530, ADR 0034 section 13): the hierarchy follows the containment (`parentId`). `true` or `{}` divides
  * no container into communities; `{split: N}` divides a container with more than N children; a graph without any
  * containment is divided as `communities` says. Absent (omitted) is the default: `{split: 120}` (the request's `communities`, when it gives one); `false` is the communities of the old default.

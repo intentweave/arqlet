@@ -520,6 +520,7 @@ fn every_answer_is_the_typed_overview_contract() {
             chains: Some(true),
             bus_rows: Some(true),
             ticks: Some(50),
+            canonical_order: true,
             groups: Some(
                 [(
                     "g0/f0".to_string(),
