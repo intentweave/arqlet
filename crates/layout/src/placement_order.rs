@@ -26,6 +26,8 @@ pub(crate) struct Memo {
     pub reversals: std::rc::Rc<BTreeMap<String, BTreeSet<(String, String)>>>,
     /// `pinsInSinglePass`: what the pins ask of their areas' ranks and places across the flow.
     pub pins: std::rc::Rc<crate::pinned::Places>,
+    /// `focusHoldRanks`: where the drawing this one continues started each node along its flow (`Run::floors`).
+    pub floors: std::rc::Rc<std::collections::BTreeMap<String, (bool, f64)>>,
     /// A pass that only orders (single pass): every area records its plan from the structure and the order, without
     /// coordinates, for the hierarchical ordering that the one placement with coordinates follows.
     pub order_only: bool,
