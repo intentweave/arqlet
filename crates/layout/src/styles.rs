@@ -196,23 +196,27 @@ fn edge_choices(graph: &Graph, options: &LayoutOptions) -> Result<Choices, Strin
             .entry(n.id.as_str())
             .or_insert(n.parent_id.as_deref());
     }
-    let ancestors = |id: &str| -> Vec<&str> {
-        let mut chain = Vec::new();
-        let mut current = parent_of.get(id).copied().flatten();
-        while let Some(parent) = current {
-            chain.push(parent);
-            current = parent_of.get(parent).copied().flatten();
-        }
-        chain
-    };
+    // The smallest container that holds both ends: the two chains of strict ancestors are walked up together, the longer one
+    // first, until they meet (a chain of nested containers costs the distance between the ends, not the depth squared).
+    let levels = crate::ports::chain_levels(&parent_of);
+    let up = |id: &str| parent_of.get(id).copied().flatten();
+    let level = |id: Option<&str>| id.map_or(0, |id| levels.get(id).copied().unwrap_or(1));
     let edge_area = |source: &str, target: &str| -> Option<String> {
-        let target_chain = ancestors(target);
-        ancestors(source)
-            .into_iter()
-            .find(|area| target_chain.contains(area))
-            .map(str::to_string)
+        let (mut s, mut t) = (up(source), up(target));
+        while s != t {
+            if level(s) >= level(t) {
+                s = up(s?);
+            } else {
+                t = up(t?);
+            }
+        }
+        s.map(str::to_string)
     };
     let routing_constraint = |parent: Option<&str>| -> Option<RoutingConstraint> {
+        // Nothing declared for a container: the walk up cannot find anything.
+        if graph.container_routing.is_empty() {
+            return graph.default_routing.clone();
+        }
         let mut current = parent;
         while let Some(id) = current {
             if let Some(value) = graph.container_routing.get(id) {

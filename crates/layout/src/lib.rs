@@ -7943,11 +7943,29 @@ fn spread_isolated(
     }
 }
 
+/// What `place_enter` found: the size of an area that needs no children placed, or the children to place first.
+enum PlaceStep<'a> {
+    Done((f64, f64)),
+    Descend(Vec<&'a Node>, global::Flattening),
+}
+
+/// An area whose children are being placed: `place` keeps these on a stack of its own.
+struct PlaceFrame<'a> {
+    parent: Option<&'a str>,
+    children: Vec<&'a Node>,
+    flattening: global::Flattening,
+    next: usize,
+    sizes: BTreeMap<String, (f64, f64)>,
+}
+
+/// Places the area of `parent` and, first, every container below it; the sizes of the children are placed in order, each
+/// complete before the next, as the recursion did. The recursion is an explicit stack, so a chain of nested containers of any
+/// depth does not overflow the thread's stack (#806).
 #[allow(clippy::too_many_arguments)]
-fn place(
-    parent: Option<&str>,
+fn place<'a>(
+    parent: Option<&'a str>,
     graph: &Graph,
-    index: &GraphIndex<'_>,
+    index: &GraphIndex<'a>,
     boxes: &mut BTreeMap<String, Rect>,
     full: bool,
     dirty: &BTreeSet<String>,
@@ -7962,6 +7980,91 @@ fn place(
     ordering: &mut placement_order::Memo,
     capacity_seeds: &mut Vec<CapacitySeed>,
 ) -> (f64, f64) {
+    let mut stack: Vec<PlaceFrame<'a>> = Vec::new();
+    let mut enter = Some(parent);
+    let mut returned: Option<(f64, f64)> = None;
+    loop {
+        if let Some(area) = enter.take() {
+            match place_enter(
+                area,
+                graph,
+                index,
+                boxes,
+                full,
+                dirty,
+                changed,
+                options,
+                minimum,
+                counters,
+                capacity_seeds,
+            ) {
+                PlaceStep::Done(size) => returned = Some(size),
+                PlaceStep::Descend(children, flattening) => stack.push(PlaceFrame {
+                    parent: area,
+                    children,
+                    flattening,
+                    next: 0,
+                    sizes: BTreeMap::new(),
+                }),
+            }
+        }
+        if let Some(size) = returned.take() {
+            let Some(top) = stack.last_mut() else {
+                return size;
+            };
+            let child: &'a Node = top.children[top.next];
+            top.sizes.insert(child.id.clone(), size);
+            top.next += 1;
+        }
+        let Some(top) = stack.last() else {
+            unreachable!("a frame is on the stack until the root area is placed");
+        };
+        if let Some(&child) = top.children.get(top.next) {
+            enter = Some(Some(child.id.as_str()));
+        } else {
+            let frame = stack.pop().expect("a frame is on the stack");
+            returned = Some(place_after(
+                frame.parent,
+                graph,
+                index,
+                boxes,
+                full,
+                dirty,
+                changed,
+                orientations,
+                optimize,
+                options,
+                minimum,
+                gaps,
+                counters,
+                plans,
+                ordering,
+                capacity_seeds,
+                frame.children,
+                frame.flattening,
+                frame.sizes,
+            ));
+        }
+    }
+}
+
+/// The first half of `place` for one area (`parent`): the early answers (a leaf's size, an area that keeps its boxes), or the
+/// children to place first (`Descend`, with the flattening that chose its units). `place` drives it with its own stack, so the
+/// depth of the containment does not use the thread's stack (#806).
+#[allow(clippy::too_many_arguments)]
+fn place_enter<'a>(
+    parent: Option<&str>,
+    graph: &Graph,
+    index: &GraphIndex<'a>,
+    boxes: &BTreeMap<String, Rect>,
+    full: bool,
+    dirty: &BTreeSet<String>,
+    changed: &mut Vec<String>,
+    options: &LayoutOptions,
+    minimum: &BTreeMap<String, (f64, f64)>,
+    counters: &mut SearchCounters,
+    capacity_seeds: &mut Vec<CapacitySeed>,
+) -> PlaceStep<'a> {
     if parent.is_none() {
         counters.placement_passes += 1;
         let reason = counters
@@ -7974,7 +8077,7 @@ fn place(
     if let Some(p) = parent {
         if !full && !dirty.contains(p) {
             if let Some(r) = boxes.get(p) {
-                return (r.width, r.height);
+                return PlaceStep::Done((r.width, r.height));
             }
         }
     }
@@ -8047,33 +8150,35 @@ fn place(
         }
         (width, height) = shape.fit(width, height);
         let grid = options.placement_grid;
-        return (snap(width, grid), snap(height, grid));
+        return PlaceStep::Done((snap(width, grid), snap(height, grid)));
     }
     changed.push(parent.unwrap_or("<root>").into());
-    let mut sizes = BTreeMap::new();
-    for n in &children {
-        sizes.insert(
-            n.id.clone(),
-            place(
-                Some(&n.id),
-                graph,
-                index,
-                boxes,
-                full,
-                dirty,
-                changed,
-                orientations,
-                optimize,
-                options,
-                minimum,
-                gaps,
-                counters,
-                plans,
-                ordering,
-                capacity_seeds,
-            ),
-        );
-    }
+    PlaceStep::Descend(children, flattening)
+}
+
+/// The second half of `place` for one area: the arrangement of its children, whose sizes (`sizes`) are placed.
+#[allow(clippy::too_many_arguments)]
+fn place_after(
+    parent: Option<&str>,
+    graph: &Graph,
+    index: &GraphIndex<'_>,
+    boxes: &mut BTreeMap<String, Rect>,
+    full: bool,
+    dirty: &BTreeSet<String>,
+    changed: &mut Vec<String>,
+    orientations: &mut BTreeMap<String, Orientation>,
+    optimize: usize,
+    options: &LayoutOptions,
+    minimum: &BTreeMap<String, (f64, f64)>,
+    gaps: &BTreeMap<(String, String), f64>,
+    counters: &mut SearchCounters,
+    plans: &mut layered_plan::LayeredPlans,
+    ordering: &mut placement_order::Memo,
+    capacity_seeds: &mut Vec<CapacitySeed>,
+    children: Vec<&Node>,
+    flattening: global::Flattening,
+    mut sizes: BTreeMap<String, (f64, f64)>,
+) -> (f64, f64) {
     // A view within a node budget continues its earlier drawing (an expanded container, global layering plan step 2): an
     // area whose children all have their earlier boxes keeps their places, and a child that grew pushes the children right
     // of it and below it on by its growth, instead of arranging the area again.
@@ -10518,15 +10623,35 @@ pub fn sibling_overlaps(snapshot: &Snapshot) -> usize {
 }
 
 pub fn absolute_all(graph: &Graph, boxes: &BTreeMap<String, Rect>) -> BTreeMap<String, Rect> {
-    let parents: BTreeMap<&str, Option<&str>> = graph
-        .nodes
-        .iter()
-        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
-        .collect();
+    // One slot per id (the last node of an id decides the parent, as the map of parents did), and the walks up the parents run
+    // over slot numbers: no map lookup per step, and the same additions in the same order as `absolute_with` (#806).
+    let mut slot_of: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut parent_of: Vec<Option<&str>> = Vec::new();
+    let mut own: Vec<&Rect> = Vec::new();
+    for n in &graph.nodes {
+        let next = parent_of.len();
+        let slot = *slot_of.entry(n.id.as_str()).or_insert(next);
+        if slot == next {
+            parent_of.push(None);
+            own.push(&boxes[n.id.as_str()]);
+        }
+        parent_of[slot] = n.parent_id.as_deref();
+    }
+    let up: Vec<Option<usize>> = parent_of.iter().map(|p| p.map(|p| slot_of[p])).collect();
     graph
         .nodes
         .iter()
-        .map(|n| (n.id.clone(), absolute_with(&parents, boxes, &n.id)))
+        .map(|n| {
+            let slot = slot_of[n.id.as_str()];
+            let mut r = own[slot].clone();
+            let mut parent = up[slot];
+            while let Some(p) = parent {
+                r.x += own[p].x;
+                r.y += own[p].y;
+                parent = up[p];
+            }
+            (n.id.clone(), r)
+        })
         .collect()
 }
 
@@ -10971,13 +11096,11 @@ pub fn quality_of(
         let Some(edge) = edge_map.get(r.id.as_str()) else {
             continue;
         };
-        let skip = exclusions.of(edge);
+        let excluded = exclusions.excluder(edge);
         edge_node_hits += rects
             .iter()
             .filter(|(id, rect)| {
-                (!skip.contains(**id)
-                    || **id == edge.source
-                    || edge.target.as_deref() == Some(**id))
+                (!excluded(id) || **id == edge.source || edge.target.as_deref() == Some(**id))
                     && prepared.hits(i, rect)
             })
             .count();
@@ -11002,10 +11125,10 @@ pub fn quality_of(
             let Some(edge) = edge_map.get(route.id.as_str()) else {
                 continue;
             };
-            let skip = exclusions.of(edge);
+            let excluded = exclusions.excluder(edge);
             for (id, rect) in &rects {
                 if containers.contains(id)
-                    || skip.contains(*id)
+                    || excluded(id)
                     || *id == edge.source
                     || edge.target.as_deref() == Some(*id)
                 {

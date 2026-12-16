@@ -2053,15 +2053,9 @@ fn fit_containers(
         .iter()
         .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
         .collect();
-    let depth = |id: &str| {
-        let mut d = 0;
-        let mut next = parent_of.get(id).copied().flatten();
-        while let Some(p) = next {
-            d += 1;
-            next = parent_of.get(p).copied().flatten();
-        }
-        d
-    };
+    // The number of parents above a node, each found once (the sort below asks for it at every comparison).
+    let levels = crate::ports::chain_levels(&parent_of);
+    let depth = |id: &str| levels.get(id).map_or(0, |level| level - 1);
     let mut containers: Vec<&str> = parent_of
         .values()
         .flatten()

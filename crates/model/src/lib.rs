@@ -2412,15 +2412,21 @@ impl Graph {
             return root.clone();
         }
         let mut current = parent;
+        // The parents by id (the first node of an id), read in one pass the first time the walk has to step up, instead of a
+        // scan of the nodes at every step (#806).
+        let mut parents: Option<std::collections::HashMap<&str, Option<&str>>> = None;
         while let Some(id) = current {
             if let Some(value) = entries.get(id) {
                 return value.clone();
             }
-            current = self
-                .nodes
-                .iter()
-                .find(|n| n.id == id)
-                .and_then(|n| n.parent_id.as_deref());
+            let parents = parents.get_or_insert_with(|| {
+                let mut map = std::collections::HashMap::with_capacity(self.nodes.len());
+                for n in self.nodes.iter() {
+                    map.entry(n.id.as_str()).or_insert(n.parent_id.as_deref());
+                }
+                map
+            });
+            current = parents.get(id).copied().flatten();
         }
         root.clone()
     }

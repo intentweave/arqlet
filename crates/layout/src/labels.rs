@@ -41,18 +41,13 @@ pub(super) fn route_node_conflicts(snapshot: &Snapshot) -> Vec<(String, String)>
     let mut near = Vec::new();
     for (i, route) in drawn.iter().enumerate() {
         if let Some(edge) = edges.get(route.id.as_str()) {
-            // The endpoints and their ancestors, only for a route that hits an outline.
-            let mut skip: Option<BTreeSet<String>> = None;
             // Only the outlines that a segment's box reaches can be hit; they are tested in the order of `outlines`.
+            let excluded = exclusions.excluder(edge);
             let all = grid.near(&route.points, &mut near);
             let mut test = |at: usize| {
                 let (id, outline) = &outlines[at];
                 if prepared.hits_outline(i, outline)
-                    && (!skip
-                        .get_or_insert_with(|| exclusions.of(edge))
-                        .contains(*id)
-                        || *id == &edge.source
-                        || edge.target.as_ref() == Some(*id))
+                    && (!excluded(id) || *id == &edge.source || edge.target.as_ref() == Some(*id))
                 {
                     found.push((route.id.clone(), (*id).clone()));
                 }

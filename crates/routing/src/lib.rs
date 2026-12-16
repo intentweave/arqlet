@@ -228,17 +228,94 @@ pub fn excluded(graph: &Graph, edge: &Edge) -> BTreeSet<String> {
 }
 
 /// Provisional: `excluded` for many edges of one graph, with the parent map built once.
-pub struct Exclusions<'a>(NodeInfo<'a>);
+pub struct Exclusions<'a> {
+    info: NodeInfo<'a>,
+    /// By node, the entry and exit times of a walk down the containment: a node lies inside another when it is entered
+    /// between the other's entry and exit.
+    span: BTreeMap<&'a str, (usize, usize)>,
+}
 
 impl<'a> Exclusions<'a> {
     pub fn new(graph: &'a Graph) -> Self {
-        Exclusions(parent_map(graph))
+        let info = parent_map(graph);
+        let span = containment_spans(&info);
+        Exclusions { info, span }
     }
 
     /// The same set as `excluded(graph, edge)`.
     pub fn of(&self, edge: &Edge) -> BTreeSet<String> {
-        excluded_with(&self.0, edge)
+        excluded_with(&self.info, edge)
     }
+
+    /// Whether `id` is in `of(edge)`: an end of the edge or a container of one. Answered from the spans, without building the
+    /// set (which holds every container of the ends: a long chain of nested containers made it as long as the chain).
+    pub fn excludes(&self, edge: &Edge, id: &str) -> bool {
+        in_spans(&self.span, edge, id)
+    }
+
+    /// `excludes` for one edge, with the spans of its ends found once: one lookup per question.
+    pub fn excluder<'s>(&'s self, edge: &'s Edge) -> impl Fn(&str) -> bool + 's {
+        let ends: Vec<(&str, Option<(usize, usize)>)> =
+            [Some(edge.source.as_str()), edge.target.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(|end| (end, self.span.get(end).copied()))
+                .collect();
+        move |id| {
+            let own = self.span.get(id).copied();
+            ends.iter().any(|&(end, inner)| {
+                end == id
+                    || matches!(
+                        (own, inner),
+                        (Some(outer), Some(inner)) if outer.0 < inner.0 && inner.0 <= outer.1
+                    )
+            })
+        }
+    }
+}
+
+/// By node, the entry and exit times of a walk down the containment (iterative): a node lies inside another when it is entered
+/// between the other's entry and exit.
+fn containment_spans<'a>(info: &NodeInfo<'a>) -> BTreeMap<&'a str, (usize, usize)> {
+    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut roots: Vec<&str> = Vec::new();
+    for (&id, (parent, _, _)) in info {
+        match parent.filter(|p| info.contains_key(p)) {
+            Some(parent) => children.entry(parent).or_default().push(id),
+            None => roots.push(id),
+        }
+    }
+    let mut span = BTreeMap::new();
+    let mut clock = 0usize;
+    for root in roots {
+        clock += 1;
+        let mut walk = vec![(root, clock, 0usize)];
+        while let Some(&(at, entry, next)) = walk.last() {
+            if let Some(&child) = children.get(at).and_then(|c| c.get(next)) {
+                walk.last_mut().expect("a frame").2 += 1;
+                clock += 1;
+                walk.push((child, clock, 0));
+            } else {
+                span.insert(at, (entry, clock));
+                walk.pop();
+            }
+        }
+    }
+    span
+}
+
+/// Whether `id` is an end of `edge` or a container of one, by `containment_spans`: what `excluded_with` holds.
+fn in_spans(span: &BTreeMap<&str, (usize, usize)>, edge: &Edge, id: &str) -> bool {
+    [Some(edge.source.as_str()), edge.target.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|end| {
+            end == id
+                || matches!(
+                    (span.get(id), span.get(end)),
+                    (Some(outer), Some(inner)) if outer.0 < inner.0 && inner.0 <= outer.1
+                )
+        })
 }
 
 /// Provisional: routes prepared once for many tests, so that `crosses`, `shares_segment` and `hits` on them do not rebuild
@@ -2621,6 +2698,7 @@ fn repair_raw(
         .map(|(id, r)| (id.as_str(), r, shape_in(&info, id)))
         .collect();
     let position = |id: &str| all.binary_search_by(|(other, _, _)| (*other).cmp(id)).ok();
+    let spans = containment_spans(&info);
     routes
         .iter()
         .map(|route| {
@@ -2633,9 +2711,10 @@ fn repair_raw(
             }
             // Most routes run into nothing: only the nodes whose grown box meets the route's box can be hit, so the obstacles of all
             // the others are built only for a route that does hit one (the grid search needs them all).
-            let skip = excluded_with(&info, edge);
             let allowed = |id: &String| {
-                !skip.contains(id) || id == &edge.source || edge.target.as_ref() == Some(id)
+                !in_spans(&spans, edge, id)
+                    || id == &edge.source
+                    || edge.target.as_ref() == Some(id)
             };
             let bounds = route_bounds(route);
             let grow = params.clearance.max(0.);
@@ -2676,6 +2755,7 @@ fn repair_raw(
                 .flatten()
                 .filter_map(position)
                 .collect();
+            let skip = excluded_with(&info, edge);
             let left_out: Vec<usize> = skip
                 .iter()
                 .filter_map(|id| position(id))

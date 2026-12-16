@@ -203,11 +203,12 @@ impl<'g> PortContext<'g> {
                 child_index[p].push(i);
             }
         }
+        let levels = chain_levels(&parents);
         let edge_axis: Vec<Option<bool>> = edges
             .iter()
             .map(|e| match e.target.as_deref() {
                 Some(target) if target != e.source => {
-                    flow_axis(graph, &parents, e.source.as_str(), target)
+                    flow_axis(graph, &parents, &levels, e.source.as_str(), target)
                 }
                 _ => None,
             })
@@ -1322,26 +1323,16 @@ const LOOP_TURN: f64 = 0.35;
 fn flow_axis(
     graph: &Graph,
     parents: &BTreeMap<&str, Option<&str>>,
+    levels: &BTreeMap<&str, usize>,
     source: &str,
     target: &str,
 ) -> Option<bool> {
-    let chain = |id: &str| -> Vec<Option<&str>> {
-        let mut out = Vec::new();
-        let mut at = parents.get(id).copied().flatten();
-        loop {
-            out.push(at);
-            match at {
-                Some(a) => at = parents.get(a).copied().flatten(),
-                None => break,
-            }
-        }
-        out
-    };
-    let (s_chain, t_chain) = (chain(source), chain(target));
-    if s_chain.contains(&Some(target)) || t_chain.contains(&Some(source)) {
-        return None;
-    }
-    let common = *s_chain.iter().find(|a| t_chain.contains(a))?;
+    // The two chains of strict ancestors (each ending in the top level, `None`) are walked up together, the longer one first,
+    // until they meet: the meeting point is the smallest area that holds both ends, and the areas stepped over on the way are
+    // the ones the edge passes. The chains themselves are never built, so a chain of nested containers costs the distance
+    // between the ends, not the depth squared (#806).
+    let up = |id: &str| parents.get(id).copied().flatten();
+    let level = |a: Option<&str>| a.map_or(0, |id| levels.get(id).copied().unwrap_or(1));
     let axis = |area: Option<&str>| -> Option<bool> {
         match area
             .and_then(|id| graph.container_directions.get(id))
@@ -1352,18 +1343,59 @@ fn flow_axis(
             _ => None,
         }
     };
-    let vertical = axis(common)?;
-    let passed = s_chain
-        .iter()
-        .take_while(|a| **a != common)
-        .chain(t_chain.iter().take_while(|a| **a != common));
+    let (mut s, mut t) = (up(source), up(target));
     // The sides follow the flow of the smallest area that holds both ends (plan section 4a, step 6): an end inside a
     // container of another flow axis leaves it towards the container's border where the edge goes on. A passed area needs a
-    // fixed flow of either axis.
-    if passed.copied().any(|area| axis(area).is_none()) {
-        return None;
+    // fixed flow of either axis. Neither end may lie in the other.
+    while s != t {
+        if level(s) >= level(t) {
+            let area = s?;
+            if area == target || axis(s).is_none() {
+                return None;
+            }
+            s = up(area);
+        } else {
+            let area = t?;
+            if area == source || axis(t).is_none() {
+                return None;
+            }
+            t = up(area);
+        }
     }
-    Some(vertical)
+    axis(s)
+}
+
+/// By id, the number of containers from the node up, itself included (an id the graph does not have counts 1): the length of
+/// the chain of its parents, found once for every node.
+pub(crate) fn chain_levels<'g>(
+    parents: &BTreeMap<&'g str, Option<&'g str>>,
+) -> BTreeMap<&'g str, usize> {
+    let mut levels: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut path: Vec<&str> = Vec::new();
+    for &start in parents.keys() {
+        let mut at = Some(start);
+        let mut base = 0;
+        while let Some(id) = at {
+            if let Some(&known) = levels.get(id) {
+                base = known;
+                break;
+            }
+            // A node that is not in the graph ends the chain at once; a cycle of parents ends it too.
+            let Some(next) = parents.get(id) else {
+                base = 1;
+                break;
+            };
+            if path.len() > parents.len() {
+                break;
+            }
+            path.push(id);
+            at = *next;
+        }
+        for (k, id) in path.drain(..).rev().enumerate() {
+            levels.insert(id, base + k + 1);
+        }
+    }
+    levels
 }
 
 /// The sides of an edge's automatic ports by the flow of the smallest area that holds both ends (`flow_axis`, computed once

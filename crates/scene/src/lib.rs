@@ -95,19 +95,30 @@ pub fn validate_geometry(
     {
         return issues;
     }
-    let nodes: BTreeMap<_, _> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let mut absolute = BTreeMap::new();
-    let mut ancestors = BTreeMap::new();
-    for n in &graph.nodes {
-        let r = &boxes[&n.id];
+    // The graph is valid here (ids are unique, every parent is a node, no parent cycle), so a node's index stands for its id.
+    // The walks up the parents run over indices, with no string comparison and no set of ancestor ids per node: a chain of
+    // nested containers costs the sum of the depths in additions, not in comparisons and memory (#806).
+    let index: BTreeMap<&str, usize> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    let up: Vec<Option<usize>> = graph
+        .nodes
+        .iter()
+        .map(|n| n.parent_id.as_deref().and_then(|p| index.get(p).copied()))
+        .collect();
+    let own: Vec<&Rect> = graph.nodes.iter().map(|n| &boxes[&n.id]).collect();
+    let mut absolute: Vec<Rect> = Vec::with_capacity(graph.nodes.len());
+    for (i, n) in graph.nodes.iter().enumerate() {
+        let r = own[i];
         let mut a = r.clone();
-        let mut chain = BTreeSet::new();
-        let mut parent = n.parent_id.as_deref();
-        while let Some(id) = parent {
-            chain.insert(id.to_string());
-            a.x += boxes[id].x;
-            a.y += boxes[id].y;
-            parent = nodes[id].parent_id.as_deref();
+        let mut parent = up[i];
+        while let Some(p) = parent {
+            a.x += own[p].x;
+            a.y += own[p].y;
+            parent = up[p];
         }
         if ![a.x, a.y, a.x + a.width, a.y + a.height]
             .iter()
@@ -119,10 +130,9 @@ pub fn validate_geometry(
                 "Absolute coordinates overflow",
             ));
         }
-        absolute.insert(n.id.as_str(), a);
-        ancestors.insert(n.id.as_str(), chain);
-        if let Some(parent) = &n.parent_id {
-            let container = &boxes[parent];
+        absolute.push(a);
+        if let (Some(parent), Some(p)) = (&n.parent_id, up[i]) {
+            let container = own[p];
             // A container that holds a membership group during the layout (ADR 0022 M3b) has no title row, and never
             // leaves the layout.
             let header = if parent.starts_with(arqlet_model::HOLDING_PREFIX) {
@@ -131,7 +141,7 @@ pub fn validate_geometry(
                 rules.header
             };
             // A circle container holds its children inside its disc (less the padding), below the header.
-            let outside = if nodes[parent.as_str()].shape == arqlet_model::NodeShape::Circle {
+            let outside = if graph.nodes[p].shape == arqlet_model::NodeShape::Circle {
                 r.y < header - 1e-6
                     || arqlet_model::outline::Outline::of(n.shape, r).overshoot_beyond_disc(
                         container.width / 2.,
@@ -161,8 +171,41 @@ pub fn validate_geometry(
     let outlines: Vec<arqlet_model::outline::Outline> = graph
         .nodes
         .iter()
-        .map(|n| arqlet_model::outline::Outline::of(n.shape, &absolute[n.id.as_str()]))
+        .enumerate()
+        .map(|(i, n)| arqlet_model::outline::Outline::of(n.shape, &absolute[i]))
         .collect();
+    // Whether one node lies inside the other, by the entry and exit times of a walk down the containment (iterative).
+    let (entered, left) = {
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); graph.nodes.len()];
+        for (i, parent) in up.iter().enumerate() {
+            if let Some(p) = *parent {
+                children[p].push(i);
+            }
+        }
+        let mut entered = vec![0usize; graph.nodes.len()];
+        let mut left = vec![0usize; graph.nodes.len()];
+        let mut clock = 0usize;
+        for root in (0..graph.nodes.len()).filter(|&i| up[i].is_none()) {
+            clock += 1;
+            entered[root] = clock;
+            let mut walk = vec![(root, 0usize)];
+            while let Some(&(at, next)) = walk.last() {
+                if let Some(&child) = children[at].get(next) {
+                    walk.last_mut().expect("a frame").1 += 1;
+                    clock += 1;
+                    entered[child] = clock;
+                    walk.push((child, 0));
+                } else {
+                    left[at] = clock;
+                    walk.pop();
+                }
+            }
+        }
+        (entered, left)
+    };
+    let inside = |inner: usize, outer: usize| {
+        entered[outer] < entered[inner] && entered[inner] <= left[outer]
+    };
     for (i, a) in graph.nodes.iter().enumerate() {
         for (j, b) in graph.nodes.iter().enumerate().skip(i + 1) {
             let (x, y) = (&outlines[i], &outlines[j]);
@@ -170,8 +213,7 @@ pub fn validate_geometry(
             if !collides && !arqlet_model::outline::within(x, y, rules.gap - 1e-6) {
                 continue;
             }
-            if ancestors[a.id.as_str()].contains(&b.id) || ancestors[b.id.as_str()].contains(&a.id)
-            {
+            if inside(i, j) || inside(j, i) {
                 continue;
             }
             if collides {
