@@ -164,6 +164,8 @@ pub struct SearchCounters {
     pub organic_stress_nanos: u64,
     /// Cumulative time in organic pair separation.
     pub separation_nanos: u64,
+    /// Organic areas whose force continuation (`organicForces`) changed the arrangement. Provisional.
+    pub organic_forces_taken: usize,
     /// Cumulative time in geometric repair.
     pub repair_nanos: u64,
     /// Cumulative time resolving ports, including calls made during repair.

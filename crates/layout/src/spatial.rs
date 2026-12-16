@@ -175,26 +175,31 @@ impl SpatialHash {
         let width = (i128::from(high.0) - i128::from(low.0) + 1) as u128;
         let height = (i128::from(high.1) - i128::from(low.1) + 1) as u128;
         let limit = self.buckets.len().saturating_mul(4).max(64) as u128;
-        if width.saturating_mul(height) > limit {
+        let cells = width.saturating_mul(height);
+        if cells > limit {
             result.extend(0..self.positions.len());
             return;
         }
-        let mut x = low.0;
-        loop {
-            let mut y = low.1;
-            loop {
-                if let Some(nodes) = self.buckets.get(&(x, y)) {
+        if cells > self.buckets.len() as u128 {
+            // A window with more cells than the hash has occupied ones: the occupied ones are visited instead (the result
+            // is sorted below, so the order of the visit does not matter).
+            for (&(x, y), nodes) in &self.buckets {
+                if x >= low.0 && x <= high.0 && y >= low.1 && y <= high.1 {
                     result.extend(nodes.iter().copied());
                 }
-                if y == high.1 {
+            }
+        } else {
+            // One range scan per column instead of one lookup per cell.
+            let mut x = low.0;
+            loop {
+                for (_, nodes) in self.buckets.range((x, low.1)..=(x, high.1)) {
+                    result.extend(nodes.iter().copied());
+                }
+                if x == high.0 {
                     break;
                 }
-                y = y.saturating_add(1);
+                x = x.saturating_add(1);
             }
-            if x == high.0 {
-                break;
-            }
-            x = x.saturating_add(1);
         }
         result.sort_unstable();
         result.dedup();

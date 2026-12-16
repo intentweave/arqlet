@@ -68,6 +68,8 @@ pub struct Stages {
     pub target_length: f64,
     pub stress_nanos: u64,
     pub separation_nanos: u64,
+    /// Force continuations (`organicForces`) whose arrangement replaced the stress layout's (or that relaxed a continuation).
+    pub forces_taken: usize,
 }
 
 /// Refuses an organic area above the node bound (`SPARSE_MAX_NODES` under `sparse`). Areas placed otherwise are not checked here.
@@ -1598,6 +1600,7 @@ fn organic_stages_full(
     // and push nodes off the straight edges, so the repair has little left to resolve.
     // Only an area whose links connect all children: without links between them the repulsion has nothing to hold against
     // and only spreads them (the nested organic areas of mixed-large: lines through nodes and geometry issues).
+    let mut forces_taken = 0usize;
     if let Some(anchors) = anchors.filter(|_| {
         warm.is_none() && scalable_targets.is_none() && iterations > 0 && connected(ids, links)
     }) {
@@ -1666,12 +1669,14 @@ fn organic_stages_full(
             && !(tie && anchors.tie_by_area && room(&forced) > room(&x))
         {
             x = forced;
+            forces_taken += 1;
         }
     }
     // A force-directed continuation moves toward the relaxed positions by a fraction, and by a bounded distance: each step of a
     // drag nudges the neighbours the way a spring would, instead of jumping to the equilibrium (which is far off after a big
     // drag and made the drawing jump and swim).
     if let (true, Some(anchors)) = (forces_relax, anchors) {
+        forces_taken += 1;
         let index: BTreeMap<&str, usize> = ids
             .iter()
             .enumerate()
@@ -1757,6 +1762,7 @@ fn organic_stages_full(
         target_length: length,
         stress_nanos,
         separation_nanos,
+        forces_taken,
     }
 }
 
@@ -1865,6 +1871,7 @@ fn organic_arrange_inner(
         counters.separation_nanos = counters
             .separation_nanos
             .saturating_add(stages.separation_nanos);
+        counters.organic_forces_taken += stages.forces_taken;
     }
     let x = stages.separated;
     if !fixed.is_empty() {

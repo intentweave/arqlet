@@ -1,0 +1,5 @@
+imp-aspects-4-works 1355939341
+imp-aspects-8-all 1918611366
+imp-dense-200n-1000e 4304676454
+imp-dense-200n-2000e 10843640541
+imp-dense-500n-1500e 7156363594
