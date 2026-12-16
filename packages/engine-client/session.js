@@ -259,6 +259,12 @@ export function columnarSet(rows) {
   return {ids, columns};
 }
 
+// The framed call of an engine session: `runFramed` of a WASM session, `framed` of a native one (`@arqlet/node`); null where it has none.
+const framedCall = handle => {
+  const name = ['runFramed', 'framed'].find(n => typeof handle[n] === 'function');
+  return name ? handle[name].bind(handle) : null;
+};
+
 export function createSession(engine, {onChange, resident: wanted = 'auto', recovery: recoveryOption = false, index: indexOption, writes: writesOption, maxBytes: maxBytesOption} = {}) {
   if (maxBytesOption !== undefined && !(Number.isSafeInteger(maxBytesOption) && maxBytesOption >= 1)) throw Error('maxBytes must be a whole number of at least 1');
   if (writesOption !== undefined && writesOption !== 'copy' && writesOption !== 'inPlace') throw Error('writes must be "copy" or "inPlace"');
@@ -449,8 +455,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       if (!graph) throw Error('The imported graph is not kept (keepSource: false) and recovery.source gave none');
       last = need(await fresh.run({...base.request, graph, scene: false, ...(base.nextMark ? {nextMark: base.nextMark} : {})}), 'import');
     } else if (base.kind === 'file') {
-      if (typeof fresh.runFramed !== 'function') throw Error('The engine has no framed call (runFramed) to load the snapshot file again');
-      last = need((await fresh.runFramed({op: 'load', bytes: true, scene: false, ...(base.nextMark ? {nextMark: base.nextMark} : {})}, base.bytes)).answer, 'load');
+      if (!framedCall(fresh)) throw Error('The engine has no framed call (runFramed or framed) to load the snapshot file again');
+      last = need((await framedCall(fresh)({op: 'load', bytes: true, scene: false, ...(base.nextMark ? {nextMark: base.nextMark} : {})}, base.bytes)).answer, 'load');
     } else {
       const lean = base.snapshot.sourceDigest !== undefined && base.snapshot.sourceDigest !== null;
       const graph = base.graph ?? (lean ? await sourceOf?.({reason: 'checkpoint', digest: base.snapshot.sourceDigest}) : null);
@@ -517,8 +523,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     let file;
     const send = async (h, init) => {
       if (!framed) return h.run(request, init);
-      if (typeof h.runFramed !== 'function') return {ok: false, error: 'The engine has no framed call (runFramed): a binary snapshot needs one'};
-      const framedAnswer = await h.runFramed(request, bytes);
+      const call = framedCall(h);
+      if (!call) return {ok: false, error: 'The engine has no framed call (runFramed or framed): a binary snapshot needs one'};
+      const framedAnswer = await call(request, bytes);
       file = framedAnswer.bytes;
       return framedAnswer.answer;
     };
