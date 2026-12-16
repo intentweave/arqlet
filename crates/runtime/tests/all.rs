@@ -203,6 +203,8 @@ mod open_ends_edge_types;
 mod option_defaults;
 #[path = "organic_forces.rs"]
 mod organic_forces;
+#[path = "organic_repair.rs"]
+mod organic_repair;
 #[path = "overlaps.rs"]
 mod overlaps;
 #[path = "overlay_scene.rs"]

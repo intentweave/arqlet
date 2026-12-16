@@ -2471,6 +2471,10 @@ fn repair_once(
     if effort == Effort::Local && options.force_directed {
         return search.issues(&found);
     }
+    // Provisional (`organicRepair: false`): the placement stands; the overlaps and the lines over nodes it leaves are reported.
+    if !options.organic_repair {
+        return search.issues(&found);
+    }
     let settled = if options.vpsc_overlap_removal {
         settle_with_constraints(&search, &geometry, start.clone(), true, gap)
     } else {

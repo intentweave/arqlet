@@ -388,6 +388,14 @@ directedRepair?: boolean,
  */
 organicForces?: boolean,
 /**
+ * Provisional (#722): the repair of organic areas, which moves boxes until no box overlaps another and no straight edge
+ * passes through a box. Off: the placement stands as it is drawn, the conflicts that remain are reported as geometry
+ * issues and not resolved (a straight line over a node is drawn as it is, with `edgeRouting: "straight"` and
+ * `straightDetours: false`). With `scalableStress` the placement itself leaves no overlap. On by default; written as
+ * `false` when turned off.
+ */
+organicRepair?: boolean,
+/**
  * The loops of a node take the corner of the node where no other box lies in their way (then the corner whose sides
  * carry the fewest other edges, as before); the loops take no part in the placement, and a blocked corner made the
  * router take them around the neighbour, with bends. On by default since 0.6.0; written as `false` when turned off.
