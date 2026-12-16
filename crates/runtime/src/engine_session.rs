@@ -1523,6 +1523,48 @@ impl EngineSession {
         self.query_cache.heap_bytes_unshared()
     }
 
+    /// Provisional (ADR 0054, S0): what this (held) revision weighs that `published` does not share, by part: unshared chunks and
+    /// tails, the flat form, the compact twin, and the rest (view, boxes, routes, content that moved on, what its readers built).
+    /// Costs a pointer comparison per chunk once the revision has weighed its own chunks (`memo`).
+    pub(crate) fn weight_beside(
+        &self,
+        published: &EngineSession,
+        memo: &crate::memory::WeightMemo,
+    ) -> crate::memory::RevisionWeight {
+        use crate::memory;
+        let mut w = memory::RevisionWeight::default();
+        let (Some(s), p) = (self.snapshot.as_ref(), published.snapshot.as_ref()) else {
+            return w;
+        };
+        if let Some(full) = &s.full_graph {
+            let pf = p.and_then(|p| p.full_graph.as_ref());
+            if !pf.is_some_and(|pf| std::sync::Arc::ptr_eq(pf, full)) {
+                w.add(memory::source_beside(full, pf.map(|a| &**a), None, memo, 0));
+            }
+        }
+        if self.snapshot.address() != published.snapshot.address() {
+            let mine = s.source_graph.as_deref().unwrap_or(&s.graph);
+            let theirs = p.map(|p| p.source_graph.as_deref().unwrap_or(&p.graph));
+            let bytes = memory::graph_unshared(mine, theirs, memo);
+            // With a whole graph in chunks the source graph is the drawing's selection: a view, not the flat form.
+            if s.full_graph.is_some() {
+                w.other += bytes;
+            } else {
+                w.flat += bytes;
+            }
+            if s.source_graph.is_some() {
+                w.other += memory::graph_unshared(&s.graph, p.map(|p| &p.graph), memo);
+            }
+            w.other +=
+                (memory::boxes(&s.boxes) + memory::routes(&s.routes, s.routes.capacity())) as u64;
+        }
+        if self.content.revision != published.content.revision {
+            w.other += self.content.heap_bytes() as u64;
+        }
+        w.other += self.cache_bytes() as u64;
+        w
+    }
+
     /// Provisional (tests and measurements, #353): the query store's counters (reads answered from the kept structures,
     /// including those answered shared).
     #[doc(hidden)]

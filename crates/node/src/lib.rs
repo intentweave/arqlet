@@ -293,22 +293,29 @@ impl NativeEngine {
         request: String,
         cancel: Option<&CancelToken>,
         callback: ThreadsafeFunction<String, ()>,
-    ) {
+    ) -> bool {
         let store = Arc::clone(&self.store);
         let flag = cancel.map(|t| Arc::clone(&t.flag));
         let heavy = is_heavy_read(&request);
+        // ADR 0054, S0 (#788 step 1): the read takes its revision here, on the calling thread (an `Arc` clone, no waiting), so that
+        // a write sent after it need not wait for it. `false` when a write is editing the session in place: the read is then not
+        // pinned and runs when a thread takes it, as before, and the loader orders the next write after it.
+        let pinned = store.pin_read(u64::from(id), &request);
+        let is_pinned = pinned.is_some();
         read_pool().submit(
             heavy,
             Box::new(move || {
                 let answer = guarded(|| {
-                    let answer = arqlet_runtime::guard::run_cancellable(flag, || {
-                        store.run(u64::from(id), &request)
+                    let answer = arqlet_runtime::guard::run_cancellable(flag, || match &pinned {
+                        Some(pinned) => store.run_at(u64::from(id), pinned, &request),
+                        None => store.run(u64::from(id), &request),
                     });
                     with_heap(&request, answer)
                 });
                 callback.call(Ok(fit(answer)), ThreadsafeFunctionCallMode::NonBlocking);
             }),
         );
+        is_pinned
     }
 
     /// Runs a `columns` request, or an `overview` request with `columns: true` (`overview`), on session `id` and copies
@@ -333,6 +340,17 @@ impl NativeEngine {
     #[napi]
     pub fn exclusive_reads(&self) -> f64 {
         self.store.exclusive_reads() as f64
+    }
+
+    /// Provisional (ADR 0054, S0): how many replaced revisions each session keeps for reads that name them, and the most bytes they
+    /// may weigh together beside the published one (`bytes` omitted: no limit). `0` (the default) keeps none.
+    #[napi]
+    pub fn set_revision_budget(&self, count: u32, bytes: Option<f64>) {
+        self.store
+            .set_revision_budget(arqlet_runtime::shared_sessions::RevisionBudget {
+                count: count as usize,
+                bytes: bytes.map_or(usize::MAX, |b| b as usize),
+            });
     }
 
     /// The open sessions: `{"ok": true, "sessions": [ids], "bytes": n, "evicted": n}` (JSON text).
