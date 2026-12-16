@@ -260,6 +260,16 @@ impl<T, const K: usize> ChunkedVec<T, K> {
             .count()
     }
 
+    /// Provisional (ADR 0054, S0): the chunks themselves, in order (their addresses tell what another revision shares).
+    pub fn chunk_arcs(&self) -> &[Arc<Vec<T>>] {
+        &self.spine
+    }
+
+    /// Provisional (ADR 0054, S0): whether both lists hold the same spine allocation.
+    pub fn spine_shared(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.spine, &other.spine)
+    }
+
     pub fn chunk_count(&self) -> usize {
         self.spine.len()
     }

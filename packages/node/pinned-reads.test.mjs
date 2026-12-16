@@ -1,19 +1,13 @@
-// Provisional (#788, step 1): acceptance tests of "writes do not wait for reads pinned to a revision". Today the loader holds a
-// write until every read in flight has finished (`orderedCalls`), and a read pins its revision only when a read thread starts it
-// (`EngineSession::current` inside `session_read`), so a read waiting for a slot of `ARQLET_HEAVY_READS` has pinned nothing yet.
-// These are skipped until the loader pins a read's revision when it is sent and lets a write pass the reads before it
-// Plan: (1) `sessionRead` takes `Session::current()` on the calling thread (an `Arc` clone) and the read job answers from that
-// revision; when a write builds in place (`p.building`) the loader falls back to today's wait. (2) The shared path's fallbacks
-// that build on the writer (`prepare_read`, the exclusive way) cannot serve an older revision: such a read must build the cache
-// into its own revision (`prepare_read_shared`) or be refused explicitly as superseded, never answered from the newer state.
-// (3) `orderedCalls` lets a write pass reads that have pinned; the revisions held are counted in `memory` and bounded by the
-// session's revision budget (a read over it waits). (4) Flip `pinned` below. Needs the native module.
+// Provisional (#788 step 1, ADR 0054 S0): acceptance tests of "writes do not wait for reads pinned to a revision". A read takes
+// its revision when it is sent (`sessionRead` pins it on the calling thread, an `Arc` clone) and answers from it whatever is
+// published meanwhile; the loader lets a write pass the reads before it once they have pinned (`orderedCalls`). A read that needs a
+// structure only the writer can build is answered the usual way while its revision is the published one and refused as
+// `superseded` (with its number) when it is not: never answered from a newer revision. Needs the native module.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {loadNativeEngine, nativeAvailable} from './index.js';
 
-const pinned = false;
-const skip = !nativeAvailable() ? 'no native module' : (pinned ? false : 'step 1 of #788 is not built: a write still waits for the reads before it');
+const skip = !nativeAvailable() ? 'no native module' : false;
 
 function graph(n) {
   let s = 1;
@@ -53,7 +47,7 @@ test('a read sent after the write sees it, and one pinned to a superseded revisi
   const early = session.text(JSON.stringify({op: 'exportRows', limit: 50, expectedRevision: revision}));
   assert.ok((await session.run(write)).ok);
   assert.equal(JSON.parse(await early).ok, true);
-  const late = JSON.parse(await session.text(JSON.stringify({op: 'exportRows', limit: 100000})));
+  const late = JSON.parse(await session.text(JSON.stringify({op: 'exportRows', limit: 10000})));
   assert.ok(JSON.stringify(late).includes('extra'));
   const stale = JSON.parse(await session.text(JSON.stringify({op: 'exportRows', limit: 50, expectedRevision: revision})));
   assert.equal(stale.ok, false);
@@ -71,6 +65,6 @@ test('revisions held by readers stay within the revision budget and are counted 
   }
   const during = await session.run({op: 'memory'});
   assert.ok(during.heapBytes >= base, 'held revisions are in the count');
-  assert.ok(during.revisionsHeld <= 5, 'bounded by the revision budget (the field name is provisional)');
+  assert.ok(during.revisionsHeld >= 1 && during.revisionsHeld <= 5, 'the revision the readers hold is counted (the field name is provisional)');
   await Promise.all(held);
 });
