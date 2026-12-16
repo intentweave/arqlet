@@ -212,6 +212,12 @@ route enters a foreign container's interior except through its border.
   (the new member leaves its place, channels of its edges change), which a reserve inside the block cannot hold; the area grows
   by up to 90 % over step 1 and the non-single-pass `organic-100` fails the gates with the larger reserve. Not a candidate for
   the default; option B (above, "Step 2") is the open one.
+- **Step 2, option A (measured, `focusHoldLayers`, prototype dropped).** The old members of every layered area kept their
+  layers on a growth, new members took layers beside them, links against the flow were turned like the cycle break does
+  (commit `0374d281` on branch `focus-hold-layers-855`, reverted). Result (`benchmarks/results/focus-hold-layers-20261216.md`):
+  zero movement in 8 of 25 growths against 6 without, smaller shifts in 10, area better in 8 and worse in 7 (up to +48 %); not
+  built. The members still move because the channels between held layers widen with the tracks of the new edges and the order
+  across the flow is not held.
 - **Step 3 (not built): organic and bus regions (#398).** The same block as an element of a force or bus region: space is
   planned by the region's size before the forces run, instead of repair rounds.
 - **#220 (not solved by the block).** The taps of a bus line are drawn from the bars after the layout (`bus_line.rs`). The three
