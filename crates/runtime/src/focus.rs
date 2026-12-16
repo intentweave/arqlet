@@ -57,6 +57,19 @@ pub(crate) fn apply(
     {
         return Err("focusSet is not supported on a graph with bus lines (the pinned layout draws their taps through nodes, #220)".into());
     }
+    if options.focus_block {
+        refuse_pins(options)?;
+        use arqlet_layout::communities::{FOCUS_ID, FOCUS_KIND};
+        if known
+            .nodes
+            .iter()
+            .any(|n| n.id == FOCUS_ID && n.kind != FOCUS_KIND)
+        {
+            return Err(format!(
+                "focusBlock: a node of the graph has the id {FOCUS_ID}, which the block uses"
+            ));
+        }
+    }
     let mut shown: BTreeSet<&str> = BTreeSet::new();
     for id in &options.focus_set {
         if !known.nodes.iter().any(|n| n.id == *id) && !graph.nodes.iter().any(|n| n.id == *id) {
@@ -120,11 +133,6 @@ fn block_places(
     before: Option<&Snapshot>,
     options: &mut LayoutOptions,
 ) -> Result<(), String> {
-    if let Some(id) = shown.iter().find(|id| options.pins.contains_key(*id)) {
-        return Err(format!(
-            "focusBlock: {id} is pinned by the host; the members of a block are placed relative to it, so unpin it first"
-        ));
-    }
     use arqlet_layout::communities::FOCUS_ID;
     let Some(before) = before.filter(|b| layout_part(&b.options) == layout_part(options)) else {
         return Ok(());
@@ -132,6 +140,16 @@ fn block_places(
     let Some(block) = before.boxes.get(FOCUS_ID) else {
         return Ok(());
     };
+    // The block's place only with a block to hold: at least two members, one of them kept from `before`.
+    let kept: Vec<&String> = before
+        .options
+        .focus_set
+        .iter()
+        .filter(|id| shown.contains(id.as_str()) && before.boxes.contains_key(id.as_str()))
+        .collect();
+    if shown.len() < 2 || kept.is_empty() {
+        return Ok(());
+    }
     options.focus_places.insert(
         FOCUS_ID.into(),
         Point {
@@ -139,14 +157,67 @@ fn block_places(
             y: block.y,
         },
     );
-    for id in &before.options.focus_set {
-        if let (true, Some(b)) = (shown.contains(id.as_str()), before.boxes.get(id)) {
-            options
-                .focus_places
-                .insert(id.clone(), Point { x: b.x, y: b.y });
-        }
+    for id in kept {
+        let b = &before.boxes[id.as_str()];
+        options
+            .focus_places
+            .insert(id.clone(), Point { x: b.x, y: b.y });
     }
     Ok(())
+}
+
+/// Provisional (#855): what `focusBlock` refuses in the options by name: a host pin on a member (its frame is the block) or
+/// on the block itself.
+pub(crate) fn refuse_pins(options: &LayoutOptions) -> Result<(), String> {
+    if !options.focus_block || options.focus_set.is_empty() {
+        return Ok(());
+    }
+    if options
+        .pins
+        .contains_key(arqlet_layout::communities::FOCUS_ID)
+    {
+        return Err("focusBlock: the block focus:block cannot be pinned by the host".into());
+    }
+    if let Some(id) = options
+        .focus_set
+        .iter()
+        .find(|id| options.pins.contains_key(*id))
+    {
+        return Err(format!(
+            "focusBlock: {id} is pinned by the host; the members of a block are placed relative to it, so unpin it first"
+        ));
+    }
+    Ok(())
+}
+
+/// Provisional (#855): with `focusBlock` the layout holds every member of the set as a child of the block, or the request is
+/// refused by name; there is no fallback to the earlier path. A member is not held when it is nested in a container or in
+/// `groups`, selected out of the view, or when fewer than two members remain (a block of one gathers nothing).
+pub(crate) fn check_held(snapshot: &Snapshot) -> Result<(), String> {
+    let o = &snapshot.options;
+    if !o.focus_block || o.focus_set.is_empty() {
+        return Ok(());
+    }
+    let held: BTreeSet<&str> = snapshot
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| n.parent_id.as_deref() == Some(arqlet_layout::communities::FOCUS_ID))
+        .map(|n| n.id.as_str())
+        .collect();
+    let missing: Vec<&str> = o
+        .focus_set
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !held.contains(id))
+        .collect();
+    if missing.is_empty() && held.len() >= 2 {
+        return Ok(());
+    }
+    Err(format!(
+        "focusBlock holds only top-level nodes of the view in one block of at least two members; not held: {} (nested in a container or in groups, selected out of the view, or the set has fewer than two members)",
+        if missing.is_empty() { o.focus_set.join(", ") } else { missing.join(", ") }
+    ))
 }
 
 /// A `configure` with `start: {carry}`: the snapshot and what the change did to the places.

@@ -1571,6 +1571,7 @@ pub fn import_graph_counted(
         &focused
     };
     let (mut snapshot, counters) = layout_prepared(prepare_import(graph, limit, options)?)?;
+    focus::check_held(&snapshot)?;
     snapshot.open_edges = open;
     Ok((snapshot, counters))
 }
@@ -4325,10 +4326,13 @@ pub fn configure_snapshot(
             &mut options,
         )?;
     }
+    focus::refuse_pins(&options)?;
     validate_pins(&snapshot.graph, &options.pins)?;
     validate_order_hints(&snapshot.graph, &options.order_hints)?;
     validate_layer_hints(&snapshot.graph, &options.layer_hints)?;
-    recompute_with(snapshot, &options)
+    let after = recompute_with(snapshot, &options)?;
+    focus::check_held(&after)?;
+    Ok(after)
 }
 
 /// A drag of one node on a drawing that single pass made (`single_pass_auto`), or on one with backbone buses that fell
@@ -4446,6 +4450,7 @@ fn move_on_single_pass(snapshot: &Snapshot, step: &MoveStep) -> Option<Result<Sn
                         }
                     }
                 }
+                focus::refuse_pins(&options)?;
                 validate_pins(&snapshot.graph, &options.pins)?;
                 let mut result = recompute_with(&from, &options)?;
                 result.gesture = Some(next);
@@ -4606,6 +4611,7 @@ pub fn move_node(
             next
         }
     };
+    focus::refuse_pins(&options)?;
     validate_pins(&snapshot.graph, &options.pins)?;
     // The layout reads an active gesture of the snapshot it continues as "this is a step of a drag" and repairs locally. The
     // steps between the begin and the end are such steps; the step that ends the gesture continues a snapshot marked as

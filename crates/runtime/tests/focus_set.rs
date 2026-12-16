@@ -877,6 +877,237 @@ fn a_member_the_host_pinned_is_refused_with_a_block() {
     assert!(a["error"].as_str().unwrap().contains("n3"), "{a}");
 }
 
+fn nested_graph() -> Value {
+    let mut nodes = vec![json!({"id": "c", "kind": "group", "label": "C"})];
+    for i in 0..3 {
+        nodes.push(json!({"id": format!("in{i}"), "kind": "unit", "label": format!("In {i}"), "parentId": "c"}));
+    }
+    for i in 0..6 {
+        nodes.push(json!({"id": format!("t{i}"), "kind": "unit", "label": format!("T {i}")}));
+    }
+    let mut edges = Vec::new();
+    for i in 0..5 {
+        edges.push(json!({"id": format!("e{i}"), "kind": "uses", "source": format!("t{i}"), "target": format!("t{}", i + 1)}));
+    }
+    edges.push(json!({"id": "x0", "kind": "uses", "source": "in0", "target": "t2"}));
+    edges.push(json!({"id": "x1", "kind": "uses", "source": "in1", "target": "in2"}));
+    json!({"nodes": nodes, "edges": edges})
+}
+
+fn refused(a: &Value, names: &[&str]) {
+    assert_eq!(a["ok"], json!(false), "{a}");
+    let e = a["error"].as_str().unwrap();
+    for n in names {
+        assert!(e.contains(n), "{e} lacks {n}");
+    }
+}
+
+#[test]
+fn the_block_never_falls_back_to_the_earlier_path_but_refuses_by_name() {
+    let with = |g: &Value, set: Value, extra: Value| {
+        let mut o = json!({"focusSet": set, "focusBlock": true});
+        for (k, v) in extra.as_object().unwrap() {
+            o[k] = v.clone();
+        }
+        import(g, o)
+    };
+    // One member gathers nothing; on a graph with bus lines too.
+    refused(
+        &with(&graph(), json!(["n3"]), json!({})),
+        &["not held", "n3"],
+    );
+    refused(
+        &with(&bus_graph(), json!(["ecu1"]), json!({})),
+        &["not held", "ecu1"],
+    );
+    // A real node with the block's id.
+    let mut g = graph();
+    g["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "focus:block", "kind": "unit", "label": "x"}));
+    refused(&with(&g, json!(["n3", "n4"]), json!({})), &["focus:block"]);
+    // Nested in a container.
+    refused(
+        &with(&nested_graph(), json!(["t1", "t2", "in0"]), json!({})),
+        &["in0"],
+    );
+    // In a given group.
+    refused(
+        &with(
+            &graph(),
+            json!(["n3", "n4", "n5"]),
+            json!({"groups": {"n4": ["G"]}}),
+        ),
+        &["n4"],
+    );
+    // Unknown ids keep their own refusal.
+    refused(&with(&graph(), json!(["n3", "nope"]), json!({})), &["nope"]);
+}
+
+#[test]
+fn a_member_selected_out_of_the_view_is_refused_by_name_with_a_block() {
+    // A view of 10 nodes of the ring does not hold all of these.
+    let a = call(json!({"op": "import", "graph": ring(50, 7), "limit": 10,
+        "options": {"focusSet": ["m1", "m2", "m40", "m45"], "focusBlock": true}}));
+    assert_eq!(a["ok"], json!(false), "{a}");
+    assert!(a["error"].as_str().unwrap().contains("not held"), "{a}");
+}
+
+#[test]
+fn shrinking_to_one_member_is_refused_and_clearing_leaves_no_block() {
+    let g = graph();
+    let first = snapshot(&import(
+        &g,
+        json!({"focusSet": ["n3", "n4", "n12"], "focusBlock": true}),
+    ));
+    let shrink = edit(
+        &first,
+        json!({"op": "configure", "options": {"focusSet": ["n3"]}}),
+    );
+    refused(&shrink, &["n3"]);
+    // Down to two is a block still.
+    let two = configure(&first, json!({"focusSet": ["n3", "n4"]}));
+    assert!(boxes(&scene(&two["snapshot"])).contains_key(BLOCK));
+    // Cleared with `focusBlock` still on: no block, no places, no pins, the edges of a plain import.
+    let cleared = configure(&first, json!({"focusSet": []}));
+    let s = &cleared["snapshot"];
+    assert_eq!(s["options"]["focusBlock"], json!(true));
+    assert!(s["options"].get("focusPlaces").is_none() && s["options"].get("pins").is_none());
+    assert!(!s["graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["id"] == BLOCK));
+    assert!(!boxes(&scene(s)).contains_key(BLOCK));
+    assert_eq!(
+        ends(&scene(s)),
+        ends(&scene(&snapshot(&import(&g, json!({})))))
+    );
+    // Set again after the clear: a block from scratch.
+    let again = configure(s, json!({"focusSet": ["n3", "n4"]}));
+    assert!(boxes(&scene(&again["snapshot"])).contains_key(BLOCK));
+}
+
+#[test]
+fn the_block_cannot_be_pinned_and_no_pin_moves_a_member() {
+    let g = graph();
+    let first = snapshot(&import(
+        &g,
+        json!({"focusSet": ["n3", "n4"], "focusBlock": true}),
+    ));
+    let pin = |id: &str| json!({"op": "configure", "options": {"pins": {id: {"x": 0, "y": 0}}}});
+    refused(&edit(&first, pin("focus:block")), &["focus:block"]);
+    refused(&edit(&first, pin("n3")), &["n3"]);
+    let at = json!({"x": 0, "y": 0});
+    refused(
+        &import(
+            &g,
+            json!({"focusSet": ["n3", "n4"], "focusBlock": true, "pins": {"focus:block": at}}),
+        ),
+        &["focus:block"],
+    );
+}
+
+#[test]
+fn communities_neither_split_nor_absorb_the_block() {
+    let g = ring(60, 1);
+    let set = ["m2", "m3", "m9", "m17"];
+    for communities in [10, 30, 100] {
+        let a = import(
+            &g,
+            json!({"focusSet": set, "focusBlock": true, "communities": communities}),
+        );
+        if a["ok"] == json!(false) {
+            refused(&a, &["not held"]);
+            eprintln!("communities {communities}: refused by name");
+            continue;
+        }
+        let s = snapshot(&a);
+        let nodes = s["graph"]["nodes"].as_array().unwrap();
+        let parent = |id: &str| {
+            nodes
+                .iter()
+                .find(|n| n["id"] == id)
+                .map(|n| n["parentId"].clone())
+        };
+        for m in set {
+            assert_eq!(
+                parent(m),
+                Some(json!(BLOCK)),
+                "{m} with communities {communities}"
+            );
+        }
+        // Whatever holds the block, no node but the members stands inside the block's box.
+        let b = boxes(&scene(&s));
+        let [cx, cy, cw, ch] = b[BLOCK];
+        let holder = parent(BLOCK);
+        let boxed = |id: &str| {
+            let mut at = Some(id.to_string());
+            while let Some(i) = at {
+                if i == BLOCK {
+                    return true;
+                }
+                at = parent(&i).and_then(|p| p.as_str().map(String::from));
+            }
+            false
+        };
+        for (id, [x, y, w, h]) in &b {
+            let overlap = *x < cx + cw && x + w > cx && *y < cy + ch && y + h > cy;
+            let holds_it = holder.as_ref().is_some_and(|h| h == &json!(id));
+            let ancestor_of_holder = {
+                let mut at = holder.clone();
+                let mut found = false;
+                while let Some(p) = at.as_ref().and_then(|p| p.as_str().map(String::from)) {
+                    found |= &p == id;
+                    at = parent(&p);
+                }
+                found
+            };
+            assert!(
+                !overlap || boxed(id) || holds_it || ancestor_of_holder,
+                "{id} stands inside the block with communities {communities}"
+            );
+        }
+        eprintln!("communities {communities}: block held by {holder:?}");
+    }
+}
+
+#[test]
+fn the_block_is_only_in_the_view_not_in_the_source_digest_find_or_rows() {
+    let g = graph();
+    let set = json!(["n3", "n4", "n12"]);
+    let block = snapshot(&import(&g, json!({"focusSet": set, "focusBlock": true})));
+    let plain = snapshot(&import(&g, json!({})));
+    let source = block.get("sourceGraph").unwrap_or(&block["graph"]);
+    assert!(!source["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["id"] == BLOCK));
+    assert_eq!(
+        source["nodes"].as_array().unwrap().len(),
+        g["nodes"].as_array().unwrap().len()
+    );
+    let digest = |s: &Value| call(json!({"op": "digest", "snapshot": s}));
+    assert_eq!(digest(&block)["ok"], json!(true), "{}", digest(&block));
+    assert_eq!(digest(&block), digest(&plain));
+    let found = call(json!({"op": "find", "snapshot": block, "query": "focus"}));
+    assert!(!found.to_string().contains(BLOCK), "{found}");
+    let rows = |options: Value| {
+        let mut s = arqlet_runtime::engine_session::EngineSession::new();
+        let a = s.run_value(&json!({"op": "import", "graph": g, "limit": 100, "options": options}));
+        assert_eq!(a["ok"], json!(true), "{a}");
+        s.run_value(&json!({"op": "exportRows"}))
+    };
+    let (with, without) = (
+        rows(json!({"focusSet": set, "focusBlock": true})),
+        rows(json!({})),
+    );
+    assert!(!with.to_string().contains(BLOCK), "{with}");
+    assert_eq!(with["rows"], without["rows"]);
+}
+
 #[test]
 fn the_bus_relation_lens_takes_no_focus_set() {
     let people: Value =
