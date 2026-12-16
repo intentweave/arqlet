@@ -547,8 +547,10 @@ fn compute_finished(
             pinned.pins.entry(id.clone()).or_insert_with(|| at.clone());
         }
         pinned.focus_places.clear();
+        pinned.pins_in_single_pass |= options.focus_block;
         return compute_finished(&pinned, lay).map(|(mut s, stages)| {
             s.options.pins = options.pins.clone();
+            s.options.pins_in_single_pass = options.pins_in_single_pass;
             s.options.focus_places = options.focus_places.clone();
             (s, stages)
         });

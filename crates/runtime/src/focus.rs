@@ -47,12 +47,13 @@ pub(crate) fn apply(
     }
     let known = source.unwrap_or(graph);
     // Provisional (#843): the pinned layout is the earlier pipeline, which draws bus taps through nodes (#220): refused, not degraded.
-    if !graph.buses.is_empty()
-        || known
-            .nodes
-            .iter()
-            .chain(&graph.nodes)
-            .any(|n| n.shape == arqlet_model::NodeShape::BusLine)
+    if !options.focus_block
+        && (!graph.buses.is_empty()
+            || known
+                .nodes
+                .iter()
+                .chain(&graph.nodes)
+                .any(|n| n.shape == arqlet_model::NodeShape::BusLine))
     {
         return Err("focusSet is not supported on a graph with bus lines (the pinned layout draws their taps through nodes, #220)".into());
     }
@@ -62,13 +63,21 @@ pub(crate) fn apply(
             return Err(format!("focusSet names an unknown node: {id}"));
         }
         if let Some(n) = graph.nodes.iter().find(|n| n.id == *id) {
-            if n.parent_id.is_none() {
+            // A view that holds the block (`focusBlock`) shows the members as the block's children.
+            if n.parent_id
+                .as_deref()
+                .is_none_or(|p| options.focus_block && p == arqlet_layout::communities::FOCUS_ID)
+            {
                 shown.insert(id.as_str());
             }
         }
     }
     if shown.is_empty() {
         return Ok(());
+    }
+    if options.focus_block {
+        let shown: BTreeSet<String> = shown.iter().map(|s| s.to_string()).collect();
+        return block_places(&shown, before, options);
     }
     let mut fixed: BTreeMap<String, Point> = BTreeMap::new();
     if let Some(before) = before {
@@ -97,6 +106,45 @@ pub(crate) fn apply(
     let laid = import_graph_with(alone, shown.len(), &own)?;
     for (id, (x, y)) in places(&laid)? {
         options.focus_places.insert(id, Point { x, y });
+    }
+    Ok(())
+}
+
+/// Provisional (#855, `focusBlock`): the set is one container of the root area (`arqlet_layout::communities::with_focus_block`),
+/// laid out by the single-pass arrangement with the others, so nothing needs laying out alone. The places are only those a
+/// continuation holds: when the set changed but the layout options did not, the container and the members that were in the set
+/// keep their places in `before` (the members relative to the container, as the boxes are), so a new member is placed beside
+/// them and the old ones stay (tolerance 0). A host pin on a member is refused: the member's frame is now the container.
+fn block_places(
+    shown: &BTreeSet<String>,
+    before: Option<&Snapshot>,
+    options: &mut LayoutOptions,
+) -> Result<(), String> {
+    if let Some(id) = shown.iter().find(|id| options.pins.contains_key(*id)) {
+        return Err(format!(
+            "focusBlock: {id} is pinned by the host; the members of a block are placed relative to it, so unpin it first"
+        ));
+    }
+    use arqlet_layout::communities::FOCUS_ID;
+    let Some(before) = before.filter(|b| layout_part(&b.options) == layout_part(options)) else {
+        return Ok(());
+    };
+    let Some(block) = before.boxes.get(FOCUS_ID) else {
+        return Ok(());
+    };
+    options.focus_places.insert(
+        FOCUS_ID.into(),
+        Point {
+            x: block.x,
+            y: block.y,
+        },
+    );
+    for id in &before.options.focus_set {
+        if let (true, Some(b)) = (shown.contains(id.as_str()), before.boxes.get(id)) {
+            options
+                .focus_places
+                .insert(id.clone(), Point { x: b.x, y: b.y });
+        }
     }
     Ok(())
 }

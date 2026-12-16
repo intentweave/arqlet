@@ -493,6 +493,390 @@ fn buses_with_a_focus_set_are_refused_by_name() {
     }
 }
 
+/// The drawn taps of the bus lines of a snapshot and how many (tap, leaf node) pairs have a segment through the node's box
+/// shrunk by half a unit (#220: the tolerance the tap drawing allows).
+fn tap_hits(snapshot: &Value) -> (usize, usize) {
+    let sc = scene(snapshot);
+    let leaves: Vec<[f64; 4]> = sc["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["container"] != json!(true) && n["node"]["shape"] != json!("busLine"))
+        .map(|n| {
+            let b = &n["bounds"];
+            let f = |k: &str| b[k].as_f64().unwrap();
+            [
+                f("x") + 0.5,
+                f("y") + 0.5,
+                f("width") - 1.,
+                f("height") - 1.,
+            ]
+        })
+        .collect();
+    let through = |a: (f64, f64), b: (f64, f64), r: &[f64; 4]| -> bool {
+        // Liang-Barsky: the segment's parameter range inside the open rectangle.
+        let (mut t0, mut t1) = (0., 1.);
+        let d = (b.0 - a.0, b.1 - a.1);
+        for (p, q) in [
+            (-d.0, a.0 - r[0]),
+            (d.0, r[0] + r[2] - a.0),
+            (-d.1, a.1 - r[1]),
+            (d.1, r[1] + r[3] - a.1),
+        ] {
+            if p == 0. {
+                if q <= 0. {
+                    return false;
+                }
+            } else {
+                let t = q / p;
+                if p < 0. {
+                    t0 = f64::max(t0, t);
+                } else {
+                    t1 = f64::min(t1, t);
+                }
+            }
+        }
+        t1 - t0 > 1e-9
+    };
+    let (mut taps, mut hits) = (0, 0);
+    for line in snapshot["busLines"]
+        .as_object()
+        .map(|m| m.values().collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        for points in line["taps"].as_object().unwrap().values() {
+            taps += 1;
+            let p: Vec<(f64, f64)> = points
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| (p["x"].as_f64().unwrap(), p["y"].as_f64().unwrap()))
+                .collect();
+            for r in &leaves {
+                if p.windows(2).any(|w| through(w[0], w[1], r)) {
+                    hits += 1;
+                }
+            }
+        }
+    }
+    (taps, hits)
+}
+
+/// Boxes of non-members that overlap the bounding rectangle of the members.
+fn inside_area(b: &BTreeMap<String, [f64; 4]>, ids: &[&str]) -> Vec<String> {
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for id in ids {
+        let [x, y, w, h] = b[*id];
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + w), y1.max(y + h));
+    }
+    b.iter()
+        .filter(|(id, [x, y, w, h])| {
+            !ids.contains(&id.as_str())
+                && id.as_str() != "focus:block"
+                && *x < x1
+                && x + w > x0
+                && *y < y1
+                && y + h > y0
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// The focus block (#855): the members are the children of one container of the root area, `focus:block`.
+const BLOCK: &str = "focus:block";
+
+/// What a block must hold on a view: the container holds every member and no other node overlaps it (reserved by
+/// construction, so none can be inside the set's area), the view stays on single pass, no line hits a node, the edges
+/// are the unfocused view's in the same direction, and the geometry issues are not above it.
+fn assert_block(g: &Value, options: Value, set: &[&str]) -> Value {
+    let mut with = options.clone();
+    with["focusSet"] = json!(set);
+    with["focusBlock"] = json!(true);
+    let a = import(g, with);
+    assert_eq!(a["ok"], json!(true), "{options} {set:?} {a}");
+    let s = snapshot(&a);
+    let plain = snapshot(&import(g, options.clone()));
+    let sc = scene(&s);
+    let b = boxes(&sc);
+    let [cx, cy, cw, ch] = b[BLOCK];
+    for id in set {
+        let [x, y, w, h] = b[*id];
+        assert!(
+            x >= cx && y >= cy && x + w <= cx + cw && y + h <= cy + ch,
+            "{id} outside the block"
+        );
+    }
+    for (id, [x, y, w, h]) in &b {
+        if id == BLOCK || set.contains(&id.as_str()) {
+            continue;
+        }
+        let overlap = *x < cx + cw && x + w > cx && *y < cy + ch && y + h > cy;
+        assert!(!overlap, "{id} stands inside the area of the set");
+    }
+    assert!(
+        inside_area(&b, set).is_empty(),
+        "a node inside the set's area"
+    );
+    assert_ne!(s["options"]["singlePass"], json!(false), "left single pass");
+    assert_eq!(hits(&s), 0, "{options} {set:?}");
+    // The bus taps: as many as without a set, and none through a node more than there (#220 stays open for the view itself).
+    let (taps, tap_through) = tap_hits(&s);
+    let (plain_taps, plain_through) = tap_hits(&plain);
+    assert_eq!(taps, plain_taps, "{options} {set:?}");
+    assert!(
+        tap_through <= plain_through,
+        "{options} {set:?}: {tap_through} taps through nodes, {plain_through} without a set"
+    );
+    assert_eq!(ends(&sc), ends(&scene(&plain)), "edges differ");
+    assert!(
+        s["geometryIssues"].as_array().unwrap().len()
+            <= plain["geometryIssues"].as_array().unwrap().len()
+    );
+    // `ends` holds (source, target) pairs, so equal ends are equal directions.
+    for n in sc["nodes"].as_array().unwrap() {
+        let id = n["id"].as_str().unwrap();
+        assert_eq!(
+            n["faded"] == json!(true),
+            id != BLOCK && !set.contains(&id),
+            "{id}"
+        );
+    }
+    s
+}
+
+#[test]
+fn the_block_reserves_the_area_of_the_set_on_several_views() {
+    assert_block(&graph(), json!({}), &SET);
+    assert_block(&ring(30, 1), json!({}), &["m2", "m3", "m9", "m17"]);
+    assert_block(&ring(50, 7), json!({}), &["m1", "m8", "m15", "m22", "m40"]);
+    assert_block(
+        &ring(50, 7),
+        json!({"defaultDirection": "tb"}),
+        &["m1", "m8", "m40"],
+    );
+}
+
+#[test]
+fn the_block_takes_graphs_with_bus_lines() {
+    let g = bus_graph();
+    for options in [
+        json!({}),
+        json!({"busStyle": "trunk"}),
+        json!({"trunks": "sourcePort"}),
+    ] {
+        for set in [vec!["ecu1", "ecu2"], vec!["display", "ecu3", "ecu6"]] {
+            let s = assert_block(&g, options.clone(), &set);
+            // The bus lines and their taps are those of the view without a set.
+            let plain = snapshot(&import(&g, options.clone()));
+            assert_eq!(bus_summary(&s), bus_summary(&plain), "{options} {set:?}");
+        }
+    }
+}
+
+#[test]
+fn growing_the_block_keeps_the_places_of_its_members() {
+    for g in [graph(), bus_graph()] {
+        let first_set: Vec<&str> = if g["nodes"][0]["id"] == json!("can") {
+            vec!["ecu1", "ecu2", "ecu3"]
+        } else {
+            SET.to_vec()
+        };
+        let more: Vec<&str> = if g["nodes"][0]["id"] == json!("can") {
+            vec!["ecu5", "display"]
+        } else {
+            vec!["n14", "n22", "n31"]
+        };
+        let snap = assert_block(&g, json!({}), &first_set);
+        let before = boxes(&scene(&snap));
+        let mut bigger = first_set.clone();
+        bigger.extend(&more);
+        let grown = call(json!({"op": "configure", "snapshot": snap,
+            "expectedRevision": snap["revision"], "expectedLayoutVersion": snap["layoutVersion"],
+            "options": {"focusSet": bigger}, "start": {"carry": {"tolerance": 0.0}}}));
+        assert_eq!(grown["ok"], json!(true), "{grown}");
+        let after = boxes(&scene(&grown["snapshot"]));
+        // Members keep their places across the flow exactly (the pins hold them there). Along the flow the single-pass
+        // arrangement sets the ranks' bands (a channel grows with the new edges, a rank with a wider member), so members can
+        // stand further on: not held, and `moved` says which (the limit of the first step, #855).
+        let (across, along) = if g["defaultDirection"] == json!("tb") {
+            (0, 1)
+        } else {
+            (1, 0)
+        };
+        let delta = |id: &str| {
+            let (a, b) = (before[id], after[id]);
+            (a[along] - b[along], a[across] - b[across])
+        };
+        for id in &first_set {
+            assert_eq!(delta(id).1, 0., "{id} moved across the flow");
+            assert_eq!(before[*id][2..], after[*id][2..], "{id} resized");
+            let reported = grown["moved"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["id"] == json!(id));
+            assert_eq!(reported, delta(id).0 != 0., "{id}");
+        }
+        assert_eq!(hits(&grown["snapshot"]), 0);
+        let b = &after;
+        assert!(inside_area(b, &bigger).is_empty());
+        assert!(bigger.iter().all(|id| b.contains_key(*id)));
+    }
+}
+
+/// The quality gates of `focusBlock` (#855), one JSON line per dataset on stderr: `cargo test --profile fast -p arqlet-runtime
+/// --test all focus_set::gates -- --ignored --nocapture 2>&1 | grep '^GATE'` (reads `benchmarks/datasets`, which is local).
+/// The set is the best-connected top-level node and up to four of its top-level neighbours. Three drawings of each view: the
+/// unfocused one, the focus path of #843 (pins written over the layout) and the block.
+#[test]
+#[ignore]
+fn gates() {
+    let names = std::env::var("GATE_DATASETS").unwrap_or_else(|_| {
+        "org-chart,workflow-dag,petri-net,state-tcp,er-diagram,uml-class,cloud-architecture,bpmn-pools,network-vlan,activity-order,state-order,arqlet-pipeline,deployment-cluster,can-bus,vehicle-buses,vehicle-trunk,vehicle-zonal,organic-100,synthetic-2k".into()
+    });
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../benchmarks/datasets/");
+    for name in names.split(',') {
+        let text = std::fs::read_to_string(format!("{dir}{name}.json")).unwrap();
+        let g: Value = serde_json::from_str(&text).unwrap();
+        let limit = 100;
+        let run = |options: Value| {
+            call(json!({"op": "import", "graph": g, "limit": limit, "options": options}))
+        };
+        let plain = run(json!({}));
+        if plain["ok"] == json!(false) {
+            eprintln!(
+                "GATE {}",
+                json!({"dataset": name, "skipped": plain["error"]})
+            );
+            continue;
+        }
+        let plain = snapshot(&plain);
+        let view = &plain["graph"];
+        let parent: BTreeMap<&str, Option<&str>> = view["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| (n["id"].as_str().unwrap(), n["parentId"].as_str()))
+            .collect();
+        let root = |id: &str| -> String {
+            let mut at = id;
+            while let Some(Some(p)) = parent.get(at) {
+                at = p;
+            }
+            at.to_string()
+        };
+        let bus: BTreeMap<&str, bool> = view["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| (n["id"].as_str().unwrap(), n["shape"] == json!("busLine")))
+            .collect();
+        let mut degree: BTreeMap<String, usize> = BTreeMap::new();
+        for e in view["edges"].as_array().unwrap() {
+            let (Some(s), Some(t)) = (e["source"].as_str(), e["target"].as_str()) else {
+                continue;
+            };
+            let (rs, rt) = (root(s), root(t));
+            if rs != rt {
+                *degree.entry(rs).or_default() += 1;
+                *degree.entry(rt).or_default() += 1;
+            }
+        }
+        // A bus line given as data is not a node of the view: its taps count as links of their nodes.
+        for bus in view["buses"].as_array().unwrap_or(&vec![]) {
+            for tap in bus["taps"].as_array().unwrap_or(&vec![]) {
+                if let Some(n) = tap["node"].as_str() {
+                    *degree.entry(root(n)).or_default() += 1;
+                }
+            }
+        }
+        // The five best-connected top-level nodes (lifted degree) that are not bus lines.
+        let mut ranked: Vec<(&String, &usize)> = degree
+            .iter()
+            .filter(|(id, _)| bus.get(id.as_str()) == Some(&false))
+            .collect();
+        ranked.sort_by_key(|(id, n)| (std::cmp::Reverse(**n), (*id).clone()));
+        let set_owned: Vec<String> = ranked.iter().take(5).map(|(id, _)| (*id).clone()).collect();
+        if set_owned.len() < 3 {
+            eprintln!(
+                "GATE {}",
+                json!({"dataset": name, "skipped": "fewer than three connected top-level nodes"})
+            );
+            continue;
+        }
+        let set: Vec<&str> = set_owned.iter().map(String::as_str).collect();
+        let measure = |s: &Value| -> Value {
+            let snap: arqlet_model::Snapshot = serde_json::from_value(s.clone()).unwrap();
+            let m = serde_json::to_value(arqlet_layout::published_metrics(&snap).unwrap()).unwrap();
+            let b = boxes(&scene(s));
+            // The area of the set: the block's box, or the members' bounding rectangle. Inside it: the nodes that are neither
+            // members nor below one (a member container's children stand inside it by right).
+            let parent: BTreeMap<&str, Option<&str>> = s["graph"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| (n["id"].as_str().unwrap(), n["parentId"].as_str()))
+                .collect();
+            let held = |id: &str| {
+                let mut at = Some(id);
+                while let Some(i) = at {
+                    if i == BLOCK || set.contains(&i) {
+                        return true;
+                    }
+                    at = parent.get(i).copied().flatten();
+                }
+                false
+            };
+            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for id in &set {
+                if let Some([x, y, w, h]) = b.get(*id) {
+                    (x0, y0, x1, y1) = (x0.min(*x), y0.min(*y), x1.max(x + w), y1.max(y + h));
+                }
+            }
+            let inside = b
+                .iter()
+                .filter(|(id, [x, y, w, h])| {
+                    !held(id) && *x < x1 && x + w > x0 && *y < y1 && y + h > y0
+                })
+                .count();
+            json!({
+                "singlePass": s["options"]["singlePass"] != json!(false),
+                "hits": m["lineNodeHits"], "crossings": m["crossings"], "bends": m["bends"],
+                "area": m["area"], "overlaps": m["siblingOverlaps"],
+                "issues": s["geometryIssues"].as_array().unwrap().len(),
+                "inside": inside, "members": set.iter().filter(|id| b.contains_key(**id)).count(),
+                "ends": ends(&scene(s)).len(),
+                "taps": tap_hits(s).0, "tapHits": tap_hits(s).1,
+            })
+        };
+        let mut line = json!({"dataset": name, "set": set, "unfocused": measure(&plain)});
+        // GATE_SKIP=focusPath leaves out the earlier path (it can run very long on nested views).
+        let skip = std::env::var("GATE_SKIP").unwrap_or_default();
+        for (key, block) in [("focusPath", false), ("block", true)] {
+            if skip == key {
+                continue;
+            }
+            let a = run(json!({"focusSet": set, "focusBlock": block}));
+            line[key] = if a["ok"] == json!(false) {
+                json!({"error": a["error"]})
+            } else {
+                measure(&snapshot(&a))
+            };
+        }
+        eprintln!("GATE {line}");
+    }
+}
+
+#[test]
+fn a_member_the_host_pinned_is_refused_with_a_block() {
+    let a = import(
+        &graph(),
+        json!({"focusSet": SET, "focusBlock": true, "pins": {"n3": {"x": 0, "y": 0}}}),
+    );
+    assert_eq!(a["ok"], json!(false), "{a}");
+    assert!(a["error"].as_str().unwrap().contains("n3"), "{a}");
+}
+
 #[test]
 fn the_bus_relation_lens_takes_no_focus_set() {
     let people: Value =

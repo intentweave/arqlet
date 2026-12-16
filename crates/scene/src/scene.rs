@@ -462,9 +462,11 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
     // overview with ids of its own), nothing is faded.
     let unfaded: Option<BTreeSet<&str>> = (!snapshot.options.focus_set.is_empty())
         .then(|| {
+            // The view's own containers (the block of `focusBlock`) count as ancestors too: its parents come second.
             let parent: BTreeMap<&str, Option<&str>> = source
                 .nodes
                 .iter()
+                .chain(&graph.nodes)
                 .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
                 .collect();
             let mut keep = BTreeSet::new();

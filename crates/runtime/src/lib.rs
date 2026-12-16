@@ -242,6 +242,14 @@ pub fn structured<'a>(
             &options.groups,
         )?)
     };
+    // Provisional (#855): the focus set as one container of the root area (`focusBlock`).
+    let given: Cow<'a, Graph> = match focus_block(options) {
+        Some(set) => match arqlet_layout::communities::with_focus_block(&given, set) {
+            Some(blocked) => Cow::Owned(blocked),
+            None => given,
+        },
+        None => given,
+    };
     let grouped = arqlet_layout::communities::with_community_containers_cow(
         given,
         options.communities,
@@ -423,7 +431,15 @@ fn resolve_lift_edges(graph: &Graph, options: &LayoutOptions) -> Option<LayoutOp
 
 /// Whether the view adds containers of its own (communities, given groups, rests of partly shown containers).
 fn derives_groups(options: &LayoutOptions) -> bool {
-    options.communities > 0 || !options.groups.is_empty() || !options.partial.is_empty()
+    options.communities > 0
+        || !options.groups.is_empty()
+        || !options.partial.is_empty()
+        || focus_block(options).is_some()
+}
+
+/// Provisional (#855): the members of the focus set when the view holds them as one block.
+pub(crate) fn focus_block(options: &LayoutOptions) -> Option<&[String]> {
+    (options.focus_block && !options.focus_set.is_empty()).then_some(options.focus_set.as_slice())
 }
 
 /// Whether the view abstracts (provisional): with derived groups or an initial collapse, the edges between collapsed
@@ -653,6 +669,7 @@ fn structure_key(options: &LayoutOptions) -> String {
         &options.hidden,
         &options.grouping_priority,
         &options.collapsed_lanes,
+        focus_block(options),
     ))
     .expect("options serialize")
 }
