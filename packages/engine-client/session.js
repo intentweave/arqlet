@@ -634,6 +634,8 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       ...(answer.batch !== undefined ? {batch: answer.batch} : {}),
       // Provisional (#588): what a sealed build says it was made of.
       ...(answer.build !== undefined ? {build: answer.build} : {}),
+      // Provisional (ADR 0054, S1): what a `fold` did, and a write's recommendation to fold.
+      ...Object.fromEntries(['folded', 'fold', 'reason', 'foldRecommended', 'compactRecommended'].filter(k => answer[k] !== undefined).map(k => [k, answer[k]])),
       // Provisional (#448, ADR 0043): what `openScope` (with `open`) and `expandScope` answer besides the state.
       ...(answer.scopeKey !== undefined || answer.expanded !== undefined || answer.refreshed !== undefined
         || answer.evicted !== undefined ? scopeFieldsOf(answer) : {})};
@@ -1097,9 +1099,18 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * `total`, `perNode`); from the WASM engine also the module's live heap (`heapBytes`) and its linear memory
      * (`linearMemoryBytes`), which WebAssembly never gives back (only a new worker does).
      */
-    async memory() {
+    async memory({recommendations} = {}) {
       if (!resident) return {ok: false, error: 'memory needs a resident session'};
-      return call({op: 'memory'});
+      return call({op: 'memory', ...(recommendations === true ? {recommendations: true} : {})});
+    },
+
+    /**
+     * Provisional (ADR 0054, S1): folds the chunked source of the session into a new base and publishes it as the next revision
+     * with an empty delta (tombstones removed); no answer changes. Needs a resident session.
+     */
+    async fold(init = {}) {
+      if (!resident) return {ok: false, error: 'fold needs a resident session'};
+      return call({op: 'fold', ...(init.compact === true ? {compact: true} : {}), ...(init.expectedRevision !== undefined ? {expectedRevision: init.expectedRevision} : {})});
     },
 
     /**
@@ -1311,9 +1322,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * list, the subtree, the ports and the view state stay (#292). The view keeps its state; with a level of detail,
      * communities or groups it is laid out as a toggle lays it out, otherwise again from where it was.
      */
-    patch(patch, {layout} = {}) {
+    patch(patch, {layout, recommendations} = {}) {
       if (layout === 'defer' && !resident) return Promise.resolve({ok: false, error: 'a deferred layout needs a resident session'});
-      return change({op: 'patch', patch, ...(layout ? {layout} : {})});
+      return change({op: 'patch', patch, ...(layout ? {layout} : {}), ...(recommendations === true ? {recommendations: true} : {})});
     },
 
     /**

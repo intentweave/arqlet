@@ -47,6 +47,29 @@ export interface ToggleResult extends Omit<SessionResult, 'kept' | 'dropped'> {
 }
 
 /**
+ * Provisional (ADR 0054, S1): what a `fold` did. Without `compact` the tombstones stay (positions are stable) and no chunk is
+ * rebuilt: `nodeChunksKept` equals `nodeChunks` (the same `Arc`s), `nodeChunksTouched` counts the chunks the writes since the last
+ * fold had changed (they are the base from now on). With `compact: true` the tombstones are removed (`tombstonesRemoved`), the
+ * entries behind the first one move down and `nodeChunksKept` counts the chunks in front of it that kept their `Arc`.
+ */
+export interface FoldStats {
+  /** The elements the writes touched since the last fold. */
+  delta: number;
+  compacted: boolean;
+  /** Tombstones left (the folded source) and removed (a compaction). */
+  tombstones: number;
+  tombstonesRemoved: number;
+  nodeChunks: number;
+  nodeChunksTouched: number;
+  nodeChunksKept: number;
+  edgeChunks: number;
+  edgeChunksTouched: number;
+  edgeChunksKept: number;
+  nodes: number;
+  edges: number;
+}
+
+/**
  * Provisional (ADR 0055 L1, #726): the `render` key of an operation `lens` request. It replaces the `render` of the lens (its default) for this
  * answer and for the view the request opens or switches; the lens definition is not changed and `lensVersion` advances. A strategy that does
  * not allow a form (`organic` with `as: 'lanes'`) is refused naming both. It **replaces** the lens's `render` wholesale: `as`, bus options
@@ -116,6 +139,10 @@ export interface LensContainersReport {
 
 export interface SessionResult {
   ok: boolean;
+  /** Provisional (ADR 0054, S1): on the answer of a write to a chunked source that asked for `recommendations`: the writes since its last fold passed their share of its elements; the host decides when to `fold`. */
+  foldRecommended?: true;
+  /** Provisional (ADR 0054, S1): on the answer of a write to a chunked source that asked for `recommendations`: the tombstones passed their share of its positions; the host decides when to `fold({compact: true})`. */
+  compactRecommended?: true;
   snapshot?: SessionSnapshot;
   error?: string;
   stale?: boolean;
@@ -246,6 +273,8 @@ export interface SessionMemory {
   lensUnion?: LensUnion;
   /** Provisional (#605): `'compact'` while the session holds its whole graph as the compact base; absent for the flat form. */
   graphForm?: 'compact';
+  /** Provisional (ADR 0054, S1): while the source is chunked: the elements touched since its last fold, its live elements, and whether a fold is recommended. */
+  fold?: {delta: number; base: number; recommended: boolean; recommendAtPerMille: number; tombstones: number; positions: number; compactRecommended: boolean; compactAtPerMille: number};
   /** Provisional (#605): the form was asked for and the session holds the flat form, with the reason (`unbounded`, `layoutNow`, `tooManyKinds`, `tooLarge`, `shapeGeometry`). */
   graphFormRequested?: 'compact';
   graphFormReason?: 'unbounded' | 'layoutNow' | 'tooManyKinds' | 'tooLarge' | 'shapeGeometry';
@@ -1329,7 +1358,23 @@ export interface Session {
    */
   recycle(newEngine: Run): Promise<{ok: true; unchanged: true; sequence: number; contentRevision: number} | {ok: false; error?: string; stale?: true}>;
   /** Provisional (ADR 0023, R7): what the session holds, part by part (estimated), and from WASM the module's heap. */
-  memory(): Promise<SessionMemory | {ok: false; error?: string}>;
+  memory(init?: {recommendations?: boolean}): Promise<SessionMemory | {ok: false; error?: string}>;
+  /**
+   * Provisional (ADR 0054, S1): folds the chunked source (the graph of an unbounded session after deferred writes): the writes since
+   * the last fold become the base and the result is published as the next revision with an empty delta. The tombstones stay and
+   * every position stays, so no chunk is rebuilt (O(chunks)). With `compact: true` the tombstones are removed too (the entries behind
+   * the first one move down and are rebuilt: O(entries behind it), whatever the delta). Neither changes an answer (the content and
+   * the digest stay; the revision number advances). The engine never folds or compacts on its own: a write's answer carries
+   * `foldRecommended: true` once the writes since the last fold touched more than a share of the live elements, and
+   * `compactRecommended: true` once the tombstones passed a share of the positions, and `memory` answers `fold`, but only for a
+   * request with `recommendations: true` (without it every answer is what a flat source gives). A fold changes the revision: an
+   * `exportRows` or `diffRows` cursor made before it is refused (`Stale cursor: it was made at state ...`); start the walk again.
+   * `fold` keeps the query store and the weights; a compaction drops them (the positions move) and, under a `maxBytes` cap, is
+   * refused with `tooLarge` when the new source beside the old one would not fit.
+   * `folded: false` with a `reason` (`notChunked`, `emptyDelta`) publishes nothing. `expectedRevision` is checked as a patch checks
+   * it. Needs a resident session.
+   */
+  fold(init?: {compact?: boolean; expectedRevision?: number}): Promise<SessionResult & {folded?: boolean; reason?: 'notChunked' | 'emptyDelta'; fold?: FoldStats}>;
   /**
    * Provisional (ADR 0024, C3, read only): the heap `request` will need at its peak, estimated before it runs, on the
    * current view; `request` as the session would send it (`{op: 'toggle', nodeId}`). Changes nothing. An operation it
@@ -1347,7 +1392,7 @@ export interface Session {
    * edges along); the view keeps its state and is laid out as a toggle lays it out (abstracting views and views with
    * buses) or again from where it was.
    */
-  patch(patch: GraphPatch, init?: {layout?: 'defer' | 'now'}): Promise<SessionResult>;
+  patch(patch: GraphPatch, init?: {layout?: 'defer' | 'now'; recommendations?: boolean}): Promise<SessionResult>;
   /**
    * Provisional (#294): makes the layout that deferred changes left pending, once for all of them; the next layout version
    * and the scene. With `compute: false` only the state (`layoutPending`). Needs a resident session.

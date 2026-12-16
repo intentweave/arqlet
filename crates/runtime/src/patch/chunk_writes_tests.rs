@@ -8,7 +8,7 @@ use crate::engine_session::{disable_chunks_for_tests, set_chunk_after_for_tests,
 use serde_json::{json, Value};
 
 /// A session whose deferred writes start the chunks with the first one (the switch point has a test of its own).
-fn session(g: &Value, extra: Value) -> EngineSession {
+pub(super) fn session(g: &Value, extra: Value) -> EngineSession {
     set_chunk_after_for_tests(0);
     let mut s = EngineSession::new();
     let mut request = json!({"op": "import", "graph": g, "limit": 10000, "scene": false});
@@ -27,7 +27,13 @@ fn session(g: &Value, extra: Value) -> EngineSession {
     s
 }
 
-fn flat_twin(s: &mut EngineSession, request: &Value) -> Value {
+/// The answer of the chunked session: the same as the flat twin's, with nothing added (the recommendations of ADR 0054, S1, are
+/// opt-in).
+pub(super) fn chunked_run(s: &mut EngineSession, request: &Value) -> Value {
+    s.run_value(request)
+}
+
+pub(super) fn flat_twin(s: &mut EngineSession, request: &Value) -> Value {
     disable_chunks_for_tests(true);
     let a = s.run_value(request);
     disable_chunks_for_tests(false);
@@ -35,7 +41,7 @@ fn flat_twin(s: &mut EngineSession, request: &Value) -> Value {
 }
 
 /// The state after the next layout: the snapshot, the scene, the rows and the content.
-fn state(s: &mut EngineSession) -> Value {
+pub(super) fn state(s: &mut EngineSession) -> Value {
     let layout = s.run_value(&json!({"op": "layout", "scene": false}));
     assert_eq!(layout["ok"], true, "{layout}");
     assert!(s.chunked_whole().is_none(), "the layout made the flat form");
@@ -147,7 +153,7 @@ fn deferred_node_writes_on_chunks_equal_the_flat_twin() {
         let mut fast = session(&small(), options.clone());
         let mut flat = session(&small(), options);
         for (step, request) in script().into_iter().enumerate() {
-            let a = fast.run_value(&request);
+            let a = chunked_run(&mut fast, &request);
             let b = flat_twin(&mut flat, &request);
             assert_eq!(a, b, "step {step}: {request}");
             chunked_steps += usize::from(fast.chunked_whole().is_some());
@@ -177,7 +183,7 @@ fn random_streams_of_writes_on_chunks_equal_the_flat_twin() {
         let mut rng = Rng(seed * 7919);
         for step in 0..90 {
             let request = write(&mut rng, step, n);
-            let a = fast.run_value(&request);
+            let a = chunked_run(&mut fast, &request);
             let b = flat_twin(&mut flat, &request);
             assert_eq!(a, b, "seed {seed} step {step}: {request}");
             chunked_steps += usize::from(fast.chunked_whole().is_some());
@@ -214,7 +220,7 @@ fn deferred_writes_beside_a_held_revision_leave_it_alone() {
         |patch: Value| json!({"op": "patch", "patch": patch, "layout": "defer", "scene": false});
     let first =
         defer(json!({"nodes": [{"id": "w0", "kind": "fn", "label": "w0", "parentId": "r0"}]}));
-    assert_eq!(fast.run_value(&first), flat_twin(&mut flat, &first));
+    assert_eq!(chunked_run(&mut fast, &first), flat_twin(&mut flat, &first));
     let held = fast
         .chunked_whole()
         .expect("chunked after a deferred write");
@@ -234,7 +240,10 @@ fn deferred_writes_beside_a_held_revision_leave_it_alone() {
             }
         };
         let request = defer(patch);
-        let (a, b) = (fast.run_value(&request), flat_twin(&mut flat, &request));
+        let (a, b) = (
+            chunked_run(&mut fast, &request),
+            flat_twin(&mut flat, &request),
+        );
         assert_eq!(a, b, "step {step}: {request}");
         assert_eq!(
             serde_json::to_string(&held).unwrap(),
@@ -250,7 +259,7 @@ fn deferred_writes_beside_a_held_revision_leave_it_alone() {
         json!({"nodes": [{"id": "tail", "kind": "fn", "label": "t", "parentId": "r3"}],
         "edges": [{"id": "tail_e", "kind": "calls", "source": "tail", "target": "n9"}]}),
     );
-    assert_eq!(fast.run_value(&last), flat_twin(&mut flat, &last));
+    assert_eq!(chunked_run(&mut fast, &last), flat_twin(&mut flat, &last));
     let now = fast.chunked_whole().expect("still chunked");
     assert!(before.nodes().chunk_count() >= 3 && before.edges().chunk_count() >= 3);
     assert!(now.nodes().shared_chunks(before.nodes()) + 1 >= now.nodes().chunk_count());
@@ -269,7 +278,10 @@ fn alternating_deferred_and_immediate_writes_agree() {
         let request = json!({"op": "patch", "layout": layout, "scene": false, "patch": {
             "nodes": [{"id": format!("x{step}"), "kind": "fn", "label": "x", "parentId": format!("r{}", step % 4)}],
             "edges": [{"id": format!("xe{step}"), "kind": "calls", "source": format!("x{step}"), "target": format!("n{}", step)}]}});
-        let (a, b) = (fast.run_value(&request), flat_twin(&mut flat, &request));
+        let (a, b) = (
+            chunked_run(&mut fast, &request),
+            flat_twin(&mut flat, &request),
+        );
         assert_eq!(a, b, "step {step}");
         assert_eq!(
             fast.chunked_whole().is_some(),
@@ -296,7 +308,10 @@ fn the_chunks_start_after_a_few_flat_deferred_writes_and_agree_with_the_twin() {
             let request = json!({"op": "patch", "layout": "defer", "scene": false, "patch": {
                 "nodes": [{"id": format!("x{n}"), "kind": "fn", "label": "x", "parentId": format!("r{}", n % 4)}],
                 "edges": [{"id": format!("xe{n}"), "kind": "calls", "source": format!("x{n}"), "target": format!("n{}", n % 50)}]}});
-            let (a, b) = (fast.run_value(&request), flat_twin(&mut flat, &request));
+            let (a, b) = (
+                chunked_run(&mut fast, &request),
+                flat_twin(&mut flat, &request),
+            );
             assert_eq!(a, b, "stretch {stretch}, write {i}");
             // Four writes stay flat; the fifth and the ones after it are on chunks.
             assert_eq!(
@@ -318,7 +333,7 @@ fn the_chunks_start_after_a_few_flat_deferred_writes_and_agree_with_the_twin() {
         };
         let request = json!({"op": "patch", "layout": "defer", "scene": false, "patch": patch});
         assert_eq!(
-            fast.run_value(&request),
+            chunked_run(&mut fast, &request),
             flat_twin(&mut flat, &request),
             "write {i}"
         );
@@ -424,7 +439,7 @@ fn defer(patch: Value) -> Value {
 }
 
 /// What the session holds as tombstones now (nodes, edges); `(0, 0)` when it is not chunked.
-fn tombstones(s: &EngineSession) -> (usize, usize) {
+pub(super) fn tombstones(s: &EngineSession) -> (usize, usize) {
     s.chunked_whole()
         .map_or((0, 0), |g| (g.nodes().dead_len(), g.edges().dead_len()))
 }
@@ -457,7 +472,7 @@ fn removals_as_tombstones_equal_the_flat_twin() {
     let held = {
         let first =
             defer(json!({"nodes": [{"id": "q0", "kind": "fn", "label": "q", "parentId": "b"}]}));
-        assert_eq!(fast.run_value(&first), flat_twin(&mut flat, &first));
+        assert_eq!(chunked_run(&mut fast, &first), flat_twin(&mut flat, &first));
         fast.chunked_whole().expect("chunked")
     };
     let held_text = serde_json::to_string(&held).unwrap();
@@ -497,7 +512,7 @@ fn removals_as_tombstones_equal_the_flat_twin() {
     ];
     let mut with_tombstones = 0;
     for (step, request) in script.into_iter().enumerate() {
-        let a = fast.run_value(&request);
+        let a = chunked_run(&mut fast, &request);
         let b = flat_twin(&mut flat, &request);
         assert_eq!(a, b, "step {step}: {request}");
         with_tombstones += usize::from(tombstones(&fast) != (0, 0));
@@ -573,7 +588,7 @@ fn removals_at_the_switch_point_equal_the_flat_twin() {
             };
             let request = defer(patch);
             assert_eq!(
-                fast.run_value(&request),
+                chunked_run(&mut fast, &request),
                 flat_twin(&mut flat, &request),
                 "removal at {removal_at}, write {i}"
             );
@@ -631,7 +646,7 @@ fn random_removal_streams_equal_the_flat_twin() {
                 }
             };
             let request = json!({"op": "patch", "layout": layout, "scene": false, "patch": patch});
-            let a = fast.run_value(&request);
+            let a = chunked_run(&mut fast, &request);
             let b = flat_twin(&mut flat, &request);
             assert_eq!(a, b, "seed {seed} step {step}: {request}");
             tombstoned_steps += usize::from(tombstones(&fast) != (0, 0));
@@ -667,7 +682,7 @@ fn a_refusal_after_removals_and_a_held_revision_with_tombstones() {
         json!({"nodes": [{"id": "z", "kind": "fn", "label": "z", "parentId": "a"}]}),
     ] {
         let r = defer(patch);
-        assert_eq!(fast.run_value(&r), flat_twin(&mut flat, &r));
+        assert_eq!(chunked_run(&mut fast, &r), flat_twin(&mut flat, &r));
     }
     let held = fast.chunked_whole().expect("chunked");
     assert!(held.has_tombstones());
@@ -689,7 +704,10 @@ fn a_refusal_after_removals_and_a_held_revision_with_tombstones() {
         defer(json!({"nodes": [{"id": "w", "kind": "fn", "label": "w", "parentId": "c"}]})),
         defer(json!({"edges": [{"id": "ex", "kind": "calls", "source": "m1", "target": "a"}]})),
     ] {
-        let (a, b) = (fast.run_value(&refused), flat_twin(&mut flat, &refused));
+        let (a, b) = (
+            chunked_run(&mut fast, &refused),
+            flat_twin(&mut flat, &refused),
+        );
         assert_eq!(a["ok"], false, "{refused}");
         assert_eq!(a, b, "{refused}");
         fast.verify_graph_ids().unwrap();
@@ -698,7 +716,7 @@ fn a_refusal_after_removals_and_a_held_revision_with_tombstones() {
     // The writes after the refusals still go through, on the chunks.
     let more =
         defer(json!({"removeNodes": ["z"], "nodes": [{"id": "c", "kind": "dir", "label": "c2"}]}));
-    assert_eq!(fast.run_value(&more), flat_twin(&mut flat, &more));
+    assert_eq!(chunked_run(&mut fast, &more), flat_twin(&mut flat, &more));
     assert_eq!(state(&mut fast), state(&mut flat));
 }
 
@@ -725,7 +743,7 @@ fn shared_reads_of_a_revision_with_tombstones_equal_the_exclusive_path() {
         json!({"removeNodes": ["m5", "b"]}),
     ] {
         let r = defer(patch);
-        assert_eq!(fast.run_value(&r), flat_twin(&mut flat, &r));
+        assert_eq!(chunked_run(&mut fast, &r), flat_twin(&mut flat, &r));
         assert!(fast.chunked_whole().is_some());
         // Published beside the writer, which goes on.
         let revision = fast.read_revision();

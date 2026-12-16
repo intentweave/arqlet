@@ -454,6 +454,23 @@ pub enum Carried {
 
 impl QueryCache {
     /// What the cache holds: `kept`, else what a shared reader built into `lazy` (#491).
+    /// Provisional (ADR 0054, S1): the revision moved and nothing else did (a fold): what is kept describes the same graph, so it
+    /// is stamped with the new revision instead of being built again. The view data made for a drawing is dropped, as when a patch
+    /// moves no structure.
+    pub(crate) fn restamp(&mut self, revision: u64) {
+        let lazy = self.lazy.get_mut();
+        for kept in self.kept.iter_mut().chain(lazy) {
+            kept.snapshot_revision = revision;
+            *kept
+                .views
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+        if let Some(compact) = self.compact.as_mut() {
+            compact.snapshot_revision = revision;
+        }
+    }
+
     fn kept_ref(&self) -> Option<&Kept> {
         self.kept.as_ref().or_else(|| self.lazy.get())
     }
