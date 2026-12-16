@@ -242,7 +242,7 @@ canvas.addEventListener('mouseover', e => { const g = tipTarget(e); if (g && g !
 canvas.addEventListener('mouseout', e => { if (!e.relatedTarget || !tipTarget({target: e.relatedTarget})) hideTip(); });
 canvas.addEventListener('focusin', e => { const g = tipTarget(e); if (g) showTip(g); });
 canvas.addEventListener('focusout', hideTip);
-document.addEventListener('keydown', e => { if (e.key === 'Escape') hideTip(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { hideTip(); if (state.selected) select(null); } });
 
 // --- The aspects and the legend -----------------------------------------------------------------------------------------------
 function aspectBoxes(onChange) {
@@ -814,6 +814,19 @@ function rezoom() {
 // gesture events and the keys (+, -, 0, arrows) work too. The scale is `state.zoom`, as for the buttons.
 bindNavigation($('x-view'), () => state.zoom, value => { state.zoom = value; rezoom(); },
   {wheel: 'modifier', limits: [1, 6], keys: true, gestures: true, skip: t => { const f = t.closest?.('[tabindex], [role=button], a, button'); return !!f && f !== $('x-view'); }});
+// A click on the empty background clears the selection. A press that moved (a pan) is not a click; a box, a group header or a button
+// handles its own click and does not count as background.
+{
+  let down = null;
+  $('x-view').addEventListener('pointerdown', e => { down = {x: e.clientX, y: e.clientY}; });
+  $('x-view').addEventListener('click', e => {
+    const moved = down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4;
+    down = null;
+    const hit = e.target.closest?.('[tabindex], [role=button], [data-node-id], [data-group], [data-container-id], [data-place], a, button, select, input');
+    if (moved || !state.selected || (hit && hit !== $('x-view'))) return;
+    select(null);
+  });
+}
 $('x-record').replaceChildren(el('a', {href: GITHUB + 'apps/demo/datasets.json', text: 'the record'}),
   ` (source, query texts, licence CC0, SHA-256): retrieved ${record.retrieved}, ${record.nodes} nodes and ${record.edges} edges in the file, node and edge kinds from the Wikidata properties.`);
 legend();

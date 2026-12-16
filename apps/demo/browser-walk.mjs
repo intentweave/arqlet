@@ -247,6 +247,32 @@ try {
             await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
             await until(() => evaluate(`document.querySelectorAll('#x-detail li').length > 0`), `${label}, explorer network: Enter selects a box`);
             pass(`${label}, explorer network: Enter on a focused box lists its relations`);
+            // Deselecting: a drag on the empty background keeps the selection (and the neighbours marked), a click on it clears it, and so does Escape.
+            {
+              const marked = () => evaluate(`document.querySelectorAll('#x-canvas g.sel, #x-canvas g.near, #x-canvas .sel, #x-canvas .near').length`);
+              const nothing = () => evaluate(`/Nothing selected/.test(document.getElementById('x-detail').textContent)`);
+              const vr = await rectOf('#x-view');
+              const at = {x: Math.round(vr.left + 6), y: Math.round(vr.top + 6)};
+              if (!(await marked())) fail(`${label}, explorer network: nothing is marked after the selection`);
+              await mouse('mouseMoved', at.x, at.y);
+              await mouse('mousePressed', at.x, at.y, {button: 'left', buttons: 1, clickCount: 1});
+              for (let k = 1; k <= 6; k++) await mouse('mouseMoved', at.x + k * 8, at.y + k * 6, {button: 'left', buttons: 1});
+              await mouse('mouseReleased', at.x + 48, at.y + 36, {button: 'left', buttons: 0, clickCount: 1});
+              if (!(await marked()) || (await nothing())) fail(`${label}, explorer network: a drag on the background cleared the selection`);
+              else pass(`${label}, explorer network: a drag on the background keeps the selection`);
+              await mouse('mousePressed', at.x, at.y, {button: 'left', buttons: 1, clickCount: 1});
+              await mouse('mouseReleased', at.x, at.y, {button: 'left', buttons: 0, clickCount: 1});
+              await until(async () => (await marked()) === 0 && (await nothing()), `${label}, explorer network: a click on the background clears the selection`);
+              pass(`${label}, explorer network: a click on the background clears the selection and the panel says so`);
+              await evaluate(`document.querySelector('#x-canvas g[data-node-id]').focus()`);
+              await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+              await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+              await until(async () => (await marked()) > 0, `${label}, explorer network: selected again`);
+              await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
+              await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27});
+              await until(async () => (await marked()) === 0 && (await nothing()), `${label}, explorer network: Escape clears the selection`);
+              pass(`${label}, explorer network: Escape clears the selection`);
+            }
             // The popup: focusing a box shows the facts of the data, Escape hides it.
             await evaluate(`document.querySelectorAll('#x-canvas g[data-node-id]')[1].focus()`);
             await until(() => evaluate(`!document.getElementById('x-tip').hidden && /relations? in the data/.test(document.getElementById('x-tip').textContent)`), `${label}, explorer network: a popup on focus`);
