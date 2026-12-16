@@ -397,6 +397,14 @@ organicForces?: boolean,
  */
 organicRepair?: boolean,
 /**
+ * Provisional (#723): a layout that continues an earlier drawing (a patch, a filter that compacts, a configure) keeps the
+ * boxes of the children of an organic area that the earlier drawing had where they were, and places the others (the new
+ * nodes) next to the earlier boxes of their neighbours; the placement runs no stress and does not seed again from the
+ * pivots. Only the repair, which resolves overlaps and straight lines through boxes, may move a kept box. A fresh import is
+ * unchanged. Omitted when off.
+ */
+organicWarmStart?: boolean,
+/**
  * Provisional (#722): what a fresh layout does when the repair of its organic areas used its whole scan budget with the
  * stress it was given. `scalableStress`: the layout is made again with the scalable stress (which places the boxes
  * apart and the straight lines clear of them, at 2 to 10 times the area on the dense inputs), and the answer says so in
@@ -442,6 +450,13 @@ sizeAwareStress?: boolean,
  * default and omitted when off.
  */
 octilinearRefine?: boolean,
+/**
+ * Provisional: the width to height the `octilinear` strategy aims at when an area holds several connected groups: the
+ * groups are packed in rows (shelves) as wide as a drawing of this aspect would be (about, in lattice cells; a group
+ * wider than that sets the row). Each group's drawing is only translated. 0 (the default, omitted) is the built-in
+ * 1.5 (3:2); other values are limited to 0.1 to 100.
+ */
+octilinearAspect?: number,
 /**
  * Use the hierarchical layered pipeline where the graph's area modes support it. Set false to use the previous
  * layered layout for comparison. The pipeline does not change explicit tree, radial or organic area strategies.

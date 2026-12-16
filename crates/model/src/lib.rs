@@ -3635,6 +3635,13 @@ pub struct LayoutOptions {
     /// `false` when turned off.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub organic_repair: bool,
+    /// Provisional (#723): a layout that continues an earlier drawing (a patch, a filter that compacts, a configure) keeps the
+    /// boxes of the children of an organic area that the earlier drawing had where they were, and places the others (the new
+    /// nodes) next to the earlier boxes of their neighbours; the placement runs no stress and does not seed again from the
+    /// pivots. Only the repair, which resolves overlaps and straight lines through boxes, may move a kept box. A fresh import is
+    /// unchanged. Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub organic_warm_start: bool,
     /// Provisional (#722): what a fresh layout does when the repair of its organic areas used its whole scan budget with the
     /// stress it was given. `scalableStress`: the layout is made again with the scalable stress (which places the boxes
     /// apart and the straight lines clear of them, at 2 to 10 times the area on the dense inputs), and the answer says so in
@@ -3674,6 +3681,12 @@ pub struct LayoutOptions {
     /// default and omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub octilinear_refine: bool,
+    /// Provisional: the width to height the `octilinear` strategy aims at when an area holds several connected groups: the
+    /// groups are packed in rows (shelves) as wide as a drawing of this aspect would be (about, in lattice cells; a group
+    /// wider than that sets the row). Each group's drawing is only translated. 0 (the default, omitted) is the built-in
+    /// 1.5 (3:2); other values are limited to 0.1 to 100.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub octilinear_aspect: f64,
     /// Use the hierarchical layered pipeline where the graph's area modes support it. Set false to use the previous
     /// layered layout for comparison. The pipeline does not change explicit tree, radial or organic area strategies.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -4324,6 +4337,7 @@ impl Default for LayoutOptions {
             directed_repair: false,
             organic_forces: true,
             organic_repair: true,
+            organic_warm_start: false,
             organic_fallback: OrganicFallback::None,
             loop_space: true,
             node_edge_repulsion: false,
@@ -4331,6 +4345,7 @@ impl Default for LayoutOptions {
             scalable_stress: false,
             size_aware_stress: false,
             octilinear_refine: false,
+            octilinear_aspect: 0.,
             layered_construction: true,
             abstract_routing: true,
             single_pass: true,
@@ -7216,6 +7231,19 @@ mod container_sizing_tests {
         assert_eq!(
             serde_json::to_value(options).unwrap()["octilinearRefine"],
             true
+        );
+    }
+
+    #[test]
+    fn octilinear_aspect_is_opt_in_and_round_trips() {
+        let defaults = serde_json::to_value(LayoutOptions::default()).unwrap();
+        assert!(defaults.get("octilinearAspect").is_none(), "{defaults}");
+        let options: LayoutOptions =
+            serde_json::from_value(serde_json::json!({"octilinearAspect": 2.0})).unwrap();
+        assert_eq!(options.octilinear_aspect, 2.);
+        assert_eq!(
+            serde_json::to_value(options).unwrap()["octilinearAspect"],
+            2.
         );
     }
 

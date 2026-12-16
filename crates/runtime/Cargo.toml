@@ -25,6 +25,11 @@ path = "tests/all.rs"
 name = "timings"
 path = "tests/timings.rs"
 
+# The clock is installed once for the process, and the times are collected in one place (#880).
+[[test]]
+name = "timings_accounting"
+path = "tests/timings_accounting.rs"
+
 # Counts live bytes with its own global allocator, so no other test shares the binary (#554).
 [[test]]
 name = "lens_close_heap"

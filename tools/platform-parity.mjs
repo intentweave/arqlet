@@ -107,6 +107,18 @@ async function rawWasm(bytes) {
 }
 const wasmText = await rawWasm(readFileSync(wasm));
 const graph = f => JSON.parse(readFileSync(join(ROOT, f), 'utf8'));
+// `n` components, each a hub with `leaves` leaves, as an octilinear area.
+const componentsGraph = (n, leaves) => {
+  const nodes = [], edges = [];
+  for (let c = 0; c < n; c++) {
+    nodes.push({id: `h${c}`, kind: 'k', label: 'hub'});
+    for (let l = 0; l < leaves; l++) {
+      nodes.push({id: `n${c}_${l}`, kind: 'k', label: 'leaf'});
+      edges.push({id: `e${c}_${l}`, kind: 'line', source: `h${c}`, target: `n${c}_${l}`});
+    }
+  }
+  return {nodes, edges, defaultDirection: 'auto', defaultStrategy: 'octilinear'};
+};
 // A 5 by 5 complete bipartite graph with big labels on every edge: some of them find no place.
 const labelledIds = side => Array.from({length: 5}, (_, i) => `${side}${i}`);
 const labelled = {nodes: [...labelledIds('l'), ...labelledIds('r')].map(id => ({id, kind: 'k', label: id})),
@@ -137,6 +149,8 @@ const requests = [
   // as an octilinear area, and the vehicle's buses as metro lines.
   ['import metro-map octilinear refined', {op: 'import', graph: {...graph('benchmarks/datasets/metro-map.json'), defaultDirection: 'auto', defaultStrategy: 'octilinear', defaultRouting: 'straight'}, limit: 100, options: {octilinearRefine: true}}],
   ['import vehicle-metro refined', {op: 'import', graph: graph('benchmarks/datasets/vehicle-metro.json'), limit: 100, options: {octilinearRefine: true}}],
+  // Several components of an octilinear drawing packed in shelves towards a width to height (octilinearAspect, #717).
+  ['import octilinear components aspect', {op: 'import', graph: componentsGraph(9, 4), limit: 100, options: {octilinearAspect: 0.6}}],
   // Edge labels beyond the layered import (#714): the scene's omitted labels, and the overview's label boxes.
   ['import edgeLabels dense', {op: 'import', graph: labelled, limit: 200, options: {edgeLabels: labelledSpecs}}],
   ['import block diagram (text, anchors, declared ports)', {op: 'import', graph: block, limit: 40, options: blockOptions}],
@@ -346,6 +360,11 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['lens request render organic', {op: 'lens', graph: people, lens: 'stored', lenses: {stored: byInstitution}, render: {strategy: 'organic'}}],
     ['lens request render lanes organic refused', {op: 'lens', graph: people, lens: byInstitution, render: {strategy: 'organic', as: 'lanes'}}],
     ['lens regroup kind to workplace containers', {op: 'lens', graph: people, lens: byInstitution, snapshot: openedKind.snapshot, revision: openedKind.revision, layoutVersion: openedKind.layoutVersion, start: {carry: true}}]);
+  // ADR 0055 L3 (#726): a lens over a `subgraph`, the members of one view of the union (two views of overlapping subgraphs).
+  const subOf = (id, hops) => ({...byKind, subgraph: {seeds: {subtree: id}, expand: {hops}}});
+  requests.push(['lens subgraph i1 one hop', {op: 'lens', graph: people, lens: subOf('i1', 1)}],
+    ['lens subgraph i2 one hop', {op: 'lens', graph: people, lens: subOf('i2', 1)}],
+    ['lens subgraph set operation refused', {op: 'lens', graph: people, lens: {...byKind, subgraph: {union: [], seeds: {subtree: 'i1'}}}}]);
   // The other renderings (#803): the pack of the groups (`overview` is its other name), the organic fallback, a refused toggle of
   // a pack, and the buses and the 1 to N nets of a layered lens (the vehicle graph has one explicit bus and one net).
   const vehicle = graph('examples/lens/vehicle.json');

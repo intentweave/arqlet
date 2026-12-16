@@ -161,6 +161,8 @@ mod lens_render;
 mod lens_renderings;
 #[path = "lens_subgraph.rs"]
 mod lens_subgraph;
+#[path = "lens_union.rs"]
+mod lens_union;
 #[path = "lens_views.rs"]
 mod lens_views;
 #[path = "level_budget.rs"]
@@ -213,6 +215,8 @@ mod organic_fallback;
 mod organic_forces;
 #[path = "organic_repair.rs"]
 mod organic_repair;
+#[path = "organic_warm_start.rs"]
+mod organic_warm_start;
 #[path = "overlaps.rs"]
 mod overlaps;
 #[path = "overlay_scene.rs"]

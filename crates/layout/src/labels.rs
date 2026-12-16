@@ -169,7 +169,14 @@ pub(super) fn refresh_declared_ports(snapshot: &mut Snapshot) {
     }
 }
 
+/// The labels and route diagnostics of a drawing; the time is the `finishing` phase (#880).
 pub(super) fn decorate(snapshot: &mut Snapshot) {
+    let started = super::stage_timer_start();
+    decorate_untimed(snapshot);
+    super::count_finishing(started);
+}
+
+fn decorate_untimed(snapshot: &mut Snapshot) {
     snapshot.labels.clear();
     // What `apply_straight_edges` found about the drawn segments stays: it is not derived here.
     let straight_findings: Vec<String> = if snapshot.straight_edges.is_empty() {

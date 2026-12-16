@@ -85,7 +85,7 @@ const BUS_KEYS: [&str; 2] = ["busStyle", "trunks"];
 /// The keys of `render` of a lens drawn as bus lines (`as: "bus"`) besides the ones all renderings have.
 const BUS_LENS_KEYS: [&str; 1] = ["members"];
 
-const LENS_KEYS: [&str; 4] = ["grouping", "filter", "render", "groups"];
+const LENS_KEYS: [&str; 5] = ["grouping", "filter", "render", "groups", "subgraph"];
 
 enum Step {
     Kind,
@@ -145,7 +145,7 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
         .ok_or("A lens must be an object {grouping?, filter?, render}")?;
     if let Some(key) = map.keys().find(|k| !LENS_KEYS.contains(&k.as_str())) {
         return Err(format!(
-            "The lens has the key {key}; the lens operation reads {{grouping?, filter?, render}}"
+            "The lens has the key {key}; the lens operation reads {{grouping?, filter?, subgraph?, render}}"
         ));
     }
     if map.contains_key("groups") && map.contains_key("grouping") {
@@ -443,6 +443,9 @@ pub(crate) struct Resolved {
     pub pack: Option<Pack>,
     /// The `threads` of the request (the pack's arrangement runs its containers in parallel, with the same result for any value).
     pub threads: usize,
+    /// ADR 0055 L3 (provisional): the ids of the members after `subgraph` and before `filter`, sorted (the whole graph when the lens has no
+    /// `subgraph`, as drawn).
+    pub members: Option<Vec<String>>,
 }
 
 pub(crate) struct Pack {
@@ -461,6 +464,25 @@ pub(crate) fn resolve_with(
     def: &Value,
     content: Option<&crate::content::Content>,
 ) -> Result<Resolved, String> {
+    // ADR 0055 L3 (provisional): `subgraph` restricts the graph to its members before anything else; the lens then reads that graph.
+    let restricted;
+    let mut subgraph_members = None;
+    let graph = match def.get("subgraph").filter(|s| !s.is_null()) {
+        Some(subgraph) => {
+            restricted = crate::subgraph::restrict(graph, subgraph)?.0;
+            let mut ids: Vec<String> = restricted.nodes.iter().map(|n| n.id.clone()).collect();
+            ids.sort_unstable();
+            subgraph_members = Some(ids);
+            &restricted
+        }
+        None => graph,
+    };
+    // A lens without `subgraph` holds the whole graph as drawn: recorded now, so that a later write does not change what the view holds.
+    let subgraph_members = subgraph_members.or_else(|| {
+        let mut ids: Vec<String> = graph.nodes.iter().map(|n| n.id.clone()).collect();
+        ids.sort_unstable();
+        Some(ids)
+    });
     let definition = parse(def, graph)?;
     let by_id: BTreeMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     // Unresolved edges (no target, or an end the graph lacks) are left out before anything else.
@@ -825,6 +847,7 @@ pub(crate) fn resolve_with(
         group_buses: definition.group_buses.is_some(),
         pack,
         threads: 1,
+        members: subgraph_members,
     })
 }
 
@@ -1080,6 +1103,8 @@ pub struct LensView {
     pub(crate) lens_version: u64,
     /// The source revision this view was derived at (a session's).
     pub(crate) source_revision: u64,
+    /// ADR 0055 L3 (provisional): the ids of its members after `subgraph`, sorted; `None`: the session's whole resident graph.
+    pub(crate) members: Option<Vec<String>>,
 }
 
 impl LensView {
@@ -1088,6 +1113,10 @@ impl LensView {
         crate::memory::graph(&s.graph)
             + crate::memory::boxes(&s.boxes)
             + crate::memory::routes(&s.routes, s.routes.capacity())
+            + self.members.as_ref().map_or(0, |m| {
+                m.capacity() * std::mem::size_of::<String>()
+                    + m.iter().map(String::capacity).sum::<usize>()
+            })
     }
 }
 
@@ -1226,6 +1255,7 @@ pub(crate) fn view_of(
         signature: resolved.signature,
         lens_version,
         source_revision,
+        members: resolved.members,
     })
 }
 
@@ -1915,6 +1945,7 @@ pub(crate) fn switch(
             signature: resolved.signature,
             lens_version,
             source_revision,
+            members: resolved.members,
         },
         Some(report),
     ))
@@ -2197,6 +2228,7 @@ pub(crate) fn lens_response(v: &Value) -> Value {
                 group_buses: is_group_buses(&snapshot),
                 lens_version: 1,
                 source_revision: snapshot.revision,
+                members: None,
                 signature: 0,
                 groups: Vec::new(),
                 dropped: Value::Null,

@@ -2231,7 +2231,11 @@ pub fn in_place_options_apply(
     if options.single_pass_reversed && crate::mirror::uniform_reversal(graph, options).is_some() {
         return Err("the view flows against its axis (singlePassReversed)".into());
     }
-    if options.octilinear_refine || options.force_directed || options.edge_routing.is_some() {
+    if options.octilinear_refine
+        || options.octilinear_aspect != 0.
+        || options.force_directed
+        || options.edge_routing.is_some()
+    {
         return Err(
             "the view uses another strategy (octilinear, force directed or edge routing)".into(),
         );

@@ -28,6 +28,26 @@ pub struct Phases {
     pub finalization: f64,
     /// Drawing the explicit buses on the routes (#152).
     pub buses: f64,
+    /// Provisional (#880): the steps that give routes their style, after the routes exist (straight and octilinear edges,
+    /// the orthogonal routes around them, their labels and diagnostics), outside the stage timers above.
+    pub edge_styles: f64,
+    /// Provisional (#880): reading the request and writing the answer of an operation, outside the layout.
+    pub exchange: f64,
+    /// Provisional (#880): the steps that finish drawn routes: labels and route diagnostics, bundles, resolved ports and
+    /// boundary crossings, where the layout does them outside the stage timers above.
+    pub finishing: f64,
+    /// Provisional (#880): a single pass that failed and was laid out again by the other pipeline: the time of the attempt,
+    /// whose stage times are not kept.
+    pub abandoned: f64,
+    /// Provisional (#880): the part of a layout after the layout proper (routes routed again, the choice of the routing
+    /// engine), without the phases it names itself.
+    pub reroute: f64,
+    /// Provisional (#880): the geometry check and the snapshot made of a placement and its routes.
+    pub assembly: f64,
+    /// Provisional (#880): the corridor-clearance gaps (`requiredClearance`), outside `routing`.
+    pub corridor_gaps: f64,
+    /// Provisional (#880): an import's selection, structure and first projection, before its layout.
+    pub prepare: f64,
     /// `elkLayout` (#152): translating the ELK graph and writing the result back, outside `layout`.
     pub elk_translation: f64,
     /// Refinement on request, outside `layout`.
@@ -35,6 +55,27 @@ pub struct Phases {
     /// A batch commit (#497): computing the net change, then applying it (`change`, which includes its layout).
     pub batch_net: f64,
     pub batch_change: f64,
+}
+
+impl Phases {
+    /// Provisional (#880): the time the phases account for, without counting a phase twice. `placement` holds `organic_stress`
+    /// and `separation`; `routing` holds `plan` to `finalization`; `port_resolution` is part of `repair` and `routing`.
+    pub fn accounted(&self) -> f64 {
+        self.placement
+            + self.repair
+            + self.routing
+            + self.buses
+            + self.edge_styles
+            + self.exchange
+            + self.finishing
+            + self.abandoned
+            + self.reroute
+            + self.assembly
+            + self.corridor_gaps
+            + self.prepare
+            + self.elk_translation
+            + self.refinement
+    }
 }
 
 static SPENT: Mutex<Phases> = Mutex::new(Phases {
@@ -51,6 +92,14 @@ static SPENT: Mutex<Phases> = Mutex::new(Phases {
     fallback_routing: 0.,
     finalization: 0.,
     buses: 0.,
+    edge_styles: 0.,
+    exchange: 0.,
+    finishing: 0.,
+    abandoned: 0.,
+    reroute: 0.,
+    assembly: 0.,
+    corridor_gaps: 0.,
+    prepare: 0.,
     elk_translation: 0.,
     refinement: 0.,
     batch_net: 0.,
@@ -83,11 +132,24 @@ pub fn add(phases: Phases) {
         spent.fallback_routing += phases.fallback_routing;
         spent.finalization += phases.finalization;
         spent.buses += phases.buses;
+        spent.edge_styles += phases.edge_styles;
+        spent.exchange += phases.exchange;
+        spent.finishing += phases.finishing;
+        spent.abandoned += phases.abandoned;
+        spent.reroute += phases.reroute;
+        spent.assembly += phases.assembly;
+        spent.corridor_gaps += phases.corridor_gaps;
+        spent.prepare += phases.prepare;
         spent.elk_translation += phases.elk_translation;
         spent.refinement += phases.refinement;
         spent.batch_net += phases.batch_net;
         spent.batch_change += phases.batch_change;
     }
+}
+
+/// Provisional (#880): the time the phases added so far account for (`Phases::accounted`), to read a stretch's own phases.
+pub fn spent_accounted() -> f64 {
+    SPENT.lock().map(|spent| spent.accounted()).unwrap_or(0.)
 }
 
 /// The times added since the last `take`, and starts again from 0.
