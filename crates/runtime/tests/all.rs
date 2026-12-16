@@ -159,6 +159,8 @@ mod lens_render;
 mod lens_renderings;
 #[path = "lens_subgraph.rs"]
 mod lens_subgraph;
+#[path = "lens_union.rs"]
+mod lens_union;
 #[path = "lens_views.rs"]
 mod lens_views;
 #[path = "level_budget.rs"]

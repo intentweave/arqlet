@@ -59,6 +59,30 @@ export interface LensRenderKey {
 }
 
 /**
+ * Provisional (ADR 0055 L3, #726): the union of the members of the open lens views of a session, each member once. `lens` requests take
+ * `view: name` (several layered lens views side by side; without it the one unnamed view as before) and a lens takes `subgraph: {seeds, expand?}`
+ * (the members of the view, as in an overview lens; without it the session's whole resident graph); `{op: 'lens', close: name}` (`true`: the
+ * unnamed view) closes a view and answers `{closed, released, kept, union}`. The `memory` answer has it as `lensUnion` while a view is open, and
+ * `parts.lensViews` has the drawings. `bytes` is the portable model of the members (a node, and an edge joining two members of one view) held
+ * once, `bytesApart` what the views would hold apart. A view that would take the session over `maxBytes` is refused as `tooLarge`.
+ */
+export interface LensUnion {
+  views: number;
+  /** Members, each once. */
+  members: number;
+  /** Members counted once per view that holds them. */
+  memberRefs: number;
+  /** Members held by two views or more. */
+  shared: number;
+  /** Number of views holding a member to the number of members held by that many. */
+  counts: {[views: string]: number};
+  bytes: number;
+  bytesApart: number;
+  /** `view` is null for the unnamed view. */
+  perView: {view: string | null; members: number; bytes: number; lensVersion: number}[];
+}
+
+/**
  * Provisional (ADR 0055 L2, #726): the groups of a lens switch with `start.carry`, beside `kept`, `moved`, `added` and `removed`.
  * `kind` is the form of the new drawing: `containers` (group boxes), `lanes` (the lanes of the memberships dimension) or `bus` (bus lines).
  * No request or result type of the operation `lens` exists in the packages yet, so these two are not attached to one.
