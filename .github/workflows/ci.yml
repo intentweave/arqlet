@@ -94,7 +94,7 @@ jobs:
           cache-on-failure: true
       - run: python3 benchmarks/generate.py --no-manifest
       # Quoted: a plain YAML value ending in `:` is read as a mapping key, which invalidates the whole workflow.
-      - run: 'cargo +stable test -p arqlet-runtime --features query --locked --profile ci-test --test all query::'
+      - run: 'cargo +stable test -p arqlet-runtime --features query --locked --profile ci-test --test all query:: -- typed_session::'
   # ADR 0021, M5c: the query-only WASM module against the oracle, and the query crates' isolation.
   wasm-query:
     needs: changes
