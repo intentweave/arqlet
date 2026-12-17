@@ -350,6 +350,39 @@ export interface MemoryEstimate {
   };
 }
 
+/** Provisional (#912): the counts of a graph that is not imported yet. */
+export interface ImportCounts {
+  nodes: number;
+  edges?: number;
+  /** Property columns held on every node (an upper bound where they are sparse). */
+  columns?: number;
+  /** Lens definitions over the source. */
+  lenses?: number;
+  /** The mean length of an id in bytes; default 24. */
+  idBytes?: number;
+}
+
+/**
+ * Provisional (#912): the memory of an import, estimated from counts alone. `residentBytes` is what the session holds after the
+ * import (the `memory` total, not the process's RSS), `peakBytes` the highest heap during it, the request text included. The
+ * `High` figures are the model scaled to the highest of 28 measured imports (measured over model 0.78 to 1.64 resident, 0.86 to
+ * 1.73 peak): use them to admit work. Fitted natively; the answer is the same on every target. See
+ * `benchmarks/results/memory-estimate-912-20261217.md` for the error per dataset and what the bounds do not cover.
+ */
+export interface ImportCountsEstimate {
+  ok: true;
+  estimate: {
+    kind: 'counts';
+    counts: Required<ImportCounts>;
+    residentBytes: number;
+    peakBytes: number;
+    residentBytesHigh: number;
+    peakBytesHigh: number;
+    /** The version of the counts model. */
+    model: number;
+  };
+}
+
 /** Provisional (ADR 0023, R2): one change group: a patch of the structure, a payload of the content, or both. */
 export interface ChangeGroup {
   patch?: GraphPatch;
@@ -1381,6 +1414,11 @@ export interface Session {
    * does not know is refused with `heavy: true` (it lays out or refines: run it alone) or `heavy: false` (a read).
    */
   estimate(request: {op: string; [field: string]: unknown}): Promise<MemoryEstimate | {ok: false; error?: string; heavy?: boolean}>;
+  /**
+   * Provisional (#912, read only): the memory of importing a graph, from its counts, before there is a graph (nothing is
+   * imported or changed). Refused (`ok: false`) for counts it cannot read.
+   */
+  estimateCounts(counts: ImportCounts): Promise<ImportCountsEstimate | {ok: false; error?: string}>;
   /** Provisional (ADR 0023, R7): gives parts back; the snapshot stays. */
   release(parts: Array<'content' | 'changeLog' | 'columns' | 'overview'>, init?: {keys?: string[]}): Promise<(SessionMemory & {released: number}) | {ok: false; error?: string; stale?: true}>;
   /** Provisional: without options, the whole content for a resync. With nodeIds, only those nodes (no edges or loaded marks); keys omitted loads all their properties, keys set reads just those cells. In demand mode, missing cells/rows answer with a demand. */
