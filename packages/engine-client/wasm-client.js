@@ -103,7 +103,9 @@ export async function createEngine(bytes,{onPublish}={}) {
   // structures and the content once; each view holds only its own drawing. Synchronous, on the calling thread.
   if(api.lw_source_open){
     // Provisional (#905): `record` (the bytes of a binary snapshot record, with `graph` null) opens the source on the record's source graph.
-    const openFromRecord=(input,bytes)=>{
+    const openFromRecord=(input,given)=>{
+      const bytes=given instanceof Uint8Array?given:given instanceof ArrayBuffer?new Uint8Array(given):null;
+      if(!bytes) throw Error("openSource `record` must be a Uint8Array or an ArrayBuffer");
       if(!api.lw_source_open_framed) throw Error('This engine cannot open a source from a record');
       const json=new TextEncoder().encode(JSON.stringify({...input,bytes:true}));
       const at=Math.ceil((4+json.length)/8)*8,total=at+bytes.length;

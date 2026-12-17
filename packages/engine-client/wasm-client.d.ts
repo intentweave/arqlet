@@ -105,7 +105,7 @@ export interface OpenSourceOptions {
    * those of a source opened from the graph. Throws, by name, for a record made lean (`sourceDigest` only), a compact or partial
    * one, or one the engine refuses (`badBinary`, `engineMismatch`, ...). Not with `lensSet`. Not offered by an engine of an older build.
    */
-  record?: Uint8Array;
+  record?: Uint8Array | ArrayBuffer;
 }
 
 /** Provisional (ADR 0034): a lens, as an `overview` takes it: how to group and show the model (the generated contract type). */

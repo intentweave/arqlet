@@ -225,6 +225,10 @@ test('a source opened from a binary record with lenses answers as one opened fro
   const fromRecord = engine.openSource(null, {lenses, record: file});
   assert.equal(answersOf(fromRecord), answersOf(fromGraph));
   assert.ok(JSON.parse(answersOf(fromRecord)).overview.ok);
+  const fromBuffer = engine.openSource(null, {lenses, record: file.slice().buffer});
+  assert.equal(answersOf(fromBuffer), answersOf(fromGraph));
+  fromBuffer.close();
+  assert.throws(() => engine.openSource(null, {record: 'bytes'}), /Uint8Array or an ArrayBuffer/);
   assert.throws(() => engine.openSource(null, {record: lean}), /sourceDigest/);
   assert.throws(() => engine.openSource(graph, {record: file}), /not both/);
   fromGraph.close();

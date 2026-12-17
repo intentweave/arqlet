@@ -289,8 +289,9 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
     const request = JSON.stringify({...(graph === undefined || graph === null ? {} : {graph}), ...(sourceId === undefined ? {} : {id: sourceId}), ...(sharedStaging === false ? {sharedStaging} : {}),
       ...(lenses ? {lenses} : {}), ...(lensSet ? {lensSet} : {}), ...(record ? {bytes: true} : {})});
     // Provisional (#905): `record` (the bytes of a binary snapshot record, `graph` null) opens the source on the record's source graph.
+    if (record && !(record instanceof Uint8Array || record instanceof ArrayBuffer)) throw Error('openSource `record` must be a Uint8Array or an ArrayBuffer');
     if (record && !engine.openSourceRecord) throw Error('This engine cannot open a source from a record');
-    const opened = JSON.parse(await (record ? engine.openSourceRecord(request, Buffer.from(record.buffer, record.byteOffset, record.byteLength)) : engine.openSource(request)));
+    const opened = JSON.parse(await (record ? engine.openSourceRecord(request, record instanceof ArrayBuffer ? Buffer.from(record) : Buffer.from(record.buffer, record.byteOffset, record.byteLength)) : engine.openSource(request)));
     if (!opened.ok) throw Error(opened.error);
     const {source: id, ok, views: restored, ...info} = opened;
     const writes = orderedCalls();

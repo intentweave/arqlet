@@ -349,11 +349,27 @@ impl Source {
     /// Provisional (#905): opens a source on the source graph of a binary snapshot record (`bytes`, as `{"op": "load", "bytes": true}`
     /// reads it) instead of a graph in the request (`{"id"?, "lenses"?, ...}`). A record made lean, or a compact or partial one, has
     /// no whole source graph and is refused by name. The source holds that graph alone: the record's drawing and content are not taken.
-    pub fn open_record(request: &str, bytes: &[u8]) -> Result<(Source, Value), String> {
-        Self::open_with(request, Some(bytes))
+    ///
+    /// `cap` is the store's limit in bytes: a record longer than it is refused (`tooLarge`) before anything is decoded, and the loading
+    /// session holds the cap, so a file whose counts claim more than it is refused before its columns are decoded.
+    pub fn open_record(
+        request: &str,
+        bytes: &[u8],
+        cap: Option<u64>,
+    ) -> Result<(Source, Value), String> {
+        if let Some(cap) = cap.filter(|cap| bytes.len() as u64 > *cap) {
+            return Err(format!(
+                "tooLarge: the record has {} bytes, the store's limit is {cap}",
+                bytes.len()
+            ));
+        }
+        Self::open_with(request, Some((bytes, cap)))
     }
 
-    fn open_with(request: &str, record: Option<&[u8]>) -> Result<(Source, Value), String> {
+    fn open_with(
+        request: &str,
+        record: Option<(&[u8], Option<u64>)>,
+    ) -> Result<(Source, Value), String> {
         #[derive(serde::Deserialize)]
         struct Open<'a> {
             #[serde(borrow)]
@@ -382,8 +398,9 @@ impl Source {
         debug_assert!(mode.contains("\"ok\":true"));
         // The graph is read into its type in one pass by the session (not through a value of the whole request).
         let answer: Value = match (record, open.graph) {
-            (Some(bytes), _) => {
+            (Some((bytes, cap)), _) => {
                 let mut loader = EngineSession::new();
+                loader.set_max_bytes(cap);
                 let (loaded, _) = loader.run_framed(
                     &json!({"op": "load", "bytes": true, "scene": false}).to_string(),
                     bytes,

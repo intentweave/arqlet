@@ -140,3 +140,134 @@ fn the_memory_of_the_source_is_reported_and_equals_that_of_the_graph() {
     assert_eq!(record_bytes, graph_bytes);
     assert_eq!(from_record.bytes(), from_graph.bytes());
 }
+
+/// The refusal text of `open_source_record` on a store without a limit, for the record `bytes`.
+fn refusal_of(bytes: &[u8]) -> String {
+    let answer = parse(
+        &SharedViewStore::default().open_source_record(&json!({"bytes": true}).to_string(), bytes),
+    );
+    assert_eq!(answer["ok"], false, "{answer}");
+    answer["error"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_lens_or_an_id_named_lens_set_is_not_a_lens_set() {
+    let bytes = record(json!({}));
+    let store = SharedViewStore::default();
+    let request =
+        json!({"bytes": true, "id": "lensSet", "lenses": {"lensSet": {"groups": {"n1": ["g"]}}}});
+    let answer = parse(&store.open_source_record(&request.to_string(), &bytes));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let source = answer["source"].as_u64().unwrap();
+    let view = parse(&store.open_view(source, &json!({"lens": "lensSet"}).to_string()));
+    assert_eq!(view["ok"], true, "{view}");
+}
+
+#[test]
+fn partial_records_and_other_engines_are_refused_by_name_and_a_compact_one_opens() {
+    // Compact: a compact session writes its whole graph into the record, which loads as a flat one: it opens a source like any other.
+    let mut compact = EngineSession::new();
+    let r = compact.run_value(&json!({"op": "import", "graph": graph(), "limit": 1000, "scene": false, "graphForm": "compact"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let request = json!({"op": "export", "format": "binary"}).to_string();
+    let (answer, bytes) = compact.run_framed(&request, &[]);
+    assert!(answer.contains("\"ok\":true"), "{answer}");
+    let none = json!({"bytes": true}).to_string();
+    let opened = parse(&SharedViewStore::default().open_source_record(&none, &bytes.unwrap()));
+    assert_eq!(opened["ok"], true, "{opened}");
+    // Partial: a scope of the graph.
+    let (mut partial, _) =
+        crate::scope_default::open(&crate::scope_default::graph(3, 4), json!({}));
+    let (answer, bytes) = partial.run_framed(&request, &[]);
+    match bytes {
+        None => assert!(answer.contains("\"ok\":false"), "{answer}"),
+        Some(bytes) => assert!(refusal_of(&bytes).contains("compact or partial")),
+    }
+    // Another engine's file.
+    let mut bad = record(json!({}));
+    let e = crate::binary_snapshot::table(&bad).entry("STRS");
+    let offset = crate::binary_snapshot::u64_at(&bad, e + 8) as usize;
+    let count = crate::binary_snapshot::u64_at(&bad, e + 24) as usize;
+    bad[offset + 4 * (count + 1)] = b'9';
+    crate::binary_snapshot::reseal_section(&mut bad, "STRS");
+    assert!(refusal_of(&bad).contains("engineMismatch"));
+}
+
+#[test]
+fn a_record_that_cannot_fit_the_store_limit_is_refused_before_it_is_decoded() {
+    let bytes = record(json!({}));
+    let store = SharedViewStore::with_limit(Some(bytes.len() / 2));
+    let request = json!({"bytes": true}).to_string();
+    let answer = parse(&store.open_source_record(&request, &bytes));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(
+        answer["error"].as_str().unwrap().contains("tooLarge"),
+        "{answer}"
+    );
+    assert_eq!(parse(&store.list())["sources"], json!([]));
+    // A limit that holds the record opens it.
+    let roomy = SharedViewStore::with_limit(Some(bytes.len() * 100));
+    assert_eq!(
+        parse(&roomy.open_source_record(&request, &bytes))["ok"],
+        true
+    );
+}
+
+// Measurement of the transient peak (#905), by hand: `ARQLET_905_DIR=<dir> <test binary> --ignored --exact <name>` under `/usr/bin/time -l`,
+// each in a process of its own: `peak_write` makes `graph.json` and `record.bin` of 100,000 nodes, `peak_from_record` and
+// `peak_from_graph` open a source from one of them. The peak resident set of each process is the figure.
+fn peak_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("ARQLET_905_DIR").expect("ARQLET_905_DIR"))
+}
+
+#[test]
+#[ignore]
+fn peak_write() {
+    let mut nodes = vec![json!({"id": "root", "kind": "k", "label": "root"})];
+    let mut edges = vec![];
+    for i in 0..100_000u64 {
+        let parent = if i < 100 {
+            "root".to_string()
+        } else {
+            format!("n{}", i % 100)
+        };
+        nodes.push(json!({"id": format!("n{i}"), "kind": "k", "label": format!("N{i}"), "parentId": parent}));
+        edges.push(json!({"id": format!("e{i}"), "kind": "calls", "source": format!("n{i}"), "target": format!("n{}", (i * 7 + 1) % 100_000)}));
+    }
+    let graph = json!({"nodes": nodes, "edges": edges});
+    let mut a = EngineSession::new();
+    let r = a.run_value(
+        &json!({"op": "import", "graph": graph, "limit": 1000, "scene": false, "layout": "defer"}),
+    );
+    assert_eq!(
+        r["ok"],
+        true,
+        "{}",
+        r.to_string().chars().take(300).collect::<String>()
+    );
+    let (_, bytes) = a.run_framed(
+        &json!({"op": "export", "format": "binary", "layout": "pending"}).to_string(),
+        &[],
+    );
+    std::fs::write(peak_dir().join("record.bin"), bytes.unwrap()).unwrap();
+    std::fs::write(peak_dir().join("graph.json"), graph.to_string()).unwrap();
+}
+
+#[test]
+#[ignore]
+fn peak_from_record() {
+    let bytes = std::fs::read(peak_dir().join("record.bin")).unwrap();
+    let a = parse(
+        &SharedViewStore::default().open_source_record(&json!({"bytes": true}).to_string(), &bytes),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+}
+
+#[test]
+#[ignore]
+fn peak_from_graph() {
+    let text = std::fs::read_to_string(peak_dir().join("graph.json")).unwrap();
+    let request = format!("{{\"graph\":{text}}}");
+    let a = parse(&SharedViewStore::default().open_source(&request));
+    assert_eq!(a["ok"], true, "{a}");
+}
