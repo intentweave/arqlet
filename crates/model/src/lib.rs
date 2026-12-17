@@ -3700,6 +3700,16 @@ pub struct LayoutOptions {
     /// `none` (the default, omitted): the drawing stays with the conflicts it has.
     #[serde(default, skip_serializing_if = "OrganicFallback::is_none")]
     pub organic_fallback: OrganicFallback,
+    /// Provisional (#884): a work budget for a layout, in deterministic units (never wall time, so the answer is the same on
+    /// every platform and thread count): the repair's scans, the router's steps and the octilinear refinement's units, each
+    /// phase against the same number. A layout that reaches it in a phase is refused (`layoutWorkBudget: reached in
+    /// repair|placement|routing: N of M ...`, answered with `code: "workBudget"`), never answered with a partial drawing, so
+    /// that the host can lay the view out with a cheaper strategy. One budget per layout: a failed single-pass attempt and the
+    /// layout after it, the areas, and with `separateContainers` the containers count together. A budget the layout stays
+    /// within gives the answer of no budget. Not the `workBudget` of refine, estimate and overview requests. Omitted when not
+    /// set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_work_budget: Option<u64>,
     /// Provisional spike (ADR 0056, `benchmarks/results/organic-spike-0056-20261217.md`): how a fresh organic area is
     /// placed. `reserved`: the default stress, then sweeps that push boxes off the straight edges they block (a batch push
     /// along the blocker's normal) before the separation, and a repair of 20,000 scans. `constructive`: no simulation; a
@@ -4404,6 +4414,7 @@ impl Default for LayoutOptions {
             organic_repair: true,
             organic_warm_start: false,
             organic_fallback: OrganicFallback::None,
+            layout_work_budget: None,
             organic_method: OrganicMethod::None,
             loop_space: true,
             node_edge_repulsion: false,
@@ -6573,6 +6584,11 @@ pub struct LensDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub groups: Option<BTreeMap<String, GroupPaths>>,
+    /// Provisional (#908, #909): the grouping as parent rows instead of `groups`: `[nodeId, parentId]` per node and the rows of
+    /// the containers that exist in this lens only. Gives the answers of the `groups` of the same hierarchy; not with `groups`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub parents: Option<LensParents>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub options: Option<OverviewLayoutOptions>,
@@ -6598,6 +6614,36 @@ pub struct LensDefinition {
         )
     )]
     pub subgraph: Option<serde_json::Value>,
+}
+
+/// Provisional (#908): a lens hierarchy as rows. `nodes` holds `[nodeId, parentId]` (a `null` parent: the node is at the top);
+/// `containers` holds `[containerId, parentId, label]`, host containers that are nodes of this lens only (their ids must not be
+/// ids of nodes of the graph; a `null` parent is a top container). A parent is a container.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LensParents {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<(String, Option<String>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containers: Vec<(String, Option<String>, String)>,
+}
+
+/// Provisional (#909): the entry of `setLenses` that changes the parent rows of a registered lens, the rest of the lens staying
+/// as it is: `{parentsDelta: {...}}` (alone in the entry). Removals first, then the rows given (a row of an id that is there
+/// replaces it). The result must be a lens as a whole, else nothing changes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LensParentsDelta {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<(String, Option<String>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_nodes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containers: Vec<(String, Option<String>, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_containers: Vec<String>,
 }
 
 /// Provisional (ADR 0034, #376): where a node is in the overview option `groups`: one path of steps (as before), or, for

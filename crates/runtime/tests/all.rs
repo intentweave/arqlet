@@ -16,6 +16,8 @@ mod binary_snapshot;
 mod bookmark;
 #[path = "bounded_import.rs"]
 mod bounded_import;
+#[path = "bulk_columns.rs"]
+mod bulk_columns;
 #[path = "bundled_edges.rs"]
 mod bundled_edges;
 #[path = "bus_line.rs"]
@@ -26,6 +28,8 @@ mod cancel_overhead_bench;
 mod carry_bus;
 #[path = "change_log.rs"]
 mod change_log;
+#[path = "change_marks.rs"]
+mod change_marks;
 #[path = "channels_by_demand.rs"]
 mod channels_by_demand;
 #[path = "circle_containers.rs"]
@@ -38,8 +42,12 @@ mod columnar_payload_bench;
 mod deep_tree;
 #[path = "import_order.rs"]
 mod import_order;
+#[path = "open_container.rs"]
+mod open_container;
 #[path = "port_forwards.rs"]
 mod port_forwards;
+#[path = "record_stream.rs"]
+mod record_stream;
 
 #[path = "box_details.rs"]
 mod box_details;
@@ -163,6 +171,10 @@ mod lens_carry;
 mod lens_expression;
 #[path = "lens_fields.rs"]
 mod lens_fields;
+#[path = "lens_parent_rows.rs"]
+mod lens_parent_rows;
+#[path = "lens_parent_rows_bench.rs"]
+mod lens_parent_rows_bench;
 #[path = "lens_query.rs"]
 mod lens_query;
 #[path = "lens_render.rs"]
@@ -321,6 +333,8 @@ mod query_store_bench;
 mod read_budget;
 #[path = "reads.rs"]
 mod reads;
+#[path = "record_lens_state.rs"]
+mod record_lens_state;
 #[path = "reference.rs"]
 mod reference;
 #[path = "reference_corpus.rs"]
@@ -439,3 +453,5 @@ mod view_ops;
 mod view_props;
 #[path = "views.rs"]
 mod views;
+#[path = "work_budget.rs"]
+mod work_budget;

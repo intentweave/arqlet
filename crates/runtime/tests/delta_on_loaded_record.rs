@@ -22,6 +22,9 @@ use serde_json::{json, Value};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+/// The counters are global: the tests of this binary take turns.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 static BYTES: AtomicU64 = AtomicU64::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
 
@@ -88,10 +91,14 @@ const EDGES_REMOVED: usize = 40;
 /// The delta against a graph of `n` leaves: new leaves under existing containers, edges from them to existing leaves, and
 /// some edges removed.
 fn delta(n: usize, tag: &str, scale: usize) -> Value {
+    delta_with(n, tag, scale, true)
+}
+
+fn delta_with(n: usize, tag: &str, scale: usize, removals: bool) -> Value {
     let (na, ea, er) = (
         NODES_ADDED / scale,
         EDGES_ADDED / scale,
-        EDGES_REMOVED / scale,
+        if removals { EDGES_REMOVED / scale } else { 0 },
     );
     let nodes: Vec<Value> = (0..na)
         .map(|i| json!({"id": format!("{tag}x{i}"), "kind": "function", "label": format!("{tag}x{i}"), "parentId": format!("c{}", i % (n / 10))}))
@@ -102,6 +109,9 @@ fn delta(n: usize, tag: &str, scale: usize) -> Value {
     let removed: Vec<String> = (0..er)
         .map(|i| format!("e{}", i * 3 + usize::from(tag == "m")))
         .collect();
+    if !removals {
+        return json!({"nodes": nodes, "edges": edges});
+    }
     json!({"nodes": nodes, "edges": edges, "removeEdges": removed})
 }
 
@@ -155,6 +165,7 @@ fn costs(n: usize, scale: usize) -> ((u64, u64), (u64, u64)) {
 
 #[test]
 fn a_small_delta_on_a_loaded_record_costs_by_the_delta_not_by_the_graph() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let measured = |n: usize| (costs(n, 1), costs(n, 20));
     let (small, small_tiny) = measured(20_000);
     let (large, large_tiny) = measured(80_000);
@@ -186,6 +197,44 @@ fn a_small_delta_on_a_loaded_record_costs_by_the_delta_not_by_the_graph() {
         assert!(
             calls < 3.0,
             "{what}: allocation calls grew {calls:.2} times for a 4 times larger graph"
+        );
+    }
+}
+
+/// Bytes and calls of one additive patch (nodes and edges only: the form that edits the structure in place), as the second
+/// request on a loaded record of `n` leaves.
+fn additive(n: usize) -> (u64, u64) {
+    let mut s = loaded(n);
+    ok(&s.run(
+        &json!({"op": "patch", "patch": delta_with(n, "w", 20, false), "scene": false}).to_string(),
+    ));
+    let text =
+        json!({"op": "patch", "patch": delta_with(n, "m", 1, false), "scene": false}).to_string();
+    let (answer, bytes, calls) = counted(|| s.run(&text));
+    ok(&answer);
+    (bytes, calls)
+}
+
+/// An additive patch edits the loaded structure where it is: its cost does not follow the graph. Measured when written (fast
+/// profile): 18.26 MB / 184 699 calls at 20 000 leaves, 18.03 MB / 181 087 at 80 000 (within 2 %): the cost is the delta's
+/// and the layout's, and none of it grows with the graph.
+#[test]
+fn an_additive_patch_on_a_loaded_record_costs_the_same_on_any_graph_size() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let sizes = [10_000, 40_000, 160_000];
+    let costs: Vec<(u64, u64)> = sizes.iter().map(|&n| additive(n)).collect();
+    eprintln!("additive: {costs:?}");
+    let (b0, c0) = (costs[0].0 as f64, costs[0].1 as f64);
+    for (&n, &(b, c)) in sizes.iter().zip(&costs) {
+        assert!(
+            (0.9..1.1).contains(&(b as f64 / b0)),
+            "bytes at {n} leaves: {b}, against {b0} at {}",
+            sizes[0]
+        );
+        assert!(
+            (0.9..1.1).contains(&(c as f64 / c0)),
+            "calls at {n} leaves: {c}, against {c0} at {}",
+            sizes[0]
         );
     }
 }

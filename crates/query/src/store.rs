@@ -23,13 +23,13 @@ pub struct EdgeRef {
 }
 
 /// A prebuilt row of edges (provisional, #314), borrowed from the store: the ids of the edges of a node in one direction, and the
-/// table of the store's edges `(position in the graph, source, target)` by edge id, from which the far end of each is read.
+/// table of the store's edges `(source, target)` by edge id, from which the far end of each is read.
 #[derive(Clone, Copy, Debug)]
 pub struct EdgeRow<'a> {
     /// The edge ids of the row, ascending.
     pub ids: &'a [u32],
-    /// The store's edges by id: `(_, source, target)`.
-    pub ends: &'a [(u32, u32, u32)],
+    /// The store's edges by id: `(source, target)`.
+    pub ends: &'a [(u32, u32)],
     /// Whether the row is the node's outgoing edges (the far end is the target) or its incoming ones (the source).
     pub outgoing: bool,
 }
@@ -50,7 +50,7 @@ impl EdgeRow<'_> {
     #[inline]
     pub fn get(&self, position: usize) -> EdgeRef {
         let id = self.ids[position];
-        let (_, source, target) = self.ends[id as usize];
+        let (source, target) = self.ends[id as usize];
         EdgeRef {
             edge: EdgeId(id),
             other: NodeId(if self.outgoing { target } else { source }),

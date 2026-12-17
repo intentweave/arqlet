@@ -417,6 +417,17 @@ organicWarmStart?: boolean,
  */
 organicFallback?: OrganicFallback,
 /**
+ * Provisional (#884): a work budget for a layout, in deterministic units (never wall time, so the answer is the same on
+ * every platform and thread count): the repair's scans, the router's steps and the octilinear refinement's units, each
+ * phase against the same number. A layout that reaches it in a phase is refused (`layoutWorkBudget: reached in
+ * repair|placement|routing: N of M ...`, answered with `code: "workBudget"`), never answered with a partial drawing, so
+ * that the host can lay the view out with a cheaper strategy. One budget per layout: a failed single-pass attempt and the
+ * layout after it, the areas, and with `separateContainers` the containers count together. A budget the layout stays
+ * within gives the answer of no budget. Not the `workBudget` of refine, estimate and overview requests. Omitted when not
+ * set.
+ */
+layoutWorkBudget?: bigint | null,
+/**
  * Provisional spike (ADR 0056, `benchmarks/results/organic-spike-0056-20261217.md`): how a fresh organic area is
  * placed. `reserved`: the default stress, then sweeps that push boxes off the straight edges they block (a batch push
  * along the blocker's normal) before the separation, and a repair of 20,000 scans. `constructive`: no simulation; a

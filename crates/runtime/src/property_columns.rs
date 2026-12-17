@@ -786,6 +786,23 @@ impl Side {
         changed
     }
 
+    /// The ids whose row holds a value of one of `keys` (the rows `drop_keys` takes a value from), ascending.
+    pub fn ids_with_keys(&self, keys: &[&str]) -> Vec<&str> {
+        let rows: std::collections::HashSet<usize> = keys
+            .iter()
+            .filter_map(|k| self.cols.get(*k))
+            .flat_map(|col| col.present_rows())
+            .collect();
+        let mut ids: Vec<&str> = self
+            .rows
+            .iter()
+            .filter(|(_, &r)| self.alive[r as usize] && rows.contains(&(r as usize)))
+            .map(|(id, _)| id.as_str())
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// Whether a row has no key (a row an empty map made); `drop_keys` removes those too.
     pub fn has_empty_row(&self) -> bool {
         (0..self.alive.len()).any(|r| self.alive[r] && self.keys[r] == 0)

@@ -120,6 +120,7 @@ export function workerRun(worker, {onPublication} = {}) {
       // Provisional (#430): registers lenses (`{name: definition | null}`), and the snapshot of all lens views of the source.
       setLenses: lensesToSet => post({source: id, request: {op: 'lenses', lenses: lensesToSet}}),
       exportLenses: ({full, derived} = {}) => post({source: id, request: {op: 'exportLenses', ...(full ? {full: true} : {}), ...(derived ? {derived} : {})}}),
+      lensPlaces: ({lens} = {}) => post({source: id, request: {op: 'lensPlaces', ...(lens ? {lens} : {})}}),
       openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, lensDef, selection, catchUp, layoutOn, overview, snapshot, carryFrom} = {}) => {
         const answer = await post({source: id, openView: {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
           ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(lensDef ? {lensDef} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {}), ...(layoutOn ? {layoutOn} : {}),
@@ -257,6 +258,69 @@ export function columnarSet(rows) {
     }
   });
   return {ids, columns};
+}
+
+// Provisional (#913): the column contract of a batch (docs/integration-guide.md): the columns of `arqlet_model::GraphColumns`, by name.
+const NO_STRING = 0xffffffff;
+const encoder = new TextEncoder();
+
+/**
+ * Provisional (#913): the binary frame of a column batch (the body of `build.appendColumns`, see `crates/runtime/src/build_frame.rs`):
+ * one string table and little-endian `u32` columns, with no JSON per node. Throws for a column of the wrong length, an entry that is not
+ * a string (or null where a column allows it) and a weight that is not a whole number below 2^32 - 1.
+ */
+export function encodeColumnBatch(columns) {
+  const list = name => columns[name] ?? [];
+  const [nodeIds, edgeIds] = [list('nodeIds'), list('edgeIds')];
+  const [n, m] = [nodeIds.length, edgeIds.length];
+  for (const [name, of, expected] of [['nodeKinds', 'nodeIds', n], ['nodeLabels', 'nodeIds', n], ['nodeParents', 'nodeIds', n],
+    ['edgeKinds', 'edgeIds', m], ['edgeSources', 'edgeIds', m], ['edgeTargets', 'edgeIds', m]]) {
+    if (list(name).length !== expected) throw Error(`Column length mismatch: column ${name} has ${list(name).length} entries, ${of} has ${expected}`);
+  }
+  const weights = list('edgeWeights');
+  if (weights.length !== 0 && weights.length !== m) throw Error(`Column length mismatch: column edgeWeights has ${weights.length} entries, edgeIds has ${m}`);
+  const index = new Map();
+  const ends = [0];
+  let text = new Uint8Array(4096);
+  let used = 0;
+  const intern = (value, name, nullable, row) => {
+    if (value === null && nullable) return NO_STRING;
+    if (typeof value !== 'string') throw TypeError(`column ${name} must hold strings${nullable ? ' or null' : ''}`);
+    // `encodeInto` writes U+FFFD for a lone surrogate, and two ids could become one.
+    if (typeof value.isWellFormed === 'function' ? !value.isWellFormed() : /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(value)) {
+      throw TypeError(`column ${name} row ${row}: the string has a lone surrogate (not UTF-8)`);
+    }
+    let i = index.get(value);
+    if (i !== undefined) return i;
+    if (used + value.length * 3 > text.length) {
+      const bigger = new Uint8Array(Math.max(text.length * 2, used + value.length * 3));
+      bigger.set(text.subarray(0, used));
+      text = bigger;
+    }
+    used += encoder.encodeInto(value, text.subarray(used)).written;
+    i = ends.length - 1;
+    ends.push(used);
+    index.set(value, i);
+    return i;
+  };
+  const words = new Uint32Array(4 * n + 4 * m + (weights.length ? m : 0));
+  let at = 0;
+  for (const [name, nullable] of [['nodeIds'], ['nodeKinds'], ['nodeLabels'], ['nodeParents', true], ['edgeIds'], ['edgeKinds'], ['edgeSources'], ['edgeTargets', true]]) {
+    list(name).forEach((value, row) => { words[at++] = intern(value, name, nullable, row); });
+  }
+  for (const w of weights) {
+    if (w !== null && !(Number.isInteger(w) && w >= 0 && w < NO_STRING)) throw TypeError('column edgeWeights must hold whole numbers below 4294967295 or null');
+    words[at++] = w ?? NO_STRING;
+  }
+  const strings = ends.length - 1;
+  const out = new Uint8Array(32 + 4 * (strings + 1) + words.length * 4 + used);
+  const view = new DataView(out.buffer);
+  [1, strings, used, n, m, weights.length ? 1 : 0, 0, 0].forEach((w, i) => view.setUint32(i * 4, w, true));
+  ends.forEach((e, i) => view.setUint32(32 + i * 4, e, true));
+  const wordsAt = 32 + 4 * (strings + 1);
+  words.forEach((w, i) => view.setUint32(wordsAt + i * 4, w, true));
+  out.set(text.subarray(0, used), wordsAt + words.length * 4);
+  return out;
 }
 
 // The framed call of an engine session: `runFramed` of a WASM session, `framed` of a native one (`@arqlet/node`); null where it has none.
@@ -596,9 +660,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   });
   // The open build's number (`begin` answers it; every other `build` request carries it, unless the caller names one).
   let buildId = null;
-  const buildRun = (action, init = {}, after = answer => answer) => enqueue(async () => {
+  const buildRun = (action, init = {}, after = answer => answer, bytes) => enqueue(async () => {
     if (!resident) return {ok: false, error: 'build needs a resident session'};
-    const answer = await call({...(action !== 'begin' && buildId !== null ? {buildId} : {}), ...init, op: 'build', action});
+    const answer = await call({...(action !== 'begin' && buildId !== null ? {buildId} : {}), ...init, op: 'build', action}, bytes === undefined ? undefined : {bytes});
     if (!answer.ok) return answer;
     if (action === 'begin') buildId = answer.build?.buildId ?? null;
     else if (action === 'abort' || action === 'seal') buildId = null;
@@ -1096,9 +1160,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * Provisional (ADR 0023, R2, read only): the change groups after `sequence` (`{sequence, changes}`), or `{resync: true}`
      * when some of them are no longer in the log (then take a new snapshot and the `content`).
      */
-    async changesSince(sequence) {
+    async changesSince(sequence, options) {
       if (!resident) return {ok: false, error: 'changesSince needs a resident session'};
-      return call({op: 'changesSince', sequence});
+      return call(options && options.marks ? {op: 'changesSince', sequence, marks: true} : {op: 'changesSince', sequence});
     },
 
     /**
@@ -1169,6 +1233,14 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     build: {
       begin: (init = {}) => buildRun('begin', init),
       append: batch => buildRun('append', batch),
+      // Provisional (#913): a batch as the columns of the contract. A framed call (WASM `runFramed`, native `framed`) takes them as one
+      // binary frame (`encodeColumnBatch`); an engine without one (the backend over HTTP) takes the same columns as JSON.
+      appendColumns: async ({columns, ...batch}) => {
+        const handle = await opened;
+        return framedCall(handle)
+          ? buildRun('append', {...batch, bytes: true}, undefined, encodeColumnBatch(columns))
+          : buildRun('append', {...batch, columns});
+      },
       abort: () => buildRun('abort'),
       // The session is a new view only once the seal has succeeded: a refused seal leaves the buffer, the view and the changes
       // under way as they were.
@@ -1561,10 +1633,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * drawing; `layoutPending: true` and the source graph's `digest` say so): the session that loads it lays out on its first use.
      * Any other pending layout is made first, as for `exportSnapshot`. A resident session on an engine with a framed call only.
      */
-    async exportBinary({layout, content = true} = {}) {
+    async exportBinary({layout, content = true, lenses, overviews} = {}) {
       if (!resident) return {ok: false, error: 'exportBinary needs a resident session'};
       await queue;
-      return adopt(await engineRun({op: 'export', format: 'binary', ...(content ? {content: true} : {}), ...(layout ? {layout} : {})}));
+      return adopt(await engineRun({op: 'export', format: 'binary', ...(content ? {content: true} : {}), ...(layout ? {layout} : {}), ...(lenses ? {lenses} : {}), ...(overviews ? {overviews} : {})}));
     },
 
     /**

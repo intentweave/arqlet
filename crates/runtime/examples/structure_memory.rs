@@ -761,7 +761,22 @@ fn session(file: &str) {
     drop(text);
     stage("request built, text dropped");
     PEAK.store(live() as usize, Relaxed);
+    // #839: `IMPORT_HIGHS=1` logs every new high of the live heap during the import (steps of 24 MB) with its engine frames, and the
+    // allocations of 4 MiB or more: where the import's peak is reached.
+    let trace = std::env::var_os("IMPORT_HIGHS").is_some();
+    if trace {
+        HIGH_FROM.store(live() as usize, Relaxed);
+        ARMED.store(true, Relaxed);
+    }
     let answer = store.run(id, &request);
+    ARMED.store(false, Relaxed);
+    if trace {
+        for (kind, size, now, frames) in BIG_LOG.lock().unwrap().iter() {
+            print(
+                json!({"measure": "import-high", "kind": kind, "bytes": size, "liveThen": now, "frames": frames}),
+            );
+        }
+    }
     let ok = answer.contains("\"ok\":true");
     stage("import returned (request and answer still held)");
     drop((answer, request));

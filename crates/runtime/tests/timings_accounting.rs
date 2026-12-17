@@ -77,22 +77,30 @@ fn phases_account_for_the_import_of_bus_networks() {
     });
     for lines in [false, true] {
         for strategy in [None, Some("octilinear"), Some("organic")] {
-            let g = graph(100, lines, strategy);
-            let limit = g["nodes"].as_array().unwrap().len();
-            let request = json!({"op": "import", "graph": g, "scene": false, "limit": limit, "timings": true});
             // The run with the least unaccounted share of five: another process on the machine may stall one run between two
-            // clock readings, and that time is in no phase.
+            // clock readings, and that time is in no phase. An optimised build lays 100 buses out in a few milliseconds, too
+            // short to measure: the network doubles until a run takes more than 20 ms.
             let share = |t: &Value| t["other"].as_f64().unwrap() / t["total"].as_f64().unwrap();
-            let best = (0..5)
-                .map(|_| {
-                    let a: Value =
-                        serde_json::from_str(&arqlet_runtime::dispatch(&request.to_string()))
-                            .unwrap();
-                    assert_eq!(a["ok"], true, "{a}");
-                    a["timings"].clone()
-                })
-                .min_by(|a, b| share(a).partial_cmp(&share(b)).unwrap())
-                .unwrap();
+            let mut buses = 100;
+            let best = loop {
+                let g = graph(buses, lines, strategy);
+                let limit = g["nodes"].as_array().unwrap().len();
+                let request = json!({"op": "import", "graph": g, "scene": false, "limit": limit, "timings": true});
+                let best = (0..5)
+                    .map(|_| {
+                        let a: Value =
+                            serde_json::from_str(&arqlet_runtime::dispatch(&request.to_string()))
+                                .unwrap();
+                        assert_eq!(a["ok"], true, "{a}");
+                        a["timings"].clone()
+                    })
+                    .min_by(|a, b| share(a).partial_cmp(&share(b)).unwrap())
+                    .unwrap();
+                if best["total"].as_f64().unwrap() > 20. || buses >= 800 {
+                    break best;
+                }
+                buses *= 2;
+            };
             let name = format!("lines={lines} strategy={strategy:?}: {best}");
             let (total, other) = (
                 best["total"].as_f64().unwrap(),

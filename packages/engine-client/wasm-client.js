@@ -2,6 +2,8 @@
 // The module always imports `lw_publish` and `lw_now`; without a callback the messages are dropped.
 export async function createEngine(bytes,{onPublish}={}) {
   const decoder=new TextDecoder();
+  // The most bytes of a streamed record that are copied into the module at once (`loadChunks`).
+  const PIECE=1<<20;
   let api;
   const imports={env:{
     // The clock for phase timings (`timings: true` on a request); the layout itself never reads it.
@@ -96,7 +98,72 @@ export async function createEngine(bytes,{onPublish}={}) {
           return len>from?{answer,bytes:frame.slice(from)}:{answer};
         } finally {api.lw_free(ptr,total);if(out)api.lw_free(out,len);}
       };
-      return {run,close:()=>api.lw_session_close(id),...(api.lw_session_run_framed?{runFramed}:{}),...(api.lw_session_column?{columns}:{}),...(api.lw_session_overview_column?{overview}:{})};
+      // Provisional (#911): the binary record in chunks. `exportChunks(request, {chunkBytes})` opens the export (`{op:'export',
+      // format:'binary'}`) and returns `{answer, size, chunks, close}`: `chunks` is an iterable of copies of at most `chunkBytes`
+      // (default 1 MiB) that together are the bytes `runFramed` answers; without a file to read (a refusal) it returns `{answer}`.
+      // `close()` ends an export that is not read to its end. Memory: the engine holds one section of the record at a time, and this
+      // module's memory holds one chunk beyond it.
+      const exportChunks=(input,{chunkBytes=1<<20}={})=>{
+        const answer=exchange(input,(ptr,len)=>api.lw_record_export_open(id,ptr,len));
+        const handle=answer.export;
+        delete answer.export;
+        if(!handle) return {answer};
+        const close=()=>api.lw_record_export_close(handle);
+        function* chunks(){
+          try {
+            for(;;){
+              const result=api.lw_record_export_next(handle,chunkBytes);
+              if(result===0n) return;
+              const out=Number(result & 0xffffffffn),len=Number(result >> 32n);
+              const chunk=new Uint8Array(api.memory.buffer,out,len).slice();
+              api.lw_free(out,len);
+              yield chunk;
+            }
+          } finally {close();}
+        }
+        return {answer,size:answer.size,chunks:chunks(),close};
+      };
+      // Provisional (#911): a binary record read as it is fed. `loadChunks({op:'load',bytes:true,...})` returns `{feed, finish,
+      // abort}`: `feed(chunk)` takes the next bytes of the file (copied into the module in pieces of at most 1 MiB) and answers
+      // `{ok:true}` or the refusal (`badBinary`, `unsupportedFormat`, `engineMismatch`, `tooLarge`; the load is then closed and the
+      // session is as it was); `finish()` answers the load. The file is never in the module's memory as a whole.
+      const loadChunks=input=>{
+        const encoded=new TextEncoder().encode(JSON.stringify(input));
+        const at=api.lw_alloc(encoded.length);
+        let handle;
+        try {
+          new Uint8Array(api.memory.buffer,at,encoded.length).set(encoded);
+          handle=api.lw_record_load_open(id,at,encoded.length);
+        } finally {api.lw_free(at,encoded.length);}
+        const text=result=>{
+          const out=Number(result & 0xffffffffn),len=Number(result >> 32n);
+          try {return JSON.parse(decoder.decode(new Uint8Array(api.memory.buffer,out,len)));} finally {api.lw_free(out,len);}
+        };
+        const unknown={ok:false,error:'Unknown session'};
+        const feed=chunk=>{
+          if(!handle) return unknown;
+          for(let from=0;from<chunk.length;from+=PIECE){
+            const piece=chunk.subarray(from,from+PIECE);
+            const ptr=api.lw_alloc(piece.length);
+            let refused;
+            try {
+              new Uint8Array(api.memory.buffer,ptr,piece.length).set(piece);
+              refused=api.lw_record_load_feed(handle,ptr,piece.length);
+            } finally {api.lw_free(ptr,piece.length);}
+            if(refused!==0n){handle=0;return text(refused);}
+          }
+          return {ok:true};
+        };
+        const finish=()=>{
+          if(!handle) return unknown;
+          const result=api.lw_record_load_finish(handle);
+          handle=0;
+          return text(result);
+        };
+        const abort=()=>{if(handle) api.lw_record_load_close(handle);handle=0;};
+        return {feed,finish,abort};
+      };
+      return {run,close:()=>api.lw_session_close(id),...(api.lw_record_export_open?{exportChunks,loadChunks}:{}),...(api.lw_session_run_framed?{runFramed}:{}),...(api.lw_session_column?{columns}:{}),...(api.lw_session_overview_column?{overview}:{})};
     };
   }
   // Provisional (ADR 0033 step 2, #366): one source and its views in this module. The source holds the graph, its read
@@ -151,6 +218,8 @@ export async function createEngine(bytes,{onPublish}={}) {
         // Provisional (#430): registers lenses (`{name: definition | null}`), and the snapshot of all lens views of the source.
         setLenses:lensesToSet=>exchange({op:'lenses',lenses:lensesToSet},(ptr,len)=>api.lw_source_run(id,ptr,len)),
         exportLenses:({full,derived}={})=>exchange({op:'exportLenses',...(full?{full:true}:{}),...(derived?{derived}:{})},(ptr,len)=>api.lw_source_run(id,ptr,len)),
+        // Provisional (#910): the overview places the source's record held, as `start` takes them (see `lensPlaces` in the typings).
+        lensPlaces:({lens}={})=>exchange({op:'lensPlaces',...(lens?{lens}:{})},(ptr,len)=>api.lw_source_run(id,ptr,len)),
         openView:({limit,options,scene,layout,descriptor,viewKey,lens,lensDef,selection,catchUp,layoutOn,overview,snapshot,carryFrom}={})=>{
           const answer=exchange({...(limit===undefined?{}:{limit}),...(options?{options}:{}),...(scene===false?{scene:false}:{}),...(layout?{layout}:{}),
             ...(descriptor?{descriptor}:{}),...(viewKey?{viewKey}:{}),...(lens?{lens}:{}),...(lensDef?{lensDef}:{}),...(selection?{selection}:{}),...(catchUp?{catchUp}:{}),...(layoutOn?{layoutOn}:{}),

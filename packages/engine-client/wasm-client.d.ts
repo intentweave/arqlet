@@ -32,6 +32,19 @@ export type Run = ((request: EngineRequest) => EngineResponse) & {
     close(): void;
     /** Provisional (ADR 0046, stage 1): `run` with bytes beside the request and the answer (`{op: 'export', format: 'binary'}` answers the snapshot file in `bytes`, a copy; `{op: 'load', bytes: true}` reads one from `bytes`; #826: `load` answers the whole scene unless the request says `scene: false`, which leaves it out and answers the state only). Stage 2: `{op: 'export', format: 'binary', graph}` (`graph` an object, or `true` for the session's source graph) answers a graph file, `{op: 'import', bytes: true, limit}` reads one from `bytes` instead of `graph`. */
     runFramed?(request: EngineRequest, bytes?: Uint8Array): {answer: EngineResponse; bytes?: Uint8Array};
+    /**
+     * Provisional (#911): `{op: 'export', format: 'binary'}` with the snapshot file as chunks, without a buffer of the whole file in
+     * the module: `chunks` gives copies of at most `chunkBytes` (default 1 MiB) whose concatenation is the file `runFramed` answers,
+     * byte for byte. The engine holds one section of the record at a time and a copy of the session's snapshot as it was (shared
+     * graphs, not copied). Without a file to read (a refusal) only `answer`. `close()` ends an export that is not read to its end.
+     */
+    exportChunks?(request: EngineRequest, init?: {chunkBytes?: number}): {answer: EngineResponse; size?: number; chunks?: Iterable<Uint8Array>; close?(): void};
+    /**
+     * Provisional (#911): `{op: 'load', bytes: true}` with the file fed in chunks. `feed` copies a chunk into the module in pieces of at
+     * most 1 MiB and answers `{ok: true}` or the refusal (`badBinary`, `unsupportedFormat`, `engineMismatch`, `tooLarge`; as soon as
+     * the file shows it, before its body is read); a refused load is closed and the session is as it was. `finish` answers the load.
+     */
+    loadChunks?(request: EngineRequest): {feed(chunk: Uint8Array): EngineResponse; finish(): EngineResponse; abort(): void};
     /** Provisional (step 4): the scene as columns; the numbers are views into the module's memory, valid until the next request. */
     columns?(): import('./columns.js').SceneColumns;
     /** Provisional (step 4): an `overview` request answered with typed arrays (those of `containerStats` inside it);
@@ -109,8 +122,8 @@ export interface OpenSourceOptions {
 }
 
 /** Provisional (ADR 0034): a lens, as an `overview` takes it: how to group and show the model (the generated contract type). */
-import type {EdgeDetails, FindMatch, LensDefinition, NeighbourhoodAnswer, NodeDetails} from '@arqlet/contracts';
-export type {LensDefinition};
+import type {EdgeDetails, FindMatch, LensDefinition, LensParentsDelta, NeighbourhoodAnswer, NodeDetails} from '@arqlet/contracts';
+export type {LensDefinition, LensParentsDelta};
 
 /** Provisional (#430): `openView` for a lens: a view whose drawing is the overview of a registered lens, on the source's graph. */
 export interface OpenLensViewOptions {
@@ -151,6 +164,18 @@ export interface LensViewSnapshot {
   overview: {state: Record<string, unknown> | null; drawing: Record<string, unknown> | null};
   /** With `full: true`: the source's lenses. */
   lenses?: Record<string, LensDefinition>;
+}
+
+/**
+ * Provisional (#910): the places of one lens's overview as the columns of an `overview` answer (`ids`, `x`, `y`, `r`, `parent`: indices into
+ * `ids`, -1 or null for none), one length each. A binary record stores them beside the lens definitions (`exportBinary({lenses, overviews})`).
+ */
+export interface OverviewPlaces {
+  ids: string[];
+  x: number[];
+  y: number[];
+  r: number[];
+  parent?: (number | null)[];
 }
 
 /** Provisional (#430): all lens views of a source (`source.exportLenses()`); `source.graph` is there with `full: true`. */
@@ -490,10 +515,20 @@ export interface EngineSource<M extends CallMode = 'sync'> {
    * definition here; one of an older revision is restored behind the source and catches up like any view.
    */
   openView(options: OpenLensViewOptions | OpenLensSnapshot): Answer<M, EngineView<M>>;
-  /** Provisional (#430): registers lenses (`{name: definition | null}`; null removes). Checked, changes no revision; open views keep the lens they were opened with. */
-  setLenses(lenses: Record<string, LensDefinition | null>): Answer<M, {ok: boolean; lenses?: Record<string, string>; sourceRevision?: number; error?: string}>;
+  /**
+   * Provisional (#430): registers lenses (`{name: definition | null}`; null removes). Checked, changes no revision; open views keep the lens they were opened with
+   * (open the lens again to follow). Provisional (#909): an entry `{parentsDelta}` changes the parent rows of a registered lens defined by `parents` (#908) and
+   * keeps the rest; the result is checked as a whole, and a refused entry changes nothing.
+   */
+  setLenses(lenses: Record<string, LensDefinition | {parentsDelta: LensParentsDelta} | null>): Answer<M, {ok: boolean; lenses?: Record<string, string>; sourceRevision?: number; error?: string}>;
   /** Provisional (#430): the snapshot of all lens views of the source, `snapshot.source.graph` with `full: true`. */
   exportLenses(options?: {full?: boolean; derived?: DerivedExportOptions}): Answer<M, {ok: boolean; snapshot?: LensSet; views?: number[]; error?: string; view?: number; derivedExport?: DerivedExportReport}>;
+  /**
+   * Provisional (#910): the overview places of the record the source was opened from (`openSource(null, {record})`): without `lens`,
+   * `overviews` (lens name to the number of places); with it, `start` as an `overview` request takes it (`start: answer.start`) for the
+   * next revision. Nothing is laid out; refused when the source was not opened from a record that holds overviews.
+   */
+  lensPlaces(options?: {lens?: string}): Answer<M, {ok: boolean; lens?: string; start?: {nodes: Record<string, {x: number; y: number; r: number; parent?: string}>}; overviews?: Record<string, number>; error?: string}>;
   /** Provisional (#430): the lens views of a source opened from a `lensSet`, in the set's order. */
   readonly views: EngineView<M>[];
   /** Provisional (#367): a view from its descriptor, or from a `viewKey` the engine may hold; a miss or a stale descriptor is answered, not thrown. */

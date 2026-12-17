@@ -129,6 +129,9 @@ pub struct EngineSession {
     /// Provisional (ADR 0055 L3): the named lens views, beside the unnamed one; the session's union of members is over all of them
     /// (`lens_union`). Dropped with the unnamed one.
     lens_views: std::collections::BTreeMap<String, crate::lens_render::LensView>,
+    /// Provisional (#910): the lens definitions and overview places (JSON texts) of the binary record the session was last loaded
+    /// from, as `lensState` answers them; dropped by an import or a load.
+    record_lens: crate::lens_state::Texts,
     /// Provisional (#693): whether the session's scope was opened with a choice of `liftEdges` (or `crossingEdges`) and of
     /// `levelOfDetail` (or `visibleNodeBudget`) named, `null` and `false` included, which the snapshot's options cannot say. A
     /// fresh re-import of the scope applies the default of a large scope only to what was never named.
@@ -152,6 +155,9 @@ pub struct EngineSession {
     /// Provisional (#778): what is at a node of the chunked source of an unbounded session while it holds tombstones, made by the
     /// first removal of a stretch of writes and kept up by each write after it; dropped when the chunks are made flat or compact.
     chunk_adj: Option<crate::patch::bounded::Adjacency>,
+    /// Provisional (#886): set by the first `changesSince` with `marks`. Only from then on does a write that removes nodes find what the
+    /// removal takes along (one pass over the graph); before it the write costs what it did, and a marks range with such a write is refused.
+    marks_armed: std::sync::atomic::AtomicBool,
     /// Provisional (#304): the ids of the source graph as hash tables, for the count of content that names ids the graph lacks;
     /// made for one graph (not kept alive by it), made again when the source graph is another.
     graph_ids: Option<crate::content::GraphIds>,
@@ -204,6 +210,72 @@ struct Framed {
     /// The graph file an `import` with `bytes: true` reads (ADR 0046 stage 2), already decoded.
     graph: Option<arqlet_model::Graph>,
     out: Option<Vec<u8>>,
+    /// Set while `export_stream` runs: an `export` with `format: "binary"` makes a writer (`writer`) instead of the file (`out`).
+    stream: bool,
+    writer: Option<RecordWriter>,
+}
+
+/// Provisional (#911): what `EngineSession::export_stream` gives the file in: chunks, on demand.
+pub type RecordWriter = arqlet_model::binary::RecordWriter<Snapshot>;
+
+/// What an `export` made of the snapshot file: the bytes, or (`export_stream`) the writer that gives them in chunks.
+enum Record {
+    Bytes(Vec<u8>),
+    Stream(RecordWriter),
+}
+
+/// Provisional (#911): a snapshot file that is fed in chunks and read as it comes (`EngineSession::record_loader`), checked against
+/// the limits of the request and the byte cap of the session as soon as the file says what it holds (its header and table), before
+/// its body is read. A refusal is the answer text of the framed `load`.
+pub struct RecordLoader {
+    reader: arqlet_model::binary::SnapshotReader,
+    refused: Option<String>,
+    cap: Option<u64>,
+    held: u64,
+    checked: bool,
+}
+
+impl RecordLoader {
+    /// The next piece of the file, in order. An `Err` is final; the session that the loader came from is not changed by any piece.
+    pub fn feed(&mut self, piece: &[u8]) -> Result<(), String> {
+        if let Some(refusal) = &self.refused {
+            return Err(refusal.clone());
+        }
+        let result = self
+            .reader
+            .feed(piece)
+            .map_err(|e| crate::binary::refusal(&e).to_string());
+        let result = result.and_then(|()| {
+            if let (false, Some(claim), Some(cap)) = (self.checked, self.reader.claimed(), self.cap)
+            {
+                self.checked = true;
+                let bound = crate::binary::claimed_model(&claim);
+                if bound > cap && bound > self.held {
+                    return Err(crate::cap::refusal(bound, cap, self.held).to_string());
+                }
+            }
+            Ok(())
+        });
+        if let Err(refusal) = &result {
+            self.refused = Some(refusal.clone());
+        }
+        result
+    }
+
+    /// Makes the loader refuse every piece and the end with `refusal` (the answer text), as a host does for a stream it will not open.
+    pub fn refuse(&mut self, refusal: String) {
+        self.refused = Some(refusal);
+    }
+
+    /// The snapshot, once every piece has been fed; hand it to `EngineSession::run_loaded`.
+    pub fn finish(self) -> Result<arqlet_model::binary::Decoded, String> {
+        if let Some(refusal) = self.refused {
+            return Err(refusal);
+        }
+        self.reader
+            .finish()
+            .map_err(|e| crate::binary::refusal(&e).to_string())
+    }
 }
 
 /// What a capped request puts back when it is refused after it ran (#590): the parts it changes that are shared or cheap to hold.
@@ -582,7 +654,7 @@ impl EngineSession {
             (Some(s), Some("find")) => crate::find::find_on_with(s, v, Some(&self.content)),
             _ => Err("Not a read of this kind".to_string()),
         };
-        result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
+        result.unwrap_or_else(|error| crate::protocol::error_answer(&error))
     }
 
     /// Provisional (#344 item 7; tests): a smaller limit of work (nodes times keys) for `index` than the real one.
@@ -691,6 +763,45 @@ impl EngineSession {
     /// Provisional (#366): the change groups after `sequence` (`changesSince`'s answer).
     pub(crate) fn changes_since(&self, sequence: u64) -> Value {
         self.log.since(sequence)
+    }
+
+    /// Provisional (#886): `changesSince` with `marks: true`.
+    pub(crate) fn marks_since(&self, sequence: u64) -> Value {
+        self.marks_armed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.log.marks_since(sequence)
+    }
+
+    /// Provisional (#886): what removing nodes takes along, against the graph before the write.
+    fn removal_cascade(&self, patch: &Value) -> crate::change_marks::Cascade {
+        use crate::change_marks::Unknown;
+        let armed = self.marks_armed.load(std::sync::atomic::Ordering::Relaxed);
+        let graph = match self.snapshot.as_ref() {
+            _ if !armed => Err(Unknown::NotArmed),
+            Some(s) if s.compact_whole.is_none() => Ok(s.whole_ref()),
+            _ => Err(Unknown::NoGraph),
+        };
+        crate::change_marks::Cascade::of(patch, graph)
+    }
+
+    /// Provisional (#886): the ids whose properties a `clear` or `dropKeys` of `payload` takes, found before it is applied. Empty
+    /// for a payload without them; unknown before marks were asked for. (`loaded` and `evict` are not data changes: nothing.)
+    fn payload_cascade(&self, payload: &Value) -> crate::change_marks::Cascade {
+        use crate::change_marks::{Cascade, Unknown};
+        let takes = payload.get("clear").and_then(Value::as_bool) == Some(true)
+            || payload.get("dropKeys").is_some_and(|k| !k.is_null());
+        if !takes {
+            return Cascade::default();
+        }
+        if !self.marks_armed.load(std::sync::atomic::Ordering::Relaxed) {
+            return Cascade::unknown(Unknown::NotArmed);
+        }
+        let (content_nodes, content_edges) = self.content.taken_by(payload);
+        Cascade {
+            content_nodes,
+            content_edges,
+            ..Default::default()
+        }
     }
 
     /// Provisional (#366): the whole graph a view's drawing is of is now `graph`, a graph that differs from the one it held only
@@ -1227,9 +1338,32 @@ impl EngineSession {
     ) -> Result<(R, Option<Vec<u8>>), Value> {
         let loads = head["op"] == "load" && head["bytes"] == true;
         let imports = head["op"] == "import" && head["bytes"] == true;
-        if !bytes.is_empty() && !loads && !imports {
+        // Provisional (#913): a column batch of the build buffer is a frame beside its `append`.
+        let appends = head["op"] == "build" && head["action"] == "append" && head["bytes"] == true;
+        if !bytes.is_empty() && !loads && !imports && !appends {
             return Err(json!({"ok": false, "error": "unexpectedBytes",
-                "reason": "only {\"op\": \"load\", \"bytes\": true} and {\"op\": \"import\", \"bytes\": true} take a buffer"}));
+                "reason": "only {\"op\": \"load\", \"bytes\": true}, {\"op\": \"import\", \"bytes\": true} and {\"op\": \"build\", \"action\": \"append\", \"bytes\": true} take a buffer"}));
+        }
+        if appends {
+            if bytes.is_empty() {
+                return Err(json!({"ok": false, "error": "badBinary",
+                    "reason": "build append with bytes: true needs the column frame"}));
+            }
+            // Before the frame is decoded: an open build, its number and the budget, from the header.
+            let refused = self
+                .build
+                .as_ref()
+                .ok_or_else(|| "No build is open".to_string())
+                .and_then(|b| b.precheck_frame(head, crate::build_frame::counts(bytes)));
+            match refused {
+                Err(error) => return Err(json!({"ok": false, "error": error})),
+                Ok(Some(answer)) => return Err(answer),
+                Ok(None) => {}
+            }
+            self.framed.graph =
+                Some(crate::build_frame::decode(bytes).map_err(
+                    |reason| json!({"ok": false, "error": "badBinary", "reason": reason}),
+                )?);
         }
         if imports {
             if bytes.is_empty() {
@@ -1314,6 +1448,97 @@ impl EngineSession {
         Ok(request.to_value())
     }
 
+    /// Provisional (#911): `run_framed` of an `export` with `format: "binary"`, with the file as a writer that gives it in chunks
+    /// (`RecordWriter::next_chunk`) instead of one buffer. The answer is the one of the framed export, with `size` (the length of
+    /// the file) added; the writer holds its own copy of the snapshot as it was (the view's size: the graphs are shared, not
+    /// copied), so the session may change while the chunks are taken. No writer: the request was refused or is not an export of
+    /// the snapshot file (`graph` files are not streamed).
+    pub fn export_stream(&mut self, request: &str) -> (String, Option<RecordWriter>) {
+        let head: Value = serde_json::from_str(request).unwrap_or(Value::Null);
+        if head["op"] != "export" || head["format"] != "binary" || head.get("graph").is_some() {
+            return (
+                json!({"ok": false, "error": "badRequest",
+                    "reason": "a streamed export is the snapshot file: `op` export, `format` binary, not with `graph`"})
+                .to_string(),
+                None,
+            );
+        }
+        self.framed.active = true;
+        self.framed.stream = true;
+        let answer = self.run(request);
+        self.framed.active = false;
+        self.framed.stream = false;
+        self.framed.out = None;
+        (answer, self.framed.writer.take())
+    }
+
+    /// Provisional (#911): the reader of a snapshot file for `{"op": "load", "bytes": true}` that is fed in chunks. It knows the
+    /// request's `maxFileBytes` and `verifyCrc` and the byte cap of the session as they are now. Another request gives a loader
+    /// that refuses (`badRequest`).
+    pub fn record_loader(&self, request: &str) -> RecordLoader {
+        let head: Value = serde_json::from_str(request).unwrap_or(Value::Null);
+        let refused = if head["op"] == "load" && head["bytes"] == true {
+            None
+        } else {
+            Some(
+                json!({"ok": false, "error": "badRequest",
+                    "reason": "a streamed record is read by {\"op\": \"load\", \"bytes\": true}"})
+                .to_string(),
+            )
+        };
+        let (limits, refused) = match Self::decode_limits(&head) {
+            Ok(limits) => (limits, refused),
+            Err(refusal) => (
+                arqlet_model::binary::DecodeLimits::default(),
+                Some(refusal.to_string()),
+            ),
+        };
+        // Without a cap of the session, a 32-bit build (WASM) still refuses a file whose counts claim more than its memory can hold.
+        let default_cap = cfg!(target_pointer_width = "32").then_some(1u64 << 31);
+        RecordLoader {
+            reader: arqlet_model::binary::SnapshotReader::new(limits),
+            refused,
+            cap: self.max_bytes.or(default_cap),
+            held: self.model_total(),
+            checked: false,
+        }
+    }
+
+    /// Provisional (#911): the `load` of a snapshot that a `RecordLoader` read; the answer is the one of the framed load.
+    pub fn run_loaded(&mut self, request: &str, decoded: arqlet_model::binary::Decoded) -> String {
+        let head: Value = serde_json::from_str(request).unwrap_or(Value::Null);
+        if !(head["op"] == "load" && head["bytes"] == true) {
+            return json!({"ok": false, "error": "badRequest",
+                "reason": "a streamed record is read by {\"op\": \"load\", \"bytes\": true}"})
+            .to_string();
+        }
+        self.framed.decoded = Some(decoded);
+        self.framed.active = true;
+        let answer = self.run(request);
+        self.framed.active = false;
+        self.framed.decoded = None;
+        answer
+    }
+
+    /// The limits a framed read takes from its request: `maxFileBytes` and `verifyCrc`.
+    fn decode_limits(head: &Value) -> Result<arqlet_model::binary::DecodeLimits, Value> {
+        let mut limits = arqlet_model::binary::DecodeLimits::default();
+        let bad = |reason: &str| json!({"ok": false, "error": "badRequest", "reason": reason});
+        match head.get("maxFileBytes") {
+            None => {}
+            Some(m) => match m.as_u64() {
+                Some(max) => limits.max_bytes = limits.max_bytes.min(max),
+                None => return Err(bad("maxFileBytes must be a whole number of bytes")),
+            },
+        }
+        match head.get("verifyCrc") {
+            None => {}
+            Some(Value::Bool(b)) => limits.verify_crc = *b,
+            Some(_) => return Err(bad("verifyCrc must be true or false")),
+        }
+        Ok(limits)
+    }
+
     /// The file of a framed `load` (a snapshot) or `import` (a graph), checked and decoded; `tooLarge` before the first column is
     /// decoded when the file's own counts (a lower bound) already pass the session's cap (ADR 0046, section 5, step 2).
     fn read_file<T>(
@@ -1330,20 +1555,7 @@ impl EngineSession {
             &arqlet_model::binary::DecodeLimits,
         ) -> Result<T, arqlet_model::binary::BinaryError>,
     ) -> Result<T, Value> {
-        let mut limits = arqlet_model::binary::DecodeLimits::default();
-        let bad = |reason: &str| json!({"ok": false, "error": "badRequest", "reason": reason});
-        match head.get("maxFileBytes") {
-            None => {}
-            Some(m) => match m.as_u64() {
-                Some(max) => limits.max_bytes = limits.max_bytes.min(max),
-                None => return Err(bad("maxFileBytes must be a whole number of bytes")),
-            },
-        }
-        match head.get("verifyCrc") {
-            None => {}
-            Some(Value::Bool(b)) => limits.verify_crc = *b,
-            Some(_) => return Err(bad("verifyCrc must be true or false")),
-        }
+        let limits = Self::decode_limits(head)?;
         // Without a cap of the session, a 32-bit build (WASM) still refuses a file whose counts claim more than its memory can hold.
         let default_cap = cfg!(target_pointer_width = "32").then_some(1u64 << 31);
         if let Some(cap) = self.max_bytes.or(default_cap) {
@@ -1477,7 +1689,7 @@ impl EngineSession {
             "content" => Ok(self.content_answer(false)),
             _ => crate::query::query_shared(snapshot, Some(&self.content), cache, &v)?,
         };
-        let answer = answer.unwrap_or_else(|error| json!({"ok": false, "error": error}));
+        let answer = answer.unwrap_or_else(|error| crate::protocol::error_answer(&error));
         // As `answer` gives it: only `details` of a placeholder says the drawing is pending.
         let mut answer = if self.pending.is_some() && v["op"].as_str() == Some("details") {
             self.with_pending(answer)
@@ -2129,6 +2341,7 @@ impl EngineSession {
         if matches!(v["op"].as_str(), Some("import" | "load")) {
             self.lens_view = None;
             self.lens_views.clear();
+            self.record_lens = Default::default();
         }
         if !keeps_weight(v["op"].as_str(), || v["action"].as_str().map(str::to_owned))
             || self.pending.is_some()
@@ -2181,7 +2394,7 @@ impl EngineSession {
             Ok(answer) => answer,
             Err(error) => match self.refused.clone() {
                 Some(refusal) => refusal,
-                None => json!({"ok": false, "error": error}),
+                None => crate::protocol::error_answer(&error),
             },
         };
         if let Some(partial) = &self.partial {
@@ -3252,6 +3465,27 @@ impl EngineSession {
         )
     }
 
+    /// Provisional (#913): `build` `append` of a batch a Rust host holds as `GraphColumns` (and the rows of its ports), with no JSON
+    /// value and no frame; answered as the request `append` is. `build_id` is the number `begin` answered.
+    pub fn build_append_columns<S: AsRef<str>>(
+        &mut self,
+        build_id: u64,
+        seq: u64,
+        columns: arqlet_model::GraphColumns<'_, S>,
+        ports: Vec<arqlet_model::Port>,
+        edge_ports: Vec<arqlet_model::EdgePorts>,
+    ) -> Value {
+        let result = self
+            .build
+            .as_mut()
+            .ok_or_else(|| "No build is open".to_string())
+            .and_then(|build| {
+                build.check_id(&json!({"buildId": build_id}))?;
+                build.append_columns(seq, columns, ports, edge_ports)
+            });
+        result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
+    }
+
     /// Provisional (#588, ADR 0045, `crate::build`): `build` with `begin`, `append`, `seal` and `abort`.
     fn build_op(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
         match v["action"].as_str() {
@@ -3274,7 +3508,11 @@ impl EngineSession {
             Some("append") => {
                 let build = self.build.as_mut().ok_or("No build is open")?;
                 build.check_id(v)?;
-                build.append(v)
+                let frame = self.framed.graph.take();
+                if v["bytes"] == true && frame.is_none() {
+                    return Err("build append with bytes: true needs the column frame beside the request (a framed call)".into());
+                }
+                build.append(v, frame)
             }
             Some("abort") => {
                 self.build.as_ref().ok_or("No build is open")?.check_id(v)?;
@@ -3594,19 +3832,24 @@ impl EngineSession {
             }
             // Provisional (ADR 0023, R1): set, unset or clear properties of nodes and edges, as one change.
             Some("payload") => {
+                let cascade = self.payload_cascade(v);
                 let (mut answer, log) = self.payload_apply(v)?;
                 if log {
-                    answer["sequence"] =
-                        json!(self.log.push(json!({"payload": payload_part(v)}))?);
+                    answer["sequence"] = json!(self
+                        .log
+                        .push_with(json!({"payload": payload_part(v)}), cascade)?);
                 }
                 Ok(answer)
             }
             Some("batch") => self.batch_op(v, with_scene),
             Some("build") => self.build_op(v, with_scene),
             Some("patch") => {
+                let cascade = self.removal_cascade(&v["patch"]);
                 let mut answer = self.edit(v, with_scene)?;
                 self.structure_changed(&v["patch"]);
-                answer["sequence"] = json!(self.log.push(json!({"patch": v["patch"].clone()}))?);
+                answer["sequence"] = json!(self
+                    .log
+                    .push_with(json!({"patch": v["patch"].clone()}), cascade)?);
                 Ok(answer)
             }
             // Provisional (ADR 0023, R2): structure and content changed together, as one group: all of it or nothing.
@@ -3625,6 +3868,10 @@ impl EngineSession {
             Some("rowsToChange") => self.rows_answer("rowsToChange", v),
             Some("changesSince") => {
                 let since = v["sequence"].as_u64().ok_or("Missing sequence")?;
+                // Provisional (#886): `marks: true` answers what changed since, by id, instead of the groups.
+                if v["marks"].as_bool() == Some(true) {
+                    return Ok(self.marks_since(since));
+                }
                 Ok(self.log.since(since))
             }
             // Provisional (ADR 0023, R7): what the session holds, part by part, and giving parts back.
@@ -3659,10 +3906,19 @@ impl EngineSession {
                 // (`run_framed`); the file's content (`PAYL`), when it has one, stands for the request's `content`.
                 let binary = v["bytes"].as_bool() == Some(true);
                 let mut packed: Option<Value> = None;
+                let mut record_lens = crate::lens_state::Texts::default();
                 let mut snapshot: Snapshot = if binary {
                     let decoded = self.framed.decoded.take().ok_or(
                         "load with bytes: true needs the snapshot file beside the request (a framed call)",
                     )?;
+                    // Provisional (#910): the lens state of the file, checked before anything of the session changes.
+                    if let Some(text) = &decoded.lenses {
+                        serde_json::from_slice::<
+                            std::collections::BTreeMap<String, &serde_json::value::RawValue>,
+                        >(text)
+                        .map_err(|e| format!("badBinary: LENS: {e}"))?;
+                    }
+                    record_lens = (decoded.lenses, decoded.overviews);
                     if let Some(text) = decoded.content {
                         packed = Some(serde_json::from_slice(&text).map_err(|e| e.to_string())?);
                     }
@@ -3717,6 +3973,7 @@ impl EngineSession {
 
                 self.lens_view = None;
                 self.lens_views.clear();
+                self.record_lens = record_lens;
                 self.columns = None;
                 let reopened = first.is_some();
                 self.pending = first.map(Pending::first);
@@ -3747,6 +4004,12 @@ impl EngineSession {
                     None => self.log.clear(),
                 }
                 let mut answer = self.with_stored_import(self.summary(with_scene)?);
+                if self.record_lens.0.is_some() || !self.record_lens.1.is_empty() {
+                    answer["lensState"] = crate::lens_state::summary(
+                        self.record_lens.0.as_deref(),
+                        &self.record_lens.1,
+                    );
+                }
                 if reopened {
                     // The digest of the source graph, for a host that checks it without making the layout (#827).
                     answer["digest"] = crate::find::digest_on(self.current()?)["digest"].clone();
@@ -3764,6 +4027,8 @@ impl EngineSession {
                 Ok(answer)
             }
             Some("export") => self.export(v),
+            // Provisional (#910): the lens definitions and overview places of the record the session was loaded from.
+            Some("lensState") => Ok(self.lens_state_answer(v)),
             Some("keep") => self.keep(v),
             Some("recall") => self.recall(v, with_scene),
             Some("scene") => Ok(json!({"ok": true, "scene": self.scene_value()?})),
@@ -5265,9 +5530,10 @@ impl EngineSession {
             };
             let revision = self.content.revision;
             let tracking = self.content.loaded.is_some();
+            let cascade = self.payload_cascade(&change);
             self.content.apply(&change, None, None)?;
             if self.content.revision != revision || tracking {
-                self.log.push(json!({"payload": change}))?;
+                self.log.push_with(json!({"payload": change}), cascade)?;
             }
         }
         if parts.contains(&"changeLog") {
@@ -5894,6 +6160,17 @@ impl EngineSession {
             return Err("A change needs a patch, a payload or both".into());
         }
         let defer = self.wants_defer(v)?;
+        let mut cascade = if has_patch {
+            self.removal_cascade(&v["patch"])
+        } else {
+            Default::default()
+        };
+        if has_payload {
+            let taken = self.payload_cascade(&v["payload"]);
+            cascade.unknown = cascade.unknown.or(taken.unknown);
+            cascade.content_nodes = taken.content_nodes;
+            cascade.content_edges = taken.content_edges;
+        }
         if has_patch {
             self.release_structure_unless_patchable(true);
         }
@@ -5996,7 +6273,7 @@ impl EngineSession {
                 if has_payload {
                     group["payload"] = payload_part(&v["payload"]);
                 }
-                answer["sequence"] = json!(self.log.push(group)?);
+                answer["sequence"] = json!(self.log.push_with(group, cascade)?);
                 Ok(answer)
             }
             Err(error) => {
@@ -6058,9 +6335,11 @@ impl EngineSession {
                 self.lay_out_pending()?;
             }
         }
-        let (mut answer, bytes) = self.export_parts(v)?;
-        if bytes.is_some() {
-            self.framed.out = bytes;
+        let (mut answer, record) = self.export_parts(v)?;
+        match record {
+            Some(Record::Bytes(bytes)) => self.framed.out = Some(bytes),
+            Some(Record::Stream(writer)) => self.framed.writer = Some(writer),
+            None => {}
         }
         // A layout made here is said, as for the reads that make one (`answer`).
         if let (true, Some(map), Ok(s)) = (laid, answer.as_object_mut(), self.current()) {
@@ -6071,6 +6350,29 @@ impl EngineSession {
             );
         }
         Ok(answer)
+    }
+
+    /// Provisional (#910): `{op: "lensState", lens?}`: `{ok, lenses, overviews}` of the record the session was loaded from (the
+    /// definitions as they were stored, the overviews as the counts of their places); with `lens`, `start`: the places of that
+    /// lens as `start` takes them. A session loaded from a record without them, or from none, answers empty.
+    fn lens_state_answer(&self, v: &Value) -> Value {
+        let (lenses, overviews) = (self.record_lens.0.as_deref(), &self.record_lens.1);
+        let mut answer = json!({"ok": true});
+        if let Some(lens) = v.get("lens").and_then(Value::as_str) {
+            return match crate::lens_state::start_text(overviews, lens)
+                .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
+            {
+                Ok(start) => json!({"ok": true, "lens": lens, "start": start}),
+                Err(error) => json!({"ok": false, "error": error}),
+            };
+        }
+        let state = crate::lens_state::summary(lenses, overviews);
+        answer["overviews"] = state["overviews"].clone();
+        answer["lenses"] = match lenses.and_then(|t| serde_json::from_slice::<Value>(t).ok()) {
+            Some(map) => map,
+            None => json!({}),
+        };
+        answer
     }
 
     /// Whether the session's pending layout is the first one with nothing recorded since (what `export` with `layout: "pending"`
@@ -6086,7 +6388,7 @@ impl EngineSession {
     /// `export` without touching the session: the answer, and the snapshot file when `format` is `binary` (provisional, ADR 0046
     /// stage 1: the snapshot as a file, which goes beside the answer; `content: true` adds the session's content, `PAYL`, the
     /// answer of `content` with the marks). The decisions of `omitSource` are the same for both forms.
-    fn export_parts(&self, v: &Value) -> Result<(Value, Option<Vec<u8>>), String> {
+    fn export_parts(&self, v: &Value) -> Result<(Value, Option<Record>), String> {
         let binary = v["format"].as_str() == Some("binary");
         if binary && !self.framed.active {
             return Err(
@@ -6110,7 +6412,10 @@ impl EngineSession {
             let graph: arqlet_model::Graph =
                 serde_json::from_value(Value::Object(given.clone())).map_err(|e| e.to_string())?;
             return Ok(match arqlet_model::binary::encode_graph(&graph) {
-                Ok(bytes) => (json!({"ok": true, "bytes": true}), Some(bytes)),
+                Ok(bytes) => (
+                    json!({"ok": true, "bytes": true}),
+                    Some(Record::Bytes(bytes)),
+                ),
                 Err(e) => (crate::binary::refusal(&e), None),
             });
         }
@@ -6162,7 +6467,10 @@ impl EngineSession {
                 arqlet_model::GraphRef::Chunked(g) => arqlet_model::binary::encode_source_graph(g),
             };
             return Ok(match written {
-                Ok(bytes) => (json!({"ok": true, "bytes": true}), Some(bytes)),
+                Ok(bytes) => (
+                    json!({"ok": true, "bytes": true}),
+                    Some(Record::Bytes(bytes)),
+                ),
                 Err(e) => (crate::binary::refusal(&e), None),
             });
         }
@@ -6206,15 +6514,35 @@ impl EngineSession {
             }
         }
         if !binary {
+            if ["lenses", "overviews"]
+                .iter()
+                .any(|k| v.get(*k).is_some_and(|x| !x.is_null()))
+            {
+                return Err("export with `lenses` or `overviews` writes the record's lens state: it needs format binary".into());
+            }
             answer["snapshot"] = serde_json::to_value(snapshot).map_err(|e| e.to_string())?;
             return Ok((answer, None));
         }
         let content = (v["content"].as_bool() == Some(true))
             .then(|| self.content_answer(true).to_string().into_bytes());
-        match arqlet_model::binary::encode_snapshot(snapshot, content.as_deref()) {
+        let lens = crate::lens_state::from_request(v)?;
+        if self.framed.stream {
+            return Ok(
+                match arqlet_model::binary::RecordWriter::with_lens(snapshot.clone(), content, lens)
+                {
+                    Ok(writer) => {
+                        answer["bytes"] = json!(true);
+                        answer["size"] = json!(writer.size());
+                        (answer, Some(Record::Stream(writer)))
+                    }
+                    Err(e) => (crate::binary::refusal(&e), None),
+                },
+            );
+        }
+        match arqlet_model::binary::encode_snapshot_with(snapshot, content.as_deref(), lens) {
             Ok(bytes) => {
                 answer["bytes"] = json!(true);
-                Ok((answer, Some(bytes)))
+                Ok((answer, Some(Record::Bytes(bytes))))
             }
             Err(e) => Ok((crate::binary::refusal(&e), None)),
         }
@@ -6551,6 +6879,11 @@ impl EngineSession {
             .map_err(|why| format!("{FIRST}: {why}."))
     }
 
+    /// Provisional (#910): the lens state of the record the session was loaded from, taken out.
+    pub(crate) fn take_record_lens(&mut self) -> crate::lens_state::Texts {
+        std::mem::take(&mut self.record_lens)
+    }
+
     /// Provisional (#905): the whole source graph of the session's snapshot, shared, or why there is none (a compact or partial
     /// snapshot, a loaded record made lean).
     pub(crate) fn snapshot_source_graph(
@@ -6758,6 +7091,7 @@ fn reads_only(op: Option<&str>) -> bool {
             "query"
                 | "lens"
                 | "sessionLimit"
+                | "lensState"
                 | "details"
                 | "find"
                 | "peek"

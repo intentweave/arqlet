@@ -533,7 +533,14 @@ impl RevisionDerived {
             let mut bases = Vec::new();
             let mut fresh = Vec::new();
             for (key, base) in self.bases() {
-                let Grouped::Shared { tail, resolved, .. } = &*base.grouped else {
+                // A lens of parent rows (#908) keeps its parents beside the nodes: left out, built again from the lens.
+                let Grouped::Shared {
+                    tail,
+                    resolved,
+                    parents: None,
+                    ..
+                } = &*base.grouped
+                else {
                     report.index_left_out += 1;
                     continue;
                 };
@@ -682,6 +689,7 @@ impl RevisionDerived {
                             base: graph.clone(),
                             tail: b.grouped.tail,
                             resolved: b.grouped.resolved,
+                            parents: None,
                         }),
                         h: Arc::new(h),
                         given: b.given,
