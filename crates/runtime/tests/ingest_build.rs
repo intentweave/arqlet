@@ -555,3 +555,85 @@ fn an_open_buffer_is_in_the_session_weight() {
     ok(append(&mut s, 0, &nodes(), &edges(), Value::Null));
     assert!(s.heap_estimate_fresh() > before);
 }
+
+/// A flag that is set before the call: the test's stand-in for a host cancelling (`guard::scope`, as the Node adapter does).
+fn cancelled<R>(work: impl FnOnce() -> R) -> R {
+    use arqlet_runtime::guard::{self, CancelFlag};
+    use std::sync::atomic::Ordering;
+    let flag: CancelFlag = Default::default();
+    flag.store(true, Ordering::Relaxed);
+    guard::scope(Some(flag), work)
+}
+
+fn status(s: &mut EngineSession) -> Value {
+    ok(s.run_build(&json!({"op": "build", "action": "status"})))
+}
+
+#[test]
+fn a_cancelled_append_answers_cancelled_and_leaves_the_buffer_as_it_was() {
+    let n = nodes();
+    let mut s = EngineSession::new();
+    begin(&mut s);
+    ok(append(&mut s, 0, &n[..3], &[], Value::Null));
+    let before = status(&mut s);
+    let answer = cancelled(|| append(&mut s, 1, &n[3..], &edges(), payload()));
+    assert_eq!(
+        answer,
+        json!({"ok": false, "error": "cancelled", "cancelled": true})
+    );
+    assert_eq!(status(&mut s), before);
+    // The same batch goes again, and the build seals to what the uncancelled one gives.
+    ok(append(&mut s, 1, &n[3..], &edges(), payload()));
+    let sealed = ok(seal(&mut s));
+    let mut whole = imported(n, edges(), &payload());
+    same_as_import(&mut s, &sealed, &mut whole);
+}
+
+#[test]
+fn a_cancelled_seal_answers_cancelled_and_the_build_stays_open() {
+    let mut s = EngineSession::new();
+    begin(&mut s);
+    ok(append(&mut s, 0, &nodes(), &edges(), payload()));
+    let answer = cancelled(|| seal(&mut s));
+    assert_eq!(answer["error"], "cancelled", "{answer}");
+    assert_eq!(answer["cancelled"], true);
+    // Still open (nothing but build runs, the counters are kept), and the seal asked again works.
+    refused(&s.run_value(&json!({"op": "export"})), "A build is open");
+    assert_eq!(status(&mut s)["build"]["nodes"], nodes().len());
+    let sealed = ok(seal(&mut s));
+    let mut whole = imported(nodes(), edges(), &payload());
+    same_as_import(&mut s, &sealed, &mut whole);
+}
+
+#[test]
+fn progress_is_the_counters_of_the_open_build_and_the_same_every_time() {
+    let n = nodes();
+    let mut s = EngineSession::new();
+    refused(
+        &s.run_build(&json!({"op": "build", "action": "status", "buildId": 1})),
+        "No build is open",
+    );
+    ok(s.run_build(&json!({"op": "build", "action": "begin", "budget": {"bytes": 1_000_000}})));
+    let first = status(&mut s);
+    assert_eq!(
+        first["build"],
+        json!({"open": true, "buildId": 1, "next": 0, "nodes": 0, "edges": 0, "bytes": 0, "cap": 1_000_000})
+    );
+    let appended = ok(append(&mut s, 0, &n[..4], &edges()[..3], Value::Null));
+    let second = status(&mut s);
+    assert_eq!(second, appended);
+    assert_eq!(second, status(&mut s));
+    assert_eq!(
+        (
+            second["build"]["next"].clone(),
+            second["build"]["nodes"].clone(),
+            second["build"]["edges"].clone()
+        ),
+        (json!(1), json!(4), json!(3))
+    );
+    assert!(second["build"]["bytes"].as_u64().unwrap() > 0);
+    refused(
+        &s.run_build(&json!({"op": "build", "action": "status", "buildId": 99})),
+        "Stale build id",
+    );
+}

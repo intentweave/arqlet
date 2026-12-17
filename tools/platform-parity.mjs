@@ -1344,6 +1344,51 @@ let buildDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${buildDiffer ? 'DIFFERENT' : 'same     '} build session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// Progress and the process-wide cap of the build buffer (#838, provisional): `status` and `limit`, and a batch over the process cap
+// refused `tooLarge` with `scope: "process"`. The cap is process-wide, so the script lifts it again at its end. Every answer text must
+// be the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.
+{
+  const many = Array.from({length: 120}, (_, i) => ({id: `cap-${i}`, kind: 'fn', label: `cap ${i}`, parentId: null}));
+  const script = [
+    {op: 'build', action: 'limit'},
+    {op: 'build', action: 'begin'},
+    {op: 'build', action: 'limit', processBytes: 3000},
+    {op: 'build', action: 'append', buildId: 1, seq: 0, nodes: many},
+    {op: 'build', action: 'append', buildId: 1, seq: 0, nodes: many.slice(0, 10)},
+    {op: 'build', action: 'status', buildId: 1},
+    {op: 'build', action: 'limit'},
+    {op: 'build', action: 'limit', processBytes: 0},
+    {op: 'build', action: 'limit', processBytes: null},
+    {op: 'build', action: 'append', buildId: 1, seq: 1, nodes: many.slice(10)},
+    {op: 'build', action: 'status', buildId: 1},
+    {op: 'build', action: 'seal', buildId: 1, limit: 200, scene: false},
+    {op: 'build', action: 'limit'},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const expect = (i, check, what) => { if (!check(JSON.parse(wasmAnswers[i]))) { buildDiffer++; console.error(`build cap: ${what}: ${wasmAnswers[i].slice(0, 200)}`); } };
+  expect(3, a => a.error === 'tooLarge' && a.scope === 'process' && a.cap === 3000 && a.held === 0, 'the batch over the process cap was not refused');
+  expect(4, a => a.ok === true && a.build?.nodes === 10, 'a batch under the cap was refused');
+  expect(5, a => a.ok === true && a.build?.next === 1, 'status did not answer the counters');
+  expect(7, a => a.ok === false, 'a cap of 0 was not refused');
+  expect(12, a => a.ok === true && a.build?.processBytes === null && a.build?.held === 0, 'the sealed build still counts');
+  script.forEach((request, i) => {
+    const tag = `build ${request.action} #${i}`;
+    if (binary[i] !== wasmAnswers[i]) { buildDiffer++; console.error(`build cap: native command and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { buildDiffer++; console.error(`build cap: native Node module and WASM differ: ${tag}`); }
+  });
+  console.log(`${buildDiffer ? 'DIFFERENT' : 'same     '} build progress and process cap (${script.length} requests)`);
+}
 // The byte cap of a session (#590, provisional): the portable model must give the same figure and the same refusals on every
 // platform, and a refusal changes nothing. Every answer text must be the same bytes in WASM, in the native `layout-command
 // --sessions` and, with --node, in the native Node module. The cap is given on open natively and in band (`sessionLimit`) in WASM.

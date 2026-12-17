@@ -40,6 +40,11 @@ path = "tests/lens_close_heap.rs"
 name = "delta_on_loaded_record"
 path = "tests/delta_on_loaded_record.rs"
 
+# The cap on the open builds of the process together is process-wide, so its test has a binary of its own (#838).
+[[test]]
+name = "build_process_cap"
+path = "tests/build_process_cap.rs"
+
 [features]
 benchmark-timings = ["arqlet-layout/benchmark-timings"]
 # The operation `query` (ADR 0021, M5b; provisional). Off by default; the query crates are published as provisional.

@@ -1383,7 +1383,19 @@ export interface Session {
      * taken once (`build.duplicate`), a later one is refused (`sequenceGap`), a batch over the budget too (`tooLarge`, `scope: 'build'`).
      * Edge ends and parents may arrive in a later batch; an edge with no target is left out at the seal, as `import` does.
      */
-    append(batch: BuildBatch): Promise<BuildAnswer | BuildRefusal>;
+    append(batch: BuildBatch & BuildSignal): Promise<BuildAnswer | BuildRefusal>;
+    /**
+     * Provisional (#838, ADR 0045 I12): the counters of the open build (`next`, `nodes`, `edges`, `bytes`, `cap`), the same as an `append`
+     * answers; the same request gives the same answer. No callback crosses the boundary: a host that wants a live figure asks.
+     */
+    status(): Promise<BuildAnswer>;
+    /**
+     * Provisional (#838, ADR 0045 I5, S4): the cap on all open builds of the engine process together, in the portable model:
+     * `processBytes` a whole number sets it, `null` removes it, none reads it; `held` is what the open builds hold now. An `append` that
+     * would take the sum over it is refused `tooLarge` with `scope: 'process'`, `cap`, `held` and `wanted`, the build unchanged; a build
+     * gives its bytes back at `seal`, `abort` or when its session closes. The cap is a property of the process, not of the session.
+     */
+    limit(init?: {processBytes?: number | null}): Promise<{ok: true; build: {processBytes: number | null; held: number}} | {ok: false; error?: string}>;
     /**
      * Provisional (#913): `append` of a batch as the columns of the column contract (`ColumnBatch`, docs/integration-guide.md): a
      * full reload is `begin`, a few of these, `seal`, one pass over the rows. With a framed call (WASM, native) the columns travel as one
@@ -1391,7 +1403,7 @@ export interface Session {
      * Refused by name: a column of the wrong length (`Column length mismatch`), a damaged frame (`badBinary`). A duplicate id across
      * batches is refused at the seal, as `import` refuses it.
      */
-    appendColumns(batch: Omit<BuildBatch, 'nodes' | 'edges' | 'columns'> & {columns: ColumnBatch}): Promise<BuildAnswer | BuildRefusal>;
+    appendColumns(batch: Omit<BuildBatch, 'nodes' | 'edges' | 'columns'> & {columns: ColumnBatch} & BuildSignal): Promise<BuildAnswer | BuildRefusal>;
     /** Checks the whole graph, makes the first revision and closes the buffer; a seal that is refused (for its request or for the graph) leaves the buffer open and the session as it was; only `abort` clears it. */
     seal(init: {limit: number; options?: Record<string, unknown>; layout?: 'defer' | 'now'; scene?: boolean}): Promise<SessionResult & {build?: {sealed: true; batches: number; nodes: number; edges: number; bytes: number}}>;
     abort(): Promise<{ok: true; build: {aborted: true; batches: number; nodes: number; edges: number}} | {ok: false; error?: string}>;
@@ -1909,7 +1921,19 @@ export interface ColumnBatch {
 export function encodeColumnBatch(columns: ColumnBatch): Uint8Array;
 
 /** Provisional (#588): what a refused `build` `append` answers. */
-export type BuildRefusal = {ok: false; error: string; expected?: number; got?: number; cap?: number; held?: number; wanted?: number; bytes?: number; scope?: 'build'};
+export type BuildRefusal =
+  | {ok: false; error: string; expected?: number; got?: number; cap?: number; held?: number; wanted?: number; bytes?: number; scope?: 'build' | 'process'}
+  /** Provisional (#838): the call was cancelled (a native engine's token or the signal); the buffer is as it was, and the same batch can be sent again. */
+  | {ok: false; error: 'cancelled'; cancelled: true};
+
+/**
+ * Provisional (#838, ADR 0045 I12): an `AbortSignal` of an `append`. A native engine stops the call before it changes the buffer; a WASM
+ * engine on this thread runs the call to its end and the aborted signal discards the answer, so the batch may be in: send it again with
+ * the same `seq` (a repeat of the same batch is taken once, `build.duplicate`). Never part of the request.
+ */
+export interface BuildSignal {
+  signal?: AbortSignal;
+}
 
 /** Provisional (#588): one batch of the build buffer. */
 export interface BuildBatch {

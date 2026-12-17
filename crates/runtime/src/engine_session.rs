@@ -3514,6 +3514,12 @@ impl EngineSession {
                 }
                 build.append(v, frame)
             }
+            Some("status") => {
+                let build = self.build.as_ref().ok_or("No build is open")?;
+                build.check_id(v)?;
+                Ok(build.open_answer())
+            }
+            Some("limit") => crate::build::limit_op(v),
             Some("abort") => {
                 self.build.as_ref().ok_or("No build is open")?.check_id(v)?;
                 let build = self.build.take().ok_or("No build is open")?;
@@ -3547,6 +3553,9 @@ impl EngineSession {
                         None,
                     )?;
                 }
+                if crate::guard::stopped() {
+                    return Ok(crate::guard::cancelled_answer());
+                }
                 let mut build = self.build.take().ok_or("No build is open")?;
                 let graph = match build.seal() {
                     Ok(graph) => graph,
@@ -3567,6 +3576,11 @@ impl EngineSession {
                     build.unseal(graph);
                     self.build = Some(build);
                     return Err(error);
+                }
+                if crate::guard::stopped() {
+                    build.unseal(graph);
+                    self.build = Some(build);
+                    return Ok(crate::guard::cancelled_answer());
                 }
                 // Past this point `import` consumes the graph; what it can still refuse is a layout that fails (not a request).
                 let request = Request::Import {
