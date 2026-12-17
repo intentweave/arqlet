@@ -88,6 +88,11 @@ pub extern "C" fn lw_session_open() -> u32 {
 /// Closes a session and frees its snapshot. Closing an unknown handle does nothing.
 #[no_mangle]
 pub extern "C" fn lw_session_close(id: u32) {
+    RECORDS.with(|r| {
+        let mut r = r.borrow_mut();
+        r.exports.retain(|_, (s, _)| *s != id);
+        r.loads.retain(|_, (s, _, _)| *s != id);
+    });
     SESSIONS.with(|s| {
         s.borrow_mut().1.remove(&id);
     });
@@ -158,7 +163,7 @@ pub unsafe extern "C" fn lw_session_run_framed(id: u32, ptr: *const u8, len: usi
 #[derive(Default)]
 struct Records {
     next: u32,
-    exports: std::collections::BTreeMap<u32, arqlet_runtime::engine_session::RecordWriter>,
+    exports: std::collections::BTreeMap<u32, (u32, arqlet_runtime::engine_session::RecordWriter)>,
     loads: std::collections::BTreeMap<
         u32,
         (u32, String, arqlet_runtime::engine_session::RecordLoader),
@@ -167,6 +172,17 @@ struct Records {
 
 thread_local! {
     static RECORDS: std::cell::RefCell<Records> = std::cell::RefCell::new(Records::default());
+}
+
+/// The most streams (exports and loads) one session may hold open; another is refused as `tooManyRecords`.
+const MAX_OPEN_RECORDS: usize = 16;
+const TOO_MANY_RECORDS: &str = "{\"ok\":false,\"error\":\"tooManyRecords\",\"reason\":\"a session holds at most 16 open record streams: finish or close one first\"}";
+
+impl Records {
+    fn open_of(&self, id: u32) -> usize {
+        self.exports.values().filter(|(s, _)| *s == id).count()
+            + self.loads.values().filter(|(s, _, _)| *s == id).count()
+    }
 }
 
 const UNKNOWN_RECORD: &str = "{\"ok\":false,\"error\":\"Unknown record\"}";
@@ -183,6 +199,9 @@ pub unsafe extern "C" fn lw_record_export_open(id: u32, ptr: *const u8, len: usi
     let Ok(text) = std::str::from_utf8(bytes) else {
         return hand_over(b"{\"ok\":false,\"error\":\"Invalid UTF-8\"}".to_vec());
     };
+    if RECORDS.with(|r| r.borrow().open_of(id)) >= MAX_OPEN_RECORDS {
+        return hand_over(TOO_MANY_RECORDS.as_bytes().to_vec());
+    }
     let opened = SESSIONS.with(|s| s.borrow_mut().1.get_mut(&id).map(|s| s.export_stream(text)));
     let Some((answer, writer)) = opened else {
         return hand_over(b"{\"ok\":false,\"error\":\"Unknown session\"}".to_vec());
@@ -194,7 +213,7 @@ pub unsafe extern "C" fn lw_record_export_open(id: u32, ptr: *const u8, len: usi
         let mut r = r.borrow_mut();
         r.next += 1;
         let handle = r.next;
-        r.exports.insert(handle, writer);
+        r.exports.insert(handle, (id, writer));
         handle
     });
     // The answer is a JSON object: the handle goes in as its last field.
@@ -215,7 +234,7 @@ pub extern "C" fn lw_record_export_next(handle: u32, max: u32) -> u64 {
         let chunk = r
             .exports
             .get_mut(&handle)
-            .and_then(|w| w.next_chunk(max as usize));
+            .and_then(|(_, w)| w.next_chunk(max as usize));
         match chunk {
             Some(chunk) => hand_over(chunk),
             None => {
@@ -244,9 +263,12 @@ pub unsafe extern "C" fn lw_record_load_open(id: u32, ptr: *const u8, len: usize
     let bytes = std::slice::from_raw_parts(ptr, len);
     let text = String::from_utf8_lossy(bytes).into_owned();
     let loader = SESSIONS.with(|s| s.borrow().1.get(&id).map(|s| s.record_loader(&text)));
-    let Some(loader) = loader else { return 0 };
+    let Some(mut loader) = loader else { return 0 };
     RECORDS.with(|r| {
         let mut r = r.borrow_mut();
+        if r.open_of(id) >= MAX_OPEN_RECORDS {
+            loader.refuse(TOO_MANY_RECORDS.to_string());
+        }
         r.next += 1;
         let handle = r.next;
         r.loads.insert(handle, (id, text, loader));

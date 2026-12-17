@@ -262,7 +262,7 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
           async function* chunks() {
             try {
               for (;;) {
-                const chunk = await engine.recordExportNext(handle, chunkBytes);
+                const chunk = await schedule(false, () => engine.recordExportNext(handle, chunkBytes));
                 if (chunk === null) return;
                 yield chunk;
               }
@@ -277,27 +277,35 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
         if (!engine.recordImportOpen) throw Error(noFramed);
         // Opened in its turn (it reads the session's cap), before the first chunk is fed.
         const opened = schedule(false, () => engine.recordImportOpen(id, stringify(request)));
-        let ended = false;
+        let ended = false; // refused or aborted: nothing more is fed
+        let finishing = false; // finish was called: no feed after it
         const unknown = {ok: false, error: 'Unknown session'};
         return {
-          feed: async chunk => {
-            const handle = await opened;
-            if (!handle || ended) return unknown;
-            const refused = await engine.recordImportFeed(handle, asBuffer(chunk));
-            if (refused === null) return {ok: true};
-            ended = true;
-            return JSON.parse(refused);
-          },
-          finish: () => {
-            if (ended) return Promise.resolve(unknown);
-            ended = true;
+          // In the session's order, as `finish` is: a feed that is not awaited is not overtaken by the next call.
+          feed: chunk => {
+            if (finishing) return Promise.resolve(unknown);
+            const buffer = asBuffer(chunk);
             return schedule(false, async () => {
               const handle = await opened;
+              if (!handle || ended) return unknown;
+              const refused = await engine.recordImportFeed(handle, buffer);
+              if (refused === null) return {ok: true};
+              ended = true;
+              return JSON.parse(refused);
+            });
+          },
+          finish: () => {
+            if (ended || finishing) return Promise.resolve(unknown);
+            finishing = true;
+            return schedule(false, async () => {
+              const handle = await opened;
+              if (ended) return unknown;
               return handle ? JSON.parse(await engine.recordImportFinish(handle)) : unknown;
             });
           },
           abort: () => {
             ended = true;
+            finishing = true;
             opened.then(handle => handle && engine.recordImportClose(handle));
           },
         };

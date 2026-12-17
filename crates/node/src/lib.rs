@@ -307,6 +307,7 @@ impl NativeEngine {
     /// Closes a session and frees its snapshot; answers whether it was open. A request running on it still answers.
     #[napi]
     pub fn close_session(&self, id: u32) -> bool {
+        self.records.drop_session(u64::from(id));
         self.store.close(u64::from(id))
     }
 
@@ -934,7 +935,9 @@ pub struct ColumnsAnswer {
 #[derive(Default)]
 struct Records {
     next: std::sync::atomic::AtomicU32,
-    exports: std::sync::Mutex<std::collections::HashMap<u32, Arc<std::sync::Mutex<RecordWriter>>>>,
+    exports: std::sync::Mutex<
+        std::collections::HashMap<u32, (u64, Arc<std::sync::Mutex<RecordWriter>>)>,
+    >,
     loads: std::sync::Mutex<std::collections::HashMap<u32, Arc<std::sync::Mutex<Load>>>>,
 }
 
@@ -945,7 +948,36 @@ struct Load {
     loader: Option<RecordLoader>,
 }
 
+/// The most streamed exports and loads one session may hold open at once; another is refused as `tooManyRecords`.
+const MAX_OPEN_RECORDS: usize = 16;
+
+/// The refusal of a stream that would be one more than a session may hold open.
+fn too_many() -> String {
+    format!(
+        r#"{{"ok":false,"error":"tooManyRecords","reason":"a session holds at most {MAX_OPEN_RECORDS} open record streams: finish or close one first"}}"#
+    )
+}
+
 impl Records {
+    /// How many streams of session `id` are open.
+    fn open_of(&self, id: u64) -> usize {
+        let exports = lock(&self.exports)
+            .values()
+            .filter(|(s, _)| *s == id)
+            .count();
+        let loads = lock(&self.loads)
+            .values()
+            .filter(|l| lock(l).id == id)
+            .count();
+        exports + loads
+    }
+
+    /// Drops every stream of session `id` (the session is closed).
+    fn drop_session(&self, id: u64) {
+        lock(&self.exports).retain(|_, (s, _)| *s != id);
+        lock(&self.loads).retain(|_, l| lock(l).id != id);
+    }
+
     fn handle(&self) -> u32 {
         self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
     }
@@ -976,6 +1008,9 @@ impl Task for RecordOpenTask {
 
     fn compute(&mut self) -> napi::Result<Self::Output> {
         let request = std::mem::take(&mut self.request);
+        if self.records.open_of(self.id) >= MAX_OPEN_RECORDS {
+            return Ok((too_many(), 0));
+        }
         let mut writer = None;
         let answer = guarded(|| {
             let (answer, made) = self.store.export_stream(self.id, &request);
@@ -986,7 +1021,8 @@ impl Task for RecordOpenTask {
             return Ok((answer, 0));
         };
         let handle = self.records.handle();
-        lock(&self.records.exports).insert(handle, Arc::new(std::sync::Mutex::new(writer)));
+        lock(&self.records.exports)
+            .insert(handle, (self.id, Arc::new(std::sync::Mutex::new(writer))));
         // The answer is a JSON object: it says nothing of the handle, which is beside it.
         Ok((answer, handle))
     }
@@ -1010,12 +1046,26 @@ impl Task for RecordNextTask {
     type JsValue = Option<Buffer>;
 
     fn compute(&mut self) -> napi::Result<Self::Output> {
-        let writer = lock(&self.records.exports).get(&self.handle).cloned();
-        let chunk = writer.and_then(|w| lock(&w).next_chunk(self.max));
-        if chunk.is_none() {
-            lock(&self.records.exports).remove(&self.handle);
+        let writer = lock(&self.records.exports)
+            .get(&self.handle)
+            .map(|(_, w)| Arc::clone(w));
+        let max = self.max;
+        let chunk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            writer.and_then(|w| lock(&w).next_chunk(max))
+        }));
+        match chunk {
+            Ok(Some(chunk)) => Ok(Some(chunk)),
+            Ok(None) => {
+                lock(&self.records.exports).remove(&self.handle);
+                Ok(None)
+            }
+            Err(_) => {
+                lock(&self.records.exports).remove(&self.handle);
+                Err(napi::Error::from_reason(
+                    "Engine panic while writing a record",
+                ))
+            }
         }
-        Ok(chunk)
     }
 
     fn resolve(&mut self, _env: Env, chunk: Self::Output) -> napi::Result<Option<Buffer>> {
@@ -1036,9 +1086,12 @@ impl Task for RecordImportOpenTask {
 
     fn compute(&mut self) -> napi::Result<u32> {
         let request = std::mem::take(&mut self.request);
-        let Some(loader) = self.store.record_loader(self.id, &request) else {
+        let Some(mut loader) = self.store.record_loader(self.id, &request) else {
             return Ok(0);
         };
+        if self.records.open_of(self.id) >= MAX_OPEN_RECORDS {
+            loader.refuse(too_many());
+        }
         let handle = self.records.handle();
         lock(&self.records.loads).insert(
             handle,
@@ -1070,10 +1123,16 @@ impl Task for RecordFeedTask {
         let Some(load) = lock(&self.records.loads).get(&self.handle).cloned() else {
             return Ok(Some(r#"{"ok":false,"error":"Unknown record"}"#.to_string()));
         };
-        let refusal = match lock(&load).loader.as_mut() {
-            Some(loader) => loader.feed(&self.bytes).err(),
-            None => Some(r#"{"ok":false,"error":"Unknown record"}"#.to_string()),
-        };
+        let bytes: &[u8] = &self.bytes;
+        let refusal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match lock(&load).loader.as_mut() {
+                Some(loader) => loader.feed(bytes).err(),
+                None => Some(r#"{"ok":false,"error":"Unknown record"}"#.to_string()),
+            }
+        }))
+        .unwrap_or_else(|_| {
+            Some(r#"{"ok":false,"error":"Engine panic while reading a record"}"#.to_string())
+        });
         if refusal.is_some() {
             lock(&self.records.loads).remove(&self.handle);
         }

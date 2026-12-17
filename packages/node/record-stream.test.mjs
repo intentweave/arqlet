@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {loadEngine, nativeAvailable, nativeLoadError} from './index.js';
+import {loadEngine, nativeAvailable, nativeBinding, nativeLoadError} from './index.js';
 
 const native = nativeAvailable();
 if (!native && (process.env.CI || process.env.ARQLET_REQUIRE_NATIVE)) throw nativeLoadError();
@@ -65,9 +65,13 @@ for (const kind of ['native', 'wasm']) {
     const again = Buffer.concat(await read((await session.exportChunks(exportRequest)).chunks));
     assert.ok(again.equals(Buffer.from(whole)));
     // A request that is not an export of the snapshot file has nothing to read.
-    const none = await session.exportChunks({op: 'export'});
-    assert.equal(none.answer.ok, true);
-    assert.equal(none.chunks, undefined);
+    for (const request of [{op: 'export'}, {op: 'export', format: 'json'}, {op: 'import', graph, limit: 5, scene: false}]) {
+      const none = await session.exportChunks(request);
+      assert.equal(none.answer.error, 'badRequest', JSON.stringify(none.answer));
+      assert.equal(none.chunks, undefined);
+    }
+    // ... and the refused import left the session as it was.
+    assert.ok(Buffer.concat(await read((await session.exportChunks(exportRequest)).chunks)).equals(Buffer.from(whole)));
     await session.close();
   });
 
@@ -134,3 +138,67 @@ test('a record in chunks loads on the other engine and answers the same', {skip}
     await target.close();
   }
 });
+
+for (const kind of ['native', 'wasm']) {
+  test(`${kind}: a session holds a limited number of open streams, refused by name`, {skip}, async () => {
+    const session = await imported(engines[kind]);
+    const open = [];
+    for (let i = 0; i < 16; i += 1) {
+      const opened = await session.exportChunks(exportRequest, {chunkBytes: 500});
+      assert.equal(opened.answer.ok, true, `${i}: ${JSON.stringify(opened.answer)}`);
+      open.push(opened);
+    }
+    const refused = await session.exportChunks(exportRequest);
+    assert.equal(refused.answer.error, 'tooManyRecords', JSON.stringify(refused.answer));
+    assert.equal(refused.chunks, undefined);
+    // A load is refused by name at its first piece.
+    const loading = session.loadChunks(loadRequest);
+    assert.equal((await loading.feed(Buffer.alloc(64))).error, 'tooManyRecords');
+    loading.abort();
+    // Closing one makes room.
+    open[0].close();
+    const again = await session.exportChunks(exportRequest);
+    assert.equal(again.answer.ok, true, JSON.stringify(again.answer));
+    again.close();
+    for (const opened of open.slice(1)) opened.close();
+    // Another session has its own room.
+    const other = await imported(engines[kind]);
+    assert.equal((await other.exportChunks(exportRequest)).answer.ok, true);
+    await session.close();
+    await other.close();
+  });
+}
+
+test('native: closing a session drops its open streams', {skip: skip || !native}, async () => {
+  const {NativeEngine} = nativeBinding();
+  const engine = new NativeEngine();
+  const id = engine.openSession();
+  assert.equal(JSON.parse(await engine.sessionRun(id, JSON.stringify({op: 'import', graph, limit: 500, scene: false}))).ok, true);
+  const {handle} = await engine.recordExportOpen(id, JSON.stringify(exportRequest));
+  assert.ok(handle > 0);
+  const load = await engine.recordImportOpen(id, JSON.stringify(loadRequest));
+  assert.ok(load > 0);
+  assert.equal(engine.closeSession(id), true);
+  assert.equal(await engine.recordExportNext(handle, 100), null);
+  assert.equal(JSON.parse(await engine.recordImportFeed(load, Buffer.alloc(8))).error, 'Unknown record');
+});
+
+for (const kind of ['native', 'wasm']) {
+  test(`${kind}: a feed that is not awaited is not overtaken by the finish`, {skip}, async () => {
+    const session = await imported(engines[kind]);
+    const whole = Buffer.from((await session.framed(exportRequest)).bytes);
+    const expected = await session.run({op: 'export'});
+    const target = await engines[kind].openSession();
+    const loading = target.loadChunks(loadRequest);
+    const feeds = [];
+    for (let at = 0; at < whole.length; at += 3000) feeds.push(loading.feed(whole.subarray(at, at + 3000)));
+    const answer = await loading.finish();
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    for (const fed of await Promise.all(feeds)) assert.equal(fed.ok, true);
+    assert.deepEqual(await target.run({op: 'export'}), expected);
+    // After finish, a feed is refused.
+    assert.equal((await loading.feed(whole)).ok, false);
+    await session.close();
+    await target.close();
+  });
+}

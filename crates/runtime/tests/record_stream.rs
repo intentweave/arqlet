@@ -214,7 +214,27 @@ fn the_limits_of_the_request_and_the_byte_cap_refuse_before_the_body() {
     // A request that is not a binary load takes no record.
     let loader = target.record_loader(r#"{"op":"export"}"#);
     assert!(loader.finish().is_err());
-    let (answer, writer) = target.export_stream(r#"{"op":"export"}"#);
-    assert!(writer.is_none());
+    let (answer, writer) = target.export_stream(r#"{"op":"export","format":"binary"}"#);
+    assert!(writer.is_some());
     assert_eq!(serde_json::from_str::<Value>(&answer).unwrap()["ok"], true);
+}
+
+#[test]
+fn a_streamed_export_runs_only_an_export_of_the_binary_file() {
+    let mut s = session(5);
+    for request in [
+        json!({"op": "import", "graph": graph(40), "limit": 1000, "scene": false}),
+        json!({"op": "export"}),
+        json!({"op": "export", "format": "json"}),
+        json!({"op": "query", "query": "MATCH (n) RETURN count(n)"}),
+    ] {
+        let (answer, writer) = s.export_stream(&request.to_string());
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        assert!(writer.is_none(), "{request}");
+        assert_eq!(answer["error"], "badRequest", "{request}: {answer}");
+    }
+    // The refused import changed nothing: the session still holds the 5-leaf graph.
+    let (_, after) = file(&mut s, json!({}));
+    let (_, same) = file(&mut session(5), json!({}));
+    assert_eq!(after, same);
 }

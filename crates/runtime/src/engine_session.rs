@@ -256,6 +256,11 @@ impl RecordLoader {
         result
     }
 
+    /// Makes the loader refuse every piece and the end with `refusal` (the answer text), as a host does for a stream it will not open.
+    pub fn refuse(&mut self, refusal: String) {
+        self.refused = Some(refusal);
+    }
+
     /// The snapshot, once every piece has been fed; hand it to `EngineSession::run_loaded`.
     pub fn finish(self) -> Result<arqlet_model::binary::Decoded, String> {
         if let Some(refusal) = self.refused {
@@ -1382,10 +1387,10 @@ impl EngineSession {
     /// the snapshot file (`graph` files are not streamed).
     pub fn export_stream(&mut self, request: &str) -> (String, Option<RecordWriter>) {
         let head: Value = serde_json::from_str(request).unwrap_or(Value::Null);
-        if head["op"] == "export" && head.get("graph").is_some() {
+        if head["op"] != "export" || head["format"] != "binary" || head.get("graph").is_some() {
             return (
                 json!({"ok": false, "error": "badRequest",
-                    "reason": "a streamed export is the snapshot file: not with `graph`"})
+                    "reason": "a streamed export is the snapshot file: `op` export, `format` binary, not with `graph`"})
                 .to_string(),
                 None,
             );
