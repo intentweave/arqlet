@@ -98,6 +98,14 @@ export interface OpenSourceOptions {
    * graph, the revision, the lenses and the lens views of the set (`source.views`). For a host that has no shared source to name.
    */
   lensSet?: LensSet;
+  /**
+   * Provisional (#905): opens the source from a binary snapshot record (ADR 0046: `{op: 'export', format: 'binary'}`, or `StoredSnapshot.binary`)
+   * instead of a graph (pass `null` as the graph), so a host that has the record never sends the graph JSON. The source holds the record's
+   * whole source graph (the record's drawing and content are not taken); `lenses` and `id` work as with a graph, and the views answer as
+   * those of a source opened from the graph. Throws, by name, for a record made lean (`sourceDigest` only), a compact or partial
+   * one, or one the engine refuses (`badBinary`, `engineMismatch`, ...). Not with `lensSet`. Not offered by an engine of an older build.
+   */
+  record?: Uint8Array | ArrayBuffer;
 }
 
 /** Provisional (ADR 0034): a lens, as an `overview` takes it: how to group and show the model (the generated contract type). */
