@@ -1015,7 +1015,7 @@ impl Task for RecordOpenTask {
             return Ok((too_many(), 0));
         }
         let mut writer = None;
-        let answer = guarded(|| {
+        let answer = arqlet_runtime::host::guarded(|| {
             let (answer, made) = self.store.export_stream(self.id, &request);
             writer = made;
             answer
@@ -1172,7 +1172,7 @@ impl Task for RecordFinishTask {
         let Some(loader) = loader else {
             return Ok(r#"{"ok":false,"error":"Unknown record"}"#.to_string());
         };
-        Ok(guarded(|| match loader.finish() {
+        Ok(arqlet_runtime::host::guarded(|| match loader.finish() {
             Ok(decoded) => with_heap(&request, self.store.run_loaded(id, &request, decoded)),
             Err(refusal) => refusal,
         }))
