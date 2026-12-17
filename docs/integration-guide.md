@@ -297,6 +297,32 @@ On two generated graphs with 0.1 to 5 % of the nodes changed, nodes moved less w
 `start`; with `settle` not in every case ([movements](../benchmarks/results/overview-continuation-20261126.md)). This is
 no general guarantee.
 
+**Restarting from the previous revision (provisional, #915).**
+
+- *Determinism.* The overview is a function of the graph, the `start` and the options, and of nothing else:
+  the same request gives the same bytes, on every platform and for any `threads`. It also reads the order of the
+  graph's node and edge lists, which a source patched in steps does not keep as a fresh open of the same content has
+  it. A host that restarts from the previous revision and wants the same answer whatever the history of the source
+  (patched, reopened, restored) sets `options.canonicalOrder: true`
+  ([`docs/configuration.md`](configuration.md), #906, [PR #925](https://github.com/intentweave/arqlet/pull/925), test `overview_history::`): nodes and edges are ordered by id
+  first, so the same graph, start and options give the same overview. Test: `overview_restart::`.
+- *What became of the earlier places, per lens.* Each request or lens view answers for its own lens:
+  `overview.continuation` is `{continued, anew, ignored}` of that lens's drawing, present only when the request has
+  `start.nodes` (no `start`, no field: the answers stay byte-identical). `continued` and `anew` count the graph's nodes
+  and the groups of the lens (`groups`), which have entries like nodes; the clusters the engine adds (`community:…`) are
+  not counted. `ignored` lists entries of the previous revision that name nothing now (removed nodes; a group the lens
+  no longer has). On a source with several lenses, ask each lens view with its own places:
+  `view.overview({start: {nodes: places(previous)}})` answers the continuation of that view, whatever the other
+  views hold. Test: `overview_restart::a_lens_view_of_a_source_reports_the_continuation_too`.
+- *Expected time.* For a change of about 1 % of the nodes, on three lenses of a generated graph of 100 000 nodes, a restart with
+  `start.nodes` took 0.06 to 0.16 of the CPU time of a fresh overview (1.3 to 1.7 s against 8 to 23 s); with
+  `settle: "changed"` 0.10 to 0.40 (the high end where the change touches every container of the lens). Measured on
+  one Apple M3 that was loaded by other work, one run each, `threads: 1`: treat the figures as an order of magnitude, not a promise
+  ([`benchmarks/results/overview-restart-915-20261217.md`](../benchmarks/results/overview-restart-915-20261217.md),
+  `benchmarks/overview-restart.mjs`). A restart is also less work than a fresh layout in the budget's units
+  (`work.used`, [#907](../benchmarks/results/overview-bounded-settle-907-20261217.md)). Where the old places no longer
+  help, lay out without `start`.
+
 **`parent`.** Optional, the id of the node's parent in the earlier answer (`ids[parent[i]]`). Without it the earlier
 discs tell what held what, and they cannot for a cluster or container the host set smaller than its content (`radii`):
 members outside the small disc leave it. With it they stay, and such an overview continues as by node index. How a named

@@ -3318,7 +3318,10 @@ impl EngineSession {
                         json!({"nodes": [{"id": "probe", "kind": "probe", "label": "probe", "parentId": null}], "edges": []}),
                     )
                     .map_err(|e| e.to_string())?;
-                    crate::prepare_import(probe, limit as usize, &options)?;
+                    // The list of `importOrder` is checked against the sealed graph below, not against this one node.
+                    let mut probed = options.clone();
+                    probed.import_order.clear();
+                    crate::prepare_import(probe, limit as usize, &probed)?;
                 }
                 if let Some(payload) = self.build.as_ref().and_then(|b| b.payload_preview()) {
                     crate::content::Content::default().apply(
@@ -3340,6 +3343,13 @@ impl EngineSession {
                     build.unseal(graph);
                     self.build = Some(build);
                     return Err("tooLarge".into());
+                }
+                if let Err(error) =
+                    crate::check_import_order(&graph, limit as usize, &options, &options)
+                {
+                    build.unseal(graph);
+                    self.build = Some(build);
+                    return Err(error);
                 }
                 // Past this point `import` consumes the graph; what it can still refuse is a layout that fails (not a request).
                 let request = Request::Import {
@@ -6567,17 +6577,40 @@ impl EngineSession {
     fn overview_source_graph(&self) -> Result<std::sync::Arc<arqlet_model::Graph>, String> {
         const FIRST: &str =
             "The session has no overview yet: send the first overview with its graph";
-        let Some(snapshot) = self.snapshot.as_ref() else {
+        if self.snapshot.as_ref().is_none() {
             return Err(format!("{FIRST}, or import or load a view first."));
-        };
+        }
+        self.snapshot_source_graph()
+            .map_err(|why| format!("{FIRST}: {why}."))
+    }
+
+    /// Provisional (#905): the whole source graph of the session's snapshot, shared, or why there is none (a compact or partial
+    /// snapshot, a loaded record made lean).
+    pub(crate) fn snapshot_source_graph(
+        &self,
+    ) -> Result<std::sync::Arc<arqlet_model::Graph>, String> {
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .ok_or("the session holds no snapshot")?;
         if snapshot.compact_whole.is_some() || self.partial.is_some() {
-            return Err(format!(
-                "{FIRST}: the session's snapshot is compact or partial, so it has no whole source graph for an overview."
-            ));
+            return Err(
+                "the session's snapshot is compact or partial, so it has no whole source graph"
+                    .into(),
+            );
         }
         snapshot.whole_arc().cloned().ok_or_else(|| {
-            format!("{FIRST}: the loaded record has no source graph (it was made lean, with sourceDigest only).")
+            "the loaded record has no source graph (it was made lean, with sourceDigest only)"
+                .into()
         })
+    }
+
+    /// Provisional (#905): `request` (an `import` with `bytes: true`) on `graph` as the graph file, without a copy through JSON.
+    pub(crate) fn run_import_of(&mut self, request: &str, graph: arqlet_model::Graph) -> String {
+        self.framed.graph = Some(graph);
+        let answer = self.run(request);
+        self.framed.graph = None;
+        answer
     }
 
     fn current(&self) -> Result<&Snapshot, String> {

@@ -92,9 +92,9 @@ export function workerRun(worker, {onPublication} = {}) {
   };
   // Provisional (ADR 0033 step 2, #366): a source and its views kept in the worker (see `createEngine`'s `openSource`; here every
   // call is asynchronous). The views share the source's graph and read structures inside the worker's module.
-  run.openSource = async (graph, {id: sourceId, sharedStaging, lenses, lensSet} = {}) => {
+  run.openSource = async (graph, {id: sourceId, sharedStaging, lenses, lensSet, record} = {}) => {
     const opened = await post({source: 'open', ...(graph === undefined || graph === null ? {} : {graph}), ...(sourceId === undefined ? {} : {id: sourceId}), ...(sharedStaging === false ? {sharedStaging} : {}),
-      ...(lenses ? {lenses} : {}), ...(lensSet ? {lensSet} : {})});
+      ...(lenses ? {lenses} : {}), ...(lensSet ? {lensSet} : {}), ...(record ? {record} : {})});
     if (!opened.ok) throw Error(opened.error);
     const {source: id, ok, views: restored, ...info} = opened;
     const makeView = (viewId, state) => ({
