@@ -27,6 +27,8 @@ pub const FORMAT_MINOR: u16 = 0;
 pub const KIND_GRAPH: u8 = 1;
 /// `kind` of a snapshot file.
 pub const KIND_SNAPSHOT: u8 = 2;
+/// `kind` of a checkpoint of an open build (#838, ADR 0045 I7, provisional): a graph with the payload and the host's `meta`.
+pub const KIND_CHECKPOINT: u8 = 4;
 /// The most sections a file may have (checked before the table is read).
 pub const MAX_SECTIONS: u32 = 64;
 /// The most bytes a file has, on every platform.
@@ -50,6 +52,7 @@ const SCOP: u32 = tag(b"SCOP");
 const LAYR: u32 = tag(b"LAYR");
 /// Provisional (#910): the lens definitions of a record (one JSON object); see `lens_state`.
 const LENS: u32 = tag(b"LENS");
+const CKPT: u32 = tag(b"CKPT");
 /// Provisional (#910): the places of each lens's overview (binary columns); see `lens_state`.
 const OVWP: u32 = tag(b"OVWP");
 
@@ -724,6 +727,104 @@ fn encode_graph_parts<'a>(
     assemble(KIND_GRAPH, &sections)
 }
 
+/// Provisional (#838, ADR 0045 I7): the file of a checkpoint of an open build, `kind` 4: `META` (the schema version only: the
+/// buffer is data, not engine state), `STRS`, `NODE`, `EDGE` and `MEMB` as a graph file has them, then `PAYL` (the payload the
+/// build holds, `{nodes, edges}` as JSON text, when it has any) and `CKPT` (the host's `meta` text, when it set one). The caller
+/// gives the entities in the order the file is to have (a build gives them sorted by id), so that the same content gives the same
+/// bytes on every platform.
+pub fn encode_checkpoint<'a>(
+    rest: &Graph,
+    nodes: impl Iterator<Item = &'a Node>,
+    edges: impl Iterator<Item = &'a Edge>,
+    payload: Option<Vec<u8>>,
+    meta: Option<&str>,
+) -> Result<Vec<u8>, BinaryError> {
+    let mut strings = Strings::new();
+    let mut m = Vec::with_capacity(64);
+    put32(&mut m, 1);
+    m.resize(64, 0);
+    let mut sections = vec![
+        SectionOut {
+            tag: META,
+            sflags: REQUIRED,
+            count: 1,
+            data: m,
+        },
+        SectionOut {
+            tag: STRS,
+            sflags: REQUIRED,
+            count: 0,
+            data: Vec::new(),
+        },
+    ];
+    put_graph(&mut strings, &mut sections, 0, rest, nodes, edges)?;
+    sections[1] = strings_section(&strings);
+    if let Some(payload) = payload {
+        sections.push(blob(PAYL, 0, payload));
+    }
+    if let Some(meta) = meta {
+        sections.push(blob(CKPT, 0, meta.as_bytes().to_vec()));
+    }
+    assemble(KIND_CHECKPOINT, &sections)
+}
+
+/// What a checkpoint file holds (#838, provisional).
+pub struct Checkpoint {
+    /// The nodes and edges as written (a build's: sorted by id), and the rest of the graph (ports, edge ports).
+    pub graph: Graph,
+    /// The payload text (`{nodes, edges}` as JSON), when the build had any.
+    pub payload: Option<Vec<u8>>,
+    /// The host's text, when it set one.
+    pub meta: Option<String>,
+}
+
+/// The sizes a checkpoint file claims, before any column is decoded (as `claimed` does for a snapshot).
+pub fn claimed_checkpoint(bytes: &[u8], limits: &DecodeLimits) -> Result<Claimed, BinaryError> {
+    claim_of(&open(bytes, limits, KIND_CHECKPOINT)?)
+}
+
+/// Reads a checkpoint file. A refusal builds nothing the caller keeps.
+pub fn decode_checkpoint(bytes: &[u8], limits: &DecodeLimits) -> Result<Checkpoint, BinaryError> {
+    let sections = open(bytes, limits, KIND_CHECKPOINT)?;
+    claim_of(&sections)?;
+    for s in &sections {
+        if matches!(s.tag, OPTS | LAYR | SCOP | LENS | OVWP) || s.sflags & GROUP_BITS != 0 {
+            return Err(BinaryError::bad("a checkpoint has no snapshot sections").at(s.tag));
+        }
+    }
+    let find = |t: u32| sections.iter().find(|s| s.tag == t);
+    let meta = find(META).ok_or_else(|| BinaryError::bad("no META section"))?;
+    if meta.count != 1 || meta.data.len() != 64 || !zeros(&meta.data[4..]) {
+        return Err(BinaryError::bad("META is not 64 bytes of the schema version").at(META));
+    }
+    if rd32(meta.data, 0) != 1 {
+        return Err(BinaryError::new(
+            ErrorKind::UnsupportedFormat,
+            format!("schema version {} is not 1", rd32(meta.data, 0)),
+        )
+        .at(META));
+    }
+    let pool = Pool::parse(find(STRS).ok_or_else(|| BinaryError::bad("no STRS section"))?)?;
+    let graph = get_graph(&pool, &sections, 0)?
+        .ok_or_else(|| BinaryError::bad("no graph (NODE and EDGE)"))?;
+    let payload = match find(PAYL) {
+        Some(p) => Some(bytes_of(p)?.to_vec()),
+        None => None,
+    };
+    let meta = match find(CKPT) {
+        Some(p) => Some(
+            String::from_utf8(bytes_of(p)?.to_vec())
+                .map_err(|_| BinaryError::bad("CKPT is not UTF-8").at(CKPT))?,
+        ),
+        None => None,
+    };
+    Ok(Checkpoint {
+        graph,
+        payload,
+        meta,
+    })
+}
+
 fn strings_section(strings: &Strings<'_>) -> SectionOut {
     let mut data = Vec::with_capacity(4 * (strings.list.len() + 1) + strings.bytes as usize + 8);
     let mut at = 0u32;
@@ -1268,6 +1369,7 @@ fn read_header(
         let name = |k: u8| match k {
             KIND_GRAPH => "a graph",
             KIND_SNAPSHOT => "a snapshot",
+            KIND_CHECKPOINT => "a checkpoint",
             _ => "a kind this reader does not know",
         };
         return Err(BinaryError::bad(format!(
@@ -1683,7 +1785,7 @@ fn check_unknown(sections: &[(u32, u32, u64, u64)]) -> Result<(), BinaryError> {
     for &(tag, sflags, _, _) in sections {
         if !matches!(
             tag,
-            META | STRS | NODE | EDGE | MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP
+            META | STRS | NODE | EDGE | MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP | CKPT
         ) && sflags & REQUIRED != 0
         {
             return Err(BinaryError::new(
@@ -2284,6 +2386,54 @@ mod tests {
             "omittedUnresolvedEdges":0,"sourceBounded":0,"viewLimit":5}"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_checkpoint_round_trips_and_is_not_a_graph_or_a_snapshot() {
+        let s = snapshot();
+        let rest = s.graph.clone().shell();
+        let payload = br#"{"edges":{},"nodes":{"a":{"k":1}}}"#.to_vec();
+        let file = encode_checkpoint(
+            &rest,
+            s.graph.nodes.iter(),
+            s.graph.edges.iter(),
+            Some(payload.clone()),
+            Some("pos 7 \u{e4}"),
+        )
+        .unwrap();
+        let limits = DecodeLimits::default();
+        let back = decode_checkpoint(&file, &limits).unwrap();
+        assert!(back.graph.nodes.iter().eq(s.graph.nodes.iter()));
+        assert!(back.graph.edges.iter().eq(s.graph.edges.iter()));
+        assert_eq!(back.payload, Some(payload));
+        assert_eq!(back.meta.as_deref(), Some("pos 7 \u{e4}"));
+        assert_eq!(claimed_checkpoint(&file, &limits).unwrap().nodes, 2);
+        // Without payload and meta the sections are absent; the same input is the same bytes.
+        let bare = |_: ()| {
+            encode_checkpoint(
+                &rest,
+                s.graph.nodes.iter(),
+                s.graph.edges.iter(),
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        assert_eq!(bare(()), bare(()));
+        let back = decode_checkpoint(&bare(()), &limits).unwrap();
+        assert!((back.payload.is_none(), back.meta.is_none()) == (true, true));
+        // Another kind is refused by name in both directions.
+        assert_eq!(
+            decode_checkpoint(&encode_graph(&s.graph).unwrap(), &limits)
+                .err()
+                .map(|e| e.kind.name()),
+            Some("badBinary")
+        );
+        assert_eq!(
+            decode_graph(&file, &limits).err().map(|e| e.kind.name()),
+            Some("badBinary")
+        );
+        assert!(decode_snapshot(&file, &limits).is_err());
     }
 
     #[test]

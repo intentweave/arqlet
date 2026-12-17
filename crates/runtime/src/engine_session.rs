@@ -209,6 +209,8 @@ struct Framed {
     decoded: Option<arqlet_model::binary::Decoded>,
     /// The graph file an `import` with `bytes: true` reads (ADR 0046 stage 2), already decoded.
     graph: Option<arqlet_model::Graph>,
+    /// The checkpoint file a `build` `resume` with `bytes: true` reads (#838), already decoded.
+    checkpoint: Option<arqlet_model::binary::Checkpoint>,
     out: Option<Vec<u8>>,
     /// Set while `export_stream` runs: an `export` with `format: "binary"` makes a writer (`writer`) instead of the file (`out`).
     stream: bool,
@@ -1340,9 +1342,23 @@ impl EngineSession {
         let imports = head["op"] == "import" && head["bytes"] == true;
         // Provisional (#913): a column batch of the build buffer is a frame beside its `append`.
         let appends = head["op"] == "build" && head["action"] == "append" && head["bytes"] == true;
-        if !bytes.is_empty() && !loads && !imports && !appends {
+        // Provisional (#838): a checkpoint file of an open build is the buffer of a `resume`.
+        let resumes = head["op"] == "build" && head["action"] == "resume" && head["bytes"] == true;
+        if !bytes.is_empty() && !loads && !imports && !appends && !resumes {
             return Err(json!({"ok": false, "error": "unexpectedBytes",
-                "reason": "only {\"op\": \"load\", \"bytes\": true}, {\"op\": \"import\", \"bytes\": true} and {\"op\": \"build\", \"action\": \"append\", \"bytes\": true} take a buffer"}));
+                "reason": "only {\"op\": \"load\", \"bytes\": true}, {\"op\": \"import\", \"bytes\": true}, {\"op\": \"build\", \"action\": \"append\", \"bytes\": true} and {\"op\": \"build\", \"action\": \"resume\", \"bytes\": true} take a buffer"}));
+        }
+        if resumes {
+            if bytes.is_empty() {
+                return Err(json!({"ok": false, "error": "badBinary",
+                    "reason": "build resume with bytes: true needs the checkpoint file"}));
+            }
+            self.framed.checkpoint = Some(self.read_file(
+                head,
+                bytes,
+                arqlet_model::binary::claimed_checkpoint,
+                arqlet_model::binary::decode_checkpoint,
+            )?);
         }
         if appends {
             if bytes.is_empty() {
@@ -1400,6 +1416,7 @@ impl EngineSession {
         self.framed.active = false;
         self.framed.decoded = None;
         self.framed.graph = None;
+        self.framed.checkpoint = None;
         Ok((answer, self.framed.out.take()))
     }
 
@@ -3514,6 +3531,59 @@ impl EngineSession {
                 }
                 build.append(v, frame)
             }
+            Some("checkpoint") => {
+                // Provisional (#838, ADR 0045 I7): the open buffer as a file beside the answer; the build stays open.
+                if !self.framed.active {
+                    return Err("build checkpoint answers bytes: make a framed call (run_framed, lw_session_run_framed, sessionRunFramed)".into());
+                }
+                let build = self.build.as_ref().ok_or("No build is open")?;
+                build.check_id(v)?;
+                let meta = match v.get("meta").filter(|m| !m.is_null()) {
+                    None => None,
+                    Some(m) => Some(
+                        m.as_str()
+                            .filter(|m| m.len() <= 4096)
+                            .ok_or("meta must be a text of at most 4096 bytes")?,
+                    ),
+                };
+                if crate::guard::stopped() {
+                    return Ok(crate::guard::cancelled_answer());
+                }
+                let file = build.checkpoint(meta)?;
+                let mut answer = build.open_answer();
+                answer["bytes"] = json!(true);
+                answer["size"] = json!(file.len());
+                self.framed.out = Some(file);
+                Ok(answer)
+            }
+            Some("resume") => {
+                // Provisional (#838, ADR 0045 I7): `begin` from a checkpoint file (`bytes: true`): the buffer holds what the file held.
+                if self.build.is_some() {
+                    return Err("A build is already open".into());
+                }
+                if self.batch.is_some() {
+                    return Err(
+                        "A batch is open: build resume is refused until it is committed or aborted"
+                            .into(),
+                    );
+                }
+                let file = self.framed.checkpoint.take().ok_or(
+                    "build resume needs the checkpoint file beside the request (a framed call with bytes: true)",
+                )?;
+                let meta = file.meta.clone();
+                let build = match crate::build::Build::resume(v, self.builds + 1, file)? {
+                    Ok(build) => build,
+                    Err(refusal) => return Ok(refusal),
+                };
+                self.builds += 1;
+                let mut answer = build.open_answer();
+                if let Some(meta) = meta {
+                    answer["build"]["meta"] = json!(meta);
+                }
+                answer["build"]["resumed"] = json!(true);
+                self.build = Some(build);
+                Ok(answer)
+            }
             Some("status") => {
                 let build = self.build.as_ref().ok_or("No build is open")?;
                 build.check_id(v)?;
@@ -3606,7 +3676,7 @@ impl EngineSession {
                 answer["build"] = build.sealed_answer(nodes, edges);
                 Ok(answer)
             }
-            _ => Err("build needs `action`: begin, append, seal or abort".into()),
+            _ => Err("build needs `action`: begin, append, seal, abort, status, limit, checkpoint or resume".into()),
         }
     }
 
