@@ -38,7 +38,7 @@ All 30 lines (also the 1 % and 10 % deltas, and 10 000 nodes with `now`) are in 
 **Reading.** Reload costs about the same whatever the delta (it reads the whole head); apply grows about linearly with the delta. At no
 size, delta or layout mode did reload come out cheaper: at two thirds of all rows, apply still costs 0.42 to 0.64 of reload. A crossover
 would lie beyond a delta as large as the whole graph, which is no delta. So the engine's cost does not give a crossover; the rule below is a
-conservative one, set where the measured advantage is still about a factor of two.
+conservative one, set where the measured advantage is still clear: at two thirds of the rows apply costs 0.42 to 0.64 of reload (reload is 1.6 to 2.4 times dearer), at half of them about 0.5.
 
 **Stated threshold (provisional).** A host applies a delta while it holds **fewer than half of the head's rows** (nodes plus edges); at or
 above that it reloads (`import`, or a `build` of the head), which is one pass, needs no base and carries no delta to keep consistent.

@@ -1393,7 +1393,7 @@ export interface Session {
      * Provisional (#838, ADR 0045 I5, S4): the cap on all open builds of the engine process together, in the portable model:
      * `processBytes` a whole number sets it, `null` removes it, none reads it; `held` is what the open builds hold now. An `append` that
      * would take the sum over it is refused `tooLarge` with `scope: 'process'`, `cap`, `held` and `wanted`, the build unchanged; a build
-     * gives its bytes back at `seal`, `abort` or when its session closes. The cap is a property of the process, not of the session.
+     * gives its bytes back at `seal`, `abort` or when its session closes. The cap is a property of the process, not of the session: any session of the process can set it (the process belongs to one host), and a restart of the process (the backend restarts on a message timeout) drops it, so the host sends `limit` again.
      */
     limit(init?: {processBytes?: number | null}): Promise<{ok: true; build: {processBytes: number | null; held: number}} | {ok: false; error?: string}>;
     /**
