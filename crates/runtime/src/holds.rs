@@ -30,7 +30,6 @@ struct Entry {
     key: Key,
     expires_ms: u64,
     revision: u64,
-    memo: crate::memory::WeightMemo,
 }
 
 #[derive(Default)]
@@ -155,7 +154,6 @@ impl Holds {
                 key,
                 expires_ms,
                 revision,
-                memo: Default::default(),
             },
         );
         (name, expires_ms)
@@ -201,7 +199,7 @@ impl Holds {
         let bytes = t
             .entries
             .values()
-            .map(|e| e.session.weight_beside(writer, &e.memo).total())
+            .map(|e| e.session.hold_bytes_beside(writer))
             .sum();
         (t.entries.len(), bytes)
     }
@@ -213,7 +211,7 @@ impl Holds {
             .iter()
             .map(|(name, e)| {
                 json!({"hold": name, "revision": e.revision,
-                    "bytes": e.session.weight_beside(writer, &e.memo).total(), "expiresMs": e.expires_ms})
+                    "bytes": e.session.hold_bytes_beside(writer), "expiresMs": e.expires_ms})
             })
             .collect()
     }

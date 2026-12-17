@@ -1306,15 +1306,12 @@ let heldDiffer = 0;
     await session.close();
     node.setRevisionBudget({count: 0});
   }
-  // `needBytes` of a refused hold counts the weight of the held revisions, an estimate by the sizes of Rust types, which differ between
-  // 64-bit and 32-bit targets (as `memory` does): it is left out of the comparison.
-  const bytesless = text => text.replace(/"needBytes":\d+/, '"needBytes":0');
   script.forEach((request, i) => {
     const tag = `${request.op} #${i}`;
-    if (bytesless(binary[i]) !== bytesless(answers[i])) { heldDiffer++; console.error(`held revisions: native command and WASM differ: ${tag}`); }
+    if (binary[i] !== answers[i]) { heldDiffer++; console.error(`held revisions: native command and WASM differ: ${tag}`); }
     // The module's store counts the revisions it keeps for reads beside the holds, so its `hold` answers (the numbers of an
     // over-budget one) are its own; everything else is the same bytes.
-    if (node && bytesless(viaNode[i]) !== bytesless(answers[i]) && request.op !== 'hold' && request.op !== 'holdBudget') { heldDiffer++; console.error(`held revisions: native Node module and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== answers[i] && request.op !== 'hold' && request.op !== 'holdBudget') { heldDiffer++; console.error(`held revisions: native Node module and WASM differ: ${tag}`); }
   });
   const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${heldDiffer ? 'DIFFERENT' : 'same     '} held revisions (${script.length} requests)${digest ? `  ${hash}` : ''}`);

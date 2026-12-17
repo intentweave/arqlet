@@ -1910,6 +1910,16 @@ impl EngineSession {
         self.query_cache.heap_bytes_unshared()
     }
 
+    /// Provisional (ADR 0057): what a held revision weighs beside `writer` in the portable model of `crate::cap` (`u64`, counts times
+    /// fixed sizes: the same on every platform, unlike the estimate by the sizes of Rust types): nothing while it shares the writer's
+    /// snapshot, else its snapshot's model. This is the weight a hold is charged.
+    pub(crate) fn hold_bytes_beside(&self, writer: &EngineSession) -> u64 {
+        if self.snapshot.address() == writer.snapshot.address() {
+            return 0;
+        }
+        self.snapshot.as_ref().map_or(0, crate::cap::snapshot_model)
+    }
+
     /// Provisional (ADR 0054, S0): what this (held) revision weighs that `published` does not share, by part: unshared chunks and
     /// tails, the flat form, the compact twin, and the rest (view, boxes, routes, content that moved on, what its readers built).
     /// Costs a pointer comparison per chunk once the revision has weighed its own chunks (`memo`).
@@ -3786,7 +3796,7 @@ impl EngineSession {
         let mut held = self.read_revision();
         // The held revision has no holds of its own: the table holding it would otherwise hold itself.
         held.holds = Default::default();
-        let weight = held.weight_beside(self, &Default::default()).total();
+        let weight = held.hold_bytes_beside(self);
         let key = self.publish_key();
         let (name, expires) = self.holds.add(std::sync::Arc::new(held), key, revision);
         Ok(
