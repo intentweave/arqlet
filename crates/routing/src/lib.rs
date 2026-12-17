@@ -2715,6 +2715,10 @@ fn repair_raw(
         .collect();
     let position = |id: &str| all.binary_search_by(|(other, _, _)| (*other).cmp(id)).ok();
     let spans = containment_spans(&info);
+    let rect_spans: Vec<Option<(usize, usize)>> = rects
+        .keys()
+        .map(|id| spans.get(id.as_str()).copied())
+        .collect();
     routes
         .iter()
         .map(|route| {
@@ -2727,17 +2731,30 @@ fn repair_raw(
             }
             // Most routes run into nothing: only the nodes whose grown box meets the route's box can be hit, so the obstacles of all
             // the others are built only for a route that does hit one (the grid search needs them all).
-            let allowed = |id: &String| {
-                !in_spans(&spans, edge, id)
-                    || id == &edge.source
-                    || edge.target.as_ref() == Some(id)
+            // `in_spans`, with the ends' spans looked up once per route and the span of each box once for all routes.
+            let ends: Vec<(&str, Option<(usize, usize)>)> =
+                [Some(edge.source.as_str()), edge.target.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .map(|end| (end, spans.get(end).copied()))
+                    .collect();
+            let allowed = |id: &str, span: Option<(usize, usize)>| {
+                !ends.iter().any(|&(end, inner)| {
+                    end == id
+                        || matches!(
+                            (span, inner),
+                            (Some(outer), Some(inner)) if outer.0 < inner.0 && inner.0 <= outer.1
+                        )
+                }) || id == edge.source
+                    || edge.target.as_deref() == Some(id)
             };
             let bounds = route_bounds(route);
             let grow = params.clearance.max(0.);
             let hit = rects
                 .iter()
+                .zip(&rect_spans)
                 // The box test first: it is cheap, and few boxes pass it.
-                .filter(|(id, r)| {
+                .filter(|((id, r), span)| {
                     !apart(
                         &bounds,
                         &[
@@ -2746,9 +2763,9 @@ fn repair_raw(
                             r.x + r.width + grow,
                             r.y + r.height + grow,
                         ],
-                    ) && allowed(id)
+                    ) && allowed(id, **span)
                 })
-                .any(|(id, r)| {
+                .any(|((id, r), _)| {
                     hits_outline(
                         route,
                         &obstacle_corners(
