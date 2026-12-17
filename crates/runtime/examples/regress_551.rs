@@ -303,7 +303,16 @@ fn main() {
         .ok()
         .and_then(|c| c.parse().ok())
         .unwrap_or(0);
-    let import = format!("{{\"op\":\"import\",\"graph\":{text},\"limit\":10000,\"options\":{{\"levelOfDetail\":{{\"depth\":0}},\"communities\":{comm}}},\"layout\":\"defer\",\"scene\":false}}");
+    // `LIMIT=N` sets the import limit (default 10,000); one at or above the node count makes an unbounded session (the chunked state
+    // of ADR 0053 slice 4 applies to it).
+    let limit = format!(
+        "\"limit\":{},",
+        std::env::var("LIMIT")
+            .ok()
+            .and_then(|l| l.parse::<usize>().ok())
+            .unwrap_or(10_000)
+    );
+    let import = format!("{{\"op\":\"import\",\"graph\":{text},{limit}\"options\":{{\"levelOfDetail\":{{\"depth\":0}},\"communities\":{comm}}},\"layout\":\"defer\",\"scene\":false}}");
     println!(
         "{}",
         json!({"measure": "environment", "writes": std::env::var("WRITES").unwrap_or_default(), "nodes": nodes, "edges": edges, "reps": reps, "load": load(), "counters": instructions().is_some()})
@@ -544,6 +553,61 @@ fn main() {
                 now(&mut s, format!("{{\"removeEdges\":[{}]}}", ids.join(",")));
             });
         }
+    }
+    // #550 item 3: a small write on a session whose source is chunked (a deferred write came before, no layout between): a `now` write
+    // of 10 labels, a `now` add of 10 nodes, and the layout that follows a deferred write.
+    if want("chunkreads") {
+        let mut id = 0usize;
+        let mut send = |s: &mut EngineSession, patch: &str, layout: &str| {
+            run(
+                s,
+                &format!(
+                    "{{\"op\":\"patch\",\"patch\":{patch},\"layout\":\"{layout}\",\"scene\":false}}"
+                ),
+            );
+        };
+        let mut add = |id: &mut usize| -> String {
+            *id += 1;
+            let nodes: Vec<String> = (0..10)
+                .map(|i| format!("{{\"id\":\"z{}_{i}\",\"kind\":\"fn\",\"label\":\"q\",\"parentId\":\"n{}\"}}", *id, (i * 37) % 50))
+                .collect();
+            format!("{{\"nodes\":[{}]}}", nodes.join(","))
+        };
+        measure_after("cr_change_10_now_after_defer", reps, |r, start| {
+            run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+            for _ in 0..6 {
+                let p = add(&mut id);
+                send(&mut s, &p, "defer");
+            }
+            start();
+            let c: Vec<String> = (0..10)
+                .map(|i| format!("{{\"id\":\"n{}\",\"label\":\"cr{r}_{i}\"}}", 700 + i * 13))
+                .collect();
+            send(
+                &mut s,
+                &format!("{{\"changeNodes\":[{}]}}", c.join(",")),
+                "now",
+            );
+        });
+        measure_after("cr_add_10_now_after_defer", reps, |_, start| {
+            run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+            for _ in 0..6 {
+                let p = add(&mut id);
+                send(&mut s, &p, "defer");
+            }
+            start();
+            let p = add(&mut id);
+            send(&mut s, &p, "now");
+        });
+        measure_after("cr_layout_after_defer", reps, |_, start| {
+            run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+            for _ in 0..6 {
+                let p = add(&mut id);
+                send(&mut s, &p, "defer");
+            }
+            start();
+            run(&mut s, "{\"op\":\"layout\",\"scene\":false}");
+        });
     }
     // #521, ADR 0053 slice 4: a stretch of W deferred writes of 10 nodes and the layout that follows (the whole cost of the stretch).
     if want("stretch") {

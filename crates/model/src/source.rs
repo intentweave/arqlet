@@ -260,6 +260,7 @@ impl<'de> Deserialize<'de> for SourceGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GraphIndex;
 
     fn graph(n: usize) -> Graph {
         let nodes: Vec<String> = (0..n)
@@ -358,5 +359,61 @@ mod tests {
         assert_eq!(source.to_graph().ports.len(), 1);
         let shared = SourceGraph::from_arc(std::sync::Arc::new(g));
         assert_eq!(serde_json::to_string(&shared.to_graph()).unwrap(), text);
+    }
+
+    /// (#550) The index taken over from before the writes equals the one made from the flat source: new entries behind the old ones,
+    /// a node moved under another, an edge re-ended, in chunks the writes touched and in chunks they left alone.
+    #[test]
+    fn an_index_taken_over_equals_the_one_of_the_flat_source() {
+        let mut g = graph(5000);
+        for i in 1..5000 {
+            g.nodes[i].parent_id = Some(format!("n{}", i / 2));
+        }
+        let before = Arc::new(g);
+        let index = GraphIndex::of_shared(before.clone());
+        let mut source = SourceGraph::from_arc(before);
+        let (node_marks, edge_marks) = (source.nodes().marks(), source.edges().marks());
+        let (_, nodes, edges) = source.parts_mut();
+        nodes.get_mut(10).unwrap().parent_id = Some("n4000".into());
+        nodes.get_mut(4500).unwrap().parent_id = None;
+        for k in 0..30 {
+            let mut node = nodes[0].clone();
+            node.id = format!("x{k}");
+            node.parent_id = Some(format!("n{}", k * 100));
+            nodes.push(node);
+        }
+        edges.get_mut(3000).unwrap().target = Some("x7".into());
+        let mut edge = edges[0].clone();
+        edge.id = "ex".into();
+        edge.source = "x3".into();
+        edge.target = Some("n1".into());
+        edges.push(edge);
+        let flat = source.flat().clone();
+        let (touched_nodes, touched_edges) = (
+            source.nodes().touched_chunks_since(&node_marks),
+            source.edges().touched_chunks_since(&edge_marks),
+        );
+        assert!(touched_nodes.iter().any(|t| !t) && touched_nodes.iter().any(|t| *t));
+        assert!(touched_edges.iter().any(|t| !t) && touched_edges.iter().any(|t| *t));
+        let taken = GraphIndex::extended(
+            &index,
+            flat.clone(),
+            &|i| {
+                touched_nodes
+                    .get(i / crate::chunked::NODE_CHUNK)
+                    .is_some_and(|t| !t)
+            },
+            &|i| {
+                touched_edges
+                    .get(i / crate::chunked::EDGE_CHUNK)
+                    .is_some_and(|t| !t)
+            },
+        )
+        .unwrap();
+        let whole = GraphIndex::of_shared(flat);
+        assert_eq!(taken.parent, whole.parent);
+        assert_eq!(taken.container, whole.container);
+        assert_eq!(taken.ends, whole.ends);
+        assert_eq!(taken.node.get("x7"), whole.node.get("x7"));
     }
 }

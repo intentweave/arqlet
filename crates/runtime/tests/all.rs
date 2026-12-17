@@ -99,6 +99,8 @@ mod elk;
 mod engine_choice;
 #[path = "estimate.rs"]
 mod estimate;
+#[path = "estimate_counts.rs"]
+mod estimate_counts;
 #[path = "evict_patch_path.rs"]
 mod evict_patch_path;
 #[path = "explicit_constraints.rs"]
@@ -229,6 +231,8 @@ mod overlay_scene;
 mod overview;
 #[path = "overview_355.rs"]
 mod overview_355;
+#[path = "overview_bounded_settle.rs"]
+mod overview_bounded_settle;
 #[path = "overview_boxes.rs"]
 mod overview_boxes;
 #[path = "overview_budget.rs"]
@@ -245,6 +249,8 @@ mod overview_cut;
 mod overview_digest;
 #[path = "overview_fill.rs"]
 mod overview_fill;
+#[path = "overview_from_record.rs"]
+mod overview_from_record;
 #[path = "overview_history.rs"]
 mod overview_history;
 #[path = "overview_index.rs"]
