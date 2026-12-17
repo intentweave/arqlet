@@ -213,6 +213,16 @@ pub enum Request {
         #[serde(flatten)]
         body: Map<String, Value>,
     },
+    /// Provisional (#930): what a resident session holds, part by part (`memory`); only `EngineSession::handle` runs it.
+    Memory {
+        #[serde(flatten)]
+        body: Map<String, Value>,
+    },
+    /// Provisional (#930): the session's whole snapshot (`export`); only `EngineSession::handle` and `handle_framed` run it.
+    Export {
+        #[serde(flatten)]
+        body: Map<String, Value>,
+    },
     /// A look into a collapsed container without opening it (read only, provisional).
     Peek {
         #[serde(flatten)]
@@ -368,6 +378,18 @@ pub struct Edit {
     pub expected_layout_version: u64,
 }
 
+impl Edit {
+    /// Provisional (#930): the edit of a request to a resident session (`EngineSession::handle`), which works on its own
+    /// snapshot: only the versions it expects travel, the snapshot is a placeholder the session never reads.
+    pub fn resident(expected_revision: u64, expected_layout_version: u64) -> Edit {
+        Edit {
+            snapshot: Box::new(crate::engine_session::empty_snapshot()),
+            expected_revision,
+            expected_layout_version,
+        }
+    }
+}
+
 /// What a `measure` reports: typed outlines, or plain sizes.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -418,6 +440,8 @@ pub enum Response {
     Metrics(Box<arqlet_scene::metrics::Metrics>),
     /// The JSON answer of an operation whose answer is not typed yet.
     Encoded(String),
+    /// Provisional (#930): the answer of a resident session as a JSON value; its text is written only by `to_json`.
+    Answer(Value),
 }
 
 impl Response {
@@ -435,6 +459,7 @@ impl Response {
             Response::Intent(i) => serde_json::json!({"ok": true, "intent": i}).to_string(),
             Response::Metrics(m) => serde_json::json!({"ok": true, "metrics": m}).to_string(),
             Response::Encoded(text) => text.clone(),
+            Response::Answer(value) => value.to_string(),
         }
     }
 }
@@ -1629,6 +1654,13 @@ fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) ->
         }
         Request::QueryWrite { body } => Response::Encoded(
             crate::query::write_response(&with_op("queryWrite", body)).to_string(),
+        ),
+        Request::Memory { .. } => Response::Error(
+            "memory needs a resident session (the content and the change log are kept by the session)"
+                .into(),
+        ),
+        Request::Export { .. } => Response::Error(
+            "export needs a resident session (the session keeps the snapshot)".into(),
         ),
         Request::Peek { body } => {
             Response::Encoded(crate::peek::peek_response(&with_op("peek", body)).to_string())

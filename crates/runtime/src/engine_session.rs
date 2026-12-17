@@ -1180,63 +1180,109 @@ impl EngineSession {
     /// session as it was.
     pub fn run_framed(&mut self, request: &str, bytes: &[u8]) -> (String, Option<Vec<u8>>) {
         let head: Value = serde_json::from_str(request).unwrap_or(Value::Null);
+        match self.framed_with(&head, bytes, |s| s.run(request)) {
+            Ok(answered) => answered,
+            Err(refusal) => (refusal.to_string(), None),
+        }
+    }
+
+    /// Provisional (#930): `run_framed` for a typed request (`handle`): the buffers are those of `run_framed`, the answer a
+    /// `Response`.
+    pub fn handle_framed(&mut self, request: Request, bytes: &[u8]) -> (Response, Option<Vec<u8>>) {
+        let v = self.typed_value(request);
+        // An import brings its graph beside the request: the checks see no graph file.
+        let head = if v["bytes"] == true && v["op"] == "import" {
+            json!({"op": "import"})
+        } else {
+            v.clone()
+        };
+        match self.framed_with(&head, bytes, |s| s.run_value(&v)) {
+            Ok((answer, out)) => (Response::Answer(answer), out),
+            Err(refusal) => (Response::Answer(refusal), None),
+        }
+    }
+
+    /// The checks and the buffers of a framed call; `go` runs the request. `head` is the request as the checks read it.
+    fn framed_with<R>(
+        &mut self,
+        head: &Value,
+        bytes: &[u8],
+        go: impl FnOnce(&mut Self) -> R,
+    ) -> Result<(R, Option<Vec<u8>>), Value> {
         let loads = head["op"] == "load" && head["bytes"] == true;
         let imports = head["op"] == "import" && head["bytes"] == true;
         if !bytes.is_empty() && !loads && !imports {
-            return (
-                json!({"ok": false, "error": "unexpectedBytes",
-                    "reason": "only {\"op\": \"load\", \"bytes\": true} and {\"op\": \"import\", \"bytes\": true} take a buffer"})
-                .to_string(),
-                None,
-            );
+            return Err(json!({"ok": false, "error": "unexpectedBytes",
+                "reason": "only {\"op\": \"load\", \"bytes\": true} and {\"op\": \"import\", \"bytes\": true} take a buffer"}));
         }
         if imports {
             if bytes.is_empty() {
-                return (
-                    json!({"ok": false, "error": "badBinary", "reason": "import with bytes: true needs the graph file"})
-                        .to_string(),
-                    None,
+                return Err(
+                    json!({"ok": false, "error": "badBinary", "reason": "import with bytes: true needs the graph file"}),
                 );
             }
             if head.get("graph").is_some() {
-                return (
-                    json!({"ok": false, "error": "badRequest",
-                        "reason": "import takes `graph` or `bytes: true`, not both"})
-                    .to_string(),
-                    None,
-                );
+                return Err(json!({"ok": false, "error": "badRequest",
+                    "reason": "import takes `graph` or `bytes: true`, not both"}));
             }
-            match self.read_file(&head, bytes, arqlet_model::binary::claimed_graph, |b, l| {
-                arqlet_model::binary::decode_graph(b, l)
-            }) {
-                Ok(graph) => self.framed.graph = Some(graph),
-                Err(refusal) => return (refusal.to_string(), None),
-            }
+            self.framed.graph = Some(self.read_file(
+                head,
+                bytes,
+                arqlet_model::binary::claimed_graph,
+                |b, l| arqlet_model::binary::decode_graph(b, l),
+            )?);
         }
         if loads {
             if bytes.is_empty() {
-                return (
-                    json!({"ok": false, "error": "badBinary", "reason": "load with bytes: true needs the snapshot file"})
-                        .to_string(),
-                    None,
+                return Err(
+                    json!({"ok": false, "error": "badBinary", "reason": "load with bytes: true needs the snapshot file"}),
                 );
             }
-            match self.read_file(
-                &head,
+            self.framed.decoded = Some(self.read_file(
+                head,
                 bytes,
                 arqlet_model::binary::claimed,
                 arqlet_model::binary::decode_snapshot,
-            ) {
-                Ok(decoded) => self.framed.decoded = Some(decoded),
-                Err(refusal) => return (refusal.to_string(), None),
-            }
+            )?);
         }
         self.framed.active = true;
-        let answer = self.run(request);
+        let answer = go(self);
         self.framed.active = false;
         self.framed.decoded = None;
         self.framed.graph = None;
-        (answer, self.framed.out.take())
+        Ok((answer, self.framed.out.take()))
+    }
+
+    /// Provisional (#930): one typed request on the session, answered as `run` answers the same request as JSON text, and
+    /// without writing or parsing JSON text: the graph of an `import` moves into the session as it is, and the other
+    /// requests reach the operations as values. `Edit::resident` gives the versions an edit expects (the session's own
+    /// snapshot is the one it works on; a snapshot in the request is dropped unread).
+    pub fn handle(&mut self, request: Request) -> Response {
+        let v = self.typed_value(request);
+        let answer = self.run_value(&v);
+        self.framed.graph = None;
+        Response::Answer(answer)
+    }
+
+    /// The request as the session's operations read it (an import has its graph put beside it, as a framed import has).
+    fn typed_value(&mut self, mut request: Request) -> Value {
+        if let Request::Import {
+            graph,
+            limit,
+            options,
+        } = request
+        {
+            self.framed.graph = Some(*graph);
+            let mut v = json!({"op": "import", "limit": limit, "bytes": true});
+            if let Some(options) = options {
+                v["options"] = options;
+            }
+            return v;
+        }
+        if let Some(snapshot) = request.snapshot_mut() {
+            *snapshot = empty_snapshot();
+        }
+        request.to_value()
     }
 
     /// The file of a framed `load` (a snapshot) or `import` (a graph), checked and decoded; `tooLarge` before the first column is

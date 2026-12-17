@@ -46,6 +46,24 @@
 //! assert!(answer.contains(r#""collapsedIds":["g"]"#));
 //! ```
 //!
+//! A Rust host sends the same requests to a resident session as values ([`Session::handle`], provisional, #930): the answer
+//! is what [`Session::run`] answers for the request as JSON, and no JSON text is written or parsed. A request on the
+//! session's own snapshot names only the versions it expects ([`protocol::Edit::resident`]).
+//!
+//! ```
+//! use arqlet::protocol::{Edit, Request};
+//! let graph = serde_json::from_str(r#"{"nodes": [
+//!   {"id": "g", "kind": "group", "label": "G", "parentId": null},
+//!   {"id": "a", "kind": "fn", "label": "A", "parentId": "g"}], "edges": []}"#).unwrap();
+//! let mut session = arqlet::Session::new();
+//! let imported = session.handle(Request::Import { graph: Box::new(graph), limit: 10, options: None });
+//! let answer: serde_json::Value = serde_json::from_str(&imported.to_json()).unwrap();
+//! assert_eq!(answer["ok"], true);
+//! let on = Edit::resident(answer["revision"].as_u64().unwrap(), answer["layoutVersion"].as_u64().unwrap());
+//! let toggled = session.handle(Request::Toggle { on, node_id: "g".into() });
+//! assert!(toggled.to_json().contains(r#""collapsedIds":["g"]"#));
+//! ```
+//!
 //! A host can prepare a large graph once (provisional): [`community_groups`] gives the groups and communities of the view
 //! as the `groups` option takes them, so later views need not compute communities again, and [`import`] lays out the
 //! first view (with `omitSource` through [`dispatch`], the snapshot leaves the source graph out).
