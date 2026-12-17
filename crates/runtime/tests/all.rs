@@ -44,6 +44,8 @@ mod deep_tree;
 mod import_order;
 #[path = "port_forwards.rs"]
 mod port_forwards;
+#[path = "record_stream.rs"]
+mod record_stream;
 
 #[path = "box_details.rs"]
 mod box_details;

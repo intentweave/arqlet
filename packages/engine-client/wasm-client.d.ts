@@ -32,6 +32,19 @@ export type Run = ((request: EngineRequest) => EngineResponse) & {
     close(): void;
     /** Provisional (ADR 0046, stage 1): `run` with bytes beside the request and the answer (`{op: 'export', format: 'binary'}` answers the snapshot file in `bytes`, a copy; `{op: 'load', bytes: true}` reads one from `bytes`; #826: `load` answers the whole scene unless the request says `scene: false`, which leaves it out and answers the state only). Stage 2: `{op: 'export', format: 'binary', graph}` (`graph` an object, or `true` for the session's source graph) answers a graph file, `{op: 'import', bytes: true, limit}` reads one from `bytes` instead of `graph`. */
     runFramed?(request: EngineRequest, bytes?: Uint8Array): {answer: EngineResponse; bytes?: Uint8Array};
+    /**
+     * Provisional (#911): `{op: 'export', format: 'binary'}` with the snapshot file as chunks, without a buffer of the whole file in
+     * the module: `chunks` gives copies of at most `chunkBytes` (default 1 MiB) whose concatenation is the file `runFramed` answers,
+     * byte for byte. The engine holds one section of the record at a time and a copy of the session's snapshot as it was (shared
+     * graphs, not copied). Without a file to read (a refusal) only `answer`. `close()` ends an export that is not read to its end.
+     */
+    exportChunks?(request: EngineRequest, init?: {chunkBytes?: number}): {answer: EngineResponse; size?: number; chunks?: Iterable<Uint8Array>; close?(): void};
+    /**
+     * Provisional (#911): `{op: 'load', bytes: true}` with the file fed in chunks. `feed` copies a chunk into the module in pieces of at
+     * most 1 MiB and answers `{ok: true}` or the refusal (`badBinary`, `unsupportedFormat`, `engineMismatch`, `tooLarge`; as soon as
+     * the file shows it, before its body is read); a refused load is closed and the session is as it was. `finish` answers the load.
+     */
+    loadChunks?(request: EngineRequest): {feed(chunk: Uint8Array): EngineResponse; finish(): EngineResponse; abort(): void};
     /** Provisional (step 4): the scene as columns; the numbers are views into the module's memory, valid until the next request. */
     columns?(): import('./columns.js').SceneColumns;
     /** Provisional (step 4): an `overview` request answered with typed arrays (those of `containerStats` inside it);

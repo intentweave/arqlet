@@ -46,7 +46,9 @@ CHANGELOG entry.
 - The rule for a host: keep the graph (or its source), not the snapshot, as the thing of record. After an engine upgrade
   import again. A stored snapshot used as a warm start (`createSnapshotRecord`, `load`) is checked by the source cache,
   which imports the graph instead and counts the reason (`rejected.engineVersion`); redo the precompute with each deploy
-  ([guide](integration-guide.md), *Warm start from a stored snapshot*).
+  ([guide](integration-guide.md), *Warm start from a stored snapshot*). The binary record (ADR 0046) follows the same rule: a record
+  made by the crate loads in `@arqlet/node` of the same engine version, and another version is refused as `engineMismatch`, a newer
+  format as `unsupportedFormat` (`docs/releasing.md`, *The binary record between the crate and `@arqlet/node`*).
 - A lean snapshot (`omitSource`) is valid only with the graph it was made from: the engine checks the graph against the
   snapshot's `sourceDigest` and refuses a mismatch.
 - A change of the engine version does not by itself change a default layout: each release states whether the reference
