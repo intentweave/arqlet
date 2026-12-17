@@ -208,3 +208,29 @@ test('an overview on a session loaded from a binary file needs no graph and answ
   assert.ok(JSON.parse(fromFile).ok, fromFile.slice(0, 200));
   assert.equal(fromFile, reference);
 });
+
+test('a source opened from a binary record with lenses answers as one opened from the graph, and refuses a lean record (#905)', {skip}, async () => {
+  const graph = graphOf(12);
+  const lenses = {by: {groups: Object.fromEntries(graph.nodes.filter(n => n.parentId).map((n, i) => [n.id, [`g${i % 4}`]]))}};
+  const writer = engine.openSession();
+  assert.ok(writer.run({op: 'import', graph, limit: 1000, scene: false}).ok);
+  const file = writer.runFramed({op: 'export', format: 'binary'}).bytes;
+  const lean = writer.runFramed({op: 'export', format: 'binary', omitSource: true}).bytes;
+  writer.close();
+  const answersOf = source => {
+    const view = source.openView({lens: 'by'});
+    return JSON.stringify({info: source.info, opened: view.opened, overview: view.overview({options: {communities: 0}}), plain: source.openView({limit: 20}).opened});
+  };
+  const fromGraph = engine.openSource(graph, {lenses});
+  const fromRecord = engine.openSource(null, {lenses, record: file});
+  assert.equal(answersOf(fromRecord), answersOf(fromGraph));
+  assert.ok(JSON.parse(answersOf(fromRecord)).overview.ok);
+  const fromBuffer = engine.openSource(null, {lenses, record: file.slice().buffer});
+  assert.equal(answersOf(fromBuffer), answersOf(fromGraph));
+  fromBuffer.close();
+  assert.throws(() => engine.openSource(null, {record: 'bytes'}), /Uint8Array or an ArrayBuffer/);
+  assert.throws(() => engine.openSource(null, {record: lean}), /sourceDigest/);
+  assert.throws(() => engine.openSource(graph, {record: file}), /not both/);
+  fromGraph.close();
+  fromRecord.close();
+});

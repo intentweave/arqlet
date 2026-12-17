@@ -732,6 +732,13 @@ pins?: { [key in string]: Point },
  */
 focusSet?: Array<string>,
 /**
+ * Provisional (#919): on an import, the host's order of the nodes, best first. The view keeps the first `limit` ids of the
+ * list that are nodes of the graph (a repeated id counts once; an id that is no node is refused); the nodes the list does
+ * not name follow in the engine's order when the list is shorter than the limit. A request input only: never written to a
+ * snapshot. Empty (the default): the engine's order.
+ */
+importOrder?: Array<string>,
+/**
  * Provisional (#843), derived from `focus_set` by the runtime and kept apart from `pins`: the places of the set's members.
  * The layout reads them as pins where the host has not pinned the member (a host pin wins); clearing or shrinking the set
  * removes them, and `pins` stay as the host wrote them. Omitted when empty.
