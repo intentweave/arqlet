@@ -383,6 +383,11 @@ export interface ImportCountsEstimate {
   };
 }
 
+/** Provisional (#886): the ids of one kind of item that were added, changed and removed since a revision. */
+export interface ChangeMarkIds {added: string[]; changed: string[]; removed: string[]}
+/** Provisional (#886): the marks of `changesSince(sequence, {marks: true})`. */
+export interface ChangeMarks {nodes: ChangeMarkIds; edges: ChangeMarkIds}
+
 /** Provisional (ADR 0023, R2): one change group: a patch of the structure, a payload of the content, or both. */
 export interface ChangeGroup {
   patch?: GraphPatch;
@@ -1378,13 +1383,28 @@ export interface Session {
      * taken once (`build.duplicate`), a later one is refused (`sequenceGap`), a batch over the budget too (`tooLarge`, `scope: 'build'`).
      * Edge ends and parents may arrive in a later batch; an edge with no target is left out at the seal, as `import` does.
      */
-    append(batch: BuildBatch): Promise<BuildAnswer | {ok: false; error: string; expected?: number; got?: number; cap?: number; held?: number; wanted?: number; bytes?: number; scope?: 'build'}>;
+    append(batch: BuildBatch): Promise<BuildAnswer | BuildRefusal>;
+    /**
+     * Provisional (#913): `append` of a batch as the columns of the column contract (`ColumnBatch`, docs/integration-guide.md): a
+     * full reload is `begin`, a few of these, `seal`, one pass over the rows. With a framed call (WASM, native) the columns travel as one
+     * binary frame (`encodeColumnBatch`), with none (the backend over HTTP) as JSON; the answer and the sealed session are the same.
+     * Refused by name: a column of the wrong length (`Column length mismatch`), a damaged frame (`badBinary`). A duplicate id across
+     * batches is refused at the seal, as `import` refuses it.
+     */
+    appendColumns(batch: Omit<BuildBatch, 'nodes' | 'edges' | 'columns'> & {columns: ColumnBatch}): Promise<BuildAnswer | BuildRefusal>;
     /** Checks the whole graph, makes the first revision and closes the buffer; a seal that is refused (for its request or for the graph) leaves the buffer open and the session as it was; only `abort` clears it. */
     seal(init: {limit: number; options?: Record<string, unknown>; layout?: 'defer' | 'now'; scene?: boolean}): Promise<SessionResult & {build?: {sealed: true; batches: number; nodes: number; edges: number; bytes: number}}>;
     abort(): Promise<{ok: true; build: {aborted: true; batches: number; nodes: number; edges: number}} | {ok: false; error?: string}>;
   };
   /** Provisional (ADR 0023, R2): the change groups after `sequence`, or `resync` when the log no longer has them. */
   changesSince(sequence: number): Promise<{ok: true; sequence: number; changes?: Array<ChangeGroup & {sequence: number}>; resync?: true} | {ok: false; error?: string}>;
+  /**
+   * Provisional (#886): what changed since the revision `sequence`, as marks: the nodes and edges added, changed and removed, by
+   * id, sorted bytewise, netted over the writes (added then removed is nothing). A removed item is listed by id only (its last
+   * geometry is in the scene the host drew before, `sceneDiff` names it the same way). A revision the log no longer holds, or
+   * does not have, is refused with its number (`revision`), never answered from a newer one.
+   */
+  changesSince(sequence: number, options: {marks: true}): Promise<{ok: true; sequence: number; since: number; marks: ChangeMarks} | {ok: false; revision?: number; error?: string}>;
   /**
    * Provisional (ADR 0023, R7): moves a resident session to another engine (a new worker) so that the old one can be
    * ended and its memory comes back; the view, the content and the change log's number move with it.
@@ -1867,10 +1887,40 @@ export interface QueryProgress {
 }
 
 
+/**
+ * Provisional (#913): THE column contract, the columns of `arqlet_model::GraphColumns` (camelCase here, snake_case in Rust). Every
+ * node column has one entry per node (`nodeIds`), every edge column one per edge (`edgeIds`); a missing column is empty, so a batch
+ * of nodes alone leaves the edge columns out. `nodeParents` is null for a node at the top level, `edgeTargets` null for an unresolved
+ * edge (left out at the seal, as `import` leaves it out), `edgeWeights` null (or the whole column left out) for no weight.
+ */
+export interface ColumnBatch {
+  nodeIds?: string[];
+  nodeKinds?: string[];
+  nodeLabels?: string[];
+  nodeParents?: Array<string | null>;
+  edgeIds?: string[];
+  edgeKinds?: string[];
+  edgeSources?: string[];
+  edgeTargets?: Array<string | null>;
+  edgeWeights?: Array<number | null>;
+}
+
+/** Provisional (#913): the binary frame of a column batch (little-endian `u32` columns and one string table), the body of a framed `build` `append` with `bytes: true`. Throws for a column of the wrong length or an entry of the wrong type. */
+export function encodeColumnBatch(columns: ColumnBatch): Uint8Array;
+
+/** Provisional (#588): what a refused `build` `append` answers. */
+export type BuildRefusal = {ok: false; error: string; expected?: number; got?: number; cap?: number; held?: number; wanted?: number; bytes?: number; scope?: 'build'};
+
 /** Provisional (#588): one batch of the build buffer. */
 export interface BuildBatch {
   seq: number;
   buildId?: number;
+  /** Provisional (#913): the nodes and edges as columns (the column contract), as JSON; `build.appendColumns` sends them as a frame. */
+  columns?: ColumnBatch;
+  /** Provisional (#913): port rows (as the `ports` of a graph), sorted by id at the seal. */
+  ports?: Array<Record<string, unknown>>;
+  /** Provisional (#913): edge-port rows (as the `edgePorts` of a graph), sorted by edge id at the seal. */
+  edgePorts?: Array<Record<string, unknown>>;
   nodes?: Array<{id: string; kind: string; label: string; parentId: string | null; shape?: string}>;
   edges?: Array<{id: string; kind: string; source: string; target: string | null; weight?: number}>;
   /** Properties by entity id; a later batch's value of a key wins. */

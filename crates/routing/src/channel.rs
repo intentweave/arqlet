@@ -171,6 +171,13 @@ pub struct SearchCounters {
     pub organic_auto_stress: usize,
     /// Whether the repair of a layout spent its whole scan budget (`organicFallback`). Provisional.
     pub repair_exhausted: bool,
+    /// Provisional (#884): the scans the repairs of the layout made, and whether the `workBudget` cut them.
+    pub repair_scans: u64,
+    pub repair_capped: bool,
+    /// Provisional (#884): the work units of the octilinear refinements of the layout, and whether the `layoutWorkBudget`
+    /// stopped one.
+    pub refine_units: u64,
+    pub refine_capped: bool,
     /// Cumulative time in geometric repair.
     pub repair_nanos: u64,
     /// Cumulative time resolving ports, including calls made during repair.
@@ -238,6 +245,17 @@ impl SearchCounters {
         self.expansions
             .saturating_add(self.legacy_grid_pops)
             .saturating_add(self.legacy_candidates)
+    }
+
+    /// Provisional (#884): adds the work another run spent (its router steps, repair scans and refinement units, and whether
+    /// the budget stopped it), for a budget that counts a layout's runs as one.
+    pub fn absorb_budget_work(&mut self, other: &SearchCounters) {
+        self.expansions = self.expansions.saturating_add(other.router_steps());
+        self.construction.add(&other.construction);
+        self.repair_scans = self.repair_scans.saturating_add(other.repair_scans);
+        self.repair_capped |= other.repair_capped;
+        self.refine_units = self.refine_units.saturating_add(other.refine_units);
+        self.refine_capped |= other.refine_capped;
     }
 
     /// Whether the router's steps passed `step_limit` (never when none is set).

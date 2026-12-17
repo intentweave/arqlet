@@ -122,8 +122,8 @@ export interface OpenSourceOptions {
 }
 
 /** Provisional (ADR 0034): a lens, as an `overview` takes it: how to group and show the model (the generated contract type). */
-import type {EdgeDetails, FindMatch, LensDefinition, NeighbourhoodAnswer, NodeDetails} from '@arqlet/contracts';
-export type {LensDefinition};
+import type {EdgeDetails, FindMatch, LensDefinition, LensParentsDelta, NeighbourhoodAnswer, NodeDetails} from '@arqlet/contracts';
+export type {LensDefinition, LensParentsDelta};
 
 /** Provisional (#430): `openView` for a lens: a view whose drawing is the overview of a registered lens, on the source's graph. */
 export interface OpenLensViewOptions {
@@ -515,8 +515,12 @@ export interface EngineSource<M extends CallMode = 'sync'> {
    * definition here; one of an older revision is restored behind the source and catches up like any view.
    */
   openView(options: OpenLensViewOptions | OpenLensSnapshot): Answer<M, EngineView<M>>;
-  /** Provisional (#430): registers lenses (`{name: definition | null}`; null removes). Checked, changes no revision; open views keep the lens they were opened with. */
-  setLenses(lenses: Record<string, LensDefinition | null>): Answer<M, {ok: boolean; lenses?: Record<string, string>; sourceRevision?: number; error?: string}>;
+  /**
+   * Provisional (#430): registers lenses (`{name: definition | null}`; null removes). Checked, changes no revision; open views keep the lens they were opened with
+   * (open the lens again to follow). Provisional (#909): an entry `{parentsDelta}` changes the parent rows of a registered lens defined by `parents` (#908) and
+   * keeps the rest; the result is checked as a whole, and a refused entry changes nothing.
+   */
+  setLenses(lenses: Record<string, LensDefinition | {parentsDelta: LensParentsDelta} | null>): Answer<M, {ok: boolean; lenses?: Record<string, string>; sourceRevision?: number; error?: string}>;
   /** Provisional (#430): the snapshot of all lens views of the source, `snapshot.source.graph` with `full: true`. */
   exportLenses(options?: {full?: boolean; derived?: DerivedExportOptions}): Answer<M, {ok: boolean; snapshot?: LensSet; views?: number[]; error?: string; view?: number; derivedExport?: DerivedExportReport}>;
   /**

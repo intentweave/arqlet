@@ -968,6 +968,30 @@ impl Content {
         Some(out)
     }
 
+    /// Provisional (#886): the ids whose properties `change` takes (`clear`: every row; `dropKeys`: the rows that hold one of the keys),
+    /// as (nodes, edges), asked before it is applied. Empty for a change without them.
+    pub fn taken_by(&self, change: &Value) -> (Vec<String>, Vec<String>) {
+        let own = |ids: Vec<&str>| ids.into_iter().map(str::to_string).collect::<Vec<_>>();
+        if change.get("clear").and_then(Value::as_bool) == Some(true) {
+            return (
+                own(self
+                    .nodes
+                    .ids_with_keys(&self.nodes.keys().collect::<Vec<_>>())),
+                own(self
+                    .edges
+                    .ids_with_keys(&self.edges.keys().collect::<Vec<_>>())),
+            );
+        }
+        let Some(keys) = change.get("dropKeys").and_then(Value::as_array) else {
+            return Default::default();
+        };
+        let keys: Vec<&str> = keys.iter().filter_map(Value::as_str).collect();
+        (
+            own(self.nodes.ids_with_keys(&keys)),
+            own(self.edges.ids_with_keys(&keys)),
+        )
+    }
+
     /// Looks at a request before anything is changed. Refuses what `run` would refuse, in its order, as far as the state does
     /// not matter.
     fn check(&self, v: &Value) -> Result<Check, String> {

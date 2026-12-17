@@ -25,6 +25,7 @@ import {join} from 'node:path';
 import {createEngine} from '../packages/engine-client/wasm-client.js';
 import {loadNativeEngine} from '../packages/node/index.js';
 import {reachOracle} from '../examples/e2e-store/oracle.mjs';
+import {encodeColumnBatch} from '../packages/engine-client/session.js';
 
 // Every child process gets a timeout (a hung native process once blocked a CI step for 35 minutes, #643): on expiry the
 // last printed line (the case before the hanging one) and the request's start are reported, and the run exits 1.
@@ -157,6 +158,9 @@ const requests = [
   ['import cloud-architecture', {op: 'import', graph: graph('benchmarks/datasets/cloud-architecture.json'), limit: 100}],
   ['import organic-25', {op: 'import', graph: graph('benchmarks/datasets/organic-25.json'), limit: 200}],
   ['import organic-100', {op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200}],
+  // A work budget (#884): refused in the repair (the scans it took are in the answer), and a budget that is met.
+  ['import organic-advisor-200, layoutWorkBudget refused in repair', {op: 'import', graph: graph('examples/fixtures/organic-advisor-200.json'), limit: 200, scene: false, options: {layoutWorkBudget: 1000}}],
+  ['import organic-advisor-200, layoutWorkBudget met', {op: 'import', graph: graph('examples/fixtures/organic-advisor-200.json'), limit: 200, scene: false, options: {layoutWorkBudget: 1000000}}],
   ['import tree-100', {op: 'import', graph: graph('benchmarks/datasets/tree-100.json'), limit: 200}],
   ['import mixed-layouts', {op: 'import', graph: graph('benchmarks/datasets/mixed-layouts.json'), limit: 200}],
   // separateContainers (ADR 0038, provisional): every container on its own, every edge on its own and bundled.
@@ -889,6 +893,14 @@ requests.push(
     groups: Object.fromEntries(Object.entries(identified).map(([id, path], i) => [id, i % 3 === 0 ? [path, ['shared']] : path]))}, shownBy: true}],
   ['overview in the containment mode', {op: 'overview', graph: large, options: {containment: {split: 40}}, nodeBudget: 40}],
 );
+// Lens parent rows (#908): host containers that are not nodes of the graph.
+const flat = {...large, nodes: large.nodes.map(n => ({...n, parentId: null}))};
+const hostContainers = [['hostA', null, 'Host A'], ['hostB', null, 'Host B'], ['hostA1', 'hostA', 'Host A one']];
+const hostRows = {nodes: flat.nodes.map((n, i) => [n.id, i % 7 === 0 ? null : ['hostA1', 'hostA', 'hostB'][i % 3]]), containers: hostContainers};
+requests.push(
+  ['overview with a lens of parent rows', {op: 'overview', graph: flat, options: {communities: 0}, lenses: {rows: {parents: hostRows}}, lens: 'rows', shownBy: true}],
+  ['overview with a lens of parent rows beside parentId', {op: 'overview', graph: large, options: {communities: 0}, lenses: {rows: {parents: hostRows}}, lens: 'rows'}],
+);
 // Lenses (#356, ADR 0034): a request that registers two and shows one.
 requests.push(
   ['overview with a lens', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified: {groups: identified}, chained: {groups: chained, options: {compressGroups: true}}}, lens: 'identified', shownBy: true}],
@@ -995,6 +1007,10 @@ if (node) {
       edges: [...mixed.edges, {id: 'revision-edge', kind: 'added', source: 'revision-added', target: mixed.nodes[0].id}]},
       payload: {nodes: {[mixed.nodes[0].id]: {tag: 'x', extra: 1}}}, apply: true},
     {op: 'changesSince', sequence: 0},
+    // #886: the marks since the second import (revision 1: it cleared the log, so 0 is no longer held; one node and one edge
+    // added, properties changed), and a revision the log does not have.
+    {op: 'changesSince', sequence: 1, marks: true},
+    refusal({op: 'changesSince', sequence: 987654, marks: true}),
     // #592: the rows with content hashes (the hash is the same on every platform), a page, its cursor refused after a write,
     // and the rows that differ from a base of one wrong hash and one row the session lacks.
     {op: 'exportRows', limit: 7},
@@ -1104,6 +1120,7 @@ let batchDiffer = 0;
     {op: 'details', nodeId: first.id, scene: false},
     {op: 'details', nodeId: 'batch-1', scene: false},
     {op: 'changesSince', sequence: 0},
+    {op: 'changesSince', sequence: 0, marks: true},
     {op: 'export'},
     {op: 'scene'},
   ];
@@ -2717,6 +2734,59 @@ let graphFileDiffer = 0;
     again.close();
   }
 }
+// Column batches of the build buffer (#913, provisional): the batches as JSON columns (the same answer texts in WASM, in the native
+// `layout-command --sessions` and, with --node, in the native Node module) and as binary frames (WASM and, with --node, the native
+// Node module) seal to what `import` of the same graph (sorted by id) answers and exports.
+let columnsDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const byId = (a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id));
+  const sorted = {nodes: [...base.nodes].sort(byId), edges: [...base.edges].sort(byId)};
+  const oracle = run.openSession();
+  const imported = oracle.run({op: 'import', graph: sorted, limit: 400, scene: false});
+  const exported = JSON.stringify(oracle.run({op: 'export'}));
+  const columnsOf = (nodes, edges) => ({nodeIds: nodes.map(n => n.id), nodeKinds: nodes.map(n => n.kind), nodeLabels: nodes.map(n => n.label ?? ''),
+    nodeParents: nodes.map(n => n.parentId ?? null), edgeIds: edges.map(e => e.id), edgeKinds: edges.map(e => e.kind), edgeSources: edges.map(e => e.source),
+    edgeTargets: edges.map(e => e.target ?? null), edgeWeights: edges.map(e => e.weight ?? null)});
+  const size = 8;
+  const batches = [];
+  for (let at = 0; at < Math.max(base.nodes.length, base.edges.length); at += size) batches.push(columnsOf(base.nodes.slice(at, at + size), base.edges.slice(at, at + size)));
+  const tail = [{op: 'build', action: 'seal', buildId: 1, limit: 400, scene: false}, {op: 'export'}];
+  const json = [{op: 'build', action: 'begin'}, ...batches.map((columns, seq) => ({op: 'build', action: 'append', buildId: 1, seq, columns})), ...tail];
+  const handle = wasmText.open();
+  const wasmAnswers = json.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...json.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  let verdict = '';
+  const sealed = JSON.parse(wasmAnswers[wasmAnswers.length - 2]);
+  const {build, ...rest} = sealed;
+  if (!sealed.ok || build?.sealed !== true || JSON.stringify(rest) !== JSON.stringify(imported)) verdict += ' (WASM: the JSON columns do not seal to the import)';
+  if (JSON.stringify(JSON.parse(wasmAnswers[wasmAnswers.length - 1])) !== exported) verdict += ' (WASM: the export differs from the import)';
+  if (binary.join('\n') !== wasmAnswers.join('\n')) verdict += ' (native command and WASM answer differently)';
+  const framed = async (open, call) => {
+    const answers = [await open.begin()];
+    for (const [seq, columns] of batches.entries()) answers.push((await call({op: 'build', action: 'append', buildId: 1, seq, bytes: true}, encodeColumnBatch(columns))).answer);
+    answers.push((await call(tail[0])).answer, (await call(tail[1])).answer);
+    return answers.map(a => JSON.stringify(a));
+  };
+  const wasmFrames = run.openSession();
+  const viaFrames = await framed({begin: async () => wasmFrames.run({op: 'build', action: 'begin'})}, async (request, bytes) => ({answer: wasmFrames.runFramed(request, bytes).answer}));
+  if (JSON.stringify(JSON.parse(viaFrames[viaFrames.length - 1])) !== exported) verdict += ' (WASM: the frames do not seal to the import)';
+  if (viaFrames[viaFrames.length - 2] !== JSON.stringify(sealed)) verdict += ' (WASM: frames and JSON columns seal to different answers)';
+  if (node) {
+    const session = await node.openSession();
+    const viaNode = await framed({begin: () => session.run({op: 'build', action: 'begin'})}, (request, bytes) => session.framed(request, bytes));
+    if (viaNode.join('\n') !== viaFrames.join('\n')) verdict += ' (native Node module and WASM answer the frames differently)';
+    await session.close();
+  }
+  if (verdict) { columnsDiffer++; console.error(`build columns:${verdict}`); }
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} build column batches (${batches.length} batches)${digest ? `  ${hash}` : ''}`);
+  oracle.close();
+  wasmFrames.close();
+}
 // A source opened from a binary snapshot record (#905, provisional): with lenses, the answers of its views are the bytes of those of a
 // source opened from the graph, in WASM and, with --node, in the native Node module; a lean record is refused in both.
 let recordSourceDiffer = 0;
@@ -2780,4 +2850,4 @@ let lensStateDiffer = 0;
   console.log(`${verdict ? 'DIFFERENT' : 'same     '} lens state in a binary record`);
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || lensStateDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer ? 1 : 0);

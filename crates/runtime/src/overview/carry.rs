@@ -67,12 +67,14 @@ fn carry_base(base: Arc<Base>, graph: &Arc<Graph>, patches: &[GraphPatch]) -> Op
             base,
             tail,
             resolved,
+            ..
         }) if tail.is_empty() => (base, resolved),
         Err(shared) => match &*shared {
             Grouped::Shared {
                 base,
                 tail,
                 resolved,
+                ..
             } if tail.is_empty() => (base.clone(), resolved.clone()),
             _ => return None,
         },
@@ -178,6 +180,7 @@ fn carry_base(base: Arc<Base>, graph: &Arc<Graph>, patches: &[GraphPatch]) -> Op
             base: graph.clone(),
             tail: Vec::new(),
             resolved,
+            parents: None,
         }),
         h: Arc::new(h),
         given: n,

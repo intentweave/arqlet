@@ -908,6 +908,15 @@ session's change log (provisional, ADR 0023 step R2). `session.change({patch, pa
 or nothing; `session.changesSince(n)` answers the groups after `n` (or `resync` when they are gone), so a second session
 that holds the snapshot at `n` can apply them and arrive at the same state, byte for byte.
 
+For a changes-only view, `session.changesSince(n, {marks: true})` (provisional, #886) answers `marks: {nodes, edges}`, each
+with `added`, `changed` and `removed` ids since revision `n`, sorted and netted (added then removed is nothing). Badge them,
+filter the scene to them, or draw `removed` as ghosts from the scene you drew at `n` (the answer lists ids, not geometry). A
+revision the log no longer holds is refused with its number (`revision`); take a new baseline. Ask for marks once at the baseline (the first request arms what removals record: later writes that remove nodes cost one pass over the graph); a range holding a removal made before that is refused by name. A view over a shared source
+answers the same marks for its source. A `clear` or `dropKeys` of the content marks the rows whose properties it took;
+`loaded` and `evict` (what the session holds of content you keep) mark nothing. What writes take along is kept apart from the
+change log's budget, so marks never make the plain `changesSince` resync; one too large is refused for marks only, by name. Arming
+stays with the session across a `load`; a new session starts unarmed.
+
 #### Many edits as one change: the batch writer (provisional, #497)
 
 `session.batch.begin()`, `.write({patch, payload})` (as often as needed), `.commit()` or `.abort()` collect edits and apply their
@@ -953,6 +962,67 @@ Rules:
 - The graph after the diff equals the revision as a set of nodes and edges; the lists keep the earlier order and append
   the additions. Edges without a target are left out and counted (`omittedUnresolvedEdges`), as an import leaves them out.
 - Cost at 100k to 1M nodes against reloading: `benchmarks/results/graph-diff-20261129.md`.
+
+### A full reload as a bulk import: the column contract (provisional, #913)
+
+A full reload (a new configuration, a moved module) makes the delta the whole revision. Instead of one array or JSON text of the
+whole source, the writer sends the rows in large batches through the build buffer (ADR 0045) and pays one pass over them:
+
+```js
+await session.build.begin();                                   // optional {budget: {bytes}}
+for (let seq = 0, at = 0; at < total; seq++, at += 50_000) {
+  await session.build.appendColumns({seq, columns: columnsOf(rows.slice(at, at + 50_000))});
+}
+await session.build.seal({limit: 5000});                       // the first revision, as import of the whole graph makes it
+```
+
+**The column contract** is the one shape every host (TypeScript, Python, Rust) writes and the engine reads. It is the
+`arqlet_model::GraphColumns` of the Rust API (`Graph::from_columns`, #929), by the same names (camelCase on the wire,
+snake_case in Rust):
+
+| Column | Rust field | One entry per | Entry |
+| --- | --- | --- | --- |
+| `nodeIds` | `node_ids` | node | the id (a non-empty string; unique across all batches) |
+| `nodeKinds` | `node_kinds` | node | the kind |
+| `nodeLabels` | `node_labels` | node | the label (may be empty) |
+| `nodeParents` | `node_parents` | node | the parent's id, `null` at the top level; the parent may arrive in a later batch |
+| `edgeIds` | `edge_ids` | edge | the id (unique across all batches) |
+| `edgeKinds` | `edge_kinds` | edge | the kind |
+| `edgeSources` | `edge_sources` | edge | the id of the source node |
+| `edgeTargets` | `edge_targets` | edge | the id of the target node, `null` for an unresolved edge |
+| `edgeWeights` | `edge_weights` | edge | a whole number below 2^32 - 1 (4294967295 means none in a frame, so every form refuses it), `null` for no weight; the column may be left out |
+
+- Ports and edge ports are few and travel as the rows they are in a graph: `ports` and `edgePorts` beside `columns` in the batch.
+  Every other field of a graph (directions, routing, buses, memberships) is its default; the payload (`payload`) is as for
+  `build.append`.
+- A missing column is empty, so a batch of nodes alone leaves the edge columns out. Every other column must have as many entries as
+  its ids: a column of another length is refused as `Column length mismatch: column nodeKinds has 1 entries, nodeIds has 2`, and a
+  member that is no column, a column that is no list and an entry of the wrong type are refused naming the column. The JS encoder also refuses a string with a lone surrogate (it is not UTF-8, and two ids could become one), naming the column and the row. A framed `append` is checked for an open build, its `buildId` and the byte budget from the frame's header before the frame is decoded. A refused batch
+  is not taken (the buffer and its `seq` stay).
+- **The seal is `import`.** The buffer sorts nodes and edges by id (bytes) and checks the graph as `import` does, so any batch size and
+  order gives the same session as `import` of the whole graph in id order (answer, `export`, rows). A duplicate id across batches, an
+  edge to an id no batch brought and a parent cycle refuse the seal and leave the buffer open (`abort` clears it); an edge with no
+  target is left out and counted, not refused. The ports are sorted by id (edge ports by edge id) at the seal as well.
+- A retry of a taken `seq` with the same batch is taken once (`build.duplicate`); the budget counts the entities the columns make, as
+  it counts the same rows.
+
+**Forms of a batch** (all give the same entities):
+
+1. JSON: `session.build.append({seq, columns})`, or `{op: 'build', action: 'append', buildId, seq, columns}` through `dispatch`. Any
+   host, and the only form over HTTP (the backend).
+2. The binary frame: `session.build.appendColumns({seq, columns})` writes the columns with `encodeColumnBatch(columns)` (from
+   `@arqlet/engine-client/session.js` and `arqlet`) and sends `{op: 'build', action: 'append', seq, bytes: true}` through the framed
+   call (`runFramed` of the WASM engine, `framed` of `@arqlet/node`): one string table and little-endian `u32` columns, no JSON per
+   node. The layout of the frame is in `crates/runtime/src/build_frame.rs` (header of eight words: version 1, strings, text bytes,
+   nodes, edges, flags, 0, 0; the offsets; the columns in the order of the table above; the text; `0xFFFFFFFF` is none, so a weight is
+   below 2^32 - 1). A frame whose length is not what its header says, an index outside the table or text that is not UTF-8 is
+   refused as `badBinary`, naming the column, and a buffer beside any other request is `unexpectedBytes`. Writers in other languages
+   follow the layout; `arqlet_runtime::build_frame::encode` is the Rust one.
+3. Rust: `arqlet_runtime::build_frame::{encode, decode}` and `EngineSession::build_append_columns(build_id, seq, columns, ports,
+   edge_ports)` take a `GraphColumns` directly (no JSON value, no frame).
+
+Measured against `import` of the JSON of the whole graph (time and peak memory, 200 thousand and 500 thousand nodes):
+`benchmarks/results/bulk-columns-913-20261217.md`.
 
 ## 7. Keeping and sharing a view
 
@@ -1133,6 +1203,15 @@ await modules.overview({options: {communities: 0}});                       // th
 await folders.overview({options: {communities: 0}, focus: 'svc/a'});       // continues from its own places; `modules` is not touched
 ```
 
+- **Host hierarchies as parent rows (provisional, #908, #909).** A lens whose containers are not nodes of the source graph (a tree with group
+  nodes, a folder path per node) is given as rows instead of a path per node: `parents: {nodes: [[nodeId, parentId|null]], containers: [[containerId, parentId|null, label]]}`.
+  The containers exist in that lens only; a container id that is the id of a node, a parent that is no container, a cycle, a node given twice and
+  `groups` beside `parents` are refused by name. The answers are those of the `groups` of the same hierarchy (a path of `{id, label}` per node). The
+  registry keeps the rows sorted by id, so one hierarchy is one key. Beside a graph whose nodes have a `parentId` the rows replace it in that
+  lens (a node without a row is at the top, whatever its `parentId`); the source graph and the other lenses are unchanged; `groups` still nests inside the graph's containers. After a revision, send the change only:
+  `source.setLenses({tree: {parentsDelta: {nodes: [['n3', 'B1']], removeNodes: [], containers: [['C', 'B', 'Gamma']], removeContainers: []}}})` (removals first,
+  then the rows given; the result is checked as a whole, else nothing changes). **Open views do not follow `setLenses`**: they keep the definition they were
+  opened with, and a view opened afterwards has the new one (close and open it again). Opening the lens does not take the source again; closing the view frees what it held.
 - A lens view answers `overview` (byte for byte what a session given the same graph, `lenses` and `lens` answers to the same requests, plus
   `sourceRevision`; `graph`, `lens` and `lenses` in the request are refused: the graph is the source's and the lens is the view's), `overviewTrace`,
   `overviewNeighbourhood`, `details`, `find`, `descriptor`, `memory` and `exportLens`. It has no layered drawing: `scene`, `toggle` and the like are refused with
