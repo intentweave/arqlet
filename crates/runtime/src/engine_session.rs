@@ -1227,9 +1227,21 @@ impl EngineSession {
     ) -> Result<(R, Option<Vec<u8>>), Value> {
         let loads = head["op"] == "load" && head["bytes"] == true;
         let imports = head["op"] == "import" && head["bytes"] == true;
-        if !bytes.is_empty() && !loads && !imports {
+        // Provisional (#913): a column batch of the build buffer is a frame beside its `append`.
+        let appends = head["op"] == "build" && head["action"] == "append" && head["bytes"] == true;
+        if !bytes.is_empty() && !loads && !imports && !appends {
             return Err(json!({"ok": false, "error": "unexpectedBytes",
-                "reason": "only {\"op\": \"load\", \"bytes\": true} and {\"op\": \"import\", \"bytes\": true} take a buffer"}));
+                "reason": "only {\"op\": \"load\", \"bytes\": true}, {\"op\": \"import\", \"bytes\": true} and {\"op\": \"build\", \"action\": \"append\", \"bytes\": true} take a buffer"}));
+        }
+        if appends {
+            if bytes.is_empty() {
+                return Err(json!({"ok": false, "error": "badBinary",
+                    "reason": "build append with bytes: true needs the column frame"}));
+            }
+            self.framed.graph =
+                Some(crate::build_frame::decode(bytes).map_err(
+                    |reason| json!({"ok": false, "error": "badBinary", "reason": reason}),
+                )?);
         }
         if imports {
             if bytes.is_empty() {
@@ -3252,6 +3264,27 @@ impl EngineSession {
         )
     }
 
+    /// Provisional (#913): `build` `append` of a batch a Rust host holds as `GraphColumns` (and the rows of its ports), with no JSON
+    /// value and no frame; answered as the request `append` is. `build_id` is the number `begin` answered.
+    pub fn build_append_columns<S: AsRef<str>>(
+        &mut self,
+        build_id: u64,
+        seq: u64,
+        columns: arqlet_model::GraphColumns<'_, S>,
+        ports: Vec<arqlet_model::Port>,
+        edge_ports: Vec<arqlet_model::EdgePorts>,
+    ) -> Value {
+        let result = self
+            .build
+            .as_mut()
+            .ok_or_else(|| "No build is open".to_string())
+            .and_then(|build| {
+                build.check_id(&json!({"buildId": build_id}))?;
+                build.append_columns(seq, columns, ports, edge_ports)
+            });
+        result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
+    }
+
     /// Provisional (#588, ADR 0045, `crate::build`): `build` with `begin`, `append`, `seal` and `abort`.
     fn build_op(&mut self, v: &Value, with_scene: bool) -> Result<Value, String> {
         match v["action"].as_str() {
@@ -3274,7 +3307,11 @@ impl EngineSession {
             Some("append") => {
                 let build = self.build.as_mut().ok_or("No build is open")?;
                 build.check_id(v)?;
-                build.append(v)
+                let frame = self.framed.graph.take();
+                if v["bytes"] == true && frame.is_none() {
+                    return Err("build append with bytes: true needs the column frame beside the request (a framed call)".into());
+                }
+                build.append(v, frame)
             }
             Some("abort") => {
                 self.build.as_ref().ok_or("No build is open")?.check_id(v)?;

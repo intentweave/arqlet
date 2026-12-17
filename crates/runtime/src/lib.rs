@@ -6,6 +6,7 @@ pub(crate) mod binary;
 pub mod bookmark;
 pub mod budget;
 pub(crate) mod build;
+pub mod build_frame;
 pub mod cap;
 /// Provisional (phase timings): the clock a host installs for `timings: true` (`arqlet_model::clock`).
 pub use arqlet_model::clock;

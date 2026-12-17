@@ -16,6 +16,8 @@ mod binary_snapshot;
 mod bookmark;
 #[path = "bounded_import.rs"]
 mod bounded_import;
+#[path = "bulk_columns.rs"]
+mod bulk_columns;
 #[path = "bundled_edges.rs"]
 mod bundled_edges;
 #[path = "bus_line.rs"]
