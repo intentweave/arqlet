@@ -243,6 +243,8 @@ mod overview_digest;
 mod overview_fill;
 #[path = "overview_from_record.rs"]
 mod overview_from_record;
+#[path = "overview_history.rs"]
+mod overview_history;
 #[path = "overview_index.rs"]
 mod overview_index;
 #[path = "overview_index_carry.rs"]
@@ -387,6 +389,8 @@ mod stable_order;
 mod stacked_containers;
 #[path = "straight_detours.rs"]
 mod straight_detours;
+#[path = "strategy_switch.rs"]
+mod strategy_switch;
 #[path = "strategy_values.rs"]
 mod strategy_values;
 #[path = "structure_cache.rs"]

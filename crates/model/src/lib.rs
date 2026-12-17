@@ -6663,6 +6663,12 @@ pub struct OverviewLayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub community_resolution: Option<f64>,
+    /// Provisional (#906): the engine orders the graph's nodes and edges by id before it makes the overview, so the same graph
+    /// and start give the same overview whatever the history of the source (patched, or opened anew). Off (omitted) keeps the
+    /// graph's list order, which a patch changes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub canonical_order: bool,
     /// Provisional (#530, ADR 0034 section 13): the hierarchy follows the containment (`parentId`). `true` or `{}` divides
     /// no container into communities; `{split: N}` divides a container with more than N children; a graph without any
     /// containment is divided as `communities` says. Absent (omitted) is the default: `{split: 120}` (the request's `communities`, when it gives one); `false` is the communities of the old default.

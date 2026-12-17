@@ -3733,12 +3733,16 @@ pub fn set_direction(
     } else {
         source.default_direction = direction.ok_or("Root requires a direction")?;
     }
-    recompute_source(snapshot, source)
+    recompute_source(snapshot, source, false)
 }
 
 /// Recomputes the view from an edited source graph: the revision stays, the layout version advances, and a custom change
 /// leaves its preset.
-fn recompute_source(snapshot: &Snapshot, source: Graph) -> Result<Snapshot, String> {
+fn recompute_source(
+    snapshot: &Snapshot,
+    source: Graph,
+    retry_single_pass: bool,
+) -> Result<Snapshot, String> {
     let communities = abstracts(&snapshot.options);
     let View {
         graph: view,
@@ -3758,6 +3762,11 @@ fn recompute_source(snapshot: &Snapshot, source: Graph) -> Result<Snapshot, Stri
         snapshot.options.clone()
     };
     options.config_id = None;
+    // A strategy switch (#717) tries single pass again, as an import does: the options of a snapshot that fell back from it
+    // (an organic root) would otherwise keep the legacy pipeline for the layered drawing.
+    if retry_single_pass && options.single_pass_auto {
+        options = single_pass_options(&options);
+    }
     // Provisional (#843): an edit of the source (direction, strategy, routing) changes the layout: the focus set is placed afresh.
     focus::apply(&graph, Some(&source), None, &mut options)?;
     let mut result = arqlet_layout::compute(&graph, None, &BTreeSet::new(), &options)?;
@@ -3813,7 +3822,7 @@ pub fn set_strategy(
     } else {
         source.default_strategy = strategy.ok_or("Root requires a strategy")?;
     }
-    recompute_source(snapshot, source)
+    recompute_source(snapshot, source, true)
 }
 
 /// Sets or clears the routing constraint of a container, or of the root (`None` clears it: nothing is declared, and the
@@ -3856,7 +3865,7 @@ pub fn set_routing(
         }
         None => source.default_routing = routing,
     }
-    recompute_source(snapshot, source)
+    recompute_source(snapshot, source, false)
 }
 
 /// Recomputes the view with new options. The graph revision stays; the layout version advances.

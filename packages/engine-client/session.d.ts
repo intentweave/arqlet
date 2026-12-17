@@ -1456,7 +1456,7 @@ export interface Session {
    * Provisional (#827): the snapshot as a binary file (ADR 0046) with the session's content and change log's number: `file` is a
    * `Uint8Array`. `layout: 'pending'` leaves a pending first layout pending (no drawing in the file; `layoutPending: true`, and `digest`
    * of the source graph): the session that loads it lays out on first use. Another pending layout is made first (`laidOut: true`).
-   * `content: false` leaves the content out. A resident session on an engine with a framed call (`runFramed`) only.
+   * `content: false` leaves the content out. A resident session on an engine with a framed call (`runFramed` of a WASM session, `framed` of a native one) only.
    */
   exportBinary(init?: {layout?: 'pending'; content?: boolean}): Promise<{ok: boolean; error?: string; file?: Uint8Array; layoutPending?: true; digest?: string; laidOut?: true}>;
   /**
@@ -1757,7 +1757,7 @@ export function overviewProgressively(
  * Creates an overview session on an engine `run`; `resident` as for `createSession`. Without a resident session the client
  * decides whether a continuation keeps the last clusters from the options that make them (`communities`,
  * `communityAlgorithm`, `communityResolution`, `satellites`, `groups`, `hubs`, `compressGroups`, `containment`,
- * `referenceEdges`, or the `lens`'s). Not among them: `workBudget`. A small `workBudget` can make the engine rebuild its
+ * `referenceEdges`, `canonicalOrder`, or the `lens`'s). Not among them: `workBudget`. A small `workBudget` can make the engine rebuild its
  * hierarchy where the client keeps the clusters and converts the start to places by id, so the two sessions can then differ in the work they report.
  */
 export function createOverviewSession(
