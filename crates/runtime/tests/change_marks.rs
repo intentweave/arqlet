@@ -26,9 +26,16 @@ fn graph() -> Value {
     json!({"nodes": nodes, "edges": edges})
 }
 
-fn session() -> EngineSession {
+fn unarmed_session() -> EngineSession {
     let mut s = EngineSession::new();
     ok(s.run_value(&json!({"op": "import", "graph": graph(), "limit": 1000, "scene": false})));
+    s
+}
+
+/// A session whose host has asked for marks once (the baseline): removals record what they take along from here on.
+fn session() -> EngineSession {
+    let mut s = unarmed_session();
+    marks(&mut s, 0);
     s
 }
 
@@ -231,4 +238,36 @@ fn a_view_over_a_shared_source_answers_the_marks_of_its_source() {
     let refused = ask(9_999_999);
     assert_eq!(refused["ok"], false);
     assert_eq!(refused["revision"], json!(9_999_999u64));
+}
+
+#[test]
+fn a_removal_before_marks_were_asked_for_is_refused_by_name() {
+    let mut s = unarmed_session();
+    let at = head(&mut s);
+    ok(s.run_value(&json!({"op": "patch", "scene": false, "patch": {"nodes": [{"id": "x1", "kind": "fn", "label": "x1"}]}})));
+    // Without a removal in the range the marks are exact, even though nothing was armed.
+    assert_eq!(marks(&mut s, at)["nodes"]["added"], json!(["x1"]));
+    let mut s = unarmed_session();
+    let at = head(&mut s);
+    ok(s.run_value(&json!({"op": "patch", "scene": false, "patch": {"removeNodes": ["sub"]}})));
+    let a = s.run_value(&json!({"op": "changesSince", "sequence": at, "marks": true}));
+    assert_eq!(a["ok"], false, "{a}");
+    assert!(
+        a["error"]
+            .as_str()
+            .unwrap()
+            .contains("before marks were asked for"),
+        "{a}"
+    );
+    // The request armed it: the next removal is recorded and marked.
+    let now = head(&mut s);
+    ok(s.run_value(&json!({"op": "patch", "scene": false, "patch": {"removeNodes": ["pkg"]}})));
+    let m = marks(&mut s, now);
+    assert!(
+        m["nodes"]["removed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("n2")),
+        "{m}"
+    );
 }

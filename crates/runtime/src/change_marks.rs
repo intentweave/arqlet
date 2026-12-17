@@ -4,7 +4,8 @@
 //!
 //! The groups name what a write said; what a removal took with it they do not (the nodes below a removed node, the edges at
 //! removed nodes). A write that removes nodes therefore records those ids beside its group (`Cascade`, found against the graph the
-//! write was made on: one pass over it, only for a write that removes nodes). The marks net out a sequence of writes:
+//! write was made on: one pass over it, only for a write that removes nodes and only once a host has asked for marks, so other hosts
+//! pay nothing). The marks net out a sequence of writes:
 //! added then removed is nothing; removed then added, or changed, is changed; added then changed is added; changed then removed is
 //! removed. A property change (`set`, `unset` of a payload) marks the id changed. A removed item is listed by id only: its last
 //! geometry is in the scene the host drew before (`sceneDiff` of the view controller names it the same way).
@@ -22,7 +23,7 @@ pub struct Cascade {
     pub nodes: Vec<String>,
     /// The edges at a removed node (or below it).
     pub edges: Vec<String>,
-    /// Whether the graph could not be read to find them (a compact snapshot): marks over this group are refused.
+    /// Whether they were not found (no marks asked for yet, or a compact snapshot): marks over this group are refused.
     pub unknown: bool,
 }
 
@@ -164,7 +165,7 @@ pub fn marks<'a>(groups: impl Iterator<Item = (&'a Value, &'a Cascade)>) -> Resu
     for (group, cascade) in groups {
         if cascade.unknown {
             return Err(
-                "a write in this range removed nodes and could not record what it took along"
+                "a write in this range removed nodes before marks were asked for, so what it took along was not recorded (ask for marks at the baseline: the first request arms the recording)"
                     .into(),
             );
         }

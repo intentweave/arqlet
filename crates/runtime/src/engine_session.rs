@@ -152,6 +152,9 @@ pub struct EngineSession {
     /// Provisional (#778): what is at a node of the chunked source of an unbounded session while it holds tombstones, made by the
     /// first removal of a stretch of writes and kept up by each write after it; dropped when the chunks are made flat or compact.
     chunk_adj: Option<crate::patch::bounded::Adjacency>,
+    /// Provisional (#886): set by the first `changesSince` with `marks`. Only from then on does a write that removes nodes find what the
+    /// removal takes along (one pass over the graph); before it the write costs what it did, and a marks range with such a write is refused.
+    marks_armed: std::sync::atomic::AtomicBool,
     /// Provisional (#304): the ids of the source graph as hash tables, for the count of content that names ids the graph lacks;
     /// made for one graph (not kept alive by it), made again when the source graph is another.
     graph_ids: Option<crate::content::GraphIds>,
@@ -695,15 +698,18 @@ impl EngineSession {
 
     /// Provisional (#886): `changesSince` with `marks: true`.
     pub(crate) fn marks_since(&self, sequence: u64) -> Value {
+        self.marks_armed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.log.marks_since(sequence)
     }
 
     /// Provisional (#886): what removing nodes takes along, against the graph before the write.
     fn removal_cascade(&self, patch: &Value) -> crate::change_marks::Cascade {
+        let armed = self.marks_armed.load(std::sync::atomic::Ordering::Relaxed);
         let graph = self
             .snapshot
             .as_ref()
-            .filter(|s| s.compact_whole.is_none())
+            .filter(|s| armed && s.compact_whole.is_none())
             .map(|s| s.whole_ref());
         crate::change_marks::Cascade::of(patch, graph)
     }
