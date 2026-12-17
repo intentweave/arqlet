@@ -150,6 +150,158 @@ pub unsafe extern "C" fn lw_session_run_framed(id: u32, ptr: *const u8, len: usi
     hand_over(frame)
 }
 
+// Provisional (#911): the binary record in chunks, in both directions, without a buffer of the whole file in this module's memory.
+// An export is opened (`lw_record_export_open`: the answer of `export` with `format: "binary"`, `size` and the handle `export`)
+// and read with `lw_record_export_next` (a chunk each call, at most `max` bytes; 0 when the file is written). A load is opened
+// with the request (`lw_record_load_open`: a handle), fed (`lw_record_load_feed`) and finished (`lw_record_load_finish`: the
+// answer of the `load`). A handle is not reused while the module lives.
+#[derive(Default)]
+struct Records {
+    next: u32,
+    exports: std::collections::BTreeMap<u32, arqlet_runtime::engine_session::RecordWriter>,
+    loads: std::collections::BTreeMap<
+        u32,
+        (u32, String, arqlet_runtime::engine_session::RecordLoader),
+    >,
+}
+
+thread_local! {
+    static RECORDS: std::cell::RefCell<Records> = std::cell::RefCell::new(Records::default());
+}
+
+const UNKNOWN_RECORD: &str = "{\"ok\":false,\"error\":\"Unknown record\"}";
+
+/// Opens a streamed export on session `id`: the request is JSON (an `export` with `format: "binary"`); the answer is the answer
+/// of the framed export with `size` (the length of the file) and `export` (the handle) when there is a file to read.
+///
+/// # Safety
+/// As for `lw_session_run`: input must be a valid live allocation of `len` bytes, which the caller keeps; the answer is returned
+/// as pointer (low 32 bits) and length (high 32 bits) and freed by the caller with `lw_free`.
+#[no_mangle]
+pub unsafe extern "C" fn lw_record_export_open(id: u32, ptr: *const u8, len: usize) -> u64 {
+    let bytes = std::slice::from_raw_parts(ptr, len);
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return hand_over(b"{\"ok\":false,\"error\":\"Invalid UTF-8\"}".to_vec());
+    };
+    let opened = SESSIONS.with(|s| s.borrow_mut().1.get_mut(&id).map(|s| s.export_stream(text)));
+    let Some((answer, writer)) = opened else {
+        return hand_over(b"{\"ok\":false,\"error\":\"Unknown session\"}".to_vec());
+    };
+    let Some(writer) = writer else {
+        return hand_over(answer.into_bytes());
+    };
+    let handle = RECORDS.with(|r| {
+        let mut r = r.borrow_mut();
+        r.next += 1;
+        let handle = r.next;
+        r.exports.insert(handle, writer);
+        handle
+    });
+    // The answer is a JSON object: the handle goes in as its last field.
+    let mut answer = answer;
+    if answer.ends_with('}') {
+        answer.pop();
+        answer.push_str(&format!(",\"export\":{handle}}}"));
+    }
+    hand_over(answer.into_bytes())
+}
+
+/// The next chunk of an open export, at most `max` bytes (pointer in the low 32 bits, length in the high 32 bits, freed by the
+/// caller with `lw_free`); 0 when the file is written (the handle is then closed) or the handle is unknown.
+#[no_mangle]
+pub extern "C" fn lw_record_export_next(handle: u32, max: u32) -> u64 {
+    RECORDS.with(|r| {
+        let mut r = r.borrow_mut();
+        let chunk = r
+            .exports
+            .get_mut(&handle)
+            .and_then(|w| w.next_chunk(max as usize));
+        match chunk {
+            Some(chunk) => hand_over(chunk),
+            None => {
+                r.exports.remove(&handle);
+                0
+            }
+        }
+    })
+}
+
+/// Closes an export before its end. Closing an unknown handle does nothing.
+#[no_mangle]
+pub extern "C" fn lw_record_export_close(handle: u32) {
+    RECORDS.with(|r| {
+        r.borrow_mut().exports.remove(&handle);
+    });
+}
+
+/// Opens a streamed load into session `id`: the request is JSON (`{"op": "load", "bytes": true}` with its limits). Gives a handle
+/// (never 0), or 0 for an unknown session.
+///
+/// # Safety
+/// As for `lw_session_run`: input must be a valid live allocation of `len` bytes, which the caller keeps.
+#[no_mangle]
+pub unsafe extern "C" fn lw_record_load_open(id: u32, ptr: *const u8, len: usize) -> u32 {
+    let bytes = std::slice::from_raw_parts(ptr, len);
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    let loader = SESSIONS.with(|s| s.borrow().1.get(&id).map(|s| s.record_loader(&text)));
+    let Some(loader) = loader else { return 0 };
+    RECORDS.with(|r| {
+        let mut r = r.borrow_mut();
+        r.next += 1;
+        let handle = r.next;
+        r.loads.insert(handle, (id, text, loader));
+        handle
+    })
+}
+
+/// The next piece of the file. Gives 0 when it was accepted, else the refusal as the answer text (pointer in the low 32 bits,
+/// length in the high 32 bits, freed by the caller with `lw_free`); a refused load is closed.
+///
+/// # Safety
+/// `ptr` must be a valid live allocation of `len` bytes, which the caller keeps.
+#[no_mangle]
+pub unsafe extern "C" fn lw_record_load_feed(handle: u32, ptr: *const u8, len: usize) -> u64 {
+    let piece = std::slice::from_raw_parts(ptr, len);
+    RECORDS.with(|r| {
+        let mut r = r.borrow_mut();
+        let Some((_, _, loader)) = r.loads.get_mut(&handle) else {
+            return hand_over(UNKNOWN_RECORD.as_bytes().to_vec());
+        };
+        match loader.feed(piece) {
+            Ok(()) => 0,
+            Err(refusal) => {
+                r.loads.remove(&handle);
+                hand_over(refusal.into_bytes())
+            }
+        }
+    })
+}
+
+/// Ends a streamed load: the answer of the `load` (or the refusal), as `lw_session_run` answers; the handle is closed.
+#[no_mangle]
+pub extern "C" fn lw_record_load_finish(handle: u32) -> u64 {
+    let loaded = RECORDS.with(|r| r.borrow_mut().loads.remove(&handle));
+    let Some((id, request, loader)) = loaded else {
+        return hand_over(UNKNOWN_RECORD.as_bytes().to_vec());
+    };
+    let answer = match loader.finish() {
+        Ok(decoded) => SESSIONS.with(|s| match s.borrow_mut().1.get_mut(&id) {
+            Some(session) => with_heap(&request, session.run_loaded(&request, decoded)),
+            None => "{\"ok\":false,\"error\":\"Unknown session\"}".into(),
+        }),
+        Err(refusal) => refusal,
+    };
+    hand_over(answer.into_bytes())
+}
+
+/// Closes a load before its end. Closing an unknown handle does nothing.
+#[no_mangle]
+pub extern "C" fn lw_record_load_close(handle: u32) {
+    RECORDS.with(|r| {
+        r.borrow_mut().loads.remove(&handle);
+    });
+}
+
 /// Hands a buffer to the host as `(length << 32) | pointer`; the host frees it with `lw_free`.
 fn hand_over(bytes: Vec<u8>) -> u64 {
     let out = bytes.into_boxed_slice();

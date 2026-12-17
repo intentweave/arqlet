@@ -36,6 +36,8 @@ mod columnar_payload_bench;
 mod deep_tree;
 #[path = "port_forwards.rs"]
 mod port_forwards;
+#[path = "record_stream.rs"]
+mod record_stream;
 
 #[path = "box_details.rs"]
 mod box_details;

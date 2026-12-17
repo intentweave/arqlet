@@ -250,6 +250,58 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
           return file ? {answer: JSON.parse(json), bytes: file} : {answer: JSON.parse(json)};
         });
       },
+      // Provisional (#911): the binary record in chunks, without a buffer of the whole file (see `NativeSession`). The chunks are
+      // `Buffer`s of at most `chunkBytes` (default 1 MiB), made on the pool's threads one at a time as they are asked for.
+      exportChunks: (request, {chunkBytes = 1 << 20} = {}) => {
+        if (!engine.recordExportOpen) return Promise.reject(Error(noFramed));
+        return schedule(false, async () => {
+          const {json, handle} = await engine.recordExportOpen(id, stringify(request));
+          const answer = JSON.parse(json);
+          if (!handle) return {answer};
+          const close = () => engine.recordExportClose(handle);
+          async function* chunks() {
+            try {
+              for (;;) {
+                const chunk = await engine.recordExportNext(handle, chunkBytes);
+                if (chunk === null) return;
+                yield chunk;
+              }
+            } finally {
+              close();
+            }
+          }
+          return {answer, size: answer.size, chunks: chunks(), close};
+        });
+      },
+      loadChunks: request => {
+        if (!engine.recordImportOpen) throw Error(noFramed);
+        // Opened in its turn (it reads the session's cap), before the first chunk is fed.
+        const opened = schedule(false, () => engine.recordImportOpen(id, stringify(request)));
+        let ended = false;
+        const unknown = {ok: false, error: 'Unknown session'};
+        return {
+          feed: async chunk => {
+            const handle = await opened;
+            if (!handle || ended) return unknown;
+            const refused = await engine.recordImportFeed(handle, asBuffer(chunk));
+            if (refused === null) return {ok: true};
+            ended = true;
+            return JSON.parse(refused);
+          },
+          finish: () => {
+            if (ended) return Promise.resolve(unknown);
+            ended = true;
+            return schedule(false, async () => {
+              const handle = await opened;
+              return handle ? JSON.parse(await engine.recordImportFinish(handle)) : unknown;
+            });
+          },
+          abort: () => {
+            ended = true;
+            opened.then(handle => handle && engine.recordImportClose(handle));
+          },
+        };
+      },
       close: () => serial(() => ({ok: engine.closeSession(id)})),
       // The scene as columns. The numbers are copies (they stay valid after later requests); the id tables are copies.
       columns: () => serial(async () => {
@@ -376,6 +428,28 @@ export async function loadEngine({engine = process.env.ARQLET_ENGINE || 'auto', 
     run.openSession = (...args) => {
       const session = open(...args);
       session.bytes = viaString(request => session.run(request));
+      // Provisional (#911): the WASM engine's synchronous record streams, as the promises and async iterables of the native one.
+      const exportSync = session.exportChunks;
+      const loadSync = session.loadChunks;
+      session.exportChunks = (request, init) => {
+        if (!exportSync) return Promise.reject(Error(noFramed));
+        try {
+          const opened = exportSync(request, init);
+          const chunks = opened.chunks;
+          return Promise.resolve(chunks ? {...opened, chunks: (async function* () { yield* chunks; })()} : opened);
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      };
+      session.loadChunks = request => {
+        if (!loadSync) throw Error(noFramed);
+        const loading = loadSync(request);
+        return {
+          feed: async chunk => loading.feed(asBuffer(chunk)),
+          finish: async () => loading.finish(),
+          abort: () => loading.abort(),
+        };
+      };
       session.framed = (request, bytes) => {
         if (!session.runFramed) return Promise.reject(Error(noFramed));
         try {

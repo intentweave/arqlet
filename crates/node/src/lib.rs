@@ -18,6 +18,7 @@
 //! Only this crate touches Node; the engine's crates stay free of it (CLAUDE.md).
 #![deny(clippy::all)]
 
+use arqlet_runtime::engine_session::{RecordLoader, RecordWriter};
 use arqlet_runtime::shared_sessions::{Missing, SharedSessionStore, Writes};
 use arqlet_runtime::shared_views::SharedViewStore;
 use napi::bindgen_prelude::{AsyncTask, Buffer};
@@ -134,6 +135,8 @@ pub struct NativeEngine {
     store: Arc<SharedSessionStore>,
     /// Provisional (ADR 0033 step 2, #366): the sources and views of the engine, beside the sessions.
     views: Arc<SharedViewStore>,
+    /// Provisional (#911): the streamed exports and loads of the binary record that are open.
+    records: Arc<Records>,
 }
 
 #[napi]
@@ -149,6 +152,7 @@ impl NativeEngine {
         NativeEngine {
             store: Arc::new(SharedSessionStore::with_limit(limit)),
             views: Arc::new(SharedViewStore::with_limit(limit)),
+            records: Arc::default(),
         }
     }
 
@@ -229,6 +233,75 @@ impl NativeEngine {
         };
         // Handles count up from 1; more than 2^32 sessions in one engine would wrap, which a host does not reach.
         Ok(self.store.open_with_cap(writes, cap) as u32)
+    }
+
+    /// Provisional (#911): opens `{"op": "export", "format": "binary"}` on session `id` as a stream of chunks, on the thread pool:
+    /// resolves with the answer text (with `size`, the length of the file) and a handle for `recordExportNext` (0: no file to read,
+    /// the answer says why). The export holds its own copy of the session's snapshot as it was.
+    #[napi(ts_return_type = "Promise<RecordOpened>")]
+    pub fn record_export_open(&self, id: u32, request: String) -> AsyncTask<RecordOpenTask> {
+        AsyncTask::new(RecordOpenTask {
+            store: Arc::clone(&self.store),
+            records: Arc::clone(&self.records),
+            id: u64::from(id),
+            request,
+        })
+    }
+
+    /// Provisional (#911): the next chunk of an open export, of at most `max` bytes (made on the pool's thread); resolves with
+    /// `null` when the file is written (the handle is then closed).
+    #[napi(ts_return_type = "Promise<Buffer | null>")]
+    pub fn record_export_next(&self, handle: u32, max: u32) -> AsyncTask<RecordNextTask> {
+        AsyncTask::new(RecordNextTask {
+            records: Arc::clone(&self.records),
+            handle,
+            max: max as usize,
+        })
+    }
+
+    /// Provisional (#911): closes an export before its end. An unknown handle is ignored.
+    #[napi]
+    pub fn record_export_close(&self, handle: u32) {
+        lock(&self.records.exports).remove(&handle);
+    }
+
+    /// Provisional (#911): opens a streamed `{"op": "load", "bytes": true}` into session `id`, on the thread pool (it reads the
+    /// session's byte cap): resolves with a handle for `recordImportFeed`, or 0 for an unknown session.
+    #[napi(ts_return_type = "Promise<number>")]
+    pub fn record_import_open(&self, id: u32, request: String) -> AsyncTask<RecordImportOpenTask> {
+        AsyncTask::new(RecordImportOpenTask {
+            store: Arc::clone(&self.store),
+            records: Arc::clone(&self.records),
+            id: u64::from(id),
+            request,
+        })
+    }
+
+    /// Provisional (#911): the next bytes of the file, read on a pool thread (the `Buffer` is read in place; do not modify it until
+    /// the promise settles). Resolves with `null` when accepted, else with the refusal as answer text (the handle is then closed).
+    #[napi(ts_return_type = "Promise<string | null>")]
+    pub fn record_import_feed(&self, handle: u32, bytes: Buffer) -> AsyncTask<RecordFeedTask> {
+        AsyncTask::new(RecordFeedTask {
+            records: Arc::clone(&self.records),
+            handle,
+            bytes,
+        })
+    }
+
+    /// Provisional (#911): ends a streamed load: resolves with the answer of the `load` (or the refusal); the handle is closed.
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn record_import_finish(&self, handle: u32) -> AsyncTask<RecordFinishTask> {
+        AsyncTask::new(RecordFinishTask {
+            store: Arc::clone(&self.store),
+            records: Arc::clone(&self.records),
+            handle,
+        })
+    }
+
+    /// Provisional (#911): closes a streamed load before its end. An unknown handle is ignored.
+    #[napi]
+    pub fn record_import_close(&self, handle: u32) {
+        lock(&self.records.loads).remove(&handle);
     }
 
     /// Closes a session and frees its snapshot; answers whether it was open. A request running on it still answers.
@@ -855,6 +928,197 @@ impl Task for RunBytesTask {
 pub struct ColumnsAnswer {
     pub answer: String,
     pub columns: Vec<Buffer>,
+}
+
+/// Provisional (#911): the streamed records of an engine. A handle is not reused while the engine lives.
+#[derive(Default)]
+struct Records {
+    next: std::sync::atomic::AtomicU32,
+    exports: std::sync::Mutex<std::collections::HashMap<u32, Arc<std::sync::Mutex<RecordWriter>>>>,
+    loads: std::sync::Mutex<std::collections::HashMap<u32, Arc<std::sync::Mutex<Load>>>>,
+}
+
+/// A streamed load: the session and request it ends in, and the reader (taken when the file is finished).
+struct Load {
+    id: u64,
+    request: String,
+    loader: Option<RecordLoader>,
+}
+
+impl Records {
+    fn handle(&self) -> u32 {
+        self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+}
+
+/// The lock of a table of handles; a panic never held it across a change, so a poisoned lock is used as it is.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The answer to `recordExportOpen`: the answer text and the handle of the export (0: none).
+#[napi(object)]
+pub struct RecordOpened {
+    pub json: String,
+    pub handle: u32,
+}
+
+pub struct RecordOpenTask {
+    store: Arc<SharedSessionStore>,
+    records: Arc<Records>,
+    id: u64,
+    request: String,
+}
+
+impl Task for RecordOpenTask {
+    type Output = (String, u32);
+    type JsValue = RecordOpened;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        let request = std::mem::take(&mut self.request);
+        let mut writer = None;
+        let answer = guarded(|| {
+            let (answer, made) = self.store.export_stream(self.id, &request);
+            writer = made;
+            answer
+        });
+        let Some(writer) = writer else {
+            return Ok((answer, 0));
+        };
+        let handle = self.records.handle();
+        lock(&self.records.exports).insert(handle, Arc::new(std::sync::Mutex::new(writer)));
+        // The answer is a JSON object: it says nothing of the handle, which is beside it.
+        Ok((answer, handle))
+    }
+
+    fn resolve(&mut self, _env: Env, (json, handle): Self::Output) -> napi::Result<RecordOpened> {
+        Ok(RecordOpened {
+            json: fit(json),
+            handle,
+        })
+    }
+}
+
+pub struct RecordNextTask {
+    records: Arc<Records>,
+    handle: u32,
+    max: usize,
+}
+
+impl Task for RecordNextTask {
+    type Output = Option<Vec<u8>>;
+    type JsValue = Option<Buffer>;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        let writer = lock(&self.records.exports).get(&self.handle).cloned();
+        let chunk = writer.and_then(|w| lock(&w).next_chunk(self.max));
+        if chunk.is_none() {
+            lock(&self.records.exports).remove(&self.handle);
+        }
+        Ok(chunk)
+    }
+
+    fn resolve(&mut self, _env: Env, chunk: Self::Output) -> napi::Result<Option<Buffer>> {
+        Ok(chunk.map(Buffer::from))
+    }
+}
+
+pub struct RecordImportOpenTask {
+    store: Arc<SharedSessionStore>,
+    records: Arc<Records>,
+    id: u64,
+    request: String,
+}
+
+impl Task for RecordImportOpenTask {
+    type Output = u32;
+    type JsValue = u32;
+
+    fn compute(&mut self) -> napi::Result<u32> {
+        let request = std::mem::take(&mut self.request);
+        let Some(loader) = self.store.record_loader(self.id, &request) else {
+            return Ok(0);
+        };
+        let handle = self.records.handle();
+        lock(&self.records.loads).insert(
+            handle,
+            Arc::new(std::sync::Mutex::new(Load {
+                id: self.id,
+                request,
+                loader: Some(loader),
+            })),
+        );
+        Ok(handle)
+    }
+
+    fn resolve(&mut self, _env: Env, handle: u32) -> napi::Result<u32> {
+        Ok(handle)
+    }
+}
+
+pub struct RecordFeedTask {
+    records: Arc<Records>,
+    handle: u32,
+    bytes: Buffer,
+}
+
+impl Task for RecordFeedTask {
+    type Output = Option<String>;
+    type JsValue = Option<String>;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        let Some(load) = lock(&self.records.loads).get(&self.handle).cloned() else {
+            return Ok(Some(r#"{"ok":false,"error":"Unknown record"}"#.to_string()));
+        };
+        let refusal = match lock(&load).loader.as_mut() {
+            Some(loader) => loader.feed(&self.bytes).err(),
+            None => Some(r#"{"ok":false,"error":"Unknown record"}"#.to_string()),
+        };
+        if refusal.is_some() {
+            lock(&self.records.loads).remove(&self.handle);
+        }
+        Ok(refusal)
+    }
+
+    fn resolve(&mut self, _env: Env, refusal: Option<String>) -> napi::Result<Option<String>> {
+        Ok(refusal)
+    }
+}
+
+pub struct RecordFinishTask {
+    store: Arc<SharedSessionStore>,
+    records: Arc<Records>,
+    handle: u32,
+}
+
+impl Task for RecordFinishTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<String> {
+        let Some(load) = lock(&self.records.loads).remove(&self.handle) else {
+            return Ok(r#"{"ok":false,"error":"Unknown record"}"#.to_string());
+        };
+        let (id, request, loader) = {
+            let mut load = lock(&load);
+            (
+                load.id,
+                std::mem::take(&mut load.request),
+                load.loader.take(),
+            )
+        };
+        let Some(loader) = loader else {
+            return Ok(r#"{"ok":false,"error":"Unknown record"}"#.to_string());
+        };
+        Ok(guarded(|| match loader.finish() {
+            Ok(decoded) => with_heap(&request, self.store.run_loaded(id, &request, decoded)),
+            Err(refusal) => refusal,
+        }))
+    }
+
+    fn resolve(&mut self, _env: Env, answer: String) -> napi::Result<String> {
+        Ok(fit(answer))
+    }
 }
 
 /// The answer to a framed request: the JSON text and the bytes beside it (a snapshot file), when there are any.
