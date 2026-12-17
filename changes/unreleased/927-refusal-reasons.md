@@ -1,0 +1,1 @@
+- **Refusals of rows and ids say why and how many** (#927). A refusal of `nodeRows` or of a pin, order hint or layer hint names per reason (unknown, hidden by `levelOfDetail`, cut by `limit`, collapsed, filtered) the count of refused ids and up to three examples, in the error text (no new field).

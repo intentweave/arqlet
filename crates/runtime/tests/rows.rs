@@ -83,8 +83,8 @@ fn rows_are_refused_by_name_when_they_are_not_placeable() {
             height: 10.,
         }],
     );
-    let refused = arqlet_layout::compute(&graph(), None, &BTreeSet::new(), &options).unwrap_err();
-    assert!(refused.contains("unknown node: missing"), "{refused}");
+    // Rows of a node the layout's graph lacks wait for it (#926); the runtime refuses the ids the whole graph lacks.
+    arqlet_layout::compute(&graph(), None, &BTreeSet::new(), &options).unwrap();
 
     let mut duplicate = LayoutOptions::default();
     rows(&mut duplicate);
