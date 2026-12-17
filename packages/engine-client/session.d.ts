@@ -351,7 +351,7 @@ export interface MemoryEstimate {
 }
 
 /** Provisional (#912): the counts of a graph that is not imported yet. */
-export interface ImportCounts {
+export interface EstimateCounts {
   nodes: number;
   edges?: number;
   /** Property columns held on every node (an upper bound where they are sparse). */
@@ -373,7 +373,7 @@ export interface ImportCountsEstimate {
   ok: true;
   estimate: {
     kind: 'counts';
-    counts: Required<ImportCounts>;
+    counts: Required<EstimateCounts>;
     residentBytes: number;
     peakBytes: number;
     residentBytesHigh: number;
@@ -1418,7 +1418,7 @@ export interface Session {
    * Provisional (#912, read only): the memory of importing a graph, from its counts, before there is a graph (nothing is
    * imported or changed). Refused (`ok: false`) for counts it cannot read.
    */
-  estimateCounts(counts: ImportCounts): Promise<ImportCountsEstimate | {ok: false; error?: string}>;
+  estimateCounts(counts: EstimateCounts): Promise<ImportCountsEstimate | {ok: false; error?: string}>;
   /** Provisional (ADR 0023, R7): gives parts back; the snapshot stays. */
   release(parts: Array<'content' | 'changeLog' | 'columns' | 'overview'>, init?: {keys?: string[]}): Promise<(SessionMemory & {released: number}) | {ok: false; error?: string; stale?: true}>;
   /** Provisional: without options, the whole content for a resync. With nodeIds, only those nodes (no edges or loaded marks); keys omitted loads all their properties, keys set reads just those cells. In demand mode, missing cells/rows answer with a demand. */
