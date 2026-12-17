@@ -109,6 +109,8 @@ pub struct ContainerResult {
     pub notes: Vec<String>,
     /// Where the time of the container's own layout went (name, nanoseconds); zero without the benchmark timings.
     pub phases: Vec<(&'static str, u64)>,
+    /// Provisional (#884): the work the layout of the container took (the `layoutWorkBudget` counts the containers as one).
+    pub work: crate::WorkSpent,
     /// Taken from the cache of an earlier layout (its signature was the same).
     pub reused: bool,
     /// Carried from the cache of an earlier layout (`carry`): pushed for a child that changed its size.
@@ -1346,7 +1348,7 @@ fn finish_container(
     container: &str,
     kids: &[String],
     built: &Built,
-) -> Result<(CachedContainer, Vec<(&'static str, u64)>), String> {
+) -> Result<(CachedContainer, Vec<(&'static str, u64)>, crate::WorkSpent), String> {
     let compute_started = crate::stage_timer_start();
     let all: BTreeSet<String> = built.sub.nodes.iter().map(|n| n.id.clone()).collect();
     let (laid, counters) = crate::compute_counted(&built.sub, None, &all, &built.sub_options)
@@ -1508,7 +1510,7 @@ fn finish_container(
         ("finalization", ac.finalization_nanos),
         ("post", crate::elapsed_nanos(post_started)),
     ];
-    Ok((result, phases))
+    Ok((result, phases, crate::WorkSpent::of(&counters)))
 }
 
 /// The geometry issues of the children of a container: the check of `arqlet_scene::validate_geometry` on the container and its
@@ -1657,11 +1659,12 @@ pub fn layout_container(
             return Ok(result);
         }
     }
-    let (mut named, mut phases) = finish_container(container, kids, &built)?;
+    let (mut named, mut phases, work) = finish_container(container, kids, &built)?;
     named.geometry = container_geometry(graph, &built, &named, container);
     phases.insert(0, ("build", built.build_nanos));
     let mut result = expand(&named, &built)?;
     result.phases = phases;
+    result.work = work;
     if options.local_toggle {
         result.cached = Some(named);
     }
@@ -1848,6 +1851,7 @@ pub fn compute_with_cache(
         graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut done: BTreeMap<String, ContainerResult> = BTreeMap::new();
     let mut cache = SeparateCache::default();
+    let mut spent = crate::WorkSpent::default();
     for level in &prep.levels {
         let started = crate::stage_timer_start();
         let results = {
@@ -1868,6 +1872,15 @@ pub fn compute_with_cache(
         };
         for (c, r) in level.iter().zip(results) {
             let mut r = r?;
+            // Provisional (#884): one budget for the layout. The containers of a level may have run on any number of threads;
+            // their work is added here in the order of the level, so the refusal is the same for any thread count. Each
+            // container is also bound by the whole budget on its own (its options carry it), which stops one early.
+            if let Some(budget) = options.layout_work_budget {
+                spent.add(&r.work);
+                if let Some(refusal) = spent.refusal(budget) {
+                    return Err(refusal);
+                }
+            }
             stats.container_work_nanos = stats.container_work_nanos.saturating_add(r.nanos);
             if r.reused {
                 stats.reused += 1;

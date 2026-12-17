@@ -449,7 +449,7 @@ impl Response {
     pub fn to_json(&self) -> String {
         match self {
             Response::Snapshot(s) => serde_json::json!({"ok": true, "snapshot": s}).to_string(),
-            Response::Error(e) => serde_json::json!({"ok": false, "error": e}).to_string(),
+            Response::Error(e) => error_answer(e).to_string(),
             Response::Scene(s) => serde_json::json!({"ok": true, "scene": s}).to_string(),
             Response::Trace(a) => answered(a),
             Response::Neighbourhood(a) => answered(a),
@@ -462,6 +462,20 @@ impl Response {
             Response::Answer(value) => value.to_string(),
         }
     }
+}
+
+/// The answer of an error. Provisional (#884): a layout that used its `layoutWorkBudget` is refused with `code:
+/// "workBudget"`, the `phase` it was reached in (`repair`, `placement` or `routing`), the `work` taken and the `budget`, beside
+/// the text of `error`, so that a host can fall back to a cheaper strategy without reading text.
+pub(crate) fn error_answer(e: &str) -> Value {
+    let mut answer = serde_json::json!({"ok": false, "error": e});
+    if let Some((phase, work, budget)) = arqlet_layout::work_budget_refusal(e) {
+        answer["code"] = "workBudget".into();
+        answer["phase"] = phase.into();
+        answer["work"] = work.into();
+        answer["budget"] = budget.into();
+    }
+    answer
 }
 
 /// A typed answer whose fields stand beside `ok` (`trace`, `neighbourhood`).

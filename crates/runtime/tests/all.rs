@@ -445,3 +445,5 @@ mod view_ops;
 mod view_props;
 #[path = "views.rs"]
 mod views;
+#[path = "work_budget.rs"]
+mod work_budget;
