@@ -3301,7 +3301,10 @@ impl EngineSession {
                         json!({"nodes": [{"id": "probe", "kind": "probe", "label": "probe", "parentId": null}], "edges": []}),
                     )
                     .map_err(|e| e.to_string())?;
-                    crate::prepare_import(probe, limit as usize, &options)?;
+                    // The list of `importOrder` is checked against the sealed graph below, not against this one node.
+                    let mut probed = options.clone();
+                    probed.import_order.clear();
+                    crate::prepare_import(probe, limit as usize, &probed)?;
                 }
                 if let Some(payload) = self.build.as_ref().and_then(|b| b.payload_preview()) {
                     crate::content::Content::default().apply(
@@ -3323,6 +3326,13 @@ impl EngineSession {
                     build.unseal(graph);
                     self.build = Some(build);
                     return Err("tooLarge".into());
+                }
+                if let Err(error) =
+                    crate::check_import_order(&graph, limit as usize, &options, &options)
+                {
+                    build.unseal(graph);
+                    self.build = Some(build);
+                    return Err(error);
                 }
                 // Past this point `import` consumes the graph; what it can still refuse is a layout that fails (not a request).
                 let request = Request::Import {
