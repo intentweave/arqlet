@@ -1043,7 +1043,7 @@ fn compute_counted_forced(
     );
     if options.organic_method == OrganicMethod::Auto && dense + sparse > 0 {
         snapshot.layout_diagnostics.push(format!(
-            "organicMethod auto: {dense} organic areas placed constructively, {sparse} with the stress"
+            "organicMethod auto (final attempt): {dense} organic areas placed constructively, {sparse} with the stress"
         ));
     }
     Ok((snapshot, counters))

@@ -83,7 +83,13 @@ pub(crate) const AUTO_MIN_NODES: usize = 100;
 pub(crate) const AUTO_LINKS_PER_NODE_PERCENT: u64 = 150;
 
 pub(crate) fn auto_dense(n: usize, links: &BTreeSet<(String, String)>) -> bool {
-    let m = links.iter().filter(|(a, b)| a != b).count() as u64;
+    // Distinct undirected pairs: a link and its reverse count once.
+    let m = links
+        .iter()
+        .filter(|(a, b)| a != b)
+        .map(|(a, b)| if a < b { (a, b) } else { (b, a) })
+        .collect::<BTreeSet<_>>()
+        .len() as u64;
     n >= AUTO_MIN_NODES && m * 100 >= n as u64 * AUTO_LINKS_PER_NODE_PERCENT
 }
 
@@ -2317,6 +2323,102 @@ mod tests {
             &mut counters,
         );
         assert_eq!(overlaps(&placed), 0);
+    }
+
+    /// 100 children, `edges` links to a child 1 to 7 places on, boxes 180 by 54.
+    fn hybrid_input(
+        edges: usize,
+    ) -> (
+        Vec<String>,
+        BTreeSet<(String, String)>,
+        BTreeMap<String, (f64, f64)>,
+    ) {
+        let names = ids(100);
+        let links = (0..edges)
+            .map(|i| {
+                (
+                    names[i % 100].clone(),
+                    names[(i % 100 + 1 + i / 100 * 3 % 7) % 100].clone(),
+                )
+            })
+            .collect();
+        let sizes = uniform(&names, 180., 54.);
+        (names, links, sizes)
+    }
+
+    fn hybrid_arrange(
+        input: &(
+            Vec<String>,
+            BTreeSet<(String, String)>,
+            BTreeMap<String, (f64, f64)>,
+        ),
+        method: OrganicMethod,
+        start: Option<&BTreeMap<String, (f64, f64)>>,
+        fixed: &BTreeMap<String, (f64, f64)>,
+        grid: f64,
+    ) -> BTreeMap<String, Rect> {
+        let mut counters = crate::SearchCounters::default();
+        organic_arrange_counted(
+            &input.0,
+            &input.1,
+            &input.2,
+            start,
+            30,
+            grid,
+            fixed,
+            0,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            method,
+            &mut counters,
+        )
+        .0
+    }
+
+    #[test]
+    fn constructive_and_auto_leave_pinned_and_warm_started_areas_to_the_default_path() {
+        let input = hybrid_input(250);
+        let pinned = BTreeMap::from([(input.0[3].clone(), (500., 300.))]);
+        let warm: BTreeMap<String, (f64, f64)> = input
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.clone(), ((i % 10) as f64 * 220., (i / 10) as f64 * 90.)))
+            .collect();
+        for method in [OrganicMethod::Constructive, OrganicMethod::Auto] {
+            let none = BTreeMap::new();
+            assert_eq!(
+                hybrid_arrange(&input, method, None, &pinned, 0.),
+                hybrid_arrange(&input, OrganicMethod::None, None, &pinned, 0.),
+                "pinned, {method:?}"
+            );
+            assert_eq!(
+                hybrid_arrange(&input, method, Some(&warm), &none, 0.),
+                hybrid_arrange(&input, OrganicMethod::None, Some(&warm), &none, 0.),
+                "warm start, {method:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_places_a_dense_area_constructively_and_a_sparse_one_like_the_default_on_a_grid() {
+        let dense = hybrid_input(250);
+        let none = BTreeMap::new();
+        let auto = hybrid_arrange(&dense, OrganicMethod::Auto, None, &none, 8.);
+        assert_eq!(
+            auto,
+            hybrid_arrange(&dense, OrganicMethod::Constructive, None, &none, 8.)
+        );
+        assert_eq!(overlaps(&auto), 0);
+        let sparse = hybrid_input(120);
+        assert_eq!(
+            hybrid_arrange(&sparse, OrganicMethod::Auto, None, &none, 8.),
+            hybrid_arrange(&sparse, OrganicMethod::None, None, &none, 8.)
+        );
     }
 
     #[cfg(feature = "benchmark-timings")]

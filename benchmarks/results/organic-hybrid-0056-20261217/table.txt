@@ -1,64 +1,64 @@
 view | default | auto | D-before-straightening | D-after
-ds-activity-order (same) | 0.07 g0 o0 h0 x92 b79 a7.4 | 0.07 g0 o0 h0 x92 b79 a7.4 | 0.07 g0 o0 h0 x92 b79 a7.4 | 0.08 g0 o0 h0 x92 b79 a7.4
+ds-activity-order (same) | 0.07 g0 o0 h0 x92 b79 a7.4 | 0.09 g0 o0 h0 x92 b79 a7.4 | 0.07 g0 o0 h0 x92 b79 a7.4 | 0.11 g0 o0 h0 x92 b79 a7.4
 ds-arqlet-pipeline (same) | 0.06 g0 o0 h0 x25 b78 a13.4 | 0.06 g0 o0 h0 x25 b78 a13.4 | 0.06 g0 o0 h0 x25 b78 a13.4 | 0.06 g0 o0 h0 x25 b78 a13.4
 ds-bpmn-pools (same) | 0.05 g0 o0 h0 x12 b59 a9.5 | 0.05 g0 o0 h0 x12 b59 a9.5 | 0.05 g0 o0 h0 x12 b59 a9.5 | 0.05 g0 o0 h0 x12 b59 a9.5
 ds-can-bus | 0.09 g0 o0 h0 x0 b32 a6.9 | 0.10 g0 o0 h0 x0 b32 a6.9 | 0.09 g0 o0 h0 x0 b32 a6.3 | 0.23 g0 o0 h0 x0 b32 a6.3
 ds-cloud-architecture (same) | 0.08 g0 o0 h0 x31 b108 a22.2 | 0.08 g0 o0 h0 x31 b108 a22.2 | 0.08 g0 o0 h0 x31 b108 a22.2 | 0.08 g0 o0 h0 x31 b108 a22.2
-ds-deployment-cluster (same) | 0.11 g0 o0 h0 x109 b227 a19.8 | 0.12 g0 o0 h0 x109 b227 a19.8 | 0.11 g0 o0 h0 x109 b227 a19.8 | 0.12 g0 o0 h0 x109 b227 a19.8
+ds-deployment-cluster (same) | 0.11 g0 o0 h0 x109 b227 a19.8 | 0.11 g0 o0 h0 x109 b227 a19.8 | 0.11 g0 o0 h0 x109 b227 a19.8 | 0.11 g0 o0 h0 x109 b227 a19.8
 ds-er-diagram (same) | 0.04 g0 o0 h0 x0 b23 a5.4 | 0.04 g0 o0 h0 x0 b23 a5.4 | 0.04 g0 o0 h0 x0 b23 a5.4 | 0.04 g0 o0 h0 x0 b23 a5.4
 ds-fixed-ports (same) | 0.03 g0 o0 h0 x1 b12 a2.8 | 0.03 g0 o0 h0 x1 b12 a2.8 | 0.03 g0 o0 h0 x1 b12 a2.8 | 0.03 g0 o0 h0 x1 b12 a2.8
-ds-metro-map (same) | 0.03 g0 o0 h0 x1 b32 a4.7 | 0.03 g0 o0 h0 x1 b32 a4.7 | 0.03 g0 o0 h0 x1 b32 a4.7 | 0.04 g0 o0 h0 x1 b32 a4.7
-ds-mixed-large | 11.83 g0 o0 h0 x1030 b150 a32.2 | 11.83 g0 o0 h0 x1030 b150 a32.2 | 5.53 g0 o0 h0 x787 b139 a609.6 | 4.72 g1 o0 h0 x751 b124 a670.9
-ds-mixed-layouts | 0.29 g0 o0 h0 x0 b0 a8.3 | 0.29 g0 o0 h0 x0 b0 a8.3 | 0.71 g2 o0 h0 x2 b0 a31.6 | 0.25 g0 o0 h0 x6 b0 a21
-ds-nested-tree-radial (same) | 0.07 g0 o0 h0 x0 b112 a33.9 | 0.07 g0 o0 h0 x0 b112 a33.9 | 0.08 g0 o0 h0 x0 b112 a33.9 | 0.08 g0 o0 h0 x0 b112 a33.9
+ds-metro-map (same) | 0.03 g0 o0 h0 x1 b32 a4.7 | 0.03 g0 o0 h0 x1 b32 a4.7 | 0.03 g0 o0 h0 x1 b32 a4.7 | 0.03 g0 o0 h0 x1 b32 a4.7
+ds-mixed-large | 11.83 g0 o0 h0 x1030 b150 a32.2 | 11.84 g0 o0 h0 x1030 b150 a32.2 | 5.53 g0 o0 h0 x787 b139 a609.6 | 4.72 g1 o0 h0 x751 b124 a670.9
+ds-mixed-layouts | 0.29 g0 o0 h0 x0 b0 a8.3 | 0.30 g0 o0 h0 x0 b0 a8.3 | 0.71 g2 o0 h0 x2 b0 a31.6 | 0.25 g0 o0 h0 x6 b0 a21
+ds-nested-tree-radial (same) | 0.07 g0 o0 h0 x0 b112 a33.9 | 0.08 g0 o0 h0 x0 b112 a33.9 | 0.08 g0 o0 h0 x0 b112 a33.9 | 0.07 g0 o0 h0 x0 b112 a33.9
 ds-network-vlan (same) | 0.07 g0 o0 h0 x43 b106 a9.7 | 0.07 g0 o0 h0 x43 b106 a9.7 | 0.07 g0 o0 h0 x43 b106 a9.7 | 0.07 g0 o0 h0 x43 b106 a9.7
 ds-org-chart (same) | 0.16 g0 o0 h0 x48 b335 a25.9 | 0.16 g0 o0 h0 x48 b335 a25.9 | 0.16 g0 o0 h0 x48 b335 a25.9 | 0.16 g0 o0 h0 x48 b335 a25.9
 ds-organic-100 | 0.88 g0 o0 h0 x1 b0 a11.2 | 0.87 g0 o0 h0 x1 b0 a11.2 | 0.34 g0 o0 h0 x54 b63 a6 | 0.34 g0 o0 h0 x38 b52 a14.8
-ds-organic-200 | 2.17 g0 o0 h0 x6 b0 a8.6 | 2.17 g0 o0 h0 x6 b0 a8.6 | 1.19 g0 o0 h0 x174 b223 a7.5 | 1.13 g0 o0 h0 x145 b152 a7.5
+ds-organic-200 | 2.17 g0 o0 h0 x6 b0 a8.6 | 2.17 g0 o0 h0 x6 b0 a8.6 | 1.19 g0 o0 h0 x174 b223 a7.5 | 1.12 g0 o0 h0 x124 b130 a7.5
 ds-organic-25 | 0.15 g0 o0 h0 x0 b0 a6.1 | 0.15 g0 o0 h0 x0 b0 a6.1 | 0.13 g0 o0 h0 x5 b8 a9.7 | 0.13 g0 o0 h0 x5 b8 a9.6
-ds-organic-300 | 13.05 g0 o0 h0 x12 b0 a7.5 | 13.09 g0 o0 h0 x12 b0 a7.5 | 1.65 g0 o0 h0 x329 b373 a7.2 | 1.52 g0 o0 h0 x208 b245 a7.2
-ds-organic-50 | 0.30 g0 o0 h0 x2 b0 a4.7 | 0.30 g0 o0 h0 x2 b0 a4.7 | 0.18 g0 o0 h0 x15 b25 a8.6 | 0.20 g0 o0 h0 x15 b24 a13.2
+ds-organic-300 | 13.05 g0 o0 h0 x12 b0 a7.5 | 13.08 g0 o0 h0 x12 b0 a7.5 | 1.65 g0 o0 h0 x329 b373 a7.2 | 1.49 g0 o0 h0 x225 b211 a7.2
+ds-organic-50 | 0.30 g0 o0 h0 x2 b0 a4.7 | 0.30 g0 o0 h0 x2 b0 a4.7 | 0.18 g0 o0 h0 x15 b25 a8.6 | 0.19 g0 o0 h0 x15 b24 a13.2
 ds-petri-net (same) | 0.06 g0 o0 h0 x32 b84 a6 | 0.06 g0 o0 h0 x32 b84 a6 | 0.06 g0 o0 h0 x32 b84 a6 | 0.06 g0 o0 h0 x32 b84 a6
 ds-petri-net-shapes | 1.14 g0 o0 h0 x26 b0 a3.2 | 1.14 g0 o0 h0 x26 b0 a3.2 | 0.33 g0 o0 h0 x120 b46 a15 | 0.29 g0 o0 h0 x65 b30 a13.6
 ds-self-loops | 0.05 g0 o0 h0 x0 b30 a3.6 | 0.06 g0 o0 h0 x0 b30 a3.6 | 0.04 g0 o0 h0 x0 b30 a7 | 0.04 g0 o0 h0 x0 b30 a7
 ds-state-order (same) | 0.03 g0 o0 h0 x0 b19 a4.4 | 0.03 g0 o0 h0 x0 b19 a4.4 | 0.03 g0 o0 h0 x0 b19 a4.4 | 0.03 g0 o0 h0 x0 b19 a4.4
-ds-state-tcp (same) | 0.03 g0 o0 h0 x0 b26 a3.3 | 0.03 g0 o0 h0 x0 b26 a3.3 | 0.03 g0 o0 h0 x0 b26 a3.3 | 0.04 g0 o0 h0 x0 b26 a3.3
+ds-state-tcp (same) | 0.03 g0 o0 h0 x0 b26 a3.3 | 0.03 g0 o0 h0 x0 b26 a3.3 | 0.03 g0 o0 h0 x0 b26 a3.3 | 0.03 g0 o0 h0 x0 b26 a3.3
 ds-tree-100 (same) | 0.15 g0 o0 h0 x0 b0 a8 | 0.15 g0 o0 h0 x0 b0 a8 | 0.15 g0 o0 h0 x0 b0 a8 | 0.15 g0 o0 h0 x0 b0 a8
 ds-tree-25 (same) | 0.04 g0 o0 h0 x0 b0 a5.7 | 0.04 g0 o0 h0 x0 b0 a5.7 | 0.04 g0 o0 h0 x0 b0 a5.7 | 0.04 g0 o0 h0 x0 b0 a5.7
 ds-tree-50 (same) | 0.07 g0 o0 h0 x0 b0 a6.7 | 0.07 g0 o0 h0 x0 b0 a6.7 | 0.07 g0 o0 h0 x0 b0 a6.7 | 0.07 g0 o0 h0 x0 b0 a6.7
-ds-uml-class (same) | 0.07 g0 o0 h0 x6 b49 a16.2 | 0.07 g0 o0 h0 x6 b49 a16.2 | 0.07 g0 o0 h0 x6 b49 a16.2 | 0.07 g0 o0 h0 x6 b49 a16.2
+ds-uml-class (same) | 0.07 g0 o0 h0 x6 b49 a16.2 | 0.06 g0 o0 h0 x6 b49 a16.2 | 0.07 g0 o0 h0 x6 b49 a16.2 | 0.07 g0 o0 h0 x6 b49 a16.2
 ds-vehicle-buses (same) | 0.04 g0 o0 h0 x0 b0 a6.8 | 0.04 g0 o0 h0 x0 b0 a6.8 | 0.04 g0 o0 h0 x0 b0 a6.8 | 0.04 g0 o0 h0 x0 b0 a6.8
 ds-vehicle-buses-organic | 0.09 g0 o0 h0 x0 b0 a3.9 | 0.09 g0 o0 h0 x0 b0 a3.9 | 0.05 g0 o0 h0 x0 b0 a8.3 | 0.04 g0 o0 h0 x0 b0 a8.3
 ds-vehicle-metro (same) | 0.04 g0 o0 h0 x0 b0 a18.3 | 0.04 g0 o0 h0 x0 b0 a18.3 | 0.04 g0 o0 h0 x0 b0 a18.3 | 0.04 g0 o0 h0 x0 b0 a18.3
 ds-vehicle-trunk (same) | 0.03 g0 o0 h0 x0 b0 a2.7 | 0.03 g0 o0 h0 x0 b0 a2.7 | 0.03 g0 o0 h0 x0 b0 a2.7 | 0.03 g0 o0 h0 x0 b0 a2.7
 ds-vehicle-zonal (same) | 0.04 g0 o0 h0 x0 b0 a7.1 | 0.04 g0 o0 h0 x0 b0 a7.1 | 0.04 g0 o0 h0 x0 b0 a7.1 | 0.04 g0 o0 h0 x0 b0 a7.1
 ds-workflow-dag (same) | 0.27 g0 o0 h0 x553 b785 a19 | 0.28 g0 o0 h0 x553 b785 a19 | 0.28 g0 o0 h0 x553 b785 a19 | 0.28 g0 o0 h0 x553 b785 a19
-imp-aspects-1-advisor | 7.16 g30 o0 h77 x42 b236 a2.8 | 7.16 g30 o0 h77 x42 b236 a2.8 | 8.14 g0 o0 h0 x14 b136 a24.2 | 8.15 g0 o0 h0 x2 b126 a24.2
-imp-aspects-2-workplace | 0.97 g0 o0 h1 x3 b254 a4.4 | 0.97 g0 o0 h1 x3 b254 a4.4 | 7.20 g0 o0 h0 x70 b332 a17.8 | 7.20 g0 o0 h0 x23 b322 a17.8
-imp-aspects-3-awards | 2.55 g0 o0 h121 x164 b846 a7.8 | 2.55 g0 o0 h121 x164 b846 a7.8 | 1.63 g0 o0 h0 x415 b1104 a10.9 | 1.61 g0 o0 h0 x308 b1052 a10.9
-imp-aspects-4-works | 21.50 g44 o3 h1534 x5892 b2056 a3.8 | 0.49 g0 o0 h0 x2553 b2144 a8.1 | 0.50 g0 o0 h0 x2768 b2094 a8.1 | 0.49 g0 o0 h0 x2553 b2144 a8.1
-imp-aspects-8-all | 27.48 g108 o26 h4092 x9520 b2042 a3.4 | 0.48 g0 o0 h0 x4200 b2276 a5.5 | 0.51 g0 o0 h0 x4423 b2442 a5.5 | 0.48 g0 o0 h0 x4200 b2276 a5.5
-imp-dense-200n-1000e | 62.89 g172 o60 h12166 x51371 b3978 a2.9 | 0.95 g0 o0 h0 x21734 b4552 a5.2 | 0.99 g0 o0 h0 x24072 b4926 a5.2 | 0.95 g0 o0 h0 x21734 b4552 a5.2
-imp-dense-200n-2000e | 174.63 g238 o73 h28694 x219419 b7216 a3 | 2.28 g0 o0 h0 x109179 b9826 a5.6 | 2.32 g0 o0 h0 x124224 b10144 a5.6 | 2.28 g0 o0 h0 x109179 b9826 a5.6
-imp-dense-500n-1500e | 7.62 g0 o0 h33 x57832 b14970 a12.1 | 3.06 g0 o0 h0 x32732 b8488 a5.6 | 3.29 g0 o0 h0 x36935 b8752 a5.6 | 3.07 g0 o0 h0 x32732 b8488 a5.6
-org-activity-order | 0.06 g0 o0 h0 x72 b78 a5.9 | 0.06 g0 o0 h0 x72 b78 a5.9 | 0.06 g0 o0 h0 x56 b106 a5.8 | 0.06 g0 o0 h0 x56 b106 a5.8
+imp-aspects-1-advisor | 7.16 g30 o0 h77 x42 b236 a2.8 | 7.15 g30 o0 h77 x42 b236 a2.8 | 8.14 g0 o0 h0 x14 b136 a24.2 | 8.15 g0 o0 h0 x2 b126 a24.2
+imp-aspects-2-workplace | 0.97 g0 o0 h1 x3 b254 a4.4 | 0.96 g0 o0 h1 x3 b254 a4.4 | 7.20 g0 o0 h0 x70 b332 a17.8 | 7.20 g0 o0 h0 x23 b322 a17.8
+imp-aspects-3-awards | 2.55 g0 o0 h121 x164 b846 a7.8 | 2.55 g0 o0 h121 x164 b846 a7.8 | 1.63 g0 o0 h0 x415 b1104 a10.9 | 1.61 g0 o0 h0 x301 b1048 a10.9
+imp-aspects-4-works | 21.50 g44 o3 h1534 x5892 b2056 a3.8 | 0.49 g0 o0 h0 x2533 b2140 a8.1 | 0.50 g0 o0 h0 x2768 b2094 a8.1 | 0.49 g0 o0 h0 x2533 b2140 a8.1
+imp-aspects-8-all | 27.48 g108 o26 h4092 x9520 b2042 a3.4 | 0.47 g0 o0 h0 x4048 b2258 a5.5 | 0.51 g0 o0 h0 x4423 b2442 a5.5 | 0.47 g0 o0 h0 x4048 b2258 a5.5
+imp-dense-200n-1000e | 62.89 g172 o60 h12166 x51371 b3978 a2.9 | 0.94 g0 o0 h0 x20746 b4600 a5.2 | 0.99 g0 o0 h0 x24072 b4926 a5.2 | 0.93 g0 o0 h0 x20746 b4600 a5.2
+imp-dense-200n-2000e | 174.63 g238 o73 h28694 x219419 b7216 a3 | 2.26 g0 o0 h0 x110826 b9848 a5.6 | 2.32 g0 o0 h0 x124224 b10144 a5.6 | 2.25 g0 o0 h0 x110826 b9848 a5.6
+imp-dense-500n-1500e | 7.62 g0 o0 h33 x57832 b14970 a12.1 | 3.05 g0 o0 h0 x33878 b8464 a5.6 | 3.29 g0 o0 h0 x36935 b8752 a5.6 | 3.05 g0 o0 h0 x33878 b8464 a5.6
+org-activity-order | 0.06 g0 o0 h0 x72 b78 a5.9 | 0.06 g0 o0 h0 x72 b78 a5.9 | 0.06 g0 o0 h0 x56 b106 a5.8 | 0.05 g0 o0 h0 x56 b106 a5.8
 org-arqlet-pipeline | 0.08 g0 o0 h0 x41 b68 a10.1 | 0.08 g0 o0 h0 x41 b68 a10.1 | 0.05 g0 o0 h0 x39 b64 a12.1 | 0.05 g0 o0 h0 x39 b64 a12.1
-org-bpmn-pools | 0.05 g0 o0 h0 x10 b56 a10.1 | 0.05 g0 o0 h0 x10 b56 a10.1 | 0.04 g0 o0 h0 x13 b66 a19 | 0.05 g0 o0 h0 x13 b66 a19
+org-bpmn-pools | 0.05 g0 o0 h0 x10 b56 a10.1 | 0.05 g0 o0 h0 x10 b56 a10.1 | 0.04 g0 o0 h0 x13 b66 a19 | 0.04 g0 o0 h0 x13 b66 a19
 org-can-bus | 0.10 g0 o0 h0 x6 b34 a5.6 | 0.10 g0 o0 h0 x6 b34 a5.6 | 0.08 g0 o0 h0 x14 b46 a13.1 | 0.18 g2 o0 h0 x8 b42 a10.4
-org-cloud-architecture | 0.12 g0 o0 h0 x38 b80 a25.3 | 0.12 g0 o0 h0 x38 b80 a25.3 | 0.12 g0 o0 h0 x41 b76 a36.1 | 0.12 g0 o0 h0 x41 b76 a36.1
-org-deployment-cluster | 0.17 g0 o0 h0 x179 b240 a18.3 | 0.17 g0 o0 h0 x179 b240 a18.3 | 0.16 g0 o0 h0 x160 b234 a56.4 | 0.17 g0 o0 h0 x158 b232 a56.4
-org-er-diagram | 0.06 g0 o0 h0 x1 b37 a14.5 | 0.06 g0 o0 h0 x1 b37 a14.5 | 0.04 g0 o0 h0 x7 b29 a20.1 | 0.04 g0 o0 h0 x1 b15 a20.5
+org-cloud-architecture | 0.12 g0 o0 h0 x38 b80 a25.3 | 0.12 g0 o0 h0 x38 b80 a25.3 | 0.12 g0 o0 h0 x41 b76 a36.1 | 0.11 g0 o0 h0 x41 b76 a36.1
+org-deployment-cluster | 0.17 g0 o0 h0 x179 b240 a18.3 | 0.17 g0 o0 h0 x179 b240 a18.3 | 0.16 g0 o0 h0 x160 b234 a56.4 | 0.16 g0 o0 h0 x158 b232 a56.4
+org-er-diagram | 0.06 g0 o0 h0 x1 b37 a14.5 | 0.06 g0 o0 h0 x1 b37 a14.5 | 0.04 g0 o0 h0 x7 b29 a20.1 | 0.03 g0 o0 h0 x1 b15 a20.5
 org-fixed-ports | 0.03 g0 o0 h0 x2 b22 a2 | 0.03 g0 o0 h0 x2 b22 a2 | 0.03 g0 o0 h0 x4 b14 a1.6 | 0.02 g0 o0 h0 x10 b19 a1.6
 org-metro-map | 0.06 g0 o0 h0 x0 b52 a5.2 | 0.06 g0 o0 h0 x0 b52 a5.2 | 0.03 g0 o0 h0 x11 b54 a7.4 | 0.03 g0 o0 h0 x15 b54 a7.4
-org-mixed-large | 11.84 g0 o0 h0 x1030 b150 a32.2 | 11.83 g0 o0 h0 x1030 b150 a32.2 | 5.53 g0 o0 h0 x787 b139 a609.6 | 4.72 g1 o0 h0 x751 b124 a670.9
-org-mixed-layouts | 0.30 g0 o0 h0 x0 b0 a8.3 | 0.30 g0 o0 h0 x0 b0 a8.3 | 0.72 g2 o0 h0 x2 b0 a31.6 | 0.26 g0 o0 h0 x6 b0 a21
-org-nested-tree-radial (same) | 0.08 g0 o0 h0 x0 b112 a33.9 | 0.08 g0 o0 h0 x0 b112 a33.9 | 0.09 g0 o0 h0 x0 b112 a33.9 | 0.09 g0 o0 h0 x0 b112 a33.9
+org-mixed-large | 11.84 g0 o0 h0 x1030 b150 a32.2 | 11.83 g0 o0 h0 x1030 b150 a32.2 | 5.53 g0 o0 h0 x787 b139 a609.6 | 4.71 g1 o0 h0 x751 b124 a670.9
+org-mixed-layouts | 0.30 g0 o0 h0 x0 b0 a8.3 | 0.29 g0 o0 h0 x0 b0 a8.3 | 0.72 g2 o0 h0 x2 b0 a31.6 | 0.25 g0 o0 h0 x6 b0 a21
+org-nested-tree-radial (same) | 0.08 g0 o0 h0 x0 b112 a33.9 | 0.08 g0 o0 h0 x0 b112 a33.9 | 0.09 g0 o0 h0 x0 b112 a33.9 | 0.08 g0 o0 h0 x0 b112 a33.9
 org-network-vlan | 0.12 g0 o0 h0 x83 b110 a12.4 | 0.12 g0 o0 h0 x83 b110 a12.4 | 0.14 g0 o0 h0 x89 b108 a23.7 | 0.12 g0 o0 h0 x85 b104 a23.7
 org-org-chart | 0.26 g0 o0 h0 x92 b310 a26 | 0.26 g0 o0 h0 x92 b310 a26 | 0.27 g0 o0 h0 x86 b314 a29.3 | 0.25 g0 o0 h0 x114 b300 a29.6
 org-organic-100 | 0.87 g0 o0 h0 x1 b0 a11.2 | 0.87 g0 o0 h0 x1 b0 a11.2 | 0.34 g0 o0 h0 x54 b63 a6 | 0.34 g0 o0 h0 x38 b52 a14.8
-org-organic-200 | 2.17 g0 o0 h0 x6 b0 a8.6 | 2.17 g0 o0 h0 x6 b0 a8.6 | 1.18 g0 o0 h0 x174 b223 a7.5 | 1.13 g0 o0 h0 x145 b152 a7.5
+org-organic-200 | 2.17 g0 o0 h0 x6 b0 a8.6 | 2.17 g0 o0 h0 x6 b0 a8.6 | 1.18 g0 o0 h0 x174 b223 a7.5 | 1.12 g0 o0 h0 x124 b130 a7.5
 org-organic-25 | 0.15 g0 o0 h0 x0 b0 a6.1 | 0.15 g0 o0 h0 x0 b0 a6.1 | 0.13 g0 o0 h0 x5 b8 a9.7 | 0.13 g0 o0 h0 x5 b8 a9.6
-org-organic-300 | 13.05 g0 o0 h0 x12 b0 a7.5 | 13.09 g0 o0 h0 x12 b0 a7.5 | 1.65 g0 o0 h0 x329 b373 a7.2 | 1.52 g0 o0 h0 x208 b245 a7.2
+org-organic-300 | 13.05 g0 o0 h0 x12 b0 a7.5 | 13.07 g0 o0 h0 x12 b0 a7.5 | 1.65 g0 o0 h0 x329 b373 a7.2 | 1.49 g0 o0 h0 x225 b211 a7.2
 org-organic-50 | 0.30 g0 o0 h0 x2 b0 a4.7 | 0.30 g0 o0 h0 x2 b0 a4.7 | 0.19 g0 o0 h0 x15 b25 a8.6 | 0.19 g0 o0 h0 x15 b24 a13.2
 org-petri-net | 0.12 g0 o0 h0 x46 b230 a3.6 | 0.12 g0 o0 h0 x46 b230 a3.6 | 0.04 g0 o0 h0 x80 b142 a10 | 0.04 g0 o0 h0 x47 b132 a10
 org-petri-net-shapes | 1.14 g0 o0 h0 x26 b0 a3.2 | 1.14 g0 o0 h0 x26 b0 a3.2 | 0.33 g0 o0 h0 x120 b46 a15 | 0.29 g0 o0 h0 x65 b30 a13.6
@@ -73,11 +73,11 @@ org-vehicle-buses | 0.09 g0 o0 h0 x0 b0 a3.9 | 0.09 g0 o0 h0 x0 b0 a3.9 | 0.05 g
 org-vehicle-buses-organic | 0.09 g0 o0 h0 x0 b0 a3.9 | 0.09 g0 o0 h0 x0 b0 a3.9 | 0.05 g0 o0 h0 x0 b0 a8.3 | 0.04 g0 o0 h0 x0 b0 a8.3
 org-vehicle-metro | 0.27 g0 o0 h0 x0 b0 a6.9 | 0.27 g0 o0 h0 x0 b0 a6.9 | 0.16 g0 o0 h0 x24 b12 a6.8 | 0.15 g0 o0 h0 x11 b8 a6.8
 org-vehicle-trunk | 0.07 g0 o0 h0 x0 b0 a4 | 0.07 g0 o0 h0 x0 b0 a4 | 0.04 g0 o0 h0 x0 b0 a9.5 | 0.03 g0 o0 h0 x0 b0 a9.5
-org-vehicle-zonal | 0.07 g0 o0 h0 x0 b0 a5.8 | 0.07 g0 o0 h0 x0 b0 a5.8 | 0.04 g0 o0 h0 x0 b0 a5.5 | 0.04 g0 o0 h0 x0 b0 a6.2
+org-vehicle-zonal | 0.07 g0 o0 h0 x0 b0 a5.8 | 0.06 g0 o0 h0 x0 b0 a5.8 | 0.04 g0 o0 h0 x0 b0 a5.5 | 0.04 g0 o0 h0 x0 b0 a6.2
 org-workflow-dag | 0.14 g0 o0 h0 x506 b520 a13.7 | 0.14 g0 o0 h0 x506 b520 a13.7 | 0.12 g0 o0 h0 x557 b544 a16.3 | 0.19 g0 o0 h0 x200 b482 a16.7
 
 totals (instructions e9, geometry issues, overlaps, hits, crossings, bends); views whose geometry differs between the sets: 52
 default: 370.1 g592 o162 h46718 x348447 b36220
-auto: 83.3 g30 o0 h199 x174811 b33244
+auto: 83.2 g30 o0 h199 x176444 b33268
 D-before-straightening: 49.1 g9 o0 h5 x198145 b36026
-D-after: 46.0 g5 o0 h1 x175023 b34297
+D-after: 45.8 g5 o0 h1 x176641 b34205

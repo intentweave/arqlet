@@ -24,6 +24,33 @@ fn dense(nodes: usize, edges: usize) -> Value {
     json!({"nodes": ns, "edges": es, "defaultStrategy": "organic"})
 }
 
+/// Two containers of `nodes` dense children each (and `edges` links inside each), side by side in an organic root.
+fn nested(nodes: usize, edges: usize) -> Value {
+    let mut ns = vec![
+        json!({"id": "left", "kind": "group", "label": "Left"}),
+        json!({"id": "right", "kind": "group", "label": "Right"}),
+    ];
+    let mut es = Vec::new();
+    for (k, side) in ["left", "right"].into_iter().enumerate() {
+        let inner = dense(nodes, edges);
+        for n in inner["nodes"].as_array().unwrap() {
+            let mut n = n.clone();
+            n["id"] = json!(format!("{side}-{}", n["id"].as_str().unwrap()));
+            n["parentId"] = json!(side);
+            ns.push(n);
+        }
+        for e in inner["edges"].as_array().unwrap() {
+            es.push(
+                json!({"id": format!("{side}-{}", e["id"].as_str().unwrap()), "kind": "link",
+                "source": format!("{side}-{}", e["source"].as_str().unwrap()),
+                "target": format!("{side}-{}", e["target"].as_str().unwrap())}),
+            );
+        }
+        let _ = k;
+    }
+    json!({"nodes": ns, "edges": es, "defaultStrategy": "organic"})
+}
+
 fn advisor() -> Value {
     serde_json::from_str(include_str!(
         "../../../examples/fixtures/organic-advisor-200.json"
@@ -45,7 +72,7 @@ fn import(graph: &Value, options: Value, threads: usize) -> Snapshot {
 fn says(s: &Snapshot) -> Vec<&String> {
     s.layout_diagnostics
         .iter()
-        .filter(|d| d.starts_with("organicMethod auto:"))
+        .filter(|d| d.starts_with("organicMethod auto (final attempt):"))
         .collect()
 }
 
@@ -64,7 +91,7 @@ fn a_dense_area_is_placed_constructively_and_the_answer_says_so() {
     let auto = import(&graph, json!({"organicMethod": "auto"}), 1);
     assert_eq!(
         says(&auto),
-        ["organicMethod auto: 1 organic areas placed constructively, 0 with the stress"]
+        ["organicMethod auto (final attempt): 1 organic areas placed constructively, 0 with the stress"]
     );
     let constructive = import(&graph, json!({"organicMethod": "constructive"}), 1);
     assert_eq!(auto.boxes, constructive.boxes);
@@ -89,7 +116,7 @@ fn a_sparse_area_keeps_the_default_drawing() {
     let auto = import(&graph, json!({"organicMethod": "auto"}), 1);
     assert_eq!(
         says(&auto),
-        ["organicMethod auto: 0 organic areas placed constructively, 1 with the stress"]
+        ["organicMethod auto (final attempt): 0 organic areas placed constructively, 1 with the stress"]
     );
     assert_eq!(auto.boxes, default.boxes);
     assert_eq!(auto.geometry_issues.len(), default.geometry_issues.len());
@@ -109,5 +136,20 @@ fn auto_is_identical_for_any_thread_count() {
     assert_eq!(
         serde_json::to_string(&one.routes).unwrap(),
         serde_json::to_string(&four.routes).unwrap()
+    );
+}
+
+#[test]
+fn nested_containers_are_decided_area_by_area() {
+    let graph = nested(110, 260);
+    let auto = import(&graph, json!({"organicMethod": "auto"}), 1);
+    assert_eq!(
+        says(&auto),
+        ["organicMethod auto (final attempt): 2 organic areas placed constructively, 1 with the stress"]
+    );
+    assert!(
+        auto.geometry_issues.is_empty(),
+        "{:?}",
+        auto.geometry_issues
     );
 }

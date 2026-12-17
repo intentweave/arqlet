@@ -144,12 +144,84 @@ fn uniform_shares(c: &[(f64, f64)], cols: usize, rows: usize) -> (Vec<f64>, Vec<
     )
 }
 
+/// The rounds of pairwise separation of the group rectangles.
+const GROUP_ROUNDS: usize = 30;
+
+/// Whether two of the rectangles (centres and extents) overlap by more than rounding: a sweep over the left edges.
+fn rects_overlap(centre: &[(f64, f64)], boxes: &[(f64, f64)]) -> bool {
+    let mut order: Vec<usize> = (0..centre.len()).collect();
+    let left = |i: usize| centre[i].0 - boxes[i].0 / 2.;
+    order.sort_by(|&a, &b| left(a).total_cmp(&left(b)).then(a.cmp(&b)));
+    for (k, &i) in order.iter().enumerate() {
+        let right = centre[i].0 + boxes[i].0 / 2.;
+        for &j in &order[k + 1..] {
+            if left(j) >= right - 1e-6 {
+                break;
+            }
+            let (dy, hy) = (
+                (centre[i].1 - centre[j].1).abs(),
+                (boxes[i].1 + boxes[j].1) / 2.,
+            );
+            if dy < hy - 1e-6 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Guaranteed fallback: the rectangles on shelves (rows) in the order of their centres (top to bottom, then left to right),
+/// `GAP` apart, each row as wide as about the square root of twice the total area. Disjoint by construction.
+fn shelf_pack(centre: &mut [(f64, f64)], boxes: &[(f64, f64)]) {
+    let mut order: Vec<usize> = (0..centre.len()).collect();
+    order.sort_by(|&a, &b| {
+        centre[a]
+            .1
+            .total_cmp(&centre[b].1)
+            .then(centre[a].0.total_cmp(&centre[b].0))
+            .then(a.cmp(&b))
+    });
+    let area: f64 = boxes.iter().map(|b| b.0 * b.1).sum();
+    let widest = boxes.iter().map(|b| b.0).fold(0., f64::max);
+    let row_width = (2. * area).sqrt().max(widest);
+    let (mut x, mut y, mut row_height) = (0., 0., 0f64);
+    for i in order {
+        if x > 0. && x + boxes[i].0 > row_width {
+            x = 0.;
+            y += row_height + GAP;
+            row_height = 0.;
+        }
+        centre[i] = (x + boxes[i].0 / 2., y + boxes[i].1 / 2.);
+        x += boxes[i].0 + GAP;
+        row_height = row_height.max(boxes[i].1);
+    }
+}
+
+/// The group rectangles apart: `rounds` of pairwise separation, then the shelf packing when any two still overlap.
+fn place_groups(centre: &mut [(f64, f64)], boxes: &[(f64, f64)], rounds: usize) {
+    let none = vec![false; centre.len()];
+    for _ in 0..rounds {
+        let before = centre.to_vec();
+        separate_overlaps(centre, boxes, &none);
+        if before == centre {
+            break;
+        }
+    }
+    if rects_overlap(centre, boxes) {
+        shelf_pack(centre, boxes);
+    }
+}
+
 /// Fewer bends (ADR 0056, step 3): the cells of a group improved by moves and swaps, in index order, while the cost falls.
 /// An edge between two members costs the Manhattan distance of their cells, and 1.5 more when the cells share neither
 /// a row nor a column (an orthogonal route between them bends); a link to a node of another group costs the distance to
 /// a point just outside the grid in that node's direction (its coarse position relative to the group's), so the member
 /// stays on the side where its link leaves. At most `STRAIGHTEN_PASSES` passes.
 const STRAIGHTEN_PASSES: usize = 8;
+
+/// A member tries the cells within this Chebyshev distance of its own: the work of a group is at most
+/// `STRAIGHTEN_PASSES * members * 49 * degree`, whatever the size of the group.
+const STRAIGHTEN_REACH: usize = 3;
 
 #[allow(clippy::too_many_arguments)]
 fn straighten(
@@ -225,7 +297,10 @@ fn straighten(
             let here = cell_of[k];
             let mut best = (-1e-9, here);
             for c in 0..cols * rows {
-                if c == here {
+                if c == here
+                    || (c % cols).abs_diff(here % cols) > STRAIGHTEN_REACH
+                    || (c / cols).abs_diff(here / cols) > STRAIGHTEN_REACH
+                {
                     continue;
                 }
                 let k2 = occupant[c];
@@ -385,14 +460,7 @@ pub(super) fn constructive_positions(
         for c in centre.iter_mut() {
             *c = (c.0 * scale, c.1 * scale);
         }
-        let none = vec![false; g];
-        for _ in 0..30 {
-            let before = centre.clone();
-            separate_overlaps(&mut centre, &boxes, &none);
-            if before == centre {
-                break;
-            }
-        }
+        place_groups(&mut centre, &boxes, GROUP_ROUNDS);
     } else {
         centre[0] = (0., 0.);
     }
@@ -447,6 +515,170 @@ mod tests {
             .map(|i| (format!("a{i:04}"), format!("a{i:04}")))
             .collect();
         assert!(!super::super::auto_dense(100, &loops));
+    }
+
+    fn no_overlap(x: &[(f64, f64)], extent: &[(f64, f64)], grid: f64) {
+        let snap = |v: f64| {
+            if grid > 0. {
+                (v / grid).round() * grid
+            } else {
+                v
+            }
+        };
+        let rect = |i: usize| {
+            (
+                snap(x[i].0 - extent[i].0 / 2.),
+                snap(x[i].1 - extent[i].1 / 2.),
+            )
+        };
+        for i in 0..x.len() {
+            for j in i + 1..x.len() {
+                let (a, b) = (rect(i), rect(j));
+                let apart = a.0 + extent[i].0 <= b.0
+                    || b.0 + extent[j].0 <= a.0
+                    || a.1 + extent[i].1 <= b.1
+                    || b.1 + extent[j].1 <= a.1;
+                assert!(apart, "{i} and {j} overlap (grid {grid})");
+            }
+        }
+    }
+
+    /// `groups` cliques of `size` nodes, joined in a chain by one link each, boxes of three sizes.
+    fn cliques(
+        groups: usize,
+        size: usize,
+    ) -> (Vec<String>, BTreeSet<(String, String)>, Vec<(f64, f64)>) {
+        let n = groups * size;
+        let ids: Vec<String> = (0..n).map(|i| format!("n{i:04}")).collect();
+        let mut links = BTreeSet::new();
+        for g in 0..groups {
+            for a in 0..size {
+                for b in a + 1..size {
+                    links.insert((ids[g * size + a].clone(), ids[g * size + b].clone()));
+                }
+            }
+            if g + 1 < groups {
+                links.insert((ids[g * size].clone(), ids[(g + 1) * size].clone()));
+            }
+        }
+        let extent = (0..n)
+            .map(|i| [(180., 54.), (96., 40.), (260., 90.)][i % 3])
+            .collect();
+        (ids, links, extent)
+    }
+
+    #[test]
+    fn five_to_fifty_groups_are_placed_without_overlap_on_any_grid() {
+        for groups in [5, 12, 30, 50] {
+            let (ids, links, extent) = cliques(groups, 6);
+            let x = constructive_positions(&ids, &links, &extent);
+            for grid in [0., 8., 24.] {
+                no_overlap(&x, &extent, grid);
+            }
+        }
+    }
+
+    #[test]
+    fn the_shelf_pack_is_the_fallback_when_the_rounds_run_out() {
+        // All rectangles on one centre and no round of separation: only the fallback can part them.
+        let boxes: Vec<(f64, f64)> = (0..40)
+            .map(|i| (100. + 7. * (i % 5) as f64, 60. + 11. * (i % 3) as f64))
+            .collect();
+        let mut centre = vec![(0., 0.); 40];
+        place_groups(&mut centre, &boxes, 0);
+        assert!(!rects_overlap(&centre, &boxes));
+        let mut again = vec![(0., 0.); 40];
+        place_groups(&mut again, &boxes, 0);
+        assert_eq!(centre, again);
+    }
+
+    #[test]
+    fn loops_parallel_links_components_and_one_node_are_placed() {
+        let ids: Vec<String> = (0..9).map(|i| format!("n{i}")).collect();
+        let mut links = BTreeSet::new();
+        // A loop, a link and its reverse (parallel in a set of pairs), a path, and isolated nodes n6..n8.
+        links.insert((ids[0].clone(), ids[0].clone()));
+        links.insert((ids[0].clone(), ids[1].clone()));
+        links.insert((ids[1].clone(), ids[0].clone()));
+        links.insert((ids[2].clone(), ids[3].clone()));
+        links.insert((ids[3].clone(), ids[4].clone()));
+        links.insert((ids[4].clone(), ids[5].clone()));
+        let extent = vec![(180., 54.); 9];
+        let x = constructive_positions(&ids, &links, &extent);
+        assert!(x.iter().all(|p| p.0.is_finite() && p.1.is_finite()));
+        no_overlap(&x, &extent, 8.);
+        let one = constructive_positions(&ids[..1], &BTreeSet::new(), &extent[..1]);
+        assert_eq!(one, vec![(0., 0.)]);
+        let looped = BTreeSet::from([(ids[0].clone(), ids[0].clone())]);
+        assert_eq!(
+            constructive_positions(&ids[..1], &looped, &extent[..1]),
+            vec![(0., 0.)]
+        );
+    }
+
+    #[test]
+    fn auto_counts_distinct_pairs_not_directions() {
+        let n = 100;
+        let ring: BTreeSet<(String, String)> = (0..n)
+            .flat_map(|i| {
+                let (a, b) = (format!("a{i:03}"), format!("a{:03}", (i + 1) % n));
+                [(a.clone(), b.clone()), (b, a)]
+            })
+            .collect();
+        // 200 directed pairs, 100 distinct ones: one link per child, not two.
+        assert_eq!(ring.len(), 200);
+        assert!(!super::super::auto_dense(n, &ring));
+    }
+
+    /// Measurement, not a check (`cargo test --profile fast -p arqlet-layout -- --ignored --nocapture bound_at_ten`): the whole
+    /// constructive placement of 10,000 nodes with 40,000 links (mean degree 8), and one group of the largest size
+    /// (`2 sqrt n` = 200 members) with 20 links per member, the worst case of `straighten`.
+    #[test]
+    #[ignore]
+    fn bound_at_ten_thousand_nodes() {
+        let n = 10_000usize;
+        let ids: Vec<String> = (0..n).map(|i| format!("n{i:05}")).collect();
+        let mut s: u64 = 722;
+        let mut next = |m: usize| {
+            s = (s * 1103515245 + 12345) % 2147483648;
+            ((s * m as u64) / 2147483648) as usize
+        };
+        let links: BTreeSet<(String, String)> = (0..4 * n)
+            .map(|i| {
+                let a = i % n;
+                (ids[a].clone(), ids[(a + 1 + next(40)) % n].clone())
+            })
+            .collect();
+        let extent = vec![(180., 54.); n];
+        let started = std::time::Instant::now();
+        let x = constructive_positions(&ids, &links, &extent);
+        eprintln!(
+            "constructive, 10000 nodes, {} links: {:?}",
+            links.len(),
+            started.elapsed()
+        );
+        assert_eq!(x.len(), n);
+        let m = 200usize;
+        let group: Vec<usize> = (0..m).collect();
+        let mut adjacent = vec![Vec::new(); m];
+        for i in 0..m {
+            for _ in 0..10 {
+                let j = next(m);
+                if j != i {
+                    adjacent[i].push(j);
+                    adjacent[j].push(i);
+                }
+            }
+        }
+        let coords: Vec<(f64, f64)> = (0..m).map(|i| ((i % 15) as f64, (i / 15) as f64)).collect();
+        let gid = vec![0usize; m];
+        let mut cell_of: Vec<usize> = (0..m).collect();
+        let started = std::time::Instant::now();
+        straighten(&group, &adjacent, &coords, &gid, 0, 15, 14, &mut cell_of);
+        eprintln!(
+            "straighten, one group of {m} with mean degree 20: {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
