@@ -159,6 +159,91 @@ fn assert_complete(snapshot: &Value) {
     }
 }
 
+/// Whether the segment `a`-`b` runs through the inside of `r` (its edge is not inside).
+fn segment_enters(
+    a: &arqlet_model::Point,
+    b: &arqlet_model::Point,
+    r: &arqlet_model::Rect,
+) -> bool {
+    let (x0, x1, y0, y1) = (
+        r.x + 0.5,
+        r.x + r.width - 0.5,
+        r.y + 0.5,
+        r.y + r.height - 0.5,
+    );
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for (p, q) in [
+        (-dx, a.x - x0),
+        (dx, x1 - a.x),
+        (-dy, a.y - y0),
+        (dy, y1 - a.y),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                lo = lo.max(t);
+            } else {
+                hi = hi.min(t);
+            }
+        }
+    }
+    lo < hi
+}
+
+/// The bars and taps after a carry are the bus drawing of those places made afresh (the drawing of the view from its own
+/// boxes, `apply_bus_lines`), and no tap runs through a box that is neither its node nor holds it.
+fn assert_bus_drawing(snapshot: &Value) {
+    let s: arqlet_model::Snapshot = serde_json::from_value(snapshot.clone()).unwrap();
+    assert!(!s.bus_lines.is_empty());
+    let mut fresh = s.clone();
+    arqlet_layout::apply_bus_lines(&mut fresh);
+    assert_eq!(
+        serde_json::to_value(&s.bus_lines).unwrap(),
+        serde_json::to_value(&fresh.bus_lines).unwrap(),
+        "the bars and taps are not the drawing of these places"
+    );
+    let abs = arqlet_layout::absolute_all(&s.graph, &s.boxes);
+    let parent: BTreeMap<&str, Option<&str>> = s
+        .graph
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    let holds = |outer: &str, inner: &str| {
+        let mut at = Some(inner);
+        while let Some(a) = at {
+            if a == outer {
+                return true;
+            }
+            at = parent.get(a).copied().flatten();
+        }
+        false
+    };
+    for bus in s.graph.buses.iter().filter(|b| !b.taps.is_empty()) {
+        for tap in &bus.taps {
+            let points = &s.bus_lines[&bus.id].taps[&tap.edge];
+            for (id, rect) in &abs {
+                if holds(id, &tap.node) {
+                    continue;
+                }
+                for w in points.windows(2) {
+                    assert!(
+                        !segment_enters(&w[0], &w[1], rect),
+                        "tap {} of {} runs through {id}",
+                        tap.edge,
+                        bus.id
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The view below the lifting threshold with every zone closed: laid out whole by each collapse (a toggle that opens makes room).
 fn closed() -> Value {
     let mut s = ok(json!({"op": "import", "graph": graph(), "limit": 100}))["snapshot"].clone();
@@ -219,6 +304,7 @@ fn assert_continued(before: &Value, a: &Value, opened: &str, tolerance: f64) {
     );
     assert_no_overlaps(&a["snapshot"], &after_scene);
     assert_complete(&a["snapshot"]);
+    assert_bus_drawing(&a["snapshot"]);
 }
 
 #[test]
