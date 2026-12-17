@@ -1329,6 +1329,77 @@ pub(crate) fn select_connected(graph: &Graph, limit: usize) -> BTreeSet<String> 
     selected
 }
 
+/// Provisional (#919): the view of an import within `limit` nodes in the host's order: the first `limit` distinct ids of `order`
+/// (every one a node of the graph; one that `hidden` hides, by id or by kind, is passed over and does not count; a container is
+/// one node, its members are not implied), then, when the list is shorter, the nodes of the engine's selection that are not named,
+/// by id. Deterministic; no node is chosen by the engine's order before one the host ranks.
+pub(crate) fn select_ordered(
+    graph: &Graph,
+    limit: usize,
+    order: &[String],
+    hidden: &arqlet_model::Hidden,
+) -> BTreeSet<String> {
+    let kinds: BTreeMap<&str, &str> = if hidden.node_kinds.is_empty() {
+        BTreeMap::new()
+    } else {
+        graph
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n.kind.as_str()))
+            .collect()
+    };
+    let shown = |id: &String| {
+        !hidden.nodes.contains(id)
+            && kinds
+                .get(id.as_str())
+                .is_none_or(|k| !hidden.node_kinds.iter().any(|h| h == k))
+    };
+    let mut selected = BTreeSet::new();
+    for id in order.iter().filter(|id| shown(id)) {
+        if selected.len() >= limit {
+            break;
+        }
+        selected.insert(id.clone());
+    }
+    if selected.len() < limit {
+        for id in select_connected(graph, limit) {
+            if selected.len() >= limit {
+                break;
+            }
+            selected.insert(id);
+        }
+    }
+    selected
+}
+
+/// Provisional (#919): the refusals of `options.importOrder` against the graph it selects from (an import, a view of a shared
+/// source, a sealed build): a view that abstracts under a limit below the node count, and an id that is no node. Nothing is
+/// looked at without a list.
+pub(crate) fn check_import_order(
+    graph: &Graph,
+    limit: usize,
+    given: &LayoutOptions,
+    options: &LayoutOptions,
+) -> Result<(), String> {
+    if given.import_order.is_empty() {
+        return Ok(());
+    }
+    if abstracts(options) && graph.nodes.len() > limit {
+        return Err("options: importOrder does not combine with a view that abstracts (grouping, levelOfDetail, lifted edges) under a limit below the node count".into());
+    }
+    let ids: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+    match given
+        .import_order
+        .iter()
+        .find(|id| !ids.contains(id.as_str()))
+    {
+        Some(id) => Err(format!(
+            "options: importOrder names {id:?}, which is no node of the graph"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Provisional: the view of an import within `limit`, counting what the first view shows when it abstracts (level of
 /// detail, communities, groups). A container the view starts collapsed counts once and keeps its whole content, so that
 /// it can be opened; a container an edge reaches while none of its content is selected keeps its content too and starts
@@ -1911,6 +1982,14 @@ pub(crate) fn prepare_import(
     // lookup of an id (#262).
     let found = arqlet_model::validate_resolved(&graph)?;
     hidden_rows::check_option_rows(&graph, options)?;
+    // Provisional (#919): the host's order of the nodes (`options.importOrder`) replaces the engine's order of the selection.
+    check_import_order(&graph, limit, given, options)?;
+    let ordered = |g: &Graph, l: usize| select_ordered(g, l, &given.import_order, &given.hidden);
+    let select: &dyn Fn(&Graph, usize) -> BTreeSet<String> = if given.import_order.is_empty() {
+        &select_connected
+    } else {
+        &ordered
+    };
     options.validate_grouping()?;
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     let omitted = graph.edges.iter().filter(|e| e.target.is_none()).count();
@@ -1928,27 +2007,13 @@ pub(crate) fn prepare_import(
     if let Some(goal) = bind {
         // The resolved graph is cloned for every candidate that selects by what it shows.
         let resolved = || Ok(found.clone());
-        let mut prepared = prepare_selection_searching(
-            graph,
-            &resolved,
-            &select_connected,
-            omitted,
-            limit,
-            base,
-            goal,
-        )?;
+        let mut prepared =
+            prepare_selection_searching(graph, &resolved, select, omitted, limit, base, goal)?;
         record_detail(&mut prepared, base, user);
         prepared.set_retry(retry);
         return Ok(prepared);
     }
-    let mut prepared = prepare_selection(
-        graph,
-        || Ok(found),
-        &select_connected,
-        omitted,
-        limit,
-        options,
-    )?;
+    let mut prepared = prepare_selection(graph, || Ok(found), select, omitted, limit, options)?;
     record_detail(&mut prepared, options, user);
     prepared.set_retry(retry);
     Ok(prepared)
@@ -1988,6 +2053,14 @@ pub(crate) fn prepare_import_shared(
     hidden_rows::check_option_rows(&graph, options)?;
     options.validate_grouping()?;
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
+    // Provisional (#919): the host's order replaces the kept selection of the source (which is the engine's order).
+    check_import_order(&graph, limit, given, options)?;
+    let ordered = |g: &Graph, l: usize| select_ordered(g, l, &given.import_order, &given.hidden);
+    let select: &dyn Fn(&Graph, usize) -> BTreeSet<String> = if given.import_order.is_empty() {
+        select
+    } else {
+        &ordered
+    };
     let again = graph.clone();
     let retry = second_gate_retries(given).then(|| {
         std::sync::Arc::new(Retry {
