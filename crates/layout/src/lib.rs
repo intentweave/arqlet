@@ -10430,6 +10430,7 @@ fn place_after(
                 options.size_aware_stress,
                 options.scalable_stress,
                 anchors.as_ref(),
+                options.organic_method,
                 counters,
             );
             if extra > 0. {

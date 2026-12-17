@@ -81,6 +81,7 @@ export * from './OpenEnds';
 export * from './OptimizationReport';
 export * from './OrderHint';
 export * from './OrganicFallback';
+export * from './OrganicMethod';
 export * from './Orientation';
 export * from './OverBudget';
 export * from './Overview';
