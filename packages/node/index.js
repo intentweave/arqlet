@@ -345,9 +345,13 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
   // Provisional (ADR 0033 step 2, #366): a source (the graph, its read structures and its content, once) and views over it
   // (each its own drawing). Calls of a view are ordered as a session's are (its reads run at the same time); writes to the source
   // are ordered among themselves. Reads of different views run at the same time, up to libuv's pool.
-  run.openSource = async (graph, {id: sourceId, sharedStaging, lenses, lensSet} = {}) => {
-    const opened = JSON.parse(await engine.openSource(JSON.stringify({...(graph === undefined || graph === null ? {} : {graph}), ...(sourceId === undefined ? {} : {id: sourceId}), ...(sharedStaging === false ? {sharedStaging} : {}),
-      ...(lenses ? {lenses} : {}), ...(lensSet ? {lensSet} : {})})));
+  run.openSource = async (graph, {id: sourceId, sharedStaging, lenses, lensSet, record} = {}) => {
+    const request = JSON.stringify({...(graph === undefined || graph === null ? {} : {graph}), ...(sourceId === undefined ? {} : {id: sourceId}), ...(sharedStaging === false ? {sharedStaging} : {}),
+      ...(lenses ? {lenses} : {}), ...(lensSet ? {lensSet} : {}), ...(record ? {bytes: true} : {})});
+    // Provisional (#905): `record` (the bytes of a binary snapshot record, `graph` null) opens the source on the record's source graph.
+    if (record && !(record instanceof Uint8Array || record instanceof ArrayBuffer)) throw Error('openSource `record` must be a Uint8Array or an ArrayBuffer');
+    if (record && !engine.openSourceRecord) throw Error('This engine cannot open a source from a record');
+    const opened = JSON.parse(await (record ? engine.openSourceRecord(request, record instanceof ArrayBuffer ? Buffer.from(record) : Buffer.from(record.buffer, record.byteOffset, record.byteLength)) : engine.openSource(request)));
     if (!opened.ok) throw Error(opened.error);
     const {source: id, ok, views: restored, ...info} = opened;
     const writes = orderedCalls();

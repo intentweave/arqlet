@@ -22,6 +22,8 @@ mod bundled_edges;
 mod bus_line;
 #[path = "cancel_overhead_bench.rs"]
 mod cancel_overhead_bench;
+#[path = "carry_bus.rs"]
+mod carry_bus;
 #[path = "change_log.rs"]
 mod change_log;
 #[path = "channels_by_demand.rs"]
@@ -34,6 +36,8 @@ mod collapsed_host_ports;
 mod columnar_payload_bench;
 #[path = "deep_tree.rs"]
 mod deep_tree;
+#[path = "import_order.rs"]
+mod import_order;
 #[path = "port_forwards.rs"]
 mod port_forwards;
 #[path = "record_stream.rs"]
@@ -389,6 +393,8 @@ mod single_pass;
 mod single_pass_reversed;
 #[path = "source_delivery.rs"]
 mod source_delivery;
+#[path = "source_from_record.rs"]
+mod source_from_record;
 #[path = "source_reads.rs"]
 mod source_reads;
 #[path = "sparse_repair_grid.rs"]

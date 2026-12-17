@@ -364,6 +364,23 @@ pub unsafe extern "C" fn lw_source_open(ptr: *const u8, len: usize) -> u64 {
     with_text(ptr, len, |text| VIEWS.with(|v| v.open_source(text)))
 }
 
+/// Provisional (#905): `lw_source_open` on the source graph of a binary snapshot record. The input is a frame
+/// (`arqlet_runtime::frame`: the request's JSON, `{"bytes": true, "id"?, "lenses"?}`, then the record's bytes); the answer is the
+/// text of `lw_source_open`'s.
+///
+/// # Safety
+/// As for `lw_source_open`: `ptr` must be a valid live allocation of `len` bytes (a frame), which the caller keeps.
+#[no_mangle]
+pub unsafe extern "C" fn lw_source_open_framed(ptr: *const u8, len: usize) -> u64 {
+    let input = std::slice::from_raw_parts(ptr, len);
+    let answer = match arqlet_runtime::frame::split(input) {
+        Ok((json, bytes)) => VIEWS.with(|v| v.open_source_record(json, bytes)),
+        // The reasons are fixed texts without quotes or backslashes.
+        Err(reason) => format!("{{\"ok\":false,\"error\":\"badFrame\",\"reason\":\"{reason}\"}}"),
+    };
+    hand_over(answer.into_bytes())
+}
+
 /// # Safety
 /// As for `lw_source_open`; the request is a write (`patch`, `payload`, `change`, `diff`) to source `id`.
 #[no_mangle]
