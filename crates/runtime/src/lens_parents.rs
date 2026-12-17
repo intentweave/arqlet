@@ -5,9 +5,9 @@
 //! and one key whatever the order or the way it was built); a request reads them as the `groups` of the same hierarchy (a path of
 //! `{id, label}` steps per node), so the answers are those of `groups`. The paths exist for the length of the request only.
 //!
-//! A node row of a node that has a `parentId` in the source graph is refused (by node id): the lens hierarchy would have to
-//! replace the source's, and `groups` nests inside it. Use a graph without `parentId` for these nodes.
-use arqlet_model::{Graph, LensParents, LensParentsDelta};
+//! Beside a graph whose nodes have a `parentId`, the rows replace it in that lens: a node without a row is at the top of the lens,
+//! whatever its `parentId`; the source graph and the other lenses are unchanged (`groups` still nests inside the graph's containers).
+use arqlet_model::{LensParents, LensParentsDelta};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -33,10 +33,10 @@ pub(crate) fn normalize(definition: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// The `groups` of the rows: node id to its path of `{id, label}` steps from the top container. With the graph, a node row of a node
-/// that has a `parentId` there is refused. Without `build` the rows are only checked (a registry check needs no paths: the answer is
+/// The `groups` of the rows: node id to its path of `{id, label}` steps from the top container.
+/// Without `build` the rows are only checked (a registry check needs no paths: the answer is
 /// `Null`).
-pub(crate) fn expand(parents: &Value, graph: Option<&Graph>, build: bool) -> Result<Value, String> {
+pub(crate) fn expand(parents: &Value, build: bool) -> Result<Value, String> {
     let rows: LensParents =
         serde_json::from_value(parents.clone()).map_err(|e| format!("{SHAPE}: {e}"))?;
     let mut containers: HashMap<&str, (&Option<String>, &str)> = HashMap::new();
@@ -97,19 +97,6 @@ pub(crate) fn expand(parents: &Value, graph: Option<&Graph>, build: bool) -> Res
         } else if !containers.contains_key(parent.as_str()) {
             return Err(format!(
                 "The parent row of node {node}: The parent {parent} is not a container of the lens"
-            ));
-        }
-    }
-    if let Some(graph) = graph {
-        let listed: BTreeSet<&str> = rows.nodes.iter().map(|(n, _)| n.as_str()).collect();
-        if let Some(n) = graph
-            .nodes
-            .iter()
-            .find(|n| n.parent_id.is_some() && listed.contains(n.id.as_str()))
-        {
-            return Err(format!(
-                "The lens gives node {} a parent row, and the graph gives it a parentId: a lens's parents do not replace the graph's",
-                n.id
             ));
         }
     }

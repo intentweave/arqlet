@@ -853,7 +853,7 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
         None => (graph, v),
     };
     let lensed;
-    let v = match resolve_lens(v, None, None, Some(&graph))?.0 {
+    let v = match resolve_lens(v, None, None)?.0 {
         Some(resolved) => {
             lensed = resolved;
             &lensed
@@ -945,7 +945,6 @@ fn resolve_lens(
     v: &Value,
     known: Option<&Value>,
     own: Option<(&str, Value)>,
-    graph: Option<&Graph>,
 ) -> Result<(Option<Value>, Option<Value>), String> {
     if v.get("options").is_some_and(|o| !o.is_object()) {
         return Err("Overview options must be an object".into());
@@ -1008,6 +1007,7 @@ fn resolve_lens(
         resolved["options"] = json!({});
     }
     let mut from_lens = serde_json::Map::new();
+    let mut replaces_parents = false;
     if let Some(o) = definition.get("options") {
         let o = o
             .as_object()
@@ -1022,9 +1022,11 @@ fn resolve_lens(
             ));
         }
         own_groups = Some(
-            crate::lens_parents::expand(parents, graph, true)
+            crate::lens_parents::expand(parents, true)
                 .map_err(|e| format!("Overview lens {name}: {e}"))?,
         );
+        // The rows are the whole hierarchy of this lens: the graph's `parentId` does not enter it (a node without a row is at the top).
+        replaces_parents = true;
     }
     if let Some(groups) = own_groups
         .take()
@@ -1068,6 +1070,9 @@ fn resolve_lens(
                 }
             }
         }
+    }
+    if replaces_parents {
+        resolved["groupsReplaceParents"] = json!(true);
     }
     for (key, value) in from_lens {
         if resolved["options"].get(&key).is_some() {
@@ -1113,10 +1118,10 @@ pub(crate) fn check_lens_owned(name: &str, mut definition: Value) -> Result<(), 
                 "Overview lens {name} gives groups and parents; give one of them"
             ));
         }
-        crate::lens_parents::expand(&parents, None, false)
+        crate::lens_parents::expand(&parents, false)
             .map_err(|e| format!("Overview lens {name}: {e}"))?;
     }
-    resolve_lens(&json!({"lens": name}), None, Some((name, definition)), None).map(|_| ())
+    resolve_lens(&json!({"lens": name}), None, Some((name, definition))).map(|_| ())
 }
 
 /// What the host holds of the last answer's data: the flags of `edgeData`, `containerStats`, `edgeIds` and `shownBy`, and the leaf box.
@@ -1298,6 +1303,11 @@ fn without_graph(v: &Value) -> Value {
 /// while they stay the same.
 /// The groups, which are most of a lens's weight, are kept as their digest (length and hash of their text): a key that held them
 /// would hold a copy of them beside the lens's own, twice (the session's key and the last layout's).
+/// Provisional (#908): the groups are a lens's parent rows, which replace the graph's `parentId` in this lens.
+fn replaces_parents_of(v: &Value) -> bool {
+    v.get("groupsReplaceParents").and_then(Value::as_bool) == Some(true)
+}
+
 fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
     let mut key = json!({
         "communities": options.communities,
@@ -1324,6 +1334,9 @@ fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
     // Provisional (#906): only a request with the option has this key.
     if canonical_order_of(v) {
         key["canonicalOrder"] = json!(true);
+    }
+    if replaces_parents_of(v) {
+        key["replacesParents"] = json!(true);
     }
     // Provisional (ADR 0050): only a lens with a subgraph has this key (the hash of the expression), as the hierarchy is of the members.
     if let Some(subgraph) = v.get("subgraph").filter(|s| !s.is_null()) {
@@ -1485,6 +1498,19 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
     } else {
         graph
     };
+    // Provisional (#908): a lens of parent rows replaces the graph's `parentId` (the source graph itself is not touched).
+    let replaced;
+    let replace = replaces_parents_of(v);
+    let graph = if replace {
+        let mut copy = (**graph).clone();
+        for node in &mut copy.nodes {
+            node.parent_id = None;
+        }
+        replaced = std::sync::Arc::new(copy);
+        &replaced
+    } else {
+        graph
+    };
     // Groups the data gives (node id → path of group names), as containers of kind `group`, the same as an import's
     // `groups`; communities then divide what is still large.
     let given_groups: BTreeMap<String, arqlet_model::GroupPaths> = match v["options"].get("groups") {
@@ -1561,7 +1587,11 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
     arqlet_model::clock::mark("hierBase", t_base);
     let t_share = arqlet_model::clock::now();
     // Attributed edges are the groups' own (their ends moved onto references): the graph's edge list is not shared then.
-    let grouped = Grouped::sharing(with_groups, &mut h, Some(graph).filter(|_| !attribute));
+    let grouped = Grouped::sharing(
+        with_groups,
+        &mut h,
+        Some(graph).filter(|_| !attribute && !replace),
+    );
     arqlet_model::clock::mark("hierShare", t_share);
     Ok(Base {
         grouped: std::sync::Arc::new(grouped),
@@ -1609,6 +1639,9 @@ fn hierarchy_of(
     }
     if canonical_order_of(v) {
         base_key_value["canonicalOrder"] = json!(true);
+    }
+    if replaces_parents_of(v) {
+        base_key_value["replacesParents"] = json!(true);
     }
     let base_key = base_key_value.to_string();
     let base = match derived.base(&base_key) {
@@ -2859,7 +2892,7 @@ impl OverviewSession {
         };
         // A lens (ADR 0034) is its groups: the rest of the request, and the session's hierarchy key, see them as `groups`.
         let lensed;
-        let (v, new_lenses) = match resolve_lens(v, self.lenses.as_ref(), own, Some(graph))? {
+        let (v, new_lenses) = match resolve_lens(v, self.lenses.as_ref(), own)? {
             (Some(resolved), registered) => {
                 lensed = resolved;
                 (&lensed, registered)

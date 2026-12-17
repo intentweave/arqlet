@@ -24,5 +24,6 @@ Findings:
 - The delta does not save engine time against a full rows definition: the engine reads the registered text, applies the change, sorts, hashes
   and keeps the new text, all O(rows). What it saves is the host's encoding and the transport (146 KB against 16 MB here). A cost
   proportional to the change would need the registry to keep the rows as a structure, not as text; not built.
+- Beside a graph with `parentId` the rows replace it in that lens: the lens's hierarchy is made on a copy of the graph without `parentId` (not shared with the source's nodes, so such a lens view holds more than one beside a graph without `parentId`; not measured).
 - Opening a lens view of such a lens takes no new copy of the source (test `lens_parent_rows::opening_a_parent_rows_lens_...`: the source's
   weight is unchanged) and closing the view returns the store's weight to what it was before it opened.

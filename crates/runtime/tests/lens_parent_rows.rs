@@ -323,21 +323,54 @@ fn definitions_that_are_not_hierarchies_are_refused_by_name() {
         ),
         "groups and parents",
     );
-    // Beside a graph whose nodes have a `parentId`: refused, with the node named (the lens's parents do not replace the graph's).
-    let mut nested = graph();
-    nested["nodes"][3]["parentId"] = json!("n2");
-    error(
-        run(json!({"parents": rows(parent_of)}), nested.clone()),
-        "n3",
-    );
-    // A node that has no row keeps its parentId and is not touched.
-    let mut partial = rows(parent_of);
-    partial["nodes"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|r| r[0] != "n3");
-    let answer = run(json!({"parents": partial}), nested);
-    assert_eq!(answer["ok"], true, "{answer}");
+}
+
+/// The graph with a source hierarchy of its own: n10 to n19 are in n9, and n9 is in n8.
+fn nested_graph() -> Value {
+    let mut g = graph();
+    for i in 9..20 {
+        g["nodes"][i]["parentId"] = json!(format!("n{}", if i == 9 { 8 } else { 9 }));
+    }
+    g
+}
+
+fn plain_overview(graph: Value) -> Value {
+    OverviewSession::default().run(
+        &json!({"op": "overview", "options": {"communities": 0}, "graph": graph}),
+        1,
+    )
+}
+
+#[test]
+fn rows_replace_the_graphs_parent_id_in_their_lens_only() {
+    let lens = json!({"parents": rows(parent_of)});
+    let ask = |graph: Value| {
+        OverviewSession::default().run(
+            &json!({"op": "overview", "options": {"communities": 0}, "graph": graph, "lens": "l", "lenses": {"l": lens.clone()}}),
+            1,
+        )
+    };
+    // Beside a `parentId`: the answer of the same hierarchy on a graph without it (a node without a row is at the top).
+    let want = ask(graph());
+    assert_eq!(want["ok"], true, "{want}");
+    assert_eq!(ask(nested_graph()), want);
+    // Through a source: the lens view gives that answer; the source's graph and a request without the lens keep the `parentId`.
+    let store = SharedViewStore::default();
+    let opened =
+        parse(&store.open_source(
+            &json!({"graph": nested_graph(), "lenses": {"l": lens.clone()}}).to_string(),
+        ));
+    let source = opened["source"].as_u64().unwrap();
+    let view = open_lens(&store, source, "l");
+    assert_eq!(overview(&store, view), want);
+    assert_ne!(plain_overview(nested_graph()), plain_overview(graph()));
+    // A plain view of the source still has the source hierarchy.
+    let plain_view = parse(&store.open_view(source, &json!({"limit": 50}).to_string()));
+    let details = parse(&store.view_run(
+        plain_view["view"].as_u64().unwrap(),
+        &json!({"op": "details", "nodeId": "n10"}).to_string(),
+    ));
+    assert!(details.to_string().contains("n9"), "{details}");
 }
 
 #[test]

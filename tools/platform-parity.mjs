@@ -823,7 +823,7 @@ requests.push(
     groups: Object.fromEntries(Object.entries(identified).map(([id, path], i) => [id, i % 3 === 0 ? [path, ['shared']] : path]))}, shownBy: true}],
   ['overview in the containment mode', {op: 'overview', graph: large, options: {containment: {split: 40}}, nodeBudget: 40}],
 );
-// Lens parent rows (#908): host containers that are not nodes of the graph, on the graph without `parentId` (a lens's parents do not replace it).
+// Lens parent rows (#908): host containers that are not nodes of the graph.
 const flat = {...large, nodes: large.nodes.map(n => ({...n, parentId: null}))};
 const hostContainers = [['hostA', null, 'Host A'], ['hostB', null, 'Host B'], ['hostA1', 'hostA', 'Host A one']];
 const hostRows = {nodes: flat.nodes.map((n, i) => [n.id, i % 7 === 0 ? null : ['hostA1', 'hostA', 'hostB'][i % 3]]), containers: hostContainers};

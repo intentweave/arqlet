@@ -56,15 +56,13 @@ test('a parentsDelta is the full new definition; open views keep theirs and a vi
   assert.match(refused.error, /nowhere/);
 });
 
-test('parent rows are refused by name when they clash with nodes or beside a graph with parentId', {skip}, () => {
+test('parent rows are refused by name when they clash, and replace a graph\'s parentId in their lens', {skip}, () => {
   const source = engine.openSource(graph);
   const clash = source.setLenses({x: {parents: {nodes: [], containers: [['A', null, 'a'], ['A', null, 'b']]}}});
   assert.equal(clash.ok, false);
   assert.match(clash.error, /container A has two rows/);
   const nested = engine.openSource({...graph, nodes: graph.nodes.map((n, i) => (i === 3 ? {...n, parentId: 'n2'} : n))},
     {lenses: {l: {parents: rows(parentOf)}}});
-  const view = nested.openView({lens: 'l'});
-  const answer = view.run({op: 'overview', options: {communities: 0}});
-  assert.equal(answer.ok, false);
-  assert.match(answer.error, /node n3/);
+  const flat = engine.openSource(graph, {lenses: {l: {parents: rows(parentOf)}}});
+  assert.deepEqual(draw(nested.openView({lens: 'l'})), draw(flat.openView({lens: 'l'})));
 });
