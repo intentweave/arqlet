@@ -851,7 +851,7 @@ pub(crate) fn overview_of(v: &Value, threads: usize) -> Result<Overview, String>
         None => (graph, v),
     };
     let lensed;
-    let v = match resolve_lens(v, None, None)?.0 {
+    let v = match resolve_lens(v, None, None, Some(&graph))?.0 {
         Some(resolved) => {
             lensed = resolved;
             &lensed
@@ -943,6 +943,7 @@ fn resolve_lens(
     v: &Value,
     known: Option<&Value>,
     own: Option<(&str, Value)>,
+    graph: Option<&Graph>,
 ) -> Result<(Option<Value>, Option<Value>), String> {
     if v.get("options").is_some_and(|o| !o.is_object()) {
         return Err("Overview options must be an object".into());
@@ -980,6 +981,7 @@ fn resolve_lens(
         ![
             "subgraph",
             "groups",
+            "parents",
             "options",
             "configSet",
             "intent",
@@ -988,7 +990,7 @@ fn resolve_lens(
         .contains(&k.as_str())
     }) {
         return Err(format!(
-            "Overview lens {name} has the key {key}; a lens is {{subgraph?, groups?, options?, configSet?, intent?, depth?}} (groups alone are not a lens)"
+            "Overview lens {name} has the key {key}; a lens is {{subgraph?, groups?, parents?, options?, configSet?, intent?, depth?}} (groups alone are not a lens)"
         ));
     }
     // Provisional (ADR 0050, step 1): the subgraph the lens selects, checked here and evaluated over the graph the request lays out.
@@ -1009,6 +1011,18 @@ fn resolve_lens(
             .as_object()
             .ok_or_else(|| format!("Overview lens {name}: options must be an object"))?;
         from_lens.extend(o.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    // Provisional (#908): `parents` rows are the lens's groups, read here as the paths `groups` would give.
+    if let Some(parents) = definition.get("parents").filter(|p| !p.is_null()) {
+        if own_groups.is_some() || definition.get("groups").is_some_and(|g| !g.is_null()) {
+            return Err(format!(
+                "Overview lens {name} gives groups and parents; give one of them"
+            ));
+        }
+        own_groups = Some(
+            crate::lens_parents::expand(parents, graph, true)
+                .map_err(|e| format!("Overview lens {name}: {e}"))?,
+        );
     }
     if let Some(groups) = own_groups
         .take()
@@ -1081,8 +1095,26 @@ pub(crate) fn check_lens(name: &str, definition: &Value) -> Result<(), String> {
 }
 
 /// Provisional (#488): `check_lens` for a definition the caller has no further use for (no copy of its groups is made).
-pub(crate) fn check_lens_owned(name: &str, definition: Value) -> Result<(), String> {
-    resolve_lens(&json!({"lens": name}), None, Some((name, definition))).map(|_| ())
+pub(crate) fn check_lens_owned(name: &str, mut definition: Value) -> Result<(), String> {
+    // Provisional (#908): parent rows are checked as rows (no paths are made of them: a request does that).
+    if let Some(parents) = definition
+        .as_object_mut()
+        .and_then(|m| m.remove("parents"))
+        .filter(|p| !p.is_null())
+    {
+        let twice = definition.get("groups").is_some_and(|g| !g.is_null())
+            || definition["options"]
+                .get("groups")
+                .is_some_and(|g| !g.is_null());
+        if twice {
+            return Err(format!(
+                "Overview lens {name} gives groups and parents; give one of them"
+            ));
+        }
+        crate::lens_parents::expand(&parents, None, false)
+            .map_err(|e| format!("Overview lens {name}: {e}"))?;
+    }
+    resolve_lens(&json!({"lens": name}), None, Some((name, definition)), None).map(|_| ())
 }
 
 /// What the host holds of the last answer's data: the flags of `edgeData`, `containerStats`, `edgeIds` and `shownBy`, and the leaf box.
@@ -2825,7 +2857,7 @@ impl OverviewSession {
         };
         // A lens (ADR 0034) is its groups: the rest of the request, and the session's hierarchy key, see them as `groups`.
         let lensed;
-        let (v, new_lenses) = match resolve_lens(v, self.lenses.as_ref(), own)? {
+        let (v, new_lenses) = match resolve_lens(v, self.lenses.as_ref(), own, Some(graph))? {
             (Some(resolved), registered) => {
                 lensed = resolved;
                 (&lensed, registered)

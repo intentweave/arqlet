@@ -6487,6 +6487,11 @@ pub struct LensDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub groups: Option<BTreeMap<String, GroupPaths>>,
+    /// Provisional (#908, #909): the grouping as parent rows instead of `groups`: `[nodeId, parentId]` per node and the rows of
+    /// the containers that exist in this lens only. Gives the answers of the `groups` of the same hierarchy; not with `groups`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub parents: Option<LensParents>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub options: Option<OverviewLayoutOptions>,
@@ -6512,6 +6517,36 @@ pub struct LensDefinition {
         )
     )]
     pub subgraph: Option<serde_json::Value>,
+}
+
+/// Provisional (#908): a lens hierarchy as rows. `nodes` holds `[nodeId, parentId]` (a `null` parent: the node is at the top);
+/// `containers` holds `[containerId, parentId, label]`, host containers that are nodes of this lens only (their ids must not be
+/// ids of nodes of the graph; a `null` parent is a top container). A parent is a container.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LensParents {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<(String, Option<String>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containers: Vec<(String, Option<String>, String)>,
+}
+
+/// Provisional (#909): the entry of `setLenses` that changes the parent rows of a registered lens, the rest of the lens staying
+/// as it is: `{parentsDelta: {...}}` (alone in the entry). Removals first, then the rows given (a row of an id that is there
+/// replaces it). The result must be a lens as a whole, else nothing changes.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LensParentsDelta {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<(String, Option<String>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_nodes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containers: Vec<(String, Option<String>, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_containers: Vec<String>,
 }
 
 /// Provisional (ADR 0034, #376): where a node is in the overview option `groups`: one path of steps (as before), or, for

@@ -153,6 +153,10 @@ mod lens_carry;
 mod lens_expression;
 #[path = "lens_fields.rs"]
 mod lens_fields;
+#[path = "lens_parent_rows.rs"]
+mod lens_parent_rows;
+#[path = "lens_parent_rows_bench.rs"]
+mod lens_parent_rows_bench;
 #[path = "lens_query.rs"]
 mod lens_query;
 #[path = "lens_render.rs"]

@@ -1,0 +1,1 @@
+- **A groups delta for `setLenses` (#909).** An entry `{parentsDelta}` changes the parent rows of a registered lens (changed parents, added and removed containers) instead of sending the whole definition again; the result is the full definition's key and answers, a refused delta changes nothing, and open views are not changed (they must be opened again).

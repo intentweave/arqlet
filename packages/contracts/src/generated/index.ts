@@ -59,6 +59,8 @@ export * from './LayoutConfig';
 export * from './LayoutOptions';
 export * from './LayoutStrategy';
 export * from './LensDefinition';
+export * from './LensParents';
+export * from './LensParentsDelta';
 export * from './LevelOfDetail';
 export * from './LineDetails';
 export * from './Measurement';

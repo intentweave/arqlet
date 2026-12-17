@@ -1107,6 +1107,15 @@ await modules.overview({options: {communities: 0}});                       // th
 await folders.overview({options: {communities: 0}, focus: 'svc/a'});       // continues from its own places; `modules` is not touched
 ```
 
+- **Host hierarchies as parent rows (provisional, #908, #909).** A lens whose containers are not nodes of the source graph (a tree with group
+  nodes, a folder path per node) is given as rows instead of a path per node: `parents: {nodes: [[nodeId, parentId|null]], containers: [[containerId, parentId|null, label]]}`.
+  The containers exist in that lens only; a container id that is the id of a node, a parent that is no container, a cycle, a node given twice and
+  `groups` beside `parents` are refused by name. The answers are those of the `groups` of the same hierarchy (a path of `{id, label}` per node). The
+  registry keeps the rows sorted by id, so one hierarchy is one key. Beside a graph whose nodes have a `parentId` the lens is refused for a node that
+  has a row and a `parentId` (named); the lens's hierarchy does not replace the graph's. After a revision, send the change only:
+  `source.setLenses({tree: {parentsDelta: {nodes: [['n3', 'B1']], removeNodes: [], containers: [['C', 'B', 'Gamma']], removeContainers: []}}})` (removals first,
+  then the rows given; the result is checked as a whole, else nothing changes). **Open views do not follow `setLenses`**: they keep the definition they were
+  opened with, and a view opened afterwards has the new one (close and open it again). Opening the lens does not take the source again; closing the view frees what it held.
 - A lens view answers `overview` (byte for byte what a session given the same graph, `lenses` and `lens` answers to the same requests, plus
   `sourceRevision`; `graph`, `lens` and `lenses` in the request are refused: the graph is the source's and the lens is the view's), `overviewTrace`,
   `overviewNeighbourhood`, `details`, `find`, `descriptor`, `memory` and `exportLens`. It has no layered drawing: `scene`, `toggle` and the like are refused with

@@ -54,7 +54,14 @@ pub struct LensDef {
 impl LensDef {
     /// The definition in its canonical form.
     pub fn new(definition: &Value) -> Self {
-        let text = canonical(definition).to_string();
+        // Parent rows (#908) sorted by id, so one hierarchy has one text and one key (a refusal is `check_lens`'s).
+        let text = if definition.get("parents").is_some_and(|p| !p.is_null()) {
+            let mut sorted = definition.clone();
+            let _ = crate::lens_parents::normalize(&mut sorted);
+            canonical(&sorted).to_string()
+        } else {
+            canonical(definition).to_string()
+        };
         let key = format!("{:016x}", arqlet_model::ids::hash_id(&text));
         LensDef {
             text: text.into_boxed_str(),
@@ -196,17 +203,33 @@ impl Source {
         let map = given
             .as_object()
             .ok_or("`lenses` must map a name to a lens")?;
-        for (name, definition) in map {
-            if !definition.is_null() {
-                crate::overview::check_lens(name, definition)?;
-            }
-        }
+        // Provisional (#909): an entry `{parentsDelta}` is the registered lens with its parent rows changed.
+        let mut ready: Vec<(&String, Option<Arc<LensDef>>)> = Vec::new();
         for (name, definition) in map {
             if definition.is_null() {
-                self.lenses.remove(name);
-            } else {
-                self.lenses
-                    .insert(name.clone(), Arc::new(LensDef::new(definition)));
+                ready.push((name, None));
+                continue;
+            }
+            let changed;
+            let definition = match definition.get("parentsDelta") {
+                Some(delta) if definition.as_object().is_some_and(|m| m.len() == 1) => {
+                    let old = self.lenses.get(name).map(|d| d.to_value());
+                    changed = crate::lens_parents::apply_delta(name, old, delta)?;
+                    &changed
+                }
+                _ => definition,
+            };
+            crate::overview::check_lens(name, definition)?;
+            ready.push((name, Some(Arc::new(LensDef::new(definition)))));
+        }
+        for (name, kept) in ready {
+            match kept {
+                Some(kept) => {
+                    self.lenses.insert(name.clone(), kept);
+                }
+                None => {
+                    self.lenses.remove(name);
+                }
             }
         }
         Ok(self.lens_keys())
