@@ -37,6 +37,13 @@ change:
 
 Without a recalibration the estimate may fall below the peaks of the changed code.
 
+## The estimate from counts (#912)
+
+`{op: "estimate", counts}` is a separate, simpler model (per node, per edge, per id byte) of an import, from counts alone, with its
+own rows and fit: `import_sweep.py` measures imports (`structure_memory session`), `fit_import.py ROWS.jsonl --table` fits and prints
+the error per graph; the constants go into `IMPORT_*` in `estimate.rs` and `COUNTS_MODEL_VERSION` is raised. Results:
+`benchmarks/results/memory-estimate-912-20261217.md`. It does not use the calibration below.
+
 ## Files
 
 - `datasets.py`: the generated graphs of the calibration: synthetic graphs, full layouts and code indexes.

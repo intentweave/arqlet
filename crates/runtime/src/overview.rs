@@ -505,7 +505,9 @@ fn hints_of(
             }
         }
         // `settle: true` lets the changed containers settle again (for a host that animates the change).
+        // Provisional (#907): `settle: "changed"` settles only what changed (`Previous::bounded`).
         previous.settle = start["settle"].as_bool().unwrap_or(false);
+        previous.bounded = start["settle"].as_str() == Some("changed");
         if let Some(moved) = start.get("moved") {
             previous.moved = moved
                 .as_object()

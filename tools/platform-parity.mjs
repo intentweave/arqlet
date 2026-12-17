@@ -123,6 +123,11 @@ const componentsGraph = (n, leaves) => {
 const labelledIds = side => Array.from({length: 5}, (_, i) => `${side}${i}`);
 const labelled = {nodes: [...labelledIds('l'), ...labelledIds('r')].map(id => ({id, kind: 'k', label: id})),
   edges: labelledIds('l').flatMap(l => labelledIds('r').map(r => ({id: `${l}-${r}`, kind: 'calls', source: l, target: r})))};
+// A bounded settle (#907): two folders of four leaves, the earlier places of all but two leaves (new ones), `settle: "changed"`.
+const settled = {nodes: ['c0', 'c1'].flatMap(c => [{id: c, kind: 'dir', label: c}, ...[0, 1, 2, 3].map(i => ({id: `${c}/n${i}`, kind: 'fn', label: 'n', parentId: c}))]),
+  edges: ['c0', 'c1'].flatMap(c => [0, 1, 2, 3].map(i => ({id: `${c}/e${i}`, kind: 'call', source: `${c}/n${i}`, target: `${c}/n${(i + 1) % 4}`}))).concat([{id: 'x', kind: 'call', source: 'c0/n0', target: 'c1/n2'}])};
+const settledNodes = {c0: {x: -60, y: 0, r: 40}, c1: {x: 60, y: 0, r: 40}};
+for (const [c, dx] of [['c0', -60], ['c1', 60]]) [[-20, -20], [20, -20], [20, 20]].forEach(([x, y], i) => { settledNodes[`${c}/n${i}`] = {x: dx + x, y, r: 8, parent: c}; });
 const labelledSpecs = Object.fromEntries(labelled.edges.map(e => [e.id, {text: e.id, width: 120, height: 50}]));
 // A block diagram (#772): node text blocks, anchored multi-line edge labels, and every declared port, also those no edge uses.
 const block = {nodes: ['a', 'b', 'c'].map(id => ({id, kind: 'block', label: id})),
@@ -176,6 +181,7 @@ const requests = [
       .map(([id, kind, source, target]) => ({id, kind, source, target}))}}],
   // Canonical order (#906): the same graph listed in another order gives one overview.
   ['overview canonicalOrder', {op: 'overview', graph: {nodes: [...labelled.nodes].reverse(), edges: [...labelled.edges].reverse()}, options: {communities: 0, canonicalOrder: true}}],
+  ['overview bounded settle', {op: 'overview', graph: settled, options: {communities: 0, canonicalOrder: true}, start: {nodes: settledNodes, settle: 'changed'}}],
   ['overview edgeLabels', {op: 'overview', graph: labelled, options: {communities: 0, gap: 80, edgeLabels: labelledSpecs}}],
   ['elkLayout', {op: 'elkLayout', graph: elk}],
   ['elkLayout refined', {op: 'elkLayout', graph: elk, refine: true}],
@@ -880,6 +886,9 @@ requests.push(
   ['estimate toggle', {op: 'estimate', request: {op: 'toggle', nodeId: container, ...at}}, sizesOnly],
   ['estimate refine, 4 threads', {op: 'estimate', request: {op: 'refine', threads: 4, workBudget: 8, ...at}}, sizesOnly],
   ['estimate overview', {op: 'estimate', request: {op: 'overview', graph: large}}, sizesOnly],
+  // #912: the estimate from counts is integer arithmetic, so native and WASM answer byte for byte (no per-target normalizer).
+  ['estimate from counts', {op: 'estimate', counts: {nodes: 180000, edges: 400000, columns: 3, lenses: 2, idBytes: 22}}],
+  ['estimate from counts, refused', {op: 'estimate', counts: {nodes: 10, unknown: 1}}],
 );
 const digest = process.argv.includes('--digest');
 let differ = 0;
@@ -1172,6 +1181,46 @@ let nowDiffer = 0;
   });
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${nowDiffer ? 'DIFFERENT' : 'same     '} now-path session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
+// An overview on a session loaded from a snapshot needs no graph (#905, provisional): the answer is the one of a session sent the graph,
+// and the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.
+let recordDiffer = 0;
+{
+  const nodes = [{id: 'a', kind: 'dir', label: 'a'}];
+  const edges = [];
+  for (let i = 0; i < 30; i++) {
+    nodes.push({id: `n${i}`, kind: 'fn', label: `n${i}`, parentId: 'a'});
+    edges.push({id: `e${i}`, kind: 'calls', source: `n${i}`, target: `n${(i * 7 + 1) % 30}`});
+  }
+  const g = {nodes, edges};
+  const overviews = [{op: 'overview'}, {op: 'overview', start: {nodes: {n1: {x: 3, y: 4, r: 5}}}}, {op: 'overview', lenses: {flat: {options: {communities: 0}}}, lens: 'flat'}];
+  const make = wasmText.open();
+  wasmText.session(make, JSON.stringify({op: 'import', graph: g, limit: 1000, scene: false}));
+  const snapshot = JSON.parse(wasmText.session(make, JSON.stringify({op: 'export'}))).snapshot;
+  wasmText.close(make);
+  const script = [{op: 'load', snapshot, scene: false}, ...overviews];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const fresh = wasmText.open();
+  const expected = wasmText.session(fresh, JSON.stringify({...overviews[0], graph: g}));
+  wasmText.close(fresh);
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  if (wasmAnswers[1] !== expected) { recordDiffer++; console.error('record session: the overview differs from the one sent the graph'); }
+  script.forEach((request, i) => {
+    if (binary[i] !== wasmAnswers[i]) { recordDiffer++; console.error(`record session: native command and WASM differ: ${request.op} #${i}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { recordDiffer++; console.error(`record session: native Node module and WASM differ: ${request.op} #${i}`); }
+  });
+  if (!wasmAnswers.every(a => JSON.parse(a).ok)) { recordDiffer++; console.error('record session: a request was refused: ' + wasmAnswers.map(a => a.slice(0, 160)).join(' / ')); }
+  console.log(`${recordDiffer ? 'DIFFERENT' : 'same     '} overview on a loaded snapshot (${script.length} requests)`);
 }
 // The build buffer (#588, ADR 0045, provisional) in a session: begin, batches (edges before their ends, a retried batch, a gap, a
 // batch over the budget, a read refused on the open buffer), seal, and the rows of the result. Every answer text must be the
@@ -2621,4 +2670,4 @@ let graphFileDiffer = 0;
   }
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer ? 1 : 0);

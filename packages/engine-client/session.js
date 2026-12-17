@@ -1140,6 +1140,16 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     },
 
     /**
+     * Provisional (#912, read only): the memory of importing a graph, estimated from its counts before there is a graph:
+     * `{nodes, edges?, columns?, lenses?, idBytes?}` answers `{ok, estimate: {residentBytes, peakBytes, residentBytesHigh,
+     * peakBytesHigh, counts, model}}`. A fitted model with stated bounds (`benchmarks/results/memory-estimate-912-20261217.md`), not a
+     * guarantee. Needs no session state: it works before the first import.
+     */
+    async estimateCounts(counts) {
+      return resident ? engineRun({op: 'estimate', counts}) : run({op: 'estimate', counts});
+    },
+
+    /**
      * Provisional (ADR 0023, R7): gives parts back: `content` (all, or only `keys`), `changeLog` (a replica behind it then
      * resyncs), `columns`, `overview`. The snapshot stays; the answer is `memory` after it, with `released`.
      */

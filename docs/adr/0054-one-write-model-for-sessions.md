@@ -124,6 +124,8 @@ Order: S0, S1 and S3 can start together; S4 after S1; S2, S5 and S6 after S1. Ea
 
 **S2 status (2026-12-16, first slice). S2 engine change deferred until layout reads chunks (#550 item 3).** Built: the acceptance of the `now` write by index (`crates/runtime/tests/now_path.rs`, a parity case) and the measurement of what moving it into the delta would save (`benchmarks/results/write-s2-20261216.md`). Not built: the path itself. A change by index on the `now` path costs the copy of the held list (185 M instructions for the nodes and 590 to 630 M for the edges at 180,000 nodes and 400,000 edges), and the flat form a chunked source needs for the layout costs 837 M per revision, so the move gains nothing before layout and view structure read chunks (#550 item 3, the gate named in the table above). The next slice is that step, or an incremental flat form per revision.
 
+**S2 gate status (2026-12-17, #550 item 3, first slice): not met.** Measured on the chunked state of an unbounded session (six deferred writes, then a `now` write or the layout): the flat form is made by `materialise_chunks`, and the part of it that is not a copy, the structure's index, is now taken over from before the writes (`GraphIndex::extended`; `layout.materialise` about 500 to 140 ms and 1,381 to 1,260 M instructions at 180,000 nodes and 400,000 edges; `benchmarks/results/chunk-reads-550-20261217.md`). The copy of the lists (about 465 M) remains, because the layout reads slices. A bounded session does not build the flat form on these paths. The gate is met by an incremental flat form per revision (ADR 0053) or a layout over chunks.
+
 ## 7a. Decided (owner, 2026-12-16)
 
 The model of section 3 (a revision is an immutable base plus a chunked delta) is accepted, with these answers:

@@ -191,3 +191,20 @@ test('the cache refuses a file that the engine says was made with another view l
     await cache.close();
   }
 });
+
+test('an overview on a session loaded from a binary file needs no graph and answers as one sent the graph (#905)', {skip}, async () => {
+  const graph = graphOf(12);
+  const writer = engine.openSession();
+  assert.ok(writer.run({op: 'import', graph, limit: 1000, scene: false}).ok);
+  const file = writer.runFramed({op: 'export', format: 'binary'}).bytes;
+  writer.close();
+  const reader = engine.openSession();
+  assert.ok(reader.runFramed({op: 'load', bytes: true, scene: false}, file).answer.ok);
+  const fromFile = JSON.stringify(reader.run({op: 'overview'}));
+  reader.close();
+  const sent = engine.openSession();
+  const reference = JSON.stringify(sent.run({op: 'overview', graph}));
+  sent.close();
+  assert.ok(JSON.parse(fromFile).ok, fromFile.slice(0, 200));
+  assert.equal(fromFile, reference);
+});
