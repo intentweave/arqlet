@@ -24,6 +24,18 @@ Findings:
 - The delta does not save engine time against a full rows definition: the engine reads the registered text, applies the change, sorts, hashes
   and keeps the new text, all O(rows). What it saves is the host's encoding and the transport (146 KB against 16 MB here). A cost
   proportional to the change would need the registry to keep the rows as a structure, not as text; not built.
-- Beside a graph with `parentId` the rows replace it in that lens: the lens's hierarchy is made on a copy of the graph without `parentId` (not shared with the source's nodes, so such a lens view holds more than one beside a graph without `parentId`; not measured).
+- Memory of the source with three lens views drawn once (200,000 nodes, 200,000 edges, the same three hierarchies; `MODE=... NODES=200000`
+  of `lens_parent_rows_memory` in the same driver; `sharedSourceTotal` of the views' `memory`, heap bytes, structure only: the overview
+  asks for 100 nodes; one run each, `--profile fast`). The views' own totals are 15.06 MB in every row; the difference is in what the
+  source's hierarchy index keeps per lens.
+
+  | Lenses | Before (a first version made a copy of the graph without `parentId` per rows lens) | After (the source's nodes are shared) |
+  | --- | --- | --- |
+  | `groups`, full paths | 317.2 MB | 317.2 MB (unchanged) |
+  | `parents`, graph without `parentId` | 460.5 MB | 221.2 MB |
+  | `parents`, source with `parentId` (replaced in the lens) | 463.9 MB | 224.6 MB |
+
+  The copy (about 48 MB per lens) is gone: the hierarchy is built on a copy without `parentId` that lives for the build only, and the lens
+  keeps the groups it added and the positions of the edges, as a `groups` lens does (`Grouped::Shared`); the source graph stays one `Arc`.
 - Opening a lens view of such a lens takes no new copy of the source (test `lens_parent_rows::opening_a_parent_rows_lens_...`: the source's
   weight is unchanged) and closing the view returns the store's weight to what it was before it opened.

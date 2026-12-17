@@ -112,3 +112,66 @@ fn lens_parent_rows_bench() {
         Some(&full_rows),
     );
 }
+
+/// #908: the memory of three lens views of one source, drawn once each. `MODE` is `groups` (full paths, a graph without `parentId`),
+/// `rows` (parent rows, a graph without `parentId`) or `rowsParent` (parent rows beside a source `parentId`, which the rows replace).
+/// Prints the three views' weights from the views' own `memory` (heap bytes; the overview asks for 100 nodes) and the source's.
+/// `MODE=rows NODES=200000 cargo test --profile fast -p arqlet-runtime --test all lens_parent_rows_memory -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn lens_parent_rows_memory() {
+    let nodes: usize = std::env::var("NODES").unwrap().parse().unwrap();
+    let mode = std::env::var("MODE").unwrap();
+    let with_parent = mode == "rowsParent";
+    let node_rows: Vec<Value> = (0..nodes)
+        .map(|i| {
+            let parent = (with_parent && i % 1000 != 0).then(|| format!("n{}", i / 1000 * 1000));
+            json!({"id": format!("n{i}"), "kind": "fn", "label": format!("l{i}"), "parentId": parent})
+        })
+        .collect();
+    let edge_rows: Vec<Value> = (0..nodes)
+        .map(|i| json!({"id": format!("e{i}"), "kind": "calls", "source": format!("n{i}"), "target": format!("n{}", (i * 7 + 1) % nodes)}))
+        .collect();
+    let graph = json!({"nodes": node_rows, "edges": edge_rows});
+    let lenses: serde_json::Map<String, Value> = (0..3)
+        .map(|l| {
+            let lens = if mode == "groups" {
+                json!({"groups": paths_of(l, nodes)})
+            } else {
+                json!({"parents": {"nodes": rows_of(l, nodes, false), "containers": containers(l)}})
+            };
+            (format!("lens{l}"), lens)
+        })
+        .collect();
+    let store = SharedViewStore::default();
+    let opened: Value = serde_json::from_str(
+        &store.open_source(&json!({"graph": graph, "lenses": lenses}).to_string()),
+    )
+    .unwrap();
+    let source = opened["source"].as_u64().unwrap();
+    let (mut total, mut shared) = (0u64, 0u64);
+    for l in 0..3 {
+        let view: Value = serde_json::from_str(
+            &store.open_view(source, &json!({"lens": format!("lens{l}")}).to_string()),
+        )
+        .unwrap();
+        let view = view["view"].as_u64().unwrap();
+        let request = json!({"op": "overview", "options": {"communities": 0}, "nodeBudget": 100});
+        let drawn: Value =
+            serde_json::from_str(&store.view_run(view, &request.to_string())).unwrap();
+        assert_eq!(
+            drawn["ok"],
+            true,
+            "{}",
+            drawn.to_string().chars().take(300).collect::<String>()
+        );
+        let memory: Value =
+            serde_json::from_str(&store.view_run(view, r#"{"op":"memory"}"#)).unwrap();
+        total += memory["total"].as_u64().unwrap();
+        shared = memory["sharedSourceTotal"].as_u64().unwrap();
+    }
+    println!(
+        "{}",
+        json!({"mode": mode, "nodes": nodes, "viewsTotalBytes": total, "sharedSourceTotalBytes": shared})
+    );
+}

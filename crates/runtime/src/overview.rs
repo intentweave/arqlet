@@ -1499,9 +1499,10 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
         graph
     };
     // Provisional (#908): a lens of parent rows replaces the graph's `parentId` (the source graph itself is not touched).
+    // The copy lives for this function only: the hierarchy is made on it and then shares the source's nodes (`Grouped::sharing`).
+    let source = graph;
     let replaced;
-    let replace = replaces_parents_of(v);
-    let graph = if replace {
+    let graph = if replaces_parents_of(v) {
         let mut copy = (**graph).clone();
         for node in &mut copy.nodes {
             node.parent_id = None;
@@ -1587,11 +1588,7 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
     arqlet_model::clock::mark("hierBase", t_base);
     let t_share = arqlet_model::clock::now();
     // Attributed edges are the groups' own (their ends moved onto references): the graph's edge list is not shared then.
-    let grouped = Grouped::sharing(
-        with_groups,
-        &mut h,
-        Some(graph).filter(|_| !attribute && !replace),
-    );
+    let grouped = Grouped::sharing(with_groups, &mut h, Some(source).filter(|_| !attribute));
     arqlet_model::clock::mark("hierShare", t_share);
     Ok(Base {
         grouped: std::sync::Arc::new(grouped),
