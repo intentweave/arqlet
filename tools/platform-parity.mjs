@@ -862,6 +862,9 @@ requests.push(
   ['estimate toggle', {op: 'estimate', request: {op: 'toggle', nodeId: container, ...at}}, sizesOnly],
   ['estimate refine, 4 threads', {op: 'estimate', request: {op: 'refine', threads: 4, workBudget: 8, ...at}}, sizesOnly],
   ['estimate overview', {op: 'estimate', request: {op: 'overview', graph: large}}, sizesOnly],
+  // #912: the estimate from counts is integer arithmetic, so native and WASM answer byte for byte (no per-target normalizer).
+  ['estimate from counts', {op: 'estimate', counts: {nodes: 180000, edges: 400000, columns: 3, lenses: 2, idBytes: 22}}],
+  ['estimate from counts, refused', {op: 'estimate', counts: {nodes: 10, unknown: 1}}],
 );
 const digest = process.argv.includes('--digest');
 let differ = 0;

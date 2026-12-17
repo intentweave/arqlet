@@ -24,6 +24,13 @@
 //! operation refuses it later). Operations it does not know are refused with `heavy`: `true` for those that lay out or
 //! refine (`elkLayout`, `structuredRefine`, the reference operations, …), which a host runs alone, `false` for reads.
 //!
+//! Before there is a graph (#912, provisional): `{"op": "estimate", "counts": {nodes, edges?, columns?, lenses?, idBytes?}}`
+//! answers `{ok, estimate: {kind: "counts", residentBytes, peakBytes, residentBytesHigh, peakBytesHigh, counts, model}}` from
+//! counts alone: what a session holds after the import and the highest heap during it. A per-node, per-edge and per-id-byte
+//! model fitted to 28 measured imports; its error and bounds are in `benchmarks/results/memory-estimate-912-20261217.md`.
+//! Integer arithmetic, so the answer is the same on every target (fitted natively; WASM types are smaller, so it errs high
+//! there, not measured).
+//!
 //! A calibrated estimate, not a guarantee. On the calibration rows it was at or above every measured peak, with a margin
 //! of 1.15 (`MARGIN`); above 4 MB its median was 1.14 to 1.8 times the peak for imports, edits and overviews; on graph
 //! shapes left out of the fit it can fall below (the leave-one-shape-out check in the results file). Natively it estimates
@@ -358,8 +365,132 @@ fn refusal(error: String, heavy: bool) -> Value {
     json!({"ok": false, "error": error, "heavy": heavy})
 }
 
+/// Provisional (#912): the counts of a graph a host has not imported yet. `{"op": "estimate", "counts": {nodes, edges?,
+/// columns?, lenses?, idBytes?}}` answers the memory of importing it, from the counts alone (no graph, no layout).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Counts {
+    nodes: u64,
+    #[serde(default)]
+    edges: u64,
+    /// Property columns held on every node (an upper bound where they are sparse).
+    #[serde(default)]
+    columns: u64,
+    /// Lens definitions over the source.
+    #[serde(default)]
+    lenses: u64,
+    /// The mean length of an id in bytes; default `DEFAULT_ID_BYTES`.
+    id_bytes: Option<u64>,
+}
+
+/// The mean id length (bytes) assumed when the counts do not say: the code-export shape of the calibration (22 bytes).
+const DEFAULT_ID_BYTES: u64 = 24;
+/// The version of the counts model (`IMPORT_*`, `COLUMN_*`, `LENS_*`); a refit changes it.
+const COUNTS_MODEL_VERSION: u32 = 1;
+/// Counts above this are refused: the arithmetic stays far from overflowing, and no import is that large.
+const MAX_COUNT: u64 = 1 << 40;
+
+/// The model of the memory of an import, in hundredths of a byte per unit: fitted by least squares on the relative
+/// error over 28 measured imports (13 benchmark datasets, `synthetic-*`, `code-*`, `full-*`, 4 generated shapes up to
+/// 1,000,000 nodes and 2,200,000 edges; `benchmarks/results/memory-estimate-912-20261217.md`, `fit_import.py`). Each row:
+/// fixed bytes, bytes per node, per edge, and per id byte per element (`(nodes + edges) * idBytes`).
+const IMPORT_RESIDENT: [u64; 4] = [490_000, 26_100, 7_740, 187];
+const IMPORT_PEAK: [u64; 4] = [4_090_000, 42_600, 33_000, 518];
+/// What the measured rows were off by: the measured over the model's value ranged from 0.78 to 1.64 (resident) and from
+/// 0.86 to 1.73 (peak) over all rows. `*_HIGH` (in percent) scale the model to the highest of them, as an upper bound.
+const RESIDENT_HIGH: u128 = 165;
+const PEAK_HIGH: u128 = 175;
+/// Content columns (`content-memory`, 20,000 nodes, 5 and 20 keys: 143.5 and 331.4 bytes per node): hundredths of a byte
+/// per node per column, and per node once any column is held. The peak adds the request text and its parsed copy, which
+/// is not measured: two times the payload text (about 16 bytes per node per column, measured).
+const COLUMN_PER_NODE: u128 = 1_250;
+const COLUMNS_PER_NODE_ONCE: u128 = 8_100;
+const COLUMN_PEAK_EXTRA: u128 = 3_300;
+/// Lens definitions (`lens-memory-20261209.md`, 200,000 nodes, two lenses: 28 MB per definition resident; 203 MB above the
+/// steady state at the first open): hundredths of a byte per node per lens. Lens views opened later add about 260 bytes
+/// per node each (not counted here).
+const LENS_PER_NODE: u128 = 14_000;
+const LENS_PEAK_EXTRA: u128 = 52_000;
+
+fn hundredths(x: u128) -> u64 {
+    u64::try_from(x.div_ceil(100)).unwrap_or(u64::MAX)
+}
+
+/// The estimate of an import from counts: `{ok, estimate: {kind: "counts", counts, residentBytes, peakBytes,
+/// residentBytesHigh, peakBytesHigh, model}}`. Integer arithmetic: the same answer on every target.
+fn estimate_counts(counts: &Counts) -> Value {
+    let max = counts
+        .nodes
+        .max(counts.edges)
+        .max(counts.columns)
+        .max(counts.lenses);
+    if max > MAX_COUNT || counts.id_bytes.is_some_and(|b| b > 1 << 20) {
+        return json!({"ok": false, "error": format!("estimate: counts above {MAX_COUNT} (idBytes above {}) are refused", 1 << 20)});
+    }
+    let id_bytes = counts.id_bytes.unwrap_or(DEFAULT_ID_BYTES);
+    let (n, e) = (u128::from(counts.nodes), u128::from(counts.edges));
+    let (columns, lenses) = (u128::from(counts.columns), u128::from(counts.lenses));
+    let element_ids = (n + e) * u128::from(id_bytes);
+    let model = |c: [u64; 4]| {
+        u128::from(c[0])
+            + n * u128::from(c[1])
+            + e * u128::from(c[2])
+            + element_ids * u128::from(c[3])
+    };
+    let (mut resident, mut peak) = (model(IMPORT_RESIDENT), model(IMPORT_PEAK));
+    let (mut resident_high, mut peak_high) =
+        (resident * RESIDENT_HIGH / 100, peak * PEAK_HIGH / 100);
+    if columns > 0 {
+        let held = n * (columns * COLUMN_PER_NODE + COLUMNS_PER_NODE_ONCE);
+        let extra = n * columns * COLUMN_PEAK_EXTRA;
+        resident += held;
+        resident_high += held;
+        peak += held + extra;
+        peak_high += held + extra;
+    }
+    if lenses > 0 {
+        let held = n * lenses * LENS_PER_NODE;
+        let extra = n * lenses * LENS_PEAK_EXTRA;
+        resident += held;
+        resident_high += held;
+        peak += held + extra;
+        peak_high += held + extra;
+    }
+    json!({"ok": true, "estimate": {
+        "kind": "counts",
+        "counts": {"nodes": counts.nodes, "edges": counts.edges, "columns": counts.columns, "lenses": counts.lenses, "idBytes": id_bytes},
+        "residentBytes": hundredths(resident),
+        "peakBytes": hundredths(peak),
+        "residentBytesHigh": hundredths(resident_high),
+        "peakBytesHigh": hundredths(peak_high),
+        "model": COUNTS_MODEL_VERSION,
+    }})
+}
+
+/// The `counts` of an estimate (#912), read from the top level of the text without the rest; `None` for an estimate of a request.
+fn counts_of(input: &str) -> Option<Result<Counts, String>> {
+    #[derive(Deserialize)]
+    struct Probe {
+        counts: Option<Value>,
+    }
+    if !input.contains("\"counts\"") {
+        return None;
+    }
+    let probe: Probe = serde_json::from_str(input).ok()?;
+    let counts = probe.counts?;
+    Some(serde_json::from_value(counts).map_err(|e| {
+        format!("estimate: counts need {{nodes, edges?, columns?, lenses?, idBytes?}}: {e}")
+    }))
+}
+
 /// Reads and estimates the request, or refuses with whether it is heavy.
 fn estimate_text(input: &str, current: Option<&Snapshot>, place: Place) -> Value {
+    if let Some(counts) = counts_of(input) {
+        return match counts {
+            Ok(counts) => estimate_counts(&counts),
+            Err(error) => json!({"ok": false, "error": error}),
+        };
+    }
     let op = match inner_op(input) {
         Ok(op) => op,
         Err(e) => return json!({"ok": false, "error": e}),

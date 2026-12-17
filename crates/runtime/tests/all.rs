@@ -95,6 +95,8 @@ mod elk;
 mod engine_choice;
 #[path = "estimate.rs"]
 mod estimate;
+#[path = "estimate_counts.rs"]
+mod estimate_counts;
 #[path = "evict_patch_path.rs"]
 mod evict_patch_path;
 #[path = "explicit_constraints.rs"]
