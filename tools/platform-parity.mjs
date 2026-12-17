@@ -2699,5 +2699,37 @@ let recordSourceDiffer = 0;
   if (verdict) { recordSourceDiffer++; console.error(`source from a record:${verdict}`); }
   console.log(`${verdict ? 'DIFFERENT' : 'same     '} source from a binary record`);
 }
+// Lens state in the binary record (#910, provisional): a record written with lenses and overview places gives them back to a source
+// opened from it, in WASM and, with --node, in the native Node module, and a record without them is the record of before.
+let lensStateDiffer = 0;
+{
+  const base = graph('examples/fixtures/small.json');
+  const lenses = {by: {groups: Object.fromEntries(base.nodes.map((n, i) => [n.id, [`g${i % 3}`]]))}};
+  const probe = run.openSource(base, {lenses});
+  const drawn = probe.openView({lens: 'by'}).overview({options: {communities: 0}}).overview;
+  probe.close();
+  const overviews = {by: {ids: drawn.ids, x: drawn.x, y: drawn.y, r: drawn.r, parent: drawn.parent}};
+  const writer = run.openSession();
+  writer.run({op: 'import', graph: base, limit: 400, scene: false});
+  const plain = writer.runFramed({op: 'export', format: 'binary'}).bytes;
+  const file = writer.runFramed({op: 'export', format: 'binary', lenses, overviews}).bytes;
+  writer.close();
+  const script = async (source, sync) => {
+    const wait = value => sync ? value : Promise.resolve(value);
+    const out = [source.info.record, await wait(source.lensPlaces()), await wait(source.lensPlaces({lens: 'by'}))];
+    await wait(source.close());
+    return JSON.stringify(out);
+  };
+  const expected = await script(run.openSource(null, {record: file}), true);
+  let verdict = '';
+  if (!/"by":/.test(expected) || !JSON.parse(expected)[2].ok) verdict += ' (WASM: the places did not come back)';
+  if (plain.length >= file.length) verdict += ' (the record with state is not larger)';
+  if (run.openSource(null, {record: plain}).info.record !== undefined) verdict += ' (WASM: state out of a plain record)';
+  if (node) {
+    if (await script(await node.openSource(null, {record: file}), false) !== expected) verdict += ' (native Node module: the places differ)';
+  }
+  if (verdict) { lensStateDiffer++; console.error(`lens state in a record:${verdict}`); }
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} lens state in a binary record`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || lensStateDiffer ? 1 : 0);

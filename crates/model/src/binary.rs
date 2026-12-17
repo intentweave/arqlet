@@ -45,6 +45,10 @@ const OPTS: u32 = tag(b"OPTS");
 const PAYL: u32 = tag(b"PAYL");
 const SCOP: u32 = tag(b"SCOP");
 const LAYR: u32 = tag(b"LAYR");
+/// Provisional (#910): the lens definitions of the host that wrote the record (one JSON object, name to definition).
+const LENS: u32 = tag(b"LENS");
+/// Provisional (#910): the places of the overview of each lens (one JSON object, lens name to columns `ids`, `x`, `y`, `r`, `parent`).
+const OVWP: u32 = tag(b"OVWP");
 
 const REQUIRED: u32 = 1;
 const SOURCE: u32 = 2;
@@ -502,6 +506,26 @@ pub fn encode_snapshot(
     snapshot: &Snapshot,
     content: Option<&[u8]>,
 ) -> Result<Vec<u8>, BinaryError> {
+    encode_snapshot_with(snapshot, content, &LensSections::default())
+}
+
+/// The optional sections of the lens state (#910, provisional): JSON texts, written as they are (the caller has checked them).
+/// They are not `REQUIRED`: an engine that does not know them reads the file without them (the format's rule for a section it
+/// does not know, ADR 0046), and a file without them is the file of `encode_snapshot`, byte for byte.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LensSections<'a> {
+    /// `LENS`: `{name: definition}`.
+    pub lenses: Option<&'a [u8]>,
+    /// `OVWP`: `{lens: {ids, x, y, r, parent}}`.
+    pub overviews: Option<&'a [u8]>,
+}
+
+/// `encode_snapshot` with the optional sections of the lens state.
+pub fn encode_snapshot_with(
+    snapshot: &Snapshot,
+    content: Option<&[u8]>,
+    lens: &LensSections<'_>,
+) -> Result<Vec<u8>, BinaryError> {
     let mut strings = Strings {
         index: HashMap::new(),
         list: Vec::new(),
@@ -575,6 +599,13 @@ pub fn encode_snapshot(
     }
     if let Some(content) = content {
         sections.push(blob(PAYL, 0, content.to_vec()));
+    }
+    for (tag, text) in [(LENS, lens.lenses), (OVWP, lens.overviews)] {
+        if let Some(text) = text {
+            let mut section = blob(tag, 0, text.to_vec());
+            section.sflags &= !REQUIRED;
+            sections.push(section);
+        }
     }
     // The string table, now that every string is known.
     sections[1] = strings_section(&strings);
@@ -1120,6 +1151,9 @@ fn get_graph(
 pub struct Decoded {
     pub snapshot: Snapshot,
     pub content: Option<Vec<u8>>,
+    /// Provisional (#910): the texts of `LENS` and `OVWP`, when the file has them (see `LensSections`).
+    pub lenses: Option<Vec<u8>>,
+    pub overviews: Option<Vec<u8>>,
 }
 
 /// The sizes a file claims, read after the container is checked and before any column is decoded: a lower bound for the byte cap.
@@ -1136,7 +1170,7 @@ fn check_unknown(sections: &[Section<'_>]) -> Result<(), BinaryError> {
     for s in sections {
         if !matches!(
             s.tag,
-            META | STRS | NODE | EDGE | MEMB | OPTS | LAYR | SCOP | PAYL
+            META | STRS | NODE | EDGE | MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP
         ) && s.sflags & REQUIRED != 0
         {
             return Err(BinaryError::new(
@@ -1184,7 +1218,7 @@ fn claim_of(sections: &[Section<'_>]) -> Result<Claimed, BinaryError> {
             NODE => claim.nodes += s.count,
             EDGE => claim.edges += s.count,
             STRS => claim.string_bytes += len.saturating_sub((s.count + 1) * 4),
-            MEMB | OPTS | LAYR | SCOP | PAYL => claim.json_bytes += len,
+            MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP => claim.json_bytes += len,
             _ => {}
         }
     }
@@ -1291,7 +1325,13 @@ pub fn decode_snapshot(bytes: &[u8], limits: &DecodeLimits) -> Result<Decoded, B
         Some(p) => Some(bytes_of(p)?.to_vec()),
         None => None,
     };
-    Ok(Decoded { snapshot, content })
+    let text = |t: u32| find(t).map(|s| bytes_of(s).map(<[u8]>::to_vec)).transpose();
+    Ok(Decoded {
+        snapshot,
+        content,
+        lenses: text(LENS)?,
+        overviews: text(OVWP)?,
+    })
 }
 
 #[cfg(test)]
@@ -1352,6 +1392,35 @@ mod tests {
         // 64 sections or more are refused by the header; a count that overflows 32 bits in a product is refused, not wrapped.
         let claim = claimed(&bytes, &DecodeLimits::default()).unwrap();
         assert_eq!((claim.nodes, claim.edges), (2 + 1, 3));
+    }
+
+    #[test]
+    fn lens_sections_are_optional_and_absent_they_change_no_byte() {
+        let s = snapshot();
+        let plain = encode_snapshot(&s, None).unwrap();
+        assert_eq!(
+            plain,
+            encode_snapshot_with(&s, None, &LensSections::default()).unwrap()
+        );
+        let with = encode_snapshot_with(
+            &s,
+            None,
+            &LensSections {
+                lenses: Some(br#"{"a":{}}"#),
+                overviews: Some(br#"{"a":{"ids":[],"x":[],"y":[],"r":[]}}"#),
+            },
+        )
+        .unwrap();
+        let back = decode_snapshot(&with, &DecodeLimits::default()).unwrap();
+        assert_eq!(back.lenses.as_deref(), Some(&br#"{"a":{}}"#[..]));
+        assert!(back.overviews.is_some());
+        let sections = open(&with, &DecodeLimits::default(), KIND_SNAPSHOT).unwrap();
+        for tag in [LENS, OVWP] {
+            let s = sections.iter().find(|s| s.tag == tag).unwrap();
+            assert_eq!(s.sflags & REQUIRED, 0, "an older reader may ignore it");
+        }
+        let none = decode_snapshot(&plain, &DecodeLimits::default()).unwrap();
+        assert!(none.lenses.is_none() && none.overviews.is_none());
     }
 
     #[test]

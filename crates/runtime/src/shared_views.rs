@@ -443,6 +443,27 @@ impl SharedViewStore {
         {
             return self.export_lens_set(id, request);
         }
+        // Provisional (#910): the places of the record the source was opened from; a read, no revision, no write lock.
+        if request.contains("\"lensPlaces\"")
+            && crate::protocol::peek_field(request, "op")
+                .as_ref()
+                .and_then(Value::as_str)
+                == Some("lensPlaces")
+        {
+            let src = {
+                let mut book = self.book();
+                let used = book.tick();
+                let Some(entry) = book.sources.get_mut(&id) else {
+                    return unknown("source");
+                };
+                entry.used = used;
+                Arc::clone(&entry.source)
+            };
+            return match src.read() {
+                Ok(guard) => guard.lens_places(request),
+                Err(_) => failed("source"),
+            };
+        }
         let src = {
             let mut book = self.book();
             let used = book.tick();

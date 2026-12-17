@@ -955,3 +955,26 @@ after the set stage.
 - Derived files are rewritten whole, per view, through the patch path (A8).
 
 Nothing here changes the JSON form, the default answers or the fingerprints.
+
+## Built: lens state in the record (2026-12-17, #910)
+
+Provisional. A snapshot file (kind 2) may carry two more optional sections, written after `PAYL`, **not `required`**:
+
+- `LENS`: one JSON object, lens name to definition (as `setLenses` takes it), checked by the writer with the rules of an overview's lens.
+- `OVWP`: one JSON object, lens name to the places of that lens's overview as the columns of an `overview` answer: `ids`, `x`, `y`,
+  `r` (one length each) and optionally `parent` (indices into `ids`, `-1` or `null` for none). They come back as `start.nodes` for
+  the next revision; views are not stored.
+
+**Versioning.** No format number moves: a file without the sections is byte for byte the file written before, and `formatMinor` stays 0.
+By section 7 a reader of this major that does not know a section ignores it when `required` is clear, so an engine from before this
+change loads the same file and drops the lens state. (A record with a section marked `required` that the reader does not know is
+`unsupportedFormat`; these two are never marked so.) A reader that knows them checks them: a `LENS` that is not an object of
+definitions, or an `OVWP` with columns of different lengths, is `badBinary`.
+
+**Interface.** `export` with `format: "binary"` takes `lenses` and `overviews` (refused with the JSON export). `load` answers
+`lensState: {lenses: [names], overviews: {lens: places}}` when the file has them, and `{op: "lensState", lens?}` answers the stored
+definitions, or with `lens` the places as `start`; an import or another load drops them. `openSource` with a record registers the
+lenses on the source (a request's own `lenses` go over them, by name), answers `record` (the same counts) and keeps the places:
+`source.lensPlaces({lens?})` (`{op: "lensPlaces"}` to the source) gives `start` back. Nothing is laid out by any of these.
+The writer holds the sections as texts (`LensSections`) and the reader gives them as texts (`Decoded.lenses`, `Decoded.overviews`), so
+they plug in to a streamed writer and reader as sections of their own.

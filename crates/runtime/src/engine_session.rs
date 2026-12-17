@@ -129,6 +129,9 @@ pub struct EngineSession {
     /// Provisional (ADR 0055 L3): the named lens views, beside the unnamed one; the session's union of members is over all of them
     /// (`lens_union`). Dropped with the unnamed one.
     lens_views: std::collections::BTreeMap<String, crate::lens_render::LensView>,
+    /// Provisional (#910): the lens definitions and overview places (JSON texts) of the binary record the session was last loaded
+    /// from, as `lensState` answers them; dropped by an import or a load.
+    record_lens: crate::lens_state::Texts,
     /// Provisional (#693): whether the session's scope was opened with a choice of `liftEdges` (or `crossingEdges`) and of
     /// `levelOfDetail` (or `visibleNodeBudget`) named, `null` and `false` included, which the snapshot's options cannot say. A
     /// fresh re-import of the scope applies the default of a large scope only to what was never named.
@@ -2129,6 +2132,7 @@ impl EngineSession {
         if matches!(v["op"].as_str(), Some("import" | "load")) {
             self.lens_view = None;
             self.lens_views.clear();
+            self.record_lens = Default::default();
         }
         if !keeps_weight(v["op"].as_str(), || v["action"].as_str().map(str::to_owned))
             || self.pending.is_some()
@@ -3649,10 +3653,23 @@ impl EngineSession {
                 // (`run_framed`); the file's content (`PAYL`), when it has one, stands for the request's `content`.
                 let binary = v["bytes"].as_bool() == Some(true);
                 let mut packed: Option<Value> = None;
+                let mut record_lens = crate::lens_state::Texts::default();
                 let mut snapshot: Snapshot = if binary {
                     let decoded = self.framed.decoded.take().ok_or(
                         "load with bytes: true needs the snapshot file beside the request (a framed call)",
                     )?;
+                    // Provisional (#910): the lens state of the file, checked before anything of the session changes.
+                    if let Some(text) = &decoded.overviews {
+                        crate::lens_state::check_overviews(text)
+                            .map_err(|e| format!("badBinary: OVWP: {e}"))?;
+                    }
+                    if let Some(text) = &decoded.lenses {
+                        serde_json::from_slice::<
+                            std::collections::BTreeMap<String, &serde_json::value::RawValue>,
+                        >(text)
+                        .map_err(|e| format!("badBinary: LENS: {e}"))?;
+                    }
+                    record_lens = (decoded.lenses, decoded.overviews);
                     if let Some(text) = decoded.content {
                         packed = Some(serde_json::from_slice(&text).map_err(|e| e.to_string())?);
                     }
@@ -3707,6 +3724,7 @@ impl EngineSession {
 
                 self.lens_view = None;
                 self.lens_views.clear();
+                self.record_lens = record_lens;
                 self.columns = None;
                 let reopened = first.is_some();
                 self.pending = first.map(Pending::first);
@@ -3737,6 +3755,12 @@ impl EngineSession {
                     None => self.log.clear(),
                 }
                 let mut answer = self.with_stored_import(self.summary(with_scene)?);
+                if self.record_lens.0.is_some() || self.record_lens.1.is_some() {
+                    answer["lensState"] = crate::lens_state::summary(
+                        self.record_lens.0.as_deref(),
+                        self.record_lens.1.as_deref(),
+                    );
+                }
                 if reopened {
                     // The digest of the source graph, for a host that checks it without making the layout (#827).
                     answer["digest"] = crate::find::digest_on(self.current()?)["digest"].clone();
@@ -3754,6 +3778,8 @@ impl EngineSession {
                 Ok(answer)
             }
             Some("export") => self.export(v),
+            // Provisional (#910): the lens definitions and overview places of the record the session was loaded from.
+            Some("lensState") => Ok(self.lens_state_answer(v)),
             Some("keep") => self.keep(v),
             Some("recall") => self.recall(v, with_scene),
             Some("scene") => Ok(json!({"ok": true, "scene": self.scene_value()?})),
@@ -6063,6 +6089,31 @@ impl EngineSession {
         Ok(answer)
     }
 
+    /// Provisional (#910): `{op: "lensState", lens?}`: `{ok, lenses, overviews}` of the record the session was loaded from (the
+    /// definitions as they were stored, the overviews as the counts of their places); with `lens`, `start`: the places of that
+    /// lens as `start` takes them. A session loaded from a record without them, or from none, answers empty.
+    fn lens_state_answer(&self, v: &Value) -> Value {
+        let (lenses, overviews) = (self.record_lens.0.as_deref(), self.record_lens.1.as_deref());
+        let mut answer = json!({"ok": true});
+        if let Some(lens) = v.get("lens").and_then(Value::as_str) {
+            return match overviews
+                .ok_or_else(|| "The record holds no overviews".to_string())
+                .and_then(|t| crate::lens_state::start_text(t, lens))
+                .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
+            {
+                Ok(start) => json!({"ok": true, "lens": lens, "start": start}),
+                Err(error) => json!({"ok": false, "error": error}),
+            };
+        }
+        let state = crate::lens_state::summary(lenses, overviews);
+        answer["overviews"] = state["overviews"].clone();
+        answer["lenses"] = match lenses.and_then(|t| serde_json::from_slice::<Value>(t).ok()) {
+            Some(map) => map,
+            None => json!({}),
+        };
+        answer
+    }
+
     /// Whether the session's pending layout is the first one with nothing recorded since (what `export` with `layout: "pending"`
     /// can leave pending).
     fn keeps_first_layout_pending(&self) -> bool {
@@ -6196,12 +6247,23 @@ impl EngineSession {
             }
         }
         if !binary {
+            if ["lenses", "overviews"]
+                .iter()
+                .any(|k| v.get(*k).is_some_and(|x| !x.is_null()))
+            {
+                return Err("export with `lenses` or `overviews` writes the record's lens state: it needs format binary".into());
+            }
             answer["snapshot"] = serde_json::to_value(snapshot).map_err(|e| e.to_string())?;
             return Ok((answer, None));
         }
         let content = (v["content"].as_bool() == Some(true))
             .then(|| self.content_answer(true).to_string().into_bytes());
-        match arqlet_model::binary::encode_snapshot(snapshot, content.as_deref()) {
+        let (lenses, overviews) = crate::lens_state::from_request(v)?;
+        let sections = arqlet_model::binary::LensSections {
+            lenses: lenses.as_deref(),
+            overviews: overviews.as_deref(),
+        };
+        match arqlet_model::binary::encode_snapshot_with(snapshot, content.as_deref(), &sections) {
             Ok(bytes) => {
                 answer["bytes"] = json!(true);
                 Ok((answer, Some(bytes)))
@@ -6541,6 +6603,11 @@ impl EngineSession {
             .map_err(|why| format!("{FIRST}: {why}."))
     }
 
+    /// Provisional (#910): the lens state of the record the session was loaded from, taken out.
+    pub(crate) fn take_record_lens(&mut self) -> crate::lens_state::Texts {
+        std::mem::take(&mut self.record_lens)
+    }
+
     /// Provisional (#905): the whole source graph of the session's snapshot, shared, or why there is none (a compact or partial
     /// snapshot, a loaded record made lean).
     pub(crate) fn snapshot_source_graph(
@@ -6748,6 +6815,7 @@ fn reads_only(op: Option<&str>) -> bool {
             "query"
                 | "lens"
                 | "sessionLimit"
+                | "lensState"
                 | "details"
                 | "find"
                 | "peek"

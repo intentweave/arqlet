@@ -1,6 +1,6 @@
 import type {DetailsAnswer, FindAnswer, Graph, GraphNeighbourhood, GraphPatch, GraphTrace, Hidden, NeighbourhoodAnswer, Overview, OverviewRequest, Scene, Snapshot, TraceAnswer} from '@arqlet/contracts';
 import type {SceneColumns} from './columns.js';
-import type {EngineRequest, EngineResponse, Run} from './wasm-client.js';
+import type {EngineRequest, EngineResponse, LensDefinition, OverviewPlaces, Run} from './wasm-client.js';
 
 /** The snapshot a session holds or answers: the contract's, and while a deferred layout is pending (#294, #598) its marks. */
 export type SessionSnapshot = Snapshot & {layoutPending?: boolean; layoutRevision?: number; pendingPatches?: number};
@@ -1496,7 +1496,7 @@ export interface Session {
    * of the source graph): the session that loads it lays out on first use. Another pending layout is made first (`laidOut: true`).
    * `content: false` leaves the content out. A resident session on an engine with a framed call (`runFramed` of a WASM session, `framed` of a native one) only.
    */
-  exportBinary(init?: {layout?: 'pending'; content?: boolean}): Promise<{ok: boolean; error?: string; file?: Uint8Array; layoutPending?: true; digest?: string; laidOut?: true}>;
+  exportBinary(init?: {layout?: 'pending'; content?: boolean; lenses?: Record<string, LensDefinition>; overviews?: Record<string, OverviewPlaces>}): Promise<{ok: boolean; error?: string; file?: Uint8Array; layoutPending?: true; digest?: string; laidOut?: true}>;
   /**
    * Provisional (#827): starts a resident session on a binary snapshot file (what `exportBinary` gave), as `restore` does for the JSON
    * snapshot; the file's content and change log's number come with it. A file with its layout pending answers `layoutPending` and the
