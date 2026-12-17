@@ -536,6 +536,32 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
     ['toggle set with carry', {...toggleOf(first.snapshot, 'p0'), nodeId: undefined, containers: {depth: 0}, to: 'expanded', start: {carry: true}}],
     ['toggle set all collapsed', {...toggleOf(opened.snapshot, 'p0'), nodeId: undefined, containers: 'all', to: 'collapsed'}]);
 }
+// #916: `start.carry` of a toggle and a reveal in a view with bus lines (a backbone and zones with a bus line of their own, a
+// cycle between units): the drawing is continued around the bus lines, and a pin is named as what blocks it.
+{
+  const nodes = [{id: 'central', kind: 'ecu', label: 'Central'}, {id: 'backbone', kind: 'bus', label: 'Backbone', shape: 'busLine'}];
+  const edges = [{id: 'b0', kind: 'connects', source: 'central', target: 'backbone'}];
+  for (const z of ['a', 'b']) {
+    nodes.push({id: `zone-${z}`, kind: 'container', label: `Zone ${z}`}, {id: `zc-${z}`, kind: 'ecu', label: `ZC ${z}`, parentId: `zone-${z}`},
+      {id: `bus-${z}`, kind: 'bus', label: `Bus ${z}`, shape: 'busLine', parentId: `zone-${z}`});
+    edges.push({id: `c-${z}`, kind: 'connects', source: `zc-${z}`, target: 'backbone'}, {id: `d-${z}`, kind: 'connects', source: `zc-${z}`, target: `bus-${z}`});
+    for (let u = 0; u < 3; u++) {
+      nodes.push({id: `u${z}${u}`, kind: 'ecu', label: `U ${z}${u}`, parentId: `zone-${z}`});
+      edges.push({id: `t${z}${u}`, kind: 'connects', source: `u${z}${u}`, target: `bus-${z}`});
+    }
+    edges.push({id: `cy-${z}`, kind: 'connects', source: `u${z}0`, target: `u${z}1`}, {id: `cz-${z}`, kind: 'connects', source: `u${z}1`, target: `u${z}0`});
+  }
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const on = (snapshot, request) => ({...request, snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion});
+  const imported = nativeCall({op: 'import', graph: {nodes, edges}, limit: 100});
+  if (!imported.ok) { console.error(`bus carry import: ${imported.error}`); process.exit(1); }
+  let closed = imported.snapshot;
+  for (const zone of ['zone-a', 'zone-b']) closed = nativeCall(on(closed, {op: 'toggle', nodeId: zone})).snapshot;
+  const pinned = {...closed, options: {...closed.options, pins: {central: {x: 0, y: 0}}}};
+  requests.push(['bus carry toggle', on(closed, {op: 'toggle', nodeId: 'zone-a', start: {carry: true}})],
+    ['bus carry reveal', on(closed, {op: 'reveal', nodeIds: ['ub1'], start: {carry: true}})],
+    ['bus carry pin named', on(pinned, {op: 'toggle', nodeId: 'zone-a', start: {carry: true}})]);
+}
 // #843: a focus set (`options.focusSet`): laid out close together, the rest faded; the set grows with its places kept (`kept`,
 // `moved`); a cycle, a self-loop and parallel edges; an unknown id and an empty set are refused.
 {

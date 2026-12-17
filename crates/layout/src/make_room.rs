@@ -29,25 +29,96 @@ const CLEAR: f64 = 12.;
 
 /// The drawing before (`prev`) continued on the view `graph`, in which the containers `opened` (leaves in `prev`) are open.
 /// `Err` is the reason it was declined.
+///
+/// Provisional (#916): bus lines (`Bus::taps`) are made room around as nodes: both views are turned into the graph the layout
+/// sees (the bar of a bus line a node of shape `busLine` with its taps as edges, `bus_line::expand`), the rule below runs on
+/// them, and the bars and taps are drawn again from the places of the result (`bus_line::collapse_snapshot`). A box of the
+/// drawing before keeps its place by id exactly as without buses; only the bars and the taps follow it.
 pub fn make_room(
     graph: &Graph,
     prev: &Snapshot,
     opened: &[String],
     options: &LayoutOptions,
 ) -> Result<Snapshot, String> {
+    if !crate::bus_line::has_tap_buses(prev) && !graph.buses.iter().any(|b| !b.taps.is_empty()) {
+        return make_room_on(graph, prev, opened, options);
+    }
+    let mut before = prev.clone();
+    crate::bus_line::expand_snapshot(&mut before);
+    let expanded = crate::bus_line::expand(graph)
+        .ok_or("Local toggle declined: make room: the bus lines of the new view could not be turned into nodes")?;
+    let mut laid = make_room_on(&expanded, &before, opened, options)?;
+    crate::bus_line::collapse_snapshot(&mut laid);
+    Ok(laid)
+}
+
+/// What stops the drawing before from being continued, by name: the pinned nodes, the buses of shared routes with the nodes at the
+/// ends of their edges, the edges drawn straight, the nodes of the hubs. Empty when nothing does.
+fn blockers(graph: &Graph, prev: &Snapshot, options: &LayoutOptions) -> Vec<String> {
+    let mut why: Vec<String> = Vec::new();
+    if !options.pins.is_empty() {
+        let ids: Vec<&str> = options.pins.keys().map(String::as_str).collect();
+        why.push(format!("pinned: {}", ids.join(", ")));
+    }
+    let mut buses: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for g in [&prev.graph, graph] {
+        for bus in g.buses.iter() {
+            let ends = buses.entry(bus.id.as_str()).or_default();
+            for e in g.edges.iter().filter(|e| bus.edges.contains(&e.id)) {
+                ends.insert(e.source.as_str());
+                ends.extend(e.target.as_deref());
+            }
+            ends.extend(bus.taps.iter().map(|t| t.node.as_str()));
+        }
+    }
+    for (bus, ends) in &buses {
+        let ends: Vec<&str> = ends.iter().copied().collect();
+        why.push(format!("bus {bus} of shared routes: {}", ends.join(", ")));
+    }
+    if options.bundling != arqlet_model::Bundling::None {
+        why.push("bundled edges (options.bundling)".into());
+    }
+    if !graph.memberships.is_empty() {
+        why.push("memberships".into());
+    }
+    let mut hubs: BTreeSet<&str> = prev.hub_refs.iter().map(|h| h.node.as_str()).collect();
+    if options.hub_refs.is_some() {
+        hubs.insert("(options.hubRefs)");
+    }
+    if !hubs.is_empty() {
+        why.push(format!(
+            "hub edges at: {}",
+            hubs.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if !prev.straight_edges.is_empty() {
+        why.push(format!(
+            "straight edges: {}",
+            prev.straight_edges.join(", ")
+        ));
+    }
+    if options.fixed_blocks {
+        why.push("fixed blocks (options.fixedBlocks)".into());
+    }
+    if options.separate_containers {
+        why.push("separate containers (options.separateContainers)".into());
+    }
+    why
+}
+
+fn make_room_on(
+    graph: &Graph,
+    prev: &Snapshot,
+    opened: &[String],
+    options: &LayoutOptions,
+) -> Result<Snapshot, String> {
     let decline = |why: &str| Err(format!("Local toggle declined: make room: {why}"));
-    if !graph.buses.is_empty()
-        || !prev.graph.buses.is_empty()
-        || !graph.memberships.is_empty()
-        || options.bundling != arqlet_model::Bundling::None
-        || !options.pins.is_empty()
-        || options.hub_refs.is_some()
-        || options.fixed_blocks
-        || options.separate_containers
-        || !prev.straight_edges.is_empty()
-        || !prev.hub_refs.is_empty()
-    {
-        return decline("pins, bundles, buses, hubs or straight edges");
+    let why = blockers(graph, prev, options);
+    if !why.is_empty() {
+        return decline(&format!(
+            "the drawing cannot be continued around {}",
+            why.join("; ")
+        ));
     }
     let parent_of = |g: &Graph| -> BTreeMap<String, Option<String>> {
         g.nodes
@@ -160,7 +231,7 @@ pub fn make_room(
             .ok_or("Local toggle declined: make room: area without its container")?;
         for id in &members {
             if *id != root.as_str() {
-                if let Some(b) = laid.boxes.get(*id) {
+                if let Some(b) = laid.boxes.get(*id).or_else(|| laid.bus_boxes.get(*id)) {
                     boxes.insert((*id).to_string(), b.clone());
                 }
             }
@@ -178,7 +249,12 @@ pub fn make_room(
         area_strategies.extend(laid.area_strategies.clone());
     }
     if parent.keys().any(|id| !boxes.contains_key(id)) {
-        return decline("a box without a place");
+        let lost: Vec<&str> = parent
+            .keys()
+            .filter(|id| !boxes.contains_key(*id))
+            .map(String::as_str)
+            .collect();
+        return decline(&format!("no place for {}", lost.join(", ")));
     }
 
     // 2. and 3. Make room, level by level up to the top.

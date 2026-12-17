@@ -22,6 +22,8 @@ mod bundled_edges;
 mod bus_line;
 #[path = "cancel_overhead_bench.rs"]
 mod cancel_overhead_bench;
+#[path = "carry_bus.rs"]
+mod carry_bus;
 #[path = "change_log.rs"]
 mod change_log;
 #[path = "channels_by_demand.rs"]
