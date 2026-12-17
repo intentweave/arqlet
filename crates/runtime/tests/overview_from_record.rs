@@ -114,3 +114,34 @@ fn memory_is_reported_after_the_overview() {
     let m = s.run_value(&json!({"op": "memory"}));
     assert_eq!(m["ok"], true, "{m}");
 }
+
+/// #914: a patch on a loaded record, then an overview: the answer is that of the patched graph sent whole.
+#[test]
+fn an_overview_after_a_patch_on_a_loaded_record_equals_that_of_the_patched_graph() {
+    let patch = json!({
+        "nodes": [{"id": "x1", "kind": "k", "label": "X1", "parentId": "root"}],
+        "edges": [{"id": "xe1", "kind": "calls", "source": "x1", "target": "n5"}],
+        "removeEdges": ["e2"],
+    });
+    let mut whole = graph();
+    whole["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(patch["nodes"][0].clone());
+    let edges = whole["edges"].as_array_mut().unwrap();
+    edges.retain(|e| e["id"] != "e2");
+    edges.push(patch["edges"][0].clone());
+    let mut a = EngineSession::new();
+    let r = a.run_value(&json!({"op": "import", "graph": whole, "limit": 1000, "scene": false}));
+    assert_eq!(r["ok"], true, "{r}");
+    let expected = a.run_value(&json!({"op": "overview"})).to_string();
+    assert!(expected.contains("\"ok\":true"), "{expected}");
+
+    let mut s = loaded(json!({}));
+    let r = s.run_value(&json!({"op": "patch", "patch": patch, "scene": false}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(
+        s.run_value(&json!({"op": "overview"})).to_string(),
+        expected
+    );
+}
