@@ -123,6 +123,8 @@ mod graph_form;
 mod graph_patch;
 #[path = "graph_roundtrip.rs"]
 mod graph_roundtrip;
+#[path = "hidden_rows.rs"]
+mod hidden_rows;
 #[path = "holding.rs"]
 mod holding;
 #[path = "import_limit.rs"]

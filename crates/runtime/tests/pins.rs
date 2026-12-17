@@ -118,7 +118,11 @@ fn a_pin_on_an_unknown_node_is_refused_explicitly() {
     let snapshot = imported();
     let response = configure(&snapshot, json!({"pins": {"nope": {"x": 0.0, "y": 0.0}}}));
     assert_eq!(response["ok"], false);
-    assert_eq!(response["error"], "Pin names an unknown node: nope");
+    let error = response["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("Pin names an unknown node: nope"),
+        "{error}"
+    );
 }
 
 #[test]

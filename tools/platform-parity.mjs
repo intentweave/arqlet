@@ -342,6 +342,24 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['filter edge kind without drop orphans', hide({edgeKinds: ['award']})],
     ['filter drop orphans refused value', hide({edgeKinds: ['award'], dropOrphans: 'yes'})]);
 }
+// Rows of a node the view does not show (#926, #927, provisional): accepted when the node is cut by the limit, hidden by a closed
+// container or filtered; refused by name, per reason, when the graph lacks the id; natively and in WASM the same.
+{
+  const node = (id, parentId) => ({id, kind: 'k', label: id, ...(parentId ? {parentId} : {})});
+  const edge = (id, source, target) => ({id, kind: 'calls', source, target});
+  const files = {nodes: [node('p'), node('p/a', 'p'), node('p/b', 'p'), node('q'), node('q/a', 'q'), node('q/b', 'q')],
+    edges: [edge('c0', 'p/a', 'q/a'), edge('c1', 'q/b', 'p/b')]};
+  const row = id => [{id, label: id, width: 80, height: 20}];
+  const nodeRows = {'p/a': row('r1'), 'q/b': row('r2')};
+  const opened = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: files, limit: 100, options: {nodeRows}}), maxBuffer: 1 << 30}).toString()).snapshot;
+  const on = rest => ({snapshot: opened, expectedRevision: opened.revision, expectedLayoutVersion: opened.layoutVersion, ...rest});
+  requests.push(['rows cut by the limit', {op: 'import', graph: files, limit: 4, options: {nodeRows}}],
+    ['rows of a closed container', {op: 'toggle', ...on({nodeId: 'p'})}],
+    ['rows with every container collapsed', {op: 'toggle', ...on({containers: 'all', to: 'collapsed'})}],
+    ['rows of a filtered node', {op: 'filter', ...on({hide: {nodes: ['p/a'], compact: true}})}],
+    ['rows of an unknown node refused per reason', {op: 'import', graph: files, limit: 100, options: {nodeRows: {...nodeRows, n1: row('r'), n2: row('r'), n3: row('r'), n4: row('r')}}}],
+    ['pin on an unknown node refused', {op: 'configure', ...on({options: {pins: {nope: {x: 1, y: 1}}}})}]);
+}
 // A lens rendered layered (ADR 0049 addendum, #726, provisional): the people lens with groups by workplace (a group is a node, a
 // person with two employers has a reference), then nested by award, and a toggle that keeps the places; natively and in WASM the same.
 {
