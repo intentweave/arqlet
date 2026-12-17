@@ -1,7 +1,7 @@
 # ADR 0056: Organic layout in one pass: plan the space before placing
 
 Date: 2026-12-16.
-Status: proposed. Nothing is built. Every option and option name is a sketch (provisional).
+Status: proposed. Nothing is built for the default; two prototypes behind `organicMethod` exist on branch `organic-spike-0056` (spike record 2026-12-17). Every option and option name is a sketch (provisional).
 Issue [#398](https://github.com/intentweave/arqlet/issues/398) (organic import time on dense input).
 Relates to: [ADR 0016](0016-single-pass-default-gate.md) (the gate for a default; the layered single pass), #723 (warm start), #907 (settle bounded by the change).
 
@@ -103,7 +103,53 @@ between areas run between the area borders. The repair works per area, so its se
 - Risk: high. Crossings between areas and bends may rise; needs the most measurement.
 - Expected cost: large (4 to 6 weeks).
 
+### Option D: constructive, no simulation (spiked 2026-12-17)
+
+No stress and no force step. A coarse picture by pivot MDS on hop distances (farthest-point pivots; Brandes and Pich 2006, Harel
+and Koren 2002), communities by label propagation (Raghavan, Albert and Kumara 2007) split by position above `max(12, 2 sqrt n)`
+members, each group's boxes on grid cells at their coarse positions, the group rectangles packed by area (twice the rectangles'
+area for the centroids' bounding box, then separated), the existing routing, and a repair of 1,500 scans. Built as the
+provisional option `organicMethod: constructive` on branch `organic-spike-0056` (about 280 lines, `organic/spike.rs`).
+
+- Pros (measured, see section 4): on the eight import inputs 0 geometry issues, 0 overlaps and 0 line-node hits (default: 592
+  issues, 46,718 hits), 24.6e9 instructions in total against 301.9e9 (d2000 172e9 to 2.3e9, a4 21e9 to 0.5e9); on d500, d1000
+  and d2000, and the other two dense inputs, fewer crossings than the default (37k/24k/124k against 58k/51k/219k).
+- Cons (measured): on views where the default is clean and near-planar it is worse: `organic-100/200/300` 54 to 424 crossings
+  and 45 to 373 bends against 1 to 12 and 0; `tree-50/100` leave 2 and 3 line-node hits; bends on d1000/d2000 are 20 to 40 % higher
+  than the default's; area 5 to 8 against 3 on the dense 200-node inputs, and 17 to 24 on inputs with many components
+  (the component rectangles are not shelf-packed yet); nested `mixed-large` 609 against 32. Label propagation merges two
+  cliques joined by one link (a failing test), so the group split is by position, not structure.
+- Risk: the sparse and clean views, which are most of the organic use, regress in quality; it is no replacement for the stress
+  there. Incremental use (pins, warm start) is not covered: the spike takes the default path for them.
+- Expected cost to bring it to the gates: medium to large. Missing: a shelf or rank-space pack of components, a better
+  within-group assignment (so that sparse groups keep their picture), nested areas, parallel groups, a WASM parity run.
+
+Option B was spiked too, in its cheapest form (`organicMethod: reserved`: sweeps of batch pushes off straight edges after the
+default stress, repair of 20,000 scans; no occupancy grid inside the stress). Result: 0 geometry issues and 0 hits on the
+four dense 200-node inputs, but crossings 1.3 to 1.8 times and bends 2.3 to 2.5 times the default's on a8, d1000 and d2000,
+2 to 6.5 times the area, 62 hits left on d500 (default 33), and more instructions than the default on the clean and mid-size views
+(advisor 26e9 against 7e9; d500 46e9 against 8e9); 165e9 in total over the eight inputs against 302e9.
+
 ## 4. Recommendation
+
+**Update 2026-12-17 (spike, [organic-spike-0056-20261217.md](../../benchmarks/results/organic-spike-0056-20261217.md); one run
+per cell, instructions retired, machine not idle, tuned on the same 76 requests, no held-out set).** The owner's question: can a
+constructive single pass lay the final organic picture out right, without an iterative simulation? **On dense inputs, yes**:
+option D has 0 overlaps, 0 hits and 0 issues where the default has hundreds to thousands, at 1/2.3 to 1/75 of the instructions,
+with fewer crossings on all five dense inputs (bends higher on three of them). **On sparse and clean views, no, not as built**: the stress picture is
+near-planar with 0 bends and D's is not. Option B in its cheap form reaches 0 hits on the dense inputs but pays in crossings,
+bends and area, and costs more on mid-size views. Both measured numbers are for prototypes and bound what each approach can do
+only loosely.
+
+Recommendation (for the owner to decide): do not build either as the default. The measured picture favours a **choice by
+input, not one path**: a constructive path (D) for inputs where today's repair is the cost (dense: high edge to node ratio,
+or the default leaving issues after its budget), and the stress path as it is for the rest. This is `organicFallback`'s idea
+with a better fallback: `organicFallback: scalableStress` also reaches 0 issues, but at 2 to 10 times the area; D has 0 issues at
+about 1.5 to 2.5 times the default's area on the dense inputs (5 to 8 against 3), and, on d500, less area than the default
+(5.6 against 12.1). If the owner wants one path, the earlier recommendation stays: B grown into C, with the spike's numbers as
+the first reading that the cheap B is not enough.
+
+Earlier text of this section (2026-12-16, before the spike):
 
 Option B, built so that it can grow into C. Reason: the measured cost is the repair of line-node hits and overlaps inside one dense
 component (63 to 81 % port resolution of the repair, 0.9e6 instructions per scan on `a4`), which A does not touch and C only
@@ -162,3 +208,15 @@ becomes the per-area structure of C. A is useful as a cheap pre-step for multi-c
 4. Should option A (slots for components) be built first as a cheap step for multi-component inputs?
 5. Which views make up the gate corpus for organic besides the 76 requests (the organic area of mixed views is not covered by the
    dense inputs)?
+6. (Spike, 2026-12-17.) Is one path per input acceptable (a constructive path for dense inputs, the stress path for the rest),
+   chosen by a measure such as edges per node or by the default's leftover issues, or must one method serve all views? The
+   spike cannot say where the switch lies: its constructive path was tuned on the same 76 requests.
+7. Is a constructive picture (grid cells, community rectangles) acceptable as the organic look on dense inputs, where it has 5 to
+   8 times the node-box area and a visible grid, but 0 issues and fewer crossings than today's picture with its leftover issues?
+8. Should bends on dense inputs be traded for 0 issues (D has 20 to 40 % more bends than the default on a8, d1000 and d2000, and
+   fewer on d500)? The gate order (bends before length) says no without a further step; a per-edge bend reduction after the
+   placement is a possible one and not built.
+9. Option C remains the larger rewrite. Given D's result, should its coarse level (reserved areas per cluster) be built as D's
+   grown form (D's groups as the coarse level, the stress inside each group's rectangle) rather than from a matching?
+10. Topology-first placement (`crates/topology`, planar embedding for near-planar views) was not tried; worth a spike only if
+    near-planar views are the target, which is the case where D is weakest.
