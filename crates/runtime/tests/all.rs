@@ -345,6 +345,8 @@ mod reference_corpus;
 mod region_child_ports;
 #[path = "region_ports.rs"]
 mod region_ports;
+#[path = "reload_threshold_bench.rs"]
+mod reload_threshold_bench;
 #[path = "reproduce.rs"]
 mod reproduce;
 #[path = "route_crossings.rs"]

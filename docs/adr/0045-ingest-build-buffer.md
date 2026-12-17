@@ -802,7 +802,7 @@ Built, provisional: the operation `build` with `action` `begin`, `append`, `seal
   `held`, `wanted`, `bytes` and changes nothing. The size is the portable model of `crate::cap` for nodes and edges (with the 32-byte index
   entry) and the text length of the payload. The id sets of `seal`, the sort and the import's own copy are not in it, so it is not a heap cap.
   The session's own cap (`sessionLimit`) is checked at `seal` as for `import` and refuses with `tooLarge` (without `scope`), leaving the buffer open.
-  No process-wide cap.
+  Process-wide cap, progress and cancel: see the addendum for #838 below.
 - **While a build is open every request but `build` is refused** (`A build is open: ... is refused until it is sealed or aborted`), reads
   included, on the value path and on the text path; the ADR's "reads from the last sealed revision" is not built. An engine client's session
   that was sealed cannot be recovered (no base to replay from).
@@ -824,3 +824,13 @@ Refused: a row that is not a diff row, an id twice, a changed node with `apex` o
 change applied must give the same `exportRows` and `content` as the import of the head, for a diff with a removed container, a child moved out
 of it, retyped and re-weighted entities and property removals, in both directions and for several page sizes. Not built: memberships, graph-level
 data, unresolved edges (not in the rows), the `storeChangesSince` side, a size limit above which the host reloads.
+
+## Addendum: as built, I12 progress and cancel, the process-wide cap, the reload threshold (#838)
+
+Built, provisional (`crates/runtime/src/build.rs`):
+
+- **Progress.** `build` `status` answers the counters of the open build (`next`, `nodes`, `edges`, `bytes`, `cap`), as every `append` does; no callback, no clock, the same request gives the same answer.
+- **Process-wide cap (I5, S4).** `build` `limit {processBytes}` sets (a whole number of at least 1), removes (`null`) or reads the cap on all open builds of the process; the answer is `{processBytes, held}`. The cap is a static of the runtime crate (an atomic sum of the open builds' `bytes`, reserved with a compare-and-update so two sessions cannot both pass), not an engine option of one host, so it is the same request in WASM, the backend's `layout-command --sessions` and the Node module. An `append` over it answers `tooLarge` with `scope: "process"`, `cap`, `held` (all open builds), `wanted`, `bytes` and changes nothing; the session budget is checked first. A build leaves the sum when it is dropped (seal, abort, session closed). It counts the portable model, as the build's own budget does, and not the heap; the sessions' `sessionBytes` is unchanged.
+- **The cap is process state.** A restart of the process (the backend restarts `layout-command --sessions` on a message timeout) drops it and its open builds, so `limit` answers `processBytes: null`, `held: 0` and the host sends it again; any session of the process can set it, because the process belongs to one host.
+- **Cancel (I12).** `append` and `seal` ask `guard::stopped()` before they change anything (an `append` once more after the batch is parsed and measured, a `seal` after the graph is sorted and checked) and answer `{ok: false, error: "cancelled", cancelled: true}`, the buffer as it was (a refused seal's graph goes back). Not built: a check inside one large batch or inside the import of the seal, a deadline.
+- **Reload threshold (S2).** `benchmarks/results/reload-threshold-838-20261217.md`: apply stays below reload's cost at every measured size; the stated rule is to apply a delta below half of the head's rows and reload above.

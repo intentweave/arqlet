@@ -662,7 +662,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   let buildId = null;
   const buildRun = (action, init = {}, after = answer => answer, bytes) => enqueue(async () => {
     if (!resident) return {ok: false, error: 'build needs a resident session'};
-    const answer = await call({...(action !== 'begin' && buildId !== null ? {buildId} : {}), ...init, op: 'build', action}, bytes === undefined ? undefined : {bytes});
+    // Provisional (#838): `signal` (an AbortSignal) of an `append` is not part of the request; see `build.append` in session.d.ts.
+    const {signal, ...rest} = init;
+    const answer = await call({...(action !== 'begin' && buildId !== null ? {buildId} : {}), ...rest, op: 'build', action},
+      bytes === undefined && signal === undefined ? undefined : {...(bytes === undefined ? {} : {bytes}), ...(signal ? {signal} : {})});
     if (!answer.ok) return answer;
     if (action === 'begin') buildId = answer.build?.buildId ?? null;
     else if (action === 'abort' || action === 'seal') buildId = null;
@@ -1242,6 +1245,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
           : buildRun('append', {...batch, columns});
       },
       abort: () => buildRun('abort'),
+      // Provisional (#838): the counters of the open build, and the cap on all open builds of the process (`processBytes`: a number sets
+      // it, null removes it, none reads it).
+      status: () => buildRun('status'),
+      limit: (init = {}) => buildRun('limit', init),
       // The session is a new view only once the seal has succeeded: a refused seal leaves the buffer, the view and the changes
       // under way as they were.
       // The new view starts after the seal's own step: bumped inside it, the step would answer itself as stale.
