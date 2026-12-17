@@ -1,7 +1,7 @@
 # ADR 0058: Cross-source join, derived edge layer and one view over several sources
 
 Date: 2026-12-17.
-Status: proposed (the owner decides). Every name, field and limit below is a sketch (provisional). Nothing here is built.
+Status: accepted (owner, 2026-12-17), with the recommendations of the decisions; the implementation is planned for 0.20. Every name, field and limit below is a sketch (provisional). Nothing here is built.
 Issues [#845](https://github.com/intentweave/arqlet/issues/845) (cross-source relations) and [#887](https://github.com/intentweave/arqlet/issues/887) (one view over several sources).
 Relates to: [ADR 0045](0045-ingest-build-buffer.md) (I2 row diff, I10 and section 7 lookup index), [ADR 0053](0053-view-source-split-unbounded.md) (view and source, revisions), [ADR 0054](0054-one-write-model-for-sessions.md) (base plus chunked delta; the constraint row for #845), [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (patches, change log), [ADR 0049](0049-lenses-over-partial-graphs.md) and [ADR 0050](0050-lens-expression.md) (lenses, subgraph), [ADR 0021](0021-cypher-query-layer.md) (query isolation), ADR 0057 (proposed, branch `adr-held-revisions-788-813`: held revisions, more row kinds).
 
