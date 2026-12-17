@@ -34,6 +34,7 @@ mod hidden_rows;
 pub mod hierarchy;
 pub mod history;
 pub mod host;
+mod lens_parents;
 mod lens_query;
 mod lens_render;
 pub mod memory;

@@ -9,8 +9,8 @@ use std::path::Path;
 
 use arqlet_model::{
     ConfigSet, DetailsAnswer, FindAnswer, GraphNeighbourhood, GraphPatch, GraphTrace, Intent,
-    LayoutStrategy, Measurement, NeighbourhoodAnswer, Orientation, Overview, OverviewIntent,
-    OverviewPositions, OverviewRequest, PublicationEnvelope, Snapshot, TraceAnswer,
+    LayoutStrategy, LensParentsDelta, Measurement, NeighbourhoodAnswer, Orientation, Overview,
+    OverviewIntent, OverviewPositions, OverviewRequest, PublicationEnvelope, Snapshot, TraceAnswer,
 };
 use arqlet_reference::{document::ReferenceDocument, Report};
 use arqlet_scene::Scene;
@@ -47,6 +47,7 @@ pub fn export_to(dir: &Path) -> io::Result<()> {
     NeighbourhoodAnswer::export_all(&config).map_err(io::Error::other)?;
     OverviewPositions::export_all(&config).map_err(io::Error::other)?;
     OverviewRequest::export_all(&config).map_err(io::Error::other)?;
+    LensParentsDelta::export_all(&config).map_err(io::Error::other)?;
     ReferenceDocument::export_all(&config).map_err(io::Error::other)?;
     Report::export_all(&config).map_err(io::Error::other)?;
 

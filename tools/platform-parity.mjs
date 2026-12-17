@@ -890,6 +890,14 @@ requests.push(
     groups: Object.fromEntries(Object.entries(identified).map(([id, path], i) => [id, i % 3 === 0 ? [path, ['shared']] : path]))}, shownBy: true}],
   ['overview in the containment mode', {op: 'overview', graph: large, options: {containment: {split: 40}}, nodeBudget: 40}],
 );
+// Lens parent rows (#908): host containers that are not nodes of the graph.
+const flat = {...large, nodes: large.nodes.map(n => ({...n, parentId: null}))};
+const hostContainers = [['hostA', null, 'Host A'], ['hostB', null, 'Host B'], ['hostA1', 'hostA', 'Host A one']];
+const hostRows = {nodes: flat.nodes.map((n, i) => [n.id, i % 7 === 0 ? null : ['hostA1', 'hostA', 'hostB'][i % 3]]), containers: hostContainers};
+requests.push(
+  ['overview with a lens of parent rows', {op: 'overview', graph: flat, options: {communities: 0}, lenses: {rows: {parents: hostRows}}, lens: 'rows', shownBy: true}],
+  ['overview with a lens of parent rows beside parentId', {op: 'overview', graph: large, options: {communities: 0}, lenses: {rows: {parents: hostRows}}, lens: 'rows'}],
+);
 // Lenses (#356, ADR 0034): a request that registers two and shows one.
 requests.push(
   ['overview with a lens', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified: {groups: identified}, chained: {groups: chained, options: {compressGroups: true}}}, lens: 'identified', shownBy: true}],

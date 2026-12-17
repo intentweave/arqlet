@@ -66,13 +66,37 @@ pub(super) struct Colored {
 }
 
 /// The value of source node `i`, per source.
-fn values_of<'a>(source: &'a Graph, by: &Source) -> Result<Vec<Option<Cow<'a, str>>>, String> {
+fn values_of<'a>(
+    source: &'a Graph,
+    by: &Source,
+    lens: Option<&naming::LensTree<'a>>,
+) -> Result<Vec<Option<Cow<'a, str>>>, String> {
     let nodes = &source.nodes;
     Ok(match by {
         Source::Kind => nodes
             .iter()
             .map(|n| (!n.kind.is_empty()).then_some(Cow::Borrowed(n.kind.as_str())))
             .collect(),
+        Source::Depth(k) if lens.is_some() => {
+            // A lens of parent rows (#908): the depth in the lens's hierarchy, not in the graph's `parentId`.
+            let lens = lens.expect("checked");
+            (0..nodes.len())
+                .map(|i| {
+                    let mut chain = vec![i];
+                    let mut at = i;
+                    while let Some(p) = lens.parents.get(at).copied().flatten() {
+                        if chain.len() > lens.parents.len() {
+                            break;
+                        }
+                        chain.push(p);
+                        at = p;
+                    }
+                    let depth = chain.len() - 1;
+                    (*k <= depth)
+                        .then(|| Cow::Borrowed(lens.grouped.node(chain[depth - k]).id.as_str()))
+                })
+                .collect()
+        }
         Source::Depth(k) => {
             let by_id = naming::id_index(source);
             (0..nodes.len())
@@ -115,7 +139,12 @@ fn values_of<'a>(source: &'a Graph, by: &Source) -> Result<Vec<Option<Cow<'a, st
 
 /// The colours and the purity of an overview of `source` on the hierarchy `h` (before any cut): `None` when the request asks for
 /// neither (no `colorBy`, and no `naming` rule that is a partition).
-pub(super) fn of(v: &Value, h: &Hierarchy, source: &Graph) -> Result<Option<Colored>, String> {
+pub(super) fn of<'a>(
+    v: &Value,
+    h: &Hierarchy,
+    source: &'a Graph,
+    lens: Option<&naming::LensTree<'a>>,
+) -> Result<Option<Colored>, String> {
     let by = source_of(v)?;
     let rule = naming::rule_of(v)?.filter(|r| !matches!(r, Rule::HubsExcluded));
     let asked = purity_of(v)?;
@@ -123,7 +152,7 @@ pub(super) fn of(v: &Value, h: &Hierarchy, source: &Graph) -> Result<Option<Colo
         return Err("Overview option purity needs colorBy, or a naming rule that is a partition (\"parent\" or \"property:<key>\")".into());
     }
     let (text, values): (String, Vec<Option<Cow<str>>>) = match (&by, &rule) {
-        (Some((text, by)), _) => (text.clone(), values_of(source, by)?),
+        (Some((text, by)), _) => (text.clone(), values_of(source, by, lens)?),
         (None, Some(rule)) if asked => {
             let by_id = naming::id_index(source);
             let text = match rule {
@@ -133,7 +162,7 @@ pub(super) fn of(v: &Value, h: &Hierarchy, source: &Graph) -> Result<Option<Colo
             (
                 text,
                 (0..source.nodes.len())
-                    .map(|i| naming::value_of(rule, source, &by_id, i).map(Cow::Owned))
+                    .map(|i| naming::value_of(rule, source, &by_id, i, lens).map(Cow::Owned))
                     .collect(),
             )
         }
