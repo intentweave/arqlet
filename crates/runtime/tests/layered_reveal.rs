@@ -1,4 +1,4 @@
-//! #918 exploration
+//! #918: `reveal` with `start: {carry: true}` in a layered view keeps shown nodes in place.
 use arqlet_runtime::dispatch;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -61,48 +61,78 @@ fn graph(p: usize, f: usize, s: usize, strategy: &str) -> Value {
     json!({"nodes": nodes, "edges": edges, "defaultStrategy": strategy})
 }
 
+/// Max displacement (px, either axis) of a node shown in both snapshots.
+fn displacement(
+    before: &BTreeMap<String, (f64, f64)>,
+    after: &BTreeMap<String, (f64, f64)>,
+) -> f64 {
+    before
+        .iter()
+        .filter_map(|(k, (x, y))| {
+            after
+                .get(k)
+                .map(|(x2, y2)| (x2 - x).abs().max((y2 - y).abs()))
+        })
+        .fold(0., f64::max)
+}
+
+/// The stated tolerance (#918): with `start: {carry: true}`, a node shown before moves by at most this much per single-node
+/// reveal in a layered view of 6 packages x 4 files x 4 functions (the first reveal opens a package among collapsed neighbours
+/// and pushes them by its growth: 500 px; the later ones stay under 250 px; a whole layout moves up to 596 px).
+const TOLERANCE: f64 = 520.;
+
+fn import() -> Value {
+    ok(
+        json!({"op":"import","graph":graph(6, 4, 4, "none"),"limit":5000,
+        "options":{"levelOfDetail":{"depth":0}}}),
+    )["snapshot"]
+        .clone()
+}
+
 #[test]
-#[ignore]
-fn explore() {
-    for strategy in ["none"] {
-        for carry in [false, true] {
-            let g = graph(6, 4, 4, strategy);
-            let mut snap = ok(json!({"op":"import","graph":g,"limit":5000,"options":{"levelOfDetail":{"depth":0}}}))["snapshot"].clone();
-            let mut worst = 0f64;
-            let mut line = String::new();
-            for (i, id) in [
-                "p0f0s0", "p3f2s1", "p1f1s3", "p0f2s2", "p4f0s0", "p2f3s1", "p3f2s3", "p5f1s0",
-            ]
-            .iter()
-            .enumerate()
-            {
-                let before = rects(&snap);
-                let mut req = json!({"op":"reveal","nodeIds":[id],"partial":true});
-                if carry {
-                    req["start"] = json!({"carry": true});
-                }
-                let a = ok(on(&snap, req));
-                snap = a["snapshot"].clone();
-                let after = rects(&snap);
-                let mut m = 0f64;
-                let mut n = 0;
-                for (k, (x, y)) in &before {
-                    if let Some((x2, y2)) = after.get(k) {
-                        let d = (x2 - x).abs().max((y2 - y).abs());
-                        if d > 0.5 {
-                            n += 1;
-                        }
-                        m = m.max(d);
-                    }
-                }
-                worst = worst.max(m);
-                line += &format!(
-                    " [{i}: max {m:.0} moved {n}/{} decl {}]",
-                    before.len(),
-                    a["declined"]
-                );
-            }
-            eprintln!("{strategy} carry={carry} worst {worst:.0}{line}");
-        }
+fn reveal_with_carry_keeps_shown_nodes_in_place_over_repeated_reveals() {
+    let ids = [
+        "p0f0s0", "p3f2s1", "p1f1s3", "p0f2s2", "p4f0s0", "p2f3s1", "p3f2s3", "p5f1s0",
+    ];
+    let mut snap = import();
+    for (i, id) in ids.iter().enumerate() {
+        let before = rects(&snap);
+        let a = ok(on(
+            &snap,
+            json!({"op":"reveal","nodeIds":[id],"partial":true,"start":{"carry":true}}),
+        ));
+        assert!(
+            a["declined"].is_null(),
+            "reveal {i} ({id}) declined: {}",
+            a["declined"]
+        );
+        snap = a["snapshot"].clone();
+        let after = rects(&snap);
+        assert!(after.contains_key(*id), "reveal {i}: {id} is shown");
+        let d = displacement(&before, &after);
+        assert!(
+            d <= TOLERANCE,
+            "reveal {i} ({id}) moved a shown node by {d}"
+        );
+        crate::open_container::assert_geometry(&snap, &format!("reveal {i} ({id})"));
     }
+}
+
+#[test]
+fn reveal_without_start_lays_the_view_out_whole() {
+    let mut snap = import();
+    let mut worst = 0f64;
+    for id in ["p0f0s0", "p3f2s1", "p1f1s3"] {
+        let before = rects(&snap);
+        snap = ok(on(
+            &snap,
+            json!({"op":"reveal","nodeIds":[id],"partial":true}),
+        ))["snapshot"]
+            .clone();
+        worst = worst.max(displacement(&before, &rects(&snap)));
+    }
+    assert!(
+        worst > TOLERANCE,
+        "the default moves shown nodes freely: {worst}"
+    );
 }

@@ -691,6 +691,10 @@ fn make_room_on(
             changed.insert(id);
         }
     };
+    // The routes made again are given their tracks one by one, around the others: where two share a line, a made-again route
+    // moves an inner segment aside (by whole tracks). A pair that cannot be separated stays (as before).
+    let mut candidate = candidate;
+    nudge_shared(&mut candidate, &changed);
     // The gates, item by item (not by count: a new hit can hide behind a vanished one): nothing the drawing before did not
     // have, by route, by pair of boxes and by geometry issue.
     let new_hits = introduced(&hit_routes(prev), &hit_routes(&candidate));
@@ -727,6 +731,136 @@ fn make_room_on(
     Ok(candidate)
 }
 
+/// Provisional (#918): the made-again routes of `candidate` that run on one line with another route move an inner segment aside,
+/// by whole tracks, nearest first. The ends stay at their ports; a move is taken when the route keeps its directions, runs over no
+/// box and shares a line with fewer routes than before and with none it did not share one with.
+fn nudge_shared(candidate: &mut Snapshot, changed: &BTreeSet<String>) {
+    const EPS: f64 = 1e-6;
+    let params = crate::routing_params(&candidate.options);
+    let rects = absolute_all(&candidate.graph, &candidate.boxes);
+    let counter = arqlet_routing::NodeHitCounter::new(&candidate.graph, &rects, params);
+    let track = candidate.options.track_spacing.max(1.);
+    let span = |a0: f64, a1: f64, b0: f64, b1: f64| {
+        a0.max(a1).min(b0.max(b1)) - a0.min(a1).max(b0.min(b1)) > EPS
+    };
+    let overlap = |a: &[Point], b: &[Point]| -> bool {
+        a.windows(2).any(|w| {
+            b.windows(2).any(|v| {
+                let horizontal = (w[0].y - w[1].y).abs() <= EPS
+                    && (v[0].y - v[1].y).abs() <= EPS
+                    && (w[0].y - v[0].y).abs() <= EPS
+                    && span(w[0].x, w[1].x, v[0].x, v[1].x);
+                let vertical = (w[0].x - w[1].x).abs() <= EPS
+                    && (v[0].x - v[1].x).abs() <= EPS
+                    && (w[0].x - v[0].x).abs() <= EPS
+                    && span(w[0].y, w[1].y, v[0].y, v[1].y);
+                horizontal || vertical
+            })
+        })
+    };
+    // The bounds of each route: only routes whose bounds meet are compared (a made-again route is one of thousands in a big view).
+    let bounds_of = |r: &Route| -> [f64; 4] {
+        r.points.iter().fold(
+            [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            |b, p| [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)],
+        )
+    };
+    let mut bounds: Vec<[f64; 4]> = candidate.routes.iter().map(bounds_of).collect();
+    let shares = |routes: &[Route], bounds: &[[f64; 4]], i: usize| -> BTreeSet<usize> {
+        let b = bounds_of(&routes[i]);
+        (0..routes.len())
+            .filter(|&j| {
+                j != i
+                    && bounds[j][0] <= b[2] + EPS
+                    && b[0] <= bounds[j][2] + EPS
+                    && bounds[j][1] <= b[3] + EPS
+                    && b[1] <= bounds[j][3] + EPS
+                    && overlap(&routes[i].points, &routes[j].points)
+            })
+            .collect()
+    };
+    // The direction of a leg, per axis: -1, 0 or 1.
+    let sign = |a: &Point, b: &Point| {
+        let s = |d: f64| {
+            if d.abs() <= EPS {
+                0
+            } else if d > 0. {
+                1
+            } else {
+                -1
+            }
+        };
+        (s(b.x - a.x), s(b.y - a.y))
+    };
+    for i in 0..candidate.routes.len() {
+        if !changed.contains(&candidate.routes[i].id) || candidate.routes[i].bundle_of.is_some() {
+            continue;
+        }
+        for _ in 0..8 {
+            let was = shares(&candidate.routes, &bounds, i);
+            if was.is_empty() {
+                break;
+            }
+            let original = candidate.routes[i].clone();
+            let n = original.points.len();
+            let mut done = false;
+            // Inner segments only (both ends are bends): the stubs at the ports stay.
+            'segments: for k in 1..n.saturating_sub(2) {
+                let (a, b) = (&original.points[k], &original.points[k + 1]);
+                let vertical = (a.x - b.x).abs() <= EPS && (a.y - b.y).abs() > EPS;
+                let horizontal = (a.y - b.y).abs() <= EPS && (a.x - b.x).abs() > EPS;
+                if !(vertical || horizontal) {
+                    continue;
+                }
+                let segment = [a.clone(), b.clone()];
+                if !was
+                    .iter()
+                    .any(|&j| overlap(&segment, &candidate.routes[j].points))
+                {
+                    continue;
+                }
+                for m in 1..=8 {
+                    for direction in [1., -1.] {
+                        let by = direction * m as f64 * track;
+                        let mut moved = original.clone();
+                        for q in [k, k + 1] {
+                            if vertical {
+                                moved.points[q].x += by;
+                            } else {
+                                moved.points[q].y += by;
+                            }
+                        }
+                        let keeps = |p: usize, q: usize| {
+                            sign(&original.points[p], &original.points[q])
+                                == sign(&moved.points[p], &moved.points[q])
+                        };
+                        if !keeps(k - 1, k) || !keeps(k + 1, k + 2) || counter.hits(&moved) {
+                            continue;
+                        }
+                        let backup = std::mem::replace(&mut candidate.routes[i], moved);
+                        let now = shares(&candidate.routes, &bounds, i);
+                        if now.is_subset(&was) && now.len() < was.len() {
+                            bounds[i] = bounds_of(&candidate.routes[i]);
+                            done = true;
+                            break 'segments;
+                        }
+                        candidate.routes[i] = backup;
+                    }
+                }
+            }
+            if !done {
+                break;
+            }
+        }
+    }
+    crate::labels::decorate(candidate);
+}
+
 /// The boxes of the frame `siblings` that `grown` (already at its new size) is in the way of, and the ones those are in the way
 /// of, move right or down (a box within `CLEAR` of the grown one is in the way). `Err` where the ripple does not end.
 fn push_level(
@@ -743,7 +877,8 @@ fn push_level(
     };
     let g = boxes[grown].clone();
     // 0: right, 1: down
-    let mut queue: VecDeque<(String, u8)> = VecDeque::new();
+    // The centre of each moved box before its move: what lies beyond it is decided there, where it did not overlap them.
+    let mut queue: VecDeque<(String, u8, (f64, f64))> = VecDeque::new();
     for s in siblings.iter().filter(|s| *s != grown) {
         let r = boxes[s].clone();
         // In the way: within the clearance of the grown box (the gap the geometry rules ask for), on its right or below it.
@@ -757,25 +892,26 @@ fn push_level(
                 (None, None) => continue,
             };
             let at = boxes.get_mut(s).expect("a sibling");
+            let centre = (at.x + at.width / 2., at.y + at.height / 2.);
             if dir == 0 {
                 at.x += by;
             } else {
                 at.y += by;
             }
-            queue.push_back((s.clone(), dir));
+            queue.push_back((s.clone(), dir, centre));
         }
     }
     // In u64: `usize` is 32-bit in WASM.
     let n = siblings.len().max(1) as u64;
     let mut budget: u64 = 16 * n * n + 64;
-    while let Some((p, dir)) = queue.pop_front() {
+    while let Some((p, dir, from)) = queue.pop_front() {
         let pr = boxes[&p].clone();
         for s in siblings.iter().filter(|s| **s != p && *s != grown) {
             let r = boxes[s].clone();
             let beyond = if dir == 0 {
-                r.x + r.width / 2. >= pr.x + pr.width / 2.
+                r.x + r.width / 2. >= from.0
             } else {
-                r.y + r.height / 2. >= pr.y + pr.height / 2.
+                r.y + r.height / 2. >= from.1
             };
             if beyond && overlaps(&pr, &r, CLEAR) {
                 let shift = if dir == 0 {
@@ -788,12 +924,13 @@ fn push_level(
                         "Local toggle declined: make room: the push does not end".to_string(),
                     )?;
                     let at = boxes.get_mut(s).expect("a sibling");
+                    let centre = (at.x + at.width / 2., at.y + at.height / 2.);
                     if dir == 0 {
                         at.x += shift;
                     } else {
                         at.y += shift;
                     }
-                    queue.push_back((s.clone(), dir));
+                    queue.push_back((s.clone(), dir, centre));
                 }
             }
         }
