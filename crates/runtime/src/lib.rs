@@ -1285,50 +1285,70 @@ fn single_pass_options(options: &LayoutOptions) -> LayoutOptions {
 /// The view of an import within `limit` nodes: the connected neighbourhood of the most connected node, then of the next,
 /// until the limit is reached (see `import_graph_counted`).
 pub(crate) fn select_connected(graph: &Graph, limit: usize) -> BTreeSet<String> {
-    let mut neighbors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // #839: by rank in id order, as `select_visible` does, not by a map of cloned id strings (190 MB of an import's peak on
+    // 180,000 nodes). The ranks stand for the ids wherever the order of ids decides: the order of the seeds among equals and the
+    // order in which a node's neighbours are taken. The selection is the one by ids.
+    let mut ids: Vec<&str> = Vec::with_capacity(graph.edges.len() * 2);
     for e in &graph.edges {
-        let t = e.target.as_ref().unwrap();
-        neighbors
-            .entry(e.source.clone())
-            .or_default()
-            .insert(t.clone());
-        neighbors
-            .entry(t.clone())
-            .or_default()
-            .insert(e.source.clone());
+        ids.push(e.source.as_str());
+        ids.push(e.target.as_ref().unwrap().as_str());
     }
-    // Seeds: the nodes with edges, most connected first (ties: smaller ID), then the nodes without edges in input order.
-    let mut seeds: Vec<String> = neighbors.keys().cloned().collect();
-    seeds.sort_by(|a, b| {
-        neighbors[b]
-            .len()
-            .cmp(&neighbors[a].len())
-            .then_with(|| a.cmp(b))
-    });
-    seeds.extend(
-        graph
-            .nodes
-            .iter()
-            .filter(|n| !neighbors.contains_key(&n.id))
-            .map(|n| n.id.clone()),
-    );
-    let mut selected = BTreeSet::new();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.shrink_to_fit();
+    let rank = |id: &str| ids.binary_search(&id).ok().map(|r| r as u32);
+    // The distinct neighbours of each id with an edge (a self-loop makes the id its own neighbour once), ascending.
+    let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(graph.edges.len() * 2);
+    for e in &graph.edges {
+        let (s, t) = (
+            rank(&e.source).expect("an end is in the list"),
+            rank(e.target.as_ref().unwrap()).expect("an end is in the list"),
+        );
+        pairs.push((s, t));
+        pairs.push((t, s));
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    let mut off = vec![0u32; ids.len() + 1];
+    for &(a, _) in &pairs {
+        off[a as usize + 1] += 1;
+    }
+    for r in 0..ids.len() {
+        off[r + 1] += off[r];
+    }
+    let row = |r: u32| &pairs[off[r as usize] as usize..off[r as usize + 1] as usize];
+    // Seeds: the ids with edges, most connected first (ties: smaller ID), then the nodes without edges in input order.
+    let mut seeds: Vec<u32> = (0..ids.len() as u32).collect();
+    seeds.sort_by(|&a, &b| row(b).len().cmp(&row(a).len()).then_with(|| a.cmp(&b)));
+    let mut chosen = vec![false; ids.len()];
+    let mut count = 0usize;
     for seed in seeds {
-        if selected.len() >= limit {
+        if count >= limit {
             break;
         }
         let mut queue = VecDeque::from([seed]);
-        while let Some(id) = queue.pop_front() {
-            if !selected.insert(id.clone()) {
+        while let Some(r) = queue.pop_front() {
+            if std::mem::replace(&mut chosen[r as usize], true) {
                 continue;
             }
-            if selected.len() >= limit {
+            count += 1;
+            if count >= limit {
                 break;
             }
-            if let Some(ns) = neighbors.get(&id) {
-                queue.extend(ns.iter().filter(|n| !selected.contains(*n)).cloned());
-            }
+            queue.extend(row(r).iter().map(|p| p.1).filter(|&n| !chosen[n as usize]));
         }
+    }
+    let mut selected: BTreeSet<String> = chosen
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| **c)
+        .map(|(r, _)| ids[r].to_string())
+        .collect();
+    for n in graph.nodes.iter().filter(|n| rank(&n.id).is_none()) {
+        if selected.len() >= limit {
+            break;
+        }
+        selected.insert(n.id.clone());
     }
     selected
 }
@@ -7571,6 +7591,103 @@ mod tests {
     }
 
     use super::*;
+
+    /// #839: the selection by ranks equals the earlier one by a map of id strings (kept here as the reference), on graphs
+    /// with cycles, self-loops, parallel edges, ties in degree and nodes without edges.
+    #[test]
+    fn select_connected_equals_the_selection_by_id_maps() {
+        fn by_maps(graph: &Graph, limit: usize) -> BTreeSet<String> {
+            let mut neighbors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for e in &graph.edges {
+                let t = e.target.as_ref().unwrap();
+                neighbors
+                    .entry(e.source.clone())
+                    .or_default()
+                    .insert(t.clone());
+                neighbors
+                    .entry(t.clone())
+                    .or_default()
+                    .insert(e.source.clone());
+            }
+            let mut seeds: Vec<String> = neighbors.keys().cloned().collect();
+            seeds.sort_by(|a, b| {
+                neighbors[b]
+                    .len()
+                    .cmp(&neighbors[a].len())
+                    .then_with(|| a.cmp(b))
+            });
+            seeds.extend(
+                graph
+                    .nodes
+                    .iter()
+                    .filter(|n| !neighbors.contains_key(&n.id))
+                    .map(|n| n.id.clone()),
+            );
+            let mut selected = BTreeSet::new();
+            for seed in seeds {
+                if selected.len() >= limit {
+                    break;
+                }
+                let mut queue = VecDeque::from([seed]);
+                while let Some(id) = queue.pop_front() {
+                    if !selected.insert(id.clone()) {
+                        continue;
+                    }
+                    if selected.len() >= limit {
+                        break;
+                    }
+                    if let Some(ns) = neighbors.get(&id) {
+                        queue.extend(ns.iter().filter(|n| !selected.contains(*n)).cloned());
+                    }
+                }
+            }
+            selected
+        }
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |m: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) % m
+        };
+        for round in 0..40u64 {
+            let n = 1 + next(30) as usize;
+            let ids: Vec<String> = (0..n).map(|i| format!("n{}", (i * 7 + 3) % 31)).collect();
+            let mut ids = ids;
+            ids.sort();
+            ids.dedup();
+            let n = ids.len();
+            let edge_count = next(3 * n as u64) as usize;
+            let mut json_edges = Vec::new();
+            for k in 0..edge_count {
+                // Edges among the first nodes only, so that others stay without edges; self-loops and parallels occur.
+                let span = 1 + (n as u64 * (1 + round % 3)) / 3;
+                let (s, t) = (next(span.min(n as u64)), next(span.min(n as u64)));
+                json_edges.push(format!(
+                    r#"{{"id":"e{k}","kind":"k","source":"{}","target":"{}"}}"#,
+                    ids[s as usize], ids[t as usize]
+                ));
+            }
+            let json_nodes: Vec<String> = ids
+                .iter()
+                .rev()
+                .map(|i| format!(r#"{{"id":"{i}","kind":"k","label":"{i}"}}"#))
+                .collect();
+            let json = format!(
+                r#"{{"nodes":[{}],"edges":[{}]}}"#,
+                json_nodes.join(","),
+                json_edges.join(",")
+            );
+            let graph: Graph = serde_json::from_str(&json).unwrap();
+            for limit in [1, 2, 3, 5, 8, 13, n, n + 4] {
+                assert_eq!(
+                    select_connected(&graph, limit),
+                    by_maps(&graph, limit),
+                    "round {round}, limit {limit}: {json}"
+                );
+            }
+        }
+    }
 
     /// The pipeline before single pass became the default (ADR 0016). These tests exercise its refinement portfolio, its
     /// placement search and their reports, which single pass does not run.
