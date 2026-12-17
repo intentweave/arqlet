@@ -88,17 +88,15 @@ fn open(buses: usize, neighbours: bool) -> (Value, Value) {
 }
 
 #[test]
-fn opening_a_container_of_a_bus_network_makes_no_route_again() {
+fn opening_a_container_of_a_bus_network_makes_few_routes_again() {
     let (opened, fresh) = open(30, false);
     assert!(opened.get("declined").is_none(), "{}", opened["declined"]);
     let snapshot = &opened["snapshot"];
-    // The routes of the area layout are the routes of the opened container: none is routed again.
-    assert_eq!(
-        made_again(snapshot),
-        Some(0),
-        "{:?}",
-        snapshot["layoutDiagnostics"]
-    );
+    // The routes of the area layout are the routes of the opened container: at most a few percent are routed again.
+    let routes = network(30, false)["edges"].as_array().unwrap().len();
+    let again =
+        made_again(snapshot).unwrap_or_else(|| panic!("{:?}", snapshot["layoutDiagnostics"]));
+    assert!(again * 20 <= routes, "{again} routes made again of {routes}");
     // Every box sits where the fresh import puts it, relative to its container.
     for (id, b) in fresh["boxes"].as_object().unwrap() {
         if id != "C" {

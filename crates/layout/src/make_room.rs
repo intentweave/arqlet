@@ -255,7 +255,12 @@ fn make_room_on(
             x: size.x,
             y: size.y,
         };
-        for r in &laid.routes {
+        // A bus line's taps are the routes of the layout that sees it as a node (`make_room` runs on that graph).
+        let mut drawn = laid.clone();
+        if crate::bus_line::has_tap_buses(&drawn) {
+            crate::bus_line::expand_snapshot(&mut drawn);
+        }
+        for r in &drawn.routes {
             area_routes.insert(r.id.clone(), (root.clone(), origin.clone(), r.clone()));
         }
     }
@@ -411,6 +416,12 @@ fn make_room_on(
         .iter()
         .map(|e| (e.id.as_str(), (e.source.as_str(), e.target.as_deref())))
         .collect();
+    let bars: BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.shape == arqlet_model::NodeShape::BusLine)
+        .map(|n| n.id.as_str())
+        .collect();
     for e in graph.edges.iter().filter(|e| e.target.is_some()) {
         let target = e.target.as_deref().unwrap_or_default();
         let same = old_edges.get(e.id.as_str()) == Some(&(e.source.as_str(), Some(target)));
@@ -471,6 +482,11 @@ fn make_room_on(
             }
             let (first, last) = (route.points.first()?, route.points.last()?);
             for (end, endpoint) in [(first, "source"), (last, "target")] {
+                // The end at a bus bar is drawn again from the bar (`collapse_snapshot`), whatever port the box gives it.
+                let node = if endpoint == "source" { &e.source } else { &target_id };
+                if bars.contains(node.as_str()) {
+                    continue;
+                }
                 let port = ports_after.get(&(e.id.clone(), endpoint.to_string()))?;
                 if (end.x - port.x).abs() > 1e-6 || (end.y - port.y).abs() > 1e-6 {
                     return None;
