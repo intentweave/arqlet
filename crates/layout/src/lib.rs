@@ -1032,6 +1032,28 @@ fn compute_counted_forced(
     options: &LayoutOptions,
     lines_only: bool,
 ) -> Result<(Snapshot, SearchCounters), String> {
+    let (mut snapshot, counters) =
+        compute_counted_forced_fallback(graph, previous, dirty, options, lines_only)?;
+    // Provisional (`organicMethod: auto`, ADR 0056): the answer says which method ran, per fresh organic area.
+    let (dense, sparse) = (
+        counters.organic_auto_constructive,
+        counters.organic_auto_stress,
+    );
+    if options.organic_method == OrganicMethod::Auto && dense + sparse > 0 {
+        snapshot.layout_diagnostics.push(format!(
+            "organicMethod auto (final attempt): {dense} organic areas placed constructively, {sparse} with the stress"
+        ));
+    }
+    Ok((snapshot, counters))
+}
+
+fn compute_counted_forced_fallback(
+    graph: &Graph,
+    previous: Option<&Snapshot>,
+    dirty: &BTreeSet<String>,
+    options: &LayoutOptions,
+    lines_only: bool,
+) -> Result<(Snapshot, SearchCounters), String> {
     let wants = options.organic_fallback == OrganicFallback::ScalableStress
         && !options.scalable_stress
         && previous.is_none();
@@ -10523,6 +10545,7 @@ fn place_after(
                 options.size_aware_stress,
                 options.scalable_stress,
                 anchors.as_ref(),
+                options.organic_method,
                 counters,
             );
             if extra > 0. {

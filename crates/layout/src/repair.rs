@@ -9,7 +9,7 @@ use arqlet_model::math::PortableMath;
 use arqlet_model::outline::{within, Outline};
 use arqlet_model::{
     container_extent, AxisSize, GeometryIssue, Graph, LayoutOptions, Mode, NodeShape, NodeSize,
-    OrganicFallback, Rect,
+    OrganicFallback, OrganicMethod, Rect,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -826,6 +826,9 @@ const FALLBACK_SCAN_BUDGET: usize = 100_000;
 
 /// The budget of a local repair (a step of a drag): a few thousand scans keep a step quick.
 const LOCAL_SCAN_BUDGET: usize = 1_500;
+
+/// Spike (ADR 0056, `organicMethod: reserved`): the repair of a drawing that was planned has this many scans.
+const SPIKE_RESERVED_SCAN_BUDGET: usize = 20_000;
 
 /// The budget of the repair that ends a drag.
 const MODERATE_SCAN_BUDGET: usize = 8_000;
@@ -2214,6 +2217,10 @@ fn natural_scan_budget(options: &LayoutOptions, effort: Effort, lines: Lines) ->
         LOCAL_SCAN_BUDGET
     } else if effort == Effort::Moderate {
         MODERATE_SCAN_BUDGET
+    } else if options.organic_method == OrganicMethod::Reserved {
+        SPIKE_RESERVED_SCAN_BUDGET
+    } else if options.organic_method == OrganicMethod::Constructive {
+        LOCAL_SCAN_BUDGET
     } else if options.scalable_stress {
         // Experimental (scalable organic placement): the force refinement pushes nodes off edges already, and every
         // trial costs in proportion to the conflicts that remain; the moderate budget took twice the time for the same

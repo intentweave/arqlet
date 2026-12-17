@@ -166,6 +166,9 @@ pub struct SearchCounters {
     pub separation_nanos: u64,
     /// Organic areas whose force continuation (`organicForces`) changed the arrangement. Provisional.
     pub organic_forces_taken: usize,
+    /// Fresh organic areas that `organicMethod: auto` placed constructively, and the ones it left to the stress. Provisional.
+    pub organic_auto_constructive: usize,
+    pub organic_auto_stress: usize,
     /// Whether the repair of a layout spent its whole scan budget (`organicFallback`). Provisional.
     pub repair_exhausted: bool,
     /// Provisional (#884): the scans the repairs of the layout made, and whether the `workBudget` cut them.
