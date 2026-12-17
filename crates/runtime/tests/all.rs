@@ -40,6 +40,8 @@ mod deep_tree;
 mod import_order;
 #[path = "port_forwards.rs"]
 mod port_forwards;
+#[path = "record_stream.rs"]
+mod record_stream;
 
 #[path = "box_details.rs"]
 mod box_details;
@@ -223,6 +225,8 @@ mod option_defaults;
 mod organic_fallback;
 #[path = "organic_forces.rs"]
 mod organic_forces;
+#[path = "organic_hybrid.rs"]
+mod organic_hybrid;
 #[path = "organic_repair.rs"]
 mod organic_repair;
 #[path = "organic_warm_start.rs"]

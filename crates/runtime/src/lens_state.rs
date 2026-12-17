@@ -5,7 +5,7 @@
 //! `overviews`, `load` and `openSource({record})` read them. The places are the columns of an `overview` answer (`ids`, `x`, `y`,
 //! `r`, `parent`) and come back as `start.nodes` for the next revision. This module only checks and converts; it holds no state
 //! and runs no layout.
-use arqlet_model::binary::OverviewPlaces;
+use arqlet_model::binary::{OverviewPlaces, OverviewSet};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -23,11 +23,11 @@ struct Columns {
 }
 
 /// What a record holds of the lens state: the text of the lens definitions and the places of each overview.
-pub(crate) type Texts = (Option<Vec<u8>>, Vec<OverviewPlaces>);
+pub(crate) type Texts = (Option<Vec<u8>>, OverviewSet);
 
 /// The lens state a request's `lenses` and `overviews` make (absent fields: none), checked: every lens is one ADR 0034 reads, every
 /// overview columns of one length with parents that are indices.
-pub(crate) fn from_request(v: &Value) -> Result<Texts, String> {
+pub(crate) fn from_request(v: &Value) -> Result<arqlet_model::binary::LensSections, String> {
     let given = |name: &str| v.get(name).filter(|x| !x.is_null());
     let lenses = match given("lenses") {
         None => None,
@@ -75,59 +75,52 @@ pub(crate) fn from_request(v: &Value) -> Result<Texts, String> {
         }
         Some(_) => return Err("`overviews` must map a lens name to its overview's places".into()),
     }
-    Ok((lenses, overviews))
+    Ok(arqlet_model::binary::LensSections {
+        lenses,
+        overviews: OverviewSet::from_places(&overviews)?,
+    })
 }
 
 /// What a record holds, as the answers of `load` (`lensState`) and `openSource` (`record`) say it: the names of the lenses and
 /// the number of places of each overview.
-pub(crate) fn summary(lenses: Option<&[u8]>, overviews: &[OverviewPlaces]) -> Value {
+pub(crate) fn summary(lenses: Option<&[u8]>, overviews: &OverviewSet) -> Value {
     let names: Vec<String> = lenses
         .and_then(|t| {
             serde_json::from_slice::<BTreeMap<String, &serde_json::value::RawValue>>(t).ok()
         })
         .map(|m| m.into_keys().collect())
         .unwrap_or_default();
-    let counts: BTreeMap<&str, usize> = overviews
-        .iter()
-        .map(|o| (o.lens.as_str(), o.ids.len()))
-        .collect();
+    let counts: BTreeMap<&str, usize> = overviews.iter().map(|o| (o.lens(), o.len())).collect();
     json!({"lenses": names, "overviews": counts})
 }
 
 /// The weight of the places in heap bytes.
-pub(crate) fn heap_bytes(overviews: &[OverviewPlaces]) -> usize {
-    overviews
-        .iter()
-        .map(|o| {
-            o.ids.iter().map(|s| s.len() + 24).sum::<usize>()
-                + 8 * (o.x.len() + o.y.len() + o.r.len())
-                + 4 * o.parent.len()
-        })
-        .sum()
+pub(crate) fn heap_bytes(overviews: &OverviewSet) -> usize {
+    overviews.heap_bytes()
 }
 
 /// The places of `lens` as `start` takes them (`{"nodes": {id: {x, y, r, parent?}}}`), the text of what the record holds.
-pub(crate) fn start_text(overviews: &[OverviewPlaces], lens: &str) -> Result<String, String> {
+pub(crate) fn start_text(overviews: &OverviewSet, lens: &str) -> Result<String, String> {
     let places = overviews
-        .iter()
-        .find(|o| o.lens == lens)
+        .get(lens)
         .ok_or_else(|| format!("The record holds no overview of lens `{lens}`"))?;
     let key = |s: &str| serde_json::to_string(s).map_err(|e| e.to_string());
-    let mut out = String::with_capacity(places.ids.len() * 64 + 16);
+    let (x, y, r) = (places.x(), places.y(), places.r());
+    let mut out = String::with_capacity(places.len() * 64 + 16);
     out.push_str("{\"nodes\":{");
-    for (i, id) in places.ids.iter().enumerate() {
+    for i in 0..places.len() {
         if i > 0 {
             out.push(',');
         }
-        out.push_str(&key(id)?);
+        out.push_str(&key(places.id(i))?);
         out.push_str(&format!(
             ":{{\"x\":{},\"y\":{},\"r\":{}",
-            json!(places.x[i]),
-            json!(places.y[i]),
-            json!(places.r[i])
+            json!(x[i]),
+            json!(y[i]),
+            json!(r[i])
         ));
-        if let Some(p) = places.parent.get(i).filter(|p| **p >= 0) {
-            out.push_str(&format!(",\"parent\":{}", key(&places.ids[*p as usize])?));
+        if let Some(p) = places.parent(i) {
+            out.push_str(&format!(",\"parent\":{}", key(places.id(p))?));
         }
         out.push('}');
     }

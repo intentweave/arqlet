@@ -19,6 +19,7 @@ import type { NodeSize } from "./NodeSize";
 import type { Objective } from "./Objective";
 import type { OrderHint } from "./OrderHint";
 import type { OrganicFallback } from "./OrganicFallback";
+import type { OrganicMethod } from "./OrganicMethod";
 import type { PackComponents } from "./PackComponents";
 import type { Point } from "./Point";
 import type { PortPlacement } from "./PortPlacement";
@@ -415,6 +416,17 @@ organicWarmStart?: boolean,
  * `none` (the default, omitted): the drawing stays with the conflicts it has.
  */
 organicFallback?: OrganicFallback,
+/**
+ * Provisional spike (ADR 0056, `benchmarks/results/organic-spike-0056-20261217.md`): how a fresh organic area is
+ * placed. `reserved`: the default stress, then sweeps that push boxes off the straight edges they block (a batch push
+ * along the blocker's normal) before the separation, and a repair of 20,000 scans. `constructive`: no simulation; a
+ * pivot-MDS picture, communities by label propagation, community boxes packed, members on grid cells, and a repair
+ * of 1,500 scans. `auto` (provisional, ADR 0056): per fresh organic area, `constructive` when the area has at least 100
+ * children and at least 1.5 links per child, else the default stress path, unchanged (and the default repair budget);
+ * the layout diagnostics say which ran. A continuation, a pinned area and a warm start use the default path. `none`
+ * (default, omitted).
+ */
+organicMethod?: OrganicMethod,
 /**
  * The loops of a node take the corner of the node where no other box lies in their way (then the corner whose sides
  * carry the fewest other edges, as before); the loops take no part in the placement, and a blocked corner made the

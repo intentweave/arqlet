@@ -68,6 +68,25 @@ export interface NativeSession {
    * V8's string limit does not apply. Ordered like any call that is not one of the reads. With an engine build that has no framed requests (a native module older than this call, a WASM module without `lw_session_run_framed`) the promise rejects with "this engine build has no framed requests".
    */
   framed(request: EngineRequest, bytes?: Uint8Array): Promise<{answer: EngineResponse; bytes?: Uint8Array}>;
+  /**
+   * Provisional (#911): `{op: 'export', format: 'binary'}` with the snapshot file as a stream of chunks, without a buffer of the
+   * whole file in the engine or in this process: `chunks` is an async iterable of `Buffer`s of at most `chunkBytes` (default 1 MiB)
+   * whose concatenation is, byte for byte, the file that `framed` answers. The engine makes each chunk when it is asked for and holds
+   * one section of the record at a time (the strings and the layout state are written again from the snapshot, not kept) and a copy
+   * of the session's snapshot as it was (its graphs are shared, not copied), so the session may change while the chunks are read.
+   * `size` is the length of the file. A refusal answers `{answer}` without `chunks`. Leaving the loop early (or `close()`) frees
+   * the engine's side. With an engine build that has no streamed records the promise rejects with "this engine build has no framed
+   * requests".
+   */
+  exportChunks(request: EngineRequest, init?: {chunkBytes?: number}): Promise<{answer: EngineResponse; size?: number; chunks?: AsyncIterable<Uint8Array>; close?(): void}>;
+  /**
+   * Provisional (#911): `{op: 'load', bytes: true}` (with `maxFileBytes` and `verifyCrc` as for `framed`) with the file fed in chunks,
+   * without a buffer of the whole file. `feed(chunk)` resolves `{ok: true}` or the refusal (`badBinary`, `unsupportedFormat`,
+   * `engineMismatch` or `tooLarge`: as soon as the file shows it, the engine's version before the body is read, the byte cap once the
+   * header and table are in); a refusal ends the load and the session is as it was. `feed` calls must be awaited one after the
+   * other. `finish()` resolves the answer of the `load` (a file cut short is `badBinary`). `abort()` ends a load that is not finished.
+   */
+  loadChunks(request: EngineRequest): {feed(chunk: Uint8Array): Promise<EngineResponse>; finish(): Promise<EngineResponse>; abort(): void};
   /** Ends the session and frees its snapshot; `ok` is false if it was not open (closed, or dropped for the byte limit). */
   close(): Promise<{ok: boolean}>;
   /** The scene as columns; the numbers are copies and stay valid after later requests. Throws the engine's error. */

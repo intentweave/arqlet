@@ -16,6 +16,9 @@ use serde::ser::{Impossible, Serialize, SerializeStruct, Serializer};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod lens_state;
+pub use lens_state::{LensSections, OverviewPlaces, OverviewRef, OverviewSet};
+
 /// The first eight bytes of every file: a byte that is not ASCII, the name, and a CR LF SUB that a text-mode copy damages.
 pub const MAGIC: [u8; 8] = [0x89, b'A', b'R', b'Q', b'B', 0x0D, 0x0A, 0x1A];
 pub const FORMAT_MAJOR: u16 = 1;
@@ -45,9 +48,9 @@ const OPTS: u32 = tag(b"OPTS");
 const PAYL: u32 = tag(b"PAYL");
 const SCOP: u32 = tag(b"SCOP");
 const LAYR: u32 = tag(b"LAYR");
-/// Provisional (#910): the lens definitions of the host that wrote the record (one JSON object, name to definition).
+/// Provisional (#910): the lens definitions of a record (one JSON object); see `lens_state`.
 const LENS: u32 = tag(b"LENS");
-/// Provisional (#910): the places of the overview of each lens (one JSON object, lens name to columns `ids`, `x`, `y`, `r`, `parent`).
+/// Provisional (#910): the places of each lens's overview (binary columns); see `lens_state`.
 const OVWP: u32 = tag(b"OVWP");
 
 const REQUIRED: u32 = 1;
@@ -177,9 +180,7 @@ const fn crc_tables() -> [[u32; 256]; 8] {
 }
 static CRC: [[u32; 256]; 8] = crc_tables();
 
-/// CRC-32C of `data`.
-pub fn crc32c(data: &[u8]) -> u32 {
-    let mut c = !0u32;
+fn crc_update(mut c: u32, data: &[u8]) -> u32 {
     let mut chunks = data.chunks_exact(8);
     for b in &mut chunks {
         let lo = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) ^ c;
@@ -196,7 +197,34 @@ pub fn crc32c(data: &[u8]) -> u32 {
     for &b in chunks.remainder() {
         c = CRC[0][((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8);
     }
-    !c
+    c
+}
+
+/// CRC-32C of `data`.
+pub fn crc32c(data: &[u8]) -> u32 {
+    !crc_update(!0, data)
+}
+
+/// CRC-32C of pieces: `update` with each in order, `finish` gives `crc32c` of their concatenation.
+#[derive(Clone, Copy, Debug)]
+pub struct Crc32c(u32);
+
+impl Crc32c {
+    pub fn new() -> Self {
+        Crc32c(!0)
+    }
+    pub fn update(&mut self, data: &[u8]) {
+        self.0 = crc_update(self.0, data);
+    }
+    pub fn finish(&self) -> u32 {
+        !self.0
+    }
+}
+
+impl Default for Crc32c {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -215,14 +243,37 @@ struct SectionOut {
     data: Vec<u8>,
 }
 
+/// Where a string of the table was first used: a field of a node or an edge of a graph (group 0 the view, 1 the source graph, 2
+/// the full graph), or a field of `META`. The table can be written again from the snapshot with it, without a copy of the strings.
+type Slot = u64;
+const SLOT_META: u64 = 3 << 62;
+fn slot(group: u32, edge: bool, field: u64, index: u64) -> Slot {
+    let g = match group {
+        SOURCE => 1,
+        FULL => 2,
+        _ => 0,
+    };
+    (g << 62) | (u64::from(edge) << 61) | (field << 48) | index
+}
+
 struct Strings<'a> {
     index: HashMap<&'a str, u32>,
     list: Vec<&'a str>,
+    /// The slot of the first use of each string, in the order of `list`.
+    slots: Vec<Slot>,
     bytes: u64,
 }
 
 impl<'a> Strings<'a> {
-    fn intern(&mut self, s: &'a str) -> Result<u32, BinaryError> {
+    fn new() -> Self {
+        Strings {
+            index: HashMap::new(),
+            list: Vec::new(),
+            slots: Vec::new(),
+            bytes: 0,
+        }
+    }
+    fn intern(&mut self, s: &'a str, at: Slot) -> Result<u32, BinaryError> {
         if let Some(i) = self.index.get(s) {
             return Ok(*i);
         }
@@ -239,10 +290,11 @@ impl<'a> Strings<'a> {
         }
         self.index.insert(s, i);
         self.list.push(s);
+        self.slots.push(at);
         Ok(i)
     }
-    fn opt(&mut self, s: Option<&'a str>) -> Result<u32, BinaryError> {
-        s.map_or(Ok(NONE), |s| self.intern(s))
+    fn opt(&mut self, s: Option<&'a str>, at: Slot) -> Result<u32, BinaryError> {
+        s.map_or(Ok(NONE), |s| self.intern(s, at))
     }
 }
 
@@ -266,6 +318,7 @@ fn put_graph<'a>(
         (vec![], vec![], vec![], vec![], vec![]);
     let mut n = 0u64;
     for node in nodes {
+        let at = |field| slot(group, false, field, n);
         if node.apex != crate::Apex::default() || node.points.is_some() {
             return Err(BinaryError::bad(format!(
                 "node {}: apex and polygon points are not part of the binary form yet",
@@ -273,10 +326,10 @@ fn put_graph<'a>(
             ))
             .at(NODE));
         }
-        put32(&mut id, strings.intern(&node.id)?);
-        put32(&mut kind, strings.intern(&node.kind)?);
-        put32(&mut label, strings.intern(&node.label)?);
-        put32(&mut parent, strings.opt(node.parent_id.as_deref())?);
+        put32(&mut id, strings.intern(&node.id, at(0))?);
+        put32(&mut kind, strings.intern(&node.kind, at(1))?);
+        put32(&mut label, strings.intern(&node.label, at(2))?);
+        put32(&mut parent, strings.opt(node.parent_id.as_deref(), at(3))?);
         shape.push(node.shape.number());
         n += 1;
     }
@@ -297,10 +350,11 @@ fn put_graph<'a>(
     let mut valid: Vec<u8> = vec![];
     let mut m = 0u64;
     for edge in edges {
-        put32(&mut id, strings.intern(&edge.id)?);
-        put32(&mut kind, strings.intern(&edge.kind)?);
-        put32(&mut source, strings.intern(&edge.source)?);
-        put32(&mut target, strings.opt(edge.target.as_deref())?);
+        let at = |field| slot(group, true, field, m);
+        put32(&mut id, strings.intern(&edge.id, at(0))?);
+        put32(&mut kind, strings.intern(&edge.kind, at(1))?);
+        put32(&mut source, strings.intern(&edge.source, at(2))?);
+        put32(&mut target, strings.opt(edge.target.as_deref(), at(3))?);
         put32(&mut weight, edge.weight.unwrap_or(0));
         if m % 8 == 0 {
             valid.push(0);
@@ -360,9 +414,9 @@ const ELSEWHERE: [&str; 7] = [
 
 /// Serializes a `Snapshot` without the fields that have their own sections, and with an empty `graph` (the field is not optional
 /// when it is read). Nothing is built beside the bytes: the layout state is written once.
-struct LayoutState<'a, 'b>(&'a mut serde_json::Serializer<&'b mut Vec<u8>>);
-struct LayoutFields<'a, 'b>(
-    serde_json::ser::Compound<'a, &'b mut Vec<u8>, serde_json::ser::CompactFormatter>,
+struct LayoutState<'a, W: std::io::Write>(&'a mut serde_json::Serializer<W>);
+struct LayoutFields<'a, W: std::io::Write>(
+    serde_json::ser::Compound<'a, W, serde_json::ser::CompactFormatter>,
 );
 struct EmptyGraph;
 impl Serialize for EmptyGraph {
@@ -374,7 +428,7 @@ impl Serialize for EmptyGraph {
     }
 }
 
-impl<'a, 'b> SerializeStruct for LayoutFields<'a, 'b> {
+impl<'a, W: std::io::Write> SerializeStruct for LayoutFields<'a, W> {
     type Ok = ();
     type Error = serde_json::Error;
     fn serialize_field<T: ?Sized + Serialize>(
@@ -406,7 +460,7 @@ macro_rules! unsupported {
     )*};
 }
 
-impl<'a, 'b> Serializer for LayoutState<'a, 'b> {
+impl<'a, W: std::io::Write> Serializer for LayoutState<'a, W> {
     type Ok = ();
     type Error = serde_json::Error;
     type SerializeSeq = Impossible<(), serde_json::Error>;
@@ -414,7 +468,7 @@ impl<'a, 'b> Serializer for LayoutState<'a, 'b> {
     type SerializeTupleStruct = Impossible<(), serde_json::Error>;
     type SerializeTupleVariant = Impossible<(), serde_json::Error>;
     type SerializeMap = Impossible<(), serde_json::Error>;
-    type SerializeStruct = LayoutFields<'a, 'b>;
+    type SerializeStruct = LayoutFields<'a, W>;
     type SerializeStructVariant = Impossible<(), serde_json::Error>;
     fn serialize_struct(
         self,
@@ -500,182 +554,19 @@ fn meta(snapshot: &Snapshot) -> Vec<u8> {
     out
 }
 
-/// Writes a snapshot as an `ARQB` file (kind 2). `content` is the answer of the `content` operation as JSON text, when the file
-/// carries the session's content (`PAYL`). The bytes are the same on every platform.
-pub fn encode_snapshot(
-    snapshot: &Snapshot,
-    content: Option<&[u8]>,
-) -> Result<Vec<u8>, BinaryError> {
-    encode_snapshot_with(snapshot, content, &LensSections::default())
-}
-
-/// The optional sections of the lens state (#910, provisional). `LENS` is one JSON text, written as it is (the caller has checked it);
-/// `OVWP` is binary columns, one `OverviewPlaces` per lens (ids as indices into `STRS`, positions as raw little-endian f64).
-/// They are not `REQUIRED`: an engine that does not know them reads the file without them (the format's rule for a section it
-/// does not know, ADR 0046), and a file without them is the file of `encode_snapshot`, byte for byte.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct LensSections<'a> {
-    /// `LENS`: `{name: definition}`.
-    pub lenses: Option<&'a [u8]>,
-    /// `OVWP`: the places of each lens's overview, written in the order of the lens names (which must be unique).
-    pub overviews: &'a [OverviewPlaces],
-}
-
-/// Provisional (#910): the places of one lens's overview, as the columns of an `overview` answer.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct OverviewPlaces {
-    pub lens: String,
-    pub ids: Vec<String>,
-    pub x: Vec<f64>,
-    pub y: Vec<f64>,
-    pub r: Vec<f64>,
-    /// Index into `ids` of the parent, -1 for none; empty when the overview has no parent column.
-    pub parent: Vec<i32>,
-}
-
-impl OverviewPlaces {
-    /// The columns are of one length, the numbers finite, the parents indices into `ids`.
-    pub fn check(&self) -> Result<(), String> {
-        let n = self.ids.len();
-        let fits = self.x.len() == n
-            && self.y.len() == n
-            && self.r.len() == n
-            && (self.parent.is_empty()
-                || (self.parent.len() == n
-                    && self
-                        .parent
-                        .iter()
-                        .all(|p| *p >= -1 && (*p as i64) < n as i64)));
-        if !fits {
-            return Err(format!(
-                "overviews.{}: ids, x, y, r (and parent) must be columns of one length, parents indices of ids",
-                self.lens
-            ));
-        }
-        if !self
-            .x
-            .iter()
-            .chain(&self.y)
-            .chain(&self.r)
-            .all(|v| v.is_finite())
-        {
-            return Err(format!(
-                "overviews.{}: a place is not a finite number",
-                self.lens
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// `OVWP`: per overview, in the order of the lens names (strictly ascending, bytewise): a header of four `u32` (the name's index in
-/// `STRS`, the number of places, bit 0 of the flags: a parent column, zero), then the columns, each padded to 8 bytes: `ids` (`u32`
-/// indices into `STRS`), `x`, `y`, `r` (`f64`, little-endian, raw), and `parent` (`i32`, -1 for none) when flagged. The section's
-/// count is the number of overviews.
-fn put_overviews<'a>(
-    strings: &mut Strings<'a>,
-    overviews: &'a [OverviewPlaces],
-) -> Result<Vec<u8>, BinaryError> {
-    let mut order: Vec<&'a OverviewPlaces> = overviews.iter().collect();
-    order.sort_by(|a, b| a.lens.cmp(&b.lens));
-    let mut out = Vec::new();
-    for (i, o) in order.iter().enumerate() {
-        if i > 0 && order[i - 1].lens == o.lens {
-            return Err(BinaryError::bad(format!(
-                "overviews: lens {} twice",
-                o.lens
-            )));
-        }
-        o.check().map_err(BinaryError::bad)?;
-        let n = u32::try_from(o.ids.len())
-            .map_err(|_| BinaryError::new(ErrorKind::TooLarge, "too many places"))?;
-        put32(&mut out, strings.intern(&o.lens)?);
-        put32(&mut out, n);
-        put32(&mut out, u32::from(!o.parent.is_empty()));
-        put32(&mut out, 0);
-        for id in &o.ids {
-            put32(&mut out, strings.intern(id)?);
-        }
-        pad8(&mut out);
-        for column in [&o.x, &o.y, &o.r] {
-            for v in column.iter() {
-                out.extend_from_slice(&v.to_le_bytes());
-            }
-        }
-        for p in &o.parent {
-            out.extend_from_slice(&p.to_le_bytes());
-        }
-        pad8(&mut out);
-    }
-    Ok(out)
-}
-
-fn get_overviews(
-    pool: &Pool<'_>,
-    section: &Section<'_>,
-) -> Result<Vec<OverviewPlaces>, BinaryError> {
-    let bad = |why: &str| BinaryError::bad(why.to_string()).at(OVWP);
-    let mut c = Columns {
-        tag: OVWP,
-        data: section.data,
-        at: 0,
-    };
-    let mut out: Vec<OverviewPlaces> = Vec::new();
-    for _ in 0..section.count {
-        let h = c.column(4, 4)?;
-        let (name, n, flags, zero) = (rd32(h, 0), rd32(h, 4), rd32(h, 8), rd32(h, 12));
-        if flags > 1 || zero != 0 {
-            return Err(bad("an overview header has bits that are not defined"));
-        }
-        let lens = pool.get(name)?.to_string();
-        if out.last().is_some_and(|p| p.lens >= lens) {
-            return Err(bad("the lens names are not strictly ascending"));
-        }
-        let n = u64::from(n);
-        let ids = c.column(n, 4)?;
-        let (x, y, r) = (c.column(n, 8)?, c.column(n, 8)?, c.column(n, 8)?);
-        let parent: &[u8] = if flags == 1 { c.column(n, 4)? } else { &[] };
-        let floats = |b: &[u8]| -> Vec<f64> {
-            b.chunks_exact(8)
-                .map(|w| f64::from_le_bytes(w.try_into().expect("8 bytes")))
-                .collect()
-        };
-        let places = OverviewPlaces {
-            lens,
-            ids: ids
-                .chunks_exact(4)
-                .map(|w| pool.get(rd32(w, 0)).map(str::to_string))
-                .collect::<Result<_, _>>()?,
-            x: floats(x),
-            y: floats(y),
-            r: floats(r),
-            parent: parent
-                .chunks_exact(4)
-                .map(|w| i32::from_le_bytes(w.try_into().expect("4 bytes")))
-                .collect(),
-        };
-        places.check().map_err(|why| bad(&why))?;
-        out.push(places);
-    }
-    c.done()?;
-    Ok(out)
-}
-
-/// `encode_snapshot` with the optional sections of the lens state.
-pub fn encode_snapshot_with(
-    snapshot: &Snapshot,
-    content: Option<&[u8]>,
-    lens: &LensSections<'_>,
-) -> Result<Vec<u8>, BinaryError> {
-    let mut strings = Strings {
-        index: HashMap::new(),
-        list: Vec::new(),
-        bytes: 0,
-    };
+/// The sections of a snapshot file in the order of the table, and the string table's slots. `STRS` and `LAYR` are left empty
+/// (`lazy`) or written (not `lazy`): the streaming writer makes them again when they are due, the whole writer here and now.
+fn snapshot_sections<'a>(
+    snapshot: &'a Snapshot,
+    content: Option<Vec<u8>>,
+    lens: LensSections,
+    lazy: bool,
+) -> Result<(Vec<SectionOut>, Strings<'a>), BinaryError> {
+    let mut strings = Strings::new();
     let mut sections: Vec<SectionOut> = Vec::new();
     // META first: its strings come first in the table.
-    let engine = strings.intern(&snapshot.engine_version)?;
-    let digest = strings.opt(snapshot.source_digest.as_deref())?;
+    let engine = strings.intern(&snapshot.engine_version, SLOT_META)?;
+    let digest = strings.opt(snapshot.source_digest.as_deref(), SLOT_META | 1)?;
     let mut m = meta(snapshot);
     m[4..8].copy_from_slice(&engine.to_le_bytes());
     m[56..60].copy_from_slice(&digest.to_le_bytes());
@@ -726,11 +617,18 @@ pub fn encode_snapshot_with(
             serde_json::to_vec(&snapshot.options).map_err(|e| BinaryError::bad(e.to_string()))?,
         ));
     }
-    let mut text = Vec::new();
-    snapshot
-        .serialize(LayoutState(&mut serde_json::Serializer::new(&mut text)))
-        .map_err(|e| BinaryError::bad(e.to_string()))?;
-    sections.push(blob(LAYR, 0, text));
+    if lazy {
+        sections.push(SectionOut {
+            tag: LAYR,
+            sflags: REQUIRED,
+            count: 0,
+            data: Vec::new(),
+        });
+    } else {
+        let mut text = Vec::new();
+        layout_text(snapshot, &mut text)?;
+        sections.push(blob(LAYR, 0, text));
+    }
     if let Some(partial) = snapshot.partial.as_deref() {
         sections.push(blob(
             SCOP,
@@ -739,10 +637,11 @@ pub fn encode_snapshot_with(
         ));
     }
     if let Some(content) = content {
-        sections.push(blob(PAYL, 0, content.to_vec()));
+        sections.push(blob(PAYL, 0, content));
     }
+    // Provisional (#910): the lens state, after everything else, not required.
     if let Some(text) = lens.lenses {
-        let mut section = blob(LENS, 0, text.to_vec());
+        let mut section = blob(LENS, 0, text);
         section.sflags &= !REQUIRED;
         sections.push(section);
     }
@@ -751,9 +650,36 @@ pub fn encode_snapshot_with(
             tag: OVWP,
             sflags: 0,
             count: lens.overviews.len() as u64,
-            data: put_overviews(&mut strings, lens.overviews)?,
+            data: lens_state::put_overviews(&lens.overviews),
         });
     }
+    Ok((sections, strings))
+}
+
+/// The layout state of a snapshot (`LAYR`) as JSON text, written to `out`.
+fn layout_text<W: std::io::Write>(snapshot: &Snapshot, out: W) -> Result<(), BinaryError> {
+    snapshot
+        .serialize(LayoutState(&mut serde_json::Serializer::new(out)))
+        .map_err(|e| BinaryError::bad(e.to_string()))
+}
+
+/// Writes a snapshot as an `ARQB` file (kind 2). `content` is the answer of the `content` operation as JSON text, when the file
+/// carries the session's content (`PAYL`). The bytes are the same on every platform.
+pub fn encode_snapshot(
+    snapshot: &Snapshot,
+    content: Option<&[u8]>,
+) -> Result<Vec<u8>, BinaryError> {
+    encode_snapshot_with(snapshot, content, LensSections::default())
+}
+
+/// `encode_snapshot` with the lens state (#910, provisional): without it the same bytes.
+pub fn encode_snapshot_with(
+    snapshot: &Snapshot,
+    content: Option<&[u8]>,
+    lens: LensSections,
+) -> Result<Vec<u8>, BinaryError> {
+    let (mut sections, strings) =
+        snapshot_sections(snapshot, content.map(<[u8]>::to_vec), lens, false)?;
     // The string table, now that every string is known.
     sections[1] = strings_section(&strings);
     assemble(KIND_SNAPSHOT, &sections)
@@ -775,11 +701,7 @@ fn encode_graph_parts<'a>(
     nodes: impl Iterator<Item = &'a Node>,
     edges: impl Iterator<Item = &'a Edge>,
 ) -> Result<Vec<u8>, BinaryError> {
-    let mut strings = Strings {
-        index: HashMap::new(),
-        list: Vec::new(),
-        bytes: 0,
-    };
+    let mut strings = Strings::new();
     let mut m = Vec::with_capacity(64);
     put32(&mut m, 1);
     m.resize(64, 0);
@@ -822,14 +744,24 @@ fn strings_section(strings: &Strings<'_>) -> SectionOut {
     }
 }
 
-fn assemble(kind: u8, sections: &[SectionOut]) -> Result<Vec<u8>, BinaryError> {
-    let count = sections.len() as u64;
+/// What the table says of one section.
+struct Planned {
+    tag: u32,
+    sflags: u32,
+    count: u64,
+    len: u64,
+    crc: u32,
+}
+
+/// The header and the section table (the first bytes of the file), the total length and the table's checksum.
+fn head_and_table(kind: u8, parts: &[Planned]) -> Result<(Vec<u8>, u64, u32), BinaryError> {
+    let count = parts.len() as u64;
     if count > u64::from(MAX_SECTIONS) {
         return Err(BinaryError::bad("too many sections"));
     }
     let mut total = HEADER + count * ENTRY + TRAILER;
-    for s in sections {
-        total += s.data.len() as u64;
+    for p in parts {
+        total += p.len;
     }
     if total > MAX_FILE {
         return Err(BinaryError::new(
@@ -839,18 +771,18 @@ fn assemble(kind: u8, sections: &[SectionOut]) -> Result<Vec<u8>, BinaryError> {
     }
     let mut table = Vec::with_capacity((count * ENTRY) as usize);
     let mut offset = HEADER + count * ENTRY;
-    for s in sections {
-        put32(&mut table, s.tag);
-        put32(&mut table, s.sflags);
+    for p in parts {
+        put32(&mut table, p.tag);
+        put32(&mut table, p.sflags);
         put64(&mut table, offset);
-        put64(&mut table, s.data.len() as u64);
-        put64(&mut table, s.count);
-        put32(&mut table, crc32c(&s.data));
+        put64(&mut table, p.len);
+        put64(&mut table, p.count);
+        put32(&mut table, p.crc);
         put32(&mut table, 0);
-        offset += s.data.len() as u64;
+        offset += p.len;
     }
     let table_crc = crc32c(&table);
-    let mut out = Vec::with_capacity(total as usize);
+    let mut out = Vec::with_capacity((HEADER + count * ENTRY) as usize);
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&FORMAT_MAJOR.to_le_bytes());
     out.extend_from_slice(&FORMAT_MINOR.to_le_bytes());
@@ -866,14 +798,392 @@ fn assemble(kind: u8, sections: &[SectionOut]) -> Result<Vec<u8>, BinaryError> {
     let header_crc = crc32c(&out);
     out[44..48].copy_from_slice(&header_crc.to_le_bytes());
     out.extend_from_slice(&table);
+    Ok((out, total, table_crc))
+}
+
+/// The trailer: 16 zero bytes, the table's checksum, 4 zero bytes.
+fn trailer(table_crc: u32) -> Vec<u8> {
+    let mut out = vec![0u8; 16];
+    put32(&mut out, table_crc);
+    put32(&mut out, 0);
+    out
+}
+
+fn assemble(kind: u8, sections: &[SectionOut]) -> Result<Vec<u8>, BinaryError> {
+    let parts: Vec<Planned> = sections
+        .iter()
+        .map(|s| Planned {
+            tag: s.tag,
+            sflags: s.sflags,
+            count: s.count,
+            len: s.data.len() as u64,
+            crc: crc32c(&s.data),
+        })
+        .collect();
+    let (mut out, total, table_crc) = head_and_table(kind, &parts)?;
+    out.reserve((total as usize).saturating_sub(out.len()));
     for s in sections {
         out.extend_from_slice(&s.data);
     }
-    out.extend_from_slice(&[0; 16]);
-    put32(&mut out, table_crc);
-    put32(&mut out, 0);
+    out.extend_from_slice(&trailer(table_crc));
     debug_assert_eq!(out.len() as u64, total);
     Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The streaming writer (#911): the same bytes as `encode_snapshot`, in chunks, without a buffer of the whole file.
+//
+// A first pass makes what the header and the table need before the first byte: the columns and the small sections (kept, they are
+// the node and edge numbers, a small part of the file), and the length and checksum of the two sections that hold what is large:
+// the string table (`STRS`: written again from the snapshot, in the order of the first use of each string, from 8 bytes per string)
+// and the layout state (`LAYR`: serialized twice, once to count and checksum, once to write). The second pass gives the bytes in
+// chunks. What is held at once beside the snapshot: the small sections, 8 bytes per string, and the one section that is being
+// written (the layout state, as text, while it is).
+
+/// The string of a slot (where `Strings` saw it first), read from the snapshot.
+fn string_at(snapshot: &Snapshot, at: Slot) -> &str {
+    let (g, edge, field, i) = (
+        at >> 62,
+        (at >> 61) & 1 == 1,
+        (at >> 48) & 0x1FFF,
+        (at & ((1 << 48) - 1)) as usize,
+    );
+    if g == 3 {
+        return match i {
+            0 => &snapshot.engine_version,
+            _ => snapshot.source_digest.as_deref().unwrap_or_default(),
+        };
+    }
+    fn pick<'a>(node: bool, field: u64, n: Option<&'a Node>, e: Option<&'a Edge>) -> &'a str {
+        match (node, field, n, e) {
+            (true, 0, Some(n), _) => &n.id,
+            (true, 1, Some(n), _) => &n.kind,
+            (true, 2, Some(n), _) => &n.label,
+            (true, _, Some(n), _) => n.parent_id.as_deref().unwrap_or_default(),
+            (false, 0, _, Some(e)) => &e.id,
+            (false, 1, _, Some(e)) => &e.kind,
+            (false, 2, _, Some(e)) => &e.source,
+            (false, _, _, Some(e)) => e.target.as_deref().unwrap_or_default(),
+            _ => "",
+        }
+    }
+    let graph = match g {
+        0 => Some(&snapshot.graph),
+        _ => snapshot.source_graph.as_deref(),
+    };
+    if g == 2 {
+        let Some(full) = snapshot.full_graph.as_deref() else {
+            return "";
+        };
+        // A chunked vector may hold dead places: its live ones are counted without them.
+        return if edge {
+            let e = if full.edges().has_dead() {
+                full.edges().iter().nth(i)
+            } else {
+                full.edges().get(i)
+            };
+            pick(false, field, None, e)
+        } else {
+            let n = if full.nodes().has_dead() {
+                full.nodes().iter().nth(i)
+            } else {
+                full.nodes().get(i)
+            };
+            pick(true, field, n, None)
+        };
+    }
+    let Some(graph) = graph else { return "" };
+    if edge {
+        pick(false, field, None, graph.edges.get(i))
+    } else {
+        pick(true, field, graph.nodes.get(i), None)
+    }
+}
+
+/// Writes the string table (`STRS`) piece by piece: the offsets, the text of each string in order, the padding.
+struct StringsGen {
+    phase: u8,
+    i: usize,
+    at: u32,
+    written: u64,
+}
+
+impl StringsGen {
+    fn new() -> Self {
+        StringsGen {
+            phase: 0,
+            i: 0,
+            at: 0,
+            written: 0,
+        }
+    }
+    /// Appends to `out` until it holds `limit` bytes or more, or the table is done; false when it is done.
+    fn step(
+        &mut self,
+        snapshot: &Snapshot,
+        slots: &[Slot],
+        out: &mut Vec<u8>,
+        limit: usize,
+    ) -> bool {
+        let before = out.len();
+        while out.len() < limit {
+            match self.phase {
+                0 => {
+                    // The offsets: 0, then the end of each string.
+                    if self.i == 0 {
+                        put32(out, 0);
+                    }
+                    while self.i < slots.len() && out.len() < limit {
+                        self.at += string_at(snapshot, slots[self.i]).len() as u32;
+                        put32(out, self.at);
+                        self.i += 1;
+                    }
+                    if self.i == slots.len() {
+                        self.phase = 1;
+                        self.i = 0;
+                    }
+                }
+                1 => {
+                    while self.i < slots.len() && out.len() < limit {
+                        out.extend_from_slice(string_at(snapshot, slots[self.i]).as_bytes());
+                        self.i += 1;
+                    }
+                    if self.i == slots.len() {
+                        self.phase = 2;
+                        self.written += (out.len() - before) as u64;
+                        let pad = (8 - self.written % 8) % 8;
+                        out.resize(out.len() + pad as usize, 0);
+                        self.written += pad;
+                        self.phase = 3;
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        self.written += (out.len() - before) as u64;
+        true
+    }
+}
+
+/// How a section's bytes are made when they are due.
+enum Body {
+    /// Kept from the first pass.
+    Ready(Vec<u8>),
+    Strings,
+    Layout,
+}
+
+struct Part {
+    body: Body,
+}
+
+/// Writes a snapshot file in chunks: `new` makes what the header needs, `fill` gives the bytes of the file in order, a chunk at a
+/// time. The bytes are those of `encode_snapshot`. `S` is the snapshot, borrowed (`&Snapshot`) or owned (`Snapshot`, `Arc<Snapshot>`:
+/// what a host keeps between two calls).
+pub struct RecordWriter<S: std::borrow::Borrow<Snapshot>> {
+    snapshot: S,
+    slots: Vec<Slot>,
+    head: Vec<u8>,
+    parts: Vec<Part>,
+    tail: Vec<u8>,
+    total: u64,
+    // Where the next byte comes from: 0 the head, 1..=n a section, n + 1 the tail.
+    stage: usize,
+    head_at: usize,
+    tail_at: usize,
+    // The generated section that is being written.
+    buf: Vec<u8>,
+    buf_at: usize,
+    // Whether the generated section has made its last piece.
+    generated: bool,
+    strings: StringsGen,
+    // Where in the kept section.
+    ready_at: usize,
+}
+
+/// How many bytes the generated sections make at once.
+const PIECE: usize = 1 << 16;
+
+impl<S: std::borrow::Borrow<Snapshot>> RecordWriter<S> {
+    /// The first pass. `content` is the answer of `content` as JSON text, when the file carries it (`PAYL`; taken, not copied).
+    pub fn new(snapshot: S, content: Option<Vec<u8>>) -> Result<Self, BinaryError> {
+        Self::with_lens(snapshot, content, LensSections::default())
+    }
+
+    /// `new` with the lens state (#910, provisional): its sections are kept like the other small ones and written in their place.
+    pub fn with_lens(
+        snapshot: S,
+        content: Option<Vec<u8>>,
+        lens: LensSections,
+    ) -> Result<Self, BinaryError> {
+        let (mut sections, strings) = snapshot_sections(snapshot.borrow(), content, lens, true)?;
+        let slots = strings.slots;
+        let n = strings.list.len();
+        let mut planned = Vec::with_capacity(sections.len());
+        let mut parts = Vec::with_capacity(sections.len());
+        for section in sections.iter_mut() {
+            let (len, crc, count, body) = match section.tag {
+                STRS => {
+                    // The string table is the offsets and the text: counted and checksummed without a copy of it.
+                    let mut gen = StringsGen::new();
+                    let (mut crc, mut len) = (Crc32c::new(), 0u64);
+                    let mut piece = Vec::with_capacity(PIECE + 1024);
+                    loop {
+                        piece.clear();
+                        let more = gen.step(snapshot.borrow(), &slots, &mut piece, PIECE);
+                        crc.update(&piece);
+                        len += piece.len() as u64;
+                        if !more {
+                            break;
+                        }
+                    }
+                    (len, crc.finish(), n as u64, Body::Strings)
+                }
+                LAYR if section.data.is_empty() => {
+                    let mut text = Vec::new();
+                    layout_text(snapshot.borrow(), &mut text)?;
+                    let count = text.len() as u64;
+                    pad8(&mut text);
+                    (text.len() as u64, crc32c(&text), count, Body::Layout)
+                }
+                _ => {
+                    let data = std::mem::take(&mut section.data);
+                    (
+                        data.len() as u64,
+                        crc32c(&data),
+                        section.count,
+                        Body::Ready(data),
+                    )
+                }
+            };
+            planned.push(Planned {
+                tag: section.tag,
+                sflags: section.sflags,
+                count,
+                len,
+                crc,
+            });
+            parts.push(Part { body });
+        }
+        let (head, total, table_crc) = head_and_table(KIND_SNAPSHOT, &planned)?;
+        Ok(RecordWriter {
+            snapshot,
+            slots,
+            head,
+            parts,
+            tail: trailer(table_crc),
+            total,
+            stage: 0,
+            head_at: 0,
+            tail_at: 0,
+            buf: Vec::new(),
+            buf_at: 0,
+            generated: false,
+            strings: StringsGen::new(),
+            ready_at: 0,
+        })
+    }
+
+    /// The length of the whole file.
+    pub fn size(&self) -> u64 {
+        self.total
+    }
+
+    /// The next chunk of at most `max` bytes (`max` of 0 counts as 1), or `None` when the file is written.
+    pub fn next_chunk(&mut self, max: usize) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        self.fill(&mut out, max).then_some(out)
+    }
+
+    /// Replaces the content of `out` with the next chunk of at most `max` bytes; false (and `out` empty) when the file is written.
+    pub fn fill(&mut self, out: &mut Vec<u8>, max: usize) -> bool {
+        out.clear();
+        let max = max.max(1);
+        let n = self.parts.len();
+        while out.len() < max {
+            let room = max - out.len();
+            if self.stage == 0 {
+                let take = room.min(self.head.len() - self.head_at);
+                out.extend_from_slice(&self.head[self.head_at..self.head_at + take]);
+                self.head_at += take;
+                if self.head_at == self.head.len() {
+                    self.stage = 1;
+                }
+            } else if self.stage <= n {
+                match &mut self.parts[self.stage - 1].body {
+                    Body::Ready(data) => {
+                        let take = room.min(data.len() - self.ready_at);
+                        out.extend_from_slice(&data[self.ready_at..self.ready_at + take]);
+                        self.ready_at += take;
+                        if self.ready_at == data.len() {
+                            *data = Vec::new();
+                            self.ready_at = 0;
+                            self.stage += 1;
+                        }
+                    }
+                    body => {
+                        if self.buf_at == self.buf.len() {
+                            if self.generated {
+                                // The section is written: what it held is let go.
+                                self.buf = Vec::new();
+                                self.buf_at = 0;
+                                self.generated = false;
+                                self.strings = StringsGen::new();
+                                self.stage += 1;
+                                continue;
+                            }
+                            self.buf.clear();
+                            self.buf_at = 0;
+                            let snapshot = self.snapshot.borrow();
+                            self.generated = match body {
+                                Body::Strings => {
+                                    !self
+                                        .strings
+                                        .step(snapshot, &self.slots, &mut self.buf, PIECE)
+                                }
+                                _ => {
+                                    // The layout state was serialized once to count it; it is made again to be written.
+                                    let _ = layout_text(snapshot, &mut self.buf);
+                                    pad8(&mut self.buf);
+                                    true
+                                }
+                            };
+                        }
+                        let take = room.min(self.buf.len() - self.buf_at);
+                        out.extend_from_slice(&self.buf[self.buf_at..self.buf_at + take]);
+                        self.buf_at += take;
+                    }
+                }
+            } else if self.stage == n + 1 {
+                let take = room.min(self.tail.len() - self.tail_at);
+                out.extend_from_slice(&self.tail[self.tail_at..self.tail_at + take]);
+                self.tail_at += take;
+                if self.tail_at == self.tail.len() {
+                    self.stage += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        !out.is_empty()
+    }
+}
+
+/// Writes a snapshot file as `encode_snapshot` does, in chunks of at most `chunk` bytes handed to `f` in order, without a buffer
+/// of the whole file. Gives the length of the file. Nothing is handed to `f` when the snapshot cannot be written.
+pub fn encode_snapshot_chunks(
+    snapshot: &Snapshot,
+    content: Option<Vec<u8>>,
+    chunk: usize,
+    f: &mut dyn FnMut(&[u8]),
+) -> Result<u64, BinaryError> {
+    let mut writer = RecordWriter::new(snapshot, content)?;
+    let mut out = Vec::with_capacity(chunk.min(1 << 20));
+    while writer.fill(&mut out, chunk) {
+        f(&out);
+    }
+    Ok(writer.size())
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -899,16 +1209,31 @@ fn zeros(b: &[u8]) -> bool {
     b.iter().all(|x| *x == 0)
 }
 
-/// The container: header, table, trailer, padding and CRCs. Everything is checked before any section is looked into.
-fn open<'a>(
-    bytes: &'a [u8],
+/// What the header says, once it is checked.
+struct Header {
+    total: u64,
+    count: u32,
+    table_crc: u32,
+}
+
+/// One row of the section table.
+#[derive(Clone, Copy)]
+struct Entry {
+    tag: u32,
+    sflags: u32,
+    offset: u64,
+    length: u64,
+    count: u64,
+    crc: u32,
+}
+
+/// The header's own checks, made on its first 64 bytes. `len` is the length of the file (a stream: the length the header declares).
+fn read_header(
+    bytes: &[u8],
+    len: u64,
     limits: &DecodeLimits,
     kind: u8,
-) -> Result<Vec<Section<'a>>, BinaryError> {
-    let len = bytes.len() as u64;
-    if len < HEADER + TRAILER {
-        return Err(BinaryError::bad("the file is shorter than a header and a trailer").offset(0));
-    }
+) -> Result<Header, BinaryError> {
     if bytes[..8] != MAGIC {
         return Err(BinaryError::bad("wrong magic: not an ARQB file").offset(0));
     }
@@ -989,22 +1314,28 @@ fn open<'a>(
     if table_end + TRAILER > len {
         return Err(BinaryError::bad("the section table passes the end of the file").offset(32));
     }
-    let table = &bytes[HEADER as usize..table_end as usize];
-    let table_crc = rd32(bytes, 40);
-    if crc32c(table) != table_crc {
-        return Err(BinaryError::bad("section table checksum").offset(40));
-    }
-    let trailer = (len - TRAILER) as usize;
-    if !zeros(&bytes[trailer..trailer + 16])
-        || rd32(bytes, trailer + 16) != table_crc
-        || rd32(bytes, trailer + 20) != 0
-    {
+    Ok(Header {
+        total,
+        count,
+        table_crc: rd32(bytes, 40),
+    })
+}
+
+/// The 24 bytes at the end of the file.
+fn check_trailer(trailer: &[u8], table_crc: u32, at: u64) -> Result<(), BinaryError> {
+    if !zeros(&trailer[..16]) || rd32(trailer, 16) != table_crc || rd32(trailer, 20) != 0 {
         return Err(BinaryError::bad(
             "no valid trailer: the file is cut short or still being written",
         )
-        .offset(trailer as u64));
+        .offset(at));
     }
-    let mut sections = Vec::with_capacity(count as usize);
+    Ok(())
+}
+
+/// The rows of the section table (its checksum is checked): flags, alignment, order without gaps or overlaps, and no section twice.
+fn parse_entries(table: &[u8], count: u32, len: u64) -> Result<Vec<Entry>, BinaryError> {
+    let table_end = HEADER + u64::from(count) * ENTRY;
+    let mut entries = Vec::with_capacity(count as usize);
     let mut at = table_end;
     let mut seen: Vec<(u32, u32)> = Vec::new();
     for i in 0..count as usize {
@@ -1041,25 +1372,60 @@ fn open<'a>(
                     .offset(here)
             })?;
         at = end;
-        let data = &bytes[offset as usize..end as usize];
-        if limits.verify_crc && crc32c(data) != crc {
-            return Err(BinaryError::bad("section checksum").at(tag).offset(offset));
-        }
         if seen.contains(&(tag, sflags & GROUP_BITS)) {
             return Err(BinaryError::bad("a section appears twice")
                 .at(tag)
                 .offset(here));
         }
         seen.push((tag, sflags & GROUP_BITS));
-        sections.push(Section {
+        entries.push(Entry {
             tag,
             sflags,
+            offset,
+            length,
             count,
-            data,
+            crc,
         });
     }
     if at != len - TRAILER {
         return Err(BinaryError::bad("bytes between the last section and the trailer").offset(at));
+    }
+    Ok(entries)
+}
+
+/// The container: header, table, trailer, padding and CRCs. Everything is checked before any section is looked into.
+fn open<'a>(
+    bytes: &'a [u8],
+    limits: &DecodeLimits,
+    kind: u8,
+) -> Result<Vec<Section<'a>>, BinaryError> {
+    let len = bytes.len() as u64;
+    if len < HEADER + TRAILER {
+        return Err(BinaryError::bad("the file is shorter than a header and a trailer").offset(0));
+    }
+    let header = read_header(bytes, len, limits, kind)?;
+    let table_end = HEADER + u64::from(header.count) * ENTRY;
+    let table = &bytes[HEADER as usize..table_end as usize];
+    if crc32c(table) != header.table_crc {
+        return Err(BinaryError::bad("section table checksum").offset(40));
+    }
+    let trailer = len - TRAILER;
+    check_trailer(&bytes[trailer as usize..], header.table_crc, trailer)?;
+    let entries = parse_entries(table, header.count, len)?;
+    let mut sections = Vec::with_capacity(entries.len());
+    for e in entries {
+        let data = &bytes[e.offset as usize..(e.offset + e.length) as usize];
+        if limits.verify_crc && crc32c(data) != e.crc {
+            return Err(BinaryError::bad("section checksum")
+                .at(e.tag)
+                .offset(e.offset));
+        }
+        sections.push(Section {
+            tag: e.tag,
+            sflags: e.sflags,
+            count: e.count,
+            data,
+        });
     }
     Ok(sections)
 }
@@ -1298,9 +1664,9 @@ fn get_graph(
 pub struct Decoded {
     pub snapshot: Snapshot,
     pub content: Option<Vec<u8>>,
-    /// Provisional (#910): the text of `LENS` and the places of `OVWP`, when the file has them (see `LensSections`).
+    /// Provisional (#910): the text of `LENS` and the places of `OVWP`, when the file has them.
     pub lenses: Option<Vec<u8>>,
-    pub overviews: Vec<OverviewPlaces>,
+    pub overviews: OverviewSet,
 }
 
 /// The sizes a file claims, read after the container is checked and before any column is decoded: a lower bound for the byte cap.
@@ -1313,18 +1679,18 @@ pub struct Claimed {
     pub json_bytes: u64,
 }
 
-fn check_unknown(sections: &[Section<'_>]) -> Result<(), BinaryError> {
-    for s in sections {
+fn check_unknown(sections: &[(u32, u32, u64, u64)]) -> Result<(), BinaryError> {
+    for &(tag, sflags, _, _) in sections {
         if !matches!(
-            s.tag,
+            tag,
             META | STRS | NODE | EDGE | MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP
-        ) && s.sflags & REQUIRED != 0
+        ) && sflags & REQUIRED != 0
         {
             return Err(BinaryError::new(
                 ErrorKind::UnsupportedFormat,
                 "an unknown required section",
             )
-            .at(s.tag));
+            .at(tag));
         }
     }
     Ok(())
@@ -1341,16 +1707,26 @@ pub fn claimed_graph(bytes: &[u8], limits: &DecodeLimits) -> Result<Claimed, Bin
 }
 
 fn claim_of(sections: &[Section<'_>]) -> Result<Claimed, BinaryError> {
-    check_unknown(sections)?;
+    claim_from(
+        sections
+            .iter()
+            .map(|s| (s.tag, s.sflags, s.count, s.data.len() as u64)),
+    )
+}
+
+/// The claim of sections given as (tag, flags, count, length in bytes).
+fn claim_from(
+    sections: impl Iterator<Item = (u32, u32, u64, u64)>,
+) -> Result<Claimed, BinaryError> {
+    let sections: Vec<_> = sections.collect();
+    check_unknown(&sections)?;
     let mut claim = Claimed::default();
-    for s in sections {
-        let len = s.data.len() as u64;
+    for &(tag, _, count, len) in &sections {
         // A node takes 17 bytes of columns at least, an edge 20 and its validity bit.
-        let fits = match s.tag {
-            NODE => s.count.checked_mul(17).is_some_and(|b| b <= len),
-            EDGE => s.count.checked_mul(20).is_some_and(|b| b <= len),
-            STRS => s
-                .count
+        let fits = match tag {
+            NODE => count.checked_mul(17).is_some_and(|b| b <= len),
+            EDGE => count.checked_mul(20).is_some_and(|b| b <= len),
+            STRS => count
                 .checked_add(1)
                 .and_then(|n| n.checked_mul(4))
                 .is_some_and(|b| b <= len),
@@ -1358,14 +1734,14 @@ fn claim_of(sections: &[Section<'_>]) -> Result<Claimed, BinaryError> {
         };
         if !fits {
             return Err(
-                BinaryError::bad("a count is larger than the bytes of its section").at(s.tag),
+                BinaryError::bad("a count is larger than the bytes of its section").at(tag),
             );
         }
-        match s.tag {
-            NODE => claim.nodes += s.count,
-            EDGE => claim.edges += s.count,
-            STRS => claim.string_bytes += len.saturating_sub((s.count + 1) * 4),
-            MEMB | OPTS | LAYR | SCOP | PAYL | LENS => claim.json_bytes += len,
+        match tag {
+            NODE => claim.nodes += count,
+            EDGE => claim.edges += count,
+            STRS => claim.string_bytes += len.saturating_sub((count + 1) * 4),
+            MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP => claim.json_bytes += len,
             _ => {}
         }
     }
@@ -1401,21 +1777,20 @@ pub fn decode_graph(bytes: &[u8], limits: &DecodeLimits) -> Result<Graph, Binary
     get_graph(&pool, &sections, 0)?.ok_or_else(|| BinaryError::bad("no graph (NODE and EDGE)"))
 }
 
-/// Reads a snapshot file. A refusal builds nothing the caller keeps.
-pub fn decode_snapshot(bytes: &[u8], limits: &DecodeLimits) -> Result<Decoded, BinaryError> {
-    let sections = open(bytes, limits, KIND_SNAPSHOT)?;
-    claim_of(&sections)?;
-    let find = |t: u32| {
-        sections
-            .iter()
-            .find(|s| s.tag == t && s.sflags & GROUP_BITS == 0)
-    };
-    let meta = find(META).ok_or_else(|| BinaryError::bad("no META section"))?;
-    if meta.count != 1 || meta.data.len() != 64 {
-        return Err(BinaryError::bad("META is not 64 bytes").at(META));
-    }
-    let pool = Pool::parse(find(STRS).ok_or_else(|| BinaryError::bad("no STRS section"))?)?;
-    let m = meta.data;
+/// The numbers of a snapshot as `META` holds them, checked.
+struct MetaFields {
+    schema: u32,
+    engine: String,
+    revision: u64,
+    layout_version: u64,
+    base_revision: Option<u64>,
+    source_bounded: Option<usize>,
+    view_limit: Option<usize>,
+    digest: Option<String>,
+}
+
+/// Reads `META` (64 bytes) with the string table: the reserved fields, the flags and the engine version.
+fn read_meta(m: &[u8], pool: &Pool<'_>) -> Result<MetaFields, BinaryError> {
     let flags = rd32(m, 12);
     if flags & !15 != 0 || rd32(m, 8) != 0 || !zeros(&m[60..64]) {
         return Err(BinaryError::bad("META reserved fields are not zero").at(META));
@@ -1447,16 +1822,47 @@ pub fn decode_snapshot(bytes: &[u8], limits: &DecodeLimits) -> Result<Decoded, B
     if schema != 1 || engine != ENGINE_VERSION {
         return Err(BinaryError::new(ErrorKind::EngineMismatch, "Incompatible snapshot").at(META));
     }
+    Ok(MetaFields {
+        schema,
+        engine: engine.to_string(),
+        revision: rd64(m, 16),
+        layout_version: rd64(m, 24),
+        base_revision,
+        source_bounded: source_bounded.map(to_usize).transpose()?,
+        view_limit: view_limit.map(to_usize).transpose()?,
+        digest,
+    })
+}
+
+fn apply_meta(snapshot: &mut Snapshot, m: &MetaFields) {
+    snapshot.schema_version = m.schema;
+    snapshot.engine_version = m.engine.clone();
+    snapshot.revision = m.revision;
+    snapshot.layout_version = m.layout_version;
+    snapshot.base_revision = m.base_revision;
+    snapshot.source_digest = m.digest.clone();
+    snapshot.source_bounded = m.source_bounded;
+    snapshot.view_limit = m.view_limit;
+}
+
+/// Reads a snapshot file. A refusal builds nothing the caller keeps.
+pub fn decode_snapshot(bytes: &[u8], limits: &DecodeLimits) -> Result<Decoded, BinaryError> {
+    let sections = open(bytes, limits, KIND_SNAPSHOT)?;
+    claim_of(&sections)?;
+    let find = |t: u32| {
+        sections
+            .iter()
+            .find(|s| s.tag == t && s.sflags & GROUP_BITS == 0)
+    };
+    let meta = find(META).ok_or_else(|| BinaryError::bad("no META section"))?;
+    if meta.count != 1 || meta.data.len() != 64 {
+        return Err(BinaryError::bad("META is not 64 bytes").at(META));
+    }
+    let pool = Pool::parse(find(STRS).ok_or_else(|| BinaryError::bad("no STRS section"))?)?;
+    let fields = read_meta(meta.data, &pool)?;
     let layr = find(LAYR).ok_or_else(|| BinaryError::bad("no LAYR section"))?;
     let mut snapshot: Snapshot = json(layr)?;
-    snapshot.schema_version = schema;
-    snapshot.engine_version = engine.to_string();
-    snapshot.revision = rd64(m, 16);
-    snapshot.layout_version = rd64(m, 24);
-    snapshot.base_revision = base_revision;
-    snapshot.source_digest = digest;
-    snapshot.source_bounded = source_bounded.map(to_usize).transpose()?;
-    snapshot.view_limit = view_limit.map(to_usize).transpose()?;
+    apply_meta(&mut snapshot, &fields);
     snapshot.graph = get_graph(&pool, &sections, 0)?
         .ok_or_else(|| BinaryError::bad("no graph (NODE and EDGE)"))?;
     snapshot.source_graph = get_graph(&pool, &sections, SOURCE)?.map(Arc::new);
@@ -1472,12 +1878,13 @@ pub fn decode_snapshot(bytes: &[u8], limits: &DecodeLimits) -> Result<Decoded, B
         Some(p) => Some(bytes_of(p)?.to_vec()),
         None => None,
     };
-    let lenses = find(LENS)
-        .map(|s| bytes_of(s).map(<[u8]>::to_vec))
-        .transpose()?;
+    let lenses = match find(LENS) {
+        Some(p) => Some(bytes_of(p)?.to_vec()),
+        None => None,
+    };
     let overviews = match find(OVWP) {
-        Some(s) => get_overviews(&pool, s)?,
-        None => Vec::new(),
+        Some(p) => lens_state::get_overviews(p)?,
+        None => OverviewSet::default(),
     };
     Ok(Decoded {
         snapshot,
@@ -1485,6 +1892,380 @@ pub fn decode_snapshot(bytes: &[u8], limits: &DecodeLimits) -> Result<Decoded, B
         lenses,
         overviews,
     })
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The streaming reader (#911): a snapshot file fed in pieces, without a buffer of the whole file.
+//
+// The header and the table come first, so the size limit and the sizes that the file claims (`claimed`) are known before the body.
+// Each section is then kept only until it is checked and read into the snapshot: what is held at once is the string table (a
+// graph's strings are read from it), the section that is being read and the snapshot built so far. The sections of one graph
+// (`NODE`, `EDGE`, `MEMB` of a group) must follow each other, and `META` and `STRS` must come before the others, as every writer
+// of this crate writes them; a file in another order is refused (`badBinary`) by this reader, and read by `decode_snapshot`.
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Head,
+    Table,
+    Section(usize),
+    Trailer,
+    Done,
+    Failed,
+}
+
+struct Held {
+    tag: u32,
+    sflags: u32,
+    count: u64,
+    data: Vec<u8>,
+}
+
+/// Reads a snapshot file fed in pieces: `feed` each piece in order, `finish` for the snapshot. A refusal is final: the reader
+/// builds nothing the caller keeps. Provisional (#911).
+pub struct SnapshotReader {
+    limits: DecodeLimits,
+    stage: Stage,
+    buf: Vec<u8>,
+    header: Option<Header>,
+    entries: Vec<Entry>,
+    claim: Option<Claimed>,
+    meta: Option<Vec<u8>>,
+    strs: Option<(u64, Vec<u8>)>,
+    fields: Option<MetaFields>,
+    snapshot: Option<Snapshot>,
+    pending: Vec<Held>,
+    graphs: [Option<Graph>; 3],
+    options: Option<crate::LayoutOptions>,
+    partial: Option<PartialScope>,
+    content: Option<Vec<u8>>,
+    lenses: Option<Vec<u8>>,
+    overviews: OverviewSet,
+}
+
+impl SnapshotReader {
+    pub fn new(limits: DecodeLimits) -> Self {
+        SnapshotReader {
+            limits,
+            stage: Stage::Head,
+            buf: Vec::new(),
+            header: None,
+            entries: Vec::new(),
+            claim: None,
+            meta: None,
+            strs: None,
+            fields: None,
+            snapshot: None,
+            pending: Vec::new(),
+            graphs: [None, None, None],
+            options: None,
+            partial: None,
+            content: None,
+            lenses: None,
+            overviews: OverviewSet::default(),
+        }
+    }
+
+    /// The sizes the file claims, once its header and table are in (a lower bound for a byte cap, as `claimed`).
+    pub fn claimed(&self) -> Option<Claimed> {
+        self.claim
+    }
+
+    /// The length of the file, once its header is in.
+    pub fn size(&self) -> Option<u64> {
+        self.header.as_ref().map(|h| h.total)
+    }
+
+    fn need(&self) -> usize {
+        match self.stage {
+            Stage::Head => HEADER as usize,
+            Stage::Table => self.header.as_ref().map_or(0, |h| h.count as usize) * ENTRY as usize,
+            Stage::Section(i) => self.entries[i].length as usize,
+            Stage::Trailer => TRAILER as usize,
+            Stage::Done | Stage::Failed => 0,
+        }
+    }
+
+    /// The next piece of the file, in order, of any length (also empty).
+    pub fn feed(&mut self, mut piece: &[u8]) -> Result<(), BinaryError> {
+        if matches!(self.stage, Stage::Failed) {
+            return Err(BinaryError::bad("the file was refused earlier"));
+        }
+        let result = self.feed_inner(&mut piece);
+        if result.is_err() {
+            self.stage = Stage::Failed;
+            self.buf = Vec::new();
+        }
+        result
+    }
+
+    fn feed_inner(&mut self, piece: &mut &[u8]) -> Result<(), BinaryError> {
+        loop {
+            if matches!(self.stage, Stage::Done) {
+                if piece.is_empty() {
+                    return Ok(());
+                }
+                return Err(BinaryError::bad(
+                    "bytes after the trailer: the file is longer than its totalLength",
+                ));
+            }
+            let need = self.need();
+            if self.buf.len() == need {
+                self.complete()?;
+                continue;
+            }
+            if piece.is_empty() {
+                return Ok(());
+            }
+            if self.buf.is_empty() {
+                // The part is made room for at once (up to 64 MiB: a header that claims more does not make the reader take it
+                // before the bytes come), so that a section does not grow by doubling and hold up to twice its length.
+                self.buf.reserve_exact(need.min(1 << 26));
+            }
+            let take = (need - self.buf.len()).min(piece.len());
+            self.buf.extend_from_slice(&piece[..take]);
+            *piece = &piece[take..];
+        }
+    }
+
+    fn complete(&mut self) -> Result<(), BinaryError> {
+        match self.stage {
+            Stage::Head => {
+                let total = rd64(&self.buf, 20);
+                if total < HEADER + TRAILER {
+                    return Err(BinaryError::bad(
+                        "the file is shorter than a header and a trailer",
+                    )
+                    .offset(0));
+                }
+                let header = read_header(&self.buf, total, &self.limits, KIND_SNAPSHOT)?;
+                self.stage = Stage::Table;
+                self.header = Some(header);
+                self.buf.clear();
+            }
+            Stage::Table => {
+                let header = self.header.as_ref().expect("the header is read");
+                if crc32c(&self.buf) != header.table_crc {
+                    return Err(BinaryError::bad("section table checksum").offset(40));
+                }
+                self.entries = parse_entries(&self.buf, header.count, header.total)?;
+                self.claim = Some(claim_from(
+                    self.entries
+                        .iter()
+                        .map(|e| (e.tag, e.sflags, e.count, e.length)),
+                )?);
+                self.buf.clear();
+                self.stage = if self.entries.is_empty() {
+                    Stage::Trailer
+                } else {
+                    Stage::Section(0)
+                };
+            }
+            Stage::Section(i) => {
+                let data = std::mem::take(&mut self.buf);
+                self.section(i, data)?;
+                self.stage = if i + 1 < self.entries.len() {
+                    Stage::Section(i + 1)
+                } else {
+                    Stage::Trailer
+                };
+            }
+            Stage::Trailer => {
+                let header = self.header.as_ref().expect("the header is read");
+                check_trailer(&self.buf, header.table_crc, header.total - TRAILER)?;
+                self.buf = Vec::new();
+                self.stage = Stage::Done;
+            }
+            Stage::Done | Stage::Failed => {}
+        }
+        Ok(())
+    }
+
+    fn section(&mut self, i: usize, data: Vec<u8>) -> Result<(), BinaryError> {
+        let e = self.entries[i];
+        if self.limits.verify_crc && crc32c(&data) != e.crc {
+            return Err(BinaryError::bad("section checksum")
+                .at(e.tag)
+                .offset(e.offset));
+        }
+        let graph = matches!(e.tag, NODE | EDGE | MEMB);
+        if !graph {
+            self.flush()?;
+        }
+        match e.tag {
+            META => {
+                if e.count != 1 || data.len() != 64 {
+                    return Err(BinaryError::bad("META is not 64 bytes").at(META));
+                }
+                self.meta = Some(data);
+                self.ready()?;
+            }
+            STRS => {
+                self.strs = Some((e.count, data));
+                self.ready()?;
+            }
+            NODE | EDGE | MEMB | LAYR | OPTS | SCOP | PAYL => {
+                if self.fields.is_none() {
+                    return Err(BinaryError::bad(
+                        "a streamed file has META and STRS before its other sections",
+                    )
+                    .at(e.tag));
+                }
+                if graph {
+                    let group = e.sflags & GROUP_BITS;
+                    if self
+                        .pending
+                        .first()
+                        .is_some_and(|h| h.sflags & GROUP_BITS != group)
+                    {
+                        self.flush()?;
+                    }
+                    self.pending.push(Held {
+                        tag: e.tag,
+                        sflags: e.sflags,
+                        count: e.count,
+                        data,
+                    });
+                    return Ok(());
+                }
+                let section = Section {
+                    tag: e.tag,
+                    sflags: e.sflags,
+                    count: e.count,
+                    data: &data,
+                };
+                match e.tag {
+                    LAYR => {
+                        let mut snapshot: Snapshot = json(&section)?;
+                        let fields = self.fields.take().expect("checked above");
+                        apply_meta(&mut snapshot, &fields);
+                        self.fields = Some(fields);
+                        self.snapshot = Some(snapshot);
+                    }
+                    OPTS => self.options = Some(json(&section)?),
+                    SCOP => self.partial = Some(json::<PartialScope>(&section)?),
+                    _ => {
+                        let n = bytes_of(&section)?.len();
+                        let mut data = data;
+                        data.truncate(n);
+                        self.content = Some(data);
+                    }
+                }
+            }
+            // Provisional (#910): the lens state is whole in its section (its own strings), so it needs neither META nor STRS.
+            LENS => {
+                let section = Section {
+                    tag: e.tag,
+                    sflags: e.sflags,
+                    count: e.count,
+                    data: &data,
+                };
+                let n = bytes_of(&section)?.len();
+                let mut data = data;
+                data.truncate(n);
+                self.lenses = Some(data);
+            }
+            OVWP => {
+                self.overviews = lens_state::get_overviews(&Section {
+                    tag: e.tag,
+                    sflags: e.sflags,
+                    count: e.count,
+                    data: &data,
+                })?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Once `META` and `STRS` are both in: the numbers of the snapshot, and the engine check.
+    fn ready(&mut self) -> Result<(), BinaryError> {
+        if self.fields.is_some() {
+            return Ok(());
+        }
+        let (Some(meta), Some((count, strs))) = (&self.meta, &self.strs) else {
+            return Ok(());
+        };
+        let pool = Pool::parse(&Section {
+            tag: STRS,
+            sflags: REQUIRED,
+            count: *count,
+            data: strs,
+        })?;
+        self.fields = Some(read_meta(meta, &pool)?);
+        Ok(())
+    }
+
+    /// The sections of the graph that came last are read into a graph.
+    fn flush(&mut self) -> Result<(), BinaryError> {
+        let Some(group) = self.pending.first().map(|h| h.sflags & GROUP_BITS) else {
+            return Ok(());
+        };
+        let (count, strs) = self.strs.as_ref().expect("a graph follows STRS");
+        let pool = Pool::parse(&Section {
+            tag: STRS,
+            sflags: REQUIRED,
+            count: *count,
+            data: strs,
+        })?;
+        let sections: Vec<Section<'_>> = self
+            .pending
+            .iter()
+            .map(|h| Section {
+                tag: h.tag,
+                sflags: h.sflags,
+                count: h.count,
+                data: &h.data,
+            })
+            .collect();
+        let graph = get_graph(&pool, &sections, group)?;
+        let at = match group {
+            0 => 0,
+            SOURCE => 1,
+            _ => 2,
+        };
+        self.graphs[at] = graph;
+        self.pending = Vec::new();
+        Ok(())
+    }
+
+    /// The snapshot, once the whole file has been fed.
+    pub fn finish(mut self) -> Result<Decoded, BinaryError> {
+        if !matches!(self.stage, Stage::Done) {
+            return Err(BinaryError::bad(
+                "no valid trailer: the file is cut short or still being written",
+            ));
+        }
+        self.flush()?;
+        if self.meta.is_none() {
+            return Err(BinaryError::bad("no META section"));
+        }
+        if self.strs.is_none() {
+            return Err(BinaryError::bad("no STRS section"));
+        }
+        let mut snapshot = self
+            .snapshot
+            .take()
+            .ok_or_else(|| BinaryError::bad("no LAYR section"))?;
+        snapshot.graph = self.graphs[0]
+            .take()
+            .ok_or_else(|| BinaryError::bad("no graph (NODE and EDGE)"))?;
+        snapshot.source_graph = self.graphs[1].take().map(Arc::new);
+        snapshot.full_graph = self.graphs[2]
+            .take()
+            .map(|g| Arc::new(SourceGraph::from_graph(g)));
+        if let Some(options) = self.options.take() {
+            snapshot.options = options;
+        }
+        if let Some(partial) = self.partial.take() {
+            snapshot.partial = Some(Arc::new(partial));
+        }
+        Ok(Decoded {
+            snapshot,
+            content: self.content.take(),
+            lenses: self.lenses.take(),
+            overviews: std::mem::take(&mut self.overviews),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1547,67 +2328,215 @@ mod tests {
         assert_eq!((claim.nodes, claim.edges), (2 + 1, 3));
     }
 
-    #[test]
-    fn lens_sections_are_optional_and_absent_they_change_no_byte() {
-        let s = snapshot();
-        let plain = encode_snapshot(&s, None).unwrap();
-        assert_eq!(
-            plain,
-            encode_snapshot_with(&s, None, &LensSections::default()).unwrap()
-        );
-        let places = vec![
-            OverviewPlaces {
-                lens: "b".into(),
-                ids: vec!["a".into(), "g0".into()],
-                x: vec![-0.0, 1.0 / 3.0],
-                y: vec![f64::MIN_POSITIVE, 2.5],
-                r: vec![1.0, 7.0],
-                parent: vec![1, -1],
-            },
-            OverviewPlaces {
-                lens: "a".into(),
-                ids: vec!["b".into()],
-                x: vec![0.1],
-                y: vec![0.2],
-                r: vec![0.3],
-                parent: vec![],
-            },
-        ];
-        let with = encode_snapshot_with(
-            &s,
-            None,
-            &LensSections {
-                lenses: Some(br#"{"a":{}}"#),
-                overviews: &places,
-            },
-        )
-        .unwrap();
-        let back = decode_snapshot(&with, &DecodeLimits::default()).unwrap();
-        assert_eq!(back.lenses.as_deref(), Some(&br#"{"a":{}}"#[..]));
-        // Raw f64: every bit comes back, -0.0 included; the overviews come in the order of the lens names.
-        assert_eq!(back.overviews, vec![places[1].clone(), places[0].clone()]);
-        assert!(back.overviews[1].x[0].is_sign_negative());
-        let sections = open(&with, &DecodeLimits::default(), KIND_SNAPSHOT).unwrap();
-        for tag in [LENS, OVWP] {
-            let s = sections.iter().find(|s| s.tag == tag).unwrap();
-            assert_eq!(s.sflags & REQUIRED, 0, "an older reader may ignore it");
+    fn feed_all(bytes: &[u8], step: usize) -> Result<Decoded, BinaryError> {
+        let mut reader = SnapshotReader::new(DecodeLimits::default());
+        for piece in bytes.chunks(step) {
+            reader.feed(piece)?;
         }
-        let none = decode_snapshot(&plain, &DecodeLimits::default()).unwrap();
-        assert!(none.lenses.is_none() && none.overviews.is_empty());
-        // A parent that is no index, a name twice: refused by the writer.
-        let mut bad = places[0].clone();
-        bad.parent = vec![2, -1];
-        let one = LensSections {
-            lenses: None,
-            overviews: std::slice::from_ref(&bad),
-        };
-        assert!(encode_snapshot_with(&s, None, &one).is_err());
-        let twice = [places[0].clone(), places[0].clone()];
-        let two = LensSections {
-            lenses: None,
-            overviews: &twice,
-        };
-        assert!(encode_snapshot_with(&s, None, &two).is_err());
+        reader.finish()
+    }
+
+    fn written_in_chunks(snapshot: &Snapshot, content: Option<Vec<u8>>, chunk: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut sizes = Vec::new();
+        let total = encode_snapshot_chunks(snapshot, content, chunk, &mut |piece: &[u8]| {
+            sizes.push(piece.len());
+            out.extend_from_slice(piece);
+        })
+        .unwrap();
+        assert_eq!(total, out.len() as u64);
+        assert!(sizes.iter().all(|n| *n >= 1 && *n <= chunk), "{sizes:?}");
+        out
+    }
+
+    #[test]
+    fn the_chunks_are_the_bytes_of_the_whole_file() {
+        let mut with_full = snapshot();
+        with_full.full_graph = with_full
+            .source_graph
+            .as_deref()
+            .map(|g| Arc::new(SourceGraph::from_graph(g.clone())));
+        let content = br#"{"ok":true,"nodes":{"a":{"p":1}}}"#.to_vec();
+        for (s, c) in [
+            (snapshot(), None),
+            (snapshot(), Some(content.clone())),
+            (with_full, Some(content)),
+        ] {
+            let whole = encode_snapshot(&s, c.as_deref()).unwrap();
+            for chunk in [1, 7, 64, 1000, 1 << 20] {
+                assert_eq!(
+                    written_in_chunks(&s, c.clone(), chunk),
+                    whole,
+                    "chunk {chunk}"
+                );
+            }
+            // A writer that owns its snapshot (what a host keeps between two calls) writes the same.
+            let mut writer = RecordWriter::new(s.clone(), c.clone()).unwrap();
+            assert_eq!(writer.size(), whole.len() as u64);
+            let mut out = Vec::new();
+            while let Some(piece) = writer.next_chunk(33) {
+                out.extend_from_slice(&piece);
+            }
+            assert_eq!(out, whole);
+            assert!(writer.next_chunk(33).is_none());
+        }
+    }
+
+    #[test]
+    fn a_reader_fed_in_pieces_reads_what_the_whole_file_reads() {
+        let content = br#"{"ok":true}"#.to_vec();
+        let mut with_full = snapshot();
+        with_full.full_graph = with_full
+            .source_graph
+            .as_deref()
+            .map(|g| Arc::new(SourceGraph::from_graph(g.clone())));
+        for (s, c) in [(snapshot(), None), (with_full, Some(content))] {
+            let bytes = encode_snapshot(&s, c.as_deref()).unwrap();
+            let whole = decode_snapshot(&bytes, &DecodeLimits::default()).unwrap();
+            for step in [1, 3, 8, 64, 100, bytes.len()] {
+                let streamed = feed_all(&bytes, step).unwrap();
+                assert_eq!(
+                    serde_json::to_string(&streamed.snapshot).unwrap(),
+                    serde_json::to_string(&whole.snapshot).unwrap(),
+                    "step {step}"
+                );
+                assert_eq!(streamed.content, whole.content);
+                assert_eq!(
+                    streamed.snapshot.full_graph.is_some(),
+                    whole.snapshot.full_graph.is_some()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_string_table_of_many_pieces_is_written_and_read_in_pieces() {
+        // More strings than one piece of the string table holds (64 KiB), shared strings, and a source graph and a full graph of
+        // their own: the table is written again from the slots of first use, in the order of the whole writer.
+        let mut s = snapshot();
+        let nodes: Vec<String> = (0..6000)
+            .map(|i| {
+                format!(
+                    r#"{{"id":"node-{i:05}","kind":"k{}","label":"label of the node {i} {}","parentId":{}}}"#,
+                    i % 7,
+                    "x".repeat(i % 13),
+                    if i % 5 == 0 { "null".to_string() } else { format!(r#""node-{:05}""#, i - i % 5) }
+                )
+            })
+            .collect();
+        let edges: Vec<String> = (0..9000)
+            .map(|i| {
+                format!(
+                    r#"{{"id":"edge-{i:05}","kind":"c{}","source":"node-{:05}","target":"node-{:05}","weight":{i}}}"#,
+                    i % 3,
+                    i % 6000,
+                    (i * 7) % 6000
+                )
+            })
+            .collect();
+        let graph: Graph = serde_json::from_str(&format!(
+            r#"{{"nodes":[{}],"edges":[{}]}}"#,
+            nodes.join(","),
+            edges.join(",")
+        ))
+        .unwrap();
+        s.graph = graph.clone();
+        s.source_graph = Some(Arc::new(graph.clone()));
+        s.full_graph = Some(Arc::new(SourceGraph::from_graph(graph)));
+        let whole = encode_snapshot(&s, None).unwrap();
+        assert!(whole.len() > 3 * PIECE);
+        for chunk in [1000, PIECE - 1, PIECE, 3 * PIECE + 5] {
+            assert_eq!(written_in_chunks(&s, None, chunk), whole, "chunk {chunk}");
+        }
+        let streamed = feed_all(&whole, 4099).unwrap();
+        let read = decode_snapshot(&whole, &DecodeLimits::default()).unwrap();
+        assert_eq!(
+            serde_json::to_string(&streamed.snapshot).unwrap(),
+            serde_json::to_string(&read.snapshot).unwrap()
+        );
+        assert_eq!(streamed.snapshot.graph.nodes.len(), 6000);
+    }
+
+    #[test]
+    fn a_reader_knows_what_the_file_claims_once_the_table_is_in() {
+        let bytes = encode_snapshot(&snapshot(), None).unwrap();
+        let mut reader = SnapshotReader::new(DecodeLimits::default());
+        reader.feed(&bytes[..63]).unwrap();
+        assert!(reader.claimed().is_none());
+        let at = HEADER as usize + 40 * rd32(&bytes, 28) as usize;
+        reader.feed(&bytes[63..at]).unwrap();
+        assert_eq!(
+            reader.claimed(),
+            Some(claimed(&bytes, &DecodeLimits::default()).unwrap())
+        );
+    }
+
+    #[test]
+    fn a_reader_refuses_what_the_whole_file_reader_refuses() {
+        let bytes = encode_snapshot(&snapshot(), None).unwrap();
+        let name = |r: Result<Decoded, BinaryError>| r.err().map(|e| e.kind.name());
+        // Cut short, and extended.
+        for cut in [10, 64, 100, bytes.len() - 1] {
+            assert_eq!(
+                name(feed_all(&bytes[..cut], 5)),
+                Some("badBinary"),
+                "cut {cut}"
+            );
+        }
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert_eq!(name(feed_all(&longer, 5)), Some("badBinary"));
+        // A flipped bit anywhere is a checksum or structure error, never a snapshot.
+        for at in (0..bytes.len()).step_by(7) {
+            let mut damaged = bytes.clone();
+            damaged[at] ^= 0x10;
+            let whole = decode_snapshot(&damaged, &DecodeLimits::default());
+            let streamed = feed_all(&damaged, 11);
+            assert_eq!(whole.is_err(), streamed.is_err(), "byte {at}");
+            if let (Err(a), Err(b)) = (whole, streamed) {
+                assert_eq!(a.kind, b.kind, "byte {at}");
+            }
+        }
+        // The size limit applies to the declared total, before the body is read.
+        let mut small = SnapshotReader::new(DecodeLimits {
+            max_bytes: 100,
+            verify_crc: true,
+        });
+        assert_eq!(
+            small.feed(&bytes[..64]).unwrap_err().kind.name(),
+            "tooLarge"
+        );
+    }
+
+    #[test]
+    fn a_reader_refuses_another_engine_before_the_rest_of_the_file_is_in() {
+        let mut other = snapshot();
+        other.engine_version = "0.0.1".into();
+        let bytes = encode_snapshot(&other, None).unwrap();
+        let mut reader = SnapshotReader::new(DecodeLimits::default());
+        let mut refused_at = None;
+        for (i, piece) in bytes.chunks(16).enumerate() {
+            if let Err(e) = reader.feed(piece) {
+                assert_eq!(e.kind.name(), "engineMismatch");
+                refused_at = Some(i * 16);
+                break;
+            }
+        }
+        assert!(refused_at.is_some_and(|at| at < bytes.len() / 2 + 200));
+        // The refused reader stays refused.
+        assert!(reader.feed(&bytes[..1]).is_err());
+    }
+
+    #[test]
+    fn crc32c_by_pieces_is_the_crc_of_the_whole() {
+        let data: Vec<u8> = (0..200u8).collect();
+        for step in [1, 3, 8, 13, 200] {
+            let mut crc = Crc32c::new();
+            for piece in data.chunks(step) {
+                crc.update(piece);
+            }
+            assert_eq!(crc.finish(), crc32c(&data));
+        }
     }
 
     #[test]
@@ -1623,5 +2552,93 @@ mod tests {
             }
             assert_eq!(crc32c(&data[..n]), !c);
         }
+    }
+
+    fn lens_state() -> LensSections {
+        let places = vec![
+            OverviewPlaces {
+                lens: "b".into(),
+                ids: vec!["a".into(), "g0".into(), "ü".into()],
+                x: vec![-0.0, 1.0 / 3.0, 5.5],
+                y: vec![f64::MIN_POSITIVE, 2.5, 0.1],
+                r: vec![1.0, 7.0, 2.0],
+                parent: vec![1, -1, 1],
+            },
+            OverviewPlaces {
+                lens: "a".into(),
+                ids: vec!["b".into(), "a".into()],
+                x: vec![0.1, 0.2],
+                y: vec![0.2, 0.3],
+                r: vec![0.3, 0.4],
+                parent: vec![],
+            },
+        ];
+        LensSections {
+            lenses: Some(br#"{"a":{"groups":{}}}"#.to_vec()),
+            overviews: OverviewSet::from_places(&places).unwrap(),
+        }
+    }
+
+    #[test]
+    fn lens_sections_are_optional_and_absent_they_change_no_byte() {
+        let s = snapshot();
+        let plain = encode_snapshot(&s, None).unwrap();
+        assert_eq!(
+            plain,
+            encode_snapshot_with(&s, None, LensSections::default()).unwrap()
+        );
+        let with = encode_snapshot_with(&s, None, lens_state()).unwrap();
+        let back = decode_snapshot(&with, &DecodeLimits::default()).unwrap();
+        assert_eq!(back.lenses, lens_state().lenses);
+        // Raw f64: every bit comes back, -0.0 included; the overviews come in the order of the lens names.
+        assert_eq!(back.overviews, lens_state().overviews);
+        let names: Vec<&str> = back.overviews.iter().map(|o| o.lens()).collect();
+        assert_eq!(names, ["a", "b"]);
+        let b = back.overviews.get("b").unwrap();
+        assert!(b.x()[0].is_sign_negative());
+        assert_eq!((b.id(2), b.parent(0), b.parent(1)), ("ü", Some(1), None));
+        let sections = open(&with, &DecodeLimits::default(), KIND_SNAPSHOT).unwrap();
+        for tag in [LENS, OVWP] {
+            let s = sections.iter().find(|s| s.tag == tag).unwrap();
+            assert_eq!(s.sflags & REQUIRED, 0, "an older reader may ignore it");
+        }
+        let none = decode_snapshot(&plain, &DecodeLimits::default()).unwrap();
+        assert!(none.lenses.is_none() && none.overviews.is_empty());
+        // The byte cap sees the lens state: the claim of the file counts both sections.
+        let claim = claimed(&with, &DecodeLimits::default()).unwrap();
+        let before = claimed(&plain, &DecodeLimits::default()).unwrap();
+        assert!(claim.json_bytes > before.json_bytes + 19);
+    }
+
+    /// The same file whichever way it is written, and read: whole, in chunks, fed in pieces (#910 with #911).
+    #[test]
+    fn the_lens_state_streams_and_the_streamed_file_is_the_buffered_one() {
+        let s = snapshot();
+        let whole = encode_snapshot_with(&s, None, lens_state()).unwrap();
+        for chunk in [1usize, 7, 64, 4096, 1 << 20] {
+            let mut writer = RecordWriter::with_lens(&s, None, lens_state()).unwrap();
+            assert_eq!(writer.size(), whole.len() as u64);
+            let mut out = Vec::new();
+            let mut piece = Vec::new();
+            while writer.fill(&mut piece, chunk) {
+                out.extend_from_slice(&piece);
+            }
+            assert_eq!(out, whole, "chunk {chunk}");
+        }
+        for step in [1usize, 5, 100, whole.len()] {
+            let mut reader = SnapshotReader::new(DecodeLimits::default());
+            for piece in whole.chunks(step) {
+                reader.feed(piece).unwrap();
+            }
+            let streamed = reader.finish().unwrap();
+            assert_eq!(streamed.lenses, lens_state().lenses, "step {step}");
+            assert_eq!(streamed.overviews, lens_state().overviews, "step {step}");
+        }
+        // Another record holds the same strings in another order in its `STRS`: the lens state does not depend on it.
+        let mut other = snapshot();
+        other.graph.nodes.reverse();
+        let a = encode_snapshot_with(&other, None, lens_state()).unwrap();
+        let back = decode_snapshot(&a, &DecodeLimits::default()).unwrap();
+        assert_eq!(back.overviews, lens_state().overviews);
     }
 }

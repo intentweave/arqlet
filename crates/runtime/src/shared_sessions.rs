@@ -1242,6 +1242,56 @@ impl SharedSessionStore {
         }
     }
 
+    /// Provisional (#911): `EngineSession::export_stream` on session `id`: the answer of `export` with `format: "binary"` and the
+    /// writer that gives the file in chunks (none when the request was refused). The writer owns its snapshot.
+    pub fn export_stream(
+        &self,
+        id: u64,
+        request: &str,
+    ) -> (String, Option<crate::engine_session::RecordWriter>) {
+        match self.exclusive_with(id, false, |session| session.export_stream(request)) {
+            Ok(((answer, writer), dropped, reported)) => {
+                let answer = match dropped {
+                    0 => answer,
+                    n => with_field(answer, "evictedSessions", n),
+                };
+                (with_revisions(answer, &reported), writer)
+            }
+            Err(missing) => (missing.answer(), None),
+        }
+    }
+
+    /// Provisional (#911): `EngineSession::record_loader` for session `id`, which knows the session's byte cap as it is now;
+    /// `None` for a session that is not open.
+    pub fn record_loader(
+        &self,
+        id: u64,
+        request: &str,
+    ) -> Option<crate::engine_session::RecordLoader> {
+        self.exclusive_with(id, false, |session| session.record_loader(request))
+            .ok()
+            .map(|(loader, _, _)| loader)
+    }
+
+    /// Provisional (#911): `EngineSession::run_loaded` on session `id`: the `load` of a snapshot that a `RecordLoader` read.
+    pub fn run_loaded(
+        &self,
+        id: u64,
+        request: &str,
+        decoded: arqlet_model::binary::Decoded,
+    ) -> String {
+        match self.exclusive_with(id, true, |session| session.run_loaded(request, decoded)) {
+            Ok((answer, dropped, reported)) => {
+                let answer = match dropped {
+                    0 => answer,
+                    n => with_field(answer, "evictedSessions", n),
+                };
+                with_revisions(answer, &reported)
+            }
+            Err(missing) => missing.answer(),
+        }
+    }
+
     /// Drops the least recently used idle sessions other than `current` while the store weighs more than its limit;
     /// answers how many were dropped.
     fn keep_within_limit(&self, book: &mut Book, current: u64) -> usize {

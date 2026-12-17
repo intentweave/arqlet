@@ -675,6 +675,30 @@ Provisional, like stage 1; everything below can change in a later minor without 
   snapshot).
 - **Measured:** `benchmarks/results/binary-graph-20261213.md`.
 
+## Built: the snapshot file in chunks (#911, 2026-12-17)
+
+Provisional. **The format is unchanged**: the concatenation of the chunks is, byte for byte, the file of `encode_snapshot`.
+
+- **Writing.** The header and the table come first and need the length and checksum of every section, so a first pass makes them:
+  the columns and the small JSON sections are kept (they are the numbers of the nodes and edges), the string table (`STRS`) and the
+  layout state (`LAYR`) are measured and checksummed without being kept. The second pass gives the bytes: the string table is written
+  again from the snapshot, in the order of the first use of each string (the writer keeps 8 bytes per string, the place of its first use,
+  not the strings), and the layout state is serialized again. What is held at once beside the snapshot: the kept sections, the places
+  of the strings, and the layout state as text while it is written. `RecordWriter` owns its snapshot (`S = Snapshot`) or borrows it
+  (`S = &Snapshot`); the session's writer owns a copy of the snapshot as it was (the graphs are shared, not copied), so the session may
+  change while the chunks are taken.
+- **Reading.** `SnapshotReader` takes the file in pieces. It checks the header (the size limit of the request, kind, flags) when it has
+  64 bytes, the table when it has the table (`claimed()` then gives what the file claims: the byte cap of the session is checked then,
+  before the body), and each section as it is complete (its checksum, then it is read into the snapshot and let go). It keeps the
+  string table while graphs follow and the section being read. It reads the file in the order of every writer of this crate (`META`
+  and `STRS` first, the sections of one graph together) and refuses another order as `badBinary`; `decode_snapshot` reads any order.
+  The engine version is checked as soon as `META` and `STRS` are in. Errors are those of the whole-file reader (the tests compare).
+- **Hosts.** `EngineSession::export_stream`, `record_loader`, `run_loaded`; WASM `lw_record_*` (a chunk each call through linear
+  memory, at most 1 MiB copied in at a time); the Node addon's `recordExport*` and `recordImport*` (a `Buffer` per chunk, made on the
+  pool's thread when asked for); `exportChunks` and `loadChunks` of the session handle in `@arqlet/engine-client` and `@arqlet/node`.
+- **Not streamed:** graph files (kind 1), the stateless `dispatch`, the recovery base of a session, the framed modes of
+  `layout-command` and `server.py`. **Measured:** `benchmarks/results/record-stream-911-20261217.md`.
+
 ## Not decided here
 
 The storage engine of a host, the compression of files by hosts, the Arrow bridge for results, the interning of ids (the change of
@@ -962,13 +986,19 @@ Provisional. A snapshot file (kind 2) may carry two more optional sections, writ
 
 - `LENS`: one JSON object, lens name to definition (as `setLenses` takes it), checked by the writer with the rules of an overview's lens.
 - `OVWP`: binary columns, the places of each lens's overview as the columns of an `overview` answer. `count` is the number of
-  overviews, in strictly ascending (bytewise) order of lens name. Per overview a 16-byte header of four `u32` (the lens name's index in
-  `STRS`, the number of places `n`, flags with bit 0 = a parent column, zero), then the columns, each padded to 8 bytes with zeros:
-  `ids` (`u32` indices into `STRS`: the node ids are the strings the graph sections already hold, only group names are added),
-  `x`, `y`, `r` (`f64`, little-endian, raw, finite), and `parent` (`i32`, index into `ids`, `-1` for none) when flagged. The reader
-  checks lengths against the bytes before allocating, every index against `STRS` and `n`, the order of the names, and the padding;
-  anything else is `badBinary`. They come back as `start.nodes` for the next revision, bit for bit (no rounding; `-0.0` stays);
-  views are not stored.
+  overviews, in strictly ascending (bytewise) order of lens name. The section has a string block of its own, laid out as `STRS` is
+  (a header of two `u32`: the number of strings and zero; the end offsets, padded to 8; the text, padded to 8), because the record's
+  `STRS` is regenerated from the snapshot by the streaming writer (#911) and holds no group or lens names: the bytes of the section
+  are then the same whether the file is written whole or in chunks. Per overview a 16-byte header of four `u32` (the lens name's
+  index in the block, the number of places `n`, flags with bit 0 = a parent column, zero), then the columns, each padded to 8 bytes
+  with zeros: `ids` (`u32` indices into the block, so a node id that three lenses place is held once), `x`, `y`, `r` (`f64`,
+  little-endian, raw, finite), and `parent` (`i32`, index into `ids`, `-1` for none) when flagged. The reader checks lengths against
+  the bytes before allocating, every index against the block and `n`, the order of the names, the padding, and that no place is its
+  own ancestor (a cycle of parents, or a parent that is the place itself, is `badBinary`; the writer refuses it too). It keeps the
+  places as the indices and the block, not a string per place, and the section counts in the claim a file makes for the byte cap
+  (`claimed`). They come back as `start.nodes` for the next revision, bit for bit (no rounding; `-0.0` stays); views are not stored.
+  Ids that the graph no longer has (a record of an earlier revision and a delta) are not an error: `start` carries them and the
+  overview ignores them and lists them in `continuation.ignored`.
 - `LENS` stays one JSON object (name to definition, as `setLenses` takes it): a definition is the host's own contract and may hold
   any value the lens grammar allows. Parent rows of a lens (#908) are not in this engine yet; when they are, they take the same
   index columns (ids as `STRS` indices, parents as `i32`) in a section of their own, and `LENS` keeps the rest.

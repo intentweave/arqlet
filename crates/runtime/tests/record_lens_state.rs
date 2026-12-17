@@ -272,6 +272,103 @@ fn refusals_are_named() {
     assert!(refused["error"].as_str().unwrap().contains("format binary"));
 }
 
+#[test]
+fn the_streamed_record_is_the_buffered_record_and_loads_in_pieces() {
+    let overviews = overviews();
+    let extra = json!({"lenses": lenses(), "overviews": overviews, "content": true});
+    let (buffered, _) = with_state();
+    let mut writer = EngineSession::new();
+    writer.run_value(&json!({"op": "import", "graph": graph(), "limit": 1000, "scene": false}));
+    let mut request = json!({"op": "export", "format": "binary"});
+    for (k, v) in extra.as_object().unwrap() {
+        request[k] = v.clone();
+    }
+    let whole = {
+        let (_, bytes) = writer.run_framed(&request.to_string(), &[]);
+        bytes.expect("the file")
+    };
+    for size in [1usize, 97, 4096, whole.len()] {
+        let (answer, stream) = writer.export_stream(&request.to_string());
+        assert_eq!(parse(&answer)["ok"], true, "{answer}");
+        let mut stream = stream.expect("a writer");
+        assert_eq!(stream.size(), whole.len() as u64);
+        let mut out = Vec::new();
+        while let Some(chunk) = stream.next_chunk(size) {
+            out.extend_from_slice(&chunk);
+        }
+        assert_eq!(out, whole, "chunk {size}");
+    }
+    // Without `content` the state is the same bytes as the first record (the file differs by the payload only).
+    assert!(whole.len() > buffered.len());
+    // A loader fed in pieces restores the same state as the file in one piece.
+    let load = json!({"op": "load", "bytes": true, "scene": false});
+    for size in [1usize, 333, buffered.len()] {
+        let mut s = EngineSession::new();
+        let mut loader = s.record_loader(&load.to_string());
+        for piece in buffered.chunks(size) {
+            loader.feed(piece).unwrap();
+        }
+        let decoded = loader.finish().unwrap();
+        let answer = parse(&s.run_loaded(&load.to_string(), decoded));
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(
+            answer["lensState"],
+            json!({"lenses": ["mod4", "mod7"], "overviews": counts(&overviews)})
+        );
+        for lens in ["mod4", "mod7"] {
+            let start = s.run_value(&json!({"op": "lensState", "lens": lens}));
+            assert_eq!(start["start"], start_of(&overviews[lens]), "{lens}");
+        }
+    }
+}
+
+#[test]
+fn a_cyclic_parent_in_a_file_is_a_bad_binary_and_a_writer_refuses_it() {
+    let places = json!({"a": {"ids": ["n0", "n1"], "x": [0, 1], "y": [0, 1], "r": [1, 1], "parent": [1, 0]}});
+    let refused = export(json!({"overviews": places})).expect_err("refused");
+    assert!(
+        refused["error"].to_string().contains("ancestor"),
+        "{refused}"
+    );
+    let own = json!({"a": {"ids": ["n0"], "x": [0], "y": [0], "r": [1], "parent": [0]}});
+    assert!(export(json!({"overviews": own})).is_err());
+}
+
+/// Stale state: a record written for a graph holds places for ids that the graph no longer has (the record of N-1 and a delta,
+/// or a source edited since): those ids are ignored, and the overview says so under `continuation.ignored`.
+#[test]
+fn places_of_ids_the_graph_no_longer_has_are_ignored_and_reported() {
+    let mut o = overviews();
+    let mod4 = o["mod4"].as_object_mut().unwrap();
+    for (k, v) in [
+        ("ids", json!("gone")),
+        ("x", json!(1.5)),
+        ("y", json!(2.5)),
+        ("r", json!(3.5)),
+    ] {
+        mod4[k].as_array_mut().unwrap().push(v);
+    }
+    mod4["parent"].as_array_mut().unwrap().push(Value::Null);
+    let bytes = export(json!({"lenses": lenses(), "overviews": o})).expect("exported");
+    let store = SharedViewStore::default();
+    let opened = parse(&store.open_source_record(&json!({"bytes": true}).to_string(), &bytes));
+    let source = opened["source"].as_u64().unwrap();
+    let start = parse(&store.source_run(source, r#"{"op":"lensPlaces","lens":"mod4"}"#));
+    assert!(start["start"]["nodes"].get("gone").is_some());
+    let view = parse(&store.open_view(source, &json!({"lens": "mod4"}).to_string()));
+    let next = parse(
+        &store.view_run(
+            view["view"].as_u64().unwrap(),
+            &json!({"op": "overview", "options": {"communities": 0}, "start": start["start"]})
+                .to_string(),
+        ),
+    );
+    assert_eq!(next["ok"], true, "{next}");
+    let c = &next["overview"]["continuation"];
+    assert_eq!(c["ignored"], json!(["gone"]), "{next}");
+    assert_eq!(c["anew"], 0);
+}
+
 /// Measurement (#910), run by hand under `/usr/bin/time -l`:
 /// `ARQLET_LENS_N=500000 cargo test --profile fast -p arqlet-runtime --test all record_lens_state::measure -- --ignored --nocapture`.
 /// N nodes and edges, three lenses with one entry per node, synthetic places (no layout is run: the engine stores and returns them).

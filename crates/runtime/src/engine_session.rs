@@ -207,6 +207,72 @@ struct Framed {
     /// The graph file an `import` with `bytes: true` reads (ADR 0046 stage 2), already decoded.
     graph: Option<arqlet_model::Graph>,
     out: Option<Vec<u8>>,
+    /// Set while `export_stream` runs: an `export` with `format: "binary"` makes a writer (`writer`) instead of the file (`out`).
+    stream: bool,
+    writer: Option<RecordWriter>,
+}
+
+/// Provisional (#911): what `EngineSession::export_stream` gives the file in: chunks, on demand.
+pub type RecordWriter = arqlet_model::binary::RecordWriter<Snapshot>;
+
+/// What an `export` made of the snapshot file: the bytes, or (`export_stream`) the writer that gives them in chunks.
+enum Record {
+    Bytes(Vec<u8>),
+    Stream(RecordWriter),
+}
+
+/// Provisional (#911): a snapshot file that is fed in chunks and read as it comes (`EngineSession::record_loader`), checked against
+/// the limits of the request and the byte cap of the session as soon as the file says what it holds (its header and table), before
+/// its body is read. A refusal is the answer text of the framed `load`.
+pub struct RecordLoader {
+    reader: arqlet_model::binary::SnapshotReader,
+    refused: Option<String>,
+    cap: Option<u64>,
+    held: u64,
+    checked: bool,
+}
+
+impl RecordLoader {
+    /// The next piece of the file, in order. An `Err` is final; the session that the loader came from is not changed by any piece.
+    pub fn feed(&mut self, piece: &[u8]) -> Result<(), String> {
+        if let Some(refusal) = &self.refused {
+            return Err(refusal.clone());
+        }
+        let result = self
+            .reader
+            .feed(piece)
+            .map_err(|e| crate::binary::refusal(&e).to_string());
+        let result = result.and_then(|()| {
+            if let (false, Some(claim), Some(cap)) = (self.checked, self.reader.claimed(), self.cap)
+            {
+                self.checked = true;
+                let bound = crate::binary::claimed_model(&claim);
+                if bound > cap && bound > self.held {
+                    return Err(crate::cap::refusal(bound, cap, self.held).to_string());
+                }
+            }
+            Ok(())
+        });
+        if let Err(refusal) = &result {
+            self.refused = Some(refusal.clone());
+        }
+        result
+    }
+
+    /// Makes the loader refuse every piece and the end with `refusal` (the answer text), as a host does for a stream it will not open.
+    pub fn refuse(&mut self, refusal: String) {
+        self.refused = Some(refusal);
+    }
+
+    /// The snapshot, once every piece has been fed; hand it to `EngineSession::run_loaded`.
+    pub fn finish(self) -> Result<arqlet_model::binary::Decoded, String> {
+        if let Some(refusal) = self.refused {
+            return Err(refusal);
+        }
+        self.reader
+            .finish()
+            .map_err(|e| crate::binary::refusal(&e).to_string())
+    }
 }
 
 /// What a capped request puts back when it is refused after it ran (#590): the parts it changes that are shared or cheap to hold.
@@ -1317,6 +1383,97 @@ impl EngineSession {
         Ok(request.to_value())
     }
 
+    /// Provisional (#911): `run_framed` of an `export` with `format: "binary"`, with the file as a writer that gives it in chunks
+    /// (`RecordWriter::next_chunk`) instead of one buffer. The answer is the one of the framed export, with `size` (the length of
+    /// the file) added; the writer holds its own copy of the snapshot as it was (the view's size: the graphs are shared, not
+    /// copied), so the session may change while the chunks are taken. No writer: the request was refused or is not an export of
+    /// the snapshot file (`graph` files are not streamed).
+    pub fn export_stream(&mut self, request: &str) -> (String, Option<RecordWriter>) {
+        let head: Value = serde_json::from_str(request).unwrap_or(Value::Null);
+        if head["op"] != "export" || head["format"] != "binary" || head.get("graph").is_some() {
+            return (
+                json!({"ok": false, "error": "badRequest",
+                    "reason": "a streamed export is the snapshot file: `op` export, `format` binary, not with `graph`"})
+                .to_string(),
+                None,
+            );
+        }
+        self.framed.active = true;
+        self.framed.stream = true;
+        let answer = self.run(request);
+        self.framed.active = false;
+        self.framed.stream = false;
+        self.framed.out = None;
+        (answer, self.framed.writer.take())
+    }
+
+    /// Provisional (#911): the reader of a snapshot file for `{"op": "load", "bytes": true}` that is fed in chunks. It knows the
+    /// request's `maxFileBytes` and `verifyCrc` and the byte cap of the session as they are now. Another request gives a loader
+    /// that refuses (`badRequest`).
+    pub fn record_loader(&self, request: &str) -> RecordLoader {
+        let head: Value = serde_json::from_str(request).unwrap_or(Value::Null);
+        let refused = if head["op"] == "load" && head["bytes"] == true {
+            None
+        } else {
+            Some(
+                json!({"ok": false, "error": "badRequest",
+                    "reason": "a streamed record is read by {\"op\": \"load\", \"bytes\": true}"})
+                .to_string(),
+            )
+        };
+        let (limits, refused) = match Self::decode_limits(&head) {
+            Ok(limits) => (limits, refused),
+            Err(refusal) => (
+                arqlet_model::binary::DecodeLimits::default(),
+                Some(refusal.to_string()),
+            ),
+        };
+        // Without a cap of the session, a 32-bit build (WASM) still refuses a file whose counts claim more than its memory can hold.
+        let default_cap = cfg!(target_pointer_width = "32").then_some(1u64 << 31);
+        RecordLoader {
+            reader: arqlet_model::binary::SnapshotReader::new(limits),
+            refused,
+            cap: self.max_bytes.or(default_cap),
+            held: self.model_total(),
+            checked: false,
+        }
+    }
+
+    /// Provisional (#911): the `load` of a snapshot that a `RecordLoader` read; the answer is the one of the framed load.
+    pub fn run_loaded(&mut self, request: &str, decoded: arqlet_model::binary::Decoded) -> String {
+        let head: Value = serde_json::from_str(request).unwrap_or(Value::Null);
+        if !(head["op"] == "load" && head["bytes"] == true) {
+            return json!({"ok": false, "error": "badRequest",
+                "reason": "a streamed record is read by {\"op\": \"load\", \"bytes\": true}"})
+            .to_string();
+        }
+        self.framed.decoded = Some(decoded);
+        self.framed.active = true;
+        let answer = self.run(request);
+        self.framed.active = false;
+        self.framed.decoded = None;
+        answer
+    }
+
+    /// The limits a framed read takes from its request: `maxFileBytes` and `verifyCrc`.
+    fn decode_limits(head: &Value) -> Result<arqlet_model::binary::DecodeLimits, Value> {
+        let mut limits = arqlet_model::binary::DecodeLimits::default();
+        let bad = |reason: &str| json!({"ok": false, "error": "badRequest", "reason": reason});
+        match head.get("maxFileBytes") {
+            None => {}
+            Some(m) => match m.as_u64() {
+                Some(max) => limits.max_bytes = limits.max_bytes.min(max),
+                None => return Err(bad("maxFileBytes must be a whole number of bytes")),
+            },
+        }
+        match head.get("verifyCrc") {
+            None => {}
+            Some(Value::Bool(b)) => limits.verify_crc = *b,
+            Some(_) => return Err(bad("verifyCrc must be true or false")),
+        }
+        Ok(limits)
+    }
+
     /// The file of a framed `load` (a snapshot) or `import` (a graph), checked and decoded; `tooLarge` before the first column is
     /// decoded when the file's own counts (a lower bound) already pass the session's cap (ADR 0046, section 5, step 2).
     fn read_file<T>(
@@ -1333,20 +1490,7 @@ impl EngineSession {
             &arqlet_model::binary::DecodeLimits,
         ) -> Result<T, arqlet_model::binary::BinaryError>,
     ) -> Result<T, Value> {
-        let mut limits = arqlet_model::binary::DecodeLimits::default();
-        let bad = |reason: &str| json!({"ok": false, "error": "badRequest", "reason": reason});
-        match head.get("maxFileBytes") {
-            None => {}
-            Some(m) => match m.as_u64() {
-                Some(max) => limits.max_bytes = limits.max_bytes.min(max),
-                None => return Err(bad("maxFileBytes must be a whole number of bytes")),
-            },
-        }
-        match head.get("verifyCrc") {
-            None => {}
-            Some(Value::Bool(b)) => limits.verify_crc = *b,
-            Some(_) => return Err(bad("verifyCrc must be true or false")),
-        }
+        let limits = Self::decode_limits(head)?;
         // Without a cap of the session, a 32-bit build (WASM) still refuses a file whose counts claim more than its memory can hold.
         let default_cap = cfg!(target_pointer_width = "32").then_some(1u64 << 31);
         if let Some(cap) = self.max_bytes.or(default_cap) {
@@ -6080,9 +6224,11 @@ impl EngineSession {
                 self.lay_out_pending()?;
             }
         }
-        let (mut answer, bytes) = self.export_parts(v)?;
-        if bytes.is_some() {
-            self.framed.out = bytes;
+        let (mut answer, record) = self.export_parts(v)?;
+        match record {
+            Some(Record::Bytes(bytes)) => self.framed.out = Some(bytes),
+            Some(Record::Stream(writer)) => self.framed.writer = Some(writer),
+            None => {}
         }
         // A layout made here is said, as for the reads that make one (`answer`).
         if let (true, Some(map), Ok(s)) = (laid, answer.as_object_mut(), self.current()) {
@@ -6099,7 +6245,7 @@ impl EngineSession {
     /// definitions as they were stored, the overviews as the counts of their places); with `lens`, `start`: the places of that
     /// lens as `start` takes them. A session loaded from a record without them, or from none, answers empty.
     fn lens_state_answer(&self, v: &Value) -> Value {
-        let (lenses, overviews) = (self.record_lens.0.as_deref(), &self.record_lens.1[..]);
+        let (lenses, overviews) = (self.record_lens.0.as_deref(), &self.record_lens.1);
         let mut answer = json!({"ok": true});
         if let Some(lens) = v.get("lens").and_then(Value::as_str) {
             return match crate::lens_state::start_text(overviews, lens)
@@ -6131,7 +6277,7 @@ impl EngineSession {
     /// `export` without touching the session: the answer, and the snapshot file when `format` is `binary` (provisional, ADR 0046
     /// stage 1: the snapshot as a file, which goes beside the answer; `content: true` adds the session's content, `PAYL`, the
     /// answer of `content` with the marks). The decisions of `omitSource` are the same for both forms.
-    fn export_parts(&self, v: &Value) -> Result<(Value, Option<Vec<u8>>), String> {
+    fn export_parts(&self, v: &Value) -> Result<(Value, Option<Record>), String> {
         let binary = v["format"].as_str() == Some("binary");
         if binary && !self.framed.active {
             return Err(
@@ -6155,7 +6301,10 @@ impl EngineSession {
             let graph: arqlet_model::Graph =
                 serde_json::from_value(Value::Object(given.clone())).map_err(|e| e.to_string())?;
             return Ok(match arqlet_model::binary::encode_graph(&graph) {
-                Ok(bytes) => (json!({"ok": true, "bytes": true}), Some(bytes)),
+                Ok(bytes) => (
+                    json!({"ok": true, "bytes": true}),
+                    Some(Record::Bytes(bytes)),
+                ),
                 Err(e) => (crate::binary::refusal(&e), None),
             });
         }
@@ -6207,7 +6356,10 @@ impl EngineSession {
                 arqlet_model::GraphRef::Chunked(g) => arqlet_model::binary::encode_source_graph(g),
             };
             return Ok(match written {
-                Ok(bytes) => (json!({"ok": true, "bytes": true}), Some(bytes)),
+                Ok(bytes) => (
+                    json!({"ok": true, "bytes": true}),
+                    Some(Record::Bytes(bytes)),
+                ),
                 Err(e) => (crate::binary::refusal(&e), None),
             });
         }
@@ -6262,15 +6414,24 @@ impl EngineSession {
         }
         let content = (v["content"].as_bool() == Some(true))
             .then(|| self.content_answer(true).to_string().into_bytes());
-        let (lenses, overviews) = crate::lens_state::from_request(v)?;
-        let sections = arqlet_model::binary::LensSections {
-            lenses: lenses.as_deref(),
-            overviews: &overviews,
-        };
-        match arqlet_model::binary::encode_snapshot_with(snapshot, content.as_deref(), &sections) {
+        let lens = crate::lens_state::from_request(v)?;
+        if self.framed.stream {
+            return Ok(
+                match arqlet_model::binary::RecordWriter::with_lens(snapshot.clone(), content, lens)
+                {
+                    Ok(writer) => {
+                        answer["bytes"] = json!(true);
+                        answer["size"] = json!(writer.size());
+                        (answer, Some(Record::Stream(writer)))
+                    }
+                    Err(e) => (crate::binary::refusal(&e), None),
+                },
+            );
+        }
+        match arqlet_model::binary::encode_snapshot_with(snapshot, content.as_deref(), lens) {
             Ok(bytes) => {
                 answer["bytes"] = json!(true);
-                Ok((answer, Some(bytes)))
+                Ok((answer, Some(Record::Bytes(bytes))))
             }
             Err(e) => Ok((crate::binary::refusal(&e), None)),
         }

@@ -331,7 +331,7 @@ pub struct Source {
     /// Provisional (#430): the named lenses of the data set (canonical definitions), which `openView({lens})` opens views on.
     lenses: std::collections::BTreeMap<String, Arc<LensDef>>,
     /// Provisional (#910): the places of each lens's overview (the text of a record's `OVWP`), as `lensPlaces` gives them back.
-    places: Vec<arqlet_model::binary::OverviewPlaces>,
+    places: arqlet_model::binary::OverviewSet,
     /// Provisional (#430): the digest of the graph the source was opened with, the name of its lineage across revisions.
     origin: String,
     /// The digest of the whole graph and the `graph_version` it was made for.
@@ -455,7 +455,7 @@ impl Source {
             staging_keep_nodes: STAGING_KEEP_NODES,
             selections: Default::default(),
             lenses: Default::default(),
-            places: Vec::new(),
+            places: Default::default(),
             origin: String::new(),
             digest: Default::default(),
             derived: Default::default(),
@@ -488,12 +488,13 @@ impl Source {
     /// revision. The places are those of the record, whatever the source's revision is now.
     pub(crate) fn lens_places(&self, request: &str) -> String {
         let lens = crate::protocol::peek_field(request, "lens");
-        let answered = match (&self.places[..], lens.as_ref().and_then(Value::as_str)) {
-            ([], _) => Err("The source was not opened from a record with overviews".to_string()),
-            (places, None) => Ok(json!({"ok": true,
+        let places = &self.places;
+        let answered = match (places.is_empty(), lens.as_ref().and_then(Value::as_str)) {
+            (true, _) => Err("The source was not opened from a record with overviews".to_string()),
+            (false, None) => Ok(json!({"ok": true,
                 "overviews": crate::lens_state::summary(None, places)["overviews"]})
             .to_string()),
-            (places, Some(lens)) => crate::lens_state::start_text(places, lens)
+            (false, Some(lens)) => crate::lens_state::start_text(places, lens)
                 .map(|start| format!("{{\"ok\":true,\"lens\":{},\"start\":{start}}}", json!(lens))),
         };
         answered.unwrap_or_else(|error| json!({"ok": false, "error": error}).to_string())
