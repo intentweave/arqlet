@@ -1,8 +1,8 @@
-//! Provisional (#932): a Rust host that installs the clock, the byte cap and the cancel flag through `arqlet::runtime::host`
+//! Provisional (#932): a Rust host that installs the clock, the byte cap and the cancel flag through `arqlet::host`
 //! gets the answers the cases in `examples/fixtures/host-parity.json` expect. `packages/node/host-parity.test.mjs` runs the same
 //! file against `@arqlet/node`, so the two hosts answer alike.
-use arqlet::runtime::host;
-use arqlet::runtime::shared_sessions::{SharedSessionStore, Writes};
+use arqlet::host;
+use arqlet::shared_sessions::{SharedSessionStore, Writes};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
