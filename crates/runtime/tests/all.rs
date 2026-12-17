@@ -243,6 +243,8 @@ mod overview_digest;
 mod overview_fill;
 #[path = "overview_history.rs"]
 mod overview_history;
+#[path = "overview_from_record.rs"]
+mod overview_from_record;
 #[path = "overview_index.rs"]
 mod overview_index;
 #[path = "overview_index_carry.rs"]
