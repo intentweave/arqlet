@@ -56,32 +56,19 @@ fn refusal(head: &str, refused: &[(Reason, &str)]) -> String {
     format!("{head}: {}; per reason, {}", refused[0].1, parts.join("; "))
 }
 
-/// An import or a `configure` with rows: every row names a node of the whole graph, and a leaf of it. Nodes the view does not
-/// show are not looked at further (their rows wait).
-pub(crate) fn check_rows(whole: &Graph, rows: &BTreeSet<&str>) -> Result<(), String> {
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let ids: BTreeSet<&str> = whole.nodes.iter().map(|n| n.id.as_str()).collect();
+/// An import or a `configure` with rows: every row names a node of the whole graph. Nodes the view does not show are not looked
+/// at further (their rows wait); whether a node takes rows as a leaf is judged by the layout, on the graph it shows (a closed
+/// container is a leaf there).
+fn check_known(known: &dyn Fn(&str) -> bool, rows: &BTreeSet<&str>) -> Result<(), String> {
     let unknown: Vec<(Reason, &str)> = rows
         .iter()
-        .filter(|id| !ids.contains(*id))
+        .filter(|id| !known(id))
         .map(|id| (Reason::Unknown, *id))
         .collect();
-    if !unknown.is_empty() {
-        return Err(refusal("Rows name an unknown node", &unknown));
+    if unknown.is_empty() {
+        return Ok(());
     }
-    if let Some(parent) = whole
-        .nodes
-        .iter()
-        .filter_map(|n| n.parent_id.as_deref())
-        .find(|p| rows.contains(p))
-    {
-        return Err(format!(
-            "Rows belong to a leaf node, and {parent} has children"
-        ));
-    }
-    Ok(())
+    Err(refusal("Rows name an unknown node", &unknown))
 }
 
 /// `check_rows` for the rows of options.
@@ -89,8 +76,48 @@ pub(crate) fn check_option_rows(
     whole: &Graph,
     options: &arqlet_model::LayoutOptions,
 ) -> Result<(), String> {
+    if options.node_rows.is_empty() {
+        return Ok(());
+    }
+    let ids: BTreeSet<&str> = whole.nodes.iter().map(|n| n.id.as_str()).collect();
+    check_option_rows_in(&|id| ids.contains(id), options)
+}
+
+/// The ids of the whole graph of a snapshot, flat, chunked or compact.
+fn whole_ids(snapshot: &Snapshot) -> BTreeSet<String> {
+    if let Some(compact) = &snapshot.compact_whole {
+        let lists = compact.lists();
+        (0..lists.node_count()).map(|i| lists.node_id(i)).collect()
+    } else if let Some(full) = &snapshot.full_graph {
+        full.nodes().iter().map(|n| n.id.clone()).collect()
+    } else {
+        snapshot
+            .whole_graph()
+            .nodes
+            .iter()
+            .map(|n| n.id.clone())
+            .collect()
+    }
+}
+
+/// `check_option_rows` for the whole graph of a snapshot, in whatever form it is held.
+pub(crate) fn check_snapshot_rows(
+    snapshot: &Snapshot,
+    options: &arqlet_model::LayoutOptions,
+) -> Result<(), String> {
+    if options.node_rows.is_empty() {
+        return Ok(());
+    }
+    let ids = whole_ids(snapshot);
+    check_option_rows_in(&|id| ids.contains(id), options)
+}
+
+fn check_option_rows_in(
+    known: &dyn Fn(&str) -> bool,
+    options: &arqlet_model::LayoutOptions,
+) -> Result<(), String> {
     let rows: BTreeSet<&str> = options.node_rows.keys().map(String::as_str).collect();
-    check_rows(whole, &rows)?;
+    check_known(known, &rows)?;
     // The rows of a node that is not shown are looked at by the layout when it is; refuse a bad one now, with the call.
     for (node, list) in &options.node_rows {
         let mut seen = BTreeSet::new();
@@ -127,11 +154,14 @@ pub(crate) fn check_view_ids<'a>(
     if missing.is_empty() {
         return Ok(());
     }
+    let known = whole_ids(snapshot);
     let flat = snapshot.compact_whole.is_none() && !snapshot.chunked_pending();
     let refused: Vec<(Reason, &str)> = missing
         .iter()
         .map(|id| {
-            let reason = if flat {
+            let reason = if !known.contains(id.as_str()) {
+                Reason::Unknown
+            } else if flat {
                 reason(snapshot, id)
             } else {
                 Reason::NotShown
@@ -169,7 +199,13 @@ fn reason(snapshot: &Snapshot, id: &str) -> Reason {
         }
         at = nodes.get(p).and_then(|n| n.parent_id.as_deref());
     }
-    if snapshot.source_bounded.is_some() {
+    // A bounded view keeps its selection as the source graph: a node outside it was cut by the limit, one inside it was hidden
+    // by something else.
+    let selected = snapshot
+        .source_graph
+        .as_ref()
+        .is_some_and(|g| g.nodes.iter().any(|n| n.id == id));
+    if snapshot.source_bounded.is_some() && !selected {
         Reason::Limit
     } else if snapshot.options.level_of_detail.is_some() {
         Reason::LevelOfDetail

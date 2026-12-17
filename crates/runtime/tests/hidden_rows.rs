@@ -216,3 +216,101 @@ fn refused_ids_name_why_the_view_does_not_show_the_node() {
     let m = refuse(&mut s, "e1/f1");
     assert!(m.contains("filtered: 1 (e1/f1)"), "{m}");
 }
+
+/// Review of #936: the stateless operations that take options check the ids of rows too.
+#[test]
+fn component_and_container_operations_refuse_rows_of_unknown_nodes() {
+    let graph = json!({"nodes": [{"id": "a", "kind": "k", "label": "a"}, {"id": "b", "kind": "k", "label": "b"}],
+        "edges": [{"id": "e", "kind": "k", "source": "a", "target": "b"}]});
+    for op in ["componentRefine", "containerRefine"] {
+        let r = call(
+            json!({"op": op, "graph": graph, "options": {"nodeRows": {"nope": rows(&["r"])}}}),
+        );
+        assert_eq!(r["ok"], false, "{op}: {r}");
+        assert!(r["error"].as_str().unwrap().contains("nope"), "{op}: {r}");
+    }
+}
+
+fn file(id: &str, parent: Option<&str>) -> Value {
+    let mut n = json!({"id": id, "kind": "file", "label": id});
+    if let Some(p) = parent {
+        n["parentId"] = json!(p);
+    }
+    n
+}
+
+/// Review of #936: rows that wait for a hidden node are dropped with the node, so a node added again under its id does not
+/// get them back.
+#[test]
+fn rows_are_forgotten_when_their_node_leaves_the_graph() {
+    let again = |s: &mut EngineSession, remove: &[&str], add: Vec<Value>| {
+        op(
+            s,
+            json!({"op": "patch", "patch": {"removeNodes": remove, "nodes": [], "edges": []}}),
+        );
+        op(
+            s,
+            json!({"op": "patch", "patch": {"nodes": add, "edges": []}}),
+        );
+    };
+    // A removed leaf.
+    let mut s = session(100, json!({"nodeRows": leaf_rows()}));
+    again(&mut s, &["e0/f0"], vec![file("e0/f0", Some("e0"))]);
+    assert!(node(&scene_of(&mut s), "e0/f0").unwrap().0.is_empty());
+    // A node inside a removed container.
+    let mut s = session(100, json!({"nodeRows": leaf_rows()}));
+    again(
+        &mut s,
+        &["e0"],
+        vec![file("e0", None), file("e0/f0", Some("e0"))],
+    );
+    assert!(node(&scene_of(&mut s), "e0/f0").unwrap().0.is_empty());
+    // A collapsed child.
+    let mut s = session(100, json!({"nodeRows": leaf_rows()}));
+    op(&mut s, json!({"op": "toggle", "nodeId": "e0"}));
+    again(&mut s, &["e0/f0"], vec![file("e0/f0", Some("e0"))]);
+    op(&mut s, json!({"op": "toggle", "nodeId": "e0"}));
+    assert!(node(&scene_of(&mut s), "e0/f0").unwrap().0.is_empty());
+    // A filtered node.
+    let mut s = session(100, json!({"nodeRows": leaf_rows()}));
+    op(
+        &mut s,
+        json!({"op": "filter", "hide": {"nodes": ["e0/f0"], "compact": true}}),
+    );
+    again(&mut s, &["e0/f0"], vec![file("e0/f0", Some("e0"))]);
+    op(&mut s, json!({"op": "filter", "hide": {}}));
+    assert!(node(&scene_of(&mut s), "e0/f0").unwrap().0.is_empty());
+    // A node cut by the limit.
+    let mut s = session(3, json!({"nodeRows": leaf_rows()}));
+    again(&mut s, &["e1/f2"], vec![file("e1/f2", Some("e1"))]);
+    let exported = op(&mut s, json!({"op": "export"}));
+    assert!(
+        !exported.to_string().contains("\"q1\""),
+        "the rows of a removed cut node are kept"
+    );
+}
+
+/// Review of #936: a collapsed container is a leaf of the view and takes rows, as before.
+#[test]
+fn a_collapsed_container_takes_rows() {
+    let mut s = session(100, json!({"levelOfDetail": {"depth": 0}}));
+    let r =
+        s.run_value(&json!({"op": "configure", "options": {"nodeRows": {"e0": rows(&["c1"])}}}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(node(&scene_of(&mut s), "e0").unwrap().0, ["c1"]);
+}
+
+/// Review of #936: a node that levelOfDetail hides in a bounded view is not said to be cut by the limit.
+#[test]
+fn the_reason_is_the_one_that_applies() {
+    let mut s = session(5, json!({"levelOfDetail": {"depth": 0}}));
+    let shown = scene_of(&mut s);
+    let hidden = ["e0/f0", "e0/f1", "e1/f0", "e1/f1"]
+        .into_iter()
+        .find(|id| node(&shown, id).is_none())
+        .expect("a hidden node");
+    let r =
+        s.run_value(&json!({"op": "configure", "options": {"pins": {hidden: {"x": 1, "y": 1}}}}));
+    let m = r["error"].as_str().unwrap();
+    assert!(!m.contains("cut by limit"), "{m}");
+}
