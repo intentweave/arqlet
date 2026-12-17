@@ -202,3 +202,27 @@ for (const kind of ['native', 'wasm']) {
     await target.close();
   });
 }
+
+test('native: a session dropped for the byte limit leaves other sessions and its open stream alone; closing it frees the stream', {skip: skip || !native}, async () => {
+  const {NativeEngine} = nativeBinding();
+  const engine = new NativeEngine(1);
+  const open = async () => {
+    const id = engine.openSession();
+    const answer = JSON.parse(await engine.sessionRun(id, JSON.stringify({op: 'import', graph, limit: 500, scene: false})));
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    return id;
+  };
+  const a = await open();
+  const {handle} = await engine.recordExportOpen(a, JSON.stringify(exportRequest));
+  assert.ok(handle > 0);
+  // B runs: with a limit of 1 byte the store drops A (a drop is not a close: the stream is not touched).
+  const b = await open();
+  assert.equal(JSON.parse(await engine.sessionRun(a, '{"op":"export"}')).error, 'Unknown session');
+  assert.equal(JSON.parse(await engine.sessionRun(b, '{"op":"export"}')).ok, true);
+  assert.equal((await engine.recordExportNext(handle, 100)).length, 100);
+  // Closing the dropped session (as a recovery does) frees its stream and leaves B open.
+  assert.equal(engine.closeSession(a), false);
+  assert.equal(await engine.recordExportNext(handle, 100), null);
+  assert.equal(JSON.parse(await engine.sessionRun(b, '{"op":"export"}')).ok, true);
+  assert.equal(engine.closeSession(b), true);
+});
