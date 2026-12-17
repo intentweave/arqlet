@@ -127,7 +127,12 @@ fn make_room_on(
             .collect()
     };
     let (old_parent, parent) = (parent_of(&prev.graph), parent_of(graph));
-    if old_parent.keys().any(|id| !parent.contains_key(id)) {
+    // A rest (`+N more`) goes when its last child is shown; every other box of the drawing before stays.
+    let rest_gone = |id: &String| id.starts_with(crate::communities::REST_PREFIX);
+    if old_parent
+        .keys()
+        .any(|id| !parent.contains_key(id) && !rest_gone(id))
+    {
         return decline("a box of the drawing before is gone");
     }
     // The opened containers: leaves before, containers now. Every other new box lies under one of them.
@@ -143,28 +148,42 @@ fn make_room_on(
         }
     }
     roots.sort();
-    if roots.is_empty() {
+    // Provisional (#918): the containers that were open and gain children (`reveal` of a node in a container shown in part, the
+    // next page): their old children keep their places, the new ones are placed below them, the container grows.
+    let kids_of = |m: &BTreeMap<String, Option<String>>, id: &String| -> BTreeSet<String> {
+        m.iter()
+            .filter(|(_, p)| p.as_ref() == Some(id))
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    let mut grows: Vec<String> = Vec::new();
+    for id in old_parent.keys().filter(|id| parent.contains_key(*id)) {
+        if roots.contains(id) {
+            continue;
+        }
+        let (was, now) = (kids_of(&old_parent, id), kids_of(&parent, id));
+        if was == now {
+            continue;
+        }
+        let only_rest_gone = was.difference(&now).all(rest_gone);
+        if !was.is_empty() && only_rest_gone && now.difference(&was).next().is_some() {
+            grows.push(id.clone());
+        } else {
+            return decline("a container that was open changed its children");
+        }
+    }
+    if roots.is_empty() && grows.is_empty() {
         return decline("nothing opened");
     }
-    let in_root =
-        |id: &String| -> Option<&String> { roots.iter().find(|r| climbs(&parent, id, r)) };
+    let in_root = |id: &String| -> Option<&String> {
+        roots
+            .iter()
+            .chain(grows.iter())
+            .find(|r| climbs(&parent, id, r))
+    };
     for id in parent.keys() {
         if !old_parent.contains_key(id) && in_root(id).is_none() {
             return decline("a new box outside the opened containers");
-        }
-    }
-    // A container that was a leaf and is not opened keeps its box; nothing else changes its children.
-    let child_counts = |m: &BTreeMap<String, Option<String>>| {
-        let mut n: BTreeMap<String, usize> = BTreeMap::new();
-        for p in m.values().flatten() {
-            *n.entry(p.clone()).or_default() += 1;
-        }
-        n
-    };
-    let (before_n, after_n) = (child_counts(&old_parent), child_counts(&parent));
-    for id in old_parent.keys() {
-        if before_n.get(id) != after_n.get(id) && !roots.contains(id) {
-            return decline("a container that was open changed its children");
         }
     }
 
@@ -177,13 +196,7 @@ fn make_room_on(
     sub_options.continue_toggle = false;
     let mut area_orientations = prev.area_orientations.clone();
     let mut area_strategies = prev.area_strategies.clone();
-    for root in &roots {
-        let members: BTreeSet<&str> = graph
-            .nodes
-            .iter()
-            .filter(|n| in_root(&n.id) == Some(root))
-            .map(|n| n.id.as_str())
-            .collect();
+    let area_graph = |root: &String, members: &BTreeSet<&str>| -> Graph {
         let mut sub = graph.shell();
         sub.nodes = graph
             .nodes
@@ -222,6 +235,16 @@ fn make_room_on(
             .filter(|p| sub.edges.iter().any(|e| e.id == p.edge_id))
             .cloned()
             .collect();
+        sub
+    };
+    for root in &roots {
+        let members: BTreeSet<&str> = graph
+            .nodes
+            .iter()
+            .filter(|n| in_root(&n.id) == Some(root))
+            .map(|n| n.id.as_str())
+            .collect();
+        let sub = area_graph(root, &members);
         let laid = crate::compute(&sub, None, &BTreeSet::new(), &sub_options)
             .map_err(|e| format!("Local toggle declined: make room: area of {root}: {e}"))?;
         let at = boxes[root].clone();
@@ -248,6 +271,60 @@ fn make_room_on(
         area_orientations.extend(laid.area_orientations.clone());
         area_strategies.extend(laid.area_strategies.clone());
     }
+    // The containers that gain children: the new boxes take their sizes (and the frames of their own content) from an area
+    // of the container laid out as a whole; the new children of the container itself are placed in rows below the old
+    // children, which keep their places.
+    for c in &grows {
+        let members: BTreeSet<&str> = graph
+            .nodes
+            .iter()
+            .filter(|n| climbs(&parent, &n.id, c))
+            .map(|n| n.id.as_str())
+            .collect();
+        let sub = area_graph(c, &members);
+        let laid = crate::compute(&sub, None, &BTreeSet::new(), &sub_options)
+            .map_err(|e| format!("Local toggle declined: make room: area of {c}: {e}"))?;
+        let mut fresh: Vec<&String> = Vec::new();
+        for id in &members {
+            if old_parent.contains_key(*id)
+                || *id == c.as_str()
+                || roots.iter().any(|r| climbs(&parent, id, r))
+            {
+                continue;
+            }
+            if let Some(b) = laid.boxes.get(*id).or_else(|| laid.bus_boxes.get(*id)) {
+                boxes.insert((*id).to_string(), b.clone());
+            }
+            if parent[*id].as_ref() == Some(c) {
+                fresh.push(&parent.get_key_value(*id).expect("a member").0);
+            }
+        }
+        let gap = options.node_spacing.unwrap_or(24.);
+        let old_kids: Vec<&Rect> = old_parent
+            .iter()
+            .filter(|(id, q)| q.as_ref() == Some(c) && parent.contains_key(*id))
+            .map(|(id, _)| &prev.boxes[id])
+            .collect();
+        let left = old_kids.iter().map(|r| r.x).fold(f64::MAX, f64::min);
+        let right = old_kids.iter().map(|r| r.x + r.width).fold(0., f64::max);
+        let bottom = old_kids.iter().map(|r| r.y + r.height).fold(0., f64::max);
+        let (mut x, mut y, mut row_h) = (left, bottom + gap, 0f64);
+        let wrap = right.max(left + 480.);
+        for id in fresh {
+            let b = boxes.get_mut(id).expect("a placed box");
+            if x > left && x + b.width > wrap {
+                x = left;
+                y += row_h + gap;
+                row_h = 0.;
+            }
+            b.x = x;
+            b.y = y;
+            x += b.width + gap;
+            row_h = row_h.max(b.height);
+        }
+        area_orientations.extend(laid.area_orientations.clone());
+        area_strategies.extend(laid.area_strategies.clone());
+    }
     if parent.keys().any(|id| !boxes.contains_key(id)) {
         let lost: Vec<&str> = parent
             .keys()
@@ -267,7 +344,40 @@ fn make_room_on(
             .collect()
     };
     let mut grown: BTreeSet<String> = roots.iter().cloned().collect();
-    for root in &roots {
+    // The parent keeps the margins it had at the right and below its children (it never shrinks); true where it grew.
+    let fit = |p: &String, boxes: &mut BTreeMap<String, Rect>| -> bool {
+        let before = &prev.boxes[p];
+        let old_kids: Vec<&Rect> = old_parent
+            .iter()
+            .filter(|(_, q)| q.as_deref() == Some(p.as_str()))
+            .map(|(id, _)| &prev.boxes[id])
+            .collect();
+        let pad_r = before.width - old_kids.iter().map(|r| r.x + r.width).fold(0., f64::max);
+        let pad_b = before.height - old_kids.iter().map(|r| r.y + r.height).fold(0., f64::max);
+        let kids = children_of(Some(p));
+        let need_w = kids
+            .iter()
+            .map(|k| boxes[k].x + boxes[k].width)
+            .fold(0., f64::max)
+            + pad_r;
+        let need_h = kids
+            .iter()
+            .map(|k| boxes[k].y + boxes[k].height)
+            .fold(0., f64::max)
+            + pad_b;
+        let rect = boxes.get_mut(p).expect("a box of the parent");
+        let (w, h) = (rect.width.max(need_w), rect.height.max(need_h));
+        let grew = w > rect.width || h > rect.height;
+        rect.width = w;
+        rect.height = h;
+        grew
+    };
+    for c in &grows {
+        if fit(c, &mut boxes) {
+            grown.insert(c.clone());
+        }
+    }
+    for root in roots.iter().chain(grows.iter()) {
         let mut at = root.clone();
         loop {
             let up = parent[&at].clone();
@@ -276,31 +386,7 @@ fn make_room_on(
             let Some(p) = up else {
                 break;
             };
-            // The parent keeps the margins it had at the right and below its children.
-            let before = &prev.boxes[&p];
-            let old_kids: Vec<&Rect> = old_parent
-                .iter()
-                .filter(|(_, q)| q.as_deref() == Some(p.as_str()))
-                .map(|(id, _)| &prev.boxes[id])
-                .collect();
-            let pad_r = before.width - old_kids.iter().map(|r| r.x + r.width).fold(0., f64::max);
-            let pad_b = before.height - old_kids.iter().map(|r| r.y + r.height).fold(0., f64::max);
-            let kids = children_of(Some(&p));
-            let need_w = kids
-                .iter()
-                .map(|k| boxes[k].x + boxes[k].width)
-                .fold(0., f64::max)
-                + pad_r;
-            let need_h = kids
-                .iter()
-                .map(|k| boxes[k].y + boxes[k].height)
-                .fold(0., f64::max)
-                + pad_b;
-            let rect = boxes.get_mut(&p).expect("a box of the parent");
-            let (w, h) = (rect.width.max(need_w), rect.height.max(need_h));
-            if w > rect.width || h > rect.height {
-                rect.width = w;
-                rect.height = h;
+            if fit(&p, &mut boxes) {
                 grown.insert(p.clone());
             }
             if !grown.contains(&p) {
@@ -308,6 +394,9 @@ fn make_room_on(
             }
             at = p;
         }
+    }
+    for id in old_parent.keys().filter(|id| !parent.contains_key(*id)) {
+        boxes.remove(id);
     }
 
     // 4. The drawing: the boxes, the routes that stay, the routes that are made again.
