@@ -39,3 +39,7 @@ Findings:
   keeps the groups it added and the positions of the edges, as a `groups` lens does (`Grouped::Shared`); the source graph stays one `Arc`.
 - Opening a lens view of such a lens takes no new copy of the source (test `lens_parent_rows::opening_a_parent_rows_lens_...`: the source's
   weight is unchanged) and closing the view returns the store's weight to what it was before it opened.
+
+## Review fixes (PR #947)
+
+The rows lens no longer clones the source graph in `build_base` (groups are built detached from the graph's `parentId`), and a `parentsDelta` merges typed sorted rows (O(rows), no JSON value of all rows). The peak memory of a delta at 200k nodes was not measured after this change: the machine was too loaded. The 200k figures above are from before it.
