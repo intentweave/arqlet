@@ -693,7 +693,7 @@ impl Task for RecordTask {
     type JsValue = String;
 
     fn compute(&mut self) -> napi::Result<String> {
-        Ok(guarded(|| {
+        Ok(arqlet_runtime::host::guarded(|| {
             self.views.open_source_record(&self.request, &self.bytes)
         }))
     }
