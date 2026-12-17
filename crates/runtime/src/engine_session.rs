@@ -1750,6 +1750,10 @@ impl EngineSession {
         let (mut rest, graph) =
             crate::protocol::split_typed::<arqlet_model::Graph>(input, "graph").ok()?;
         arqlet_model::clock::mark("parse", t_parse);
+        // No graph and none held (#905): the general way takes the snapshot's source graph, or refuses by name.
+        if graph.is_none() && !self.overview.is_open() {
+            return None;
+        }
         if strip_timings {
             rest.remove("timings");
         }
@@ -3689,6 +3693,12 @@ impl EngineSession {
                     .as_u64()
                     .unwrap_or(1)
                     .clamp(1, crate::MAX_THREADS as u64) as usize;
+                // Provisional (#905): an overview without a graph, on a session that has none of its own yet, takes the source graph
+                // of the session's snapshot (a loaded record, an import): the host does not send the graph again. Shared, not copied.
+                if !self.overview.is_open() && v.get("graph").is_none_or(Value::is_null) {
+                    let graph = self.overview_source_graph()?;
+                    return Ok(self.overview.run_arc(v, Some(graph), threads));
+                }
                 Ok(self.overview.run(v, threads))
             }
             Some("trace") => {
@@ -6393,6 +6403,23 @@ impl EngineSession {
         }
         let view = self.lens_view.as_ref().ok_or("No lens view")?;
         crate::lens_render::view_answer(view, revision, report, false)
+    }
+
+    /// Provisional (#905): the source graph of the session's snapshot for an overview, or the refusal that names why there is none.
+    fn overview_source_graph(&self) -> Result<std::sync::Arc<arqlet_model::Graph>, String> {
+        const FIRST: &str =
+            "The session has no overview yet: send the first overview with its graph";
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return Err(format!("{FIRST}, or import or load a view first."));
+        };
+        if snapshot.compact_whole.is_some() || self.partial.is_some() {
+            return Err(format!(
+                "{FIRST}: the session's snapshot is compact or partial, so it has no whole source graph for an overview."
+            ));
+        }
+        snapshot.whole_arc().cloned().ok_or_else(|| {
+            format!("{FIRST}: the loaded record has no source graph (it was made lean, with sourceDigest only).")
+        })
     }
 
     fn current(&self) -> Result<&Snapshot, String> {
