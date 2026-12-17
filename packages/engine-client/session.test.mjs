@@ -765,6 +765,26 @@ test('a session estimates a request before it runs, on its current view, residen
   }
 });
 
+test('a session estimates the memory of an import from counts, before any import (#912)', async () => {
+  const sent = [];
+  const stub = async request => { sent.push(request); return {ok: true, estimate: {kind: 'counts', residentBytes: 1}}; };
+  const session = createSession(stub, {resident: false});
+  const answer = await session.estimateCounts({nodes: 10, edges: 20, columns: 1});
+  assert.equal(answer.ok, true);
+  assert.deepEqual(sent, [{op: 'estimate', counts: {nodes: 10, edges: 20, columns: 1}}]);
+});
+
+test('the engine estimates the memory of an import from counts, resident or not (#912)', {skip: !engine}, async () => {
+  for (const resident of [true, false]) {
+    const session = createSession(engine, {resident});
+    const answer = await session.estimateCounts({nodes: 1000, edges: 2000});
+    assert.equal(answer.ok, true, answer.error);
+    assert.ok(answer.estimate.peakBytes > answer.estimate.residentBytes);
+    assert.ok(answer.estimate.residentBytesHigh > answer.estimate.residentBytes);
+    assert.equal((await session.estimateCounts({nodes: 'many'})).ok, false);
+  }
+});
+
 // #241: a session given a new graph with `start: {}`, and a start by index after a continuation by id.
 test('an overview session continues a new graph with an empty start by id, and a start by index after it, resident or not', {skip: !engine}, async () => {
   const ids = Array.from({length: 160}, (_, i) => `r${Math.floor(i / 40)}n${i % 40}`);

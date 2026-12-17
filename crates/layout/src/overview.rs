@@ -256,6 +256,12 @@ pub struct Previous {
     /// simulation from the previous places (`SETTLE_ALPHA`) closes the gaps a shrinking child leaves, and the container
     /// is centred again. Meant for a host that animates the change; without it, moving only what must move is calmer.
     pub settle: bool,
+    /// Provisional (#907): settle bounded by the change. In a container that changed, the children that kept their
+    /// radius and have a place stay exactly where they are; only the new children and those that changed radius move
+    /// (a short, cool force simulation, `SETTLE_ALPHA`, then a separation that moves only them), and the container is
+    /// centred again (not the top level). A container that did not change costs nothing, so the work follows the
+    /// changed containers and their ancestors. Takes the place of `settle` where set.
+    pub bounded: bool,
     /// Provisional: nodes the user moved, by index, to their new absolute centres. Each one's container settles from its
     /// previous places with the moved node held where it was put (the first one of a container; the others are only
     /// put), and is not centred again, so that nothing else jumps.
@@ -420,6 +426,10 @@ const LOOSE_CARRY: f64 = 1.5;
 /// Two radii are the same when they differ by at most this much. A host passes back a previous response, whose numbers are
 /// rounded to hundredths, and an unchanged container measures its radius again from rounded places.
 const SAME_RADIUS: f64 = 0.02;
+
+/// Provisional (#907): the ticks of the cool simulation of a bounded settle (at most; fewer when `ticks` is lower). The
+/// start is cool (`SETTLE_ALPHA`) and most children are held, so the full schedule only costs.
+const BOUNDED_TICKS: usize = 60;
 
 /// A container whose children are arranged together: a node with children, or the root, whose children are the nodes
 /// without a parent.
@@ -1926,6 +1936,41 @@ fn arrange_core(
                     filled: None,
                 });
             }
+            if previous.bounded {
+                // Bounded settle (#907): the children that kept their radius stay; the others settle among them.
+                let mut x = x;
+                let pinned: Vec<bool> = members
+                    .iter()
+                    .enumerate()
+                    .map(|(j, m)| {
+                        !previous.anew.contains(m)
+                            && (r[j] - previous.radius[*m]).abs() <= SAME_RADIUS
+                    })
+                    .collect();
+                let mut overlaps = 0;
+                if pinned.iter().any(|p| !p) {
+                    let held: Vec<usize> = (0..k).filter(|&j| pinned[j]).collect();
+                    let short = OverviewOptions {
+                        ticks: options.ticks.min(BOUNDED_TICKS),
+                        ..options.clone()
+                    };
+                    if !simulate_held(&mut x, &r, &links, &short, SETTLE_ALPHA, &held, meter) {
+                        return None;
+                    }
+                    overlaps = separate_pinned(&mut x, &r, options.gap, &pinned, meter)?;
+                    if overlaps > 0 {
+                        overlaps = separate(&mut x, &r, options.gap, meter)?;
+                    }
+                }
+                return in_place(
+                    x,
+                    &r,
+                    options,
+                    overlaps,
+                    container != Container::Root,
+                    meter,
+                );
+            }
             if previous.settle {
                 // The forces settle the container again, from where its children are.
                 x
@@ -2406,6 +2451,37 @@ fn separate(x: &mut [(f64, f64)], r: &[f64], gap: f64, meter: &mut dyn Meter) ->
             for p in x.iter_mut() {
                 p.0 = cx + (p.0 - cx) * STRETCH;
                 p.1 = cy + (p.1 - cy) * STRETCH;
+            }
+        }
+    }
+    let mut v = vec![(0f64, 0f64); k];
+    let (found, examined) = collide(x, &mut v, r, gap, 0.);
+    meter.spend(k as u64 + examined).then_some(found)
+}
+
+/// `separate` for a container in a bounded settle (#907): the children marked `pinned` do not move, the others make room.
+/// Returns the overlapping pairs left (the caller separates all children then).
+fn separate_pinned(
+    x: &mut [(f64, f64)],
+    r: &[f64],
+    gap: f64,
+    pinned: &[bool],
+    meter: &mut dyn Meter,
+) -> Option<usize> {
+    let k = x.len();
+    for _ in 0..SEPARATION_ROUNDS {
+        let mut v = vec![(0f64, 0f64); k];
+        let (found, examined) = collide(x, &mut v, r, gap * 1.01, 1.);
+        if !meter.spend(k as u64 + examined) {
+            return None;
+        }
+        if found == 0 {
+            return Some(0);
+        }
+        for i in 0..k {
+            if !pinned[i] {
+                x[i].0 += v[i].0 * 2.;
+                x[i].1 += v[i].1 * 2.;
             }
         }
     }

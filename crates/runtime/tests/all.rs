@@ -39,6 +39,8 @@ mod port_forwards;
 
 #[path = "box_details.rs"]
 mod box_details;
+#[path = "column_import.rs"]
+mod column_import;
 #[path = "community_algorithm.rs"]
 mod community_algorithm;
 #[path = "community_groups.rs"]
@@ -95,6 +97,8 @@ mod elk;
 mod engine_choice;
 #[path = "estimate.rs"]
 mod estimate;
+#[path = "estimate_counts.rs"]
+mod estimate_counts;
 #[path = "evict_patch_path.rs"]
 mod evict_patch_path;
 #[path = "explicit_constraints.rs"]
@@ -225,6 +229,8 @@ mod overlay_scene;
 mod overview;
 #[path = "overview_355.rs"]
 mod overview_355;
+#[path = "overview_bounded_settle.rs"]
+mod overview_bounded_settle;
 #[path = "overview_boxes.rs"]
 mod overview_boxes;
 #[path = "overview_budget.rs"]
@@ -409,6 +415,8 @@ mod toggle_carry;
 mod toggle_room;
 #[path = "trace_set.rs"]
 mod trace_set;
+#[path = "typed_session.rs"]
+mod typed_session;
 #[path = "view_cache.rs"]
 mod view_cache;
 #[path = "view_catchup.rs"]

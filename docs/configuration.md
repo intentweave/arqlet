@@ -438,3 +438,7 @@ without any containment is divided as `options.communities` says. This is the an
 | `false` | the communities mode: `options.communities` divides every container above it (the default before 2026-12-12), `communityAlgorithm`, `naming` and the other community options as before |
 
 An explicit `containment` is part of the lens's key. The playground's overview page offers the grouping as a selector (containment, communities, by kind).
+
+## Overview `start.settle` (#907, provisional)
+
+`start.settle` is a request key, not a layout option, read with `start.nodes`. `true` settles every container whose children changed, with the full simulation (as costly as a fresh layout, and it moves unchanged siblings). `"changed"` settles only the containers that gained, lost or moved nodes and their ancestors: children that kept their radius are held, the others settle among them with at most 60 ticks, and the container is centred again. The root radius then stays near a fresh layout's over several revisions, and the work follows the changed containers (`benchmarks/results/overview-bounded-settle-907-20261217.md`). Absent or `false`: the changed children only make room, as before.
