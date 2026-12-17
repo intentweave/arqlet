@@ -26,8 +26,6 @@ mod bus_line;
 mod cancel_overhead_bench;
 #[path = "carry_bus.rs"]
 mod carry_bus;
-#[path = "open_container.rs"]
-mod open_container;
 #[path = "change_log.rs"]
 mod change_log;
 #[path = "change_marks.rs"]
@@ -44,6 +42,8 @@ mod columnar_payload_bench;
 mod deep_tree;
 #[path = "import_order.rs"]
 mod import_order;
+#[path = "open_container.rs"]
+mod open_container;
 #[path = "port_forwards.rs"]
 mod port_forwards;
 #[path = "record_stream.rs"]

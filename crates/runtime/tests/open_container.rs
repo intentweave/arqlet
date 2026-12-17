@@ -73,8 +73,10 @@ fn open(buses: usize, neighbours: bool) -> (Value, Value) {
     let closed = ok(json!({"op": "import", "graph": graph, "limit": n,
         "options": {"levelOfDetail": {"depth": 0}}}))["snapshot"]
         .clone();
-    let opened = ok(json!({"op": "toggle", "snapshot": closed, "nodeId": "C", "start": {"carry": true},
-        "expectedRevision": closed["revision"], "expectedLayoutVersion": closed["layoutVersion"]}));
+    let opened = ok(
+        json!({"op": "toggle", "snapshot": closed, "nodeId": "C", "start": {"carry": true},
+        "expectedRevision": closed["revision"], "expectedLayoutVersion": closed["layoutVersion"]}),
+    );
     // A view that starts abstract lifts its edges; the fresh import of the same view says so.
     let options = if neighbours {
         json!({"liftEdges": true})
@@ -96,7 +98,10 @@ fn opening_a_container_of_a_bus_network_makes_few_routes_again() {
     let routes = network(30, false)["edges"].as_array().unwrap().len();
     let again =
         made_again(snapshot).unwrap_or_else(|| panic!("{:?}", snapshot["layoutDiagnostics"]));
-    assert!(again * 20 <= routes, "{again} routes made again of {routes}");
+    assert!(
+        again * 20 <= routes,
+        "{again} routes made again of {routes}"
+    );
     // Every box sits where the fresh import puts it, relative to its container.
     for (id, b) in fresh["boxes"].as_object().unwrap() {
         if id != "C" {

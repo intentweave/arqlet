@@ -483,7 +483,11 @@ fn make_room_on(
             let (first, last) = (route.points.first()?, route.points.last()?);
             for (end, endpoint) in [(first, "source"), (last, "target")] {
                 // The end at a bus bar is drawn again from the bar (`collapse_snapshot`), whatever port the box gives it.
-                let node = if endpoint == "source" { &e.source } else { &target_id };
+                let node = if endpoint == "source" {
+                    &e.source
+                } else {
+                    &target_id
+                };
                 if bars.contains(node.as_str()) {
                     continue;
                 }
