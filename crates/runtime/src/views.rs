@@ -556,6 +556,18 @@ impl Source {
                 Err(error) => json!({"ok": false, "error": error}).to_string(),
             };
         }
+        // Provisional (#886): the marks since a sequence are a read of the source's own log.
+        if op.as_deref() == Some("changesSince") {
+            let v: Value = serde_json::from_str(input).unwrap_or_default();
+            if v["marks"].as_bool() == Some(true) {
+                let Some(since) = v["sequence"].as_u64() else {
+                    return json!({"ok": false, "error": "Missing sequence"}).to_string();
+                };
+                let mut answer = self.owner.marks_since(since);
+                answer["sourceRevision"] = json!(self.revision);
+                return answer.to_string();
+            }
+        }
         if !matches!(
             op.as_deref(),
             Some("patch" | "payload" | "change" | "diff" | "queryWrite")
@@ -1680,6 +1692,8 @@ impl View {
         match v["op"].as_str().unwrap_or_default() {
             "descriptor" => ["lens", "selection"].iter().all(|f| v.get(*f).is_none()),
             "scene" | "memory" => true,
+            // Provisional (#886): the marks are a read of the source's log.
+            "changesSince" => v["marks"].as_bool() == Some(true),
             op => CACHED_READS.contains(&op),
         }
     }
@@ -2008,6 +2022,17 @@ impl View {
             Err(e) => return json!({"ok": false, "error": e.to_string()}).to_string(),
         };
         let op = v["op"].as_str().unwrap_or_default().to_string();
+        // Provisional (#886): the marks of what the source changed since a sequence are a read of its change log, which a view
+        // answers without catching up (a view that is behind is not asked to be drawn again for it).
+        if op == "changesSince" && v["marks"].as_bool() == Some(true) {
+            let Some(since) = v["sequence"].as_u64() else {
+                return json!({"ok": false, "sourceRevision": source.revision, "error": "Missing sequence"})
+                    .to_string();
+            };
+            let mut answer = source.owner.marks_since(since);
+            answer["sourceRevision"] = json!(source.revision);
+            return answer.to_string();
+        }
         if let Some(why) = refusal(&op) {
             return json!({"ok": false, "sourceRevision": source.revision,
                 "error": format!("`{op}` {why}")})

@@ -947,6 +947,9 @@ if (node) {
       edges: [...mixed.edges, {id: 'revision-edge', kind: 'added', source: 'revision-added', target: mixed.nodes[0].id}]},
       payload: {nodes: {[mixed.nodes[0].id]: {tag: 'x', extra: 1}}}, apply: true},
     {op: 'changesSince', sequence: 0},
+    // #886: the marks since the start (one node and one edge added, properties changed), and a revision the log does not have.
+    {op: 'changesSince', sequence: 0, marks: true},
+    refusal({op: 'changesSince', sequence: 987654, marks: true}),
     // #592: the rows with content hashes (the hash is the same on every platform), a page, its cursor refused after a write,
     // and the rows that differ from a base of one wrong hash and one row the session lacks.
     {op: 'exportRows', limit: 7},
@@ -1056,6 +1059,7 @@ let batchDiffer = 0;
     {op: 'details', nodeId: first.id, scene: false},
     {op: 'details', nodeId: 'batch-1', scene: false},
     {op: 'changesSince', sequence: 0},
+    {op: 'changesSince', sequence: 0, marks: true},
     {op: 'export'},
     {op: 'scene'},
   ];

@@ -693,6 +693,21 @@ impl EngineSession {
         self.log.since(sequence)
     }
 
+    /// Provisional (#886): `changesSince` with `marks: true`.
+    pub(crate) fn marks_since(&self, sequence: u64) -> Value {
+        self.log.marks_since(sequence)
+    }
+
+    /// Provisional (#886): what removing nodes takes along, against the graph before the write.
+    fn removal_cascade(&self, patch: &Value) -> crate::change_marks::Cascade {
+        let graph = self
+            .snapshot
+            .as_ref()
+            .filter(|s| s.compact_whole.is_none())
+            .map(|s| s.whole_ref());
+        crate::change_marks::Cascade::of(patch, graph)
+    }
+
     /// Provisional (#366): the whole graph a view's drawing is of is now `graph`, a graph that differs from the one it held only
     /// where the drawing does not show it (a change outside the view's projection), or the very graph the drawing was just
     /// patched to (the view then shares the source's object instead of holding the copy its own patch made). `omitted` is the
@@ -3594,9 +3609,12 @@ impl EngineSession {
             Some("batch") => self.batch_op(v, with_scene),
             Some("build") => self.build_op(v, with_scene),
             Some("patch") => {
+                let cascade = self.removal_cascade(&v["patch"]);
                 let mut answer = self.edit(v, with_scene)?;
                 self.structure_changed(&v["patch"]);
-                answer["sequence"] = json!(self.log.push(json!({"patch": v["patch"].clone()}))?);
+                answer["sequence"] = json!(self
+                    .log
+                    .push_with(json!({"patch": v["patch"].clone()}), cascade)?);
                 Ok(answer)
             }
             // Provisional (ADR 0023, R2): structure and content changed together, as one group: all of it or nothing.
@@ -3615,6 +3633,10 @@ impl EngineSession {
             Some("rowsToChange") => self.rows_answer("rowsToChange", v),
             Some("changesSince") => {
                 let since = v["sequence"].as_u64().ok_or("Missing sequence")?;
+                // Provisional (#886): `marks: true` answers what changed since, by id, instead of the groups.
+                if v["marks"].as_bool() == Some(true) {
+                    return Ok(self.marks_since(since));
+                }
                 Ok(self.log.since(since))
             }
             // Provisional (ADR 0023, R7): what the session holds, part by part, and giving parts back.
@@ -5884,6 +5906,11 @@ impl EngineSession {
             return Err("A change needs a patch, a payload or both".into());
         }
         let defer = self.wants_defer(v)?;
+        let cascade = if has_patch {
+            self.removal_cascade(&v["patch"])
+        } else {
+            Default::default()
+        };
         if has_patch {
             self.release_structure_unless_patchable(true);
         }
@@ -5986,7 +6013,7 @@ impl EngineSession {
                 if has_payload {
                     group["payload"] = payload_part(&v["payload"]);
                 }
-                answer["sequence"] = json!(self.log.push(group)?);
+                answer["sequence"] = json!(self.log.push_with(group, cascade)?);
                 Ok(answer)
             }
             Err(error) => {

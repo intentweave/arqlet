@@ -882,6 +882,12 @@ session's change log (provisional, ADR 0023 step R2). `session.change({patch, pa
 or nothing; `session.changesSince(n)` answers the groups after `n` (or `resync` when they are gone), so a second session
 that holds the snapshot at `n` can apply them and arrive at the same state, byte for byte.
 
+For a changes-only view, `session.changesSince(n, {marks: true})` (provisional, #886) answers `marks: {nodes, edges}`, each
+with `added`, `changed` and `removed` ids since revision `n`, sorted and netted (added then removed is nothing). Badge them,
+filter the scene to them, or draw `removed` as ghosts from the scene you drew at `n` (the answer lists ids, not geometry). A
+revision the log no longer holds is refused with its number (`revision`); take a new baseline. A view over a shared source
+answers the same marks for its source.
+
 #### Many edits as one change: the batch writer (provisional, #497)
 
 `session.batch.begin()`, `.write({patch, payload})` (as often as needed), `.commit()` or `.abort()` collect edits and apply their

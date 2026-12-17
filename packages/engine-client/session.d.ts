@@ -383,6 +383,11 @@ export interface ImportCountsEstimate {
   };
 }
 
+/** Provisional (#886): the ids of one kind of item that were added, changed and removed since a revision. */
+export interface ChangeMarkIds {added: string[]; changed: string[]; removed: string[]}
+/** Provisional (#886): the marks of `changesSince(sequence, {marks: true})`. */
+export interface ChangeMarks {nodes: ChangeMarkIds; edges: ChangeMarkIds}
+
 /** Provisional (ADR 0023, R2): one change group: a patch of the structure, a payload of the content, or both. */
 export interface ChangeGroup {
   patch?: GraphPatch;
@@ -1385,6 +1390,13 @@ export interface Session {
   };
   /** Provisional (ADR 0023, R2): the change groups after `sequence`, or `resync` when the log no longer has them. */
   changesSince(sequence: number): Promise<{ok: true; sequence: number; changes?: Array<ChangeGroup & {sequence: number}>; resync?: true} | {ok: false; error?: string}>;
+  /**
+   * Provisional (#886): what changed since the revision `sequence`, as marks: the nodes and edges added, changed and removed, by
+   * id, sorted bytewise, netted over the writes (added then removed is nothing). A removed item is listed by id only (its last
+   * geometry is in the scene the host drew before, `sceneDiff` names it the same way). A revision the log no longer holds, or
+   * does not have, is refused with its number (`revision`), never answered from a newer one.
+   */
+  changesSince(sequence: number, options: {marks: true}): Promise<{ok: true; sequence: number; since: number; marks: ChangeMarks} | {ok: false; revision?: number; error?: string}>;
   /**
    * Provisional (ADR 0023, R7): moves a resident session to another engine (a new worker) so that the old one can be
    * ended and its memory comes back; the view, the content and the change log's number move with it.
