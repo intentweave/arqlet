@@ -38,6 +38,7 @@ pub mod host;
 mod lens_parents;
 mod lens_query;
 mod lens_render;
+mod lens_state;
 pub mod memory;
 pub mod overview;
 pub mod patch;

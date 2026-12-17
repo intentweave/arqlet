@@ -331,6 +331,8 @@ mod query_store_bench;
 mod read_budget;
 #[path = "reads.rs"]
 mod reads;
+#[path = "record_lens_state.rs"]
+mod record_lens_state;
 #[path = "reference.rs"]
 mod reference;
 #[path = "reference_corpus.rs"]

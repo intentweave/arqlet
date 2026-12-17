@@ -330,6 +330,8 @@ pub struct Source {
     >,
     /// Provisional (#430): the named lenses of the data set (canonical definitions), which `openView({lens})` opens views on.
     lenses: std::collections::BTreeMap<String, Arc<LensDef>>,
+    /// Provisional (#910): the places of each lens's overview (the text of a record's `OVWP`), as `lensPlaces` gives them back.
+    places: arqlet_model::binary::OverviewSet,
     /// Provisional (#430): the digest of the graph the source was opened with, the name of its lineage across revisions.
     origin: String,
     /// The digest of the whole graph and the `graph_version` it was made for.
@@ -397,6 +399,7 @@ impl Source {
         let mode = owner.run(&json!({"op": "layoutMode", "mode": "onDemand"}).to_string());
         debug_assert!(mode.contains("\"ok\":true"));
         // The graph is read into its type in one pass by the session (not through a value of the whole request).
+        let mut record_lens = crate::lens_state::Texts::default();
         let answer: Value = match (record, open.graph) {
             (Some((bytes, cap)), _) => {
                 let mut loader = EngineSession::new();
@@ -414,6 +417,7 @@ impl Source {
                     });
                 }
                 let shared = loader.snapshot_source_graph()?;
+                record_lens = loader.take_record_lens();
                 // The loader goes first, so that the graph is taken over when nothing else holds it.
                 drop(loader);
                 let graph = Arc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone());
@@ -451,6 +455,7 @@ impl Source {
             staging_keep_nodes: STAGING_KEEP_NODES,
             selections: Default::default(),
             lenses: Default::default(),
+            places: Default::default(),
             origin: String::new(),
             digest: Default::default(),
             derived: Default::default(),
@@ -460,11 +465,39 @@ impl Source {
             Some(origin) => origin,
             None => source.digest(),
         };
+        // Provisional (#910): the lens state of a record (the request's own lenses go over it, by name).
+        let stored = record_lens.0.is_some() || !record_lens.1.is_empty();
+        if let Some(text) = &record_lens.0 {
+            let lenses: Box<serde_json::value::RawValue> =
+                serde_json::from_slice(text).map_err(|e| e.to_string())?;
+            source.set_lenses_text(&lenses)?;
+        }
         if let Some(lenses) = open.lenses.filter(|l| l.get() != "null") {
             source.set_lenses_text(lenses)?;
         }
-        let answer = source.describe();
+        let mut answer = source.describe();
+        if stored {
+            answer["record"] = crate::lens_state::summary(record_lens.0.as_deref(), &record_lens.1);
+        }
+        source.places = record_lens.1;
         Ok((source, answer))
+    }
+
+    /// Provisional (#910): `{op: "lensPlaces", lens?}`: without `lens`, the overviews the source's record held (`{ok, overviews:
+    /// {lens: places}}`); with it, `{ok, lens, start}` where `start` is what an `overview` request takes as `start`, for the next
+    /// revision. The places are those of the record, whatever the source's revision is now.
+    pub(crate) fn lens_places(&self, request: &str) -> String {
+        let lens = crate::protocol::peek_field(request, "lens");
+        let places = &self.places;
+        let answered = match (places.is_empty(), lens.as_ref().and_then(Value::as_str)) {
+            (true, _) => Err("The source was not opened from a record with overviews".to_string()),
+            (false, None) => Ok(json!({"ok": true,
+                "overviews": crate::lens_state::summary(None, places)["overviews"]})
+            .to_string()),
+            (false, Some(lens)) => crate::lens_state::start_text(places, lens)
+                .map(|start| format!("{{\"ok\":true,\"lens\":{},\"start\":{start}}}", json!(lens))),
+        };
+        answered.unwrap_or_else(|error| json!({"ok": false, "error": error}).to_string())
     }
 
     /// The source revision: 1 at open, plus one per successful write.
@@ -522,6 +555,7 @@ impl Source {
             + self.history_bytes
             + self.staging_bytes()
             + self.lenses.values().map(|l| l.heap_bytes()).sum::<usize>()
+            + crate::lens_state::heap_bytes(&self.places)
             + self.derived().heap_bytes()
     }
 

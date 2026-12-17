@@ -16,6 +16,9 @@ use serde::ser::{Impossible, Serialize, SerializeStruct, Serializer};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod lens_state;
+pub use lens_state::{LensSections, OverviewPlaces, OverviewRef, OverviewSet};
+
 /// The first eight bytes of every file: a byte that is not ASCII, the name, and a CR LF SUB that a text-mode copy damages.
 pub const MAGIC: [u8; 8] = [0x89, b'A', b'R', b'Q', b'B', 0x0D, 0x0A, 0x1A];
 pub const FORMAT_MAJOR: u16 = 1;
@@ -45,6 +48,10 @@ const OPTS: u32 = tag(b"OPTS");
 const PAYL: u32 = tag(b"PAYL");
 const SCOP: u32 = tag(b"SCOP");
 const LAYR: u32 = tag(b"LAYR");
+/// Provisional (#910): the lens definitions of a record (one JSON object); see `lens_state`.
+const LENS: u32 = tag(b"LENS");
+/// Provisional (#910): the places of each lens's overview (binary columns); see `lens_state`.
+const OVWP: u32 = tag(b"OVWP");
 
 const REQUIRED: u32 = 1;
 const SOURCE: u32 = 2;
@@ -552,6 +559,7 @@ fn meta(snapshot: &Snapshot) -> Vec<u8> {
 fn snapshot_sections<'a>(
     snapshot: &'a Snapshot,
     content: Option<Vec<u8>>,
+    lens: LensSections,
     lazy: bool,
 ) -> Result<(Vec<SectionOut>, Strings<'a>), BinaryError> {
     let mut strings = Strings::new();
@@ -631,6 +639,20 @@ fn snapshot_sections<'a>(
     if let Some(content) = content {
         sections.push(blob(PAYL, 0, content));
     }
+    // Provisional (#910): the lens state, after everything else, not required.
+    if let Some(text) = lens.lenses {
+        let mut section = blob(LENS, 0, text);
+        section.sflags &= !REQUIRED;
+        sections.push(section);
+    }
+    if !lens.overviews.is_empty() {
+        sections.push(SectionOut {
+            tag: OVWP,
+            sflags: 0,
+            count: lens.overviews.len() as u64,
+            data: lens_state::put_overviews(&lens.overviews),
+        });
+    }
     Ok((sections, strings))
 }
 
@@ -647,7 +669,17 @@ pub fn encode_snapshot(
     snapshot: &Snapshot,
     content: Option<&[u8]>,
 ) -> Result<Vec<u8>, BinaryError> {
-    let (mut sections, strings) = snapshot_sections(snapshot, content.map(<[u8]>::to_vec), false)?;
+    encode_snapshot_with(snapshot, content, LensSections::default())
+}
+
+/// `encode_snapshot` with the lens state (#910, provisional): without it the same bytes.
+pub fn encode_snapshot_with(
+    snapshot: &Snapshot,
+    content: Option<&[u8]>,
+    lens: LensSections,
+) -> Result<Vec<u8>, BinaryError> {
+    let (mut sections, strings) =
+        snapshot_sections(snapshot, content.map(<[u8]>::to_vec), lens, false)?;
     // The string table, now that every string is known.
     sections[1] = strings_section(&strings);
     assemble(KIND_SNAPSHOT, &sections)
@@ -976,7 +1008,16 @@ const PIECE: usize = 1 << 16;
 impl<S: std::borrow::Borrow<Snapshot>> RecordWriter<S> {
     /// The first pass. `content` is the answer of `content` as JSON text, when the file carries it (`PAYL`; taken, not copied).
     pub fn new(snapshot: S, content: Option<Vec<u8>>) -> Result<Self, BinaryError> {
-        let (mut sections, strings) = snapshot_sections(snapshot.borrow(), content, true)?;
+        Self::with_lens(snapshot, content, LensSections::default())
+    }
+
+    /// `new` with the lens state (#910, provisional): its sections are kept like the other small ones and written in their place.
+    pub fn with_lens(
+        snapshot: S,
+        content: Option<Vec<u8>>,
+        lens: LensSections,
+    ) -> Result<Self, BinaryError> {
+        let (mut sections, strings) = snapshot_sections(snapshot.borrow(), content, lens, true)?;
         let slots = strings.slots;
         let n = strings.list.len();
         let mut planned = Vec::with_capacity(sections.len());
@@ -1623,6 +1664,9 @@ fn get_graph(
 pub struct Decoded {
     pub snapshot: Snapshot,
     pub content: Option<Vec<u8>>,
+    /// Provisional (#910): the text of `LENS` and the places of `OVWP`, when the file has them.
+    pub lenses: Option<Vec<u8>>,
+    pub overviews: OverviewSet,
 }
 
 /// The sizes a file claims, read after the container is checked and before any column is decoded: a lower bound for the byte cap.
@@ -1639,7 +1683,7 @@ fn check_unknown(sections: &[(u32, u32, u64, u64)]) -> Result<(), BinaryError> {
     for &(tag, sflags, _, _) in sections {
         if !matches!(
             tag,
-            META | STRS | NODE | EDGE | MEMB | OPTS | LAYR | SCOP | PAYL
+            META | STRS | NODE | EDGE | MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP
         ) && sflags & REQUIRED != 0
         {
             return Err(BinaryError::new(
@@ -1697,7 +1741,7 @@ fn claim_from(
             NODE => claim.nodes += count,
             EDGE => claim.edges += count,
             STRS => claim.string_bytes += len.saturating_sub((count + 1) * 4),
-            MEMB | OPTS | LAYR | SCOP | PAYL => claim.json_bytes += len,
+            MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP => claim.json_bytes += len,
             _ => {}
         }
     }
@@ -1834,7 +1878,20 @@ pub fn decode_snapshot(bytes: &[u8], limits: &DecodeLimits) -> Result<Decoded, B
         Some(p) => Some(bytes_of(p)?.to_vec()),
         None => None,
     };
-    Ok(Decoded { snapshot, content })
+    let lenses = match find(LENS) {
+        Some(p) => Some(bytes_of(p)?.to_vec()),
+        None => None,
+    };
+    let overviews = match find(OVWP) {
+        Some(p) => lens_state::get_overviews(p)?,
+        None => OverviewSet::default(),
+    };
+    Ok(Decoded {
+        snapshot,
+        content,
+        lenses,
+        overviews,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -1881,6 +1938,8 @@ pub struct SnapshotReader {
     options: Option<crate::LayoutOptions>,
     partial: Option<PartialScope>,
     content: Option<Vec<u8>>,
+    lenses: Option<Vec<u8>>,
+    overviews: OverviewSet,
 }
 
 impl SnapshotReader {
@@ -1901,6 +1960,8 @@ impl SnapshotReader {
             options: None,
             partial: None,
             content: None,
+            lenses: None,
+            overviews: OverviewSet::default(),
         }
     }
 
@@ -2090,6 +2151,27 @@ impl SnapshotReader {
                     }
                 }
             }
+            // Provisional (#910): the lens state is whole in its section (its own strings), so it needs neither META nor STRS.
+            LENS => {
+                let section = Section {
+                    tag: e.tag,
+                    sflags: e.sflags,
+                    count: e.count,
+                    data: &data,
+                };
+                let n = bytes_of(&section)?.len();
+                let mut data = data;
+                data.truncate(n);
+                self.lenses = Some(data);
+            }
+            OVWP => {
+                self.overviews = lens_state::get_overviews(&Section {
+                    tag: e.tag,
+                    sflags: e.sflags,
+                    count: e.count,
+                    data: &data,
+                })?;
+            }
             _ => {}
         }
         Ok(())
@@ -2180,6 +2262,8 @@ impl SnapshotReader {
         Ok(Decoded {
             snapshot,
             content: self.content.take(),
+            lenses: self.lenses.take(),
+            overviews: std::mem::take(&mut self.overviews),
         })
     }
 }
@@ -2468,5 +2552,93 @@ mod tests {
             }
             assert_eq!(crc32c(&data[..n]), !c);
         }
+    }
+
+    fn lens_state() -> LensSections {
+        let places = vec![
+            OverviewPlaces {
+                lens: "b".into(),
+                ids: vec!["a".into(), "g0".into(), "ü".into()],
+                x: vec![-0.0, 1.0 / 3.0, 5.5],
+                y: vec![f64::MIN_POSITIVE, 2.5, 0.1],
+                r: vec![1.0, 7.0, 2.0],
+                parent: vec![1, -1, 1],
+            },
+            OverviewPlaces {
+                lens: "a".into(),
+                ids: vec!["b".into(), "a".into()],
+                x: vec![0.1, 0.2],
+                y: vec![0.2, 0.3],
+                r: vec![0.3, 0.4],
+                parent: vec![],
+            },
+        ];
+        LensSections {
+            lenses: Some(br#"{"a":{"groups":{}}}"#.to_vec()),
+            overviews: OverviewSet::from_places(&places).unwrap(),
+        }
+    }
+
+    #[test]
+    fn lens_sections_are_optional_and_absent_they_change_no_byte() {
+        let s = snapshot();
+        let plain = encode_snapshot(&s, None).unwrap();
+        assert_eq!(
+            plain,
+            encode_snapshot_with(&s, None, LensSections::default()).unwrap()
+        );
+        let with = encode_snapshot_with(&s, None, lens_state()).unwrap();
+        let back = decode_snapshot(&with, &DecodeLimits::default()).unwrap();
+        assert_eq!(back.lenses, lens_state().lenses);
+        // Raw f64: every bit comes back, -0.0 included; the overviews come in the order of the lens names.
+        assert_eq!(back.overviews, lens_state().overviews);
+        let names: Vec<&str> = back.overviews.iter().map(|o| o.lens()).collect();
+        assert_eq!(names, ["a", "b"]);
+        let b = back.overviews.get("b").unwrap();
+        assert!(b.x()[0].is_sign_negative());
+        assert_eq!((b.id(2), b.parent(0), b.parent(1)), ("ü", Some(1), None));
+        let sections = open(&with, &DecodeLimits::default(), KIND_SNAPSHOT).unwrap();
+        for tag in [LENS, OVWP] {
+            let s = sections.iter().find(|s| s.tag == tag).unwrap();
+            assert_eq!(s.sflags & REQUIRED, 0, "an older reader may ignore it");
+        }
+        let none = decode_snapshot(&plain, &DecodeLimits::default()).unwrap();
+        assert!(none.lenses.is_none() && none.overviews.is_empty());
+        // The byte cap sees the lens state: the claim of the file counts both sections.
+        let claim = claimed(&with, &DecodeLimits::default()).unwrap();
+        let before = claimed(&plain, &DecodeLimits::default()).unwrap();
+        assert!(claim.json_bytes > before.json_bytes + 19);
+    }
+
+    /// The same file whichever way it is written, and read: whole, in chunks, fed in pieces (#910 with #911).
+    #[test]
+    fn the_lens_state_streams_and_the_streamed_file_is_the_buffered_one() {
+        let s = snapshot();
+        let whole = encode_snapshot_with(&s, None, lens_state()).unwrap();
+        for chunk in [1usize, 7, 64, 4096, 1 << 20] {
+            let mut writer = RecordWriter::with_lens(&s, None, lens_state()).unwrap();
+            assert_eq!(writer.size(), whole.len() as u64);
+            let mut out = Vec::new();
+            let mut piece = Vec::new();
+            while writer.fill(&mut piece, chunk) {
+                out.extend_from_slice(&piece);
+            }
+            assert_eq!(out, whole, "chunk {chunk}");
+        }
+        for step in [1usize, 5, 100, whole.len()] {
+            let mut reader = SnapshotReader::new(DecodeLimits::default());
+            for piece in whole.chunks(step) {
+                reader.feed(piece).unwrap();
+            }
+            let streamed = reader.finish().unwrap();
+            assert_eq!(streamed.lenses, lens_state().lenses, "step {step}");
+            assert_eq!(streamed.overviews, lens_state().overviews, "step {step}");
+        }
+        // Another record holds the same strings in another order in its `STRS`: the lens state does not depend on it.
+        let mut other = snapshot();
+        other.graph.nodes.reverse();
+        let a = encode_snapshot_with(&other, None, lens_state()).unwrap();
+        let back = decode_snapshot(&a, &DecodeLimits::default()).unwrap();
+        assert_eq!(back.overviews, lens_state().overviews);
     }
 }
