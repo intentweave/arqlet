@@ -123,6 +123,11 @@ const componentsGraph = (n, leaves) => {
 const labelledIds = side => Array.from({length: 5}, (_, i) => `${side}${i}`);
 const labelled = {nodes: [...labelledIds('l'), ...labelledIds('r')].map(id => ({id, kind: 'k', label: id})),
   edges: labelledIds('l').flatMap(l => labelledIds('r').map(r => ({id: `${l}-${r}`, kind: 'calls', source: l, target: r})))};
+// A bounded settle (#907): two folders of four leaves, the earlier places of all but two leaves (new ones), `settle: "changed"`.
+const settled = {nodes: ['c0', 'c1'].flatMap(c => [{id: c, kind: 'dir', label: c}, ...[0, 1, 2, 3].map(i => ({id: `${c}/n${i}`, kind: 'fn', label: 'n', parentId: c}))]),
+  edges: ['c0', 'c1'].flatMap(c => [0, 1, 2, 3].map(i => ({id: `${c}/e${i}`, kind: 'call', source: `${c}/n${i}`, target: `${c}/n${(i + 1) % 4}`}))).concat([{id: 'x', kind: 'call', source: 'c0/n0', target: 'c1/n2'}])};
+const settledNodes = {c0: {x: -60, y: 0, r: 40}, c1: {x: 60, y: 0, r: 40}};
+for (const [c, dx] of [['c0', -60], ['c1', 60]]) [[-20, -20], [20, -20], [20, 20]].forEach(([x, y], i) => { settledNodes[`${c}/n${i}`] = {x: dx + x, y, r: 8, parent: c}; });
 const labelledSpecs = Object.fromEntries(labelled.edges.map(e => [e.id, {text: e.id, width: 120, height: 50}]));
 // A block diagram (#772): node text blocks, anchored multi-line edge labels, and every declared port, also those no edge uses.
 const block = {nodes: ['a', 'b', 'c'].map(id => ({id, kind: 'block', label: id})),
@@ -164,6 +169,7 @@ const requests = [
       .map(([id, kind, source, target]) => ({id, kind, source, target}))}}],
   // Canonical order (#906): the same graph listed in another order gives one overview.
   ['overview canonicalOrder', {op: 'overview', graph: {nodes: [...labelled.nodes].reverse(), edges: [...labelled.edges].reverse()}, options: {communities: 0, canonicalOrder: true}}],
+  ['overview bounded settle', {op: 'overview', graph: settled, options: {communities: 0, canonicalOrder: true}, start: {nodes: settledNodes, settle: 'changed'}}],
   ['overview edgeLabels', {op: 'overview', graph: labelled, options: {communities: 0, gap: 80, edgeLabels: labelledSpecs}}],
   ['elkLayout', {op: 'elkLayout', graph: elk}],
   ['elkLayout refined', {op: 'elkLayout', graph: elk, refine: true}],
@@ -870,6 +876,9 @@ requests.push(
   ['estimate toggle', {op: 'estimate', request: {op: 'toggle', nodeId: container, ...at}}, sizesOnly],
   ['estimate refine, 4 threads', {op: 'estimate', request: {op: 'refine', threads: 4, workBudget: 8, ...at}}, sizesOnly],
   ['estimate overview', {op: 'estimate', request: {op: 'overview', graph: large}}, sizesOnly],
+  // #912: the estimate from counts is integer arithmetic, so native and WASM answer byte for byte (no per-target normalizer).
+  ['estimate from counts', {op: 'estimate', counts: {nodes: 180000, edges: 400000, columns: 3, lenses: 2, idBytes: 22}}],
+  ['estimate from counts, refused', {op: 'estimate', counts: {nodes: 10, unknown: 1}}],
 );
 const digest = process.argv.includes('--digest');
 let differ = 0;

@@ -314,8 +314,16 @@ impl<T, const K: usize> ChunkedVec<T, K> {
     /// Provisional (ADR 0054, S1): the chunks that are not those of `marks` (a new chunk, a chunk a write copied) or whose tombstone
     /// bits are not (a removal set one): the chunks the writes since `marks` touched.
     pub fn touched_since(&self, marks: &ChunkMarks<T>) -> usize {
+        self.touched_chunks_since(marks)
+            .into_iter()
+            .filter(|&touched| touched)
+            .count()
+    }
+
+    /// Provisional (#550): `touched_since` per chunk, in the order of the spine.
+    pub fn touched_chunks_since(&self, marks: &ChunkMarks<T>) -> Vec<bool> {
         (0..self.spine.len())
-            .filter(|&c| {
+            .map(|c| {
                 let same_chunk = marks
                     .chunks
                     .get(c)
@@ -333,7 +341,7 @@ impl<T, const K: usize> ChunkedVec<T, K> {
                 };
                 !(same_chunk && same_bits)
             })
-            .count()
+            .collect()
     }
 
     /// The bytes of the spine alone (what a write copies besides the chunks it touches).

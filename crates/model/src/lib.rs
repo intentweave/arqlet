@@ -1,6 +1,8 @@
 //! Portable graph and resumable scene contract for the first prototype.
 pub mod binary;
 pub mod chunked;
+pub mod columns;
+pub use columns::GraphColumns;
 #[doc(hidden)]
 pub mod compact;
 pub mod source;
@@ -2869,6 +2871,52 @@ impl GraphIndex {
             container,
             ends,
         }
+    }
+
+    /// Provisional (#550): the index of `graph`, which has the entries of the graph `old` describes at the same positions and
+    /// possibly more behind them, made from `old`: the parent of a node and the ends of an edge are taken over where `keep_node` and
+    /// `keep_edge` say that the entry at that position is the one `old` described and `old` resolved them; the others are looked
+    /// up. The ids are hashed again (the table is of `graph`). The same index `of_shared` makes, whatever the closures say, as long
+    /// as they only hold for entries that did not change and positions did not move. `None` when `old` has more entries.
+    pub fn extended(
+        old: &GraphIndex,
+        graph: std::sync::Arc<Graph>,
+        keep_node: &dyn Fn(usize) -> bool,
+        keep_edge: &dyn Fn(usize) -> bool,
+    ) -> Option<Self> {
+        if old.parent.len() > graph.nodes.len() || old.ends.len() > graph.edges.len() {
+            return None;
+        }
+        let (table, _) = ids::Table::first(graph.nodes.len(), |p| graph.nodes[p].id.as_str());
+        let find = |id: &str| table.get(id, |p| graph.nodes[p].id.as_str());
+        let parent: Vec<Option<usize>> = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| match old.parent.get(i) {
+                Some(&Some(p)) if keep_node(i) => Some(p),
+                _ => n.parent_id.as_deref().and_then(find),
+            })
+            .collect();
+        let mut container = vec![false; graph.nodes.len()];
+        for p in parent.iter().flatten() {
+            container[*p] = true;
+        }
+        let ends = graph
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(i, e)| match old.ends.get(i) {
+                Some(&(Some(a), Some(b))) if keep_edge(i) => (Some(a), Some(b)),
+                _ => (find(e.source.as_str()), e.target.as_deref().and_then(find)),
+            })
+            .collect();
+        Some(GraphIndex {
+            node: NodeLookup::Shared { graph, table },
+            parent,
+            container,
+            ends,
+        })
     }
 
     /// `of_shared` with the table of the graph's ids, when the caller has built it already (the first node of an id).

@@ -146,6 +146,9 @@ pub struct EngineSession {
     fold_delta: u64,
     /// Provisional (ADR 0054, S1): the chunks of the source when it was made or last folded, to say which the writes touched.
     fold_base: Option<FoldBase>,
+    /// Provisional (#550): what the structure's index described when the source became chunked (`enter_chunks`), so that making the
+    /// flat source again (`materialise_chunks`) takes over the parts of the index the writes did not touch.
+    index_base: Option<IndexBase>,
     /// Provisional (#778): what is at a node of the chunked source of an unbounded session while it holds tombstones, made by the
     /// first removal of a stretch of writes and kept up by each write after it; dropped when the chunks are made flat or compact.
     chunk_adj: Option<crate::patch::bounded::Adjacency>,
@@ -375,6 +378,14 @@ struct FoldState {
 struct FoldBase {
     nodes: arqlet_model::chunked::ChunkMarks<arqlet_model::Node>,
     edges: arqlet_model::chunked::ChunkMarks<arqlet_model::Edge>,
+}
+
+/// Provisional (#550): the index of the flat source a session made chunked, with the chunks of that moment.
+struct IndexBase {
+    index: std::sync::Arc<arqlet_model::GraphIndex>,
+    nodes: arqlet_model::chunked::ChunkMarks<arqlet_model::Node>,
+    edges: arqlet_model::chunked::ChunkMarks<arqlet_model::Edge>,
+    lineage: std::sync::Weak<()>,
 }
 
 /// Provisional (ADR 0054, S1): the share of the positions of a chunked source, in thousandths, that tombstones may take before the
@@ -1180,63 +1191,127 @@ impl EngineSession {
     /// session as it was.
     pub fn run_framed(&mut self, request: &str, bytes: &[u8]) -> (String, Option<Vec<u8>>) {
         let head: Value = serde_json::from_str(request).unwrap_or(Value::Null);
-        let loads = head["op"] == "load" && head["bytes"] == true;
-        let imports = head["op"] == "import" && head["bytes"] == true;
-        if !bytes.is_empty() && !loads && !imports {
+        match self.framed_with(&head, bytes, |s| s.run(request)) {
+            Ok(answered) => answered,
+            Err(refusal) => (refusal.to_string(), None),
+        }
+    }
+
+    /// Provisional (#930): `run_framed` for a typed request (`handle`): the buffers are those of `run_framed`, the answer a
+    /// `Response`.
+    pub fn handle_framed(&mut self, request: Request, bytes: &[u8]) -> (Response, Option<Vec<u8>>) {
+        // A typed import carries its graph: a graph file beside it would be a second graph (`handle` takes the import).
+        if matches!(request, Request::Import { .. }) {
             return (
-                json!({"ok": false, "error": "unexpectedBytes",
-                    "reason": "only {\"op\": \"load\", \"bytes\": true} and {\"op\": \"import\", \"bytes\": true} take a buffer"})
-                .to_string(),
+                Response::Answer(json!({"ok": false, "error": "badRequest",
+                    "reason": "handle_framed takes no import: the typed import carries its graph, send it through handle"})),
                 None,
             );
         }
+        let v = match self.typed_value(request) {
+            Ok(v) => v,
+            Err(refusal) => return (Response::Answer(refusal), None),
+        };
+        match self.framed_with(&v, bytes, |s| s.run_value(&v)) {
+            Ok((answer, out)) => (Response::Answer(answer), out),
+            Err(refusal) => (Response::Answer(refusal), None),
+        }
+    }
+
+    /// The checks and the buffers of a framed call; `go` runs the request. `head` is the request as the checks read it.
+    fn framed_with<R>(
+        &mut self,
+        head: &Value,
+        bytes: &[u8],
+        go: impl FnOnce(&mut Self) -> R,
+    ) -> Result<(R, Option<Vec<u8>>), Value> {
+        let loads = head["op"] == "load" && head["bytes"] == true;
+        let imports = head["op"] == "import" && head["bytes"] == true;
+        if !bytes.is_empty() && !loads && !imports {
+            return Err(json!({"ok": false, "error": "unexpectedBytes",
+                "reason": "only {\"op\": \"load\", \"bytes\": true} and {\"op\": \"import\", \"bytes\": true} take a buffer"}));
+        }
         if imports {
             if bytes.is_empty() {
-                return (
-                    json!({"ok": false, "error": "badBinary", "reason": "import with bytes: true needs the graph file"})
-                        .to_string(),
-                    None,
+                return Err(
+                    json!({"ok": false, "error": "badBinary", "reason": "import with bytes: true needs the graph file"}),
                 );
             }
             if head.get("graph").is_some() {
-                return (
-                    json!({"ok": false, "error": "badRequest",
-                        "reason": "import takes `graph` or `bytes: true`, not both"})
-                    .to_string(),
-                    None,
-                );
+                return Err(json!({"ok": false, "error": "badRequest",
+                    "reason": "import takes `graph` or `bytes: true`, not both"}));
             }
-            match self.read_file(&head, bytes, arqlet_model::binary::claimed_graph, |b, l| {
-                arqlet_model::binary::decode_graph(b, l)
-            }) {
-                Ok(graph) => self.framed.graph = Some(graph),
-                Err(refusal) => return (refusal.to_string(), None),
-            }
+            self.framed.graph = Some(self.read_file(
+                head,
+                bytes,
+                arqlet_model::binary::claimed_graph,
+                |b, l| arqlet_model::binary::decode_graph(b, l),
+            )?);
         }
         if loads {
             if bytes.is_empty() {
-                return (
-                    json!({"ok": false, "error": "badBinary", "reason": "load with bytes: true needs the snapshot file"})
-                        .to_string(),
-                    None,
+                return Err(
+                    json!({"ok": false, "error": "badBinary", "reason": "load with bytes: true needs the snapshot file"}),
                 );
             }
-            match self.read_file(
-                &head,
+            self.framed.decoded = Some(self.read_file(
+                head,
                 bytes,
                 arqlet_model::binary::claimed,
                 arqlet_model::binary::decode_snapshot,
-            ) {
-                Ok(decoded) => self.framed.decoded = Some(decoded),
-                Err(refusal) => return (refusal.to_string(), None),
-            }
+            )?);
         }
         self.framed.active = true;
-        let answer = self.run(request);
+        let answer = go(self);
         self.framed.active = false;
         self.framed.decoded = None;
         self.framed.graph = None;
-        (answer, self.framed.out.take())
+        Ok((answer, self.framed.out.take()))
+    }
+
+    /// Provisional (#930): one typed request on the session, answered as `run` answers the same request as JSON text, and
+    /// without writing or parsing JSON text: the graph of an `import` moves into the session as it is, and the other
+    /// requests reach the operations as values. `Edit::resident` gives the versions an edit expects (the session's own
+    /// snapshot is the one it works on; a request that carries a snapshot of its own is refused by name).
+    pub fn handle(&mut self, request: Request) -> Response {
+        let v = match self.typed_value(request) {
+            Ok(v) => v,
+            Err(refusal) => return Response::Answer(refusal),
+        };
+        let answer = self.run_value(&v);
+        self.framed.graph = None;
+        Response::Answer(answer)
+    }
+
+    /// The request as the session's operations read it (an import has its graph put beside it, as a framed import has), or
+    /// the refusal of a request that brings a snapshot: a resident session works on its own, and a request that names
+    /// another one would be answered about the wrong view (`Edit::resident` is the edit without one).
+    fn typed_value(&mut self, mut request: Request) -> Result<Value, Value> {
+        if let Some(snapshot) = request.snapshot_mut() {
+            let placeholder = snapshot.graph.nodes.is_empty()
+                && snapshot.graph.edges.is_empty()
+                && snapshot.boxes.is_empty()
+                && snapshot.routes.is_empty()
+                && snapshot.revision == 0;
+            if !placeholder {
+                return Err(json!({"ok": false, "error": "badRequest",
+                    "reason": "a resident session works on its own snapshot: a request with a snapshot of its own is refused (use Edit::resident)"}));
+            }
+        }
+        if let Request::Import {
+            graph,
+            limit,
+            options,
+        } = request
+        {
+            self.framed.graph = Some(*graph);
+            let mut v = json!({"op": "import", "limit": limit, "bytes": true});
+            if let Some(options) = options {
+                v["options"] = options;
+            }
+            return Ok(v);
+        }
+        Ok(request.to_value())
     }
 
     /// The file of a framed `load` (a snapshot) or `import` (a graph), checked and decoded; `tooLarge` before the first column is
@@ -1637,22 +1712,15 @@ impl EngineSession {
 
     /// `run` without the timings of a request; `strip_timings` reads the request as if it had no `timings` field.
     fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
-        // Provisional (#605): the text paths below read the whole graph, which a compact session does not hold in a form they read.
-        if self.holds_compact() {
+        // The text paths below read a graph or answer a read before `answer` could refuse them: the checks that `run_value`
+        // makes first are made here too (`pre_refusal`, the one function of both routes).
+        if self.holds_compact() || self.build.is_some() {
             let op = crate::protocol::peek_field(input, "op");
             let view = crate::protocol::peek_field(input, "view").map(|view| json!({"view": view}));
             if let Some(refusal) =
-                self.compact_refusal(op.as_ref().and_then(Value::as_str), view.as_ref())
+                self.pre_refusal(op.as_ref().and_then(Value::as_str), view.as_ref())
             {
                 return refusal.to_string();
-            }
-        }
-        // Provisional (#588): the text paths below read a graph or answer a read before `answer` could refuse them.
-        if self.build.is_some() {
-            let op = crate::protocol::peek_field(input, "op");
-            if op.as_ref().and_then(Value::as_str) != Some("build") {
-                return json!({"ok": false, "error": Self::build_open(op.as_ref().and_then(Value::as_str))})
-                    .to_string();
             }
         }
         if input.len() > 1 << 16
@@ -2049,7 +2117,7 @@ impl EngineSession {
     }
 
     fn run_value_plain(&mut self, v: &Value) -> Value {
-        if let Some(refusal) = self.compact_refusal(v["op"].as_str(), Some(v)) {
+        if let Some(refusal) = self.pre_refusal(v["op"].as_str(), Some(v)) {
             return refusal;
         }
         // Provisional (#513): a write, an import or a load moves the session's revision; the overview's kept results are of the
@@ -3164,6 +3232,17 @@ impl EngineSession {
     fn compact_refusal(&self, op: Option<&str>, v: Option<&Value>) -> Option<Value> {
         (self.holds_compact() && !crate::graph_form::served_on_compact(op, v))
             .then(|| crate::graph_form::refusal(op))
+    }
+
+    /// Provisional (#605, #588): what a request is refused for before anything else runs, by what the session holds: a compact
+    /// graph (the operations it does not serve) and an open build (only build requests run). Both routes, `run` (on the text
+    /// of the request) and `run_value` (so `handle`), ask it first.
+    fn pre_refusal(&self, op: Option<&str>, v: Option<&Value>) -> Option<Value> {
+        if let Some(refusal) = self.compact_refusal(op, v) {
+            return Some(refusal);
+        }
+        (self.build.is_some() && op != Some("build"))
+            .then(|| json!({"ok": false, "error": Self::build_open(op)}))
     }
 
     fn build_open(op: Option<&str>) -> String {
@@ -4465,6 +4544,17 @@ impl EngineSession {
             nodes: full.nodes().marks(),
             edges: full.edges().marks(),
         });
+        self.index_base = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.structure.as_ref())
+            .filter(|kept| std::sync::Arc::ptr_eq(kept.source.flat(), &source))
+            .map(|kept| IndexBase {
+                index: kept.index.clone(),
+                nodes: full.nodes().marks(),
+                edges: full.edges().marks(),
+                lineage: full.lineage(),
+            });
         if let Some(snapshot) = self.snapshot.as_mut() {
             snapshot.full_graph = Some(full);
         }
@@ -4490,6 +4580,7 @@ impl EngineSession {
             return;
         }
         self.fold_base = None;
+        let index_base = self.index_base.take();
         let Some(snapshot) = self.snapshot.as_mut() else {
             return;
         };
@@ -4517,7 +4608,41 @@ impl EngineSession {
                 view: flat.clone(),
                 validated: true,
                 source_validated: true,
-                index: std::sync::Arc::new(arqlet_model::GraphIndex::of_shared(flat.clone())),
+                index: std::sync::Arc::new(
+                    index_base
+                        .as_ref()
+                        .filter(|b| !full.has_tombstones() && full.in_lineage(&b.lineage))
+                        .and_then(|b| {
+                            // (#550) The parents and ends of the entries in the chunks no write touched are those of the index
+                            // from before the writes (the positions did not move): only the touched chunks and the new entries
+                            // are looked up.
+                            let nodes = full.nodes().touched_chunks_since(&b.nodes);
+                            let edges = full.edges().touched_chunks_since(&b.edges);
+                            let (n_chunk, e_chunk) = (
+                                arqlet_model::chunked::NODE_CHUNK,
+                                arqlet_model::chunked::EDGE_CHUNK,
+                            );
+                            let index = arqlet_model::GraphIndex::extended(
+                                &b.index,
+                                flat.clone(),
+                                &|i| nodes.get(i / n_chunk).is_some_and(|t| !t),
+                                &|i| edges.get(i / e_chunk).is_some_and(|t| !t),
+                            );
+                            // The oracle of the debug and test builds: the index made from the flat source.
+                            #[cfg(debug_assertions)]
+                            if let Some(index) = &index {
+                                let whole = arqlet_model::GraphIndex::of_shared(flat.clone());
+                                assert!(
+                                    index.parent == whole.parent
+                                        && index.container == whole.container
+                                        && index.ends == whole.ends,
+                                    "the index taken over from before the writes differs from the one of the flat source"
+                                );
+                            }
+                            index
+                        })
+                        .unwrap_or_else(|| arqlet_model::GraphIndex::of_shared(flat.clone())),
+                ),
                 partial: Default::default(),
                 base: None,
                 cache: None,
