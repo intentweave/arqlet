@@ -8,7 +8,9 @@
 //!   The size counted for the budget is an upper bound: a payload is counted by the text of each batch, not merged (a key set twice
 //!   counts twice). While it is open, every other operation is refused (a read as well: nothing is
 //!   sealed yet), so the session's last revision is neither read nor changed until `seal` or `abort`.
-//! - `append {seq, nodes?, edges?, payload?}`: one batch, all of it or nothing. `seq` numbers the batches from 0 without gaps:
+//! - `append {seq, nodes?, edges?, columns?, ports?, edgePorts?, payload?}`: one batch, all of it or nothing. `columns` (#913) brings
+//!   nodes and edges as the columns of `arqlet_model::GraphColumns` (the column contract, `docs/integration-guide.md`), or a framed
+//!   call with `bytes: true` brings them as a binary frame (`crate::build_frame`): all three forms give the same entities. `seq` numbers the batches from 0 without gaps:
 //!   the next one is taken, an earlier one is a retry (answered `duplicate: true`, nothing applied; a retry that differs in its
 //!   content (counts and a hash) is refused, naming the number), a later one is a gap (`sequenceGap`). Edge ends and parents may name entities that arrive in a later
 //!   batch, so the contents of the batches may come in any order; they are checked at `seal`, where an edge with no target
@@ -23,9 +25,9 @@
 //!
 //! Not built: the chunked node and edge lists (the buffer is plain vectors and `seal` moves them into one graph, so its peak is
 //! the buffer plus what `import` makes of it), the process-wide cap, canonical encoding of the buffer, progress and cancel,
-//! memberships, ports and buses, unresolved edges kept in the revision, and the lookup index.
+//! memberships and buses (ports and edge ports are rows of a batch, #913), unresolved edges kept in the revision, and the lookup index.
 use crate::scope::evict::{edge_bytes, node_bytes, text_len};
-use arqlet_model::{Edge, Graph, Node};
+use arqlet_model::{Edge, EdgePorts, Graph, GraphColumns, Node, Port};
 use serde_json::{json, Map, Value};
 
 /// The index entry the portable model counts per node and edge (`crate::cap`).
@@ -40,6 +42,8 @@ pub(crate) struct Build {
     bytes: u64,
     nodes: Vec<Node>,
     edges: Vec<Edge>,
+    ports: Vec<Port>,
+    edge_ports: Vec<EdgePorts>,
     payload_nodes: Map<String, Value>,
     payload_edges: Map<String, Value>,
     /// Per batch taken, by sequence number: its node and edge counts and a hash of its content. A retry has to say the same.
@@ -95,18 +99,62 @@ impl Build {
             "nodes": self.nodes.len(), "edges": self.edges.len()}})
     }
 
-    pub(crate) fn append(&mut self, v: &Value) -> Result<Value, String> {
+    /// Provisional (#913): what a framed `append` is checked for before its frame is decoded: the open build's number and the budget,
+    /// from the header's counts (every entity weighs at least its index entry, and the text at least its bytes). `Ok(Some(answer))`
+    /// is the `tooLarge` answer; a retry of a taken `seq` is not held to the budget (the batch is checked when it is decoded).
+    pub(crate) fn precheck_frame(
+        &self,
+        v: &Value,
+        counts: Option<(u64, u64, u64)>,
+    ) -> Result<Option<Value>, String> {
+        self.check_id(v)?;
+        let (nodes, edges, text) = counts.unwrap_or_default();
+        let seq = v.get("seq").and_then(Value::as_u64);
+        if let (Some(cap), true) = (self.cap, seq == Some(self.batches.len() as u64)) {
+            let wanted = (nodes + edges) * INDEX + text;
+            if self.bytes + wanted > cap {
+                return Ok(Some(
+                    json!({"ok": false, "error": "tooLarge", "scope": "build", "cap": cap,
+                    "held": self.bytes, "wanted": wanted, "bytes": self.bytes + wanted}),
+                ));
+            }
+        }
+        Ok(None)
+    }
+
+    /// One batch. `framed` is the columns of a binary frame (`bytes: true`) already decoded.
+    pub(crate) fn append(&mut self, v: &Value, framed: Option<Graph>) -> Result<Value, String> {
         let seq = v.get("seq").and_then(Value::as_u64).ok_or(
             "append needs `seq`, the number of the batch (a whole number from 0, without gaps)",
         )?;
-        let nodes: Vec<Node> = match v.get("nodes").filter(|x| !x.is_null()) {
+        let mut nodes: Vec<Node> = match v.get("nodes").filter(|x| !x.is_null()) {
             None => Vec::new(),
             Some(n) => Vec::<Node>::deserialize(n).map_err(|e| format!("nodes: {e}"))?,
         };
-        let edges: Vec<Edge> = match v.get("edges").filter(|x| !x.is_null()) {
+        let mut edges: Vec<Edge> = match v.get("edges").filter(|x| !x.is_null()) {
             None => Vec::new(),
             Some(e) => Vec::<Edge>::deserialize(e).map_err(|e| format!("edges: {e}"))?,
         };
+        let mut ports: Vec<Port> = match v.get("ports").filter(|x| !x.is_null()) {
+            None => Vec::new(),
+            Some(p) => Vec::<Port>::deserialize(p).map_err(|e| format!("ports: {e}"))?,
+        };
+        let mut edge_ports: Vec<EdgePorts> = match v.get("edgePorts").filter(|x| !x.is_null()) {
+            None => Vec::new(),
+            Some(p) => Vec::<EdgePorts>::deserialize(p).map_err(|e| format!("edgePorts: {e}"))?,
+        };
+        let mut columns_hash = 0;
+        if let Some(columns) = v.get("columns").filter(|x| !x.is_null()) {
+            let graph = graph_of_json_columns(columns)?;
+            columns_hash = content_hash_of(&graph);
+            nodes.extend(graph.nodes.into_vec());
+            edges.extend(graph.edges.into_vec());
+        }
+        if let Some(graph) = framed {
+            columns_hash = columns_hash.rotate_left(1) ^ content_hash_of(&graph);
+            nodes.extend(graph.nodes.into_vec());
+            edges.extend(graph.edges.into_vec());
+        }
         let payload = v.get("payload").filter(|x| !x.is_null());
         let mut payload_parts = (Map::new(), Map::new());
         if let Some(p) = payload {
@@ -137,7 +185,11 @@ impl Build {
         if nodes.iter().any(|n| n.id.is_empty()) || edges.iter().any(|e| e.id.is_empty()) {
             return Err("Empty node or edge ID".into());
         }
-        let counts = (nodes.len() as u64, edges.len() as u64, content_hash(v));
+        let counts = (
+            nodes.len() as u64,
+            edges.len() as u64,
+            content_hash(v) ^ columns_hash,
+        );
         let next = self.batches.len() as u64;
         if seq < next {
             let taken = self.batches[seq as usize];
@@ -156,6 +208,7 @@ impl Build {
         }
         let wanted: u64 = nodes.iter().map(|n| node_bytes(n) + INDEX).sum::<u64>()
             + edges.iter().map(|e| edge_bytes(e) + INDEX).sum::<u64>()
+            + (ports.len() + edge_ports.len()) as u64 * PAYLOAD_ROW
             + payload.map_or(0, |p| {
                 text_len(p) + PAYLOAD_ROW * (payload_parts.0.len() + payload_parts.1.len()) as u64
             });
@@ -169,6 +222,8 @@ impl Build {
         self.batches.push(counts);
         self.nodes.extend(nodes);
         self.edges.extend(edges);
+        self.ports.append(&mut ports);
+        self.edge_ports.append(&mut edge_ports);
         for (id, row) in payload_parts.0 {
             merge(&mut self.payload_nodes, id, row);
         }
@@ -185,10 +240,16 @@ impl Build {
             .sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
         self.edges
             .sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+        self.ports
+            .sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+        self.edge_ports
+            .sort_by(|a, b| a.edge_id.as_bytes().cmp(b.edge_id.as_bytes()));
         let mut graph: Graph =
             serde_json::from_value(json!({"nodes": [], "edges": []})).map_err(|e| e.to_string())?;
         graph.nodes = std::mem::take(&mut self.nodes).into();
         graph.edges = std::mem::take(&mut self.edges).into();
+        graph.ports = std::mem::take(&mut self.ports);
+        graph.edge_ports = std::mem::take(&mut self.edge_ports);
         if let Err(error) = arqlet_model::validate(&graph) {
             self.unseal(graph);
             return Err(error);
@@ -200,6 +261,40 @@ impl Build {
     pub(crate) fn unseal(&mut self, graph: Graph) {
         self.nodes = graph.nodes.into_vec();
         self.edges = graph.edges.into_vec();
+        self.ports = graph.ports;
+        self.edge_ports = graph.edge_ports;
+    }
+
+    /// Provisional (#913): `append` of a batch a Rust host holds as `GraphColumns` (and the rows of its ports), without a JSON
+    /// value or a frame: the batch the columns make, as `append` takes it.
+    pub(crate) fn append_columns<S: AsRef<str>>(
+        &mut self,
+        seq: u64,
+        columns: GraphColumns<'_, S>,
+        ports: Vec<Port>,
+        edge_ports: Vec<EdgePorts>,
+    ) -> Result<Value, String> {
+        if let Some(i) = columns
+            .edge_weights
+            .iter()
+            .position(|w| *w == Some(u32::MAX))
+        {
+            return Err(format!(
+                "column edgeWeights entry {i} must be a whole number below 2^32 - 1 or null"
+            ));
+        }
+        let mut graph = Graph::from_columns(columns, ports, edge_ports)
+            .map_err(|e| format!("Column length mismatch: {e}"))?;
+        let ports = std::mem::take(&mut graph.ports);
+        let edge_ports = std::mem::take(&mut graph.edge_ports);
+        let mut batch = json!({"seq": seq});
+        if !ports.is_empty() {
+            batch["ports"] = serde_json::to_value(&ports).map_err(|e| e.to_string())?;
+        }
+        if !edge_ports.is_empty() {
+            batch["edgePorts"] = serde_json::to_value(&edge_ports).map_err(|e| e.to_string())?;
+        }
+        self.append(&batch, Some(graph))
     }
 
     pub(crate) fn sealed_answer(&self, nodes: usize, edges: usize) -> Value {
@@ -229,7 +324,7 @@ use serde::Deserialize;
 /// FNV-1a over the text of what a batch brings (`nodes`, `edges`, `payload`): the same batch gives the same number on every platform.
 fn content_hash(v: &Value) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for key in ["nodes", "edges", "payload"] {
+    for key in ["nodes", "edges", "ports", "edgePorts", "payload"] {
         let text = v.get(key).map_or_else(String::new, Value::to_string);
         for b in key.bytes().chain(text.bytes()).chain([0xff]) {
             h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
@@ -246,4 +341,143 @@ fn merge(into: &mut Map<String, Value>, id: String, row: Value) {
             into.insert(id, row);
         }
     }
+}
+
+/// FNV-1a over the strings and numbers of a batch's columns (a batch in columns and the same one as a frame say the same number).
+pub(crate) fn content_hash_of(graph: &Graph) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bytes: &[u8]| {
+        for b in bytes.iter().copied().chain([0xff]) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for n in graph.nodes.iter() {
+        eat(n.id.as_bytes());
+        eat(n.kind.as_bytes());
+        eat(n.label.as_bytes());
+        eat(n.parent_id.as_deref().unwrap_or("\u{0}none").as_bytes());
+    }
+    for e in graph.edges.iter() {
+        eat(e.id.as_bytes());
+        eat(e.kind.as_bytes());
+        eat(e.source.as_bytes());
+        eat(e.target.as_deref().unwrap_or("\u{0}none").as_bytes());
+        eat(&e.weight.map_or(u64::MAX, u64::from).to_le_bytes());
+    }
+    h
+}
+
+/// The column names of the contract, in the order of `GraphColumns`.
+const COLUMNS: [&str; 9] = [
+    "nodeIds",
+    "nodeKinds",
+    "nodeLabels",
+    "nodeParents",
+    "edgeIds",
+    "edgeKinds",
+    "edgeSources",
+    "edgeTargets",
+    "edgeWeights",
+];
+
+/// The batch a `columns` object (the column contract, #913) holds, as a graph with those nodes and edges. Refused by name: a member
+/// that is no column, a column that is no list, an entry of the wrong type, a column whose length is not the number of ids.
+fn graph_of_json_columns(columns: &Value) -> Result<Graph, String> {
+    let object = columns
+        .as_object()
+        .ok_or("columns must be an object of columns")?;
+    if let Some(k) = object.keys().find(|k| !COLUMNS.contains(&k.as_str())) {
+        return Err(format!(
+            "columns has no column {k:?} (the columns are {COLUMNS:?})"
+        ));
+    }
+    let list = |name: &str| -> Result<&[Value], String> {
+        match object.get(name).filter(|x| !x.is_null()) {
+            None => Ok(&[]),
+            Some(v) => v
+                .as_array()
+                .map(Vec::as_slice)
+                .ok_or(format!("column {name} must be a list")),
+        }
+    };
+    let strings = |name: &str, nullable: bool| -> Result<Vec<Option<&str>>, String> {
+        list(name)?
+            .iter()
+            .enumerate()
+            .map(|(i, x)| match x {
+                Value::String(s) => Ok(Some(s.as_str())),
+                Value::Null if nullable => Ok(None),
+                _ => Err(format!(
+                    "column {name} entry {i} must be {}",
+                    if nullable {
+                        "a string or null"
+                    } else {
+                        "a string"
+                    }
+                )),
+            })
+            .collect()
+    };
+    let plain = |name: &str| -> Result<Vec<&str>, String> {
+        Ok(strings(name, false)?.into_iter().flatten().collect())
+    };
+    let node_ids = plain("nodeIds")?;
+    let node_kinds = plain("nodeKinds")?;
+    let node_labels = plain("nodeLabels")?;
+    let node_parents = strings("nodeParents", true)?;
+    let edge_ids = plain("edgeIds")?;
+    let edge_kinds = plain("edgeKinds")?;
+    let edge_sources = plain("edgeSources")?;
+    let edge_targets = strings("edgeTargets", true)?;
+    let weights: Vec<Option<u32>> = list("edgeWeights")?
+        .iter()
+        .enumerate()
+        .map(|(i, x)| match x {
+            Value::Null => Ok(None),
+            _ => x
+                .as_u64()
+                .and_then(|w| u32::try_from(w).ok())
+                .filter(|w| *w != u32::MAX)
+                .map(Some)
+                .ok_or(format!(
+                    "column edgeWeights entry {i} must be a whole number below 2^32 - 1 or null"
+                )),
+        })
+        .collect::<Result<_, String>>()?;
+    for (name, len, of, expected) in [
+        ("nodeKinds", node_kinds.len(), "nodeIds", node_ids.len()),
+        ("nodeLabels", node_labels.len(), "nodeIds", node_ids.len()),
+        ("nodeParents", node_parents.len(), "nodeIds", node_ids.len()),
+        ("edgeKinds", edge_kinds.len(), "edgeIds", edge_ids.len()),
+        ("edgeSources", edge_sources.len(), "edgeIds", edge_ids.len()),
+        ("edgeTargets", edge_targets.len(), "edgeIds", edge_ids.len()),
+    ] {
+        if len != expected {
+            return Err(format!(
+                "Column length mismatch: column {name} has {len} entries, {of} has {expected}"
+            ));
+        }
+    }
+    if !weights.is_empty() && weights.len() != edge_ids.len() {
+        return Err(format!(
+            "Column length mismatch: column edgeWeights has {} entries, edgeIds has {}",
+            weights.len(),
+            edge_ids.len()
+        ));
+    }
+    Graph::from_columns(
+        GraphColumns {
+            node_ids: &node_ids,
+            node_kinds: &node_kinds,
+            node_labels: &node_labels,
+            node_parents: &node_parents,
+            edge_ids: &edge_ids,
+            edge_kinds: &edge_kinds,
+            edge_sources: &edge_sources,
+            edge_targets: &edge_targets,
+            edge_weights: &weights,
+        },
+        Vec::new(),
+        Vec::new(),
+    )
 }
