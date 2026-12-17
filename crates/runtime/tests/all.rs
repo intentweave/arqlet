@@ -39,6 +39,8 @@ mod port_forwards;
 
 #[path = "box_details.rs"]
 mod box_details;
+#[path = "column_import.rs"]
+mod column_import;
 #[path = "community_algorithm.rs"]
 mod community_algorithm;
 #[path = "community_groups.rs"]
@@ -411,6 +413,8 @@ mod toggle_carry;
 mod toggle_room;
 #[path = "trace_set.rs"]
 mod trace_set;
+#[path = "typed_session.rs"]
+mod typed_session;
 #[path = "view_cache.rs"]
 mod view_cache;
 #[path = "view_catchup.rs"]

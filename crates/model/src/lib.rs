@@ -1,6 +1,8 @@
 //! Portable graph and resumable scene contract for the first prototype.
 pub mod binary;
 pub mod chunked;
+pub mod columns;
+pub use columns::GraphColumns;
 #[doc(hidden)]
 pub mod compact;
 pub mod source;
