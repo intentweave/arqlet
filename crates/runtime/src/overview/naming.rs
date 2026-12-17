@@ -65,6 +65,13 @@ fn name_of(graph: &Graph, i: usize) -> String {
     }
 }
 
+/// Provisional (#908): the hierarchy of a lens of parent rows, which replaces the graph's `parentId` for the rules that read it: the
+/// parent of each node of the graph (and of the groups) as an index, in the nodes of `grouped`.
+pub(super) struct LensTree<'a> {
+    pub parents: &'a [Option<usize>],
+    pub grouped: &'a super::Grouped,
+}
+
 /// The labels of the clusters the overview added, under `rule` (`None`: the default naming). `source` is the graph the
 /// overview was made from: the hierarchy's first `h.real` nodes are its nodes, then the groups and references the lens added,
 /// which have no source node (and so no value). `hubs` are the request's own, else the share `DEFAULT_HUB_SHARE`.
@@ -73,6 +80,7 @@ pub(super) fn cluster_labels(
     labels: &[&str],
     rule: Option<&Rule>,
     source: &Graph,
+    lens: Option<&LensTree>,
     hubs: &Hubs,
 ) -> Vec<String> {
     let Some(rule) = rule else {
@@ -94,7 +102,7 @@ pub(super) fn cluster_labels(
                 if i >= known {
                     return None;
                 }
-                value_of(rule, source, &by_id, i)
+                value_of(rule, source, &by_id, i, lens)
             };
             overview::cluster_labels_with(h, labels, &NamingRule::MostCommon { value: &value })
         }
@@ -117,8 +125,30 @@ pub(super) fn value_of(
     source: &Graph,
     by_id: &std::collections::BTreeMap<&str, usize>,
     i: usize,
+    lens: Option<&LensTree>,
 ) -> Option<String> {
     let node = &source.nodes[i];
+    if let (Some(lens), Rule::Parent | Rule::Property(_)) = (lens, rule) {
+        // The lens's own parent, a group of the rows (named by its label): not the graph's `parentId`.
+        let parent = lens
+            .parents
+            .get(i)
+            .copied()
+            .flatten()
+            .map(|p| lens.grouped.node(p));
+        return match rule {
+            Rule::Parent => parent.map(|p| {
+                if p.label.is_empty() {
+                    p.id.clone()
+                } else {
+                    p.label.clone()
+                }
+            }),
+            Rule::Property(key) if key == "kind" => Some(node.kind.clone()),
+            Rule::Property(key) if key == "label" => Some(name_of(source, i)),
+            _ => parent.map(|p| p.id.clone()),
+        };
+    }
     match rule {
         Rule::Parent => node.parent_id.as_deref().map(|p| {
             by_id

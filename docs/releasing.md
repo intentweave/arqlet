@@ -240,6 +240,28 @@ done
 The query crates are not dependencies of the facade; look them up separately (`cargo info arqlet-query-cypher@x.y.z`,
 likewise for the other three).
 
+## The binary record between the crate and `@arqlet/node`
+
+A host's writer can make the binary snapshot record (ADR 0046, `export` with `format: "binary"`, through
+`EngineSession::run_framed` of the `arqlet` crate) and serve processes load it with `@arqlet/node` or the WASM engine
+(`load` with `bytes: true`, `session.restoreBinary`). The same bytes come out of the crate, the native module and the WASM
+engine, so:
+
+- **A record made by `arqlet` x.y loads in `@arqlet/node` x.y** (native and WASM), and the reverse. The release keeps the crate
+  and the packages at one version, and with it the engine version that the record names (`ENGINE_VERSION`, `engineVersion` in
+  every answer).
+- **What the loader checks, and what it answers.** The record's format and the engine are checked at the door, and a refused
+  record leaves the session as it was: a record of another engine version (or schema version) is `engineMismatch`, reason
+  `Incompatible snapshot`; a record whose format major version is higher than the reader's is `unsupportedFormat`; a file that
+  is cut short, damaged or not a record is `badBinary`; one over the byte cap is `tooLarge`. There is no migration and no
+  range: `ENGINE_VERSION` is bumped by a release, not by every change (`docs/stability.md`), and a record is read
+  only by the engine version that wrote it. Two releases that share the engine version load each other's records.
+- **A host keeps the graph, not the record, as the thing of record** and makes the records again after an upgrade: a source
+  cache that meets a record of another engine version counts `rejected.engineVersion` and imports the graph instead.
+- CI makes a record with the crate (`crates/arqlet/examples/record_handoff.rs`) and loads it with the Node package, native and
+  WASM, and the reverse; the answers must be equal, and a record of another engine version or format must be refused with the
+  errors above (`packages/node/record-handoff.test.mjs`, job `wasm-js`).
+
 ## The `query` feature
 
 `arqlet-runtime` has an optional feature `query` (the operation `query`, ADR 0021 M5b) that depends on the query crates.

@@ -908,6 +908,15 @@ session's change log (provisional, ADR 0023 step R2). `session.change({patch, pa
 or nothing; `session.changesSince(n)` answers the groups after `n` (or `resync` when they are gone), so a second session
 that holds the snapshot at `n` can apply them and arrive at the same state, byte for byte.
 
+For a changes-only view, `session.changesSince(n, {marks: true})` (provisional, #886) answers `marks: {nodes, edges}`, each
+with `added`, `changed` and `removed` ids since revision `n`, sorted and netted (added then removed is nothing). Badge them,
+filter the scene to them, or draw `removed` as ghosts from the scene you drew at `n` (the answer lists ids, not geometry). A
+revision the log no longer holds is refused with its number (`revision`); take a new baseline. Ask for marks once at the baseline (the first request arms what removals record: later writes that remove nodes cost one pass over the graph); a range holding a removal made before that is refused by name. A view over a shared source
+answers the same marks for its source. A `clear` or `dropKeys` of the content marks the rows whose properties it took;
+`loaded` and `evict` (what the session holds of content you keep) mark nothing. What writes take along is kept apart from the
+change log's budget, so marks never make the plain `changesSince` resync; one too large is refused for marks only, by name. Arming
+stays with the session across a `load`; a new session starts unarmed.
+
 #### Many edits as one change: the batch writer (provisional, #497)
 
 `session.batch.begin()`, `.write({patch, payload})` (as often as needed), `.commit()` or `.abort()` collect edits and apply their
@@ -1194,6 +1203,15 @@ await modules.overview({options: {communities: 0}});                       // th
 await folders.overview({options: {communities: 0}, focus: 'svc/a'});       // continues from its own places; `modules` is not touched
 ```
 
+- **Host hierarchies as parent rows (provisional, #908, #909).** A lens whose containers are not nodes of the source graph (a tree with group
+  nodes, a folder path per node) is given as rows instead of a path per node: `parents: {nodes: [[nodeId, parentId|null]], containers: [[containerId, parentId|null, label]]}`.
+  The containers exist in that lens only; a container id that is the id of a node, a parent that is no container, a cycle, a node given twice and
+  `groups` beside `parents` are refused by name. The answers are those of the `groups` of the same hierarchy (a path of `{id, label}` per node). The
+  registry keeps the rows sorted by id, so one hierarchy is one key. Beside a graph whose nodes have a `parentId` the rows replace it in that
+  lens (a node without a row is at the top, whatever its `parentId`); the source graph and the other lenses are unchanged; `groups` still nests inside the graph's containers. After a revision, send the change only:
+  `source.setLenses({tree: {parentsDelta: {nodes: [['n3', 'B1']], removeNodes: [], containers: [['C', 'B', 'Gamma']], removeContainers: []}}})` (removals first,
+  then the rows given; the result is checked as a whole, else nothing changes). **Open views do not follow `setLenses`**: they keep the definition they were
+  opened with, and a view opened afterwards has the new one (close and open it again). Opening the lens does not take the source again; closing the view frees what it held.
 - A lens view answers `overview` (byte for byte what a session given the same graph, `lenses` and `lens` answers to the same requests, plus
   `sourceRevision`; `graph`, `lens` and `lenses` in the request are refused: the graph is the source's and the lens is the view's), `overviewTrace`,
   `overviewNeighbourhood`, `details`, `find`, `descriptor`, `memory` and `exportLens`. It has no layered drawing: `scene`, `toggle` and the like are refused with

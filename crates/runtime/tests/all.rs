@@ -28,6 +28,8 @@ mod cancel_overhead_bench;
 mod carry_bus;
 #[path = "change_log.rs"]
 mod change_log;
+#[path = "change_marks.rs"]
+mod change_marks;
 #[path = "channels_by_demand.rs"]
 mod channels_by_demand;
 #[path = "circle_containers.rs"]
@@ -40,8 +42,12 @@ mod columnar_payload_bench;
 mod deep_tree;
 #[path = "import_order.rs"]
 mod import_order;
+#[path = "open_container.rs"]
+mod open_container;
 #[path = "port_forwards.rs"]
 mod port_forwards;
+#[path = "record_stream.rs"]
+mod record_stream;
 
 #[path = "box_details.rs"]
 mod box_details;
@@ -167,6 +173,10 @@ mod lens_carry;
 mod lens_expression;
 #[path = "lens_fields.rs"]
 mod lens_fields;
+#[path = "lens_parent_rows.rs"]
+mod lens_parent_rows;
+#[path = "lens_parent_rows_bench.rs"]
+mod lens_parent_rows_bench;
 #[path = "lens_query.rs"]
 mod lens_query;
 #[path = "lens_render.rs"]
@@ -443,3 +453,5 @@ mod view_ops;
 mod view_props;
 #[path = "views.rs"]
 mod views;
+#[path = "work_budget.rs"]
+mod work_budget;

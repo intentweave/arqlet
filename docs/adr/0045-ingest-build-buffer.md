@@ -772,7 +772,7 @@ of I2 for node and edge rows with properties). Differences from the design above
 - The cursor (`r2`) binds the session's revision, content revision, change-log sequence (it moves at every import and load, which start the revision numbers again), the numbers of nodes and edges, and the hash the row it stands after has now (`Stale cursor` otherwise, also from another session), not a content key (I4 is not built). A `base` needs `hashVersion: 1`, and each hash is 32 lowercase hex digits (anything else is refused, never normalised).
 - Memberships and graph-level data are not in the rows (open question 14); unresolved edges are not either, since the session's
   source graph omits them.
-- Each page scans the graph (a partial selection, `O(n)` per page, `O(page)` answer); no measurement exists, so no claim is made.
+- Each page scans the graph (a partial selection, `O(n)` per page, `O(page)` answer); measured later (#813, `benchmarks/results/row-page-scan-20261217.md`): a few milliseconds per page at 500 thousand elements, no index needed on that evidence.
 - The expected answers come from `tools/row-diff-oracle.py` (hashlib, its own encoding, a naive diff); the test is
   `crates/runtime/tests/row_diff.rs`. Not built: the binary frame. Since the next slice: `rowsToChange` (below); the build buffer is in the stage 2 addendum.
 

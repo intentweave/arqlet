@@ -11,6 +11,8 @@
 //! warm_start graph-binary DIR       # (ADR 0046 stage 2) graph.json as a graph file, DIR/graph.arqb
 //! warm_start import-binary DIR      # import of graph.arqb through the framed call (the same request as `import`)
 //! warm_start load DIR [props]       # load of the exported snapshot (with content for `props`)
+//! warm_start export-stream DIR [props]   # (#911) the binary export in chunks of 1 MiB to DIR/snapshot[-props]-stream.arqb
+//! warm_start load-stream|load-buffered DIR [props]   # (#911) load of DIR/snapshot[-props].arqb in chunks, or read whole
 //! warm_start breakdown DIR [props]  # JSON parse (Value, typed), clone, from_value, CRC-32C, against the whole load
 //! ```
 //!
@@ -414,6 +416,78 @@ fn main() {
                 || s.run_framed("{\"op\":\"load\",\"bytes\":true}", &file),
             );
             ok(&answer);
+        }
+        // #911: the same export and load as `export-binary` and `load-binary`, with the file in chunks of 1 MiB between the engine and
+        // the disk, never as one buffer. `load-buffered` reads the file inside the measured step, so that its whole buffer counts, as
+        // the stream's chunk does. The files `snapshot[-props].arqb` (buffered) and `snapshot[-props]-stream.arqb` must be equal;
+        // the answers of the loads are fingerprinted (`answerFnv`: FNV-1a of the JSON snapshot that `export` answers).
+        Some("export-stream") => {
+            use std::io::Write;
+            let request = import_request(dir);
+            let payload = props.then(|| payload_request(dir));
+            let mut s = EngineSession::new();
+            ok(&s.run(&request));
+            drop(request);
+            if let Some(p) = payload {
+                ok(&s.run(&p));
+            }
+            let export = if props {
+                "{\"op\":\"export\",\"format\":\"binary\",\"content\":true}"
+            } else {
+                "{\"op\":\"export\",\"format\":\"binary\"}"
+            };
+            let mut out = std::io::BufWriter::new(
+                std::fs::File::create(format!("{dir}/snapshot{variant}-stream.arqb")).unwrap(),
+            );
+            let size = measure("export-stream", json!({"props": props}), || {
+                let (answer, writer) = s.export_stream(export);
+                ok(&answer);
+                let mut writer = writer.expect("the writer");
+                let mut chunk = Vec::new();
+                while writer.fill(&mut chunk, 1 << 20) {
+                    out.write_all(&chunk).unwrap();
+                }
+                writer.size()
+            });
+            out.flush().unwrap();
+            println!(
+                "{}",
+                json!({"platform": "native", "step": "sizes-stream", "extra": {"fileMiB": mib(size as usize)}})
+            );
+        }
+        Some("load-stream") | Some("load-buffered") => {
+            use std::io::Read;
+            let path = format!("{dir}/snapshot{variant}.arqb");
+            let mut s = EngineSession::new();
+            let size = std::fs::metadata(&path).unwrap().len() as usize;
+            if a[1] == "load-stream" {
+                let mut file = std::fs::File::open(&path).unwrap();
+                let request = "{\"op\":\"load\",\"bytes\":true}";
+                let answer = measure("load-stream", json!({"props": props, "fileMiB": mib(size)}), || {
+                    let mut loader = s.record_loader(request);
+                    let mut chunk = vec![0u8; 1 << 20];
+                    loop {
+                        let n = file.read(&mut chunk).unwrap();
+                        if n == 0 {
+                            break;
+                        }
+                        loader.feed(&chunk[..n]).unwrap();
+                    }
+                    s.run_loaded(request, loader.finish().unwrap())
+                });
+                ok(&answer);
+            } else {
+                let (answer, _) = measure("load-buffered", json!({"props": props, "fileMiB": mib(size)}), || {
+                    let bytes = std::fs::read(&path).unwrap();
+                    s.run_framed("{\"op\":\"load\",\"bytes\":true}", &bytes)
+                });
+                ok(&answer);
+            }
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            for byte in s.run("{\"op\":\"export\"}").bytes() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+            }
+            println!("{}", json!({"platform": "native", "step": "fingerprint", "answerFnv": format!("{hash:016x}")}));
         }
         Some("load") | Some("breakdown") => {
             let answer = read(&format!("{dir}/snapshot{variant}.json"));

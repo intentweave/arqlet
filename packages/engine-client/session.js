@@ -1159,9 +1159,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * Provisional (ADR 0023, R2, read only): the change groups after `sequence` (`{sequence, changes}`), or `{resync: true}`
      * when some of them are no longer in the log (then take a new snapshot and the `content`).
      */
-    async changesSince(sequence) {
+    async changesSince(sequence, options) {
       if (!resident) return {ok: false, error: 'changesSince needs a resident session'};
-      return call({op: 'changesSince', sequence});
+      return call(options && options.marks ? {op: 'changesSince', sequence, marks: true} : {op: 'changesSince', sequence});
     },
 
     /**

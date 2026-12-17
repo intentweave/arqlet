@@ -196,6 +196,12 @@ fn make_room_on(
     sub_options.continue_toggle = false;
     let mut area_orientations = prev.area_orientations.clone();
     let mut area_strategies = prev.area_strategies.clone();
+    // Provisional (#917): the routes of each area layout, by edge, with the root's top-left corner in that layout. An edge inside
+    // an opened container is drawn there already; it is taken over (4.) where its ends are still on the ports the view gives them,
+    // instead of being routed again around everything.
+    let mut area_routes: BTreeMap<String, (String, Point, Route)> = BTreeMap::new();
+    // The areas whose layout draws other than orthogonal routes (a strategy that places by forces or by compass).
+    let mut free_form: BTreeSet<String> = BTreeSet::new();
     let area_graph = |root: &String, members: &BTreeSet<&str>| -> Graph {
         let mut sub = graph.shell();
         sub.nodes = graph
@@ -268,8 +274,30 @@ fn make_room_on(
                 height: size.height,
             },
         );
+        if laid.area_strategies.get(root).is_some_and(|s| {
+            matches!(
+                s,
+                arqlet_model::LayoutStrategy::Radial
+                    | arqlet_model::LayoutStrategy::Organic
+                    | arqlet_model::LayoutStrategy::Octilinear
+            )
+        }) {
+            free_form.insert(root.clone());
+        }
         area_orientations.extend(laid.area_orientations.clone());
         area_strategies.extend(laid.area_strategies.clone());
+        let origin = Point {
+            x: size.x,
+            y: size.y,
+        };
+        // A bus line's taps are the routes of the layout that sees it as a node (`make_room` runs on that graph).
+        let mut drawn = laid.clone();
+        if crate::bus_line::has_tap_buses(&drawn) {
+            crate::bus_line::expand_snapshot(&mut drawn);
+        }
+        for r in &drawn.routes {
+            area_routes.insert(r.id.clone(), (root.clone(), origin.clone(), r.clone()));
+        }
     }
     // The containers that gain children: the new boxes take their sizes (and the frames of their own content) from an area
     // of the container laid out as a whole; the new children of the container itself are placed in rows below the old
@@ -457,6 +485,8 @@ fn make_room_on(
         .collect();
     let mut kept_routes: BTreeMap<String, Route> = BTreeMap::new();
     let mut changed: BTreeSet<String> = BTreeSet::new();
+    // The routes taken over from an area layout.
+    let mut taken: BTreeSet<String> = BTreeSet::new();
     let before_ports = {
         let mut b = base.boxes.clone();
         for id in parent.keys() {
@@ -488,6 +518,12 @@ fn make_room_on(
         .edges
         .iter()
         .map(|e| (e.id.as_str(), (e.source.as_str(), e.target.as_deref())))
+        .collect();
+    let bars: BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .filter(|n| n.shape == arqlet_model::NodeShape::BusLine)
+        .map(|n| n.id.as_str())
         .collect();
     for e in graph.edges.iter().filter(|e| e.target.is_some()) {
         let target = e.target.as_deref().unwrap_or_default();
@@ -536,7 +572,55 @@ fn make_room_on(
             }
             Some(route)
         })();
-        match route {
+        // An edge inside an opened container: its route of the area layout, moved with the area, when it ends on the ports the
+        // view gives its nodes and no moved or grown box lies on it (the same gates as for a route of the drawing before).
+        let area = if route.is_some() {
+            None
+        } else {
+            (|| {
+                let (root, origin, area) = area_routes.get(&e.id)?;
+                let (at, from) = (new_abs.get(root)?, origin);
+                let (dx, dy) = (at.x - from.x, at.y - from.y);
+                let mut route = area.clone();
+                // The old path took over only orthogonal routes: so does this one, unless the area's layout is not drawn so.
+                if !free_form.contains(root) && !crate::is_orthogonal(&route) {
+                    return None;
+                }
+                for p in route.points.iter_mut() {
+                    p.x += dx;
+                    p.y += dy;
+                }
+                let (first, last) = (route.points.first()?, route.points.last()?);
+                for (end, endpoint) in [(first, "source"), (last, "target")] {
+                    // The end at a bus bar is drawn again from the bar (`collapse_snapshot`), whatever port the box gives it.
+                    let node = if endpoint == "source" {
+                        &e.source
+                    } else {
+                        &target_id
+                    };
+                    if bars.contains(node.as_str()) {
+                        continue;
+                    }
+                    let port = ports_after.get(&(e.id.clone(), endpoint.to_string()))?;
+                    if (end.x - port.x).abs() > 1e-6 || (end.y - port.y).abs() > 1e-6 {
+                        return None;
+                    }
+                }
+                for top in &tops {
+                    if arqlet_routing::hits(&route, &new_abs[top])
+                        && !inside(&e.source, top)
+                        && !inside(target, top)
+                    {
+                        return None;
+                    }
+                }
+                Some(route)
+            })()
+        };
+        if area.is_some() {
+            taken.insert(e.id.clone());
+        }
+        match route.or(area) {
             Some(r) => {
                 kept_routes.insert(e.id.clone(), r);
             }
@@ -554,36 +638,59 @@ fn make_room_on(
         }
     };
     base.boxes = boxes.clone();
-    base.routes = graph
-        .edges
-        .iter()
-        .filter(|e| e.target.is_some())
-        .map(|e| {
-            kept_routes.get(&e.id).cloned().unwrap_or_else(|| Route {
-                id: e.id.clone(),
-                points: vec![
-                    centre(&e.source),
-                    centre(e.target.as_deref().unwrap_or_default()),
-                ],
-                weight: 1,
-                bundle_of: None,
-            })
-        })
-        .collect();
     let mut search = arqlet_routing::channel::SearchCounters::default();
-    let candidate = if options.routing_engine == arqlet_model::RoutingEngine::Channel {
-        room_routes(
-            &base,
-            &boxes,
-            &mut changed,
-            &issue_keys(&prev.geometry_issues),
-            &mut search,
-            &port_context,
-        )
-    } else {
-        legacy_routes(&base, &boxes, &mut changed, &mut search, &port_context)
-    }
-    .ok_or("Local toggle declined: make room: the routes could not be placed")?;
+    let candidate = loop {
+        base.routes = graph
+            .edges
+            .iter()
+            .filter(|e| e.target.is_some())
+            .map(|e| {
+                kept_routes.get(&e.id).cloned().unwrap_or_else(|| Route {
+                    id: e.id.clone(),
+                    points: vec![
+                        centre(&e.source),
+                        centre(e.target.as_deref().unwrap_or_default()),
+                    ],
+                    weight: 1,
+                    bundle_of: None,
+                })
+            })
+            .collect();
+        let candidate = if options.routing_engine == arqlet_model::RoutingEngine::Channel {
+            room_routes(
+                &base,
+                &boxes,
+                &mut changed,
+                &issue_keys(&prev.geometry_issues),
+                &mut search,
+                &port_context,
+            )
+        } else {
+            legacy_routes(&base, &boxes, &mut changed, &mut search, &port_context)
+        }
+        .ok_or("Local toggle declined: make room: the routes could not be placed")?;
+        taken.retain(|id| !changed.contains(id));
+        if taken.is_empty() {
+            break candidate;
+        }
+        // A route made again may run on a line a taken-over route is on: that one is made again too (none of the gates below
+        // measures a shared line).
+        let drawing = crate::published_drawing(&candidate);
+        let clash: Vec<String> = changed
+            .iter()
+            .filter_map(|id| arqlet_scene::metrics::route_conflicts(&drawing, id).ok())
+            .flat_map(|c| c.shared_lines)
+            .filter(|id| taken.contains(id))
+            .collect();
+        if clash.is_empty() {
+            break candidate;
+        }
+        for id in clash {
+            taken.remove(&id);
+            kept_routes.remove(&id);
+            changed.insert(id);
+        }
+    };
     // The gates, item by item (not by count: a new hit can hide behind a vanished one): nothing the drawing before did not
     // have, by route, by pair of boxes and by geometry issue.
     let new_hits = introduced(&hit_routes(prev), &hit_routes(&candidate));

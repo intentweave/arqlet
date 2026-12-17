@@ -158,6 +158,9 @@ const requests = [
   ['import cloud-architecture', {op: 'import', graph: graph('benchmarks/datasets/cloud-architecture.json'), limit: 100}],
   ['import organic-25', {op: 'import', graph: graph('benchmarks/datasets/organic-25.json'), limit: 200}],
   ['import organic-100', {op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200}],
+  // A work budget (#884): refused in the repair (the scans it took are in the answer), and a budget that is met.
+  ['import organic-advisor-200, layoutWorkBudget refused in repair', {op: 'import', graph: graph('examples/fixtures/organic-advisor-200.json'), limit: 200, scene: false, options: {layoutWorkBudget: 1000}}],
+  ['import organic-advisor-200, layoutWorkBudget met', {op: 'import', graph: graph('examples/fixtures/organic-advisor-200.json'), limit: 200, scene: false, options: {layoutWorkBudget: 1000000}}],
   ['import tree-100', {op: 'import', graph: graph('benchmarks/datasets/tree-100.json'), limit: 200}],
   ['import mixed-layouts', {op: 'import', graph: graph('benchmarks/datasets/mixed-layouts.json'), limit: 200}],
   // separateContainers (ADR 0038, provisional): every container on its own, every edge on its own and bundled.
@@ -890,6 +893,14 @@ requests.push(
     groups: Object.fromEntries(Object.entries(identified).map(([id, path], i) => [id, i % 3 === 0 ? [path, ['shared']] : path]))}, shownBy: true}],
   ['overview in the containment mode', {op: 'overview', graph: large, options: {containment: {split: 40}}, nodeBudget: 40}],
 );
+// Lens parent rows (#908): host containers that are not nodes of the graph.
+const flat = {...large, nodes: large.nodes.map(n => ({...n, parentId: null}))};
+const hostContainers = [['hostA', null, 'Host A'], ['hostB', null, 'Host B'], ['hostA1', 'hostA', 'Host A one']];
+const hostRows = {nodes: flat.nodes.map((n, i) => [n.id, i % 7 === 0 ? null : ['hostA1', 'hostA', 'hostB'][i % 3]]), containers: hostContainers};
+requests.push(
+  ['overview with a lens of parent rows', {op: 'overview', graph: flat, options: {communities: 0}, lenses: {rows: {parents: hostRows}}, lens: 'rows', shownBy: true}],
+  ['overview with a lens of parent rows beside parentId', {op: 'overview', graph: large, options: {communities: 0}, lenses: {rows: {parents: hostRows}}, lens: 'rows'}],
+);
 // Lenses (#356, ADR 0034): a request that registers two and shows one.
 requests.push(
   ['overview with a lens', {op: 'overview', graph: large, options: {communities: 0}, lenses: {identified: {groups: identified}, chained: {groups: chained, options: {compressGroups: true}}}, lens: 'identified', shownBy: true}],
@@ -996,6 +1007,10 @@ if (node) {
       edges: [...mixed.edges, {id: 'revision-edge', kind: 'added', source: 'revision-added', target: mixed.nodes[0].id}]},
       payload: {nodes: {[mixed.nodes[0].id]: {tag: 'x', extra: 1}}}, apply: true},
     {op: 'changesSince', sequence: 0},
+    // #886: the marks since the second import (revision 1: it cleared the log, so 0 is no longer held; one node and one edge
+    // added, properties changed), and a revision the log does not have.
+    {op: 'changesSince', sequence: 1, marks: true},
+    refusal({op: 'changesSince', sequence: 987654, marks: true}),
     // #592: the rows with content hashes (the hash is the same on every platform), a page, its cursor refused after a write,
     // and the rows that differ from a base of one wrong hash and one row the session lacks.
     {op: 'exportRows', limit: 7},
@@ -1105,6 +1120,7 @@ let batchDiffer = 0;
     {op: 'details', nodeId: first.id, scene: false},
     {op: 'details', nodeId: 'batch-1', scene: false},
     {op: 'changesSince', sequence: 0},
+    {op: 'changesSince', sequence: 0, marks: true},
     {op: 'export'},
     {op: 'scene'},
   ];
