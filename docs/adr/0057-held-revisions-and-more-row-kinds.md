@@ -1,7 +1,7 @@
 # ADR 0057: Held revisions, writes beside reads, and more row kinds
 
 Date: 2026-12-17.
-Status: proposed (the owner decides). Every name, field and limit below is a sketch (provisional). Nothing here is built beyond what section 1 lists.
+Status: accepted (owner, 2026-12-17), with the recommendations of section 2. Every name, field and limit below is a sketch (provisional). Nothing here is built beyond what section 1 lists.
 Issues [#788](https://github.com/intentweave/arqlet/issues/788) (reads against a held revision) and [#813](https://github.com/intentweave/arqlet/issues/813) (the open items of the row diff follow-ups).
 Relates to: [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (patches, change log), [ADR 0045](0045-ingest-build-buffer.md) (I2 row diff, the stage 3 and S2 addenda), [ADR 0053](0053-view-source-split-unbounded.md) (revisions, as-built note on weights), [ADR 0054](0054-one-write-model-for-sessions.md) (S0 pinned reads, S4).
 
