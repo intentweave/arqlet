@@ -961,9 +961,17 @@ Nothing here changes the JSON form, the default answers or the fingerprints.
 Provisional. A snapshot file (kind 2) may carry two more optional sections, written after `PAYL`, **not `required`**:
 
 - `LENS`: one JSON object, lens name to definition (as `setLenses` takes it), checked by the writer with the rules of an overview's lens.
-- `OVWP`: one JSON object, lens name to the places of that lens's overview as the columns of an `overview` answer: `ids`, `x`, `y`,
-  `r` (one length each) and optionally `parent` (indices into `ids`, `-1` or `null` for none). They come back as `start.nodes` for
-  the next revision; views are not stored.
+- `OVWP`: binary columns, the places of each lens's overview as the columns of an `overview` answer. `count` is the number of
+  overviews, in strictly ascending (bytewise) order of lens name. Per overview a 16-byte header of four `u32` (the lens name's index in
+  `STRS`, the number of places `n`, flags with bit 0 = a parent column, zero), then the columns, each padded to 8 bytes with zeros:
+  `ids` (`u32` indices into `STRS`: the node ids are the strings the graph sections already hold, only group names are added),
+  `x`, `y`, `r` (`f64`, little-endian, raw, finite), and `parent` (`i32`, index into `ids`, `-1` for none) when flagged. The reader
+  checks lengths against the bytes before allocating, every index against `STRS` and `n`, the order of the names, and the padding;
+  anything else is `badBinary`. They come back as `start.nodes` for the next revision, bit for bit (no rounding; `-0.0` stays);
+  views are not stored.
+- `LENS` stays one JSON object (name to definition, as `setLenses` takes it): a definition is the host's own contract and may hold
+  any value the lens grammar allows. Parent rows of a lens (#908) are not in this engine yet; when they are, they take the same
+  index columns (ids as `STRS` indices, parents as `i32`) in a section of their own, and `LENS` keeps the rest.
 
 **Versioning.** No format number moves: a file without the sections is byte for byte the file written before, and `formatMinor` stays 0.
 By section 7 a reader of this major that does not know a section ignores it when `required` is clear, so an engine from before this
@@ -976,5 +984,5 @@ definitions, or an `OVWP` with columns of different lengths, is `badBinary`.
 definitions, or with `lens` the places as `start`; an import or another load drops them. `openSource` with a record registers the
 lenses on the source (a request's own `lenses` go over them, by name), answers `record` (the same counts) and keeps the places:
 `source.lensPlaces({lens?})` (`{op: "lensPlaces"}` to the source) gives `start` back. Nothing is laid out by any of these.
-The writer holds the sections as texts (`LensSections`) and the reader gives them as texts (`Decoded.lenses`, `Decoded.overviews`), so
-they plug in to a streamed writer and reader as sections of their own.
+The writer takes the `LENS` text and the places as typed columns (`LensSections`, `OverviewPlaces`) and the reader gives them back
+(`Decoded.lenses`, `Decoded.overviews`), so they plug in to a streamed writer and reader as sections of their own.

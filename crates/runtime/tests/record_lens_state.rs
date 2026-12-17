@@ -296,11 +296,15 @@ fn measure() {
     let lenses = json!({"a": lens(50), "b": lens(500), "c": lens(5000)});
     let places = |k: usize| -> Value {
         json!({"ids": (0..n).map(|i| format!("n{i}")).collect::<Vec<_>>(),
-            "x": (0..n).map(|i| (i * k % 9973) as f64 * 1.5).collect::<Vec<_>>(),
-            "y": (0..n).map(|i| (i * k % 7919) as f64 * 1.5).collect::<Vec<_>>(),
+            "x": (0..n).map(|i| (i * k % 9973) as f64 / 7.0 * 1.3).collect::<Vec<_>>(),
+            "y": (0..n).map(|i| (i * k % 7919) as f64 / 11.0 * 1.7).collect::<Vec<_>>(),
             "r": vec![2.0; n]})
     };
     let overviews = json!({"a": places(3), "b": places(5), "c": places(7)});
+    println!(
+        "overviews as JSON text: {} bytes",
+        overviews.to_string().len()
+    );
     println!("built inputs: {:?}", t.elapsed());
     let mut writer = EngineSession::new();
     let r = writer.run_value(
@@ -327,7 +331,15 @@ fn measure() {
         bytes.len(),
         plain.len()
     );
-    drop((request, lenses, overviews, graph));
+    let only = json!({"op": "export", "format": "binary", "layout": "pending", "lenses": lenses})
+        .to_string();
+    let (_, lens_only) = writer.run_framed(&only, &[]);
+    let lens_added = lens_only.unwrap().len() - plain.len();
+    println!(
+        "LENS alone adds {lens_added} bytes, so OVWP adds {}",
+        bytes.len() - plain.len() - lens_added
+    );
+    drop((request, only, lenses, overviews, graph));
     let store = SharedViewStore::default();
     let t = std::time::Instant::now();
     let opened = parse(&store.open_source_record(&json!({"bytes": true}).to_string(), &bytes));

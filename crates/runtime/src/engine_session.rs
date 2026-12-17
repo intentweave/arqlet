@@ -3669,10 +3669,6 @@ impl EngineSession {
                         "load with bytes: true needs the snapshot file beside the request (a framed call)",
                     )?;
                     // Provisional (#910): the lens state of the file, checked before anything of the session changes.
-                    if let Some(text) = &decoded.overviews {
-                        crate::lens_state::check_overviews(text)
-                            .map_err(|e| format!("badBinary: OVWP: {e}"))?;
-                    }
                     if let Some(text) = &decoded.lenses {
                         serde_json::from_slice::<
                             std::collections::BTreeMap<String, &serde_json::value::RawValue>,
@@ -3765,10 +3761,10 @@ impl EngineSession {
                     None => self.log.clear(),
                 }
                 let mut answer = self.with_stored_import(self.summary(with_scene)?);
-                if self.record_lens.0.is_some() || self.record_lens.1.is_some() {
+                if self.record_lens.0.is_some() || !self.record_lens.1.is_empty() {
                     answer["lensState"] = crate::lens_state::summary(
                         self.record_lens.0.as_deref(),
-                        self.record_lens.1.as_deref(),
+                        &self.record_lens.1,
                     );
                 }
                 if reopened {
@@ -6103,12 +6099,10 @@ impl EngineSession {
     /// definitions as they were stored, the overviews as the counts of their places); with `lens`, `start`: the places of that
     /// lens as `start` takes them. A session loaded from a record without them, or from none, answers empty.
     fn lens_state_answer(&self, v: &Value) -> Value {
-        let (lenses, overviews) = (self.record_lens.0.as_deref(), self.record_lens.1.as_deref());
+        let (lenses, overviews) = (self.record_lens.0.as_deref(), &self.record_lens.1[..]);
         let mut answer = json!({"ok": true});
         if let Some(lens) = v.get("lens").and_then(Value::as_str) {
-            return match overviews
-                .ok_or_else(|| "The record holds no overviews".to_string())
-                .and_then(|t| crate::lens_state::start_text(t, lens))
+            return match crate::lens_state::start_text(overviews, lens)
                 .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
             {
                 Ok(start) => json!({"ok": true, "lens": lens, "start": start}),
@@ -6271,7 +6265,7 @@ impl EngineSession {
         let (lenses, overviews) = crate::lens_state::from_request(v)?;
         let sections = arqlet_model::binary::LensSections {
             lenses: lenses.as_deref(),
-            overviews: overviews.as_deref(),
+            overviews: &overviews,
         };
         match arqlet_model::binary::encode_snapshot_with(snapshot, content.as_deref(), &sections) {
             Ok(bytes) => {

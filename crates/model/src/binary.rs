@@ -509,15 +509,156 @@ pub fn encode_snapshot(
     encode_snapshot_with(snapshot, content, &LensSections::default())
 }
 
-/// The optional sections of the lens state (#910, provisional): JSON texts, written as they are (the caller has checked them).
+/// The optional sections of the lens state (#910, provisional). `LENS` is one JSON text, written as it is (the caller has checked it);
+/// `OVWP` is binary columns, one `OverviewPlaces` per lens (ids as indices into `STRS`, positions as raw little-endian f64).
 /// They are not `REQUIRED`: an engine that does not know them reads the file without them (the format's rule for a section it
 /// does not know, ADR 0046), and a file without them is the file of `encode_snapshot`, byte for byte.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LensSections<'a> {
     /// `LENS`: `{name: definition}`.
     pub lenses: Option<&'a [u8]>,
-    /// `OVWP`: `{lens: {ids, x, y, r, parent}}`.
-    pub overviews: Option<&'a [u8]>,
+    /// `OVWP`: the places of each lens's overview, written in the order of the lens names (which must be unique).
+    pub overviews: &'a [OverviewPlaces],
+}
+
+/// Provisional (#910): the places of one lens's overview, as the columns of an `overview` answer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverviewPlaces {
+    pub lens: String,
+    pub ids: Vec<String>,
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub r: Vec<f64>,
+    /// Index into `ids` of the parent, -1 for none; empty when the overview has no parent column.
+    pub parent: Vec<i32>,
+}
+
+impl OverviewPlaces {
+    /// The columns are of one length, the numbers finite, the parents indices into `ids`.
+    pub fn check(&self) -> Result<(), String> {
+        let n = self.ids.len();
+        let fits = self.x.len() == n
+            && self.y.len() == n
+            && self.r.len() == n
+            && (self.parent.is_empty()
+                || (self.parent.len() == n
+                    && self
+                        .parent
+                        .iter()
+                        .all(|p| *p >= -1 && (*p as i64) < n as i64)));
+        if !fits {
+            return Err(format!(
+                "overviews.{}: ids, x, y, r (and parent) must be columns of one length, parents indices of ids",
+                self.lens
+            ));
+        }
+        if !self
+            .x
+            .iter()
+            .chain(&self.y)
+            .chain(&self.r)
+            .all(|v| v.is_finite())
+        {
+            return Err(format!(
+                "overviews.{}: a place is not a finite number",
+                self.lens
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// `OVWP`: per overview, in the order of the lens names (strictly ascending, bytewise): a header of four `u32` (the name's index in
+/// `STRS`, the number of places, bit 0 of the flags: a parent column, zero), then the columns, each padded to 8 bytes: `ids` (`u32`
+/// indices into `STRS`), `x`, `y`, `r` (`f64`, little-endian, raw), and `parent` (`i32`, -1 for none) when flagged. The section's
+/// count is the number of overviews.
+fn put_overviews<'a>(
+    strings: &mut Strings<'a>,
+    overviews: &'a [OverviewPlaces],
+) -> Result<Vec<u8>, BinaryError> {
+    let mut order: Vec<&'a OverviewPlaces> = overviews.iter().collect();
+    order.sort_by(|a, b| a.lens.cmp(&b.lens));
+    let mut out = Vec::new();
+    for (i, o) in order.iter().enumerate() {
+        if i > 0 && order[i - 1].lens == o.lens {
+            return Err(BinaryError::bad(format!(
+                "overviews: lens {} twice",
+                o.lens
+            )));
+        }
+        o.check().map_err(BinaryError::bad)?;
+        let n = u32::try_from(o.ids.len())
+            .map_err(|_| BinaryError::new(ErrorKind::TooLarge, "too many places"))?;
+        put32(&mut out, strings.intern(&o.lens)?);
+        put32(&mut out, n);
+        put32(&mut out, u32::from(!o.parent.is_empty()));
+        put32(&mut out, 0);
+        for id in &o.ids {
+            put32(&mut out, strings.intern(id)?);
+        }
+        pad8(&mut out);
+        for column in [&o.x, &o.y, &o.r] {
+            for v in column.iter() {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        for p in &o.parent {
+            out.extend_from_slice(&p.to_le_bytes());
+        }
+        pad8(&mut out);
+    }
+    Ok(out)
+}
+
+fn get_overviews(
+    pool: &Pool<'_>,
+    section: &Section<'_>,
+) -> Result<Vec<OverviewPlaces>, BinaryError> {
+    let bad = |why: &str| BinaryError::bad(why.to_string()).at(OVWP);
+    let mut c = Columns {
+        tag: OVWP,
+        data: section.data,
+        at: 0,
+    };
+    let mut out: Vec<OverviewPlaces> = Vec::new();
+    for _ in 0..section.count {
+        let h = c.column(4, 4)?;
+        let (name, n, flags, zero) = (rd32(h, 0), rd32(h, 4), rd32(h, 8), rd32(h, 12));
+        if flags > 1 || zero != 0 {
+            return Err(bad("an overview header has bits that are not defined"));
+        }
+        let lens = pool.get(name)?.to_string();
+        if out.last().is_some_and(|p| p.lens >= lens) {
+            return Err(bad("the lens names are not strictly ascending"));
+        }
+        let n = u64::from(n);
+        let ids = c.column(n, 4)?;
+        let (x, y, r) = (c.column(n, 8)?, c.column(n, 8)?, c.column(n, 8)?);
+        let parent: &[u8] = if flags == 1 { c.column(n, 4)? } else { &[] };
+        let floats = |b: &[u8]| -> Vec<f64> {
+            b.chunks_exact(8)
+                .map(|w| f64::from_le_bytes(w.try_into().expect("8 bytes")))
+                .collect()
+        };
+        let places = OverviewPlaces {
+            lens,
+            ids: ids
+                .chunks_exact(4)
+                .map(|w| pool.get(rd32(w, 0)).map(str::to_string))
+                .collect::<Result<_, _>>()?,
+            x: floats(x),
+            y: floats(y),
+            r: floats(r),
+            parent: parent
+                .chunks_exact(4)
+                .map(|w| i32::from_le_bytes(w.try_into().expect("4 bytes")))
+                .collect(),
+        };
+        places.check().map_err(|why| bad(&why))?;
+        out.push(places);
+    }
+    c.done()?;
+    Ok(out)
 }
 
 /// `encode_snapshot` with the optional sections of the lens state.
@@ -600,12 +741,18 @@ pub fn encode_snapshot_with(
     if let Some(content) = content {
         sections.push(blob(PAYL, 0, content.to_vec()));
     }
-    for (tag, text) in [(LENS, lens.lenses), (OVWP, lens.overviews)] {
-        if let Some(text) = text {
-            let mut section = blob(tag, 0, text.to_vec());
-            section.sflags &= !REQUIRED;
-            sections.push(section);
-        }
+    if let Some(text) = lens.lenses {
+        let mut section = blob(LENS, 0, text.to_vec());
+        section.sflags &= !REQUIRED;
+        sections.push(section);
+    }
+    if !lens.overviews.is_empty() {
+        sections.push(SectionOut {
+            tag: OVWP,
+            sflags: 0,
+            count: lens.overviews.len() as u64,
+            data: put_overviews(&mut strings, lens.overviews)?,
+        });
     }
     // The string table, now that every string is known.
     sections[1] = strings_section(&strings);
@@ -1151,9 +1298,9 @@ fn get_graph(
 pub struct Decoded {
     pub snapshot: Snapshot,
     pub content: Option<Vec<u8>>,
-    /// Provisional (#910): the texts of `LENS` and `OVWP`, when the file has them (see `LensSections`).
+    /// Provisional (#910): the text of `LENS` and the places of `OVWP`, when the file has them (see `LensSections`).
     pub lenses: Option<Vec<u8>>,
-    pub overviews: Option<Vec<u8>>,
+    pub overviews: Vec<OverviewPlaces>,
 }
 
 /// The sizes a file claims, read after the container is checked and before any column is decoded: a lower bound for the byte cap.
@@ -1218,7 +1365,7 @@ fn claim_of(sections: &[Section<'_>]) -> Result<Claimed, BinaryError> {
             NODE => claim.nodes += s.count,
             EDGE => claim.edges += s.count,
             STRS => claim.string_bytes += len.saturating_sub((s.count + 1) * 4),
-            MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP => claim.json_bytes += len,
+            MEMB | OPTS | LAYR | SCOP | PAYL | LENS => claim.json_bytes += len,
             _ => {}
         }
     }
@@ -1325,12 +1472,18 @@ pub fn decode_snapshot(bytes: &[u8], limits: &DecodeLimits) -> Result<Decoded, B
         Some(p) => Some(bytes_of(p)?.to_vec()),
         None => None,
     };
-    let text = |t: u32| find(t).map(|s| bytes_of(s).map(<[u8]>::to_vec)).transpose();
+    let lenses = find(LENS)
+        .map(|s| bytes_of(s).map(<[u8]>::to_vec))
+        .transpose()?;
+    let overviews = match find(OVWP) {
+        Some(s) => get_overviews(&pool, s)?,
+        None => Vec::new(),
+    };
     Ok(Decoded {
         snapshot,
         content,
-        lenses: text(LENS)?,
-        overviews: text(OVWP)?,
+        lenses,
+        overviews,
     })
 }
 
@@ -1402,25 +1555,59 @@ mod tests {
             plain,
             encode_snapshot_with(&s, None, &LensSections::default()).unwrap()
         );
+        let places = vec![
+            OverviewPlaces {
+                lens: "b".into(),
+                ids: vec!["a".into(), "g0".into()],
+                x: vec![-0.0, 1.0 / 3.0],
+                y: vec![f64::MIN_POSITIVE, 2.5],
+                r: vec![1.0, 7.0],
+                parent: vec![1, -1],
+            },
+            OverviewPlaces {
+                lens: "a".into(),
+                ids: vec!["b".into()],
+                x: vec![0.1],
+                y: vec![0.2],
+                r: vec![0.3],
+                parent: vec![],
+            },
+        ];
         let with = encode_snapshot_with(
             &s,
             None,
             &LensSections {
                 lenses: Some(br#"{"a":{}}"#),
-                overviews: Some(br#"{"a":{"ids":[],"x":[],"y":[],"r":[]}}"#),
+                overviews: &places,
             },
         )
         .unwrap();
         let back = decode_snapshot(&with, &DecodeLimits::default()).unwrap();
         assert_eq!(back.lenses.as_deref(), Some(&br#"{"a":{}}"#[..]));
-        assert!(back.overviews.is_some());
+        // Raw f64: every bit comes back, -0.0 included; the overviews come in the order of the lens names.
+        assert_eq!(back.overviews, vec![places[1].clone(), places[0].clone()]);
+        assert!(back.overviews[1].x[0].is_sign_negative());
         let sections = open(&with, &DecodeLimits::default(), KIND_SNAPSHOT).unwrap();
         for tag in [LENS, OVWP] {
             let s = sections.iter().find(|s| s.tag == tag).unwrap();
             assert_eq!(s.sflags & REQUIRED, 0, "an older reader may ignore it");
         }
         let none = decode_snapshot(&plain, &DecodeLimits::default()).unwrap();
-        assert!(none.lenses.is_none() && none.overviews.is_none());
+        assert!(none.lenses.is_none() && none.overviews.is_empty());
+        // A parent that is no index, a name twice: refused by the writer.
+        let mut bad = places[0].clone();
+        bad.parent = vec![2, -1];
+        let one = LensSections {
+            lenses: None,
+            overviews: std::slice::from_ref(&bad),
+        };
+        assert!(encode_snapshot_with(&s, None, &one).is_err());
+        let twice = [places[0].clone(), places[0].clone()];
+        let two = LensSections {
+            lenses: None,
+            overviews: &twice,
+        };
+        assert!(encode_snapshot_with(&s, None, &two).is_err());
     }
 
     #[test]
