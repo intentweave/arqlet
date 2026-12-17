@@ -125,7 +125,7 @@ export async function createEngine(bytes,{onPublish}={}) {
       const request={...(graph===undefined||graph===null?{}:{graph}),...(sourceId===undefined?{}:{id:sourceId}),...(sharedStaging===false?{sharedStaging}:{}),...(lenses?{lenses}:{}),...(lensSet?{lensSet}:{})};
       const opened=record?openFromRecord(request,record):exchange(request,(ptr,len)=>api.lw_source_open(ptr,len));
       if(!opened.ok) throw Error(opened.error);
-      const {source:id,views:restored,...info}=opened;
+      const {source:id,ok:_ok,views:restored,...info}=opened;
       const makeView=(viewId,state)=>{
         const viewRun=request=>exchange(request,(ptr,len)=>api.lw_view_run(viewId,ptr,len));
         return {

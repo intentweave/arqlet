@@ -2731,8 +2731,7 @@ let recordSourceDiffer = 0;
   const script = async (source, sync) => {
     const wait = value => sync ? value : Promise.resolve(value);
     const view = await wait(source.openView({lens: 'by'}));
-    const {ok: _ok, ...info} = source.info;
-    const out = [info, view.opened, await wait(view.overview({options: {communities: 0}})), (await wait(source.openView({limit: 100}))).opened];
+    const out = [source.info, view.opened, await wait(view.overview({options: {communities: 0}})), (await wait(source.openView({limit: 100}))).opened];
     await wait(source.close());
     return JSON.stringify(out);
   };
