@@ -42,6 +42,8 @@ mod columnar_payload_bench;
 mod deep_tree;
 #[path = "import_order.rs"]
 mod import_order;
+#[path = "open_container.rs"]
+mod open_container;
 #[path = "port_forwards.rs"]
 mod port_forwards;
 #[path = "record_stream.rs"]
