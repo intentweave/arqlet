@@ -377,8 +377,8 @@ fn detour(
     edge: &str,
     ends: (&str, &str),
     holding: &BTreeSet<&str>,
-    absolute: &BTreeMap<String, Rect>,
-    outlines: &BTreeMap<&str, Outline>,
+    grid: &crate::box_grid::BoxGrid,
+    outlines: &[Option<Outline>],
 ) -> Option<Vec<Point>> {
     let route = snapshot
         .routes
@@ -387,23 +387,36 @@ fn detour(
     if route.points.len() < 3 {
         return None;
     }
-    let obstacles: Vec<arqlet_scene::geom::Rect> = absolute
-        .iter()
-        .filter(|(id, _)| {
-            !holding.contains(id.as_str()) || id.as_str() == ends.0 || id.as_str() == ends.1
-        })
-        .map(|(_, r)| arqlet_scene::geom::Rect {
-            x0: r.x,
-            y0: r.y,
-            x1: r.x + r.width,
-            y1: r.y + r.height,
-        })
-        .collect();
-    let points = arqlet_scene::geom::pull_taut(&route.points, &obstacles);
+    // Only a node whose box meets a segment can be entered by it: the nodes near the segment are tested, not all of them.
+    let points = arqlet_scene::geom::pull_taut_by(&route.points, |a, b| {
+        !grid
+            .near_segment(a.x, a.y, b.x, b.y, 1.)
+            .into_iter()
+            .any(|k| {
+                let id = grid.ids[k as usize];
+                let r = grid.rects[k as usize];
+                (!holding.contains(id) || id == ends.0 || id == ends.1)
+                    && arqlet_scene::geom::enters(
+                        a,
+                        b,
+                        &arqlet_scene::geom::Rect {
+                            x0: r.x,
+                            y0: r.y,
+                            x1: r.x + r.width,
+                            y1: r.y + r.height,
+                        },
+                    )
+            })
+    });
     let clear = points.windows(2).all(|w| {
-        outlines.iter().all(|(node, outline)| {
-            holding.contains(node) || !outline.segment_enters(w[0].x, w[0].y, w[1].x, w[1].y, 0.)
-        })
+        grid.near_segment(w[0].x, w[0].y, w[1].x, w[1].y, 1.)
+            .into_iter()
+            .all(|k| {
+                holding.contains(grid.ids[k as usize])
+                    || outlines[k as usize].as_ref().is_none_or(|outline| {
+                        !outline.segment_enters(w[0].x, w[0].y, w[1].x, w[1].y, 0.)
+                    })
+            })
     });
     clear.then_some(points)
 }
@@ -462,6 +475,11 @@ pub fn apply_straight_edges(
             )
         })
         .collect();
+    let outline_at: Vec<Option<Outline>> = grid
+        .ids
+        .iter()
+        .map(|id| outlines.get(id).cloned())
+        .collect();
     let mut routes = Vec::new();
     let mut issues = Vec::new();
     for e in graph.edges.iter().filter(|e| e.target.is_some()) {
@@ -487,12 +505,7 @@ pub fn apply_straight_edges(
             };
             // Only a node whose box meets the segment's box can be entered; they are taken in the order of the ids.
             let blocked: Vec<&str> = grid
-                .near(
-                    start.x.min(end.x) - 1.,
-                    start.y.min(end.y) - 1.,
-                    start.x.max(end.x) + 1.,
-                    start.y.max(end.y) + 1.,
-                )
+                .near_segment(start.x, start.y, end.x, end.y, 1.)
                 .into_iter()
                 .map(|k| grid.ids[k as usize])
                 .filter(|node| !holding.contains(node))
@@ -514,8 +527,8 @@ pub fn apply_straight_edges(
                     &e.id,
                     (e.source.as_str(), target),
                     &holding,
-                    &absolute,
-                    &outlines,
+                    &grid,
+                    &outline_at,
                 )
             })
             .flatten();
@@ -552,30 +565,43 @@ pub fn apply_straight_edges(
             .flat_map(|(a, b)| [(a, b), (b, a)])
             .collect();
         let mut derived: Vec<GeometryIssue> = Vec::new();
+        // The first route of every id (`find` took the first), and the nodes near a segment from the grid.
+        let mut drawn_of: BTreeMap<&str, &Route> = BTreeMap::new();
+        for r in &routes {
+            drawn_of.entry(r.id.as_str()).or_insert(r);
+        }
         for e in graph.edges.iter().filter(|e| straight.contains(&e.id)) {
-            let (Some(target), Some(route)) =
-                (e.target.as_deref(), routes.iter().find(|r| r.id == e.id))
+            let (Some(target), Some(route)) = (e.target.as_deref(), drawn_of.get(e.id.as_str()))
             else {
                 continue;
             };
             let holding: BTreeSet<&str> = [e.source.as_str(), target]
                 .into_iter()
                 .flat_map(|id| {
-                    std::iter::successors(Some(id), |id| {
-                        graph
-                            .nodes
-                            .iter()
-                            .find(|n| n.id == *id)
-                            .and_then(|n| n.parent_id.as_deref())
-                    })
+                    std::iter::successors(Some(id), |id| parent_of.get(id).copied().flatten())
                 })
                 .collect();
-            for (node, outline) in &outlines {
+            // Only a node whose box meets a segment can be entered by it; they are taken in the order of the ids.
+            let mut near: Vec<u32> = route
+                .points
+                .windows(2)
+                .flat_map(|w| grid.near_segment(w[0].x, w[0].y, w[1].x, w[1].y, 1.))
+                .collect();
+            near.sort_unstable();
+            near.dedup();
+            for k in near {
+                let node = grid.ids[k as usize];
+                let Some(outline) = outline_at[k as usize].as_ref() else {
+                    continue;
+                };
                 let entered = !holding.contains(node)
                     && route
                         .points
                         .windows(2)
                         .any(|w| outline.segment_enters(w[0].x, w[0].y, w[1].x, w[1].y, 0.));
+                if !entered {
+                    continue;
+                }
                 let issue = GeometryIssue {
                     kind: "straight-through-node".into(),
                     node_ids: vec![e.source.clone(), target.to_string(), node.to_string()],
@@ -584,7 +610,7 @@ pub fn apply_straight_edges(
                         e.source
                     ),
                 };
-                if entered && !derived.iter().any(|d| d.node_ids == issue.node_ids) {
+                if !derived.iter().any(|d| d.node_ids == issue.node_ids) {
                     derived.push(issue);
                 }
             }
