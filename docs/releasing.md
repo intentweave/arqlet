@@ -50,6 +50,21 @@ need and stays well behind stable, so that toolchains pinned by companies, distr
 raise it when a dependency or a language feature needs it, not to follow stable. The CI job `msrv` checks the workspace
 and the WASM adapter with exactly that version. A change of edition is a separate decision.
 
+## Rust API promise
+
+The host API of the facade crate `arqlet` (the list in its crate documentation and README, #933) holds across the patch
+releases of a minor version; everything else is provisional and may change in any release. A release checks it:
+
+1. `cargo test -p arqlet --test api --test host` compiles and runs the host API alone (import, patch, overview, export record,
+   and the installs of a native host); a change that makes `crates/arqlet/tests/api.rs` fail to compile is a change of the
+   host API.
+2. For each name of the host API that changed since the last tag (`git diff vX.Y.Z -- crates/arqlet crates/runtime/src/protocol.rs
+   crates/runtime/src/host.rs crates/runtime/src/shared_sessions.rs crates/runtime/src/engine_session.rs crates/model/src`, looking at `pub` items
+   in the list), the upgrade notes of the release have a "Rust API" entry (a fragment in `changes/unreleased/` that starts
+   with `**Rust API:**`). A removed name was deprecated (`#[deprecated(note = ...)]`) in the minor version before, where
+   that was possible.
+3. `cargo doc -p arqlet --no-deps` has no warning about the items of the list.
+
 ## Dry run
 
 ```sh

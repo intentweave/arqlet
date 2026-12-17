@@ -64,22 +64,6 @@ fn trim_allocator() -> bool {
     }
 }
 
-/// A panic inside the engine becomes an error answer instead of unwinding into Node (which would abort the process).
-fn guarded(work: impl FnOnce() -> String) -> String {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
-        Ok(answer) => answer,
-        Err(payload) => {
-            let message = payload
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| payload.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown".into());
-            serde_json::json!({"ok": false, "error": format!("Engine panic: {message}")})
-                .to_string()
-        }
-    }
-}
-
 /// V8's longest string, in UTF-16 units (2^29 - 24, about 512 MiB). `ARQLET_STRING_LIMIT` lowers it for tests (read once).
 fn string_limit() -> usize {
     static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -115,19 +99,6 @@ fn fit(answer: String) -> String {
     .to_string()
 }
 
-/// The clock for phase timings (`timings: true` on a request), as the native binaries install it; the layout never reads
-/// it. Phase timings are collected once per process: with several calls running at once, a request's timings can include
-/// another's phases, and its final `clock::take()` returns and resets what the others collected so far.
-fn install_clock() {
-    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    ORIGIN.get_or_init(std::time::Instant::now);
-    arqlet_model::clock::install(|| {
-        ORIGIN
-            .get()
-            .map_or(0., |o| o.elapsed().as_secs_f64() * 1000.)
-    });
-}
-
 /// The engine: `dispatch` and a store of sessions. Provisional.
 #[napi]
 pub struct NativeEngine {
@@ -142,7 +113,7 @@ impl NativeEngine {
     /// recently used idle session is dropped beyond it); without it there is no limit.
     #[napi(constructor)]
     pub fn new(session_bytes: Option<f64>) -> Self {
-        install_clock();
+        arqlet_runtime::host::install_clock();
         let limit = session_bytes
             .filter(|b| b.is_finite() && *b >= 0.)
             .map(|b| b as usize);
@@ -305,7 +276,7 @@ impl NativeEngine {
         read_pool().submit(
             heavy,
             Box::new(move || {
-                let answer = guarded(|| {
+                let answer = arqlet_runtime::host::guarded(|| {
                     let answer = arqlet_runtime::guard::run_cancellable(flag, || match &pinned {
                         Some(pinned) => store.run_at(u64::from(id), pinned, &request),
                         None => store.run(u64::from(id), &request),
@@ -368,6 +339,17 @@ impl NativeEngine {
             call: ViewCall::OpenSource,
             request,
             cancel: None,
+        })
+    }
+
+    /// Provisional (#905): `openSource` on the source graph of a binary snapshot record: `request` is `{"bytes": true, "id"?, "lenses"?}`
+    /// and `bytes` the record (read in the pool's thread without a copy; the host must not modify it until the promise settles).
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn open_source_record(&self, request: String, bytes: Buffer) -> AsyncTask<RecordTask> {
+        AsyncTask::new(RecordTask {
+            views: Arc::clone(&self.views),
+            request,
+            bytes,
         })
     }
 
@@ -699,6 +681,28 @@ pub enum ViewCall {
     CacheRun(u64),
 }
 
+/// `openSource` on a record, on the thread pool (provisional, #905).
+pub struct RecordTask {
+    views: Arc<SharedViewStore>,
+    request: String,
+    bytes: Buffer,
+}
+
+impl Task for RecordTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<String> {
+        Ok(arqlet_runtime::host::guarded(|| {
+            self.views.open_source_record(&self.request, &self.bytes)
+        }))
+    }
+
+    fn resolve(&mut self, _env: Env, output: String) -> napi::Result<String> {
+        Ok(fit(output))
+    }
+}
+
 /// A call on the sources and views of the engine, on the thread pool (provisional, #366).
 pub struct ViewTask {
     views: Arc<SharedViewStore>,
@@ -713,7 +717,7 @@ impl Task for ViewTask {
 
     fn compute(&mut self) -> napi::Result<String> {
         let request = std::mem::take(&mut self.request);
-        Ok(guarded(|| {
+        Ok(arqlet_runtime::host::guarded(|| {
             arqlet_runtime::guard::run_cancellable(self.cancel.take(), || match self.call {
                 ViewCall::OpenSource => self.views.open_source(&request),
                 ViewCall::SourceRun(id) => self.views.source_run(id, &request),
@@ -776,7 +780,7 @@ impl RunTask {
         views: &Option<Arc<SharedViewStore>>,
         cancel: Option<arqlet_runtime::guard::CancelFlag>,
     ) -> String {
-        guarded(|| match session {
+        arqlet_runtime::host::guarded(|| match session {
             // As the WASM engine without a publication callback: a progressive refinement's intermediate results are
             // dropped, its final answer is the same.
             None => match views {
@@ -784,8 +788,7 @@ impl RunTask {
                 None => arqlet_runtime::dispatch_streaming(request, &mut |_| {}),
             },
             Some((store, id)) => {
-                let answer =
-                    arqlet_runtime::guard::run_cancellable(cancel, || store.run(*id, request));
+                let answer = arqlet_runtime::host::run_session(store, *id, request, cancel);
                 with_heap(request, answer)
             }
         })
@@ -879,7 +882,7 @@ impl Task for FramedTask {
         let request = std::mem::take(&mut self.request);
         let bytes: &[u8] = self.bytes.as_deref().unwrap_or_default();
         let mut file = None;
-        let answer = guarded(|| {
+        let answer = arqlet_runtime::host::guarded(|| {
             let (answer, out) = self.store.run_framed(self.id, &request, bytes);
             file = out;
             with_heap(&request, answer)
@@ -910,7 +913,7 @@ impl Task for ColumnsTask {
         let request = std::mem::take(&mut self.request);
         let overview = self.overview;
         let mut copied = Vec::new();
-        let answer = guarded(|| {
+        let answer = arqlet_runtime::host::guarded(|| {
             let outcome = self.store.with_session(self.id, |session| {
                 let answer = session.run(&request);
                 // The numbers as the WASM adapter exposes them (`lw_session_column`, `lw_session_overview_column`), copied

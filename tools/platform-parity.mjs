@@ -561,6 +561,32 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
     ['toggle set with carry', {...toggleOf(first.snapshot, 'p0'), nodeId: undefined, containers: {depth: 0}, to: 'expanded', start: {carry: true}}],
     ['toggle set all collapsed', {...toggleOf(opened.snapshot, 'p0'), nodeId: undefined, containers: 'all', to: 'collapsed'}]);
 }
+// #916: `start.carry` of a toggle and a reveal in a view with bus lines (a backbone and zones with a bus line of their own, a
+// cycle between units): the drawing is continued around the bus lines, and a pin is named as what blocks it.
+{
+  const nodes = [{id: 'central', kind: 'ecu', label: 'Central'}, {id: 'backbone', kind: 'bus', label: 'Backbone', shape: 'busLine'}];
+  const edges = [{id: 'b0', kind: 'connects', source: 'central', target: 'backbone'}];
+  for (const z of ['a', 'b']) {
+    nodes.push({id: `zone-${z}`, kind: 'container', label: `Zone ${z}`}, {id: `zc-${z}`, kind: 'ecu', label: `ZC ${z}`, parentId: `zone-${z}`},
+      {id: `bus-${z}`, kind: 'bus', label: `Bus ${z}`, shape: 'busLine', parentId: `zone-${z}`});
+    edges.push({id: `c-${z}`, kind: 'connects', source: `zc-${z}`, target: 'backbone'}, {id: `d-${z}`, kind: 'connects', source: `zc-${z}`, target: `bus-${z}`});
+    for (let u = 0; u < 3; u++) {
+      nodes.push({id: `u${z}${u}`, kind: 'ecu', label: `U ${z}${u}`, parentId: `zone-${z}`});
+      edges.push({id: `t${z}${u}`, kind: 'connects', source: `u${z}${u}`, target: `bus-${z}`});
+    }
+    edges.push({id: `cy-${z}`, kind: 'connects', source: `u${z}0`, target: `u${z}1`}, {id: `cz-${z}`, kind: 'connects', source: `u${z}1`, target: `u${z}0`});
+  }
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const on = (snapshot, request) => ({...request, snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion});
+  const imported = nativeCall({op: 'import', graph: {nodes, edges}, limit: 100});
+  if (!imported.ok) { console.error(`bus carry import: ${imported.error}`); process.exit(1); }
+  let closed = imported.snapshot;
+  for (const zone of ['zone-a', 'zone-b']) closed = nativeCall(on(closed, {op: 'toggle', nodeId: zone})).snapshot;
+  const pinned = {...closed, options: {...closed.options, pins: {central: {x: 0, y: 0}}}};
+  requests.push(['bus carry toggle', on(closed, {op: 'toggle', nodeId: 'zone-a', start: {carry: true}})],
+    ['bus carry reveal', on(closed, {op: 'reveal', nodeIds: ['ub1'], start: {carry: true}})],
+    ['bus carry pin named', on(pinned, {op: 'toggle', nodeId: 'zone-a', start: {carry: true}})]);
+}
 // #843: a focus set (`options.focusSet`): laid out close together, the rest faded; the set grows with its places kept (`kept`,
 // `moved`); a cycle, a self-loop and parallel edges; an unknown id and an empty set are refused.
 {
@@ -577,7 +603,11 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
   requests.push(['focus set import', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet}}],
     ['focus set grown with carry', {op: 'configure', snapshot: first.snapshot, expectedRevision: first.snapshot.revision, expectedLayoutVersion: first.snapshot.layoutVersion, options: {focusSet: [...focusSet, 'n20']}, start: {carry: {tolerance: 0}}}],
     ['focus set unknown id refused', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: ['n1', 'nope']}}],
-    ['focus set empty is no focus', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: []}}]);
+    ['focus set empty is no focus', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: []}}],
+    // #919: a bounded import in the host's order (`options.importOrder`), and an id that is no node.
+    ['import order bounded', {op: 'import', graph: {nodes, edges}, limit: 6, options: {importOrder: ['n20', 'n3', 'n11', 'n7', 'n3', 'n0']}}],
+    ['import order short list filled', {op: 'import', graph: {nodes, edges}, limit: 6, options: {importOrder: ['n20', 'n11']}}],
+    ['import order unknown id refused', {op: 'import', graph: {nodes, edges}, limit: 6, options: {importOrder: ['n20', 'nope']}}]);
   // #855: the set as one block of the single-pass placement (`focusBlock`), on this graph and on one with bus lines.
   const block = nativeCall({op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet, focusBlock: true}});
   if (!block.ok) { console.error(`focus block import: ${block.error}`); process.exit(1); }
@@ -2723,5 +2753,35 @@ let columnsDiffer = 0;
   oracle.close();
   wasmFrames.close();
 }
+// A source opened from a binary snapshot record (#905, provisional): with lenses, the answers of its views are the bytes of those of a
+// source opened from the graph, in WASM and, with --node, in the native Node module; a lean record is refused in both.
+let recordSourceDiffer = 0;
+{
+  const base = graph('examples/fixtures/small.json');
+  const lenses = {by: {groups: Object.fromEntries(base.nodes.map((n, i) => [n.id, [`g${i % 3}`]]))}};
+  const writer = run.openSession();
+  writer.run({op: 'import', graph: base, limit: 400, scene: false});
+  const file = writer.runFramed({op: 'export', format: 'binary'}).bytes;
+  const lean = writer.runFramed({op: 'export', format: 'binary', omitSource: true}).bytes;
+  writer.close();
+  const script = async (source, sync) => {
+    const wait = value => sync ? value : Promise.resolve(value);
+    const view = await wait(source.openView({lens: 'by'}));
+    const {ok: _ok, ...info} = source.info;
+    const out = [info, view.opened, await wait(view.overview({options: {communities: 0}})), (await wait(source.openView({limit: 100}))).opened];
+    await wait(source.close());
+    return JSON.stringify(out);
+  };
+  const expected = await script(run.openSource(base, {lenses}), true);
+  let verdict = '';
+  if (await script(run.openSource(null, {lenses, record: file}), true) !== expected) verdict += ' (WASM: the record source answers differently)';
+  try { run.openSource(null, {record: lean}); verdict += ' (WASM: a lean record was not refused)'; } catch (error) { if (!/sourceDigest/.test(error.message)) verdict += ` (WASM: refusal does not name sourceDigest: ${error.message})`; }
+  if (node) {
+    if (await script(await node.openSource(null, {lenses, record: file}), false) !== expected) verdict += ' (native Node module: the record source answers differently)';
+    try { await node.openSource(null, {record: lean}); verdict += ' (native Node module: a lean record was not refused)'; } catch (error) { if (!/sourceDigest/.test(error.message)) verdict += ` (native Node module: refusal does not name sourceDigest: ${error.message})`; }
+  }
+  if (verdict) { recordSourceDiffer++; console.error(`source from a record:${verdict}`); }
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} source from a binary record`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || columnsDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer ? 1 : 0);
