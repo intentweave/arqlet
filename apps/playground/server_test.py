@@ -185,6 +185,23 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(self.session({"session":key,"close":True})[0],200)
         self.assertEqual(self.session({"session":key,"request":{"op":"export"}}),(404,{"ok":False,"error":"Unknown session"}))
         self.assertEqual(self.session({"session":"guessed","request":{"op":"export"}})[0],404)
+    def test_a_backend_session_holds_a_revision_and_a_restart_answers_gone(self):
+        # ADR 0057 (provisional): a hold keeps a revision across writes; the sessions process that restarts loses it: `gone`, not a
+        # read of whatever revision has that number.
+        graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())
+        status,opened=self.session({"session":"open"});key=opened["session"]
+        send=lambda request:self.session({"session":key,"request":request})
+        self.assertEqual(send({"op":"import","graph":graph,"limit":100,"scene":False})[0],200)
+        self.assertEqual(send({"op":"holdBudget","count":1})[0],200)
+        status,held=send({"op":"hold"});self.assertEqual(status,200)
+        serial=send({"op":"exportRows","limit":3})
+        self.assertEqual(send({"op":"patch","scene":False,"patch":{"nodes":[{"id":"held-x","kind":"service","label":"X"}]}})[0],200)
+        self.assertNotEqual(send({"op":"exportRows","limit":3}),serial)
+        self.assertEqual(send({"op":"exportRows","limit":3,"hold":held["hold"]}),serial)
+        self.assertEqual(send({"op":"hold"})[1]["error"],"overBudget")
+        module.SESSIONS._stop()
+        status,gone=send({"op":"exportRows","limit":3,"hold":held["hold"]})
+        self.assertEqual((status,gone["error"],gone["reason"]),(404,"gone","restarted"))
     def test_a_backend_session_runs_a_batch_as_one_change(self):
         # Provisional (#497): begin, several writes, commit: one revision and the net change; a refused write changes nothing;
         # the answers are the engine's (the backend adds no semantics); a begin at an old revision is refused (the stale commit itself

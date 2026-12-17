@@ -199,6 +199,31 @@ pub struct EngineSession {
     spent_batch: Option<crate::batch::Batch>,
     /// Provisional (ADR 0046, stage 1): the bytes beside a framed request (`run_framed`).
     framed: Framed,
+    /// Provisional (ADR 0057, D1): the revisions this session holds for its host (`hold`), shared with the revisions made from it.
+    holds: crate::holds::Holds,
+    /// Provisional (ADR 0057, D1): how many revisions may be held (`holdBudget`; a store sets its own before every request).
+    hold_limits: HoldLimits,
+}
+
+/// Provisional (ADR 0057, D1): the one budget of kept and held revisions as a hold sees it: the most revisions and bytes, and what
+/// the store already keeps for reads that name a revision (none in a session of its own).
+#[derive(Clone, Copy)]
+pub(crate) struct HoldLimits {
+    pub count: usize,
+    pub bytes: usize,
+    pub kept_count: usize,
+    pub kept_bytes: u64,
+}
+
+impl Default for HoldLimits {
+    fn default() -> Self {
+        HoldLimits {
+            count: 0,
+            bytes: usize::MAX,
+            kept_count: 0,
+            kept_bytes: 0,
+        }
+    }
 }
 
 /// The buffer of a framed call: the snapshot file a `load` reads (already decoded and checked), and the one an `export` wrote.
@@ -1666,6 +1691,16 @@ impl EngineSession {
     /// the read needs (the first read after a change builds it, exclusively; the reads after it find it). The caller then
     /// calls `run`. A read changes nothing the next read or the weight of the session could see.
     pub fn run_shared(&self, input: &str) -> Option<String> {
+        // Provisional (ADR 0057, D1): a read that names a held revision answers from it, whatever this revision is.
+        if input.contains("\"hold\"") {
+            if let Ok(v) = serde_json::from_str::<Value>(input) {
+                match self.hold_target(&v) {
+                    Some(Ok(held)) => return held.run_held(&v),
+                    Some(Err(gone)) => return Some(gone.to_string()),
+                    None => {}
+                }
+            }
+        }
         if self.holds_compact() || !self.shared_allowed(input) {
             return None;
         }
@@ -1756,6 +1791,8 @@ impl EngineSession {
             build: self.build.as_ref().map(|_| crate::build::Build::default()),
             // Provisional (#767): only the number of the last change (the rows' cursors and `content` say it), not the groups.
             log: crate::changes::ChangeLog::starting_at(self.log.sequence),
+            // Provisional (ADR 0057): the holds are found from any revision, without the writer.
+            holds: self.holds.clone(),
             // Readers only ask whether a layout is pending.
             pending: self.pending.as_ref().map(|p| Pending {
                 patches: p.patches,
@@ -1922,8 +1959,29 @@ impl EngineSession {
         self.query_cache.stats()
     }
 
-    /// `run` without the timings of a request; `strip_timings` reads the request as if it had no `timings` field.
+    /// `run` without the timings of a request; `strip_timings` reads the request as if it had no `timings` field. An `import` or a
+    /// `load` that succeeds ends every hold (ADR 0057): the session then holds another graph, and a key of the old one is `gone`.
     fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
+        let answer = self.run_text_inner(input, strip_timings);
+        self.end_holds_after(input, &answer);
+        answer
+    }
+
+    fn end_holds_after(&self, input: &str, answer: &str) {
+        if self.holds.is_empty()
+            || !matches!(
+                crate::protocol::peek_op_early(input).as_deref(),
+                Some("import" | "load")
+            )
+        {
+            return;
+        }
+        if serde_json::from_str::<Value>(answer).is_ok_and(|a| a["ok"].as_bool() == Some(true)) {
+            self.holds.reset();
+        }
+    }
+
+    fn run_text_inner(&mut self, input: &str, strip_timings: bool) -> String {
         // The text paths below read a graph or answer a read before `answer` could refuse them: the checks that `run_value`
         // makes first are made here too (`pre_refusal`, the one function of both routes).
         if self.holds_compact() || self.build.is_some() {
@@ -2329,6 +2387,16 @@ impl EngineSession {
     }
 
     fn run_value_plain(&mut self, v: &Value) -> Value {
+        let answer = self.run_value_inner(v);
+        if matches!(v["op"].as_str(), Some("import" | "load"))
+            && answer["ok"].as_bool() == Some(true)
+        {
+            self.holds.reset();
+        }
+        answer
+    }
+
+    fn run_value_inner(&mut self, v: &Value) -> Value {
         if let Some(refusal) = self.pre_refusal(v["op"].as_str(), Some(v)) {
             return refusal;
         }
@@ -3599,26 +3667,174 @@ impl EngineSession {
     /// Provisional (#767): `exportRows` and `diffRows`, from `&self`: the one body of the exclusive way (`answer`) and of the shared
     /// one (`run_shared`), so that both give the same bytes.
     fn rows_answer(&self, op: &str, v: &Value) -> Result<Value, String> {
-        let snapshot = self.current()?;
-        crate::rows::readable(snapshot, &self.content, self.partial.is_some())?;
-        crate::diff::check_expected(
-            v,
-            snapshot,
-            Some(self.log.sequence),
-            Some(self.content.revision),
-        )?;
-        let ctx = crate::rows::Ctx {
-            snapshot,
-            content: &self.content,
-            sequence: self.log.sequence,
-        };
+        if op == "diffRows" && crate::holds::names_hold(v) {
+            return self.diff_rows_held(v);
+        }
+        let ctx = self.rows_ctx(v, true)?;
         if op == "exportRows" {
             crate::rows::export_rows(ctx, v)
         } else if op == "rowsToChange" {
             crate::rows::rows_to_change(ctx, v)
         } else {
-            crate::rows::diff_rows(ctx, v)
+            crate::rows::diff_rows(ctx, v, None)
         }
+    }
+
+    /// The session as the rows are read from it; `expected` says whether the request's `expected...` fields are checked (not for the
+    /// base of a diff, which is another revision).
+    fn rows_ctx(&self, v: &Value, expected: bool) -> Result<crate::rows::Ctx<'_>, String> {
+        let snapshot = self.current()?;
+        crate::rows::readable(snapshot, &self.content, self.partial.is_some())?;
+        if expected {
+            crate::diff::check_expected(
+                v,
+                snapshot,
+                Some(self.log.sequence),
+                Some(self.content.revision),
+            )?;
+        }
+        Ok(crate::rows::Ctx {
+            snapshot,
+            content: &self.content,
+            sequence: self.log.sequence,
+        })
+    }
+
+    /// Provisional (ADR 0057, D4): `diffRows` with `base: {hold}` and/or `head: {hold}` (`hold` at the top says the head too): the held
+    /// revision's rows stand where a list of hashes would. A key that is gone is refused with `gone`, never answered from another
+    /// revision.
+    fn diff_rows_held(&self, v: &Value) -> Result<Value, String> {
+        let name = |x: &Value| x.get("hold").and_then(Value::as_str).map(str::to_owned);
+        let held = |n: Option<String>| match n {
+            None => Ok(None),
+            Some(n) => self.holds.resolve(&n, v).map(Some),
+        };
+        let (head, base) = match (
+            held(name(&v["head"]).or_else(|| name(v))),
+            held(name(&v["base"])),
+        ) {
+            (Ok(head), Ok(base)) => (head, base),
+            (Err(gone), _) | (_, Err(gone)) => return Ok(gone),
+        };
+        let ctx = match &head {
+            Some(h) => h.rows_ctx(v, true)?,
+            None => self.rows_ctx(v, true)?,
+        };
+        let base = match &base {
+            Some(b) => Some(b.rows_ctx(v, false)?),
+            None => None,
+        };
+        crate::rows::diff_rows(ctx, v, base)
+    }
+
+    /// Provisional (ADR 0057, D1): the held revision a read names with `hold` at the top (for the reads `run_shared` answers, but not
+    /// `diffRows`, which takes it as its head or base); `None` when it names none, `Some(Err(gone))` when the key is gone.
+    fn hold_target(&self, v: &Value) -> Option<Result<std::sync::Arc<EngineSession>, Value>> {
+        let name = v.get("hold")?.as_str()?;
+        matches!(
+            v["op"].as_str()?,
+            "query" | "neighbourhood" | "trace" | "details" | "find" | "exportRows" | "content"
+        )
+        .then(|| self.holds.resolve(name, v))
+    }
+
+    /// Provisional (ADR 0057, D1): this held revision answers `v` (a read naming a hold) as the same read issued serially at it:
+    /// `hold` is taken out of the request. `None` when it needs something only a writer can build.
+    pub(crate) fn run_held(&self, v: &Value) -> Option<String> {
+        let mut plain = v.clone();
+        plain.as_object_mut()?.remove("hold");
+        let text = plain.to_string();
+        self.run_shared(&text).or_else(|| {
+            self.prepare_read_shared(&text)
+                .then(|| self.run_shared(&text))
+                .flatten()
+        })
+    }
+
+    /// Provisional (ADR 0057, D1): the held revision that `request` (a read) names with `hold` at the top, resolved on this revision
+    /// (a store's published one): `Ok(None)` when it names none, `Err(refusal)` when the key is gone.
+    pub(crate) fn pin_hold(
+        &self,
+        v: &Value,
+    ) -> Result<Option<std::sync::Arc<EngineSession>>, Value> {
+        self.hold_target(v).transpose()
+    }
+
+    /// Provisional (ADR 0057, D1): `hold`: keeps the revision the session stands at. Refused `overBudget` when the one budget of kept
+    /// and held revisions has no room (the default has none: `holdBudget`, or the store's `RevisionBudget`).
+    fn hold_op(&mut self, v: &Value) -> Result<Value, String> {
+        let revision = self
+            .snapshot
+            .as_ref()
+            .map(|s| s.revision)
+            .ok_or("hold needs a session with a graph")?;
+        if self.batch.is_some() {
+            return Err("hold is refused while a batch is open: it would hold the last revision, not the batch".into());
+        }
+        self.holds.tick(v);
+        let limits = self.hold_limits;
+        let (count, bytes) = self.holds.load(self);
+        let need_count = count + 1 + limits.kept_count;
+        let need_bytes = bytes + limits.kept_bytes;
+        if need_count > limits.count || need_bytes > limits.bytes as u64 {
+            return Ok(
+                json!({"ok": false, "error": "overBudget", "needBytes": need_bytes,
+                "budgetBytes": (limits.bytes != usize::MAX).then_some(limits.bytes),
+                "needCount": need_count, "budgetCount": limits.count}),
+            );
+        }
+        let mut held = self.read_revision();
+        // The held revision has no holds of its own: the table holding it would otherwise hold itself.
+        held.holds = Default::default();
+        let weight = held.weight_beside(self, &Default::default()).total();
+        let key = self.publish_key();
+        let (name, expires) = self.holds.add(std::sync::Arc::new(held), key, revision);
+        Ok(
+            json!({"ok": true, "hold": name, "revision": revision, "contentRevision": self.content.revision,
+            "sequence": self.log.sequence, "bytes": weight, "expiresMs": expires}),
+        )
+    }
+
+    /// Provisional (ADR 0057, D1): `release` with a `hold`: ends it.
+    fn release_hold(&mut self, v: &Value) -> Result<Value, String> {
+        let name = v["hold"].as_str().ok_or("hold must be a key")?;
+        Ok(match self.holds.release(name, v) {
+            Ok(()) => json!({"ok": true, "released": true}),
+            Err(gone) => gone,
+        })
+    }
+
+    /// Provisional (ADR 0057, D1): `holdBudget`: how many revisions this session may hold and the most bytes they may weigh. A store
+    /// sets its own budget before every request, so there this changes nothing.
+    fn hold_budget(&mut self, v: &Value) -> Result<Value, String> {
+        let count = v["count"].as_u64().ok_or("holdBudget needs count")?;
+        self.hold_limits.count = usize::try_from(count).unwrap_or(usize::MAX);
+        self.hold_limits.bytes = match v.get("bytes").filter(|b| !b.is_null()) {
+            None => usize::MAX,
+            Some(b) => usize::try_from(b.as_u64().ok_or("bytes must be a whole number")?)
+                .unwrap_or(usize::MAX),
+        };
+        Ok(
+            json!({"ok": true, "count": count, "bytes": v.get("bytes").cloned().unwrap_or(Value::Null)}),
+        )
+    }
+
+    /// Provisional (ADR 0057): the store's view of the holds of this session: how many and what they weigh beside it.
+    pub(crate) fn hold_load(&self) -> (usize, u64) {
+        if self.holds.is_empty() {
+            return (0, 0);
+        }
+        self.holds.load(self)
+    }
+
+    /// Provisional (ADR 0057): whether a hold was made at this publish key.
+    pub(crate) fn holds_key(&self, key: &crate::holds::Key) -> bool {
+        self.holds.holds_key(key)
+    }
+
+    /// Provisional (ADR 0057): the budget a hold is checked against: the store's (`RevisionBudget`), and what it keeps already.
+    pub(crate) fn set_hold_limits(&mut self, limits: HoldLimits) {
+        self.hold_limits = limits;
     }
 
     /// Provisional (#647, ADR 0049 section 3a): a read that names `expectedContentRevision` (`details`, `find`, `query`, `content`)
@@ -3639,6 +3855,16 @@ impl EngineSession {
     }
 
     fn answer(&mut self, v: &Value) -> Result<Value, String> {
+        // Provisional (ADR 0057, D1): a read that names a held revision answers from it.
+        if let Some(target) = self.hold_target(v) {
+            return match target {
+                Err(gone) => Ok(gone),
+                Ok(held) => match held.run_held(v) {
+                    Some(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
+                    None => Err("This read cannot be answered from a held revision (it needs a structure only the writer builds)".into()),
+                },
+            };
+        }
         if let Some(stale) = self.stale_content_pin(v) {
             return Ok(stale);
         }
@@ -3876,7 +4102,12 @@ impl EngineSession {
             }
             // Provisional (ADR 0023, R7): what the session holds, part by part, and giving parts back.
             Some("memory") => {
+                self.holds.tick(v);
                 let mut answer = self.memory();
+                // Provisional (ADR 0057, D1): the held revisions, each with what it does not share with the session.
+                if !self.holds.is_empty() {
+                    answer["holds"] = Value::Array(self.holds.list(self));
+                }
                 // Provisional (ADR 0054, S1), opt-in (`recommendations: true`): the delta of a chunked source against its live elements.
                 if asks_recommendations(v) {
                     self.add_fold_state(&mut answer);
@@ -3892,6 +4123,10 @@ impl EngineSession {
                 &v.to_string(),
                 self.snapshot.as_ref(),
             ))),
+            // Provisional (ADR 0057, D1): the held revisions; `release` with a `hold` ends one, with `parts` gives parts back.
+            Some("hold") => self.hold_op(v),
+            Some("holdBudget") => self.hold_budget(v),
+            Some("release") if v.get("hold").is_some() => self.release_hold(v),
             Some("release") => self.release(v),
             // A bounded view reads only its own requested properties; no filter retains the replica export.
             Some("content") if v.get("nodeIds").is_some() => self.scoped_content(v),
@@ -4148,7 +4383,10 @@ impl EngineSession {
                 rest
             }
         };
-        rest + self.query_cache.heap_bytes() + self.batch_heap() + self.lens_heap()
+        rest + self.query_cache.heap_bytes()
+            + self.batch_heap()
+            + self.lens_heap()
+            + usize::try_from(self.hold_load().1).unwrap_or(usize::MAX)
     }
 
     /// Provisional (#509): the open batch's overlay, outside the kept weight of the parts (a batch write changes it, not them).
@@ -7104,6 +7342,8 @@ fn reads_only(op: Option<&str>) -> bool {
                 | "diffRows"
                 | "rowsToChange"
                 | "memory"
+                | "hold"
+                | "holdBudget"
                 | "export"
                 | "intent"
                 | "compactBookmark"

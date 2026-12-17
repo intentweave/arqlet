@@ -208,7 +208,13 @@ impl SessionStore {
                 }
                 (Some(id), _) => {
                     let Some(kept) = self.open.get_mut(&id) else {
-                        return json!({"ok": false, "error": "Unknown session"}).to_string();
+                        let text = match &request {
+                            Body::Text(text) => text_of(*text).into_owned(),
+                            Body::Value(v) => v.to_string(),
+                        };
+                        return crate::holds::gone_with_session(&text).unwrap_or_else(|| {
+                            json!({"ok": false, "error": "Unknown session"}).to_string()
+                        });
                     };
                     let answer = match request {
                         Body::Value(v) => Answer::Value(kept.session.run_value(v)),

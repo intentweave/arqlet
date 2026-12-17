@@ -98,6 +98,12 @@ pub extern "C" fn lw_session_close(id: u32) {
     });
 }
 
+/// What an unknown handle answers: an error, and `gone` for a request that names a held revision (ADR 0057).
+fn unknown_session(request: &str) -> String {
+    arqlet_runtime::holds::gone_with_session(request)
+        .unwrap_or_else(|| "{\"ok\":false,\"error\":\"Unknown session\"}".into())
+}
+
 /// # Safety
 /// As for `lw_run`: input must be a valid live allocation of `len` bytes, which the caller keeps; the answer is returned
 /// as pointer (low 32 bits) and length (high 32 bits) and freed by the caller with `lw_free`. An unknown handle answers
@@ -108,7 +114,7 @@ pub unsafe extern "C" fn lw_session_run(id: u32, ptr: *const u8, len: usize) -> 
     let result = match std::str::from_utf8(bytes) {
         Ok(text) => SESSIONS.with(|s| match s.borrow_mut().1.get_mut(&id) {
             Some(session) => with_heap(text, session.run(text)),
-            None => "{\"ok\":false,\"error\":\"Unknown session\"}".into(),
+            None => unknown_session(text),
         }),
         Err(_) => "{\"ok\":false,\"error\":\"Invalid UTF-8\"}".into(),
     };
@@ -142,7 +148,7 @@ pub unsafe extern "C" fn lw_session_run_framed(id: u32, ptr: *const u8, len: usi
             let (answer, out) = session.run_framed(json, bytes);
             (with_heap(json, answer), out)
         }
-        None => ("{\"ok\":false,\"error\":\"Unknown session\"}".into(), None),
+        None => (unknown_session(json), None),
     });
     let frame = arqlet_runtime::frame::join(&answer, out.as_deref().unwrap_or_default())
         .or_else(|| {
@@ -309,7 +315,7 @@ pub extern "C" fn lw_record_load_finish(handle: u32) -> u64 {
     let answer = match loader.finish() {
         Ok(decoded) => SESSIONS.with(|s| match s.borrow_mut().1.get_mut(&id) {
             Some(session) => with_heap(&request, session.run_loaded(&request, decoded)),
-            None => "{\"ok\":false,\"error\":\"Unknown session\"}".into(),
+            None => unknown_session(&request),
         }),
         Err(refusal) => refusal,
     };

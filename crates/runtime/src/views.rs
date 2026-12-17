@@ -236,6 +236,7 @@ fn refusal(op: &str) -> Option<&'static str> {
         "build" | "content" | "changesSince" | "exportRows" | "diffRows" | "rowsToChange" | "revisionKey" | "index" | "fold" => {
             "describes the source's content and change log, which a view does not hold"
         }
+        "hold" | "holdBudget" => "holds a revision of the source, which a view does not have",
         "release" => {
             "has nothing to give back in a view (its drawing is rebuilt from its state): close the view, or release the source"
         }

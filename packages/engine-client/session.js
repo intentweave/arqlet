@@ -212,7 +212,7 @@ const RECOVERY_ATTEMPTS = 3;
 const NO_VIEW = /^The session has no view yet/;
 const isUnknown = answer => answer?.ok === false && answer.error === UNKNOWN_SESSION;
 // Requests that never change the session; and reads that change it only when they made a pending layout (`laidOut`).
-const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content', 'exportRows', 'diffRows', 'rowsToChange']);
+const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content', 'exportRows', 'diffRows', 'rowsToChange', 'hold', 'holdBudget']);
 const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', 'details', 'find', 'peek', 'digest',
   'compactBookmark', 'readBookmark', 'query']);
 // Requests that change the source graph itself (a lean checkpoint then needs the new graph, see `checkpoint`).
@@ -430,7 +430,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       return;
     }
     const op = request.op;
-    if (NEVER_CHANGE.has(op) || (READS.has(op) && answer.laidOut !== true)) return;
+    if (NEVER_CHANGE.has(op) || (op === 'release' && request.hold !== undefined) || (READS.has(op) && answer.laidOut !== true)) return;
     if (op === 'layoutMode') {
       if (request.mode === undefined) return;
       rec.mode = request.mode;
@@ -668,6 +668,9 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     else if (action === 'abort' || action === 'seal') buildId = null;
     return after(answer);
   });
+  // Provisional (ADR 0057): a read that names a held revision carries the host's clock, so that the hold lasts while it is read.
+  const clock = init => (init.hold !== undefined || init.base?.hold !== undefined || init.head?.hold !== undefined) && init.nowMs === undefined
+    ? {...init, nowMs: Date.now()} : init;
   const call = async (request, {signal, bytes} = {}) => {
     // Provisional (#353): a call whose signal is aborted before it is sent is not sent. Aborted while it runs, a native session
     // stops a read between its steps (`@arqlet/node`), a worker or a backend drops the answer; every one answers
@@ -684,7 +687,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     const answer = adopt(await engineRun(rest, signal, bytes));
     if (signal?.aborted && answer.ok !== false) return cancelled();
     // The row operations (#592, #588) answer the rows with their own revisions: the answer is the page, not a state.
-    if (!answer.ok || answer.revision === undefined || answer.hashVersion !== undefined) return answer;
+    if (!answer.ok || answer.revision === undefined || answer.hashVersion !== undefined || answer.hold !== undefined) return answer;
     const state = {revision: answer.revision, layoutVersion: answer.layoutVersion, collapsedIds: answer.collapsedIds,
       ...pendingOf(answer)};
     if (answer.scene) scenes.set(state, answer.scene);
@@ -1258,11 +1261,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      */
     async exportRows(init = {}) {
       if (!resident) return {ok: false, error: 'exportRows needs a resident session'};
-      return call({...init, op: 'exportRows'});
+      return call({...clock(init), op: 'exportRows'});
     },
     async diffRows(init = {}) {
       if (!resident) return {ok: false, error: 'diffRows needs a resident session'};
-      return call({...init, op: 'diffRows'});
+      return call({...clock(init), op: 'diffRows'});
     },
     /**
      * Provisional (#588, ADR 0045 S2, read only): the rows of `diffRows` (pages joined) as `{change: {patch, payload}}`, the body of a
@@ -1271,6 +1274,27 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     async rowsToChange(init) {
       if (!resident) return {ok: false, error: 'rowsToChange needs a resident session'};
       return call({...init, op: 'rowsToChange'});
+    },
+
+    /**
+     * Provisional (ADR 0057, D1): keeps the revision the session stands at: answers `{ok, hold, revision, expiresMs, ...}`, or
+     * `{ok: false, error: 'overBudget', ...}` when the budget has no room (`holdBudget`; the default has none). A read names the hold
+     * (`exportRows({hold})`, `diffRows({base: {hold}})`); a recovered or restarted session answers it `gone`. The clock is this
+     * host's (`nowMs`): a hold expires after a minute without a read that names it.
+     */
+    async hold(init = {}) {
+      if (!resident) return {ok: false, error: 'hold needs a resident session'};
+      return call({nowMs: Date.now(), ...init, op: 'hold'});
+    },
+    /** Provisional (ADR 0057, D1): ends a hold: `{ok: true, released: true}`, or `gone`. */
+    async releaseHold(hold) {
+      if (!resident) return {ok: false, error: 'release needs a resident session'};
+      return call({nowMs: Date.now(), op: 'release', hold});
+    },
+    /** Provisional (ADR 0057, D1): how many revisions this session may hold, and the most bytes they may weigh. */
+    async holdBudget({count, bytes} = {}) {
+      if (!resident) return {ok: false, error: 'holdBudget needs a resident session'};
+      return call({op: 'holdBudget', count, ...(bytes === undefined ? {} : {bytes})});
     },
 
     /** Provisional (ADR 0023, R2, read only): the whole content and the log's sequence, for a replica that resyncs. */
