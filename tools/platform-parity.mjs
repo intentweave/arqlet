@@ -141,6 +141,18 @@ const blockOptions = {nodeText: {a: {text: 'gain = 2\nbias = 0.5', width: 120, h
 const elk = {id: 'root', layoutOptions: {'elk.direction': 'RIGHT'},
   children: Array.from({length: 60}, (_, i) => ({id: `n${i}`, width: 40, height: 30})),
   edges: Array.from({length: 80}, (_, i) => ({id: `e${i}`, sources: [`n${i % 60}`], targets: [`n${(i * 7 + 3) % 60}`]}))};
+// A dense organic view from a fixed generator (a linear congruential sequence: the same on every platform).
+function denseOrganic(nodes, edges) {
+  let s = 722;
+  const next = n => Math.floor(((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648) * n);
+  const ns = Array.from({length: nodes}, (_, i) => ({id: `q${i}`, kind: 'entity', label: `Q${i}`}));
+  const es = Array.from({length: edges}, (_, i) => {
+    const a = next(nodes);
+    const b = (a + 1 + next(12)) % nodes;
+    return {id: `r${i}`, kind: 'link', source: `q${a}`, target: `q${b}`};
+  });
+  return {nodes: ns, edges: es, defaultStrategy: 'organic'};
+}
 const requests = [
   ['import small (layered)', {op: 'import', graph: graph('examples/fixtures/small.json'), limit: 100}],
   ['import cloud-architecture', {op: 'import', graph: graph('benchmarks/datasets/cloud-architecture.json'), limit: 100}],
@@ -178,6 +190,12 @@ const requests = [
   // Leiden beside Louvain (#237): the overview and the layout's communities, at the default and another resolution.
   ['overview 10 000, Leiden', {op: 'overview', graph: graph('benchmarks/datasets/overview-10000.json'), options: {communityAlgorithm: 'leiden'}}],
   ['overview 10 000, Leiden at resolution 2', {op: 'overview', graph: graph('benchmarks/datasets/overview-10000.json'), options: {communityAlgorithm: 'leiden', communityResolution: 2}, threads: 4}],
+  // ADR 0056 (provisional): the hybrid organic placement on a dense view (150 children, 450 links: the constructive
+  // placement), once with the stress for comparison (a sparse view), on 1 and on 4 threads.
+  ['import dense organic, organicMethod auto', {op: 'import', graph: denseOrganic(150, 450), limit: 200, options: {organicMethod: 'auto'}, threads: 1}],
+  ['import dense organic, organicMethod auto, 4 threads', {op: 'import', graph: denseOrganic(150, 450), limit: 200, options: {organicMethod: 'auto'}, threads: 4}],
+  ['import dense organic, organicMethod constructive', {op: 'import', graph: denseOrganic(60, 150), limit: 200, options: {organicMethod: 'constructive'}}],
+  ['import organic-100, organicMethod auto (stress)', {op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200, options: {organicMethod: 'auto'}}],
   ['import organic-100, Leiden communities', {op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200, options: {communities: 8, communityAlgorithm: 'leiden'}}],
 ];
 // A view whose repair grid is over its bound, with the sparse grid (#203).
