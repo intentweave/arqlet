@@ -3944,6 +3944,16 @@ impl EngineSession {
                 let index = self.framed.index.take().ok_or(
                     "openIndex needs `bytes: true` and the index file beside the request (a framed call)",
                 )?;
+                // Provisional (#838): an opened index is charged to the session's byte cap, beside the model it holds.
+                if let Some(cap) = self.max_bytes {
+                    if !self.lookups.is_own_name(name) {
+                        let bytes = self.lookups.opened_after(name, &index);
+                        let held = self.model_total();
+                        if held + bytes > cap {
+                            return Ok(crate::cap::refusal(bytes, cap, held));
+                        }
+                    }
+                }
                 self.lookups.open(name, index)
             }
             Some("closeIndex") => {
@@ -6645,7 +6655,7 @@ impl EngineSession {
         lens.lookup = self
             .lookups
             .fresh_own(self.lookup_stamp())
-            .map(|(_, index)| index.as_ref().clone());
+            .map(|(_, index)| index.clone());
         if self.framed.stream {
             return Ok(
                 match arqlet_model::binary::RecordWriter::with_lens(snapshot.clone(), content, lens)

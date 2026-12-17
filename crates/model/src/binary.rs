@@ -2752,7 +2752,7 @@ mod tests {
             &s,
             None,
             LensSections {
-                lookup: Some(lookup_index()),
+                lookup: Some(std::sync::Arc::new(lookup_index())),
                 ..LensSections::default()
             },
         )
@@ -2773,7 +2773,7 @@ mod tests {
             &s,
             None,
             LensSections {
-                lookup: Some(lookup_index()),
+                lookup: Some(std::sync::Arc::new(lookup_index())),
                 ..LensSections::default()
             },
         )

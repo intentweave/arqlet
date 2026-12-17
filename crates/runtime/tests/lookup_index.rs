@@ -474,3 +474,47 @@ fn what_cannot_be_asked_is_refused_by_name() {
     assert_eq!(found["matches"][0]["id"], "n");
     assert_eq!(found["matches"][0]["by"], json!(["name"]));
 }
+
+#[test]
+fn opened_indexes_count_against_the_byte_cap() {
+    let rows = unique(rows(400, "a"));
+    let (mut first, _) = sealed(&rows, spec());
+    let (_, file) = first.run_framed(&json!({"op": "exportIndex"}).to_string(), &[]);
+    let file = file.unwrap();
+    let open = |s: &mut EngineSession, name: &str| -> Value {
+        let (answer, _) = s.run_framed(
+            &json!({"op": "openIndex", "bytes": true, "source": name}).to_string(),
+            &file,
+        );
+        serde_json::from_str(&answer).unwrap()
+    };
+    // A cap that holds a few of the indexes and not many.
+    let cap = 120_000u64;
+    let mut s = EngineSession::new();
+    ok(s.run_value(&json!({"op": "sessionLimit", "maxBytes": cap})));
+    let mut opened = 0;
+    let mut refusal = Value::Null;
+    for i in 0..500 {
+        let answer = open(&mut s, &format!("s{i}"));
+        if answer["ok"] == true {
+            opened += 1;
+        } else {
+            refusal = answer;
+            break;
+        }
+    }
+    assert!(opened >= 1, "the first fits");
+    assert_eq!(refusal["error"], "tooLarge", "{refusal}");
+    assert!(opened < 500, "memory is bounded by the cap");
+    assert_eq!(refusal["cap"], cap);
+    assert!(refusal["bytes"].as_u64().unwrap() > 0);
+    // A name already open is replaced, not added; closing one makes room for another.
+    ok(open(&mut s, "s0"));
+    ok(s.run_value(&json!({"op": "closeIndex", "source": "s0"})));
+    ok(open(&mut s, "again"));
+    // Without a cap the session takes what it is given, as it does for every other part of its state.
+    let mut free = EngineSession::new();
+    for i in 0..20 {
+        ok(open(&mut free, &format!("f{i}")));
+    }
+}

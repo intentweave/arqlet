@@ -176,6 +176,29 @@ impl Lookups {
         self.own.as_ref().is_some_and(|o| o.name == name)
     }
 
+    /// The heap of the opened indexes (not the session's own, which the snapshot's accounts already stand beside).
+    pub(crate) fn opened_bytes(&self) -> u64 {
+        self.sources
+            .sources()
+            .filter(|(n, _)| !self.is_own(n))
+            .map(|(_, i)| i.heap_bytes() as u64)
+            .sum()
+    }
+
+    /// What the opened indexes would hold after opening `index` as `name` (a name already open is replaced).
+    pub(crate) fn opened_after(&self, name: &str, index: &LookupIndex) -> u64 {
+        let replaced = self
+            .sources
+            .sources()
+            .find(|(n, _)| *n == name)
+            .map_or(0, |(_, i)| i.heap_bytes() as u64);
+        self.opened_bytes() - replaced + index.heap_bytes() as u64
+    }
+
+    pub(crate) fn is_own_name(&self, name: &str) -> bool {
+        self.is_own(name)
+    }
+
     pub(crate) fn open(&mut self, name: &str, index: LookupIndex) -> Result<Value, String> {
         if self.is_own(name) {
             return Err(format!(
@@ -249,26 +272,17 @@ impl Lookups {
             .as_ref()
             .filter(|o| o.stamp != stamp)
             .map(|o| o.name.as_str());
-        let found: Vec<_> = self
-            .sources
-            .resolve(text, &by)
-            .into_iter()
-            .filter(|m| Some(self.sources.source(m.source).0) != stale)
-            .collect();
-        let mut per_source: BTreeMap<&str, usize> = self
+        let found = self.sources.resolve(text, &by, limit, |n| Some(n) != stale);
+        let per_source: BTreeMap<&str, usize> = self
             .sources
             .sources()
-            .filter(|(n, _)| Some(*n) != stale)
-            .map(|(n, _)| (n, 0))
+            .enumerate()
+            .filter(|(_, (n, _))| Some(*n) != stale)
+            .map(|(i, (n, _))| (n, found.per_source[i]))
             .collect();
-        for m in &found {
-            *per_source
-                .entry(self.sources.source(m.source).0)
-                .or_default() += 1;
-        }
         let matches: Vec<Value> = found
+            .matches
             .iter()
-            .take(limit)
             .map(|m| {
                 let (source, index) = self.sources.source(m.source);
                 let e = index.entity(m.ordinal);
@@ -283,9 +297,9 @@ impl Lookups {
                 row
             })
             .collect();
-        let mut answer = json!({"ok": true, "text": text, "count": found.len(),
-            "ambiguity": found.len(), "perSource": per_source, "matches": matches});
-        if found.len() > limit {
+        let mut answer = json!({"ok": true, "text": text, "count": found.total,
+            "ambiguity": found.total, "perSource": per_source, "matches": matches});
+        if found.total > limit {
             answer["truncated"] = json!(true);
         }
         if let Some(stale) = stale {

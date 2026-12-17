@@ -67,6 +67,9 @@ impl LookupIndex {
     /// The index of these entries (any order). A duplicate id is refused.
     pub fn build<'a>(entries: impl IntoIterator<Item = Entry<'a>>) -> Result<LookupIndex, String> {
         let mut entries: Vec<Entry<'a>> = entries.into_iter().collect();
+        if u32::try_from(entries.len()).map_or(true, |n| n == NONE) {
+            return Err("the index has too many entities".into());
+        }
         entries.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
         if let Some(pair) = entries.windows(2).find(|w| w[0].id == w[1].id) {
             return Err(format!("the id {} is twice in the index", pair[0].id));
@@ -230,10 +233,24 @@ impl MultiIndex {
         (n, i)
     }
 
-    /// Every entity of every source that `text` equals in one of `fields`, once each, in source order and then ordinal order.
-    pub fn resolve(&self, text: &str, fields: &[Field]) -> Vec<Match> {
-        let mut found = Vec::new();
-        for (source, (_, index)) in self.sources.iter().enumerate() {
+    /// The entities of the sources `ask` accepts that `text` equals in one of `fields`, each once, in source order and then ordinal order.
+    /// All are counted (`total`, and `per_source`, aligned with `sources()`); only the first `limit` are materialised.
+    pub fn resolve(
+        &self,
+        text: &str,
+        fields: &[Field],
+        limit: usize,
+        ask: impl Fn(&str) -> bool,
+    ) -> Resolved {
+        let mut out = Resolved {
+            total: 0,
+            per_source: vec![0; self.sources.len()],
+            matches: Vec::new(),
+        };
+        for (source, (name, index)) in self.sources.iter().enumerate() {
+            if !ask(name) {
+                continue;
+            }
             let mut hits: Vec<(usize, Field)> = Vec::new();
             for field in fields {
                 match field {
@@ -253,23 +270,37 @@ impl MultiIndex {
                 }
             }
             hits.sort();
+            let mut last: Option<usize> = None;
             for (ordinal, field) in hits {
-                match found.last_mut() {
-                    Some(Match {
-                        source: s,
-                        ordinal: o,
-                        by,
-                    }) if *s == source && *o == ordinal => by.push(field),
-                    _ => found.push(Match {
+                if last == Some(ordinal) {
+                    if let Some(m) = out.matches.last_mut().filter(|m| m.source == source) {
+                        if m.ordinal == ordinal {
+                            m.by.push(field);
+                        }
+                    }
+                    continue;
+                }
+                last = Some(ordinal);
+                out.total += 1;
+                out.per_source[source] += 1;
+                if out.matches.len() < limit {
+                    out.matches.push(Match {
                         source,
                         ordinal,
                         by: vec![field],
-                    }),
+                    });
                 }
             }
         }
-        found
+        out
     }
+}
+
+/// The answer of [`MultiIndex::resolve`]: the whole count and the first matches.
+pub struct Resolved {
+    pub total: usize,
+    pub per_source: Vec<usize>,
+    pub matches: Vec<Match>,
 }
 
 #[cfg(test)]
@@ -305,6 +336,30 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_cuts_the_rows_and_not_the_count() {
+        let ids: Vec<String> = (0..50).map(|i| format!("n{i:02}")).collect();
+        let index = LookupIndex::build(ids.iter().map(|id| Entry {
+            id,
+            kind: "fn",
+            name: Some("run"),
+            qualified: Some("run"),
+        }))
+        .unwrap();
+        let mut multi = MultiIndex::default();
+        multi.insert("a", Arc::new(index));
+        let all = multi.resolve("run", &Field::ALL, 1000, |_| true);
+        let few = multi.resolve("run", &Field::ALL, 3, |_| true);
+        assert_eq!((all.total, few.total), (50, 50));
+        assert_eq!(few.per_source, vec![50]);
+        assert_eq!(few.matches.len(), 3);
+        for (a, b) in few.matches.iter().zip(&all.matches) {
+            assert_eq!((a.ordinal, &a.by), (b.ordinal, &b.by));
+            assert_eq!(a.by, vec![Field::Name, Field::Qualified]);
+        }
+        assert_eq!(multi.resolve("run", &Field::ALL, 3, |_| false).total, 0);
+    }
+
+    #[test]
     fn an_entity_matched_by_two_fields_is_one_match() {
         let index = LookupIndex::build([
             entry("x", Some("x"), Some("x")),
@@ -313,11 +368,11 @@ mod tests {
         .unwrap();
         let mut multi = MultiIndex::default();
         multi.insert("s", Arc::new(index));
-        let found = multi.resolve("x", &Field::ALL);
+        let found = multi.resolve("x", &Field::ALL, 100, |_| true).matches;
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].by, vec![Field::Id, Field::Name, Field::Qualified]);
         assert_eq!(found[1].by, vec![Field::Name]);
-        assert_eq!(multi.resolve("x", &[Field::Id]).len(), 1);
+        assert_eq!(multi.resolve("x", &[Field::Id], 100, |_| true).total, 1);
     }
 
     /// The measurement of the results file `benchmarks/results/lookup-index-838-20261217.md` (not run with the suite):
