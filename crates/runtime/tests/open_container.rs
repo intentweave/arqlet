@@ -58,7 +58,7 @@ fn network(buses: usize, neighbours: bool) -> Value {
 }
 
 /// The routes the toggle made again, from its diagnostic ("Local toggle: made room, N of M boxes moved, R routes made again").
-fn made_again(snapshot: &Value) -> Option<usize> {
+pub fn made_again(snapshot: &Value) -> Option<usize> {
     snapshot["layoutDiagnostics"]
         .as_array()?
         .iter()

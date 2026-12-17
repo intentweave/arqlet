@@ -28,3 +28,15 @@ the old centre now decides. (2) The channel router lets routes made again share 
 now moves an inner segment aside by whole tracks (`nudge_shared`); a pair that cannot be separated stays, as before.
 
 Default fingerprints: 14 of 14 views identical against `fingerprints-20261216-default-0.18.0.jsonl` (`--limit 100 --reps 1 --threads 1,4`; layerweave-code is not in the local dataset set). Layout and runtime tests pass with `--profile fast` (`layered_reveal` also in the debug profile); `tools/platform-parity.mjs` with `ARQLET_PARITY_PROFILE=fast`: 259 of 259 identical.
+
+## Review follow-up (same day)
+
+- Tolerance now stated with margin: first reveal at most 600 px (measured 500), later reveals at most 300 px (measured 222). The test also requires that each reveal went
+  through make room (the `made room` diagnostic), that not every route was made again, and the geometry checks; the negative test on the default was dropped.
+- A container that showed only its rest box and gains a child is declined (no old child to place the new ones beside); a nested pair of containers that both gain
+  children is processed inner first and a box placed by the inner pass is not placed again (test `nested_containers_that_gain_children_do_not_overlap_whichever_id_sorts_first`, ids ordered both ways;
+  before the fix the inner container's new child overlapped its rest box).
+- `nudge_shared` looks only at routes whose bounds share a 512 px grid cell with the moved route, and tries moves that add no crossing first; a move that adds one is taken only
+  when it removes a shared line (`sharedRoutePairs` ranks before `routedCrossings` in the objectives).
+- Shared lines are not new with this change: on main, `make_room` already accepts a drawing whose routes made again share a line (three existing tests, `carry_bus` and `toggle_room`, fail when such a drawing is declined). The nudge only removes some of them.
+- `open_container`, `carry_bus` and `toggle_room` tests pass unchanged with the push-ripple change (old centre decides what lies beyond); no timing was re-measured.

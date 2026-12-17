@@ -166,12 +166,25 @@ fn make_room_on(
             continue;
         }
         let only_rest_gone = was.difference(&now).all(rest_gone);
-        if !was.is_empty() && only_rest_gone && now.difference(&was).next().is_some() {
+        // A container that showed nothing but its rest has no old child to place the new ones beside.
+        let keeps_a_child = was.intersection(&now).next().is_some();
+        if keeps_a_child && only_rest_gone && now.difference(&was).next().is_some() {
             grows.push(id.clone());
         } else {
             return decline("a container that was open changed its children");
         }
     }
+    // Inner containers first: a container's pass must not place again what an inner container's pass placed.
+    let depth = |id: &String| {
+        let mut n = 0;
+        let mut at = parent.get(id).and_then(|p| p.as_ref());
+        while let Some(a) = at {
+            n += 1;
+            at = parent.get(a).and_then(|p| p.as_ref());
+        }
+        n
+    };
+    grows.sort_by(|a, b| depth(b).cmp(&depth(a)).then(a.cmp(b)));
     if roots.is_empty() && grows.is_empty() {
         return decline("nothing opened");
     }
@@ -302,6 +315,7 @@ fn make_room_on(
     // The containers that gain children: the new boxes take their sizes (and the frames of their own content) from an area
     // of the container laid out as a whole; the new children of the container itself are placed in rows below the old
     // children, which keep their places.
+    let mut placed: BTreeSet<String> = BTreeSet::new();
     for c in &grows {
         let members: BTreeSet<&str> = graph
             .nodes
@@ -315,6 +329,7 @@ fn make_room_on(
         let mut fresh: Vec<&String> = Vec::new();
         for id in &members {
             if old_parent.contains_key(*id)
+                || placed.contains(*id)
                 || *id == c.as_str()
                 || roots.iter().any(|r| climbs(&parent, id, r))
             {
@@ -323,6 +338,7 @@ fn make_room_on(
             if let Some(b) = laid.boxes.get(*id).or_else(|| laid.bus_boxes.get(*id)) {
                 boxes.insert((*id).to_string(), b.clone());
             }
+            placed.insert((*id).to_string());
             if parent[*id].as_ref() == Some(c) {
                 fresh.push(&parent.get_key_value(*id).expect("a member").0);
             }
@@ -771,18 +787,112 @@ fn nudge_shared(candidate: &mut Snapshot, changed: &BTreeSet<String>) {
         )
     };
     let mut bounds: Vec<[f64; 4]> = candidate.routes.iter().map(bounds_of).collect();
-    let shares = |routes: &[Route], bounds: &[[f64; 4]], i: usize| -> BTreeSet<usize> {
-        let b = bounds_of(&routes[i]);
-        (0..routes.len())
+    // A grid over the bounds of the routes: a route is compared only with the routes in the cells its bounds cover (a route that
+    // covers many cells is always compared). A route that moved is entered again; the old entries are harmless (bounds are checked).
+    const CELL: f64 = 512.;
+    const MANY: i64 = 64;
+    let cells = |b: &[f64; 4]| -> Option<Vec<(i64, i64)>> {
+        let (x0, x1) = ((b[0] / CELL).floor() as i64, (b[2] / CELL).floor() as i64);
+        let (y0, y1) = ((b[1] / CELL).floor() as i64, (b[3] / CELL).floor() as i64);
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > MANY {
+            return None;
+        }
+        Some(
+            (x0..=x1)
+                .flat_map(|x| (y0..=y1).map(move |y| (x, y)))
+                .collect(),
+        )
+    };
+    let mut grid: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
+    let mut wide: Vec<usize> = Vec::new();
+    for (i, b) in bounds.iter().enumerate() {
+        match cells(b) {
+            Some(cs) => cs
+                .into_iter()
+                .for_each(|c| grid.entry(c).or_default().push(i)),
+            None => wide.push(i),
+        }
+    }
+    let near = |grid: &BTreeMap<(i64, i64), Vec<usize>>,
+                wide: &[usize],
+                bounds: &[[f64; 4]],
+                i: usize,
+                b: &[f64; 4]|
+     -> BTreeSet<usize> {
+        let mut found: BTreeSet<usize> = wide.iter().copied().collect();
+        match cells(b) {
+            Some(cs) => {
+                for c in cs {
+                    found.extend(grid.get(&c).into_iter().flatten().copied());
+                }
+            }
+            None => found.extend(0..bounds.len()),
+        }
+        found
+            .into_iter()
             .filter(|&j| {
                 j != i
                     && bounds[j][0] <= b[2] + EPS
                     && b[0] <= bounds[j][2] + EPS
                     && bounds[j][1] <= b[3] + EPS
                     && b[1] <= bounds[j][3] + EPS
-                    && overlap(&routes[i].points, &routes[j].points)
             })
             .collect()
+    };
+    // The routes `i` shares a line with, and the number of crossings with the routes near it.
+    let shares = |routes: &[Route],
+                  grid: &BTreeMap<(i64, i64), Vec<usize>>,
+                  wide: &[usize],
+                  bounds: &[[f64; 4]],
+                  i: usize|
+     -> BTreeSet<usize> {
+        let b = bounds_of(&routes[i]);
+        near(grid, wide, bounds, i, &b)
+            .into_iter()
+            .filter(|&j| overlap(&routes[i].points, &routes[j].points))
+            .collect()
+    };
+    let crossings = |routes: &[Route],
+                     grid: &BTreeMap<(i64, i64), Vec<usize>>,
+                     wide: &[usize],
+                     bounds: &[[f64; 4]],
+                     i: usize,
+                     mine: &Route|
+     -> usize {
+        let b = bounds_of(mine);
+        near(grid, wide, bounds, i, &b)
+            .into_iter()
+            .map(|j| {
+                let mut n = 0;
+                for w in mine.points.windows(2) {
+                    for v in routes[j].points.windows(2) {
+                        let (wh, vh) = (
+                            (w[0].y - w[1].y).abs() <= EPS,
+                            (v[0].y - v[1].y).abs() <= EPS,
+                        );
+                        let (wv, vv) = (
+                            (w[0].x - w[1].x).abs() <= EPS,
+                            (v[0].x - v[1].x).abs() <= EPS,
+                        );
+                        let (h, u) = if wh && vv {
+                            (w, v)
+                        } else if wv && vh {
+                            (v, w)
+                        } else {
+                            continue;
+                        };
+                        // `h` horizontal, `u` vertical: they cross where the vertical's x lies inside the horizontal and the
+                        // horizontal's y inside the vertical.
+                        let inside =
+                            |a: f64, b: f64, x: f64| x > a.min(b) + EPS && x < a.max(b) - EPS;
+                        if inside(h[0].x, h[1].x, u[0].x) && inside(u[0].y, u[1].y, h[0].y) {
+                            n += 1;
+                        }
+                    }
+                }
+                n
+            })
+            .sum()
     };
     // The direction of a leg, per axis: -1, 0 or 1.
     let sign = |a: &Point, b: &Point| {
@@ -802,7 +912,7 @@ fn nudge_shared(candidate: &mut Snapshot, changed: &BTreeSet<String>) {
             continue;
         }
         for _ in 0..8 {
-            let was = shares(&candidate.routes, &bounds, i);
+            let was = shares(&candidate.routes, &grid, &wide, &bounds, i);
             if was.is_empty() {
                 break;
             }
@@ -810,7 +920,12 @@ fn nudge_shared(candidate: &mut Snapshot, changed: &BTreeSet<String>) {
             let n = original.points.len();
             let mut done = false;
             // Inner segments only (both ends are bends): the stubs at the ports stay.
-            'segments: for k in 1..n.saturating_sub(2) {
+            // A move that adds no crossing is tried first; then one that does, since a shared line ranks before a crossing in the
+            // objectives (`sharedRoutePairs` before `routedCrossings`).
+            'segments: for (strict, k) in [true, false]
+                .into_iter()
+                .flat_map(|strict| (1..n.saturating_sub(2)).map(move |k| (strict, k)))
+            {
                 let (a, b) = (&original.points[k], &original.points[k + 1]);
                 let vertical = (a.x - b.x).abs() <= EPS && (a.y - b.y).abs() > EPS;
                 let horizontal = (a.y - b.y).abs() <= EPS && (a.x - b.x).abs() > EPS;
@@ -842,10 +957,23 @@ fn nudge_shared(candidate: &mut Snapshot, changed: &BTreeSet<String>) {
                         if !keeps(k - 1, k) || !keeps(k + 1, k + 2) || counter.hits(&moved) {
                             continue;
                         }
+                        // No crossing with a route near it that the route did not have (the first pass).
+                        if strict
+                            && crossings(&candidate.routes, &grid, &wide, &bounds, i, &moved)
+                                > crossings(&candidate.routes, &grid, &wide, &bounds, i, &original)
+                        {
+                            continue;
+                        }
                         let backup = std::mem::replace(&mut candidate.routes[i], moved);
-                        let now = shares(&candidate.routes, &bounds, i);
+                        let now = shares(&candidate.routes, &grid, &wide, &bounds, i);
                         if now.is_subset(&was) && now.len() < was.len() {
                             bounds[i] = bounds_of(&candidate.routes[i]);
+                            match cells(&bounds[i]) {
+                                Some(cs) => cs
+                                    .into_iter()
+                                    .for_each(|c| grid.entry(c).or_default().push(i)),
+                                None => wide.push(i),
+                            }
                             done = true;
                             break 'segments;
                         }
