@@ -3939,7 +3939,7 @@ pub struct LayoutOptions {
     /// not name follow in the engine's order when the list is shorter than the limit. A request input only: never written to a
     /// snapshot. Empty (the default): the engine's order.
     #[serde(default, skip_serializing)]
-    #[cfg_attr(feature = "ts", ts(skip))]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub import_order: Vec<String>,
     /// Provisional (#843), derived from `focus_set` by the runtime and kept apart from `pins`: the places of the set's members.
     /// The layout reads them as pins where the host has not pinned the member (a host pin wins); clearing or shrinking the set
