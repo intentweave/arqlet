@@ -74,6 +74,19 @@ pub struct Stages {
     pub forces_taken: usize,
 }
 
+/// `organicMethod: auto` (provisional, ADR 0056): the constructive placement for an area of at least `AUTO_MIN_NODES`
+/// children with at least `AUTO_LINKS_PER_NODE_PERCENT` links per 100 children (distinct pairs, loops not counted). Fitted on
+/// the 76 requests of `organic-stress-default-722-20261216/mkall.mjs`: the five dense inputs (1.9 to 10 links per child, 200
+/// and 500 children) are in; every other area of that corpus has 1.4 or fewer links per child at 100 or more children, or
+/// fewer than 100 children, and stays with the stress (benchmarks/results/organic-hybrid-0056-20261217.md).
+pub(crate) const AUTO_MIN_NODES: usize = 100;
+pub(crate) const AUTO_LINKS_PER_NODE_PERCENT: u64 = 150;
+
+pub(crate) fn auto_dense(n: usize, links: &BTreeSet<(String, String)>) -> bool {
+    let m = links.iter().filter(|(a, b)| a != b).count() as u64;
+    n >= AUTO_MIN_NODES && m * 100 >= n as u64 * AUTO_LINKS_PER_NODE_PERCENT
+}
+
 /// Refuses an organic area above the node bound (`SPARSE_MAX_NODES` under `sparse`). Areas placed otherwise are not checked here.
 pub fn check_organic_areas(graph: &Graph, sparse: bool, scalable: bool) -> Result<(), String> {
     let bound = if scalable {
@@ -1903,6 +1916,28 @@ fn organic_arrange_inner(
     method: OrganicMethod,
     mut counters: Option<&mut crate::SearchCounters>,
 ) -> (BTreeMap<String, Rect>, (f64, f64)) {
+    let mut method = method;
+    if method == OrganicMethod::Auto {
+        let fresh =
+            fixed.is_empty() && !start.is_some_and(|s| ids.iter().all(|id| s.contains_key(id)));
+        if fresh {
+            let dense = auto_dense(ids.len(), links);
+            method = if dense {
+                OrganicMethod::Constructive
+            } else {
+                OrganicMethod::None
+            };
+            if let Some(c) = counters.as_deref_mut() {
+                if dense {
+                    c.organic_auto_constructive += 1;
+                } else {
+                    c.organic_auto_stress += 1;
+                }
+            }
+        } else {
+            method = OrganicMethod::None;
+        }
+    }
     let snap = |v: f64| {
         if grid > 0. {
             (v / grid).round() * grid

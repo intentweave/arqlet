@@ -421,7 +421,10 @@ organicFallback?: OrganicFallback,
  * placed. `reserved`: the default stress, then sweeps that push boxes off the straight edges they block (a batch push
  * along the blocker's normal) before the separation, and a repair of 20,000 scans. `constructive`: no simulation; a
  * pivot-MDS picture, communities by label propagation, community boxes packed, members on grid cells, and a repair
- * of 1,500 scans. A continuation, a pinned area and a warm start use the default path. `none` (default, omitted).
+ * of 1,500 scans. `auto` (provisional, ADR 0056): per fresh organic area, `constructive` when the area has at least 100
+ * children and at least 1.5 links per child, else the default stress path, unchanged (and the default repair budget);
+ * the layout diagnostics say which ran. A continuation, a pinned area and a warm start use the default path. `none`
+ * (default, omitted).
  */
 organicMethod?: OrganicMethod,
 /**

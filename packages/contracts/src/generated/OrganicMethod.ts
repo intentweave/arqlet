@@ -3,4 +3,4 @@
 /**
  * Provisional spike (ADR 0056): the placement method of fresh organic areas (`LayoutOptions::organic_method`).
  */
-export type OrganicMethod = "none" | "reserved" | "constructive";
+export type OrganicMethod = "none" | "reserved" | "constructive" | "auto";

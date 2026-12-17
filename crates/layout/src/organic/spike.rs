@@ -144,6 +144,120 @@ fn uniform_shares(c: &[(f64, f64)], cols: usize, rows: usize) -> (Vec<f64>, Vec<
     )
 }
 
+/// Fewer bends (ADR 0056, step 3): the cells of a group improved by moves and swaps, in index order, while the cost falls.
+/// An edge between two members costs the Manhattan distance of their cells, and 1.5 more when the cells share neither
+/// a row nor a column (an orthogonal route between them bends); a link to a node of another group costs the distance to
+/// a point just outside the grid in that node's direction (its coarse position relative to the group's), so the member
+/// stays on the side where its link leaves. At most `STRAIGHTEN_PASSES` passes.
+const STRAIGHTEN_PASSES: usize = 8;
+
+#[allow(clippy::too_many_arguments)]
+fn straighten(
+    group: &[usize],
+    adjacent: &[Vec<usize>],
+    coords: &[(f64, f64)],
+    gid: &[usize],
+    gi: usize,
+    cols: usize,
+    rows: usize,
+    cell_of: &mut [usize],
+) {
+    let m = group.len();
+    if m < 2 {
+        return;
+    }
+    let slot: BTreeMap<usize, usize> = group.iter().enumerate().map(|(k, &i)| (i, k)).collect();
+    let centre = {
+        let (sx, sy) = group
+            .iter()
+            .fold((0., 0.), |(a, b), &i| (a + coords[i].0, b + coords[i].1));
+        (sx / m as f64, sy / m as f64)
+    };
+    let reach = cols.max(rows) as f64;
+    // Per member: the other members it links to, and the outside points of its other links.
+    let mut inner: Vec<Vec<usize>> = vec![Vec::new(); m];
+    let mut outer: Vec<Vec<(f64, f64)>> = vec![Vec::new(); m];
+    for (k, &i) in group.iter().enumerate() {
+        for &j in &adjacent[i] {
+            if gid[j] == gi {
+                inner[k].push(slot[&j]);
+            } else {
+                let (dx, dy) = (coords[j].0 - centre.0, coords[j].1 - centre.1);
+                let len = (dx * dx + dy * dy).sqrt().max(1e-9);
+                outer[k].push((
+                    cols as f64 / 2. + dx / len * reach,
+                    rows as f64 / 2. + dy / len * reach,
+                ));
+            }
+        }
+    }
+    let xy = |c: usize| ((c % cols) as f64 + 0.5, (c / cols) as f64 + 0.5);
+    let pair = |a: usize, b: usize| {
+        let (p, q) = (xy(a), xy(b));
+        let bend = if a % cols != b % cols && a / cols != b / cols {
+            1.5
+        } else {
+            0.
+        };
+        (p.0 - q.0).abs() + (p.1 - q.1).abs() + bend
+    };
+    // The cost of member k in cell c, the member `skip` (the swap partner) taken to be in cell `at`.
+    let cost = |cell_of: &[usize], k: usize, c: usize, skip: usize, at: usize| -> f64 {
+        let mut sum = 0.;
+        for &o in &inner[k] {
+            if o != k {
+                sum += pair(c, if o == skip { at } else { cell_of[o] });
+            }
+        }
+        let p = xy(c);
+        for &(ox, oy) in &outer[k] {
+            sum += (p.0 - ox).abs() + (p.1 - oy).abs();
+        }
+        sum
+    };
+    let mut occupant = vec![usize::MAX; cols * rows];
+    for (k, &c) in cell_of.iter().enumerate() {
+        occupant[c] = k;
+    }
+    for _ in 0..STRAIGHTEN_PASSES {
+        let mut moved = false;
+        for k in 0..m {
+            let here = cell_of[k];
+            let mut best = (-1e-9, here);
+            for c in 0..cols * rows {
+                if c == here {
+                    continue;
+                }
+                let k2 = occupant[c];
+                let delta = if k2 == usize::MAX {
+                    cost(cell_of, k, c, usize::MAX, 0) - cost(cell_of, k, here, usize::MAX, 0)
+                } else {
+                    cost(cell_of, k, c, k2, here) + cost(cell_of, k2, here, k, c)
+                        - cost(cell_of, k, here, k2, c)
+                        - cost(cell_of, k2, c, k, here)
+                };
+                if delta < best.0 {
+                    best = (delta, c);
+                }
+            }
+            if best.1 != here {
+                let c = best.1;
+                let k2 = occupant[c];
+                cell_of[k] = c;
+                occupant[c] = k;
+                occupant[here] = k2;
+                if k2 != usize::MAX {
+                    cell_of[k2] = here;
+                }
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+}
+
 /// The centres of the boxes `extent` of an area with the links `links`, placed without simulation.
 pub(super) fn constructive_positions(
     ids: &[String],
@@ -176,10 +290,16 @@ pub(super) fn constructive_positions(
         split(group, &coords, cap, &mut groups);
     }
     groups.sort_by_key(|g| g[0]);
+    let mut gid = vec![0usize; n];
+    for (gi, group) in groups.iter().enumerate() {
+        for &i in group {
+            gid[i] = gi;
+        }
+    }
     // Each group on its own grid; positions relative to the group's centre.
     let mut local = vec![(0., 0.); n];
     let mut boxes: Vec<(f64, f64)> = Vec::with_capacity(groups.len());
-    for group in &groups {
+    for (gi, group) in groups.iter().enumerate() {
         let m = group.len();
         let cell_w = group.iter().map(|&i| extent[i].0).fold(0., f64::max) + GAP;
         let cell_h = group.iter().map(|&i| extent[i].1).fold(0., f64::max) + GAP;
@@ -191,6 +311,7 @@ pub(super) fn constructive_positions(
             rows,
         );
         let mut taken = vec![false; cols * rows];
+        let mut cell_of = vec![0usize; m];
         // Members nearest the middle of the group's picture choose first, so that the rim takes what is left.
         let mut order: Vec<usize> = (0..m).collect();
         let off = |k: usize| (fx[k] - 0.5).abs() + (fy[k] - 0.5).abs();
@@ -210,6 +331,19 @@ pub(super) fn constructive_positions(
             }
             let cell = best.map_or(0, |b| b.1);
             taken[cell] = true;
+            cell_of[k] = cell;
+        }
+        straighten(
+            group,
+            &adjacent,
+            &coords,
+            &gid,
+            gi,
+            cols,
+            rows,
+            &mut cell_of,
+        );
+        for (k, &cell) in cell_of.iter().enumerate() {
             local[group[k]] = (
                 ((cell % cols) as f64 + 0.5 - cols as f64 / 2.) * cell_w,
                 ((cell / cols) as f64 + 0.5 - rows as f64 / 2.) * cell_h,
@@ -297,6 +431,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn auto_takes_dense_areas_of_a_hundred_children_and_no_others() {
+        let links = |n: usize, m: usize| -> BTreeSet<(String, String)> {
+            (0..m)
+                .map(|i| (format!("a{:04}", i % n), format!("b{:04}", i / n)))
+                .collect()
+        };
+        assert!(super::super::auto_dense(100, &links(100, 150)));
+        assert!(!super::super::auto_dense(100, &links(100, 149)));
+        assert!(!super::super::auto_dense(99, &links(99, 400)));
+        let loops: BTreeSet<(String, String)> = (0..200)
+            .map(|i| (format!("a{i:04}"), format!("a{i:04}")))
+            .collect();
+        assert!(!super::super::auto_dense(100, &loops));
     }
 
     #[test]
