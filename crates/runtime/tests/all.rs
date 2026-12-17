@@ -273,6 +273,8 @@ mod overview_parallel;
 mod overview_ports;
 #[path = "overview_references.rs"]
 mod overview_references;
+#[path = "overview_restart.rs"]
+mod overview_restart;
 #[path = "overview_rows.rs"]
 mod overview_rows;
 #[path = "overview_stats.rs"]
