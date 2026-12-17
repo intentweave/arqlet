@@ -146,6 +146,9 @@ pub struct EngineSession {
     fold_delta: u64,
     /// Provisional (ADR 0054, S1): the chunks of the source when it was made or last folded, to say which the writes touched.
     fold_base: Option<FoldBase>,
+    /// Provisional (#550): what the structure's index described when the source became chunked (`enter_chunks`), so that making the
+    /// flat source again (`materialise_chunks`) takes over the parts of the index the writes did not touch.
+    index_base: Option<IndexBase>,
     /// Provisional (#778): what is at a node of the chunked source of an unbounded session while it holds tombstones, made by the
     /// first removal of a stretch of writes and kept up by each write after it; dropped when the chunks are made flat or compact.
     chunk_adj: Option<crate::patch::bounded::Adjacency>,
@@ -375,6 +378,14 @@ struct FoldState {
 struct FoldBase {
     nodes: arqlet_model::chunked::ChunkMarks<arqlet_model::Node>,
     edges: arqlet_model::chunked::ChunkMarks<arqlet_model::Edge>,
+}
+
+/// Provisional (#550): the index of the flat source a session made chunked, with the chunks of that moment.
+struct IndexBase {
+    index: std::sync::Arc<arqlet_model::GraphIndex>,
+    nodes: arqlet_model::chunked::ChunkMarks<arqlet_model::Node>,
+    edges: arqlet_model::chunked::ChunkMarks<arqlet_model::Edge>,
+    lineage: std::sync::Weak<()>,
 }
 
 /// Provisional (ADR 0054, S1): the share of the positions of a chunked source, in thousandths, that tombstones may take before the
@@ -4465,6 +4476,17 @@ impl EngineSession {
             nodes: full.nodes().marks(),
             edges: full.edges().marks(),
         });
+        self.index_base = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.structure.as_ref())
+            .filter(|kept| std::sync::Arc::ptr_eq(kept.source.flat(), &source))
+            .map(|kept| IndexBase {
+                index: kept.index.clone(),
+                nodes: full.nodes().marks(),
+                edges: full.edges().marks(),
+                lineage: full.lineage(),
+            });
         if let Some(snapshot) = self.snapshot.as_mut() {
             snapshot.full_graph = Some(full);
         }
@@ -4490,6 +4512,7 @@ impl EngineSession {
             return;
         }
         self.fold_base = None;
+        let index_base = self.index_base.take();
         let Some(snapshot) = self.snapshot.as_mut() else {
             return;
         };
@@ -4517,7 +4540,41 @@ impl EngineSession {
                 view: flat.clone(),
                 validated: true,
                 source_validated: true,
-                index: std::sync::Arc::new(arqlet_model::GraphIndex::of_shared(flat.clone())),
+                index: std::sync::Arc::new(
+                    index_base
+                        .as_ref()
+                        .filter(|b| !full.has_tombstones() && full.in_lineage(&b.lineage))
+                        .and_then(|b| {
+                            // (#550) The parents and ends of the entries in the chunks no write touched are those of the index
+                            // from before the writes (the positions did not move): only the touched chunks and the new entries
+                            // are looked up.
+                            let nodes = full.nodes().touched_chunks_since(&b.nodes);
+                            let edges = full.edges().touched_chunks_since(&b.edges);
+                            let (n_chunk, e_chunk) = (
+                                arqlet_model::chunked::NODE_CHUNK,
+                                arqlet_model::chunked::EDGE_CHUNK,
+                            );
+                            let index = arqlet_model::GraphIndex::extended(
+                                &b.index,
+                                flat.clone(),
+                                &|i| nodes.get(i / n_chunk).is_some_and(|t| !t),
+                                &|i| edges.get(i / e_chunk).is_some_and(|t| !t),
+                            );
+                            // The oracle of the debug and test builds: the index made from the flat source.
+                            #[cfg(debug_assertions)]
+                            if let Some(index) = &index {
+                                let whole = arqlet_model::GraphIndex::of_shared(flat.clone());
+                                assert!(
+                                    index.parent == whole.parent
+                                        && index.container == whole.container
+                                        && index.ends == whole.ends,
+                                    "the index taken over from before the writes differs from the one of the flat source"
+                                );
+                            }
+                            index
+                        })
+                        .unwrap_or_else(|| arqlet_model::GraphIndex::of_shared(flat.clone())),
+                ),
                 partial: Default::default(),
                 base: None,
                 cache: None,
