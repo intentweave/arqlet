@@ -120,6 +120,7 @@ export function workerRun(worker, {onPublication} = {}) {
       // Provisional (#430): registers lenses (`{name: definition | null}`), and the snapshot of all lens views of the source.
       setLenses: lensesToSet => post({source: id, request: {op: 'lenses', lenses: lensesToSet}}),
       exportLenses: ({full, derived} = {}) => post({source: id, request: {op: 'exportLenses', ...(full ? {full: true} : {}), ...(derived ? {derived} : {})}}),
+      lensPlaces: ({lens} = {}) => post({source: id, request: {op: 'lensPlaces', ...(lens ? {lens} : {})}}),
       openView: async ({limit, options, scene, layout, descriptor, viewKey, lens, lensDef, selection, catchUp, layoutOn, overview, snapshot, carryFrom} = {}) => {
         const answer = await post({source: id, openView: {...(limit === undefined ? {} : {limit}), ...(options ? {options} : {}), ...(scene === false ? {scene: false} : {}), ...(layout ? {layout} : {}),
           ...(descriptor ? {descriptor} : {}), ...(viewKey ? {viewKey} : {}), ...(lens ? {lens} : {}), ...(lensDef ? {lensDef} : {}), ...(selection ? {selection} : {}), ...(catchUp ? {catchUp} : {}), ...(layoutOn ? {layoutOn} : {}),
@@ -1632,10 +1633,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
      * drawing; `layoutPending: true` and the source graph's `digest` say so): the session that loads it lays out on its first use.
      * Any other pending layout is made first, as for `exportSnapshot`. A resident session on an engine with a framed call only.
      */
-    async exportBinary({layout, content = true} = {}) {
+    async exportBinary({layout, content = true, lenses, overviews} = {}) {
       if (!resident) return {ok: false, error: 'exportBinary needs a resident session'};
       await queue;
-      return adopt(await engineRun({op: 'export', format: 'binary', ...(content ? {content: true} : {}), ...(layout ? {layout} : {})}));
+      return adopt(await engineRun({op: 'export', format: 'binary', ...(content ? {content: true} : {}), ...(layout ? {layout} : {}), ...(lenses ? {lenses} : {}), ...(overviews ? {overviews} : {})}));
     },
 
     /**

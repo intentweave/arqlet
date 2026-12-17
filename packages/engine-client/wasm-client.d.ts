@@ -166,6 +166,18 @@ export interface LensViewSnapshot {
   lenses?: Record<string, LensDefinition>;
 }
 
+/**
+ * Provisional (#910): the places of one lens's overview as the columns of an `overview` answer (`ids`, `x`, `y`, `r`, `parent`: indices into
+ * `ids`, -1 or null for none), one length each. A binary record stores them beside the lens definitions (`exportBinary({lenses, overviews})`).
+ */
+export interface OverviewPlaces {
+  ids: string[];
+  x: number[];
+  y: number[];
+  r: number[];
+  parent?: (number | null)[];
+}
+
 /** Provisional (#430): all lens views of a source (`source.exportLenses()`); `source.graph` is there with `full: true`. */
 export interface LensSet {
   kind: 'lensSet';
@@ -511,6 +523,12 @@ export interface EngineSource<M extends CallMode = 'sync'> {
   setLenses(lenses: Record<string, LensDefinition | {parentsDelta: LensParentsDelta} | null>): Answer<M, {ok: boolean; lenses?: Record<string, string>; sourceRevision?: number; error?: string}>;
   /** Provisional (#430): the snapshot of all lens views of the source, `snapshot.source.graph` with `full: true`. */
   exportLenses(options?: {full?: boolean; derived?: DerivedExportOptions}): Answer<M, {ok: boolean; snapshot?: LensSet; views?: number[]; error?: string; view?: number; derivedExport?: DerivedExportReport}>;
+  /**
+   * Provisional (#910): the overview places of the record the source was opened from (`openSource(null, {record})`): without `lens`,
+   * `overviews` (lens name to the number of places); with it, `start` as an `overview` request takes it (`start: answer.start`) for the
+   * next revision. Nothing is laid out; refused when the source was not opened from a record that holds overviews.
+   */
+  lensPlaces(options?: {lens?: string}): Answer<M, {ok: boolean; lens?: string; start?: {nodes: Record<string, {x: number; y: number; r: number; parent?: string}>}; overviews?: Record<string, number>; error?: string}>;
   /** Provisional (#430): the lens views of a source opened from a `lensSet`, in the set's order. */
   readonly views: EngineView<M>[];
   /** Provisional (#367): a view from its descriptor, or from a `viewKey` the engine may hold; a miss or a stale descriptor is answered, not thrown. */

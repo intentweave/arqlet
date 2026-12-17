@@ -218,6 +218,8 @@ export async function createEngine(bytes,{onPublish}={}) {
         // Provisional (#430): registers lenses (`{name: definition | null}`), and the snapshot of all lens views of the source.
         setLenses:lensesToSet=>exchange({op:'lenses',lenses:lensesToSet},(ptr,len)=>api.lw_source_run(id,ptr,len)),
         exportLenses:({full,derived}={})=>exchange({op:'exportLenses',...(full?{full:true}:{}),...(derived?{derived}:{})},(ptr,len)=>api.lw_source_run(id,ptr,len)),
+        // Provisional (#910): the overview places the source's record held, as `start` takes them (see `lensPlaces` in the typings).
+        lensPlaces:({lens}={})=>exchange({op:'lensPlaces',...(lens?{lens}:{})},(ptr,len)=>api.lw_source_run(id,ptr,len)),
         openView:({limit,options,scene,layout,descriptor,viewKey,lens,lensDef,selection,catchUp,layoutOn,overview,snapshot,carryFrom}={})=>{
           const answer=exchange({...(limit===undefined?{}:{limit}),...(options?{options}:{}),...(scene===false?{scene:false}:{}),...(layout?{layout}:{}),
             ...(descriptor?{descriptor}:{}),...(viewKey?{viewKey}:{}),...(lens?{lens}:{}),...(lensDef?{lensDef}:{}),...(selection?{selection}:{}),...(catchUp?{catchUp}:{}),...(layoutOn?{layoutOn}:{}),
