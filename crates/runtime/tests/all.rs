@@ -39,6 +39,8 @@ mod port_forwards;
 
 #[path = "box_details.rs"]
 mod box_details;
+#[path = "column_import.rs"]
+mod column_import;
 #[path = "community_algorithm.rs"]
 mod community_algorithm;
 #[path = "community_groups.rs"]
