@@ -26,6 +26,8 @@ mod bus_line;
 mod cancel_overhead_bench;
 #[path = "carry_bus.rs"]
 mod carry_bus;
+#[path = "open_container.rs"]
+mod open_container;
 #[path = "change_log.rs"]
 mod change_log;
 #[path = "channels_by_demand.rs"]

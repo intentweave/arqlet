@@ -177,6 +177,10 @@ fn make_room_on(
     sub_options.continue_toggle = false;
     let mut area_orientations = prev.area_orientations.clone();
     let mut area_strategies = prev.area_strategies.clone();
+    // Provisional (#917): the routes of each area layout, by edge, with the root's top-left corner in that layout. An edge inside
+    // an opened container is drawn there already; it is taken over (4.) where its ends are still on the ports the view gives them,
+    // instead of being routed again around everything.
+    let mut area_routes: BTreeMap<String, (String, Point, Route)> = BTreeMap::new();
     for root in &roots {
         let members: BTreeSet<&str> = graph
             .nodes
@@ -247,6 +251,13 @@ fn make_room_on(
         );
         area_orientations.extend(laid.area_orientations.clone());
         area_strategies.extend(laid.area_strategies.clone());
+        let origin = Point {
+            x: size.x,
+            y: size.y,
+        };
+        for r in &laid.routes {
+            area_routes.insert(r.id.clone(), (root.clone(), origin.clone(), r.clone()));
+        }
     }
     if parent.keys().any(|id| !boxes.contains_key(id)) {
         let lost: Vec<&str> = parent
@@ -447,6 +458,34 @@ fn make_room_on(
             }
             Some(route)
         })();
+        // An edge inside an opened container: its route of the area layout, moved with the area, when it ends on the ports the
+        // view gives its nodes and no moved or grown box lies on it (the same gates as for a route of the drawing before).
+        let route = route.or_else(|| {
+            let (root, origin, area) = area_routes.get(&e.id)?;
+            let (at, from) = (new_abs.get(root)?, origin);
+            let (dx, dy) = (at.x - from.x, at.y - from.y);
+            let mut route = area.clone();
+            for p in route.points.iter_mut() {
+                p.x += dx;
+                p.y += dy;
+            }
+            let (first, last) = (route.points.first()?, route.points.last()?);
+            for (end, endpoint) in [(first, "source"), (last, "target")] {
+                let port = ports_after.get(&(e.id.clone(), endpoint.to_string()))?;
+                if (end.x - port.x).abs() > 1e-6 || (end.y - port.y).abs() > 1e-6 {
+                    return None;
+                }
+            }
+            for top in &tops {
+                if arqlet_routing::hits(&route, &new_abs[top])
+                    && !inside(&e.source, top)
+                    && !inside(target, top)
+                {
+                    return None;
+                }
+            }
+            Some(route)
+        });
         match route {
             Some(r) => {
                 kept_routes.insert(e.id.clone(), r);
