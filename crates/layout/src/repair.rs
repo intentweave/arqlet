@@ -1845,6 +1845,19 @@ impl Memo {
         self.scans.get() >= scan_budget(options, self.effort, Lines::All)
     }
 
+    /// Provisional (#884): the scans of this layout's repairs.
+    pub(crate) fn scans(&self) -> u64 {
+        self.scans.get() as u64
+    }
+
+    /// Provisional (#884): whether the `workBudget` (below the budget of the effort) was used up.
+    pub(crate) fn capped(&self, options: &LayoutOptions) -> bool {
+        options.work_budget.is_some_and(|b| {
+            let natural = natural_scan_budget(options, self.effort, Lines::All);
+            b < natural as u64 && self.scans() >= b
+        })
+    }
+
     /// `grow` lets a container follow its content (see `repair_areas`); the last round of a re-arranging passes `false`.
     pub(crate) fn run(
         &mut self,
@@ -2186,6 +2199,15 @@ const NESTED_SCAN_BUDGET: usize = MODERATE_SCAN_BUDGET;
 
 /// The scans a repair of this effort may make (`Memo::exhausted` asks whether they were used).
 fn scan_budget(options: &LayoutOptions, effort: Effort, lines: Lines) -> usize {
+    let natural = natural_scan_budget(options, effort, lines);
+    // Provisional (#884): the `workBudget` caps the scans (`Memo::capped` tells that it did).
+    match options.work_budget {
+        Some(b) => natural.min(usize::try_from(b).unwrap_or(usize::MAX)),
+        None => natural,
+    }
+}
+
+fn natural_scan_budget(options: &LayoutOptions, effort: Effort, lines: Lines) -> usize {
     if lines == Lines::Bounded && effort != Effort::Local {
         NESTED_SCAN_BUDGET
     } else if effort == Effort::Local {

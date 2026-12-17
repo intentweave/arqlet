@@ -1360,7 +1360,28 @@ fn compute_counted_inner(
     };
     organic::check_organic_areas(graph, options.sparse_stress, options.scalable_stress)?;
     let mut run = Run::new(&|| false);
+    // Provisional (#884): the router stops by itself once the `workBudget` is passed; the check below refuses the layout.
+    run.search.step_limit = options.work_budget;
     let snapshot = uninterrupted(compute_mode(graph, previous, dirty, 0, options, &mut run))?;
+    if let Some(budget) = options.work_budget {
+        if run.search.repair_capped {
+            return Err(format!(
+                "workBudget: reached in repair: {} scans of {budget}",
+                run.search.repair_scans
+            ));
+        }
+        if let Some(work) = run.search.refine_capped {
+            return Err(format!(
+                "workBudget: reached in placement: {work} refinement units of {budget}"
+            ));
+        }
+        if run.search.over_limit() {
+            return Err(format!(
+                "workBudget: reached in routing: {} steps of {budget}",
+                run.search.router_steps()
+            ));
+        }
+    }
     let stages = run.search.clone();
     // An edit that laid out and routed only part of the drawing must not leave it worse than it was. Routes that run into a node
     // are counted before and after. If the local result has more, the complete layout decides and is kept when it has fewer; a
@@ -4833,6 +4854,8 @@ fn repair_and_replace(
             .any(|(id, b)| boxes[*id].width > b.0 + 1e-9 || boxes[*id].height > b.1 + 1e-9);
         if !grew || round >= REPLACE_ROUNDS {
             search.repair_exhausted |= memo.exhausted(options);
+            search.repair_scans = search.repair_scans.saturating_add(memo.scans());
+            search.repair_capped |= memo.capped(options);
             search.port_resolution_nanos = search
                 .port_resolution_nanos
                 .saturating_add(port_resolution_nanos.get());
@@ -10478,7 +10501,7 @@ fn place_after(
             }
             // Provisional (phase timings, #880): not under a placement timer of the stages, so the `placement` phase is told here.
             let started = stage_timer_start();
-            let arranged = tree::octilinear_arrange_aspect(
+            let (rects, extent, capped) = tree::octilinear_arrange_capped(
                 &ids,
                 &link_set,
                 &sizes,
@@ -10486,7 +10509,10 @@ fn place_after(
                 &lines,
                 options.octilinear_refine,
                 options.octilinear_aspect,
+                options.work_budget,
             );
+            counters.refine_capped = counters.refine_capped.max(capped);
+            let arranged = (rects, extent);
             arqlet_model::clock::add(arqlet_model::clock::Phases {
                 placement: elapsed_nanos(started) as f64 / 1e6,
                 ..Default::default()

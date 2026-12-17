@@ -168,6 +168,11 @@ pub struct SearchCounters {
     pub organic_forces_taken: usize,
     /// Whether the repair of a layout spent its whole scan budget (`organicFallback`). Provisional.
     pub repair_exhausted: bool,
+    /// Provisional (#884): the scans the repairs of the layout made, and whether the `workBudget` cut them.
+    pub repair_scans: u64,
+    pub repair_capped: bool,
+    /// Provisional (#884): the work of an octilinear refinement that the `workBudget` stopped (the largest of the groups).
+    pub refine_capped: Option<u64>,
     /// Cumulative time in geometric repair.
     pub repair_nanos: u64,
     /// Cumulative time resolving ports, including calls made during repair.

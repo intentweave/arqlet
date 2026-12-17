@@ -588,6 +588,26 @@ pub fn octilinear_arrange_aspect(
     refine: bool,
     aspect: f64,
 ) -> (BTreeMap<String, Rect>, (f64, f64)) {
+    let (placed, size, _) =
+        octilinear_arrange_capped(ids, links, sizes, grid, lines, refine, aspect, None);
+    (placed, size)
+}
+
+/// As `octilinear_arrange_aspect`, with a cap on the work units of the refinement of each group (provisional, #884,
+/// `workBudget`; it can only lower the built-in bound). The last value is the work of a refinement that the cap, not the
+/// built-in bound or the search itself, stopped: the drawing is then partial and the caller refuses it.
+#[allow(clippy::too_many_arguments)]
+pub fn octilinear_arrange_capped(
+    ids: &[String],
+    links: &BTreeSet<(String, String)>,
+    sizes: &BTreeMap<String, (f64, f64)>,
+    grid: f64,
+    lines: &BTreeMap<(String, String), String>,
+    refine: bool,
+    aspect: f64,
+    cap: Option<u64>,
+) -> (BTreeMap<String, Rect>, (f64, f64), Option<u64>) {
+    let mut capped: Option<u64> = None;
     let aspect = if aspect.is_finite() && aspect > 0. {
         aspect.clamp(0.1, 100.)
     } else {
@@ -790,7 +810,10 @@ pub fn octilinear_arrange_aspect(
             }
         }
         if refine {
-            refine_octilinear(&mut cell, &neighbours, &line_of, &children);
+            if let Some(work) = refine_octilinear(&mut cell, &neighbours, &line_of, &children, cap)
+            {
+                capped = capped.max(Some(work));
+            }
         }
         groups.push(cell);
     }
@@ -869,7 +892,7 @@ pub fn octilinear_arrange_aspect(
         );
     }
     let size = (snap(max_x - min_x + 48.), snap(max_y - min_y + 72.));
-    (placed, size)
+    (placed, size, capped)
 }
 
 /// Provisional (option `octilinearRefine`): a deterministic local search over one group's lattice cells after the star
@@ -892,11 +915,14 @@ fn refine_octilinear<'a, 'l>(
     neighbours: &BTreeMap<&'a str, BTreeSet<&'a str>>,
     line_of: &dyn Fn(&str, &str) -> Option<&'l String>,
     children: &BTreeMap<&'a str, Vec<&'a str>>,
-) {
+    cap: Option<u64>,
+) -> Option<u64> {
     const ROUNDS: usize = 30;
     const MAX_NODES: usize = 400;
     const MAX_BRANCH: usize = 32;
     const WORK: u64 = 40_000_000;
+    // Provisional (#884): the `workBudget` may only lower the bound.
+    let limit = cap.map_or(WORK, |c| c.min(WORK));
     const RADIUS: i64 = 3;
     const BRANCH_RADIUS: i64 = 2;
     // The parts of the cost, in rank order.
@@ -909,7 +935,7 @@ fn refine_octilinear<'a, 'l>(
     let nodes: Vec<&str> = cell.keys().copied().collect();
     let n = nodes.len();
     if !(3..=MAX_NODES).contains(&n) {
-        return;
+        return None;
     }
     let index: BTreeMap<&str, usize> = nodes.iter().enumerate().map(|(i, &id)| (id, i)).collect();
     let mut pos: Vec<(i64, i64)> = nodes.iter().map(|id| cell[id]).collect();
@@ -1090,6 +1116,7 @@ fn refine_octilinear<'a, 'l>(
     };
     let (near, far) = (offsets(RADIUS), offsets(BRANCH_RADIUS));
     let mut work: u64 = 0;
+    let mut capped: Option<u64> = None;
     'search: for _ in 0..ROUNDS {
         let mut improved = false;
         for v in 0..n {
@@ -1101,7 +1128,8 @@ fn refine_octilinear<'a, 'l>(
                 sets.push((&branch[v][..], &far[..]));
             }
             for (moved, moves) in sets {
-                if work > WORK {
+                if work > limit {
+                    capped = cap.filter(|&c| c < WORK).map(|_| work);
                     break 'search;
                 }
                 let taken: BTreeSet<(i64, i64)> = (0..n)
@@ -1142,6 +1170,7 @@ fn refine_octilinear<'a, 'l>(
     for (i, id) in nodes.iter().enumerate() {
         cell.insert(id, pos[i]);
     }
+    capped
 }
 
 #[cfg(test)]

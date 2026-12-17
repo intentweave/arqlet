@@ -145,6 +145,9 @@ const requests = [
   ['import cloud-architecture', {op: 'import', graph: graph('benchmarks/datasets/cloud-architecture.json'), limit: 100}],
   ['import organic-25', {op: 'import', graph: graph('benchmarks/datasets/organic-25.json'), limit: 200}],
   ['import organic-100', {op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200}],
+  // A work budget (#884): refused in the repair (the scans it took are in the answer), and a budget that is met.
+  ['import organic-advisor-200, workBudget refused in repair', {op: 'import', graph: graph('examples/fixtures/organic-advisor-200.json'), limit: 200, scene: false, options: {workBudget: 1000}}],
+  ['import organic-advisor-200, workBudget met', {op: 'import', graph: graph('examples/fixtures/organic-advisor-200.json'), limit: 200, scene: false, options: {workBudget: 1000000}}],
   ['import tree-100', {op: 'import', graph: graph('benchmarks/datasets/tree-100.json'), limit: 200}],
   ['import mixed-layouts', {op: 'import', graph: graph('benchmarks/datasets/mixed-layouts.json'), limit: 200}],
   // separateContainers (ADR 0038, provisional): every container on its own, every edge on its own and bundled.
