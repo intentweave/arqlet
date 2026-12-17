@@ -452,15 +452,13 @@ fn uninterrupted<T>(result: Result<T, Abort>) -> Result<T, String> {
 }
 
 /// Rows belong to leaf nodes of the graph; their IDs are unique within a node, and their sizes are finite and positive
-/// (ADR 0011). Anything else is refused by name.
+/// (ADR 0011). Anything else is refused by name. Rows of a node the graph handed to the layout lacks are left alone.
 fn check_rows(graph: &Graph, options: &LayoutOptions) -> Result<(), String> {
     for (node, rows) in &options.node_rows {
         let Some(n) = graph.nodes.iter().find(|n| &n.id == node) else {
-            // A compacting filter leaves the nodes it hides out of the graph: their rows wait for them (#904).
-            if options.hidden.compacts() {
-                continue;
-            }
-            return Err(format!("Rows name an unknown node: {node}"));
+            // A node the view does not show (collapsed, cut, filtered) keeps its rows for when it is shown (#926, #904); the
+            // runtime refuses ids that the graph does not have (`hidden_rows`).
+            continue;
         };
         if graph
             .nodes

@@ -282,11 +282,11 @@ fn a_scope_session_is_restored_partial() {
 
 // ---- Refusals (ADR 0046 section 5). Each leaves the session exactly as it was. ----
 
-struct Table {
+pub(crate) struct Table {
     sections: Vec<(String, usize)>,
 }
 
-fn table(bytes: &[u8]) -> Table {
+pub(crate) fn table(bytes: &[u8]) -> Table {
     let count = u32::from_le_bytes(bytes[28..32].try_into().unwrap()) as usize;
     Table {
         sections: (0..count)
@@ -299,12 +299,12 @@ fn table(bytes: &[u8]) -> Table {
 }
 
 impl Table {
-    fn entry(&self, tag: &str) -> usize {
+    pub(crate) fn entry(&self, tag: &str) -> usize {
         self.sections.iter().find(|s| s.0 == tag).unwrap().1
     }
 }
 
-fn u64_at(b: &[u8], at: usize) -> u64 {
+pub(crate) fn u64_at(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
 
@@ -322,7 +322,7 @@ fn reseal(bytes: &mut [u8]) {
 }
 
 /// Recomputes the checksum of one section (after its data was changed), then the table's.
-fn reseal_section(bytes: &mut [u8], tag: &str) {
+pub(crate) fn reseal_section(bytes: &mut [u8], tag: &str) {
     let entry = table(bytes).entry(tag);
     let (offset, length) = (
         u64_at(bytes, entry + 8) as usize,

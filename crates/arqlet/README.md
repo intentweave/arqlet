@@ -29,6 +29,18 @@ let response = arqlet::dispatch(request);
 
 Arqlet is not affiliated with the Eclipse Foundation; it contains no ELK code.
 
+## Host API (provisional)
+
+A Rust host (an addon, a server) may build on these names across the patch releases of one minor version (`0.N.x`):
+`dispatch`, `dispatch_streaming`, `import`, `community_groups`, `Session`, `protocol::{Request, Response, Edit, handle}`,
+`model::{Graph, GraphPatch, Snapshot, LayoutOptions}`, and `host` and `shared_sessions` (what `@arqlet/node` installs: clock,
+panic guard, cancel flag, byte cap, shared sessions). A change of one of them in a minor version is listed under "Rust API" in
+the upgrade notes of the changelog, and a name is deprecated for one minor version before it is removed where that is
+possible. Everything else, including the engine crates re-exported under `layout`, `routing`, `view`, `topology`,
+`reference` and `runtime` (hidden from the documentation), may change in any release. The promise covers names and
+signatures, not the JSON protocol, which follows the notes of the changelog, nor the snapshot format.
+`tests/api.rs` compiles import, patch, overview and export record against this API alone.
+
 See the [repository](https://github.com/intentweave/arqlet) for the documentation,
 the browser demo and the current status.
 

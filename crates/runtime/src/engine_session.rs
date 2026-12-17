@@ -1191,63 +1191,127 @@ impl EngineSession {
     /// session as it was.
     pub fn run_framed(&mut self, request: &str, bytes: &[u8]) -> (String, Option<Vec<u8>>) {
         let head: Value = serde_json::from_str(request).unwrap_or(Value::Null);
-        let loads = head["op"] == "load" && head["bytes"] == true;
-        let imports = head["op"] == "import" && head["bytes"] == true;
-        if !bytes.is_empty() && !loads && !imports {
+        match self.framed_with(&head, bytes, |s| s.run(request)) {
+            Ok(answered) => answered,
+            Err(refusal) => (refusal.to_string(), None),
+        }
+    }
+
+    /// Provisional (#930): `run_framed` for a typed request (`handle`): the buffers are those of `run_framed`, the answer a
+    /// `Response`.
+    pub fn handle_framed(&mut self, request: Request, bytes: &[u8]) -> (Response, Option<Vec<u8>>) {
+        // A typed import carries its graph: a graph file beside it would be a second graph (`handle` takes the import).
+        if matches!(request, Request::Import { .. }) {
             return (
-                json!({"ok": false, "error": "unexpectedBytes",
-                    "reason": "only {\"op\": \"load\", \"bytes\": true} and {\"op\": \"import\", \"bytes\": true} take a buffer"})
-                .to_string(),
+                Response::Answer(json!({"ok": false, "error": "badRequest",
+                    "reason": "handle_framed takes no import: the typed import carries its graph, send it through handle"})),
                 None,
             );
         }
+        let v = match self.typed_value(request) {
+            Ok(v) => v,
+            Err(refusal) => return (Response::Answer(refusal), None),
+        };
+        match self.framed_with(&v, bytes, |s| s.run_value(&v)) {
+            Ok((answer, out)) => (Response::Answer(answer), out),
+            Err(refusal) => (Response::Answer(refusal), None),
+        }
+    }
+
+    /// The checks and the buffers of a framed call; `go` runs the request. `head` is the request as the checks read it.
+    fn framed_with<R>(
+        &mut self,
+        head: &Value,
+        bytes: &[u8],
+        go: impl FnOnce(&mut Self) -> R,
+    ) -> Result<(R, Option<Vec<u8>>), Value> {
+        let loads = head["op"] == "load" && head["bytes"] == true;
+        let imports = head["op"] == "import" && head["bytes"] == true;
+        if !bytes.is_empty() && !loads && !imports {
+            return Err(json!({"ok": false, "error": "unexpectedBytes",
+                "reason": "only {\"op\": \"load\", \"bytes\": true} and {\"op\": \"import\", \"bytes\": true} take a buffer"}));
+        }
         if imports {
             if bytes.is_empty() {
-                return (
-                    json!({"ok": false, "error": "badBinary", "reason": "import with bytes: true needs the graph file"})
-                        .to_string(),
-                    None,
+                return Err(
+                    json!({"ok": false, "error": "badBinary", "reason": "import with bytes: true needs the graph file"}),
                 );
             }
             if head.get("graph").is_some() {
-                return (
-                    json!({"ok": false, "error": "badRequest",
-                        "reason": "import takes `graph` or `bytes: true`, not both"})
-                    .to_string(),
-                    None,
-                );
+                return Err(json!({"ok": false, "error": "badRequest",
+                    "reason": "import takes `graph` or `bytes: true`, not both"}));
             }
-            match self.read_file(&head, bytes, arqlet_model::binary::claimed_graph, |b, l| {
-                arqlet_model::binary::decode_graph(b, l)
-            }) {
-                Ok(graph) => self.framed.graph = Some(graph),
-                Err(refusal) => return (refusal.to_string(), None),
-            }
+            self.framed.graph = Some(self.read_file(
+                head,
+                bytes,
+                arqlet_model::binary::claimed_graph,
+                |b, l| arqlet_model::binary::decode_graph(b, l),
+            )?);
         }
         if loads {
             if bytes.is_empty() {
-                return (
-                    json!({"ok": false, "error": "badBinary", "reason": "load with bytes: true needs the snapshot file"})
-                        .to_string(),
-                    None,
+                return Err(
+                    json!({"ok": false, "error": "badBinary", "reason": "load with bytes: true needs the snapshot file"}),
                 );
             }
-            match self.read_file(
-                &head,
+            self.framed.decoded = Some(self.read_file(
+                head,
                 bytes,
                 arqlet_model::binary::claimed,
                 arqlet_model::binary::decode_snapshot,
-            ) {
-                Ok(decoded) => self.framed.decoded = Some(decoded),
-                Err(refusal) => return (refusal.to_string(), None),
-            }
+            )?);
         }
         self.framed.active = true;
-        let answer = self.run(request);
+        let answer = go(self);
         self.framed.active = false;
         self.framed.decoded = None;
         self.framed.graph = None;
-        (answer, self.framed.out.take())
+        Ok((answer, self.framed.out.take()))
+    }
+
+    /// Provisional (#930): one typed request on the session, answered as `run` answers the same request as JSON text, and
+    /// without writing or parsing JSON text: the graph of an `import` moves into the session as it is, and the other
+    /// requests reach the operations as values. `Edit::resident` gives the versions an edit expects (the session's own
+    /// snapshot is the one it works on; a request that carries a snapshot of its own is refused by name).
+    pub fn handle(&mut self, request: Request) -> Response {
+        let v = match self.typed_value(request) {
+            Ok(v) => v,
+            Err(refusal) => return Response::Answer(refusal),
+        };
+        let answer = self.run_value(&v);
+        self.framed.graph = None;
+        Response::Answer(answer)
+    }
+
+    /// The request as the session's operations read it (an import has its graph put beside it, as a framed import has), or
+    /// the refusal of a request that brings a snapshot: a resident session works on its own, and a request that names
+    /// another one would be answered about the wrong view (`Edit::resident` is the edit without one).
+    fn typed_value(&mut self, mut request: Request) -> Result<Value, Value> {
+        if let Some(snapshot) = request.snapshot_mut() {
+            let placeholder = snapshot.graph.nodes.is_empty()
+                && snapshot.graph.edges.is_empty()
+                && snapshot.boxes.is_empty()
+                && snapshot.routes.is_empty()
+                && snapshot.revision == 0;
+            if !placeholder {
+                return Err(json!({"ok": false, "error": "badRequest",
+                    "reason": "a resident session works on its own snapshot: a request with a snapshot of its own is refused (use Edit::resident)"}));
+            }
+        }
+        if let Request::Import {
+            graph,
+            limit,
+            options,
+        } = request
+        {
+            self.framed.graph = Some(*graph);
+            let mut v = json!({"op": "import", "limit": limit, "bytes": true});
+            if let Some(options) = options {
+                v["options"] = options;
+            }
+            return Ok(v);
+        }
+        Ok(request.to_value())
     }
 
     /// The file of a framed `load` (a snapshot) or `import` (a graph), checked and decoded; `tooLarge` before the first column is
@@ -1648,22 +1712,15 @@ impl EngineSession {
 
     /// `run` without the timings of a request; `strip_timings` reads the request as if it had no `timings` field.
     fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
-        // Provisional (#605): the text paths below read the whole graph, which a compact session does not hold in a form they read.
-        if self.holds_compact() {
+        // The text paths below read a graph or answer a read before `answer` could refuse them: the checks that `run_value`
+        // makes first are made here too (`pre_refusal`, the one function of both routes).
+        if self.holds_compact() || self.build.is_some() {
             let op = crate::protocol::peek_field(input, "op");
             let view = crate::protocol::peek_field(input, "view").map(|view| json!({"view": view}));
             if let Some(refusal) =
-                self.compact_refusal(op.as_ref().and_then(Value::as_str), view.as_ref())
+                self.pre_refusal(op.as_ref().and_then(Value::as_str), view.as_ref())
             {
                 return refusal.to_string();
-            }
-        }
-        // Provisional (#588): the text paths below read a graph or answer a read before `answer` could refuse them.
-        if self.build.is_some() {
-            let op = crate::protocol::peek_field(input, "op");
-            if op.as_ref().and_then(Value::as_str) != Some("build") {
-                return json!({"ok": false, "error": Self::build_open(op.as_ref().and_then(Value::as_str))})
-                    .to_string();
             }
         }
         if input.len() > 1 << 16
@@ -2060,7 +2117,7 @@ impl EngineSession {
     }
 
     fn run_value_plain(&mut self, v: &Value) -> Value {
-        if let Some(refusal) = self.compact_refusal(v["op"].as_str(), Some(v)) {
+        if let Some(refusal) = self.pre_refusal(v["op"].as_str(), Some(v)) {
             return refusal;
         }
         // Provisional (#513): a write, an import or a load moves the session's revision; the overview's kept results are of the
@@ -3177,6 +3234,17 @@ impl EngineSession {
             .then(|| crate::graph_form::refusal(op))
     }
 
+    /// Provisional (#605, #588): what a request is refused for before anything else runs, by what the session holds: a compact
+    /// graph (the operations it does not serve) and an open build (only build requests run). Both routes, `run` (on the text
+    /// of the request) and `run_value` (so `handle`), ask it first.
+    fn pre_refusal(&self, op: Option<&str>, v: Option<&Value>) -> Option<Value> {
+        if let Some(refusal) = self.compact_refusal(op, v) {
+            return Some(refusal);
+        }
+        (self.build.is_some() && op != Some("build"))
+            .then(|| json!({"ok": false, "error": Self::build_open(op)}))
+    }
+
     fn build_open(op: Option<&str>) -> String {
         format!(
             "A build is open: {} is refused until it is sealed or aborted (only build requests run)",
@@ -3229,7 +3297,10 @@ impl EngineSession {
                         json!({"nodes": [{"id": "probe", "kind": "probe", "label": "probe", "parentId": null}], "edges": []}),
                     )
                     .map_err(|e| e.to_string())?;
-                    crate::prepare_import(probe, limit as usize, &options)?;
+                    // The list of `importOrder` is checked against the sealed graph below, not against this one node.
+                    let mut probed = options.clone();
+                    probed.import_order.clear();
+                    crate::prepare_import(probe, limit as usize, &probed)?;
                 }
                 if let Some(payload) = self.build.as_ref().and_then(|b| b.payload_preview()) {
                     crate::content::Content::default().apply(
@@ -3251,6 +3322,13 @@ impl EngineSession {
                     build.unseal(graph);
                     self.build = Some(build);
                     return Err("tooLarge".into());
+                }
+                if let Err(error) =
+                    crate::check_import_order(&graph, limit as usize, &options, &options)
+                {
+                    build.unseal(graph);
+                    self.build = Some(build);
+                    return Err(error);
                 }
                 // Past this point `import` consumes the graph; what it can still refuse is a layout that fails (not a request).
                 let request = Request::Import {
@@ -6466,17 +6544,40 @@ impl EngineSession {
     fn overview_source_graph(&self) -> Result<std::sync::Arc<arqlet_model::Graph>, String> {
         const FIRST: &str =
             "The session has no overview yet: send the first overview with its graph";
-        let Some(snapshot) = self.snapshot.as_ref() else {
+        if self.snapshot.as_ref().is_none() {
             return Err(format!("{FIRST}, or import or load a view first."));
-        };
+        }
+        self.snapshot_source_graph()
+            .map_err(|why| format!("{FIRST}: {why}."))
+    }
+
+    /// Provisional (#905): the whole source graph of the session's snapshot, shared, or why there is none (a compact or partial
+    /// snapshot, a loaded record made lean).
+    pub(crate) fn snapshot_source_graph(
+        &self,
+    ) -> Result<std::sync::Arc<arqlet_model::Graph>, String> {
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .ok_or("the session holds no snapshot")?;
         if snapshot.compact_whole.is_some() || self.partial.is_some() {
-            return Err(format!(
-                "{FIRST}: the session's snapshot is compact or partial, so it has no whole source graph for an overview."
-            ));
+            return Err(
+                "the session's snapshot is compact or partial, so it has no whole source graph"
+                    .into(),
+            );
         }
         snapshot.whole_arc().cloned().ok_or_else(|| {
-            format!("{FIRST}: the loaded record has no source graph (it was made lean, with sourceDigest only).")
+            "the loaded record has no source graph (it was made lean, with sourceDigest only)"
+                .into()
         })
+    }
+
+    /// Provisional (#905): `request` (an `import` with `bytes: true`) on `graph` as the graph file, without a copy through JSON.
+    pub(crate) fn run_import_of(&mut self, request: &str, graph: arqlet_model::Graph) -> String {
+        self.framed.graph = Some(graph);
+        let answer = self.run(request);
+        self.framed.graph = None;
+        answer
     }
 
     fn current(&self) -> Result<&Snapshot, String> {

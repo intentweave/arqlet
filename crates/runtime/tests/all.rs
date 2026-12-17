@@ -22,6 +22,8 @@ mod bundled_edges;
 mod bus_line;
 #[path = "cancel_overhead_bench.rs"]
 mod cancel_overhead_bench;
+#[path = "carry_bus.rs"]
+mod carry_bus;
 #[path = "change_log.rs"]
 mod change_log;
 #[path = "channels_by_demand.rs"]
@@ -34,11 +36,15 @@ mod collapsed_host_ports;
 mod columnar_payload_bench;
 #[path = "deep_tree.rs"]
 mod deep_tree;
+#[path = "import_order.rs"]
+mod import_order;
 #[path = "port_forwards.rs"]
 mod port_forwards;
 
 #[path = "box_details.rs"]
 mod box_details;
+#[path = "column_import.rs"]
+mod column_import;
 #[path = "community_algorithm.rs"]
 mod community_algorithm;
 #[path = "community_groups.rs"]
@@ -125,6 +131,8 @@ mod graph_form;
 mod graph_patch;
 #[path = "graph_roundtrip.rs"]
 mod graph_roundtrip;
+#[path = "hidden_rows.rs"]
+mod hidden_rows;
 #[path = "holding.rs"]
 mod holding;
 #[path = "import_limit.rs"]
@@ -271,6 +279,8 @@ mod overview_parallel;
 mod overview_ports;
 #[path = "overview_references.rs"]
 mod overview_references;
+#[path = "overview_restart.rs"]
+mod overview_restart;
 #[path = "overview_rows.rs"]
 mod overview_rows;
 #[path = "overview_stats.rs"]
@@ -383,6 +393,8 @@ mod single_pass;
 mod single_pass_reversed;
 #[path = "source_delivery.rs"]
 mod source_delivery;
+#[path = "source_from_record.rs"]
+mod source_from_record;
 #[path = "source_reads.rs"]
 mod source_reads;
 #[path = "sparse_repair_grid.rs"]
@@ -413,6 +425,8 @@ mod toggle_carry;
 mod toggle_room;
 #[path = "trace_set.rs"]
 mod trace_set;
+#[path = "typed_session.rs"]
+mod typed_session;
 #[path = "view_cache.rs"]
 mod view_cache;
 #[path = "view_catchup.rs"]

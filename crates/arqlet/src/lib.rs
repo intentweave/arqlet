@@ -46,6 +46,24 @@
 //! assert!(answer.contains(r#""collapsedIds":["g"]"#));
 //! ```
 //!
+//! A Rust host sends the same requests to a resident session as values ([`Session::handle`], provisional, #930): the answer
+//! is what [`Session::run`] answers for the request as JSON, and no JSON text is written or parsed. A request on the
+//! session's own snapshot names only the versions it expects ([`protocol::Edit::resident`]).
+//!
+//! ```
+//! use arqlet::protocol::{Edit, Request};
+//! let graph = serde_json::from_str(r#"{"nodes": [
+//!   {"id": "g", "kind": "group", "label": "G", "parentId": null},
+//!   {"id": "a", "kind": "fn", "label": "A", "parentId": "g"}], "edges": []}"#).unwrap();
+//! let mut session = arqlet::Session::new();
+//! let imported = session.handle(Request::Import { graph: Box::new(graph), limit: 10, options: None });
+//! let answer: serde_json::Value = serde_json::from_str(&imported.to_json()).unwrap();
+//! assert_eq!(answer["ok"], true);
+//! let on = Edit::resident(answer["revision"].as_u64().unwrap(), answer["layoutVersion"].as_u64().unwrap());
+//! let toggled = session.handle(Request::Toggle { on, node_id: "g".into() });
+//! assert!(toggled.to_json().contains(r#""collapsedIds":["g"]"#));
+//! ```
+//!
 //! A host can prepare a large graph once (provisional): [`community_groups`] gives the groups and communities of the view
 //! as the `groups` option takes them, so later views need not compute communities again, and [`import`] lays out the
 //! first view (with `omitSource` through [`dispatch`], the snapshot leaves the source graph out).
@@ -72,28 +90,59 @@
 //! assert_eq!(snapshot.collapsed_ids.len(), 3);
 //! ```
 //!
-//! The crates, in order of the pipeline:
+//! # Host API
 //!
-//! - [`model`]: canonical graph, identities, revisions and layout options;
-//! - [`view`]: visible and aggregated projection;
-//! - [`layout`]: layering, ordering, placement, ports and constraints;
-//! - [`routing`]: edge routes and bundles;
+//! **Provisional, with a promise (#933).** A Rust host (an addon, a server) may build on these names across the patch releases of
+//! one minor version (`0.N.x`); a change of one in the next minor version is announced in the changelog under "Rust API" in the
+//! upgrade notes of that release, and a name is deprecated for one minor version before it is removed where that is possible:
+//!
+//! - [`dispatch`], [`dispatch_streaming`], [`import`] and [`community_groups`];
+//! - [`Session`] (`new`, `run`, `run_framed`, `handle`, `handle_framed`) and the typed requests of [`protocol`]
+//!   ([`protocol::Request`], [`protocol::Response`], [`protocol::Edit`], [`protocol::handle`]);
+//! - the types of [`model`]: [`model::Graph`] (with `from_columns`), [`model::GraphPatch`], [`model::Snapshot`],
+//!   [`model::LayoutOptions`];
+//! - [`host`] (clock, panic guard, cancellable session runs) and [`shared_sessions`] (the sessions of one process on several
+//!   threads), which are what `@arqlet/node` installs (#932).
+//!
+//! The promise covers the names and signatures, not the answers' content: the JSON protocol follows its own notes in the
+//! changelog. New variants of [`protocol::Request`] and [`protocol::Response`] and new fields of the `model` types may appear in a
+//! minor version, so match with a wildcard and build values with `..Default::default()` where the type has a default. The
+//! snapshot format changes with the engine version (a snapshot of an earlier engine is refused by an edit).
+//!
+//! Everything else is outside the promise and may change in any release: the engine crates below, which the facade re-exports
+//! for those who need them ([`scene`], [`elk`]; the others are hidden from this documentation), and every item of the host
+//! API's crates not listed above. The test `tests/api.rs` compiles import, patch, overview and export record against the host
+//! API only; `docs/releasing.md` says how a release checks it.
+//!
+//! The crates, in order of the pipeline (outside the promise):
+//!
+//! - [`model`]: canonical graph, identities, revisions and layout options (its types named above are host API);
+//! - `view`: visible and aggregated projection;
+//! - `layout`: layering, ordering, placement, ports and constraints;
+//! - `routing`: edge routes and bundles;
 //! - [`scene`]: renderer-independent geometry and metrics;
-//! - [`topology`]: planarity embedding and straight-line grid drawings;
-//! - [`reference`]: curated reference diagrams;
+//! - `topology`: planarity embedding and straight-line grid drawings;
+//! - `reference`: curated reference diagrams;
 //! - [`elk`]: adapter for graphs in ELK's JSON form;
-//! - [`runtime`]: dispatcher, snapshots, patches and incremental scheduling.
+//! - `runtime`: dispatcher, snapshots, patches and incremental scheduling (its `host` and `shared_sessions` are host API).
 
 pub use arqlet_elk as elk;
+#[doc(hidden)]
 pub use arqlet_layout as layout;
 pub use arqlet_model as model;
+#[doc(hidden)]
 pub use arqlet_reference as reference;
+#[doc(hidden)]
 pub use arqlet_routing as routing;
+#[doc(hidden)]
 pub use arqlet_runtime as runtime;
 pub use arqlet_runtime::engine_session::EngineSession as Session;
 pub use arqlet_runtime::protocol;
+pub use arqlet_runtime::{host, shared_sessions};
 pub use arqlet_scene as scene;
+#[doc(hidden)]
 pub use arqlet_topology as topology;
+#[doc(hidden)]
 pub use arqlet_view as view;
 
 pub use arqlet_runtime::{community_groups, dispatch, dispatch_streaming};
