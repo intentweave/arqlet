@@ -282,9 +282,13 @@ export function encodeColumnBatch(columns) {
   const ends = [0];
   let text = new Uint8Array(4096);
   let used = 0;
-  const intern = (value, name, nullable) => {
+  const intern = (value, name, nullable, row) => {
     if (value === null && nullable) return NO_STRING;
     if (typeof value !== 'string') throw TypeError(`column ${name} must hold strings${nullable ? ' or null' : ''}`);
+    // `encodeInto` writes U+FFFD for a lone surrogate, and two ids could become one.
+    if (typeof value.isWellFormed === 'function' ? !value.isWellFormed() : /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(value)) {
+      throw TypeError(`column ${name} row ${row}: the string has a lone surrogate (not UTF-8)`);
+    }
     let i = index.get(value);
     if (i !== undefined) return i;
     if (used + value.length * 3 > text.length) {
@@ -301,7 +305,7 @@ export function encodeColumnBatch(columns) {
   const words = new Uint32Array(4 * n + 4 * m + (weights.length ? m : 0));
   let at = 0;
   for (const [name, nullable] of [['nodeIds'], ['nodeKinds'], ['nodeLabels'], ['nodeParents', true], ['edgeIds'], ['edgeKinds'], ['edgeSources'], ['edgeTargets', true]]) {
-    for (const value of list(name)) words[at++] = intern(value, name, nullable);
+    list(name).forEach((value, row) => { words[at++] = intern(value, name, nullable, row); });
   }
   for (const w of weights) {
     if (w !== null && !(Number.isInteger(w) && w >= 0 && w < NO_STRING)) throw TypeError('column edgeWeights must hold whole numbers below 4294967295 or null');

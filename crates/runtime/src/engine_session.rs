@@ -1238,6 +1238,17 @@ impl EngineSession {
                 return Err(json!({"ok": false, "error": "badBinary",
                     "reason": "build append with bytes: true needs the column frame"}));
             }
+            // Before the frame is decoded: an open build, its number and the budget, from the header.
+            let refused = self
+                .build
+                .as_ref()
+                .ok_or_else(|| "No build is open".to_string())
+                .and_then(|b| b.precheck_frame(head, crate::build_frame::counts(bytes)));
+            match refused {
+                Err(error) => return Err(json!({"ok": false, "error": error})),
+                Ok(Some(answer)) => return Err(answer),
+                Ok(None) => {}
+            }
             self.framed.graph =
                 Some(crate::build_frame::decode(bytes).map_err(
                     |reason| json!({"ok": false, "error": "badBinary", "reason": reason}),

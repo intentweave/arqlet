@@ -981,14 +981,14 @@ snake_case in Rust):
 | `edgeKinds` | `edge_kinds` | edge | the kind |
 | `edgeSources` | `edge_sources` | edge | the id of the source node |
 | `edgeTargets` | `edge_targets` | edge | the id of the target node, `null` for an unresolved edge |
-| `edgeWeights` | `edge_weights` | edge | a whole number below 2^32, `null` for no weight; the column may be left out |
+| `edgeWeights` | `edge_weights` | edge | a whole number below 2^32 - 1 (4294967295 means none in a frame, so every form refuses it), `null` for no weight; the column may be left out |
 
 - Ports and edge ports are few and travel as the rows they are in a graph: `ports` and `edgePorts` beside `columns` in the batch.
   Every other field of a graph (directions, routing, buses, memberships) is its default; the payload (`payload`) is as for
   `build.append`.
 - A missing column is empty, so a batch of nodes alone leaves the edge columns out. Every other column must have as many entries as
   its ids: a column of another length is refused as `Column length mismatch: column nodeKinds has 1 entries, nodeIds has 2`, and a
-  member that is no column, a column that is no list and an entry of the wrong type are refused naming the column. A refused batch
+  member that is no column, a column that is no list and an entry of the wrong type are refused naming the column. The JS encoder also refuses a string with a lone surrogate (it is not UTF-8, and two ids could become one), naming the column and the row. A framed `append` is checked for an open build, its `buildId` and the byte budget from the frame's header before the frame is decoded. A refused batch
   is not taken (the buffer and its `seq` stay).
 - **The seal is `import`.** The buffer sorts nodes and edges by id (bytes) and checks the graph as `import` does, so any batch size and
   order gives the same session as `import` of the whole graph in id order (answer, `export`, rows). A duplicate id across batches, an

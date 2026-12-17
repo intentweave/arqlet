@@ -99,3 +99,20 @@ test('a wrong column length and a damaged frame are refused by name; a retry is 
     assert.equal(damaged.ok, false);
   } finally { await s.close(); }
 });
+
+test('a string with a lone surrogate is refused by column and row, a pair is taken', () => {
+  const base = {nodeIds: ['a', 'b\ud800'], nodeKinds: ['k', 'k'], nodeLabels: ['', ''], nodeParents: [null, null]};
+  assert.throws(() => encodeColumnBatch(base), /column nodeIds row 1: .*lone surrogate/);
+  assert.throws(() => encodeColumnBatch({...base, nodeIds: ['a', 'b'], nodeLabels: ['\udc00', '']}), /column nodeLabels row 0/);
+  assert.ok(encodeColumnBatch({...base, nodeIds: ['a', '\u{1f600}']}).length > 32);
+});
+
+test('a weight of 4294967295 is refused by the encoder and by the JSON columns', {skip: !engine}, async () => {
+  const columns = {nodeIds: ['a'], nodeKinds: ['k'], nodeLabels: [''], nodeParents: [null], edgeIds: ['e'], edgeKinds: ['k'], edgeSources: ['a'], edgeTargets: ['a'], edgeWeights: [4294967295]};
+  assert.throws(() => encodeColumnBatch(columns), /below 4294967295/);
+  const s = createSession(engine, {resident: true});
+  try {
+    await s.build.begin();
+    assert.match((await s.build.append({seq: 0, columns})).error, /below 2\^32 - 1/);
+  } finally { await s.close(); }
+});

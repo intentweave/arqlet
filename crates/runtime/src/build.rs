@@ -99,6 +99,29 @@ impl Build {
             "nodes": self.nodes.len(), "edges": self.edges.len()}})
     }
 
+    /// Provisional (#913): what a framed `append` is checked for before its frame is decoded: the open build's number and the budget,
+    /// from the header's counts (every entity weighs at least its index entry, and the text at least its bytes). `Ok(Some(answer))`
+    /// is the `tooLarge` answer; a retry of a taken `seq` is not held to the budget (the batch is checked when it is decoded).
+    pub(crate) fn precheck_frame(
+        &self,
+        v: &Value,
+        counts: Option<(u64, u64, u64)>,
+    ) -> Result<Option<Value>, String> {
+        self.check_id(v)?;
+        let (nodes, edges, text) = counts.unwrap_or_default();
+        let seq = v.get("seq").and_then(Value::as_u64);
+        if let (Some(cap), true) = (self.cap, seq == Some(self.batches.len() as u64)) {
+            let wanted = (nodes + edges) * INDEX + text;
+            if self.bytes + wanted > cap {
+                return Ok(Some(
+                    json!({"ok": false, "error": "tooLarge", "scope": "build", "cap": cap,
+                    "held": self.bytes, "wanted": wanted, "bytes": self.bytes + wanted}),
+                ));
+            }
+        }
+        Ok(None)
+    }
+
     /// One batch. `framed` is the columns of a binary frame (`bytes: true`) already decoded.
     pub(crate) fn append(&mut self, v: &Value, framed: Option<Graph>) -> Result<Value, String> {
         let seq = v.get("seq").and_then(Value::as_u64).ok_or(
@@ -251,6 +274,15 @@ impl Build {
         ports: Vec<Port>,
         edge_ports: Vec<EdgePorts>,
     ) -> Result<Value, String> {
+        if let Some(i) = columns
+            .edge_weights
+            .iter()
+            .position(|w| *w == Some(u32::MAX))
+        {
+            return Err(format!(
+                "column edgeWeights entry {i} must be a whole number below 2^32 - 1 or null"
+            ));
+        }
         let mut graph = Graph::from_columns(columns, ports, edge_ports)
             .map_err(|e| format!("Column length mismatch: {e}"))?;
         let ports = std::mem::take(&mut graph.ports);
@@ -405,9 +437,10 @@ fn graph_of_json_columns(columns: &Value) -> Result<Graph, String> {
             _ => x
                 .as_u64()
                 .and_then(|w| u32::try_from(w).ok())
+                .filter(|w| *w != u32::MAX)
                 .map(Some)
                 .ok_or(format!(
-                    "column edgeWeights entry {i} must be a whole number below 2^32 or null"
+                    "column edgeWeights entry {i} must be a whole number below 2^32 - 1 or null"
                 )),
         })
         .collect::<Result<_, String>>()?;

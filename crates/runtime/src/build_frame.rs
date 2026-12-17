@@ -28,6 +28,18 @@ fn word(bytes: &[u8], i: u64) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
+/// The counts a frame's header says: nodes, edges and the bytes of text (a lower bound of the strings' length), `None` when it is
+/// shorter than a header. Read before the frame is decoded, to check what a decode would waste.
+pub fn counts(bytes: &[u8]) -> Option<(u64, u64, u64)> {
+    (bytes.len() as u64 >= HEADER).then(|| {
+        (
+            u64::from(word(bytes, 3)),
+            u64::from(word(bytes, 4)),
+            u64::from(word(bytes, 2)),
+        )
+    })
+}
+
 /// The graph of the batch a frame holds (its nodes and edges; no ports). `Err` names what is wrong with the frame.
 pub fn decode(bytes: &[u8]) -> Result<Graph, String> {
     let bad = |why: String| format!("Bad column frame: {why}");

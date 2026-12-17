@@ -462,3 +462,101 @@ fn a_retried_column_batch_is_taken_once_and_the_budget_counts_the_columns() {
     let answer = c.run_value(&col_batch(ic, 0, small()));
     assert_eq!(answer["error"], "tooLarge", "{answer}");
 }
+
+fn weighted(weight: u32) -> (Value, Vec<u8>) {
+    let weights = [Some(weight)];
+    let frame = build_frame::encode(&GraphColumns::<&str> {
+        node_ids: &["a", "b"],
+        node_kinds: &["k", "k"],
+        node_labels: &["A", "B"],
+        node_parents: &[None, None],
+        edge_ids: &["ab"],
+        edge_kinds: &["calls"],
+        edge_sources: &["a"],
+        edge_targets: &[Some("b")],
+        edge_weights: &weights,
+    })
+    .unwrap();
+    let mut columns = small();
+    columns["edgeWeights"] = json!([weight]);
+    columns["nodeParents"] = json!([null, null]);
+    (columns, frame)
+}
+
+#[test]
+fn a_weight_of_two_to_the_32_minus_1_is_refused_in_every_form_and_the_one_below_is_taken_in_all() {
+    // 4294967295 is none in a frame: JSON columns, the Rust call and the frame writer all refuse it.
+    let (columns, _) = weighted(u32::MAX - 1);
+    let mut s = EngineSession::new();
+    let id = open(&mut s);
+    let mut bad = columns.clone();
+    bad["edgeWeights"] = json!([u32::MAX]);
+    refused(&s.run_value(&col_batch(id, 0, bad)), "below 2^32 - 1");
+    let w = [Some(u32::MAX)];
+    let cols = GraphColumns::<&str> {
+        node_ids: &["a"],
+        node_kinds: &["k"],
+        node_labels: &["A"],
+        node_parents: &[None],
+        edge_ids: &["e"],
+        edge_kinds: &["k"],
+        edge_sources: &["a"],
+        edge_targets: &[Some("a")],
+        edge_weights: &w,
+    };
+    refused(
+        &s.build_append_columns(id, 0, cols, vec![], vec![]),
+        "below 2^32 - 1",
+    );
+    assert!(build_frame::encode(&cols).is_err());
+    // The largest weight there is: the same answer in all forms.
+    let run = |form: u8| {
+        let (columns, frame) = weighted(u32::MAX - 1);
+        let mut s = EngineSession::new();
+        let id = open(&mut s);
+        match form {
+            0 => ok(s.run_value(&col_batch(id, 0, columns))),
+            1 => {
+                let h = json!({"op": "build", "action": "append", "buildId": id, "seq": 0, "bytes": true});
+                ok(serde_json::from_str(&s.run_framed(&h.to_string(), &frame).0).unwrap())
+            }
+            _ => ok(s.run_value(&json!({"op": "build", "action": "append", "buildId": id, "seq": 0,
+                "nodes": [{"id": "a", "kind": "k", "label": "A", "parentId": null}, {"id": "b", "kind": "k", "label": "B", "parentId": null}],
+                "edges": [{"id": "ab", "kind": "calls", "source": "a", "target": "b", "weight": u32::MAX - 1}]}))),
+        };
+        let sealed = ok(s.run_value(
+            &json!({"op": "build", "action": "seal", "buildId": id, "limit": 100, "scene": false}),
+        ));
+        (sealed, s.run_value(&json!({"op": "export"})).to_string())
+    };
+    let (a, b, c) = (run(0), run(1), run(2));
+    assert_eq!(a, b);
+    assert_eq!(a, c);
+}
+
+#[test]
+fn a_frame_is_checked_for_the_build_the_id_and_the_budget_before_it_is_decoded() {
+    let (_, mut frame) = weighted(1);
+    // A body that would not decode (an index outside the table in the first column); the header is intact.
+    let strings = u32::from_le_bytes(frame[4..8].try_into().unwrap()) as usize;
+    let first = 32 + 4 * (strings + 1);
+    frame[first..first + 4].copy_from_slice(&99u32.to_le_bytes());
+    let call = |s: &mut EngineSession, id: Value| {
+        let head =
+            json!({"op": "build", "action": "append", "buildId": id, "seq": 0, "bytes": true});
+        serde_json::from_str::<Value>(&s.run_framed(&head.to_string(), &frame).0).unwrap()
+    };
+    let mut s = EngineSession::new();
+    refused(&call(&mut s, json!(1)), "No build is open");
+    let id = open(&mut s);
+    refused(&call(&mut s, json!(id + 5)), "Stale build id");
+    // Decoded, the body is refused as damaged ...
+    assert_eq!(call(&mut s, json!(id))["error"], "badBinary");
+    // ... but over the budget it is `tooLarge` first, and the buffer stays as it was.
+    let mut b = EngineSession::new();
+    let answer = b.run_value(&json!({"op": "build", "action": "begin", "budget": {"bytes": 10}}));
+    let bid = answer["build"]["buildId"].as_u64().unwrap();
+    let answer = call(&mut b, json!(bid));
+    assert_eq!(answer["error"], "tooLarge", "{answer}");
+    assert_eq!(answer["scope"], "build");
+}
