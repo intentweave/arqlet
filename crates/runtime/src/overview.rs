@@ -982,6 +982,7 @@ fn resolve_lens(
         ![
             "subgraph",
             "groups",
+            "parents",
             "options",
             "configSet",
             "intent",
@@ -990,7 +991,7 @@ fn resolve_lens(
         .contains(&k.as_str())
     }) {
         return Err(format!(
-            "Overview lens {name} has the key {key}; a lens is {{subgraph?, groups?, options?, configSet?, intent?, depth?}} (groups alone are not a lens)"
+            "Overview lens {name} has the key {key}; a lens is {{subgraph?, groups?, parents?, options?, configSet?, intent?, depth?}} (groups alone are not a lens)"
         ));
     }
     // Provisional (ADR 0050, step 1): the subgraph the lens selects, checked here and evaluated over the graph the request lays out.
@@ -1006,11 +1007,26 @@ fn resolve_lens(
         resolved["options"] = json!({});
     }
     let mut from_lens = serde_json::Map::new();
+    let mut replaces_parents = false;
     if let Some(o) = definition.get("options") {
         let o = o
             .as_object()
             .ok_or_else(|| format!("Overview lens {name}: options must be an object"))?;
         from_lens.extend(o.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    // Provisional (#908): `parents` rows are the lens's groups, read here as the paths `groups` would give.
+    if let Some(parents) = definition.get("parents").filter(|p| !p.is_null()) {
+        if own_groups.is_some() || definition.get("groups").is_some_and(|g| !g.is_null()) {
+            return Err(format!(
+                "Overview lens {name} gives groups and parents; give one of them"
+            ));
+        }
+        own_groups = Some(
+            crate::lens_parents::expand(parents, true)
+                .map_err(|e| format!("Overview lens {name}: {e}"))?,
+        );
+        // The rows are the whole hierarchy of this lens: the graph's `parentId` does not enter it (a node without a row is at the top).
+        replaces_parents = true;
     }
     if let Some(groups) = own_groups
         .take()
@@ -1055,6 +1071,9 @@ fn resolve_lens(
             }
         }
     }
+    if replaces_parents {
+        resolved["groupsReplaceParents"] = json!(true);
+    }
     for (key, value) in from_lens {
         if resolved["options"].get(&key).is_some() {
             return Err(format!(
@@ -1083,7 +1102,25 @@ pub(crate) fn check_lens(name: &str, definition: &Value) -> Result<(), String> {
 }
 
 /// Provisional (#488): `check_lens` for a definition the caller has no further use for (no copy of its groups is made).
-pub(crate) fn check_lens_owned(name: &str, definition: Value) -> Result<(), String> {
+pub(crate) fn check_lens_owned(name: &str, mut definition: Value) -> Result<(), String> {
+    // Provisional (#908): parent rows are checked as rows (no paths are made of them: a request does that).
+    if let Some(parents) = definition
+        .as_object_mut()
+        .and_then(|m| m.remove("parents"))
+        .filter(|p| !p.is_null())
+    {
+        let twice = definition.get("groups").is_some_and(|g| !g.is_null())
+            || definition["options"]
+                .get("groups")
+                .is_some_and(|g| !g.is_null());
+        if twice {
+            return Err(format!(
+                "Overview lens {name} gives groups and parents; give one of them"
+            ));
+        }
+        crate::lens_parents::expand(&parents, false)
+            .map_err(|e| format!("Overview lens {name}: {e}"))?;
+    }
     resolve_lens(&json!({"lens": name}), None, Some((name, definition))).map(|_| ())
 }
 
@@ -1129,6 +1166,9 @@ pub(crate) enum Grouped {
         tail: Vec<arqlet_model::Node>,
         /// The positions in `base.edges` of the resolved edges (`Hierarchy::edges`, in order).
         resolved: Vec<u32>,
+        /// Provisional (#908): for a lens of parent rows, the parent of each node of `base` and `tail` (an index into them, `u32::MAX`
+        /// for the top), which replaces the graph's `parentId` that `base` still has.
+        parents: Option<Vec<u32>>,
     },
 }
 
@@ -1139,6 +1179,46 @@ impl Grouped {
             Grouped::Shared { base, tail, .. } => (&base.nodes, tail),
         };
         head.iter().chain(tail.iter())
+    }
+
+    /// Provisional (#908): the parent of every node (of the graph's, then the groups') as this lens's rows give it: an index, `None`
+    /// at the top. `None` when the lens is not one of parent rows (the graph's `parentId` is then the hierarchy's).
+    fn lens_parents(&self) -> Option<Vec<Option<usize>>> {
+        match self {
+            Grouped::Shared {
+                parents: Some(p), ..
+            } => Some(
+                p.iter()
+                    .map(|&i| (i != u32::MAX).then_some(i as usize))
+                    .collect(),
+            ),
+            Grouped::Shared { .. } => None,
+            Grouped::Owned(g) => {
+                let at: std::collections::HashMap<&str, usize> = g
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (n.id.as_str(), i))
+                    .collect();
+                Some(
+                    g.nodes
+                        .iter()
+                        .map(|n| n.parent_id.as_deref().and_then(|p| at.get(p).copied()))
+                        .collect(),
+                )
+            }
+        }
+    }
+
+    /// The node `i` of the graph's nodes followed by the groups' and references'.
+    fn node(&self, i: usize) -> &arqlet_model::Node {
+        match self {
+            Grouped::Owned(g) => &g.nodes[i],
+            Grouped::Shared { base, tail, .. } => match i.checked_sub(base.nodes.len()) {
+                Some(j) => &tail[j],
+                None => &base.nodes[i],
+            },
+        }
     }
 
     fn edge_count(&self) -> usize {
@@ -1167,8 +1247,16 @@ impl Grouped {
     fn heap_bytes(&self) -> usize {
         match self {
             Grouped::Owned(g) => crate::memory::graph(g),
-            Grouped::Shared { tail, resolved, .. } => {
-                tail.capacity() * std::mem::size_of::<arqlet_model::Node>()
+            Grouped::Shared {
+                tail,
+                resolved,
+                parents,
+                ..
+            } => {
+                parents
+                    .as_ref()
+                    .map_or(0, |p| p.capacity() * std::mem::size_of::<u32>())
+                    + tail.capacity() * std::mem::size_of::<arqlet_model::Node>()
                     + tail
                         .iter()
                         .map(|n| {
@@ -1189,6 +1277,7 @@ impl Grouped {
         graph: Graph,
         h: &mut overview::Hierarchy,
         base: Option<&std::sync::Arc<Graph>>,
+        replaces_parents: bool,
     ) -> Grouped {
         let Some(base) = base else {
             return Grouped::Owned(graph);
@@ -1207,6 +1296,25 @@ impl Grouped {
             .into_iter()
             .map(|i| i as u32)
             .collect();
+        // The groups' parents are in `graph` (made detached from the base's `parentId`); the base's nodes keep the source's.
+        let parents = replaces_parents.then(|| {
+            let at: std::collections::HashMap<&str, u32> = graph
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.id.as_str(), i as u32))
+                .collect();
+            graph
+                .nodes
+                .iter()
+                .map(|n| {
+                    n.parent_id
+                        .as_deref()
+                        .and_then(|p| at.get(p).copied())
+                        .unwrap_or(u32::MAX)
+                })
+                .collect::<Vec<u32>>()
+        });
         let mut tail = graph.nodes;
         tail.drain(..n);
         tail.shrink_to_fit();
@@ -1214,6 +1322,7 @@ impl Grouped {
             base: base.clone(),
             tail: tail.into_vec(),
             resolved,
+            parents,
         }
     }
 }
@@ -1266,6 +1375,11 @@ fn without_graph(v: &Value) -> Value {
 /// while they stay the same.
 /// The groups, which are most of a lens's weight, are kept as their digest (length and hash of their text): a key that held them
 /// would hold a copy of them beside the lens's own, twice (the session's key and the last layout's).
+/// Provisional (#908): the groups are a lens's parent rows, which replace the graph's `parentId` in this lens.
+fn replaces_parents_of(v: &Value) -> bool {
+    v.get("groupsReplaceParents").and_then(Value::as_bool) == Some(true)
+}
+
 fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
     let mut key = json!({
         "communities": options.communities,
@@ -1292,6 +1406,9 @@ fn hierarchy_key(v: &Value, options: &OverviewOptions) -> Value {
     // Provisional (#906): only a request with the option has this key.
     if canonical_order_of(v) {
         key["canonicalOrder"] = json!(true);
+    }
+    if replaces_parents_of(v) {
+        key["replacesParents"] = json!(true);
     }
     // Provisional (ADR 0050): only a lens with a subgraph has this key (the hash of the expression), as the hierarchy is of the members.
     if let Some(subgraph) = v.get("subgraph").filter(|s| !s.is_null()) {
@@ -1453,6 +1570,9 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
     } else {
         graph
     };
+    // Provisional (#908): a lens of parent rows replaces the graph's `parentId` (the source graph is not touched, and no copy of
+    // it is made to clear it: the groups are made detached from it).
+    let replace = replaces_parents_of(v);
     // Groups the data gives (node id → path of group names), as containers of kind `group`, the same as an import's
     // `groups`; communities then divide what is still large.
     let given_groups: BTreeMap<String, arqlet_model::GroupPaths> = match v["options"].get("groups") {
@@ -1514,7 +1634,12 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
     let t_groups = arqlet_model::clock::now();
     let expanded = arqlet_layout::with_bus_nodes(graph);
     let given = expanded.as_ref().unwrap_or(graph).nodes.len();
-    let (with_groups, _) = arqlet_layout::communities::with_group_references(
+    let make_groups = if replace {
+        arqlet_layout::communities::with_detached_group_references
+    } else {
+        arqlet_layout::communities::with_group_references
+    };
+    let (with_groups, _) = make_groups(
         expanded.as_ref().unwrap_or(graph),
         &groups,
         &others,
@@ -1529,7 +1654,12 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
     arqlet_model::clock::mark("hierBase", t_base);
     let t_share = arqlet_model::clock::now();
     // Attributed edges are the groups' own (their ends moved onto references): the graph's edge list is not shared then.
-    let grouped = Grouped::sharing(with_groups, &mut h, Some(graph).filter(|_| !attribute));
+    let grouped = Grouped::sharing(
+        with_groups,
+        &mut h,
+        Some(graph).filter(|_| !attribute),
+        replace,
+    );
     arqlet_model::clock::mark("hierShare", t_share);
     Ok(Base {
         grouped: std::sync::Arc::new(grouped),
@@ -1577,6 +1707,9 @@ fn hierarchy_of(
     }
     if canonical_order_of(v) {
         base_key_value["canonicalOrder"] = json!(true);
+    }
+    if replaces_parents_of(v) {
+        base_key_value["replacesParents"] = json!(true);
     }
     let base_key = base_key_value.to_string();
     let base = match derived.base(&base_key) {
@@ -1672,7 +1805,14 @@ fn lay_out(
         ));
     }
     // Provisional (#296): computed on the hierarchy before a budget wraps and cuts it.
-    let colored = color::of(v, h, source)?;
+    let lens_parents = replaces_parents_of(v)
+        .then(|| graph.lens_parents())
+        .flatten();
+    let lens = lens_parents.as_deref().map(|parents| naming::LensTree {
+        parents,
+        grouped: graph,
+    });
+    let colored = color::of(v, h, source, lens.as_ref())?;
     let uncut = h;
     let h = match cutting.as_ref().and_then(|c| c.wrapped(h)) {
         Some(w) => {
@@ -1953,6 +2093,7 @@ fn lay_out(
                 &labels,
                 naming::rule_of(v)?.as_ref(),
                 source,
+                lens.as_ref(),
                 &naming::hubs(v)?,
             ))
             .collect(),

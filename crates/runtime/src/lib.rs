@@ -10,6 +10,7 @@ pub mod build_frame;
 pub mod cap;
 /// Provisional (phase timings): the clock a host installs for `timings: true` (`arqlet_model::clock`).
 pub use arqlet_model::clock;
+pub mod change_marks;
 pub mod changes;
 pub mod columns;
 pub mod components;
@@ -34,6 +35,7 @@ mod hidden_rows;
 pub mod hierarchy;
 pub mod history;
 pub mod host;
+mod lens_parents;
 mod lens_query;
 mod lens_render;
 pub mod memory;

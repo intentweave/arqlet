@@ -419,8 +419,36 @@ pub fn with_group_references(
     compress: bool,
     attribute: bool,
 ) -> Result<(Graph, Vec<GroupReference>), String> {
+    group_references(graph, groups, others, compress, attribute, false)
+}
+
+/// Provisional (#908): `with_group_references` for groups that are the whole hierarchy (a lens of parent rows): the graph's own
+/// `parentId` does not enter. Every group is a top container, and a node without a group is at the top. The graph is not changed
+/// first (no copy of it is made to clear its `parentId`).
+pub fn with_detached_group_references(
+    graph: &Graph,
+    groups: &BTreeMap<String, Vec<GroupStep>>,
+    others: &BTreeMap<String, Vec<Vec<GroupStep>>>,
+    compress: bool,
+    attribute: bool,
+) -> Result<(Graph, Vec<GroupReference>), String> {
+    group_references(graph, groups, others, compress, attribute, true)
+}
+
+fn group_references(
+    graph: &Graph,
+    groups: &BTreeMap<String, Vec<GroupStep>>,
+    others: &BTreeMap<String, Vec<Vec<GroupStep>>>,
+    compress: bool,
+    attribute: bool,
+    detach: bool,
+) -> Result<(Graph, Vec<GroupReference>), String> {
     if groups.is_empty() && others.is_empty() {
-        return Ok((graph.clone(), Vec::new()));
+        let mut out = graph.clone();
+        if detach {
+            out.nodes.iter_mut().for_each(|n| n.parent_id = None);
+        }
+        return Ok((out, Vec::new()));
     }
     let taken: std::collections::BTreeSet<&str> =
         graph.nodes.iter().map(|n| n.id.as_str()).collect();
@@ -506,9 +534,12 @@ pub fn with_group_references(
                     node.id
                 ));
             }
+            if detach {
+                node.parent_id = None;
+            }
             continue;
         };
-        let container = node.parent_id.clone();
+        let container = if detach { None } else { node.parent_id.clone() };
         let primary = walk(container.clone(), path)?;
         if attribute {
             primary_group.insert(node.id.clone(), primary.clone());

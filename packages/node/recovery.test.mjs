@@ -33,6 +33,9 @@ test('native: a session dropped for the byte limit between every two requests an
     await session.settled();
     const answer = await other.toggle('g0');
     assert.equal(answer.ok, true, `other: ${answer.error}`);
+    // The other session's own checkpoint (policy 'auto', due by wall clock: on a slow runner it falls due) would likewise run
+    // beside this session's next recovery and drop the rebuilt session.
+    await other.settled();
   }
   assert.deepEqual(seen, baseline);
   assert.ok(session.recovery.recoveries >= steps.length - 2, `recoveries: ${session.recovery.recoveries}`);
