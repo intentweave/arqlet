@@ -165,6 +165,8 @@ mod lanes;
 mod layer_hints;
 #[path = "layered_construction.rs"]
 mod layered_construction;
+#[path = "layered_reveal.rs"]
+mod layered_reveal;
 #[path = "lens_bus.rs"]
 mod lens_bus;
 #[path = "lens_carry.rs"]

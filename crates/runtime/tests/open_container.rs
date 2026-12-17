@@ -58,7 +58,7 @@ fn network(buses: usize, neighbours: bool) -> Value {
 }
 
 /// The routes the toggle made again, from its diagnostic ("Local toggle: made room, N of M boxes moved, R routes made again").
-fn made_again(snapshot: &Value) -> Option<usize> {
+pub fn made_again(snapshot: &Value) -> Option<usize> {
     snapshot["layoutDiagnostics"]
         .as_array()?
         .iter()
@@ -130,7 +130,7 @@ fn opening_with_neighbours_routes_again_only_the_edges_that_cross() {
 
 /// The geometry of an answer (#917 review): no geometry issue, no route over a leaf box, no two routes on one line, every route
 /// from its source's box to its target's box (logical direction), and the same of the fresh import of the opened view.
-fn assert_geometry(snapshot: &Value, what: &str) {
+pub fn assert_geometry(snapshot: &Value, what: &str) {
     let s: arqlet_model::Snapshot = serde_json::from_value(snapshot.clone()).unwrap();
     assert!(
         s.geometry_issues.is_empty(),

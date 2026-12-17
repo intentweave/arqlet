@@ -319,7 +319,7 @@ struct Rows {
 impl Rows {
     /// The CSR of `edges`, `pick` naming the node of an edge that the row belongs to (counting sort: the edges of a row stay
     /// in the order of their ids).
-    fn build(nodes: usize, edges: &[(u32, u32, u32)], pick: fn(&(u32, u32, u32)) -> u32) -> Rows {
+    fn build(nodes: usize, edges: &[(u32, u32)], pick: fn(&(u32, u32)) -> u32) -> Rows {
         let mut off = vec![0u32; nodes + 1];
         for e in edges {
             off[pick(e) as usize + 1] += 1;
@@ -399,8 +399,12 @@ pub enum Applied {
 /// either builds it again or, for a patch, carries it over ([`ModelIndex::apply_patch`]).
 #[derive(Clone, Debug, Default)]
 pub struct ModelIndex {
-    /// For each resolved edge, in graph order: its index in `graph.edges`, its source and its target (node indices).
-    edges: Vec<(u32, u32, u32)>,
+    /// For each resolved edge, in graph order: its source and its target (node indices) (#839: the position in `graph.edges` is
+    /// not stored next to them: see `graph_pos`).
+    ends: Vec<(u32, u32)>,
+    /// The position in `graph.edges` of each resolved edge, ascending; `None` while it is the edge's own place (no edge was
+    /// left out), which is the common case: 4 bytes an edge less.
+    graph_pos: Option<Vec<u32>>,
     /// For each node, the resolved edges that start and that end at it, ascending.
     out: Rows,
     incoming: Rows,
@@ -514,18 +518,21 @@ impl ModelIndex {
                 index.unresolved.push(i as u32);
                 continue; // unresolved: not in the store
             };
-            index.edges.push((i as u32, source, target));
+            index.push_edge(i as u32, source, target);
         }
-        let edge_id = |p: usize| edge_key(graph, index.edges[p].0 as usize);
+        let edge_id = |p: usize| edge_key(graph, index.graph_position(p) as usize);
         let (edge_ids, _) = if graph.indexed() {
-            Table::first_dense(index.edges.len(), edge_id)
+            Table::first_dense(index.ends.len(), edge_id)
         } else {
-            Table::first(index.edges.len(), edge_id)
+            Table::first(index.ends.len(), edge_id)
         };
         index.edge_ids = edge_ids;
         index.fold_rows();
         // Vectors grown by pushes keep up to twice what they hold (#583: 1.5 MB on 400,000 edges).
-        index.edges.shrink_to_fit();
+        index.ends.shrink_to_fit();
+        if let Some(p) = index.graph_pos.as_mut() {
+            p.shrink_to_fit();
+        }
         index.unresolved.shrink_to_fit();
         for (_, list) in index.postings.iter_mut() {
             list.shrink_to_fit();
@@ -570,11 +577,45 @@ impl ModelIndex {
         }
     }
 
+    /// The position in `graph.edges` of the resolved edge at `p`.
+    fn graph_position(&self, p: usize) -> u32 {
+        match &self.graph_pos {
+            None => p as u32,
+            Some(v) => v[p],
+        }
+    }
+
+    /// The resolved edge at `p` as its position in `graph.edges`, its source and its target.
+    fn triple(&self, p: usize) -> (u32, u32, u32) {
+        let (s, t) = self.ends[p];
+        (self.graph_position(p), s, t)
+    }
+
+    /// The place among the resolved edges of the edge at position `g` in `graph.edges`, when it is resolved.
+    fn place_of(&self, g: u32) -> Option<usize> {
+        match &self.graph_pos {
+            None => ((g as usize) < self.ends.len()).then_some(g as usize),
+            Some(v) => v.binary_search(&g).ok(),
+        }
+    }
+
+    /// Appends a resolved edge (position `g` in `graph.edges`). While every edge so far is at its own place nothing but its
+    /// ends is stored; the first edge that is not (one left out before it) makes the positions a list.
+    fn push_edge(&mut self, g: u32, source: u32, target: u32) {
+        if self.graph_pos.is_none() && g as usize != self.ends.len() {
+            self.graph_pos = Some((0..self.ends.len() as u32).collect());
+        }
+        if let Some(v) = self.graph_pos.as_mut() {
+            v.push(g);
+        }
+        self.ends.push((source, target));
+    }
+
     /// The CSR built again from `edges`, the overlay empty.
     fn fold_rows(&mut self) {
         self.drop_unused_labels();
-        self.out = Rows::build(self.nodes, &self.edges, |e| e.1);
-        self.incoming = Rows::build(self.nodes, &self.edges, |e| e.2);
+        self.out = Rows::build(self.nodes, &self.ends, |e| e.0);
+        self.incoming = Rows::build(self.nodes, &self.ends, |e| e.1);
     }
 
     /// Whether the index may describe this graph: the same object (address) of the same size. A host that keeps an index
@@ -632,13 +673,13 @@ impl ModelIndex {
     /// Provisional (#352): the resolved edge with this id: its position in `graph.edges`, the positions of its source and
     /// of its target. `None` for an id no edge has, and for an unresolved edge (see [`ModelIndex::unresolved_edges`]).
     pub fn resolved_edge(&self, graph: &impl GraphRead, id: &str) -> Option<(u32, u32, u32)> {
-        self.edge_of(graph, id).map(|p| self.edges[p])
+        self.edge_of(graph, id).map(|p| self.triple(p))
     }
 
     /// Provisional (#352): the resolved edges that start at node `node` (a position in the graph), each as its position in
     /// `graph.edges`, its source and its target; in the order of their positions. A self-loop is also in `edges_in`.
     pub fn edges_out(&self, node: u32) -> impl Iterator<Item = (u32, u32, u32)> + '_ {
-        self.out.get(node).iter().map(|&e| self.edges[e as usize])
+        self.out.get(node).iter().map(|&e| self.triple(e as usize))
     }
 
     /// Provisional (#352): the resolved edges that end at node `node`, as `edges_out` lists them.
@@ -646,7 +687,7 @@ impl ModelIndex {
         self.incoming
             .get(node)
             .iter()
-            .map(|&e| self.edges[e as usize])
+            .map(|&e| self.triple(e as usize))
     }
 
     /// Provisional (#352): the positions in `graph.edges` of the edges that are not resolved (an end is missing), ascending.
@@ -657,7 +698,7 @@ impl ModelIndex {
     /// The place in `edges` of the resolved edge with this id.
     fn edge_of(&self, graph: &impl GraphRead, id: &str) -> Option<usize> {
         self.edge_ids
-            .get(id, |p| edge_key(graph, self.edges[p].0 as usize))
+            .get(id, |p| edge_key(graph, self.graph_position(p) as usize))
     }
 
     /// How many payload entries name an id the graph does not have (or an unresolved edge). Cost: the entries of the payload.
@@ -670,7 +711,8 @@ impl ModelIndex {
     /// Approximate heap bytes of the index.
     pub fn heap_bytes(&self) -> usize {
         use std::mem::size_of;
-        self.edges.capacity() * size_of::<(u32, u32, u32)>()
+        self.ends.capacity() * size_of::<(u32, u32)>()
+            + self.graph_pos.as_ref().map_or(0, |p| p.capacity() * 4)
             + self.out.heap_bytes()
             + self.incoming.heap_bytes()
             + self.unresolved.capacity() * 4
@@ -741,7 +783,11 @@ impl ModelIndex {
             "sizes",
             self.nodes == other.nodes && self.graph_edges == other.graph_edges,
         )?;
-        same("edges", self.edges == other.edges)?;
+        same(
+            "edges",
+            self.ends == other.ends
+                && (0..self.ends.len()).all(|p| self.graph_position(p) == other.graph_position(p)),
+        )?;
         same("unresolved", self.unresolved == other.unresolved)?;
         same(
             "repeated id",
@@ -867,9 +913,11 @@ impl ModelIndex {
                 return Err("the edges left are not the old ones in order");
             }
             // Resolved edges that stay, renumbered in order.
-            let mut edge_map = vec![GONE; self.edges.len()];
-            let mut kept = Vec::with_capacity(self.edges.len());
-            for (p, &(g, s, t)) in self.edges.iter().enumerate() {
+            let mut edge_map = vec![GONE; self.ends.len()];
+            let mut kept = Vec::with_capacity(self.ends.len());
+            let mut kept_pos = Vec::with_capacity(self.ends.len());
+            for (p, &(s, t)) in self.ends.iter().enumerate() {
+                let g = self.graph_position(p);
                 let g2 = graph_edge_map[g as usize];
                 if g2 == GONE {
                     continue;
@@ -879,10 +927,12 @@ impl ModelIndex {
                     return Err("an edge stays whose end goes");
                 }
                 edge_map[p] = kept.len() as u32;
-                kept.push((g2, s2, t2));
+                kept.push((s2, t2));
+                kept_pos.push(g2);
             }
             renumber = Some((std::mem::take(&mut self.edge_ids), edge_map, kept.len()));
-            self.edges = kept;
+            self.ends = kept;
+            self.graph_pos = Some(kept_pos);
             self.unresolved = self
                 .unresolved
                 .iter()
@@ -979,20 +1029,20 @@ impl ModelIndex {
         }
 
         // 4. Added edges, and the edge table.
-        let edges_before = self.edges.len();
+        let edges_before = self.ends.len();
         for (k, edge) in fresh_edges.iter().enumerate() {
             let g = kept_graph_edges + k;
             if *edge_key(new, g) != *edge.id {
                 return Err("an added edge is not where the patch puts it");
             }
             match self.resolve(new, g) {
-                Some((s, t)) => self.edges.push((g as u32, s, t)),
+                Some((s, t)) => self.push_edge(g as u32, s, t),
                 None => self.unresolved.push(g as u32),
             }
         }
         let table = {
-            let edges = &self.edges;
-            let id_of = |p: usize| edge_key(new, edges[p].0 as usize);
+            let (edges, this) = (&self.ends, &*self);
+            let id_of = |p: usize| edge_key(new, this.graph_position(p) as usize);
             match renumber {
                 Some((table, edge_map, _)) => table.renumbered(
                     edges.len(),
@@ -1024,8 +1074,8 @@ impl ModelIndex {
         if compacted {
             self.fold_rows();
         } else {
-            for q in edges_before..self.edges.len() {
-                let (_, s, t) = self.edges[q];
+            for q in edges_before..self.ends.len() {
+                let (s, t) = self.ends[q];
                 self.out.edit(s).push(q as u32);
                 self.incoming.edit(t).push(q as u32);
             }
@@ -1039,15 +1089,15 @@ impl ModelIndex {
             let Some(q) = self.edge_of(new, &change.id) else {
                 return Err("a changed edge is not in the store");
             };
-            let g = self.edges[q].0 as usize;
+            let g = self.graph_position(q) as usize;
             let Some((s2, t2)) = self.resolve(new, g) else {
                 return Err("a changed edge is no longer resolved");
             };
-            let (_, s, t) = self.edges[q];
+            let (s, t) = self.ends[q];
             if (s, t) == (s2, t2) {
                 continue;
             }
-            self.edges[q] = (g as u32, s2, t2);
+            self.ends[q] = (s2, t2);
             let q = q as u32;
             if s != s2 {
                 let row = self.out.edit(s);
@@ -1077,7 +1127,7 @@ impl ModelIndex {
             self.fold_rows();
             compacted = true;
         }
-        if self.edges.len() + self.unresolved.len() != new.edge_count() {
+        if self.ends.len() + self.unresolved.len() != new.edge_count() {
             return Err("the edges of the index do not add up to the new graph's");
         }
         self.graph_edges = new.edge_count();
@@ -1181,15 +1231,11 @@ impl<'a, G: GraphRead> ModelStore<'a, G> {
     /// The edges of the store at the positions of the graph's edge list (ascending): an edge of the list that the store does
     /// not hold (an end is missing) is left out, and the edges the store holds keep their order, which is the list's.
     fn edge_seek(&self, positions: Vec<u32>, total: bool) -> EdgeSeek {
-        let held = &self.index.edges;
+        let index = &self.index;
         EdgeSeek {
             edges: positions
                 .into_iter()
-                .filter_map(|p| {
-                    held.binary_search_by_key(&p, |e| e.0)
-                        .ok()
-                        .map(|i| EdgeId(i as u32))
-                })
+                .filter_map(|p| index.place_of(p).map(|i| EdgeId(i as u32)))
                 .collect(),
             total,
         }
@@ -1205,7 +1251,7 @@ impl<G: arqlet_model::read::GraphRead> ModelStore<'_, G> {
     /// The id of an edge of the graph.
     pub fn edge_id(&self, edge: EdgeId) -> std::borrow::Cow<'_, str> {
         self.graph
-            .edge_id_str(self.index.edges[edge.0 as usize].0 as usize)
+            .edge_id_str(self.index.graph_position(edge.0 as usize) as usize)
     }
 }
 
@@ -1256,24 +1302,24 @@ impl<G: arqlet_model::read::GraphRead> GraphStore for ModelStore<'_, G> {
     }
 
     fn edge_count(&self) -> usize {
-        self.index.edges.len()
+        self.index.ends.len()
     }
 
     fn edge_type(&self, edge: EdgeId) -> std::borrow::Cow<'_, str> {
         self.graph
-            .edge_kind_str(self.index.edges[edge.0 as usize].0 as usize)
+            .edge_kind_str(self.index.graph_position(edge.0 as usize) as usize)
     }
 
     fn edge_property(&self, edge: EdgeId, key: &str) -> Value {
         let e = self
             .graph
-            .edge(self.index.edges[edge.0 as usize].0 as usize);
+            .edge(self.index.graph_position(edge.0 as usize) as usize);
         match key {
             "id" => Value::String(e.id.clone()),
             "kind" => Value::String(e.kind.clone()),
             "weight" => Value::Int(e.count() as i64),
             _ => self.payload.edge_property_at(
-                self.index.edges[edge.0 as usize].0 as usize,
+                self.index.graph_position(edge.0 as usize) as usize,
                 &e.id,
                 key,
             ),
@@ -1334,7 +1380,7 @@ impl<G: arqlet_model::read::GraphRead> GraphStore for ModelStore<'_, G> {
     }
 
     fn edge_ends(&self, edge: EdgeId) -> Option<(NodeId, NodeId)> {
-        let (_, source, target) = *self.index.edges.get(edge.0 as usize)?;
+        let (source, target) = *self.index.ends.get(edge.0 as usize)?;
         Some((NodeId(source), NodeId(target)))
     }
 
@@ -1476,14 +1522,14 @@ impl<G: arqlet_model::read::GraphRead> GraphStore for ModelStore<'_, G> {
         };
         Some(arqlet_query::EdgeRow {
             ids,
-            ends: &self.index.edges,
+            ends: &self.index.ends,
             outgoing,
         })
     }
 
     fn edges_into(&self, node: NodeId, direction: Direction, out: &mut Vec<EdgeRef>) {
         let at = |e: u32, outgoing: bool| {
-            let (_, source, target) = self.index.edges[e as usize];
+            let (source, target) = self.index.ends[e as usize];
             EdgeRef {
                 edge: EdgeId(e),
                 other: NodeId(if outgoing { target } else { source }),
