@@ -3934,6 +3934,13 @@ pub struct LayoutOptions {
     /// set grows; `pins` stay the host's). Omitted when empty, so default output does not change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub focus_set: Vec<String>,
+    /// Provisional (#919): on an import, the host's order of the nodes, best first. The view keeps the first `limit` ids of the
+    /// list that are nodes of the graph (a repeated id counts once; an id that is no node is refused); the nodes the list does
+    /// not name follow in the engine's order when the list is shorter than the limit. A request input only: never written to a
+    /// snapshot. Empty (the default): the engine's order.
+    #[serde(default, skip_serializing)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub import_order: Vec<String>,
     /// Provisional (#843), derived from `focus_set` by the runtime and kept apart from `pins`: the places of the set's members.
     /// The layout reads them as pins where the host has not pinned the member (a host pin wins); clearing or shrinking the set
     /// removes them, and `pins` stay as the host wrote them. Omitted when empty.
@@ -4393,6 +4400,7 @@ impl Default for LayoutOptions {
             placement_search: 0,
             pins: BTreeMap::new(),
             focus_set: Vec::new(),
+            import_order: Vec::new(),
             focus_places: BTreeMap::new(),
             focus_block: false,
             order_hints: BTreeMap::new(),

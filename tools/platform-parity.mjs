@@ -552,7 +552,11 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
   requests.push(['focus set import', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet}}],
     ['focus set grown with carry', {op: 'configure', snapshot: first.snapshot, expectedRevision: first.snapshot.revision, expectedLayoutVersion: first.snapshot.layoutVersion, options: {focusSet: [...focusSet, 'n20']}, start: {carry: {tolerance: 0}}}],
     ['focus set unknown id refused', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: ['n1', 'nope']}}],
-    ['focus set empty is no focus', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: []}}]);
+    ['focus set empty is no focus', {op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet: []}}],
+    // #919: a bounded import in the host's order (`options.importOrder`), and an id that is no node.
+    ['import order bounded', {op: 'import', graph: {nodes, edges}, limit: 6, options: {importOrder: ['n20', 'n3', 'n11', 'n7', 'n3', 'n0']}}],
+    ['import order short list filled', {op: 'import', graph: {nodes, edges}, limit: 6, options: {importOrder: ['n20', 'n11']}}],
+    ['import order unknown id refused', {op: 'import', graph: {nodes, edges}, limit: 6, options: {importOrder: ['n20', 'nope']}}]);
   // #855: the set as one block of the single-pass placement (`focusBlock`), on this graph and on one with bus lines.
   const block = nativeCall({op: 'import', graph: {nodes, edges}, limit: 100, options: {focusSet, focusBlock: true}});
   if (!block.ok) { console.error(`focus block import: ${block.error}`); process.exit(1); }
