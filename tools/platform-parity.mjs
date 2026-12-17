@@ -2642,5 +2642,34 @@ let graphFileDiffer = 0;
     again.close();
   }
 }
+// A source opened from a binary snapshot record (#905, provisional): with lenses, the answers of its views are the bytes of those of a
+// source opened from the graph, in WASM and, with --node, in the native Node module; a lean record is refused in both.
+let recordSourceDiffer = 0;
+{
+  const base = graph('examples/fixtures/small.json');
+  const lenses = {by: {groups: Object.fromEntries(base.nodes.map((n, i) => [n.id, [`g${i % 3}`]]))}};
+  const writer = run.openSession();
+  writer.run({op: 'import', graph: base, limit: 400, scene: false});
+  const file = writer.runFramed({op: 'export', format: 'binary'}).bytes;
+  const lean = writer.runFramed({op: 'export', format: 'binary', omitSource: true}).bytes;
+  writer.close();
+  const script = async (source, sync) => {
+    const wait = value => sync ? value : Promise.resolve(value);
+    const view = await wait(source.openView({lens: 'by'}));
+    const out = [source.info, view.opened, await wait(view.overview({options: {communities: 0}})), (await wait(source.openView({limit: 100}))).opened];
+    await wait(source.close());
+    return JSON.stringify(out);
+  };
+  const expected = await script(run.openSource(base, {lenses}), true);
+  let verdict = '';
+  if (await script(run.openSource(null, {lenses, record: file}), true) !== expected) verdict += ' (WASM: the record source answers differently)';
+  try { run.openSource(null, {record: lean}); verdict += ' (WASM: a lean record was not refused)'; } catch (error) { if (!/sourceDigest/.test(error.message)) verdict += ` (WASM: refusal does not name sourceDigest: ${error.message})`; }
+  if (node) {
+    if (await script(await node.openSource(null, {lenses, record: file}), false) !== expected) verdict += ' (native Node module: the record source answers differently)';
+    try { await node.openSource(null, {record: lean}); verdict += ' (native Node module: a lean record was not refused)'; } catch (error) { if (!/sourceDigest/.test(error.message)) verdict += ` (native Node module: refusal does not name sourceDigest: ${error.message})`; }
+  }
+  if (verdict) { recordSourceDiffer++; console.error(`source from a record:${verdict}`); }
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} source from a binary record`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer ? 1 : 0);

@@ -102,8 +102,26 @@ export async function createEngine(bytes,{onPublish}={}) {
   // Provisional (ADR 0033 step 2, #366): one source and its views in this module. The source holds the graph, its read
   // structures and the content once; each view holds only its own drawing. Synchronous, on the calling thread.
   if(api.lw_source_open){
-    run.openSource=(graph,{id:sourceId,sharedStaging,lenses,lensSet}={})=>{
-      const opened=exchange({...(graph===undefined||graph===null?{}:{graph}),...(sourceId===undefined?{}:{id:sourceId}),...(sharedStaging===false?{sharedStaging}:{}),...(lenses?{lenses}:{}),...(lensSet?{lensSet}:{})},(ptr,len)=>api.lw_source_open(ptr,len));
+    // Provisional (#905): `record` (the bytes of a binary snapshot record, with `graph` null) opens the source on the record's source graph.
+    const openFromRecord=(input,bytes)=>{
+      if(!api.lw_source_open_framed) throw Error('This engine cannot open a source from a record');
+      const json=new TextEncoder().encode(JSON.stringify({...input,bytes:true}));
+      const at=Math.ceil((4+json.length)/8)*8,total=at+bytes.length;
+      const ptr=api.lw_alloc(total);
+      let out=0,len=0;
+      try {
+        const view=new Uint8Array(api.memory.buffer,ptr,total);
+        new DataView(api.memory.buffer,ptr,4).setUint32(0,json.length,true);
+        view.set(json,4);
+        view.set(bytes,at);
+        const result=api.lw_source_open_framed(ptr,total);
+        out=Number(result & 0xffffffffn);len=Number(result >> 32n);
+        return JSON.parse(decoder.decode(new Uint8Array(api.memory.buffer,out,len)));
+      } finally {api.lw_free(ptr,total);if(out)api.lw_free(out,len);}
+    };
+    run.openSource=(graph,{id:sourceId,sharedStaging,lenses,lensSet,record}={})=>{
+      const request={...(graph===undefined||graph===null?{}:{graph}),...(sourceId===undefined?{}:{id:sourceId}),...(sharedStaging===false?{sharedStaging}:{}),...(lenses?{lenses}:{}),...(lensSet?{lensSet}:{})};
+      const opened=record?openFromRecord(request,record):exchange(request,(ptr,len)=>api.lw_source_open(ptr,len));
       if(!opened.ok) throw Error(opened.error);
       const {source:id,views:restored,...info}=opened;
       const makeView=(viewId,state)=>{

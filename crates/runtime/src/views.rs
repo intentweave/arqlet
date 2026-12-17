@@ -343,6 +343,17 @@ impl Source {
     /// Opens a source on a graph: a request `{"graph": {...}}` (the graph as `import` takes it). Answers the source and
     /// what it holds (`{ok, sourceRevision: 1, nodes, edges}`).
     pub fn open(request: &str) -> Result<(Source, Value), String> {
+        Self::open_with(request, None)
+    }
+
+    /// Provisional (#905): opens a source on the source graph of a binary snapshot record (`bytes`, as `{"op": "load", "bytes": true}`
+    /// reads it) instead of a graph in the request (`{"id"?, "lenses"?, ...}`). A record made lean, or a compact or partial one, has
+    /// no whole source graph and is refused by name. The source holds that graph alone: the record's drawing and content are not taken.
+    pub fn open_record(request: &str, bytes: &[u8]) -> Result<(Source, Value), String> {
+        Self::open_with(request, Some(bytes))
+    }
+
+    fn open_with(request: &str, record: Option<&[u8]>) -> Result<(Source, Value), String> {
         #[derive(serde::Deserialize)]
         struct Open<'a> {
             #[serde(borrow)]
@@ -357,7 +368,12 @@ impl Source {
             origin: Option<String>,
         }
         let open: Open = serde_json::from_str(request).map_err(|e| e.to_string())?;
-        let graph = open.graph.ok_or("openSource needs `graph`")?;
+        if record.is_some() && open.graph.is_some() {
+            return Err("openSource takes `graph` or a record (`bytes`), not both".into());
+        }
+        if record.is_none() && open.graph.is_none() {
+            return Err("openSource needs `graph`".into());
+        }
         if open.id.as_ref().is_some_and(|id| id.is_empty()) {
             return Err("openSource `id` must not be empty".into());
         }
@@ -365,11 +381,38 @@ impl Source {
         let mode = owner.run(&json!({"op": "layoutMode", "mode": "onDemand"}).to_string());
         debug_assert!(mode.contains("\"ok\":true"));
         // The graph is read into its type in one pass by the session (not through a value of the whole request).
-        let import = format!(
-            "{{\"op\":\"import\",\"limit\":1,\"layout\":\"defer\",\"scene\":false,\"graph\":{}}}",
-            graph.get()
-        );
-        let answer: Value = serde_json::from_str(&owner.run(&import)).map_err(|e| e.to_string())?;
+        let answer: Value = match (record, open.graph) {
+            (Some(bytes), _) => {
+                let mut loader = EngineSession::new();
+                let (loaded, _) = loader.run_framed(
+                    &json!({"op": "load", "bytes": true, "scene": false}).to_string(),
+                    bytes,
+                );
+                let loaded: Value = serde_json::from_str(&loaded).map_err(|e| e.to_string())?;
+                if loaded["ok"].as_bool() != Some(true) {
+                    let error = loaded["error"].as_str().unwrap_or("The record was refused");
+                    return Err(match loaded["reason"].as_str() {
+                        Some(reason) => format!("{error}: {reason}"),
+                        None => error.to_string(),
+                    });
+                }
+                let shared = loader.snapshot_source_graph()?;
+                // The loader goes first, so that the graph is taken over when nothing else holds it.
+                drop(loader);
+                let graph = Arc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone());
+                let import =
+                    r#"{"op":"import","bytes":true,"limit":1,"layout":"defer","scene":false}"#;
+                serde_json::from_str(&owner.run_import_of(import, graph))
+                    .map_err(|e| e.to_string())?
+            }
+            (None, graph) => {
+                let import = format!(
+                    "{{\"op\":\"import\",\"limit\":1,\"layout\":\"defer\",\"scene\":false,\"graph\":{}}}",
+                    graph.expect("checked above").get()
+                );
+                serde_json::from_str(&owner.run(&import)).map_err(|e| e.to_string())?
+            }
+        };
         if answer["ok"].as_bool() != Some(true) {
             return Err(answer["error"]
                 .as_str()

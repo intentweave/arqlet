@@ -158,7 +158,24 @@ impl SharedViewStore {
                 return answer;
             }
         }
-        let opened = guarded(|| Source::open(request));
+        self.open_source_with(request, None)
+    }
+
+    /// Provisional (#905): opens a source on the source graph of a binary snapshot record (`bytes`) instead of a graph in the
+    /// request (`{"id"?, "lenses"?}`), so that a host that has the record never sends the graph. Answers as `open_source` does; a
+    /// lean, compact or partial record is refused by name.
+    pub fn open_source_record(&self, request: &str, bytes: &[u8]) -> String {
+        if request.contains("\"lensSet\"") {
+            return json!({"ok": false, "error": "openSource takes a record (`bytes`) or a `lensSet`, not both"}).to_string();
+        }
+        self.open_source_with(request, Some(bytes))
+    }
+
+    fn open_source_with(&self, request: &str, record: Option<&[u8]>) -> String {
+        let opened = guarded(|| match record {
+            Some(bytes) => Source::open_record(request, bytes),
+            None => Source::open(request),
+        });
         let (source, answer) = match opened {
             None => return failed("source"),
             Some(Err(error)) => return json!({"ok": false, "error": error}).to_string(),

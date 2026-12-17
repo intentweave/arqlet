@@ -371,6 +371,17 @@ impl NativeEngine {
         })
     }
 
+    /// Provisional (#905): `openSource` on the source graph of a binary snapshot record: `request` is `{"bytes": true, "id"?, "lenses"?}`
+    /// and `bytes` the record (read in the pool's thread without a copy; the host must not modify it until the promise settles).
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn open_source_record(&self, request: String, bytes: Buffer) -> AsyncTask<RecordTask> {
+        AsyncTask::new(RecordTask {
+            views: Arc::clone(&self.views),
+            request,
+            bytes,
+        })
+    }
+
     /// Provisional (#366): a write to source `id` (`patch`, `payload`, `change`, `diff`): publishes the next source revision.
     #[napi(ts_return_type = "Promise<string>")]
     pub fn source_run(&self, id: u32, request: String) -> AsyncTask<ViewTask> {
@@ -697,6 +708,28 @@ pub enum ViewCall {
     OpenView(u64),
     ViewRun(u64),
     CacheRun(u64),
+}
+
+/// `openSource` on a record, on the thread pool (provisional, #905).
+pub struct RecordTask {
+    views: Arc<SharedViewStore>,
+    request: String,
+    bytes: Buffer,
+}
+
+impl Task for RecordTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<String> {
+        Ok(guarded(|| {
+            self.views.open_source_record(&self.request, &self.bytes)
+        }))
+    }
+
+    fn resolve(&mut self, _env: Env, output: String) -> napi::Result<String> {
+        Ok(fit(output))
+    }
 }
 
 /// A call on the sources and views of the engine, on the thread pool (provisional, #366).

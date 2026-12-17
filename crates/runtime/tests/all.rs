@@ -241,10 +241,10 @@ mod overview_cut;
 mod overview_digest;
 #[path = "overview_fill.rs"]
 mod overview_fill;
-#[path = "overview_history.rs"]
-mod overview_history;
 #[path = "overview_from_record.rs"]
 mod overview_from_record;
+#[path = "overview_history.rs"]
+mod overview_history;
 #[path = "overview_index.rs"]
 mod overview_index;
 #[path = "overview_index_carry.rs"]
@@ -377,6 +377,8 @@ mod single_pass;
 mod single_pass_reversed;
 #[path = "source_delivery.rs"]
 mod source_delivery;
+#[path = "source_from_record.rs"]
+mod source_from_record;
 #[path = "source_reads.rs"]
 mod source_reads;
 #[path = "sparse_repair_grid.rs"]
