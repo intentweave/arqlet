@@ -152,6 +152,9 @@ pub struct EngineSession {
     /// Provisional (#778): what is at a node of the chunked source of an unbounded session while it holds tombstones, made by the
     /// first removal of a stretch of writes and kept up by each write after it; dropped when the chunks are made flat or compact.
     chunk_adj: Option<crate::patch::bounded::Adjacency>,
+    /// Provisional (#886): set by the first `changesSince` with `marks`. Only from then on does a write that removes nodes find what the
+    /// removal takes along (one pass over the graph); before it the write costs what it did, and a marks range with such a write is refused.
+    marks_armed: std::sync::atomic::AtomicBool,
     /// Provisional (#304): the ids of the source graph as hash tables, for the count of content that names ids the graph lacks;
     /// made for one graph (not kept alive by it), made again when the source graph is another.
     graph_ids: Option<crate::content::GraphIds>,
@@ -691,6 +694,45 @@ impl EngineSession {
     /// Provisional (#366): the change groups after `sequence` (`changesSince`'s answer).
     pub(crate) fn changes_since(&self, sequence: u64) -> Value {
         self.log.since(sequence)
+    }
+
+    /// Provisional (#886): `changesSince` with `marks: true`.
+    pub(crate) fn marks_since(&self, sequence: u64) -> Value {
+        self.marks_armed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.log.marks_since(sequence)
+    }
+
+    /// Provisional (#886): what removing nodes takes along, against the graph before the write.
+    fn removal_cascade(&self, patch: &Value) -> crate::change_marks::Cascade {
+        use crate::change_marks::Unknown;
+        let armed = self.marks_armed.load(std::sync::atomic::Ordering::Relaxed);
+        let graph = match self.snapshot.as_ref() {
+            _ if !armed => Err(Unknown::NotArmed),
+            Some(s) if s.compact_whole.is_none() => Ok(s.whole_ref()),
+            _ => Err(Unknown::NoGraph),
+        };
+        crate::change_marks::Cascade::of(patch, graph)
+    }
+
+    /// Provisional (#886): the ids whose properties a `clear` or `dropKeys` of `payload` takes, found before it is applied. Empty
+    /// for a payload without them; unknown before marks were asked for. (`loaded` and `evict` are not data changes: nothing.)
+    fn payload_cascade(&self, payload: &Value) -> crate::change_marks::Cascade {
+        use crate::change_marks::{Cascade, Unknown};
+        let takes = payload.get("clear").and_then(Value::as_bool) == Some(true)
+            || payload.get("dropKeys").is_some_and(|k| !k.is_null());
+        if !takes {
+            return Cascade::default();
+        }
+        if !self.marks_armed.load(std::sync::atomic::Ordering::Relaxed) {
+            return Cascade::unknown(Unknown::NotArmed);
+        }
+        let (content_nodes, content_edges) = self.content.taken_by(payload);
+        Cascade {
+            content_nodes,
+            content_edges,
+            ..Default::default()
+        }
     }
 
     /// Provisional (#366): the whole graph a view's drawing is of is now `graph`, a graph that differs from the one it held only
@@ -3642,19 +3684,24 @@ impl EngineSession {
             }
             // Provisional (ADR 0023, R1): set, unset or clear properties of nodes and edges, as one change.
             Some("payload") => {
+                let cascade = self.payload_cascade(v);
                 let (mut answer, log) = self.payload_apply(v)?;
                 if log {
-                    answer["sequence"] =
-                        json!(self.log.push(json!({"payload": payload_part(v)}))?);
+                    answer["sequence"] = json!(self
+                        .log
+                        .push_with(json!({"payload": payload_part(v)}), cascade)?);
                 }
                 Ok(answer)
             }
             Some("batch") => self.batch_op(v, with_scene),
             Some("build") => self.build_op(v, with_scene),
             Some("patch") => {
+                let cascade = self.removal_cascade(&v["patch"]);
                 let mut answer = self.edit(v, with_scene)?;
                 self.structure_changed(&v["patch"]);
-                answer["sequence"] = json!(self.log.push(json!({"patch": v["patch"].clone()}))?);
+                answer["sequence"] = json!(self
+                    .log
+                    .push_with(json!({"patch": v["patch"].clone()}), cascade)?);
                 Ok(answer)
             }
             // Provisional (ADR 0023, R2): structure and content changed together, as one group: all of it or nothing.
@@ -3673,6 +3720,10 @@ impl EngineSession {
             Some("rowsToChange") => self.rows_answer("rowsToChange", v),
             Some("changesSince") => {
                 let since = v["sequence"].as_u64().ok_or("Missing sequence")?;
+                // Provisional (#886): `marks: true` answers what changed since, by id, instead of the groups.
+                if v["marks"].as_bool() == Some(true) {
+                    return Ok(self.marks_since(since));
+                }
                 Ok(self.log.since(since))
             }
             // Provisional (ADR 0023, R7): what the session holds, part by part, and giving parts back.
@@ -5313,9 +5364,10 @@ impl EngineSession {
             };
             let revision = self.content.revision;
             let tracking = self.content.loaded.is_some();
+            let cascade = self.payload_cascade(&change);
             self.content.apply(&change, None, None)?;
             if self.content.revision != revision || tracking {
-                self.log.push(json!({"payload": change}))?;
+                self.log.push_with(json!({"payload": change}), cascade)?;
             }
         }
         if parts.contains(&"changeLog") {
@@ -5942,6 +5994,17 @@ impl EngineSession {
             return Err("A change needs a patch, a payload or both".into());
         }
         let defer = self.wants_defer(v)?;
+        let mut cascade = if has_patch {
+            self.removal_cascade(&v["patch"])
+        } else {
+            Default::default()
+        };
+        if has_payload {
+            let taken = self.payload_cascade(&v["payload"]);
+            cascade.unknown = cascade.unknown.or(taken.unknown);
+            cascade.content_nodes = taken.content_nodes;
+            cascade.content_edges = taken.content_edges;
+        }
         if has_patch {
             self.release_structure_unless_patchable(true);
         }
@@ -6044,7 +6107,7 @@ impl EngineSession {
                 if has_payload {
                     group["payload"] = payload_part(&v["payload"]);
                 }
-                answer["sequence"] = json!(self.log.push(group)?);
+                answer["sequence"] = json!(self.log.push_with(group, cascade)?);
                 Ok(answer)
             }
             Err(error) => {

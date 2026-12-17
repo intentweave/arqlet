@@ -28,6 +28,8 @@ mod cancel_overhead_bench;
 mod carry_bus;
 #[path = "change_log.rs"]
 mod change_log;
+#[path = "change_marks.rs"]
+mod change_marks;
 #[path = "channels_by_demand.rs"]
 mod channels_by_demand;
 #[path = "circle_containers.rs"]
