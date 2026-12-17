@@ -47,24 +47,58 @@ pub const SNAPSHOT_VERSION: u64 = 1;
 /// the value, and the parse is dropped with the request).
 #[derive(Debug)]
 pub struct LensDef {
+    /// The canonical text of the definition without its `parents` (all of it for a definition without).
     text: Box<str>,
+    /// Provisional (#908): the parent rows of the definition, as typed rows sorted by id (not as JSON: a `parentsDelta` changes them
+    /// by a merge, and no value of all of them is made).
+    rows: Option<Box<arqlet_model::LensParents>>,
     key: String,
 }
 
 impl LensDef {
     /// The definition in its canonical form.
     pub fn new(definition: &Value) -> Self {
-        // Parent rows (#908) sorted by id, so one hierarchy has one text and one key (a refusal is `check_lens`'s).
-        let text = if definition.get("parents").is_some_and(|p| !p.is_null()) {
-            let mut sorted = definition.clone();
-            let _ = crate::lens_parents::normalize(&mut sorted);
-            canonical(&sorted).to_string()
-        } else {
-            canonical(definition).to_string()
-        };
-        let key = format!("{:016x}", arqlet_model::ids::hash_id(&text));
+        // Parent rows (#908) are kept apart as typed rows, sorted by id, so one hierarchy has one text and one key (a refusal is
+        // `check_lens`'s; a definition whose rows are not rows is kept whole).
+        let rows = definition
+            .get("parents")
+            .filter(|p| !p.is_null())
+            .and_then(|p| serde_json::from_value::<arqlet_model::LensParents>(p.clone()).ok())
+            .and_then(crate::lens_parents::normalized);
+        match rows {
+            Some(rows) => {
+                let rest: serde_json::Map<String, Value> = definition
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _)| k.as_str() != "parents")
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                Self::with_rows(canonical(&Value::Object(rest)).to_string().into(), rows)
+            }
+            None => {
+                let text = canonical(definition).to_string();
+                let key = format!("{:016x}", arqlet_model::ids::hash_id(&text));
+                LensDef {
+                    text: text.into_boxed_str(),
+                    rows: None,
+                    key,
+                }
+            }
+        }
+    }
+
+    /// A definition of `text` (without `parents`) and these rows, which must be sorted and without a node row of no parent.
+    fn with_rows(text: Box<str>, rows: arqlet_model::LensParents) -> Self {
+        // O(rows): the key is a hash of the rows' text (a delta does not change the cost of the key).
+        let rows_text = serde_json::to_string(&rows).unwrap_or_default();
+        let key = format!(
+            "{:016x}",
+            arqlet_model::ids::hash_id(&format!("{text}\u{1}{rows_text}"))
+        );
         LensDef {
-            text: text.into_boxed_str(),
+            text,
+            rows: Some(Box::new(rows)),
             key,
         }
     }
@@ -74,16 +108,63 @@ impl LensDef {
         &self.key
     }
 
-    /// The definition as a value (a parse of the kept text).
+    /// The definition as a value (a parse of the kept text, and the rows as a value).
     pub fn to_value(&self) -> Value {
+        let mut parsed = self.rest_value();
+        if let (Some(rows), Value::Object(map)) = (&self.rows, &mut parsed) {
+            map.insert(
+                "parents".into(),
+                serde_json::to_value(rows).unwrap_or(Value::Null),
+            );
+        }
+        parsed
+    }
+
+    /// The definition without its parent rows as a value.
+    pub(crate) fn rest_value(&self) -> Value {
         let parsed = serde_json::from_str(&self.text);
         debug_assert!(parsed.is_ok(), "a lens definition's own text must parse");
         parsed.unwrap_or(Value::Null)
     }
 
+    /// The parent rows, when the definition has them.
+    pub(crate) fn rows(&self) -> Option<&arqlet_model::LensParents> {
+        self.rows.as_deref()
+    }
+
+    /// Provisional (#909): this definition with its parent rows changed by `delta`: a merge of the sorted rows with the sorted rows of the
+    /// delta (no value of the rows is made). The rest of the definition is as it was. Not checked (the caller checks the result).
+    pub(crate) fn with_parents_delta(
+        &self,
+        name: &str,
+        delta: &arqlet_model::LensParentsDelta,
+    ) -> Result<LensDef, String> {
+        let old = self.rows().ok_or_else(|| {
+            format!("The lens {name} has no parents: a parentsDelta changes a lens defined by parent rows")
+        })?;
+        let rows = crate::lens_parents::merged(old, delta)?;
+        Ok(Self::with_rows(self.text.clone(), rows))
+    }
+
     /// The heap the definition holds.
     pub fn heap_bytes(&self) -> usize {
-        self.text.len() + self.key.capacity()
+        self.text.len()
+            + self.key.capacity()
+            + self.rows.as_ref().map_or(0, |r| {
+                r.nodes.capacity() * std::mem::size_of::<(String, Option<String>)>()
+                    + r.nodes
+                        .iter()
+                        .map(|(a, b)| a.capacity() + b.as_ref().map_or(0, String::capacity))
+                        .sum::<usize>()
+                    + r.containers.capacity()
+                        * std::mem::size_of::<(String, Option<String>, String)>()
+                    + r.containers
+                        .iter()
+                        .map(|(a, b, c)| {
+                            a.capacity() + b.as_ref().map_or(0, String::capacity) + c.capacity()
+                        })
+                        .sum::<usize>()
+            })
     }
 }
 
@@ -173,6 +254,9 @@ impl Source {
 
     /// The key of a lens definition: the content address of its canonical form.
     pub fn lens_key(definition: &Value) -> String {
+        if definition.get("parents").is_some_and(|p| !p.is_null()) {
+            return LensDef::new(definition).key().to_string();
+        }
         view_key(definition)
     }
 
@@ -204,23 +288,38 @@ impl Source {
             .as_object()
             .ok_or("`lenses` must map a name to a lens")?;
         // Provisional (#909): an entry `{parentsDelta}` is the registered lens with its parent rows changed.
+        let whole = self.graph();
         let mut ready: Vec<(&String, Option<Arc<LensDef>>)> = Vec::new();
         for (name, definition) in map {
             if definition.is_null() {
                 ready.push((name, None));
                 continue;
             }
-            let changed;
-            let definition = match definition.get("parentsDelta") {
-                Some(delta) if definition.as_object().is_some_and(|m| m.len() == 1) => {
-                    let old = self.lenses.get(name).map(|d| d.to_value());
-                    changed = crate::lens_parents::apply_delta(name, old, delta)?;
-                    &changed
-                }
-                _ => definition,
-            };
+            if let (Some(delta), true) = (
+                definition.get("parentsDelta"),
+                definition.as_object().is_some_and(|m| m.len() == 1),
+            ) {
+                let delta: arqlet_model::LensParentsDelta = serde_json::from_value(delta.clone()).map_err(|e| {
+                    format!("The parentsDelta of lens {name} must be {{nodes?, removeNodes?, containers?, removeContainers?}}: {e}")
+                })?;
+                let old = self.lenses.get(name).ok_or_else(|| {
+                    format!("The lens {name} is not registered: a parentsDelta changes a registered lens")
+                })?;
+                let changed = old.with_parents_delta(name, &delta)?;
+                crate::lens_parents::check_delta(name, &changed, &delta, &whole)?;
+                ready.push((name, Some(Arc::new(changed))));
+                continue;
+            }
             crate::overview::check_lens(name, definition)?;
-            ready.push((name, Some(Arc::new(LensDef::new(definition)))));
+            let kept = LensDef::new(definition);
+            if let Some(rows) = kept.rows() {
+                crate::lens_parents::clash(
+                    name,
+                    rows.containers.iter().map(|c| c.0.as_str()),
+                    &whole,
+                )?;
+            }
+            ready.push((name, Some(Arc::new(kept))));
         }
         for (name, kept) in ready {
             match kept {
@@ -243,6 +342,7 @@ impl Source {
     ) -> Result<Value, String> {
         let map: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
             serde_json::from_str(given.get()).map_err(|_| "`lenses` must map a name to a lens")?;
+        let whole = self.graph();
         let mut ready: Vec<(String, Option<Arc<LensDef>>)> = Vec::new();
         for (name, text) in map {
             let definition: Value = serde_json::from_str(text.get()).map_err(|e| e.to_string())?;
@@ -252,6 +352,13 @@ impl Source {
             }
             let kept = LensDef::new(&definition);
             crate::overview::check_lens_owned(&name, definition)?;
+            if let Some(rows) = kept.rows() {
+                crate::lens_parents::clash(
+                    &name,
+                    rows.containers.iter().map(|c| c.0.as_str()),
+                    &whole,
+                )?;
+            }
             ready.push((name, Some(Arc::new(kept))));
         }
         for (name, kept) in ready {
@@ -331,7 +438,16 @@ impl View {
         let (definition, embedded) = match given {
             Some(given @ Value::Object(_)) => {
                 crate::overview::check_lens(name, given).map_err(failed)?;
-                (Arc::new(LensDef::new(given)), true)
+                let kept = LensDef::new(given);
+                if let Some(rows) = kept.rows() {
+                    crate::lens_parents::clash(
+                        name,
+                        rows.containers.iter().map(|c| c.0.as_str()),
+                        &source.graph(),
+                    )
+                    .map_err(failed)?;
+                }
+                (Arc::new(kept), true)
             }
             Some(Value::Bool(true)) => (Self::registered_lens(source, name)?, true),
             Some(_) => {

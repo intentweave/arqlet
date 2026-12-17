@@ -1166,6 +1166,9 @@ pub(crate) enum Grouped {
         tail: Vec<arqlet_model::Node>,
         /// The positions in `base.edges` of the resolved edges (`Hierarchy::edges`, in order).
         resolved: Vec<u32>,
+        /// Provisional (#908): for a lens of parent rows, the parent of each node of `base` and `tail` (an index into them, `u32::MAX`
+        /// for the top), which replaces the graph's `parentId` that `base` still has.
+        parents: Option<Vec<u32>>,
     },
 }
 
@@ -1176,6 +1179,46 @@ impl Grouped {
             Grouped::Shared { base, tail, .. } => (&base.nodes, tail),
         };
         head.iter().chain(tail.iter())
+    }
+
+    /// Provisional (#908): the parent of every node (of the graph's, then the groups') as this lens's rows give it: an index, `None`
+    /// at the top. `None` when the lens is not one of parent rows (the graph's `parentId` is then the hierarchy's).
+    fn lens_parents(&self) -> Option<Vec<Option<usize>>> {
+        match self {
+            Grouped::Shared {
+                parents: Some(p), ..
+            } => Some(
+                p.iter()
+                    .map(|&i| (i != u32::MAX).then_some(i as usize))
+                    .collect(),
+            ),
+            Grouped::Shared { .. } => None,
+            Grouped::Owned(g) => {
+                let at: std::collections::HashMap<&str, usize> = g
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (n.id.as_str(), i))
+                    .collect();
+                Some(
+                    g.nodes
+                        .iter()
+                        .map(|n| n.parent_id.as_deref().and_then(|p| at.get(p).copied()))
+                        .collect(),
+                )
+            }
+        }
+    }
+
+    /// The node `i` of the graph's nodes followed by the groups' and references'.
+    fn node(&self, i: usize) -> &arqlet_model::Node {
+        match self {
+            Grouped::Owned(g) => &g.nodes[i],
+            Grouped::Shared { base, tail, .. } => match i.checked_sub(base.nodes.len()) {
+                Some(j) => &tail[j],
+                None => &base.nodes[i],
+            },
+        }
     }
 
     fn edge_count(&self) -> usize {
@@ -1204,8 +1247,16 @@ impl Grouped {
     fn heap_bytes(&self) -> usize {
         match self {
             Grouped::Owned(g) => crate::memory::graph(g),
-            Grouped::Shared { tail, resolved, .. } => {
-                tail.capacity() * std::mem::size_of::<arqlet_model::Node>()
+            Grouped::Shared {
+                tail,
+                resolved,
+                parents,
+                ..
+            } => {
+                parents
+                    .as_ref()
+                    .map_or(0, |p| p.capacity() * std::mem::size_of::<u32>())
+                    + tail.capacity() * std::mem::size_of::<arqlet_model::Node>()
                     + tail
                         .iter()
                         .map(|n| {
@@ -1226,6 +1277,7 @@ impl Grouped {
         graph: Graph,
         h: &mut overview::Hierarchy,
         base: Option<&std::sync::Arc<Graph>>,
+        replaces_parents: bool,
     ) -> Grouped {
         let Some(base) = base else {
             return Grouped::Owned(graph);
@@ -1244,6 +1296,25 @@ impl Grouped {
             .into_iter()
             .map(|i| i as u32)
             .collect();
+        // The groups' parents are in `graph` (made detached from the base's `parentId`); the base's nodes keep the source's.
+        let parents = replaces_parents.then(|| {
+            let at: std::collections::HashMap<&str, u32> = graph
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.id.as_str(), i as u32))
+                .collect();
+            graph
+                .nodes
+                .iter()
+                .map(|n| {
+                    n.parent_id
+                        .as_deref()
+                        .and_then(|p| at.get(p).copied())
+                        .unwrap_or(u32::MAX)
+                })
+                .collect::<Vec<u32>>()
+        });
         let mut tail = graph.nodes;
         tail.drain(..n);
         tail.shrink_to_fit();
@@ -1251,6 +1322,7 @@ impl Grouped {
             base: base.clone(),
             tail: tail.into_vec(),
             resolved,
+            parents,
         }
     }
 }
@@ -1498,20 +1570,9 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
     } else {
         graph
     };
-    // Provisional (#908): a lens of parent rows replaces the graph's `parentId` (the source graph itself is not touched).
-    // The copy lives for this function only: the hierarchy is made on it and then shares the source's nodes (`Grouped::sharing`).
-    let source = graph;
-    let replaced;
-    let graph = if replaces_parents_of(v) {
-        let mut copy = (**graph).clone();
-        for node in &mut copy.nodes {
-            node.parent_id = None;
-        }
-        replaced = std::sync::Arc::new(copy);
-        &replaced
-    } else {
-        graph
-    };
+    // Provisional (#908): a lens of parent rows replaces the graph's `parentId` (the source graph is not touched, and no copy of
+    // it is made to clear it: the groups are made detached from it).
+    let replace = replaces_parents_of(v);
     // Groups the data gives (node id → path of group names), as containers of kind `group`, the same as an import's
     // `groups`; communities then divide what is still large.
     let given_groups: BTreeMap<String, arqlet_model::GroupPaths> = match v["options"].get("groups") {
@@ -1573,7 +1634,12 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
     let t_groups = arqlet_model::clock::now();
     let expanded = arqlet_layout::with_bus_nodes(graph);
     let given = expanded.as_ref().unwrap_or(graph).nodes.len();
-    let (with_groups, _) = arqlet_layout::communities::with_group_references(
+    let make_groups = if replace {
+        arqlet_layout::communities::with_detached_group_references
+    } else {
+        arqlet_layout::communities::with_group_references
+    };
+    let (with_groups, _) = make_groups(
         expanded.as_ref().unwrap_or(graph),
         &groups,
         &others,
@@ -1588,7 +1654,12 @@ fn build_base(graph: &std::sync::Arc<Graph>, v: &Value) -> Result<Base, String> 
     arqlet_model::clock::mark("hierBase", t_base);
     let t_share = arqlet_model::clock::now();
     // Attributed edges are the groups' own (their ends moved onto references): the graph's edge list is not shared then.
-    let grouped = Grouped::sharing(with_groups, &mut h, Some(source).filter(|_| !attribute));
+    let grouped = Grouped::sharing(
+        with_groups,
+        &mut h,
+        Some(graph).filter(|_| !attribute),
+        replace,
+    );
     arqlet_model::clock::mark("hierShare", t_share);
     Ok(Base {
         grouped: std::sync::Arc::new(grouped),
@@ -1734,7 +1805,14 @@ fn lay_out(
         ));
     }
     // Provisional (#296): computed on the hierarchy before a budget wraps and cuts it.
-    let colored = color::of(v, h, source)?;
+    let lens_parents = replaces_parents_of(v)
+        .then(|| graph.lens_parents())
+        .flatten();
+    let lens = lens_parents.as_deref().map(|parents| naming::LensTree {
+        parents,
+        grouped: graph,
+    });
+    let colored = color::of(v, h, source, lens.as_ref())?;
     let uncut = h;
     let h = match cutting.as_ref().and_then(|c| c.wrapped(h)) {
         Some(w) => {
@@ -2015,6 +2093,7 @@ fn lay_out(
                 &labels,
                 naming::rule_of(v)?.as_ref(),
                 source,
+                lens.as_ref(),
                 &naming::hubs(v)?,
             ))
             .collect(),

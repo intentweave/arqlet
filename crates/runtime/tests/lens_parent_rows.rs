@@ -374,6 +374,113 @@ fn rows_replace_the_graphs_parent_id_in_their_lens_only() {
 }
 
 #[test]
+fn the_rules_that_read_the_hierarchy_read_the_lens_hierarchy_not_the_graphs_parent_id() {
+    let lens = json!({"parents": rows(parent_of)});
+    for options in [
+        json!({"communities": 0, "colorBy": "depth:1"}),
+        json!({"communities": 0, "colorBy": "depth:0"}),
+        json!({"communities": 0, "naming": "parent", "purity": true}),
+        json!({"communities": 0, "naming": "property:parentId", "purity": true}),
+        json!({"communities": 0, "naming": "parent", "colorBy": "kind"}),
+    ] {
+        let ask = |graph: Value| {
+            OverviewSession::default().run(
+                &json!({"op": "overview", "options": options, "graph": graph, "lens": "l", "lenses": {"l": lens.clone()}}),
+                1,
+            )
+        };
+        let want = ask(graph());
+        assert_eq!(want["ok"], true, "{options}: {want}");
+        assert_eq!(ask(nested_graph()), want, "{options}");
+    }
+    // The colours really are the lens's: nodes in Alpha and Beta get different ones by depth 1.
+    let colored = OverviewSession::default().run(
+        &json!({"op": "overview", "options": {"communities": 0, "colorBy": "depth:1"}, "graph": nested_graph(), "lens": "l", "lenses": {"l": lens}}),
+        1,
+    );
+    assert!(colored["overview"]["colors"].is_object(), "{colored}");
+    assert!(colored.to_string().contains("A1") || colored.to_string().contains("\"A\""));
+}
+
+#[test]
+fn a_container_with_the_id_of_a_node_is_refused_when_the_lens_is_registered() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({}));
+    let mut clash = rows(parent_of);
+    clash["containers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(["n7", null, "Seven"]));
+    for lens in [
+        json!({"parents": clash.clone()}),
+        // With a subgraph that leaves n7 out: still the whole graph's ids.
+        json!({"parents": clash.clone(), "subgraph": {"seeds": {"subtree": "n0"}}}),
+    ] {
+        let answer = set_lenses(&store, source, json!({"c": lens}));
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert!(answer["error"].as_str().unwrap().contains("n7"), "{answer}");
+    }
+    // A delta that adds one, and a source opened with one.
+    set_lenses(&store, source, json!({"l": {"parents": rows(parent_of)}}));
+    let answer = set_lenses(
+        &store,
+        source,
+        json!({"l": {"parentsDelta": {"containers": [["n9", null, "Nine"]]}}}),
+    );
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(answer["error"].as_str().unwrap().contains("n9"), "{answer}");
+    let opened =
+        parse(&store.open_source(
+            &json!({"graph": graph(), "lenses": {"c": {"parents": clash}}}).to_string(),
+        ));
+    assert_eq!(opened["ok"], false, "{opened}");
+}
+
+#[test]
+fn a_delta_is_refused_for_an_id_given_twice_and_a_null_parent_is_no_row() {
+    let store = SharedViewStore::default();
+    let source = open_source(&store, json!({"l": {"parents": rows(parent_of)}}));
+    for delta in [
+        json!({"nodes": [["n3", "A"], ["n3", "B"]]}),
+        json!({"containers": [["C", null, "c"], ["C", null, "d"]]}),
+    ] {
+        let answer = set_lenses(&store, source, json!({"l": {"parentsDelta": delta}}));
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert!(
+            answer["error"].as_str().unwrap().contains("two"),
+            "{answer}"
+        );
+    }
+    // `[n, null]` and no row are one hierarchy: one key, whether given in full or by a delta.
+    let key_of = |lens: Value| {
+        let other = SharedViewStore::default();
+        let s = open_source(&other, json!({"l": lens}));
+        set_lenses(&other, s, json!({}))["lenses"]["l"].clone()
+    };
+    let none = |i: usize| if i == 3 { None } else { parent_of(i) };
+    let null_row = |i: usize| if i == 3 { None } else { parent_of(i) };
+    let mut without = rows(none);
+    without["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|r| r[0] != "n3");
+    assert_eq!(
+        key_of(json!({"parents": rows(null_row)})),
+        key_of(json!({"parents": without}))
+    );
+    let by_delta = set_lenses(
+        &store,
+        source,
+        json!({"l": {"parentsDelta": {"nodes": [["n3", null]]}}}),
+    );
+    assert_eq!(
+        by_delta["lenses"]["l"],
+        key_of(json!({"parents": rows(none)})),
+        "{by_delta}"
+    );
+}
+
+#[test]
 fn open_views_keep_their_definition_until_they_are_opened_again() {
     let store = SharedViewStore::default();
     let source = open_source(&store, json!({"l": {"parents": rows(parent_of)}}));

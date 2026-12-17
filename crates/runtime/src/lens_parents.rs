@@ -1,36 +1,32 @@
 //! Provisional (#908, #909): a lens defined by parent rows.
 //!
 //! `parents: {nodes: [[nodeId, parentId|null]], containers: [[containerId, parentId|null, label]]}` is the hierarchy of a host
-//! whose containers are not nodes of the source graph. The registry keeps the rows (sorted by id, so one hierarchy has one text
-//! and one key whatever the order or the way it was built); a request reads them as the `groups` of the same hierarchy (a path of
-//! `{id, label}` steps per node), so the answers are those of `groups`. The paths exist for the length of the request only.
+//! whose containers are not nodes of the source graph. The registry keeps the rows typed and sorted by id (`LensDef`; a node row
+//! of no parent is no row: the node is at the top), so one hierarchy has one key whatever the order or the way it was built. A
+//! request reads them as the `groups` of the same hierarchy (a path of `{id, label}` steps per node), so the answers are those of
+//! `groups`; the paths exist for the length of one build only.
 //!
 //! Beside a graph whose nodes have a `parentId`, the rows replace it in that lens: a node without a row is at the top of the lens,
-//! whatever its `parentId`; the source graph and the other lenses are unchanged (`groups` still nests inside the graph's containers).
-use arqlet_model::{LensParents, LensParentsDelta};
+//! whatever its `parentId` (the groups are built detached from it, `with_detached_group_references`); the source graph and the
+//! other lenses are unchanged. `groups` still nests inside the graph's containers.
+use arqlet_model::{Graph, LensParents, LensParentsDelta};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 
 const SHAPE: &str =
     "A lens's parents must be {nodes: [[id, parentId]], containers: [[id, parentId, label]]}";
 
-/// The rows of a lens definition, sorted by id (a definition without `parents` is unchanged). Refuses a row that is given twice.
-pub(crate) fn normalize(definition: &mut Value) -> Result<(), String> {
-    let Some(raw) = definition.get("parents").filter(|p| !p.is_null()) else {
-        return Ok(());
-    };
-    let mut rows: LensParents =
-        serde_json::from_value(raw.clone()).map_err(|e| format!("{SHAPE}: {e}"))?;
+/// The rows sorted by id, without the node rows of no parent; `None` when a node or a container is given twice.
+pub(crate) fn normalized(mut rows: LensParents) -> Option<LensParents> {
     rows.nodes.sort();
     rows.containers.sort();
-    if let Some(w) = rows.nodes.windows(2).find(|w| w[0].0 == w[1].0) {
-        return Err(format!("The node {} has two parent rows", w[0].0));
+    if rows.nodes.windows(2).any(|w| w[0].0 == w[1].0)
+        || rows.containers.windows(2).any(|w| w[0].0 == w[1].0)
+    {
+        return None;
     }
-    if let Some(w) = rows.containers.windows(2).find(|w| w[0].0 == w[1].0) {
-        return Err(format!("The container {} has two rows", w[0].0));
-    }
-    definition["parents"] = serde_json::to_value(rows).map_err(|e| e.to_string())?;
-    Ok(())
+    rows.nodes.retain(|(_, parent)| parent.is_some());
+    Some(rows)
 }
 
 /// The `groups` of the rows: node id to its path of `{id, label}` steps from the top container.
@@ -39,13 +35,18 @@ pub(crate) fn normalize(definition: &mut Value) -> Result<(), String> {
 pub(crate) fn expand(parents: &Value, build: bool) -> Result<Value, String> {
     let rows: LensParents =
         serde_json::from_value(parents.clone()).map_err(|e| format!("{SHAPE}: {e}"))?;
+    expand_rows(&rows, build)
+}
+
+/// `expand` of typed rows.
+pub(crate) fn expand_rows(rows: &LensParents, build: bool) -> Result<Value, String> {
     let mut containers: HashMap<&str, (&Option<String>, &str)> = HashMap::new();
     for (id, parent, label) in &rows.containers {
         if containers.insert(id, (parent, label)).is_some() {
             return Err(format!("The container {id} has two rows"));
         }
     }
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     if let Some((id, _)) = rows.nodes.iter().find(|(id, _)| !seen.insert(id)) {
         return Err(format!("The node {id} has two parent rows"));
     }
@@ -107,42 +108,97 @@ pub(crate) fn expand(parents: &Value, build: bool) -> Result<Value, String> {
     })
 }
 
-/// The definition after a `parentsDelta` entry: the rows of `old` without the removed ones, with the given ones.
-pub(crate) fn apply_delta(name: &str, old: Option<Value>, delta: &Value) -> Result<Value, String> {
-    let delta: LensParentsDelta = serde_json::from_value(delta.clone()).map_err(|e| {
-        format!("The parentsDelta of lens {name} must be {{nodes?, removeNodes?, containers?, removeContainers?}}: {e}")
-    })?;
-    let mut definition = old.ok_or_else(|| {
-        format!("The lens {name} is not registered: a parentsDelta changes a registered lens")
-    })?;
-    let current = definition
-        .get("parents")
-        .filter(|p| !p.is_null())
-        .ok_or_else(|| {
-            format!("The lens {name} has no parents: a parentsDelta changes a lens defined by parent rows")
-        })?;
-    let rows: LensParents = serde_json::from_value(current.clone()).map_err(|e| e.to_string())?;
-    let mut nodes: BTreeMap<String, Option<String>> = rows.nodes.into_iter().collect();
-    let mut containers: BTreeMap<String, (Option<String>, String)> = rows
-        .containers
+/// A container with the id of a node of the graph is refused (the whole graph, so a lens with a `subgraph` is checked as well).
+/// Each node is looked up in the (small) set of the containers: no table of the graph's ids is made.
+pub(crate) fn clash<'a>(
+    name: &str,
+    containers: impl Iterator<Item = &'a str>,
+    graph: &Graph,
+) -> Result<(), String> {
+    let ids: HashSet<&str> = containers.collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    match graph.nodes.iter().find(|n| ids.contains(n.id.as_str())) {
+        Some(n) => Err(format!(
+            "The container {} of lens {name} is the id of a node of the graph: a host container is not a node",
+            n.id
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The rows of `old` without the removed ones, with the given ones, as a merge of sorted rows (an id given in the delta replaces the
+/// old row; a node row of no parent is no row). A delta that lists an id twice (in `nodes` or in `containers`) is refused, as the
+/// full definition is.
+pub(crate) fn merged(old: &LensParents, delta: &LensParentsDelta) -> Result<LensParents, String> {
+    let mut nodes = delta.nodes.clone();
+    nodes.sort();
+    if let Some(w) = nodes.windows(2).find(|w| w[0].0 == w[1].0) {
+        return Err(format!("The node {} has two parent rows", w[0].0));
+    }
+    let mut containers = delta.containers.clone();
+    containers.sort();
+    if let Some(w) = containers.windows(2).find(|w| w[0].0 == w[1].0) {
+        return Err(format!("The container {} has two rows", w[0].0));
+    }
+    let gone_nodes: HashSet<&str> = delta.remove_nodes.iter().map(String::as_str).collect();
+    let gone_containers: HashSet<&str> =
+        delta.remove_containers.iter().map(String::as_str).collect();
+    let out_nodes = merge(&old.nodes, nodes, |r| &r.0, &gone_nodes)
         .into_iter()
-        .map(|(i, p, l)| (i, (p, l)))
+        .filter(|(_, parent)| parent.is_some())
         .collect();
-    for id in &delta.remove_nodes {
-        nodes.remove(id);
-    }
-    for id in &delta.remove_containers {
-        containers.remove(id);
-    }
-    nodes.extend(delta.nodes);
-    containers.extend(delta.containers.into_iter().map(|(i, p, l)| (i, (p, l))));
-    definition["parents"] = serde_json::to_value(LensParents {
-        nodes: nodes.into_iter().collect(),
-        containers: containers
-            .into_iter()
-            .map(|(i, (p, l))| (i, p, l))
-            .collect(),
+    let out_containers = merge(&old.containers, containers, |r| &r.0, &gone_containers);
+    Ok(LensParents {
+        nodes: out_nodes,
+        containers: out_containers,
     })
-    .map_err(|e| e.to_string())?;
-    Ok(definition)
+}
+
+/// A merge of the sorted `old` (without the ids in `gone`) and the sorted `added`; an id in both is the added one.
+fn merge<T: Clone>(
+    old: &[T],
+    added: Vec<T>,
+    id: impl Fn(&T) -> &String,
+    gone: &HashSet<&str>,
+) -> Vec<T> {
+    let mut out = Vec::with_capacity(old.len() + added.len());
+    let mut added = added.into_iter().peekable();
+    for row in old {
+        while let Some(next) = added.next_if(|a| id(a) < id(row)) {
+            out.push(next);
+        }
+        if let Some(same) = added.next_if(|a| id(a) == id(row)) {
+            out.push(same);
+        } else if !gone.contains(id(row).as_str()) {
+            out.push(row.clone());
+        }
+    }
+    out.extend(added);
+    out
+}
+
+/// The check of the lens a `parentsDelta` made: its rows as rows (parents are containers, no cycle, a node or container once), the
+/// rest of the definition as a lens, and the containers the delta adds against the whole graph.
+pub(crate) fn check_delta(
+    name: &str,
+    changed: &crate::views::LensDef,
+    delta: &LensParentsDelta,
+    graph: &Graph,
+) -> Result<(), String> {
+    let rows = changed
+        .rows()
+        .ok_or_else(|| format!("The lens {name} has no parents"))?;
+    expand_rows(rows, false).map_err(|e| format!("Overview lens {name}: {e}"))?;
+    let rest = changed.rest_value();
+    if rest.get("groups").is_some_and(|g| !g.is_null())
+        || rest["options"].get("groups").is_some_and(|g| !g.is_null())
+    {
+        return Err(format!(
+            "Overview lens {name} gives groups and parents; give one of them"
+        ));
+    }
+    crate::overview::check_lens_owned(name, rest)?;
+    clash(name, delta.containers.iter().map(|c| c.0.as_str()), graph)
 }
