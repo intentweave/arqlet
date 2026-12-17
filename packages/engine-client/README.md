@@ -45,6 +45,8 @@ await session.batch.write({patch: {nodes: [{id: 'n', kind: 'symbol', label: 'N',
 const done = await session.batch.commit();   // done.batch.net, done.snapshot.revision
 ```
 
+`session.lookup({text, by?, limit?})` (resident sessions, provisional, #838) finds the entities that carry a reference as their id, name or qualified name, exactly (no case folding or trimming), with `count` and `ambiguity`: in the session's own lookup index (`session.build.seal({..., index: {name, qualified}})`, or the one a binary record carries) and in the ones `session.openIndex(file, {source})` opened from an index file (`session.exportIndex()`) or from a record, which needs no graph. `session.closeIndex(source)` drops one. An index of an earlier state of the session is not asked (`stale`). `storeChangesSince` (ADR 0042) is a storage adapter's feed and not an engine operation: `store-changes-since.test.mjs` is the reference for serving it from a writer session's `changesSince` and applying it with `change`, equal to a reload.
+
 Most users want the [`arqlet`](https://www.npmjs.com/package/arqlet) package, which re-exports these.
 Note for bundlers (Vite, webpack 5, esbuild): `engine.js` names both modules with a top-level `new URL('./…wasm', import.meta.url)`
 (`defaultWasmUrl`, `queryWasmUrl`), and a bundler emits every file it finds that way, so an app that imports `engine.js` gets

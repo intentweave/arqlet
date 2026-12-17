@@ -13,6 +13,7 @@ pub mod clock;
 pub mod detail;
 pub mod grouping;
 pub mod ids;
+pub mod lookup;
 pub mod math;
 pub mod outline;
 pub mod rowhash;

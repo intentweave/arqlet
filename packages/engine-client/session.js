@@ -212,7 +212,7 @@ const RECOVERY_ATTEMPTS = 3;
 const NO_VIEW = /^The session has no view yet/;
 const isUnknown = answer => answer?.ok === false && answer.error === UNKNOWN_SESSION;
 // Requests that never change the session; and reads that change it only when they made a pending layout (`laidOut`).
-const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content', 'exportRows', 'diffRows', 'rowsToChange']);
+const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content', 'exportRows', 'diffRows', 'rowsToChange', 'lookup', 'openIndex', 'closeIndex', 'exportIndex']);
 const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', 'details', 'find', 'peek', 'digest',
   'compactBookmark', 'readBookmark', 'query']);
 // Requests that change the source graph itself (a lean checkpoint then needs the new graph, see `checkpoint`).
@@ -583,7 +583,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     const seen = rec.epoch;
     const handle = await opened;
     const started = performance.now();
-    const framed = bytes !== undefined || request.format === 'binary';
+    const framed = bytes !== undefined || request.format === 'binary' || request.op === 'exportIndex';
     let file;
     const send = async (h, init) => {
       if (!framed) return h.run(request, init);
@@ -1278,6 +1278,25 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     async rowsToChange(init) {
       if (!resident) return {ok: false, error: 'rowsToChange needs a resident session'};
       return call({...init, op: 'rowsToChange'});
+    },
+
+    /** Provisional (#838, ADR 0045 I10, read only): see `session.d.ts`. */
+    async lookup(init) {
+      if (!resident) return {ok: false, error: 'lookup needs a resident session'};
+      return call({...init, op: 'lookup'});
+    },
+    async openIndex(file, init) {
+      if (!resident) return {ok: false, error: 'openIndex needs a resident session'};
+      return call({...init, op: 'openIndex', bytes: true}, {bytes: file});
+    },
+    async closeIndex(source) {
+      if (!resident) return {ok: false, error: 'closeIndex needs a resident session'};
+      return call({op: 'closeIndex', source});
+    },
+    async exportIndex() {
+      if (!resident) return {ok: false, error: 'exportIndex needs a resident session'};
+      await queue;
+      return engineRun({op: 'exportIndex'});
     },
 
     /** Provisional (ADR 0023, R2, read only): the whole content and the log's sequence, for a replica that resyncs. */

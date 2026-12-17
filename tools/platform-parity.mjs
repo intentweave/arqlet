@@ -1389,6 +1389,66 @@ let buildDiffer = 0;
   });
   console.log(`${buildDiffer ? 'DIFFERENT' : 'same     '} build progress and process cap (${script.length} requests)`);
 }
+// The lookup index (#838, ADR 0045 I10, provisional) in a session: a build sealed with `index`, references that are ids, names and
+// qualified names (repeated ones, an id that is also a name, absent ones, other case), a restricted `by`, a `limit` that cuts the
+// matches and not the count, the index of an earlier state after a write (not asked), and the refusals. Every answer text must be
+// the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.
+{
+  const nodes = Array.from({length: 40}, (_, i) => ({id: i % 9 === 4 ? `run${i % 4}` : `lk-${i}`, kind: ['fn', 'type'][i % 2], label: `label ${i}`, parentId: null}));
+  const named = {};
+  nodes.forEach((n, i) => { named[n.id] = {nm: `run${i % 4}`, ...(i % 5 ? {qn: `pkg.m${i % 3}.f${i}`} : {})}; });
+  const script = [
+    {op: 'build', action: 'begin'},
+    {op: 'build', action: 'append', buildId: 1, seq: 0, nodes, edges: [], payload: {nodes: named}},
+    {op: 'build', action: 'seal', buildId: 1, limit: 100, scene: false, layout: 'defer', index: {name: 'payload:nm', qualified: 'payload:qn'}},
+    {op: 'lookup', text: 'run1'},
+    {op: 'lookup', text: 'run0'},
+    {op: 'lookup', text: 'run0', by: ['name'], limit: 3},
+    {op: 'lookup', text: 'pkg.m1.f1', by: ['qualifiedName']},
+    {op: 'lookup', text: 'lk-3', by: ['id', 'name']},
+    {op: 'lookup', text: 'RUN1'},
+    {op: 'lookup', text: ''},
+    {op: 'lookup', text: 'run1', by: ['label']},
+    {op: 'closeIndex', source: 'self'},
+    {op: 'payload', set: {nodes: {'lk-3': {nm: 'changed'}}}},
+    {op: 'lookup', text: 'run1'},
+    {op: 'import', graph: {nodes: [{id: 'solo', kind: 'fn', label: 'solo', parentId: null}], edges: []}, limit: 10, scene: false},
+    {op: 'lookup', text: 'run1'},
+    {op: 'build', action: 'begin'},
+    {op: 'build', action: 'seal', buildId: 2, limit: 10, index: {name: 'title'}},
+    {op: 'build', action: 'abort', buildId: 2},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const expect = (i, check, what) => { if (!check(JSON.parse(wasmAnswers[i]))) { buildDiffer++; console.error(`lookup: ${what}: ${wasmAnswers[i].slice(0, 200)}`); } };
+  expect(2, a => a.ok === true && a.build?.index?.entries === 40, 'the seal did not make the index');
+  expect(3, a => a.ok === true && a.count === a.ambiguity && a.count >= 10, 'a repeated name was not found in full');
+  expect(5, a => a.ok === true && a.matches.length === 3 && a.truncated === true && a.count > 3, 'the limit cut the count');
+  expect(8, a => a.ok === true && a.count === 0, 'another case matched');
+  expect(9, a => a.ok === false, 'an empty text was not refused');
+  expect(10, a => a.ok === false, 'a field that is not a key was not refused');
+  expect(11, a => a.ok === false, 'the own index was closed');
+  expect(13, a => a.ok === true && a.count === 0 && a.stale?.[0] === 'self', 'an index of an earlier state was asked');
+  expect(15, a => a.ok === true && a.count === 0 && a.stale === undefined, 'an import did not end the index');
+  expect(17, a => a.ok === false, 'a bad key specification was not refused');
+  script.forEach((request, i) => {
+    const tag = `${request.op}${request.action ? ` ${request.action}` : ''} #${i}`;
+    if (binary[i] !== wasmAnswers[i]) { buildDiffer++; console.error(`lookup: native command and WASM differ: ${tag}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { buildDiffer++; console.error(`lookup: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${buildDiffer ? 'DIFFERENT' : 'same     '} lookup index session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // The byte cap of a session (#590, provisional): the portable model must give the same figure and the same refusals on every
 // platform, and a refusal changes nothing. Every answer text must be the same bytes in WASM, in the native `layout-command
 // --sessions` and, with --node, in the native Node module. The cap is given on open natively and in band (`sessionLimit`) in WASM.
@@ -2708,6 +2768,58 @@ let binaryDiffer = 0;
     wasmSession.close();
     again.close();
   }
+}
+// The lookup index as a file (#838, ADR 0045 I10, ADR 0046, provisional): the index file `exportIndex` writes and the record with `LIDX`
+// are the same bytes in the WASM engine and in the native Node module (with --node); a session that holds nothing but the opened
+// index (from the file, and from the record) answers `lookup` with the same text as the session that sealed it.
+{
+  const nodes = Array.from({length: 60}, (_, i) => ({id: `lf-${i}`, kind: ['fn', 'type'][i % 2], label: `name ${i % 7}`, parentId: null}));
+  const named = {};
+  nodes.forEach((n, i) => { named[n.id] = {qn: `pkg.m${i % 3}.f${i % 11}`}; });
+  const steps = [
+    {op: 'build', action: 'begin'},
+    {op: 'build', action: 'append', buildId: 1, seq: 0, nodes, edges: [], payload: {nodes: named}},
+    {op: 'build', action: 'seal', buildId: 1, limit: 100, scene: false, layout: 'defer', index: {qualified: 'payload:qn'}},
+  ];
+  const asks = [{op: 'lookup', text: 'name 3'}, {op: 'lookup', text: 'pkg.m1.f4', by: ['qualifiedName']}, {op: 'lookup', text: 'lf-9'}, {op: 'lookup', text: 'nothing'}];
+  const record = {op: 'export', format: 'binary', content: true};
+  const wasmSession = run.openSession();
+  for (const step of steps) wasmSession.run(step);
+  const expected = asks.map(a => JSON.stringify(wasmSession.run(a)));
+  const file = wasmSession.runFramed({op: 'exportIndex'});
+  const full = wasmSession.runFramed(record);
+  const wasmFile = Buffer.from(file.bytes ?? []);
+  const wasmRecord = Buffer.from(full.bytes ?? []);
+  let verdict = file.answer.ok && full.answer.ok && wasmFile.length > 0 && wasmRecord.length > wasmFile.length ? '' : ' (WASM: no index file, or the record is not larger)';
+  // A session with only the opened index asks as the session that sealed it (the source is called `self` in both).
+  const holds = (answers, source) => answers.map((t, i) => t === expected[i].replaceAll('"self"', JSON.stringify(source)));
+  const alone = run.openSession();
+  const opened = alone.runFramed({op: 'openIndex', bytes: true, source: 'x'}, file.bytes);
+  const fromRecord = run.openSession();
+  const openedRecord = fromRecord.runFramed({op: 'openIndex', bytes: true, source: 'y'}, full.bytes);
+  if (!opened.answer.ok || !openedRecord.answer.ok) verdict += ' (WASM: an index did not open)';
+  if (!holds(asks.map(a => JSON.stringify(alone.run(a))), 'x').every(Boolean)) verdict += ' (WASM: the opened index file answers another lookup)';
+  if (!holds(asks.map(a => JSON.stringify(fromRecord.run(a))), 'y').every(Boolean)) verdict += ' (WASM: the opened record answers another lookup)';
+  if (node) {
+    const session = await node.openSession();
+    for (const step of steps) await session.run(step);
+    const viaNode = await session.framed({op: 'exportIndex'});
+    if (!viaNode.bytes || !wasmFile.equals(Buffer.from(viaNode.bytes))) verdict += ' (native Node module and WASM write different index files)';
+    const viaRecord = await session.framed(record);
+    if (!viaRecord.bytes || !wasmRecord.equals(Buffer.from(viaRecord.bytes))) verdict += ' (native Node module and WASM write different records)';
+    const other = await node.openSession();
+    const nodeOpened = await other.framed({op: 'openIndex', bytes: true, source: 'x'}, wasmFile);
+    if (!nodeOpened.answer.ok) verdict += ' (native Node module: the WASM index file does not open)';
+    for (const [i, a] of asks.entries()) if (JSON.stringify(await other.run(a)) !== expected[i].replaceAll('"self"', '"x"')) verdict += ' (native Node module: an opened index answers another lookup)';
+    await session.close();
+    await other.close();
+  }
+  if (verdict) { binaryDiffer++; console.error(`lookup index file:${verdict}`); }
+  const hash = createHash('sha256').update(wasmFile).update(wasmRecord).digest('hex').slice(0, 16);
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} lookup index file (${wasmFile.length} bytes, record ${wasmRecord.length})${digest ? `  ${hash}` : ''}`);
+  wasmSession.close();
+  alone.close();
+  fromRecord.close();
 }
 // The binary snapshot of a layout-pending session (#827, provisional): `export` with `layout: "pending"` writes the same bytes in the
 // WASM engine and in the native Node module (with --node), the session is still pending, and a session loaded from the file lays

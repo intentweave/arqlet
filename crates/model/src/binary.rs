@@ -9,7 +9,7 @@
 //! Decided for stage 1 and provisional (ADR 0046, "Decided for stage 1"): `MEMB` holds the graph's constraints, ports, edge
 //! ports, buses and memberships as one JSON value (no `PORT` section, no membership columns); `LAYR` holds the whole layout state
 //! as one JSON value (no `LAYB` columns); `PAYL` holds the answer of `content` as one JSON value; `SCOP` holds the scope record as
-//! one JSON value; `LKUP` is not written.
+//! one JSON value; `LIDX` (the lookup index, #838) is written only when the host asks for it.
 
 use crate::{Edge, Graph, Node, NodeShape, PartialScope, Snapshot, SourceGraph, ENGINE_VERSION};
 use serde::ser::{Impossible, Serialize, SerializeStruct, Serializer};
@@ -17,6 +17,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod lens_state;
+mod lookup;
+use crate::lookup::LookupIndex;
 pub use lens_state::{LensSections, OverviewPlaces, OverviewRef, OverviewSet};
 
 /// The first eight bytes of every file: a byte that is not ASCII, the name, and a CR LF SUB that a text-mode copy damages.
@@ -27,6 +29,8 @@ pub const FORMAT_MINOR: u16 = 0;
 pub const KIND_GRAPH: u8 = 1;
 /// `kind` of a snapshot file.
 pub const KIND_SNAPSHOT: u8 = 2;
+/// Provisional (#838): a file that holds a lookup index alone (`LIDX`), for a pass that loads nothing else.
+pub const KIND_INDEX: u8 = 3;
 /// The most sections a file may have (checked before the table is read).
 pub const MAX_SECTIONS: u32 = 64;
 /// The most bytes a file has, on every platform.
@@ -52,6 +56,8 @@ const LAYR: u32 = tag(b"LAYR");
 const LENS: u32 = tag(b"LENS");
 /// Provisional (#910): the places of each lens's overview (binary columns); see `lens_state`.
 const OVWP: u32 = tag(b"OVWP");
+/// Provisional (#838): the lookup index (id, kind, name, qualified name; ADR 0045 I10); see `lookup`.
+const LIDX: u32 = tag(b"LIDX");
 
 const REQUIRED: u32 = 1;
 const SOURCE: u32 = 2;
@@ -653,7 +659,52 @@ fn snapshot_sections<'a>(
             data: lens_state::put_overviews(&lens.overviews),
         });
     }
+    // Provisional (#838): the lookup index, after the lens state, not required.
+    if let Some(index) = &lens.lookup {
+        sections.push(lookup_section(index));
+    }
     Ok((sections, strings))
+}
+
+fn lookup_section(index: &LookupIndex) -> SectionOut {
+    SectionOut {
+        tag: LIDX,
+        sflags: 0,
+        count: index.len() as u64,
+        data: lookup::put_lookup(index),
+    }
+}
+
+/// Provisional (#838): a file of kind 3 that holds one lookup index and nothing else. The bytes are the same on every platform.
+pub fn encode_index(index: &LookupIndex) -> Result<Vec<u8>, BinaryError> {
+    let mut section = lookup_section(index);
+    section.sflags = REQUIRED;
+    assemble(KIND_INDEX, &[section])
+}
+
+/// Provisional (#838): the lookup index of a file, read alone: the file is a snapshot record (kind 2: only its `LIDX` is read, the
+/// graph is not decoded; `None` when the record has none) or an index file (kind 3). Anything else is refused.
+pub fn decode_index(
+    bytes: &[u8],
+    limits: &DecodeLimits,
+) -> Result<Option<LookupIndex>, BinaryError> {
+    let kind = if bytes.len() > 12 && bytes[12] == KIND_INDEX {
+        KIND_INDEX
+    } else {
+        KIND_SNAPSHOT
+    };
+    let sections = open(bytes, limits, kind)?;
+    check_unknown(
+        &sections
+            .iter()
+            .map(|s| (s.tag, s.sflags, s.count, s.data.len() as u64))
+            .collect::<Vec<_>>(),
+    )?;
+    match sections.iter().find(|s| s.tag == LIDX) {
+        Some(s) => lookup::get_lookup(s).map(Some),
+        None if kind == KIND_INDEX => Err(BinaryError::bad("an index file has no LIDX section")),
+        None => Ok(None),
+    }
 }
 
 /// The layout state of a snapshot (`LAYR`) as JSON text, written to `out`.
@@ -1268,6 +1319,7 @@ fn read_header(
         let name = |k: u8| match k {
             KIND_GRAPH => "a graph",
             KIND_SNAPSHOT => "a snapshot",
+            KIND_INDEX => "an index",
             _ => "a kind this reader does not know",
         };
         return Err(BinaryError::bad(format!(
@@ -1667,6 +1719,8 @@ pub struct Decoded {
     /// Provisional (#910): the text of `LENS` and the places of `OVWP`, when the file has them.
     pub lenses: Option<Vec<u8>>,
     pub overviews: OverviewSet,
+    /// Provisional (#838): the lookup index of `LIDX`, when the file has one.
+    pub lookup: Option<LookupIndex>,
 }
 
 /// The sizes a file claims, read after the container is checked and before any column is decoded: a lower bound for the byte cap.
@@ -1683,7 +1737,7 @@ fn check_unknown(sections: &[(u32, u32, u64, u64)]) -> Result<(), BinaryError> {
     for &(tag, sflags, _, _) in sections {
         if !matches!(
             tag,
-            META | STRS | NODE | EDGE | MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP
+            META | STRS | NODE | EDGE | MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP | LIDX
         ) && sflags & REQUIRED != 0
         {
             return Err(BinaryError::new(
@@ -1741,7 +1795,7 @@ fn claim_from(
             NODE => claim.nodes += count,
             EDGE => claim.edges += count,
             STRS => claim.string_bytes += len.saturating_sub((count + 1) * 4),
-            MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP => claim.json_bytes += len,
+            MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP | LIDX => claim.json_bytes += len,
             _ => {}
         }
     }
@@ -1886,11 +1940,16 @@ pub fn decode_snapshot(bytes: &[u8], limits: &DecodeLimits) -> Result<Decoded, B
         Some(p) => lens_state::get_overviews(p)?,
         None => OverviewSet::default(),
     };
+    let lookup = match find(LIDX) {
+        Some(p) => Some(lookup::get_lookup(p)?),
+        None => None,
+    };
     Ok(Decoded {
         snapshot,
         content,
         lenses,
         overviews,
+        lookup,
     })
 }
 
@@ -1940,6 +1999,7 @@ pub struct SnapshotReader {
     content: Option<Vec<u8>>,
     lenses: Option<Vec<u8>>,
     overviews: OverviewSet,
+    lookup: Option<LookupIndex>,
 }
 
 impl SnapshotReader {
@@ -1962,6 +2022,7 @@ impl SnapshotReader {
             content: None,
             lenses: None,
             overviews: OverviewSet::default(),
+            lookup: None,
         }
     }
 
@@ -2172,6 +2233,14 @@ impl SnapshotReader {
                     data: &data,
                 })?;
             }
+            LIDX => {
+                self.lookup = Some(lookup::get_lookup(&Section {
+                    tag: e.tag,
+                    sflags: e.sflags,
+                    count: e.count,
+                    data: &data,
+                })?);
+            }
             _ => {}
         }
         Ok(())
@@ -2264,6 +2333,7 @@ impl SnapshotReader {
             content: self.content.take(),
             lenses: self.lenses.take(),
             overviews: std::mem::take(&mut self.overviews),
+            lookup: self.lookup.take(),
         })
     }
 }
@@ -2576,6 +2646,7 @@ mod tests {
         LensSections {
             lenses: Some(br#"{"a":{"groups":{}}}"#.to_vec()),
             overviews: OverviewSet::from_places(&places).unwrap(),
+            lookup: None,
         }
     }
 
@@ -2640,5 +2711,128 @@ mod tests {
         let a = encode_snapshot_with(&other, None, lens_state()).unwrap();
         let back = decode_snapshot(&a, &DecodeLimits::default()).unwrap();
         assert_eq!(back.overviews, lens_state().overviews);
+    }
+
+    fn lookup_index() -> LookupIndex {
+        use crate::lookup::Entry;
+        LookupIndex::build([
+            Entry {
+                id: "b",
+                kind: "fn",
+                name: Some("run"),
+                qualified: Some("m.b.run"),
+            },
+            Entry {
+                id: "a",
+                kind: "fn",
+                name: Some("run"),
+                qualified: None,
+            },
+            Entry {
+                id: "\u{e9}",
+                kind: "mod",
+                name: Some("\u{fc}"),
+                qualified: Some("\u{fc}"),
+            },
+            Entry {
+                id: "z",
+                kind: "mod",
+                name: None,
+                qualified: None,
+            },
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn the_lookup_index_is_an_optional_section_that_streams_and_loads_alone() {
+        let s = snapshot();
+        let plain = encode_snapshot(&s, None).unwrap();
+        let with = encode_snapshot_with(
+            &s,
+            None,
+            LensSections {
+                lookup: Some(lookup_index()),
+                ..LensSections::default()
+            },
+        )
+        .unwrap();
+        let limits = DecodeLimits::default();
+        assert_eq!(
+            decode_snapshot(&with, &limits).unwrap().lookup,
+            Some(lookup_index())
+        );
+        assert!(decode_snapshot(&plain, &limits).unwrap().lookup.is_none());
+        let sections = open(&with, &limits, KIND_SNAPSHOT).unwrap();
+        assert_eq!(
+            sections.iter().find(|s| s.tag == LIDX).unwrap().sflags & REQUIRED,
+            0
+        );
+        // Streamed in and out.
+        let mut writer = RecordWriter::with_lens(
+            &s,
+            None,
+            LensSections {
+                lookup: Some(lookup_index()),
+                ..LensSections::default()
+            },
+        )
+        .unwrap();
+        let (mut out, mut piece) = (Vec::new(), Vec::new());
+        while writer.fill(&mut piece, 7) {
+            out.extend_from_slice(&piece);
+        }
+        assert_eq!(out, with);
+        let mut reader = SnapshotReader::new(limits.clone());
+        for piece in with.chunks(5) {
+            reader.feed(piece).unwrap();
+        }
+        assert_eq!(reader.finish().unwrap().lookup, Some(lookup_index()));
+        // Alone: from the record (the graph is not decoded) and from a file of its own.
+        assert_eq!(decode_index(&with, &limits).unwrap(), Some(lookup_index()));
+        assert_eq!(decode_index(&plain, &limits).unwrap(), None);
+        let alone = encode_index(&lookup_index()).unwrap();
+        assert_eq!(decode_index(&alone, &limits).unwrap(), Some(lookup_index()));
+        assert!(alone.len() < with.len());
+        assert!(
+            decode_snapshot(&alone, &limits).is_err(),
+            "an index file is not a snapshot"
+        );
+        assert!(decode_graph(&alone, &limits).is_err());
+        // The same bytes whichever order the entries arrive in.
+        assert_eq!(alone, encode_index(&lookup_index()).unwrap());
+    }
+
+    #[test]
+    fn a_lookup_index_that_is_out_of_order_or_cut_is_refused() {
+        let good = lookup::put_lookup(&lookup_index());
+        let read = |data: &[u8], count: u64| {
+            lookup::get_lookup(&Section {
+                tag: LIDX,
+                sflags: 0,
+                count,
+                data,
+            })
+        };
+        assert!(read(&good, 4).is_ok());
+        assert!(
+            read(&good, 3).is_err(),
+            "the count is the number of entities"
+        );
+        assert!(read(&good[..good.len() - 8], 4).is_err());
+        assert!(read(&good, u64::MAX).is_err());
+        // Swap two ids' strings so that the ids are no longer ascending: `by_name` order then no longer holds either.
+        let mut index = lookup_index();
+        index.entities.swap(0, 1);
+        assert!(read(&lookup::put_lookup(&index), 4).is_err());
+        let mut index = lookup_index();
+        index.by_name.reverse();
+        assert!(read(&lookup::put_lookup(&index), 4).is_err());
+        let mut index = lookup_index();
+        index.by_qualified.pop();
+        assert!(read(&lookup::put_lookup(&index), 4).is_err());
+        let mut index = lookup_index();
+        index.entities[0][1] = 999;
+        assert!(read(&lookup::put_lookup(&index), 4).is_err());
     }
 }
