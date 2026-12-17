@@ -127,6 +127,8 @@ mod graph_form;
 mod graph_patch;
 #[path = "graph_roundtrip.rs"]
 mod graph_roundtrip;
+#[path = "hidden_rows.rs"]
+mod hidden_rows;
 #[path = "holding.rs"]
 mod holding;
 #[path = "import_limit.rs"]
@@ -275,6 +277,8 @@ mod overview_parallel;
 mod overview_ports;
 #[path = "overview_references.rs"]
 mod overview_references;
+#[path = "overview_restart.rs"]
+mod overview_restart;
 #[path = "overview_rows.rs"]
 mod overview_rows;
 #[path = "overview_stats.rs"]
@@ -387,6 +391,8 @@ mod single_pass;
 mod single_pass_reversed;
 #[path = "source_delivery.rs"]
 mod source_delivery;
+#[path = "source_from_record.rs"]
+mod source_from_record;
 #[path = "source_reads.rs"]
 mod source_reads;
 #[path = "sparse_repair_grid.rs"]

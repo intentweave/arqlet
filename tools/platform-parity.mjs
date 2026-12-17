@@ -348,6 +348,24 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['filter edge kind without drop orphans', hide({edgeKinds: ['award']})],
     ['filter drop orphans refused value', hide({edgeKinds: ['award'], dropOrphans: 'yes'})]);
 }
+// Rows of a node the view does not show (#926, #927, provisional): accepted when the node is cut by the limit, hidden by a closed
+// container or filtered; refused by name, per reason, when the graph lacks the id; natively and in WASM the same.
+{
+  const node = (id, parentId) => ({id, kind: 'k', label: id, ...(parentId ? {parentId} : {})});
+  const edge = (id, source, target) => ({id, kind: 'calls', source, target});
+  const files = {nodes: [node('p'), node('p/a', 'p'), node('p/b', 'p'), node('q'), node('q/a', 'q'), node('q/b', 'q')],
+    edges: [edge('c0', 'p/a', 'q/a'), edge('c1', 'q/b', 'p/b')]};
+  const row = id => [{id, label: id, width: 80, height: 20}];
+  const nodeRows = {'p/a': row('r1'), 'q/b': row('r2')};
+  const opened = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: files, limit: 100, options: {nodeRows}}), maxBuffer: 1 << 30}).toString()).snapshot;
+  const on = rest => ({snapshot: opened, expectedRevision: opened.revision, expectedLayoutVersion: opened.layoutVersion, ...rest});
+  requests.push(['rows cut by the limit', {op: 'import', graph: files, limit: 4, options: {nodeRows}}],
+    ['rows of a closed container', {op: 'toggle', ...on({nodeId: 'p'})}],
+    ['rows with every container collapsed', {op: 'toggle', ...on({containers: 'all', to: 'collapsed'})}],
+    ['rows of a filtered node', {op: 'filter', ...on({hide: {nodes: ['p/a'], compact: true}})}],
+    ['rows of an unknown node refused per reason', {op: 'import', graph: files, limit: 100, options: {nodeRows: {...nodeRows, n1: row('r'), n2: row('r'), n3: row('r'), n4: row('r')}}}],
+    ['pin on an unknown node refused', {op: 'configure', ...on({options: {pins: {nope: {x: 1, y: 1}}}})}]);
+}
 // A lens rendered layered (ADR 0049 addendum, #726, provisional): the people lens with groups by workplace (a group is a node, a
 // person with two employers has a reference), then nested by award, and a toggle that keeps the places; natively and in WASM the same.
 {
@@ -2659,5 +2677,35 @@ let graphFileDiffer = 0;
     again.close();
   }
 }
+// A source opened from a binary snapshot record (#905, provisional): with lenses, the answers of its views are the bytes of those of a
+// source opened from the graph, in WASM and, with --node, in the native Node module; a lean record is refused in both.
+let recordSourceDiffer = 0;
+{
+  const base = graph('examples/fixtures/small.json');
+  const lenses = {by: {groups: Object.fromEntries(base.nodes.map((n, i) => [n.id, [`g${i % 3}`]]))}};
+  const writer = run.openSession();
+  writer.run({op: 'import', graph: base, limit: 400, scene: false});
+  const file = writer.runFramed({op: 'export', format: 'binary'}).bytes;
+  const lean = writer.runFramed({op: 'export', format: 'binary', omitSource: true}).bytes;
+  writer.close();
+  const script = async (source, sync) => {
+    const wait = value => sync ? value : Promise.resolve(value);
+    const view = await wait(source.openView({lens: 'by'}));
+    const {ok: _ok, ...info} = source.info;
+    const out = [info, view.opened, await wait(view.overview({options: {communities: 0}})), (await wait(source.openView({limit: 100}))).opened];
+    await wait(source.close());
+    return JSON.stringify(out);
+  };
+  const expected = await script(run.openSource(base, {lenses}), true);
+  let verdict = '';
+  if (await script(run.openSource(null, {lenses, record: file}), true) !== expected) verdict += ' (WASM: the record source answers differently)';
+  try { run.openSource(null, {record: lean}); verdict += ' (WASM: a lean record was not refused)'; } catch (error) { if (!/sourceDigest/.test(error.message)) verdict += ` (WASM: refusal does not name sourceDigest: ${error.message})`; }
+  if (node) {
+    if (await script(await node.openSource(null, {lenses, record: file}), false) !== expected) verdict += ' (native Node module: the record source answers differently)';
+    try { await node.openSource(null, {record: lean}); verdict += ' (native Node module: a lean record was not refused)'; } catch (error) { if (!/sourceDigest/.test(error.message)) verdict += ` (native Node module: refusal does not name sourceDigest: ${error.message})`; }
+  }
+  if (verdict) { recordSourceDiffer++; console.error(`source from a record:${verdict}`); }
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} source from a binary record`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer ? 1 : 0);

@@ -1,0 +1,29 @@
+{
+ "_": "Provisional (#932): requests and the answers a host must get; read by crates/arqlet/tests/host.rs and packages/node/host-parity.test.mjs. expect: subset of the answer; has/lacks: keys; cancel: the call's cancel flag is set before it runs.",
+ "cases": [
+  {
+   "name": "timings are reported when asked",
+   "session": {},
+   "steps": [
+    {"request": {"op": "import", "limit": 100, "scene": false, "timings": true, "graph": {"nodes": [{"id": "a", "kind": "fn", "label": "a"}, {"id": "b", "kind": "fn", "label": "b"}], "edges": [{"id": "ab", "kind": "calls", "source": "a", "target": "b"}]}}, "expect": {"ok": true}, "has": ["timings"]},
+    {"request": {"op": "import", "limit": 100, "scene": false, "graph": {"nodes": [{"id": "a", "kind": "fn", "label": "a"}], "edges": []}}, "expect": {"ok": true}, "lacks": ["timings"]}
+   ]
+  },
+  {
+   "name": "a byte cap refuses a growing request and changes nothing",
+   "session": {"maxBytes": 1000},
+   "steps": [
+    {"request": {"op": "import", "limit": 100, "scene": false, "graph": {"nodes": [{"id": "a", "kind": "fn", "label": "a"}, {"id": "b", "kind": "fn", "label": "b"}, {"id": "c", "kind": "fn", "label": "c"}, {"id": "d", "kind": "fn", "label": "d"}, {"id": "e", "kind": "fn", "label": "e"}, {"id": "f", "kind": "fn", "label": "f"}], "edges": [{"id": "ab", "kind": "calls", "source": "a", "target": "b"}, {"id": "bc", "kind": "calls", "source": "b", "target": "c"}, {"id": "cd", "kind": "calls", "source": "c", "target": "d"}, {"id": "de", "kind": "calls", "source": "d", "target": "e"}, {"id": "ef", "kind": "calls", "source": "e", "target": "f"}]}}, "expect": {"ok": false, "error": "tooLarge", "cap": 1000}, "has": ["bytes"]}
+   ]
+  },
+  {
+   "name": "a cancelled read answers cancelled and the session stays as it was",
+   "session": {},
+   "steps": [
+    {"request": {"op": "import", "limit": 100, "scene": false, "graph": {"nodes": [{"id": "a", "kind": "fn", "label": "a"}], "edges": []}}, "expect": {"ok": true}},
+    {"request": {"op": "export"}, "cancel": true, "expect": {"ok": false, "error": "cancelled", "cancelled": true}},
+    {"request": {"op": "export"}, "expect": {"ok": true}}
+   ]
+  }
+ ]
+}

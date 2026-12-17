@@ -29,8 +29,10 @@ mod focus;
 pub mod frame;
 pub mod graph_form;
 pub mod guard;
+mod hidden_rows;
 pub mod hierarchy;
 pub mod history;
+pub mod host;
 mod lens_parents;
 mod lens_query;
 mod lens_render;
@@ -1909,6 +1911,7 @@ pub(crate) fn prepare_import(
     // What validation resolved (positions of parents and ends, the table of ids) indexes the graph below, without another
     // lookup of an id (#262).
     let found = arqlet_model::validate_resolved(&graph)?;
+    hidden_rows::check_option_rows(&graph, options)?;
     options.validate_grouping()?;
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     let omitted = graph.edges.iter().filter(|e| e.target.is_none()).count();
@@ -1983,6 +1986,7 @@ pub(crate) fn prepare_import_shared(
     let options = budgeted.as_ref().unwrap_or(options);
     let lifted = resolve_lift_edges(&graph, options);
     let options = lifted.as_ref().unwrap_or(options);
+    hidden_rows::check_option_rows(&graph, options)?;
     options.validate_grouping()?;
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     let again = graph.clone();
@@ -4356,6 +4360,10 @@ pub fn configure_snapshot(
         )?;
     }
     focus::refuse_pins(&options)?;
+    hidden_rows::check_snapshot_rows(snapshot, &options)?;
+    hidden_rows::check_view_ids(snapshot, "Pin", options.pins.keys())?;
+    hidden_rows::check_view_ids(snapshot, "Order hint", options.order_hints.keys())?;
+    hidden_rows::check_view_ids(snapshot, "Layer hint", options.layer_hints.keys())?;
     validate_pins(&snapshot.graph, &options.pins)?;
     validate_order_hints(&snapshot.graph, &options.order_hints)?;
     validate_layer_hints(&snapshot.graph, &options.layer_hints)?;
@@ -6679,6 +6687,9 @@ fn component_response(v: &serde_json::Value) -> String {
             Err(e) => return serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
         }
     };
+    if let Err(e) = hidden_rows::check_option_rows(&graph, &options) {
+        return serde_json::json!({"ok": false, "error": e}).to_string();
+    }
     match components::refine_by_components(&graph, &options) {
         Ok(result) => serde_json::json!({
             "ok": true,
@@ -6712,6 +6723,9 @@ fn container_response(v: &serde_json::Value) -> String {
             Err(e) => return serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
         }
     };
+    if let Err(e) = hidden_rows::check_option_rows(&graph, &options) {
+        return serde_json::json!({"ok": false, "error": e}).to_string();
+    }
     match containers::refine_by_fixed_boundary(&graph, &options) {
         Ok(result) => serde_json::json!({
             "ok": true,

@@ -12,7 +12,7 @@ fn call(request: Value) -> Value {
 
 /// One root, `modules` modules of `per` leaves each (so `1 + modules * (1 + per)` members), a chain of calls inside each module,
 /// calls across modules, parallel edges, a self-loop and a cycle. Deterministic.
-fn graph(modules: usize, per: usize) -> Value {
+pub(crate) fn graph(modules: usize, per: usize) -> Value {
     let mut nodes = vec![json!({"id": "root", "kind": "k", "label": "root"})];
     let mut edges = Vec::new();
     for m in 0..modules {
@@ -52,7 +52,7 @@ fn serve(session: &mut EngineSession, request: Value, graph: &Value) -> Value {
     panic!("the demand never ended");
 }
 
-fn open(graph: &Value, extra: Value) -> (EngineSession, Value) {
+pub(crate) fn open(graph: &Value, extra: Value) -> (EngineSession, Value) {
     let mut session = EngineSession::default();
     let mut request = json!({"op": "openScope", "open": true, "revision": 7,
         "scope": {"kind": "subtree", "root": "root"}, "layout": "defer", "scene": false});
