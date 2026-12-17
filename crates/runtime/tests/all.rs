@@ -387,6 +387,8 @@ mod single_pass;
 mod single_pass_reversed;
 #[path = "source_delivery.rs"]
 mod source_delivery;
+#[path = "source_from_record.rs"]
+mod source_from_record;
 #[path = "source_reads.rs"]
 mod source_reads;
 #[path = "sparse_repair_grid.rs"]
