@@ -582,7 +582,7 @@ impl EngineSession {
             (Some(s), Some("find")) => crate::find::find_on_with(s, v, Some(&self.content)),
             _ => Err("Not a read of this kind".to_string()),
         };
-        result.unwrap_or_else(|error| json!({"ok": false, "error": error}))
+        result.unwrap_or_else(|error| crate::protocol::error_answer(&error))
     }
 
     /// Provisional (#344 item 7; tests): a smaller limit of work (nodes times keys) for `index` than the real one.
@@ -1477,7 +1477,7 @@ impl EngineSession {
             "content" => Ok(self.content_answer(false)),
             _ => crate::query::query_shared(snapshot, Some(&self.content), cache, &v)?,
         };
-        let answer = answer.unwrap_or_else(|error| json!({"ok": false, "error": error}));
+        let answer = answer.unwrap_or_else(|error| crate::protocol::error_answer(&error));
         // As `answer` gives it: only `details` of a placeholder says the drawing is pending.
         let mut answer = if self.pending.is_some() && v["op"].as_str() == Some("details") {
             self.with_pending(answer)
@@ -2181,7 +2181,7 @@ impl EngineSession {
             Ok(answer) => answer,
             Err(error) => match self.refused.clone() {
                 Some(refusal) => refusal,
-                None => json!({"ok": false, "error": error}),
+                None => crate::protocol::error_answer(&error),
             },
         };
         if let Some(partial) = &self.partial {

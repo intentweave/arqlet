@@ -3700,14 +3700,16 @@ pub struct LayoutOptions {
     /// `none` (the default, omitted): the drawing stays with the conflicts it has.
     #[serde(default, skip_serializing_if = "OrganicFallback::is_none")]
     pub organic_fallback: OrganicFallback,
-    /// Provisional (#884): a work budget for a layout, in deterministic units: the repair's scans, the router's steps and the octilinear refinement's units (not
-    /// wall time, so the answer is the same on every platform and thread count). A layout that uses its whole budget in one
-    /// of the two is refused (`workBudget: reached in repair|routing: N of M ...`), never answered with a partial drawing, so
-    /// that the host can lay the view out with a cheaper strategy. A budget the layout stays within gives the answer of no
-    /// budget. Applies to every complete or incremental layout of the request that goes through the layered/organic
-    /// pipeline (not the local-toggle completion, which has its own budget). Omitted when not set.
+    /// Provisional (#884): a work budget for a layout, in deterministic units (never wall time, so the answer is the same on
+    /// every platform and thread count): the repair's scans, the router's steps and the octilinear refinement's units, each
+    /// phase against the same number. A layout that reaches it in a phase is refused (`layoutWorkBudget: reached in
+    /// repair|placement|routing: N of M ...`, answered with `code: "workBudget"`), never answered with a partial drawing, so
+    /// that the host can lay the view out with a cheaper strategy. One budget per layout: a failed single-pass attempt and the
+    /// layout after it, the areas, and with `separateContainers` the containers count together. A budget the layout stays
+    /// within gives the answer of no budget. Not the `workBudget` of refine, estimate and overview requests. Omitted when not
+    /// set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub work_budget: Option<u64>,
+    pub layout_work_budget: Option<u64>,
     /// The loops of a node take the corner of the node where no other box lies in their way (then the corner whose sides
     /// carry the fewest other edges, as before); the loops take no part in the placement, and a blocked corner made the
     /// router take them around the neighbour, with bends. On by default since 0.6.0; written as `false` when turned off.
@@ -4402,7 +4404,7 @@ impl Default for LayoutOptions {
             organic_repair: true,
             organic_warm_start: false,
             organic_fallback: OrganicFallback::None,
-            work_budget: None,
+            layout_work_budget: None,
             loop_space: true,
             node_edge_repulsion: false,
             sparse_stress: false,

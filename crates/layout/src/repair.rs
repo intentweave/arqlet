@@ -1852,7 +1852,7 @@ impl Memo {
 
     /// Provisional (#884): whether the `workBudget` (below the budget of the effort) was used up.
     pub(crate) fn capped(&self, options: &LayoutOptions) -> bool {
-        options.work_budget.is_some_and(|b| {
+        options.layout_work_budget.is_some_and(|b| {
             let natural = natural_scan_budget(options, self.effort, Lines::All);
             b < natural as u64 && self.scans() >= b
         })
@@ -2201,7 +2201,7 @@ const NESTED_SCAN_BUDGET: usize = MODERATE_SCAN_BUDGET;
 fn scan_budget(options: &LayoutOptions, effort: Effort, lines: Lines) -> usize {
     let natural = natural_scan_budget(options, effort, lines);
     // Provisional (#884): the `workBudget` caps the scans (`Memo::capped` tells that it did).
-    match options.work_budget {
+    match options.layout_work_budget {
         Some(b) => natural.min(usize::try_from(b).unwrap_or(usize::MAX)),
         None => natural,
     }

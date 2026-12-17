@@ -1360,26 +1360,13 @@ fn compute_counted_inner(
     };
     organic::check_organic_areas(graph, options.sparse_stress, options.scalable_stress)?;
     let mut run = Run::new(&|| false);
-    // Provisional (#884): the router stops by itself once the `workBudget` is passed; the check below refuses the layout.
-    run.search.step_limit = options.work_budget;
+    // Provisional (#884): the router stops by itself once the `layoutWorkBudget` is passed; the check below refuses the layout.
+    run.search.step_limit = options.layout_work_budget;
+    run.search.construction.step_limit = options.layout_work_budget;
     let snapshot = uninterrupted(compute_mode(graph, previous, dirty, 0, options, &mut run))?;
-    if let Some(budget) = options.work_budget {
-        if run.search.repair_capped {
-            return Err(format!(
-                "workBudget: reached in repair: {} scans of {budget}",
-                run.search.repair_scans
-            ));
-        }
-        if let Some(work) = run.search.refine_capped {
-            return Err(format!(
-                "workBudget: reached in placement: {work} refinement units of {budget}"
-            ));
-        }
-        if run.search.over_limit() {
-            return Err(format!(
-                "workBudget: reached in routing: {} steps of {budget}",
-                run.search.router_steps()
-            ));
+    if let Some(budget) = options.layout_work_budget {
+        if let Some(refusal) = WorkSpent::of(&run.search).refusal(budget) {
+            return Err(refusal);
         }
     }
     let stages = run.search.clone();
@@ -1826,6 +1813,77 @@ fn isolated_grid_areas(graph: &Graph, from: usize) -> BTreeSet<String> {
         .collect()
 }
 
+/// Provisional (#884): the work of a layout (or of a part of it) that the `layoutWorkBudget` counts: repair scans, router
+/// steps and octilinear refinement units, each against the same number. Added in a fixed order, so that a layout whose parts
+/// ran on any number of threads is refused alike.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkSpent {
+    pub repair: u64,
+    pub repair_capped: bool,
+    pub routing: u64,
+    pub routing_capped: bool,
+    pub refine: u64,
+    pub refine_capped: bool,
+}
+
+impl WorkSpent {
+    pub fn of(search: &SearchCounters) -> Self {
+        WorkSpent {
+            repair: search.repair_scans,
+            repair_capped: search.repair_capped,
+            // The channel router's steps and the constructor's cells and transitions (the work of the layered pipeline).
+            routing: search
+                .router_steps()
+                .saturating_add(search.construction.steps()),
+            routing_capped: search.construction.exhausted,
+            refine: search.refine_units,
+            refine_capped: search.refine_capped,
+        }
+    }
+
+    pub fn add(&mut self, other: &WorkSpent) {
+        self.repair = self.repair.saturating_add(other.repair);
+        self.repair_capped |= other.repair_capped;
+        self.routing = self.routing.saturating_add(other.routing);
+        self.routing_capped |= other.routing_capped;
+        self.refine = self.refine.saturating_add(other.refine);
+        self.refine_capped |= other.refine_capped;
+    }
+
+    /// The refusal text when this work reached `budget` in a phase (the first of repair, placement, routing that did).
+    pub fn refusal(&self, budget: u64) -> Option<String> {
+        if self.repair_capped || self.repair > budget {
+            Some(format!(
+                "layoutWorkBudget: reached in repair: {} scans of {budget}",
+                self.repair
+            ))
+        } else if self.refine_capped || self.refine > budget {
+            Some(format!(
+                "layoutWorkBudget: reached in placement: {} refinement units of {budget}",
+                self.refine
+            ))
+        } else if self.routing_capped || self.routing > budget {
+            Some(format!(
+                "layoutWorkBudget: reached in routing: {} steps of {budget}",
+                self.routing
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+/// Provisional (#884): the phase, the work and the budget of a refusal text of `WorkSpent::refusal` (it may follow a prefix
+/// such as `container x: `), so that a host can tell a refusal for the budget from any other error.
+pub fn work_budget_refusal(message: &str) -> Option<(String, u64, u64)> {
+    let rest = &message
+        [message.find("layoutWorkBudget: reached in ")? + "layoutWorkBudget: reached in ".len()..];
+    let (phase, rest) = rest.split_once(": ")?;
+    let (work, rest) = rest.split_once(' ')?;
+    let budget = rest.rsplit_once(" of ")?.1.trim();
+    Some((phase.to_string(), work.parse().ok()?, budget.parse().ok()?))
+}
+
 fn compute_mode_plain(
     graph: &Graph,
     previous: Option<&Snapshot>,
@@ -1870,10 +1928,18 @@ fn compute_mode_plain(
                     abandoned: elapsed_nanos(attempt_started) as f64 / 1e6,
                     ..Default::default()
                 });
+                // Provisional (#884): the work spent and the limit of the failed attempt stay, so that the fallback is
+                // refused when the two together use the `layoutWorkBudget`.
+                let spent = options
+                    .layout_work_budget
+                    .map(|_| std::mem::take(&mut run.search));
                 *run = Run {
                     earlier,
                     ..Run::new(run.stop)
                 };
+                if let Some(spent) = spent {
+                    run.search = spent;
+                }
                 reason
             }
             outcome => return outcome,
@@ -1967,17 +2033,23 @@ fn compute_requested(
         {
             Some(drawing) => drawing,
             None => {
+                let mut reference_run = Run {
+                    earlier: run.earlier.clone(),
+                    ..Run::new(run.stop)
+                };
+                reference_run.search.step_limit = requested_options.layout_work_budget;
                 computed = compute_requested(
                     graph,
                     None,
                     &BTreeSet::new(),
                     optimize,
                     &unpinned,
-                    &mut Run {
-                        earlier: run.earlier.clone(),
-                        ..Run::new(run.stop)
-                    },
+                    &mut reference_run,
                 )?;
+                // Provisional (#884): the reference drawing's work counts against the budget of the layout.
+                if requested_options.layout_work_budget.is_some() {
+                    run.search.absorb_budget_work(&reference_run.search);
+                }
                 &computed
             }
         };
@@ -10501,7 +10573,8 @@ fn place_after(
             }
             // Provisional (phase timings, #880): not under a placement timer of the stages, so the `placement` phase is told here.
             let started = stage_timer_start();
-            let (rects, extent, capped) = tree::octilinear_arrange_capped(
+            // The refinements of one layout share the budget: this area may use what the earlier ones left.
+            let (rects, extent, work, capped) = tree::octilinear_arrange_capped(
                 &ids,
                 &link_set,
                 &sizes,
@@ -10509,9 +10582,12 @@ fn place_after(
                 &lines,
                 options.octilinear_refine,
                 options.octilinear_aspect,
-                options.work_budget,
+                options
+                    .layout_work_budget
+                    .map(|b| b.saturating_sub(counters.refine_units)),
             );
-            counters.refine_capped = counters.refine_capped.max(capped);
+            counters.refine_units = counters.refine_units.saturating_add(work);
+            counters.refine_capped |= capped;
             let arranged = (rects, extent);
             arqlet_model::clock::add(arqlet_model::clock::Phases {
                 placement: elapsed_nanos(started) as f64 / 1e6,
