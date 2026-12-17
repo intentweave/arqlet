@@ -29,6 +29,8 @@ fn graph() -> Value {
 fn unarmed_session() -> EngineSession {
     let mut s = EngineSession::new();
     ok(s.run_value(&json!({"op": "import", "graph": graph(), "limit": 1000, "scene": false})));
+    // Content to start with, so that a `clear` or a `dropKeys` changes rows against the baseline (the marks do not net by value).
+    ok(s.run_value(&json!({"op": "payload", "set": {"nodes": {"n0": {"owner": "base"}, "n2": {"owner": "base"}, "n4": {"owner": "base"}, "n6": {"owner": "base"}}}})));
     s
 }
 
@@ -111,6 +113,12 @@ fn writes() -> Vec<Value> {
         json!({"op": "change", "scene": false, "patch": {"removeNodes": ["n6"]}}),
         json!({"op": "change", "scene": false, "patch": {"nodes": [{"id": "n6", "kind": "fn", "label": "back", "parentId": "pkg"}]}}),
         json!({"op": "patch", "scene": false, "patch": {"removeNodes": ["sub"]}}),
+        // Content that names no id: `dropKeys` and `clear` take the properties of rows they do not list.
+        json!({"op": "payload", "set": {"nodes": {"n0": {"team": "t"}, "n4": {"team": "u"}}}}),
+        json!({"op": "payload", "dropKeys": ["owner"]}),
+        json!({"op": "change", "scene": false, "payload": {"dropKeys": ["team"]}}),
+        json!({"op": "payload", "set": {"nodes": {"n2": {"owner": "c"}}}}),
+        json!({"op": "payload", "clear": true}),
     ]
 }
 
@@ -269,5 +277,136 @@ fn a_removal_before_marks_were_asked_for_is_refused_by_name() {
             .unwrap()
             .contains(&json!("n2")),
         "{m}"
+    );
+}
+
+#[test]
+fn clear_and_drop_keys_of_the_content_mark_the_rows_they_took() {
+    let mut s = session();
+    let at = head(&mut s);
+    ok(s.run_value(&json!({"op": "payload", "set": {"nodes": {"n1": {"a": 1, "b": 2}, "n2": {"a": 3}}, "edges": {"e1": {"a": 4}}}})));
+    let mid = head(&mut s);
+    let before = rows(&mut s);
+    // `dropKeys` marks the rows that held the key.
+    ok(s.run_value(&json!({"op": "payload", "dropKeys": ["a"]})));
+    let m = marks(&mut s, mid);
+    assert_eq!(m["nodes"]["changed"], json!(["n1", "n2"]), "{m}");
+    assert_eq!(m["edges"]["changed"], json!(["e1"]), "{m}");
+    assert_eq!(m, oracle(&before, &rows(&mut s)));
+    // `clear` (here through `release`) marks the rows that still held something.
+    let before = rows(&mut s);
+    let last = head(&mut s);
+    ok(s.run_value(&json!({"op": "release", "parts": ["content"]})));
+    let m = marks(&mut s, last);
+    assert_eq!(
+        m["nodes"]["changed"],
+        json!(["n0", "n1", "n2", "n4", "n6"]),
+        "{m}"
+    );
+    assert_eq!(m, oracle(&before, &rows(&mut s)));
+    assert_eq!(
+        marks(&mut s, at)["nodes"]["changed"],
+        json!(["n0", "n1", "n2", "n4", "n6"])
+    );
+    // Nothing to take, nothing marked (the group is still in the log).
+    let now = head(&mut s);
+    ok(s.run_value(&json!({"op": "payload", "dropKeys": ["a"]})));
+    assert_eq!(marks(&mut s, now)["nodes"]["changed"], json!([]));
+}
+
+#[test]
+fn loaded_and_evict_are_not_data_changes() {
+    let mut s = session();
+    ok(s.run_value(&json!({"op": "payload", "set": {"nodes": {"n1": {"owner": "a"}}}})));
+    let at = head(&mut s);
+    // What the session holds in memory of content its host keeps: not what the content is.
+    ok(s.run_value(&json!({"op": "payload", "loaded": {"rows": {"nodes": ["n1"]}}})));
+    ok(s.run_value(&json!({"op": "payload", "evict": {"nodes": ["n1"]}})));
+    assert!(head(&mut s) > at, "the writes are in the log");
+    let m = marks(&mut s, at);
+    for side in ["nodes", "edges"] {
+        for how in ["added", "changed", "removed"] {
+            assert_eq!(m[side][how], json!([]), "{m}");
+        }
+    }
+}
+
+#[test]
+fn a_clear_before_marks_were_asked_for_is_refused_by_name() {
+    let mut s = unarmed_session();
+    let at = head(&mut s);
+    ok(s.run_value(&json!({"op": "payload", "set": {"nodes": {"n1": {"a": 1}}}})));
+    ok(s.run_value(&json!({"op": "payload", "clear": true})));
+    let a = s.run_value(&json!({"op": "changesSince", "sequence": at, "marks": true}));
+    assert_eq!(a["ok"], false, "{a}");
+    assert!(
+        a["error"]
+            .as_str()
+            .unwrap()
+            .contains("before marks were asked for"),
+        "{a}"
+    );
+    // Armed by that request: the next one is recorded.
+    let now = head(&mut s);
+    ok(s.run_value(&json!({"op": "payload", "set": {"nodes": {"n2": {"a": 1}}}})));
+    ok(s.run_value(&json!({"op": "payload", "clear": true})));
+    assert_eq!(marks(&mut s, now)["nodes"]["changed"], json!(["n2"]));
+}
+
+/// What a write took along is kept apart from the change log's budget: the plain `changesSince` answers as without marks.
+#[test]
+fn plain_changes_since_is_the_same_armed_or_not() {
+    let run = |armed: bool| {
+        let mut s = if armed { session() } else { unarmed_session() };
+        let at = head(&mut s);
+        for w in writes() {
+            ok(s.run_value(&w));
+        }
+        ok(s.run_value(&json!({"op": "changesSince", "sequence": at})))
+    };
+    assert_eq!(run(true), run(false));
+}
+
+/// The arming belongs to the session object: a `load` into the same session keeps it (the log starts over, so older baselines are
+/// refused as no longer held), and a new session that loads the same record starts unarmed.
+#[test]
+fn arming_survives_a_load_into_the_same_session_and_not_a_new_session() {
+    let mut s = session();
+    let (a, bytes) = s.run_framed(
+        &json!({"op": "export", "format": "binary"}).to_string(),
+        &[],
+    );
+    ok(serde_json::from_str(&a).unwrap());
+    let bytes = bytes.expect("the record");
+    let load = |s: &mut EngineSession| {
+        let (a, _) = s.run_framed(
+            &json!({"op": "load", "bytes": true, "scene": false}).to_string(),
+            &bytes,
+        );
+        ok(serde_json::from_str(&a).unwrap());
+    };
+    load(&mut s);
+    let at = head(&mut s);
+    ok(s.run_value(&json!({"op": "patch", "scene": false, "patch": {"removeNodes": ["sub"]}})));
+    let m = marks(&mut s, at);
+    assert!(
+        m["nodes"]["removed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("n1")),
+        "kept: {m}"
+    );
+    let mut fresh = EngineSession::new();
+    load(&mut fresh);
+    let at = head(&mut fresh);
+    ok(fresh.run_value(&json!({"op": "patch", "scene": false, "patch": {"removeNodes": ["sub"]}})));
+    let a = fresh.run_value(&json!({"op": "changesSince", "sequence": at, "marks": true}));
+    assert_eq!(a["ok"], false, "reset: {a}");
+    assert!(
+        a["error"]
+            .as_str()
+            .unwrap()
+            .contains("before marks were asked for"),
+        "{a}"
     );
 }

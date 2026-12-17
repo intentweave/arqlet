@@ -705,13 +705,34 @@ impl EngineSession {
 
     /// Provisional (#886): what removing nodes takes along, against the graph before the write.
     fn removal_cascade(&self, patch: &Value) -> crate::change_marks::Cascade {
+        use crate::change_marks::Unknown;
         let armed = self.marks_armed.load(std::sync::atomic::Ordering::Relaxed);
-        let graph = self
-            .snapshot
-            .as_ref()
-            .filter(|s| armed && s.compact_whole.is_none())
-            .map(|s| s.whole_ref());
+        let graph = match self.snapshot.as_ref() {
+            _ if !armed => Err(Unknown::NotArmed),
+            Some(s) if s.compact_whole.is_none() => Ok(s.whole_ref()),
+            _ => Err(Unknown::NoGraph),
+        };
         crate::change_marks::Cascade::of(patch, graph)
+    }
+
+    /// Provisional (#886): the ids whose properties a `clear` or `dropKeys` of `payload` takes, found before it is applied. Empty
+    /// for a payload without them; unknown before marks were asked for. (`loaded` and `evict` are not data changes: nothing.)
+    fn payload_cascade(&self, payload: &Value) -> crate::change_marks::Cascade {
+        use crate::change_marks::{Cascade, Unknown};
+        let takes = payload.get("clear").and_then(Value::as_bool) == Some(true)
+            || payload.get("dropKeys").is_some_and(|k| !k.is_null());
+        if !takes {
+            return Cascade::default();
+        }
+        if !self.marks_armed.load(std::sync::atomic::Ordering::Relaxed) {
+            return Cascade::unknown(Unknown::NotArmed);
+        }
+        let (content_nodes, content_edges) = self.content.taken_by(payload);
+        Cascade {
+            content_nodes,
+            content_edges,
+            ..Default::default()
+        }
     }
 
     /// Provisional (#366): the whole graph a view's drawing is of is now `graph`, a graph that differs from the one it held only
@@ -3615,10 +3636,12 @@ impl EngineSession {
             }
             // Provisional (ADR 0023, R1): set, unset or clear properties of nodes and edges, as one change.
             Some("payload") => {
+                let cascade = self.payload_cascade(v);
                 let (mut answer, log) = self.payload_apply(v)?;
                 if log {
-                    answer["sequence"] =
-                        json!(self.log.push(json!({"payload": payload_part(v)}))?);
+                    answer["sequence"] = json!(self
+                        .log
+                        .push_with(json!({"payload": payload_part(v)}), cascade)?);
                 }
                 Ok(answer)
             }
@@ -5293,9 +5316,10 @@ impl EngineSession {
             };
             let revision = self.content.revision;
             let tracking = self.content.loaded.is_some();
+            let cascade = self.payload_cascade(&change);
             self.content.apply(&change, None, None)?;
             if self.content.revision != revision || tracking {
-                self.log.push(json!({"payload": change}))?;
+                self.log.push_with(json!({"payload": change}), cascade)?;
             }
         }
         if parts.contains(&"changeLog") {
@@ -5922,11 +5946,17 @@ impl EngineSession {
             return Err("A change needs a patch, a payload or both".into());
         }
         let defer = self.wants_defer(v)?;
-        let cascade = if has_patch {
+        let mut cascade = if has_patch {
             self.removal_cascade(&v["patch"])
         } else {
             Default::default()
         };
+        if has_payload {
+            let taken = self.payload_cascade(&v["payload"]);
+            cascade.unknown = cascade.unknown.or(taken.unknown);
+            cascade.content_nodes = taken.content_nodes;
+            cascade.content_edges = taken.content_edges;
+        }
         if has_patch {
             self.release_structure_unless_patchable(true);
         }

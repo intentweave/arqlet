@@ -10,21 +10,54 @@
 //! removed. A property change (`set`, `unset` of a payload) marks the id changed. A removed item is listed by id only: its last
 //! geometry is in the scene the host drew before (`sceneDiff` of the view controller names it the same way).
 //!
+//! `clear` and `dropKeys` of the content name no id, so a write that has them records the ids whose properties it took (also only once
+//! marks were asked for). `loaded` and `evict` are not data changes and mark nothing: they say what the session holds in memory of
+//! content its host keeps (loading and giving back), not what the content is.
+//!
+//! What a write took along is kept beside the change group, in a budget of its own (`MARKS_MAX_BYTES` in the change log), not in the
+//! log's: a large removal cannot make the log forget its groups. One that does not fit is dropped, and its range refused for marks only.
+//!
 //! Not netted by value: an item changed and changed back is still marked changed, and a payload on an id the graph does not
 //! have marks it (the content model keeps such properties).
 use arqlet_model::read::GraphRef;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// What a write that removed nodes took with them, besides the ids its patch names.
+/// Why what a write took along was not recorded: marks over a range with such a group are refused, by this reason.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unknown {
+    /// The write was made before a host asked for marks (the first request arms the recording).
+    NotArmed,
+    /// The session held no graph to find it in, or only the compact base (which has no node table to walk).
+    NoGraph,
+    /// It was more than the log keeps for marks (`MARKS_MAX_BYTES`), or the log gave it up to stay within that.
+    TooLarge,
+}
+
+impl Unknown {
+    fn reason(self) -> &'static str {
+        match self {
+            Unknown::NotArmed => "a write in this range removed nodes or content before marks were asked for, so what it took along was not recorded (ask for marks at the baseline: the first request arms the recording)",
+            Unknown::NoGraph => "a write in this range removed nodes in a session that holds no flat graph (none, or the compact base), so what it took along could not be found",
+            Unknown::TooLarge => "a write in this range took along more than the log keeps for marks (it is kept apart from the change log, within a budget of its own), so it was not kept: the marks of this range are refused, the change groups themselves are all still held",
+        }
+    }
+}
+
+/// What a write took with it, besides the ids it names: the nodes and edges a removal of nodes took along, and the nodes and edges
+/// whose properties a `clear` or `dropKeys` of the content took. Kept beside the change group, outside the change log's own budget.
 #[derive(Clone, Debug, Default)]
 pub struct Cascade {
     /// The nodes below a removed node.
     pub nodes: Vec<String>,
     /// The edges at a removed node (or below it).
     pub edges: Vec<String>,
-    /// Whether they were not found (no marks asked for yet, or a compact snapshot): marks over this group are refused.
-    pub unknown: bool,
+    /// The nodes that lost properties to a `clear` or `dropKeys`.
+    pub content_nodes: Vec<String>,
+    /// The edges that lost properties to a `clear` or `dropKeys`.
+    pub content_edges: Vec<String>,
+    /// Why they were not found, if so: marks over this group are refused.
+    pub unknown: Option<Unknown>,
 }
 
 type NodeRow<'a> = (&'a str, Option<&'a str>);
@@ -36,21 +69,30 @@ impl Cascade {
         self.nodes
             .iter()
             .chain(&self.edges)
+            .chain(&self.content_nodes)
+            .chain(&self.content_edges)
             .map(|s| s.len() + 32)
             .sum()
     }
 
-    /// The cascade of `patch` (the JSON of a `GraphPatch`) on `graph`: empty without `removeNodes`.
-    pub fn of(patch: &Value, graph: Option<GraphRef<'_>>) -> Cascade {
+    /// A cascade that says why it is not known.
+    pub fn unknown(why: Unknown) -> Cascade {
+        Cascade {
+            unknown: Some(why),
+            ..Default::default()
+        }
+    }
+
+    /// The cascade of `patch` (the JSON of a `GraphPatch`) on `graph`: empty without `removeNodes`. `graph` is the graph before the
+    /// write, or the reason there is none to read.
+    pub fn of(patch: &Value, graph: Result<GraphRef<'_>, Unknown>) -> Cascade {
         let named: HashSet<&str> = strings(&patch["removeNodes"]).collect();
         if named.is_empty() {
             return Cascade::default();
         }
-        let Some(graph) = graph else {
-            return Cascade {
-                unknown: true,
-                ..Default::default()
-            };
+        let graph = match graph {
+            Ok(graph) => graph,
+            Err(why) => return Cascade::unknown(why),
         };
         let (nodes, edges): (Vec<NodeRow>, Vec<EdgeRow>) = match graph {
             GraphRef::Flat(g) => (
@@ -100,7 +142,7 @@ impl Cascade {
                 .filter(|(_, s, t)| gone.contains(s) || t.is_some_and(|t| gone.contains(t)))
                 .map(|(id, _, _)| id.to_string())
                 .collect(),
-            unknown: false,
+            ..Default::default()
         }
     }
 }
@@ -163,11 +205,8 @@ fn ids(v: &Value) -> impl Iterator<Item = &str> {
 pub fn marks<'a>(groups: impl Iterator<Item = (&'a Value, &'a Cascade)>) -> Result<Value, String> {
     let (mut nodes, mut edges) = (Side::default(), Side::default());
     for (group, cascade) in groups {
-        if cascade.unknown {
-            return Err(
-                "a write in this range removed nodes before marks were asked for, so what it took along was not recorded (ask for marks at the baseline: the first request arms the recording)"
-                    .into(),
-            );
+        if let Some(why) = cascade.unknown {
+            return Err(why.reason().into());
         }
         let patch = &group["patch"];
         // The order a patch applies in: changes, removals (with what they take), additions.
@@ -204,6 +243,32 @@ pub fn marks<'a>(groups: impl Iterator<Item = (&'a Value, &'a Cascade)>) -> Resu
                 }
             }
         }
+        // `clear` and `dropKeys` name no id: the rows they took were found when the write was made.
+        for id in &cascade.content_nodes {
+            nodes.change(id);
+        }
+        for id in &cascade.content_edges {
+            edges.change(id);
+        }
     }
     Ok(json!({"nodes": nodes.answer(), "edges": edges.answer()}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The reason a range is refused is the reason the group has, not always "before marks were asked for".
+    #[test]
+    fn each_unknown_cascade_gives_its_own_reason() {
+        let group = json!({"patch": {"removeNodes": ["a"]}});
+        let reason = |why| {
+            let cascade = Cascade::of(&group["patch"], Err(why));
+            marks([(&group, &cascade)].into_iter()).unwrap_err()
+        };
+        assert!(reason(Unknown::NotArmed).contains("before marks were asked for"));
+        assert!(reason(Unknown::NoGraph).contains("no flat graph"));
+        assert!(!reason(Unknown::NoGraph).contains("before marks were asked for"));
+        assert!(reason(Unknown::TooLarge).contains("budget of its own"));
+    }
 }

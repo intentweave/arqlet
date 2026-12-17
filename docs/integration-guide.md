@@ -912,7 +912,10 @@ For a changes-only view, `session.changesSince(n, {marks: true})` (provisional, 
 with `added`, `changed` and `removed` ids since revision `n`, sorted and netted (added then removed is nothing). Badge them,
 filter the scene to them, or draw `removed` as ghosts from the scene you drew at `n` (the answer lists ids, not geometry). A
 revision the log no longer holds is refused with its number (`revision`); take a new baseline. Ask for marks once at the baseline (the first request arms what removals record: later writes that remove nodes cost one pass over the graph); a range holding a removal made before that is refused by name. A view over a shared source
-answers the same marks for its source.
+answers the same marks for its source. A `clear` or `dropKeys` of the content marks the rows whose properties it took;
+`loaded` and `evict` (what the session holds of content you keep) mark nothing. What writes take along is kept apart from the
+change log's budget, so marks never make the plain `changesSince` resync; one too large is refused for marks only, by name. Arming
+stays with the session across a `load`; a new session starts unarmed.
 
 #### Many edits as one change: the batch writer (provisional, #497)
 
