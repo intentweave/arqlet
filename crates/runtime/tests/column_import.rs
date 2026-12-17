@@ -106,6 +106,91 @@ fn a_session_answers_the_same_from_columns() {
     assert_eq!(typed.to_json(), toggled);
 }
 
+/// The same lists as JSON and as columns, through a session: the same answers.
+fn same_answers(json_graph: Value, columns: Graph) {
+    let (mut a, mut b) = (EngineSession::new(), EngineSession::new());
+    let text = a.run(&json!({"op": "import", "graph": json_graph, "limit": 100}).to_string());
+    let typed = b.handle(Request::Import {
+        graph: Box::new(columns),
+        limit: 100,
+        options: None,
+    });
+    assert_eq!(typed.to_json(), text);
+    let export = |s: &mut EngineSession| s.run(&json!({"op": "export"}).to_string());
+    assert_eq!(export(&mut b), export(&mut a));
+}
+
+type EdgeRow<'a> = (&'a str, &'a str, Option<&'a str>);
+
+fn plain(ids: &[&str], parents: &[Option<&str>], edges: &[EdgeRow]) -> (Value, Graph) {
+    let nodes: Vec<Value> = ids
+        .iter()
+        .zip(parents)
+        .map(|(id, p)| json!({"id": id, "kind": "k", "label": id, "parentId": p}))
+        .collect();
+    let list: Vec<Value> = edges
+        .iter()
+        .map(|(id, s, t)| json!({"id": id, "kind": "e", "source": s, "target": t}))
+        .collect();
+    let kinds = vec!["k"; ids.len()];
+    let edge_kinds = vec!["e"; edges.len()];
+    let edge_ids: Vec<&str> = edges.iter().map(|e| e.0).collect();
+    let sources: Vec<&str> = edges.iter().map(|e| e.1).collect();
+    let targets: Vec<Option<&str>> = edges.iter().map(|e| e.2).collect();
+    let graph = Graph::from_columns(
+        GraphColumns {
+            node_ids: ids,
+            node_kinds: &kinds,
+            node_labels: ids,
+            node_parents: parents,
+            edge_ids: &edge_ids,
+            edge_kinds: &edge_kinds,
+            edge_sources: &sources,
+            edge_targets: &targets,
+            edge_weights: &[],
+        },
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
+    (json!({"nodes": nodes, "edges": list}), graph)
+}
+
+#[test]
+fn duplicate_ids_answer_as_the_json_import() {
+    let (j, c) = plain(
+        &["a", "b", "a", "c"],
+        &[None, None, None, Some("b")],
+        &[("e", "a", Some("b")), ("e", "b", Some("c"))],
+    );
+    same_answers(j, c);
+}
+
+#[test]
+fn a_parent_cycle_answers_as_the_json_import() {
+    let (j, c) = plain(
+        &["a", "b", "c"],
+        &[Some("b"), Some("a"), None],
+        &[("e1", "a", Some("c")), ("e2", "c", Some("b"))],
+    );
+    same_answers(j, c);
+}
+
+#[test]
+fn unresolved_edges_answer_as_the_json_import() {
+    let (j, c) = plain(
+        &["a", "b"],
+        &[None, None],
+        &[
+            ("e1", "a", None),
+            ("e2", "a", Some("nowhere")),
+            ("e3", "ghost", Some("b")),
+            ("e4", "a", Some("b")),
+        ],
+    );
+    same_answers(j, c);
+}
+
 #[test]
 fn columns_of_different_lengths_are_refused() {
     let refused = Graph::from_columns(

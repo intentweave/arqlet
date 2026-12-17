@@ -175,3 +175,196 @@ fn framed_export_binary_equals_run_framed() {
     );
     assert!(matches!(refused, Response::Answer(_)));
 }
+
+// ---- The routes of `run` and `handle` share their checks (#938 review). ----
+
+fn both_run(a: &mut EngineSession, b: &mut EngineSession, request: Value) {
+    let (x, y) = (a.run(&request.to_string()), b.run(&request.to_string()));
+    assert_eq!(x, y);
+}
+
+fn refused_alike(a: &mut EngineSession, b: &mut EngineSession) {
+    same(
+        a,
+        b,
+        Request::Toggle {
+            on: Edit::resident(1, 1),
+            node_id: "g".into(),
+        },
+        json!({"op": "toggle", "nodeId": "g", "expectedRevision": 1, "expectedLayoutVersion": 1}),
+    );
+    same(
+        a,
+        b,
+        Request::Memory {
+            body: body(json!({})),
+        },
+        json!({"op": "memory"}),
+    );
+    same(
+        a,
+        b,
+        Request::Export {
+            body: body(json!({})),
+        },
+        json!({"op": "export"}),
+    );
+}
+
+#[test]
+fn a_byte_cap_refuses_the_import_on_both_routes() {
+    let (mut a, mut b) = (EngineSession::new(), EngineSession::new());
+    both_run(
+        &mut a,
+        &mut b,
+        json!({"op": "sessionLimit", "maxBytes": 1000}),
+    );
+    let refused = same(
+        &mut a,
+        &mut b,
+        import(),
+        json!({"op": "import", "graph": graph(), "limit": 100}),
+    );
+    assert_eq!(refused["ok"], false, "{refused}");
+}
+
+#[test]
+fn timings_answer_alike_on_both_routes() {
+    let (mut a, mut b) = (EngineSession::new(), EngineSession::new());
+    both_run(
+        &mut a,
+        &mut b,
+        json!({"op": "import", "graph": graph(), "limit": 100}),
+    );
+    let mut from_run: Value =
+        serde_json::from_str(&a.run(&json!({"op": "memory", "timings": true}).to_string()))
+            .unwrap();
+    let mut from_handle: Value = serde_json::from_str(
+        &b.handle(Request::Memory {
+            body: body(json!({"timings": true})),
+        })
+        .to_json(),
+    )
+    .unwrap();
+    // The phase times exist only in a build with the clock (`benchmark-timings`); both routes then add them, and their numbers
+    // differ from run to run: compared without them.
+    assert_eq!(
+        from_run.get("timings").is_some(),
+        from_handle.get("timings").is_some()
+    );
+    from_run.as_object_mut().unwrap().remove("timings");
+    from_handle.as_object_mut().unwrap().remove("timings");
+    assert_eq!(from_run, from_handle);
+}
+
+#[test]
+fn a_compact_session_answers_alike() {
+    let (mut a, mut b) = (EngineSession::new(), EngineSession::new());
+    let import = json!({"op": "import", "graph": graph(), "limit": 2, "layout": "defer", "graphForm": "compact", "scene": false});
+    both_run(&mut a, &mut b, import);
+    refused_alike(&mut a, &mut b);
+}
+
+#[test]
+fn a_bounded_session_answers_alike() {
+    let (mut a, mut b) = (EngineSession::new(), EngineSession::new());
+    both_run(
+        &mut a,
+        &mut b,
+        json!({"op": "import", "graph": graph(), "limit": 2}),
+    );
+    refused_alike(&mut a, &mut b);
+    let patch = json!({"nodes": [{"id": "z", "kind": "fn", "label": "Z"}], "edges": []});
+    same(
+        &mut a,
+        &mut b,
+        Request::Patch {
+            on: Edit::resident(0, 0),
+            patch: serde_json::from_value(patch.clone()).unwrap(),
+        },
+        json!({"op": "patch", "patch": patch, "expectedRevision": 0, "expectedLayoutVersion": 0}),
+    );
+}
+
+#[test]
+fn an_open_build_refuses_alike() {
+    let (mut a, mut b) = (EngineSession::new(), EngineSession::new());
+    both_run(&mut a, &mut b, json!({"op": "build", "action": "begin"}));
+    refused_alike(&mut a, &mut b);
+    same(
+        &mut a,
+        &mut b,
+        import(),
+        json!({"op": "import", "graph": graph(), "limit": 100}),
+    );
+}
+
+#[test]
+fn a_pending_layout_answers_alike() {
+    let (mut a, mut b) = (EngineSession::new(), EngineSession::new());
+    both_run(
+        &mut a,
+        &mut b,
+        json!({"op": "import", "graph": graph(), "limit": 100, "layout": "defer"}),
+    );
+    refused_alike(&mut a, &mut b);
+}
+
+// ---- Refusals by name (#938 review). ----
+
+#[test]
+fn handle_framed_refuses_an_import_by_name() {
+    let mut s = EngineSession::new();
+    for bytes in [&[][..], &[1, 2, 3][..]] {
+        let (response, out) = s.handle_framed(import(), bytes);
+        let answer: Value = serde_json::from_str(&response.to_json()).unwrap();
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert_eq!(answer["error"], "badRequest", "{answer}");
+        assert!(
+            answer["reason"].as_str().unwrap().contains("handle_framed"),
+            "{answer}"
+        );
+        assert!(out.is_none());
+    }
+    // The session took nothing: it has no view.
+    let memory = s
+        .handle(Request::Export {
+            body: body(json!({})),
+        })
+        .to_json();
+    assert!(memory.contains(r#""ok":false"#), "{memory}");
+}
+
+#[test]
+fn a_snapshot_in_a_typed_edit_is_refused_by_name() {
+    let mut s = EngineSession::new();
+    s.handle(import());
+    let exported: Value = serde_json::from_str(
+        &s.handle(Request::Export {
+            body: body(json!({})),
+        })
+        .to_json(),
+    )
+    .unwrap();
+    let snapshot: arqlet_model::Snapshot =
+        serde_json::from_value(exported["snapshot"].clone()).unwrap();
+    let mut on = Edit::resident(snapshot.revision, snapshot.layout_version);
+    on.snapshot = Box::new(snapshot);
+    let answer: Value = serde_json::from_str(
+        &s.handle(Request::Toggle {
+            on,
+            node_id: "g".into(),
+        })
+        .to_json(),
+    )
+    .unwrap();
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"], "badRequest", "{answer}");
+    assert!(
+        answer["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Edit::resident"),
+        "{answer}"
+    );
+}

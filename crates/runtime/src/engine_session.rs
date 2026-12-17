@@ -1189,14 +1189,19 @@ impl EngineSession {
     /// Provisional (#930): `run_framed` for a typed request (`handle`): the buffers are those of `run_framed`, the answer a
     /// `Response`.
     pub fn handle_framed(&mut self, request: Request, bytes: &[u8]) -> (Response, Option<Vec<u8>>) {
-        let v = self.typed_value(request);
-        // An import brings its graph beside the request: the checks see no graph file.
-        let head = if v["bytes"] == true && v["op"] == "import" {
-            json!({"op": "import"})
-        } else {
-            v.clone()
+        // A typed import carries its graph: a graph file beside it would be a second graph (`handle` takes the import).
+        if matches!(request, Request::Import { .. }) {
+            return (
+                Response::Answer(json!({"ok": false, "error": "badRequest",
+                    "reason": "handle_framed takes no import: the typed import carries its graph, send it through handle"})),
+                None,
+            );
+        }
+        let v = match self.typed_value(request) {
+            Ok(v) => v,
+            Err(refusal) => return (Response::Answer(refusal), None),
         };
-        match self.framed_with(&head, bytes, |s| s.run_value(&v)) {
+        match self.framed_with(&v, bytes, |s| s.run_value(&v)) {
             Ok((answer, out)) => (Response::Answer(answer), out),
             Err(refusal) => (Response::Answer(refusal), None),
         }
@@ -1256,16 +1261,32 @@ impl EngineSession {
     /// Provisional (#930): one typed request on the session, answered as `run` answers the same request as JSON text, and
     /// without writing or parsing JSON text: the graph of an `import` moves into the session as it is, and the other
     /// requests reach the operations as values. `Edit::resident` gives the versions an edit expects (the session's own
-    /// snapshot is the one it works on; a snapshot in the request is dropped unread).
+    /// snapshot is the one it works on; a request that carries a snapshot of its own is refused by name).
     pub fn handle(&mut self, request: Request) -> Response {
-        let v = self.typed_value(request);
+        let v = match self.typed_value(request) {
+            Ok(v) => v,
+            Err(refusal) => return Response::Answer(refusal),
+        };
         let answer = self.run_value(&v);
         self.framed.graph = None;
         Response::Answer(answer)
     }
 
-    /// The request as the session's operations read it (an import has its graph put beside it, as a framed import has).
-    fn typed_value(&mut self, mut request: Request) -> Value {
+    /// The request as the session's operations read it (an import has its graph put beside it, as a framed import has), or
+    /// the refusal of a request that brings a snapshot: a resident session works on its own, and a request that names
+    /// another one would be answered about the wrong view (`Edit::resident` is the edit without one).
+    fn typed_value(&mut self, mut request: Request) -> Result<Value, Value> {
+        if let Some(snapshot) = request.snapshot_mut() {
+            let placeholder = snapshot.graph.nodes.is_empty()
+                && snapshot.graph.edges.is_empty()
+                && snapshot.boxes.is_empty()
+                && snapshot.routes.is_empty()
+                && snapshot.revision == 0;
+            if !placeholder {
+                return Err(json!({"ok": false, "error": "badRequest",
+                    "reason": "a resident session works on its own snapshot: a request with a snapshot of its own is refused (use Edit::resident)"}));
+            }
+        }
         if let Request::Import {
             graph,
             limit,
@@ -1277,12 +1298,9 @@ impl EngineSession {
             if let Some(options) = options {
                 v["options"] = options;
             }
-            return v;
+            return Ok(v);
         }
-        if let Some(snapshot) = request.snapshot_mut() {
-            *snapshot = empty_snapshot();
-        }
-        request.to_value()
+        Ok(request.to_value())
     }
 
     /// The file of a framed `load` (a snapshot) or `import` (a graph), checked and decoded; `tooLarge` before the first column is
@@ -1683,22 +1701,15 @@ impl EngineSession {
 
     /// `run` without the timings of a request; `strip_timings` reads the request as if it had no `timings` field.
     fn run_text(&mut self, input: &str, strip_timings: bool) -> String {
-        // Provisional (#605): the text paths below read the whole graph, which a compact session does not hold in a form they read.
-        if self.holds_compact() {
+        // The text paths below read a graph or answer a read before `answer` could refuse them: the checks that `run_value`
+        // makes first are made here too (`pre_refusal`, the one function of both routes).
+        if self.holds_compact() || self.build.is_some() {
             let op = crate::protocol::peek_field(input, "op");
             let view = crate::protocol::peek_field(input, "view").map(|view| json!({"view": view}));
             if let Some(refusal) =
-                self.compact_refusal(op.as_ref().and_then(Value::as_str), view.as_ref())
+                self.pre_refusal(op.as_ref().and_then(Value::as_str), view.as_ref())
             {
                 return refusal.to_string();
-            }
-        }
-        // Provisional (#588): the text paths below read a graph or answer a read before `answer` could refuse them.
-        if self.build.is_some() {
-            let op = crate::protocol::peek_field(input, "op");
-            if op.as_ref().and_then(Value::as_str) != Some("build") {
-                return json!({"ok": false, "error": Self::build_open(op.as_ref().and_then(Value::as_str))})
-                    .to_string();
             }
         }
         if input.len() > 1 << 16
@@ -2095,7 +2106,7 @@ impl EngineSession {
     }
 
     fn run_value_plain(&mut self, v: &Value) -> Value {
-        if let Some(refusal) = self.compact_refusal(v["op"].as_str(), Some(v)) {
+        if let Some(refusal) = self.pre_refusal(v["op"].as_str(), Some(v)) {
             return refusal;
         }
         // Provisional (#513): a write, an import or a load moves the session's revision; the overview's kept results are of the
@@ -3210,6 +3221,17 @@ impl EngineSession {
     fn compact_refusal(&self, op: Option<&str>, v: Option<&Value>) -> Option<Value> {
         (self.holds_compact() && !crate::graph_form::served_on_compact(op, v))
             .then(|| crate::graph_form::refusal(op))
+    }
+
+    /// Provisional (#605, #588): what a request is refused for before anything else runs, by what the session holds: a compact
+    /// graph (the operations it does not serve) and an open build (only build requests run). Both routes, `run` (on the text
+    /// of the request) and `run_value` (so `handle`), ask it first.
+    fn pre_refusal(&self, op: Option<&str>, v: Option<&Value>) -> Option<Value> {
+        if let Some(refusal) = self.compact_refusal(op, v) {
+            return Some(refusal);
+        }
+        (self.build.is_some() && op != Some("build"))
+            .then(|| json!({"ok": false, "error": Self::build_open(op)}))
     }
 
     fn build_open(op: Option<&str>) -> String {
