@@ -11,9 +11,11 @@
 //! and `check_organic_areas` refuses what is above the bound in force. With `sparseStress`, the stress uses only graph
 //! neighbours and pivots (`SparseTargets`), and the larger bound `SPARSE_MAX_NODES` applies.
 
+mod spike;
+
 use crate::{spatial::SpatialHash, vpsc};
 use arqlet_model::math::PortableMath;
-use arqlet_model::{Graph, Mode, Rect};
+use arqlet_model::{Graph, Mode, OrganicMethod, Rect};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
@@ -70,6 +72,25 @@ pub struct Stages {
     pub separation_nanos: u64,
     /// Force continuations (`organicForces`) whose arrangement replaced the stress layout's (or that relaxed a continuation).
     pub forces_taken: usize,
+}
+
+/// `organicMethod: auto` (provisional, ADR 0056): the constructive placement for an area of at least `AUTO_MIN_NODES`
+/// children with at least `AUTO_LINKS_PER_NODE_PERCENT` links per 100 children (distinct pairs, loops not counted). Fitted on
+/// the 76 requests of `organic-stress-default-722-20261216/mkall.mjs`: the five dense inputs (1.9 to 10 links per child, 200
+/// and 500 children) are in; every other area of that corpus has 1.4 or fewer links per child at 100 or more children, or
+/// fewer than 100 children, and stays with the stress (benchmarks/results/organic-hybrid-0056-20261217.md).
+pub(crate) const AUTO_MIN_NODES: usize = 100;
+pub(crate) const AUTO_LINKS_PER_NODE_PERCENT: u64 = 150;
+
+pub(crate) fn auto_dense(n: usize, links: &BTreeSet<(String, String)>) -> bool {
+    // Distinct undirected pairs: a link and its reverse count once.
+    let m = links
+        .iter()
+        .filter(|(a, b)| a != b)
+        .map(|(a, b)| if a < b { (a, b) } else { (b, a) })
+        .collect::<BTreeSet<_>>()
+        .len() as u64;
+    n >= AUTO_MIN_NODES && m * 100 >= n as u64 * AUTO_LINKS_PER_NODE_PERCENT
 }
 
 /// Refuses an organic area above the node bound (`SPARSE_MAX_NODES` under `sparse`). Areas placed otherwise are not checked here.
@@ -1434,6 +1455,7 @@ fn organic_stages_with_vpsc(
         size_aware,
         false,
         None,
+        OrganicMethod::None,
     )
 }
 
@@ -1452,10 +1474,31 @@ fn organic_stages_full(
     size_aware: bool,
     scalable: bool,
     anchors: Option<&Anchors>,
+    method: OrganicMethod,
 ) -> Stages {
     // The scalable placement takes the sparse targets (pivots and neighbours) and weights them itself.
     let sparse = sparse || scalable;
     let n = ids.len();
+    let fresh = fixed.is_empty() && !start.is_some_and(|s| ids.iter().all(|id| s.contains_key(id)));
+    if method == OrganicMethod::Constructive && fresh && n > 0 {
+        // Spike (ADR 0056): no simulation (see `spike`); the separation only guards the rounding of the packing.
+        let extent: Vec<(f64, f64)> = ids.iter().map(|id| sizes[id]).collect();
+        let mut x = spike::constructive_positions(ids, links, &extent);
+        let started = crate::stage_timer_start();
+        separate_overlaps(&mut x, &extent, &vec![false; n]);
+        return Stages {
+            initial: x.clone(),
+            stress: x.clone(),
+            separated: x,
+            stress_initial: 0.,
+            stress_final: 0.,
+            iterations: 0,
+            target_length: 1.,
+            stress_nanos: 0,
+            separation_nanos: crate::elapsed_nanos(started),
+            forces_taken: 0,
+        };
+    }
     // The size-aware targets add each child's half-extent (a quarter of its width plus height) to both ends of a pair.
     let pad: Vec<f64> = if size_aware {
         ids.iter()
@@ -1744,6 +1787,29 @@ fn organic_stages_full(
             x[i] = (start[id].0 + dx * scale, start[id].1 + dy * scale);
         }
     }
+    if method == OrganicMethod::Reserved && fresh && n > 1 {
+        // Spike (ADR 0056, option B): sweeps of batch pushes off straight edges before the separation.
+        let index: BTreeMap<&str, usize> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), i))
+            .collect();
+        let edges: Vec<(usize, usize)> = links
+            .iter()
+            .map(|(a, b)| (index[a.as_str()], index[b.as_str()]))
+            .collect();
+        let ends: Vec<((f64, f64), (f64, f64))> = links
+            .iter()
+            .map(|link| {
+                anchors
+                    .and_then(|a| a.ends.get(link))
+                    .copied()
+                    .unwrap_or(((0., 0.), (0., 0.)))
+            })
+            .collect();
+        let extents: Vec<_> = ids.iter().map(|id| sizes[id]).collect();
+        spike::reserve_sweeps(&mut x, &edges, &ends, &extents, &fixed_flags);
+    }
     let stressed = x.clone();
     let stress_final = stress_of(&stressed, length);
     let stress_nanos = crate::elapsed_nanos(stress_started);
@@ -1781,8 +1847,22 @@ pub fn organic_arrange(
     relax: usize,
 ) -> (BTreeMap<String, Rect>, (f64, f64)) {
     organic_arrange_inner(
-        ids, links, sizes, start, iterations, grid, fixed, relax, false, false, false, false,
-        false, None, None,
+        ids,
+        links,
+        sizes,
+        start,
+        iterations,
+        grid,
+        fixed,
+        relax,
+        false,
+        false,
+        false,
+        false,
+        false,
+        None,
+        OrganicMethod::None,
+        None,
     )
 }
 
@@ -1801,6 +1881,7 @@ pub(crate) fn organic_arrange_counted(
     size_aware: bool,
     scalable: bool,
     anchors: Option<&Anchors>,
+    method: OrganicMethod,
     counters: &mut crate::SearchCounters,
 ) -> (BTreeMap<String, Rect>, (f64, f64)) {
     organic_arrange_inner(
@@ -1818,6 +1899,7 @@ pub(crate) fn organic_arrange_counted(
         size_aware,
         scalable,
         anchors,
+        method,
         Some(counters),
     )
 }
@@ -1837,8 +1919,31 @@ fn organic_arrange_inner(
     size_aware: bool,
     scalable: bool,
     anchors: Option<&Anchors>,
+    method: OrganicMethod,
     mut counters: Option<&mut crate::SearchCounters>,
 ) -> (BTreeMap<String, Rect>, (f64, f64)) {
+    let mut method = method;
+    if method == OrganicMethod::Auto {
+        let fresh =
+            fixed.is_empty() && !start.is_some_and(|s| ids.iter().all(|id| s.contains_key(id)));
+        if fresh {
+            let dense = auto_dense(ids.len(), links);
+            method = if dense {
+                OrganicMethod::Constructive
+            } else {
+                OrganicMethod::None
+            };
+            if let Some(c) = counters.as_deref_mut() {
+                if dense {
+                    c.organic_auto_constructive += 1;
+                } else {
+                    c.organic_auto_stress += 1;
+                }
+            }
+        } else {
+            method = OrganicMethod::None;
+        }
+    }
     let snap = |v: f64| {
         if grid > 0. {
             (v / grid).round() * grid
@@ -1863,6 +1968,7 @@ fn organic_arrange_inner(
         size_aware,
         scalable,
         anchors,
+        method,
     );
     if let Some(counters) = counters.as_deref_mut() {
         counters.organic_stress_nanos = counters
@@ -2213,9 +2319,106 @@ mod tests {
             false,
             false,
             None,
+            OrganicMethod::None,
             &mut counters,
         );
         assert_eq!(overlaps(&placed), 0);
+    }
+
+    /// 100 children, `edges` links to a child 1 to 7 places on, boxes 180 by 54.
+    fn hybrid_input(
+        edges: usize,
+    ) -> (
+        Vec<String>,
+        BTreeSet<(String, String)>,
+        BTreeMap<String, (f64, f64)>,
+    ) {
+        let names = ids(100);
+        let links = (0..edges)
+            .map(|i| {
+                (
+                    names[i % 100].clone(),
+                    names[(i % 100 + 1 + i / 100 * 3 % 7) % 100].clone(),
+                )
+            })
+            .collect();
+        let sizes = uniform(&names, 180., 54.);
+        (names, links, sizes)
+    }
+
+    fn hybrid_arrange(
+        input: &(
+            Vec<String>,
+            BTreeSet<(String, String)>,
+            BTreeMap<String, (f64, f64)>,
+        ),
+        method: OrganicMethod,
+        start: Option<&BTreeMap<String, (f64, f64)>>,
+        fixed: &BTreeMap<String, (f64, f64)>,
+        grid: f64,
+    ) -> BTreeMap<String, Rect> {
+        let mut counters = crate::SearchCounters::default();
+        organic_arrange_counted(
+            &input.0,
+            &input.1,
+            &input.2,
+            start,
+            30,
+            grid,
+            fixed,
+            0,
+            false,
+            false,
+            false,
+            false,
+            false,
+            None,
+            method,
+            &mut counters,
+        )
+        .0
+    }
+
+    #[test]
+    fn constructive_and_auto_leave_pinned_and_warm_started_areas_to_the_default_path() {
+        let input = hybrid_input(250);
+        let pinned = BTreeMap::from([(input.0[3].clone(), (500., 300.))]);
+        let warm: BTreeMap<String, (f64, f64)> = input
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.clone(), ((i % 10) as f64 * 220., (i / 10) as f64 * 90.)))
+            .collect();
+        for method in [OrganicMethod::Constructive, OrganicMethod::Auto] {
+            let none = BTreeMap::new();
+            assert_eq!(
+                hybrid_arrange(&input, method, None, &pinned, 0.),
+                hybrid_arrange(&input, OrganicMethod::None, None, &pinned, 0.),
+                "pinned, {method:?}"
+            );
+            assert_eq!(
+                hybrid_arrange(&input, method, Some(&warm), &none, 0.),
+                hybrid_arrange(&input, OrganicMethod::None, Some(&warm), &none, 0.),
+                "warm start, {method:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_places_a_dense_area_constructively_and_a_sparse_one_like_the_default_on_a_grid() {
+        let dense = hybrid_input(250);
+        let none = BTreeMap::new();
+        let auto = hybrid_arrange(&dense, OrganicMethod::Auto, None, &none, 8.);
+        assert_eq!(
+            auto,
+            hybrid_arrange(&dense, OrganicMethod::Constructive, None, &none, 8.)
+        );
+        assert_eq!(overlaps(&auto), 0);
+        let sparse = hybrid_input(120);
+        assert_eq!(
+            hybrid_arrange(&sparse, OrganicMethod::Auto, None, &none, 8.),
+            hybrid_arrange(&sparse, OrganicMethod::None, None, &none, 8.)
+        );
     }
 
     #[cfg(feature = "benchmark-timings")]
@@ -2774,7 +2977,20 @@ mod scalable_tests {
         let sizes: BTreeMap<String, (f64, f64)> =
             ids.iter().map(|id| (id.clone(), (180., 54.))).collect();
         organic_stages_full(
-            ids, links, &sizes, None, 300, fixed, 0, false, false, !scalable, false, scalable, None,
+            ids,
+            links,
+            &sizes,
+            None,
+            300,
+            fixed,
+            0,
+            false,
+            false,
+            !scalable,
+            false,
+            scalable,
+            None,
+            OrganicMethod::None,
         )
     }
 
