@@ -583,7 +583,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     const seen = rec.epoch;
     const handle = await opened;
     const started = performance.now();
-    const framed = bytes !== undefined || request.format === 'binary' || request.op === 'exportIndex';
+    const framed = bytes !== undefined || request.format === 'binary' || request.op === 'exportIndex' || (request.op === 'build' && request.action === 'checkpoint');
     let file;
     const send = async (h, init) => {
       if (!framed) return h.run(request, init);
@@ -664,10 +664,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     if (!resident) return {ok: false, error: 'build needs a resident session'};
     // Provisional (#838): `signal` (an AbortSignal) of an `append` is not part of the request; see `build.append` in session.d.ts.
     const {signal, ...rest} = init;
-    const answer = await call({...(action !== 'begin' && buildId !== null ? {buildId} : {}), ...rest, op: 'build', action},
+    const answer = await call({...(action !== 'begin' && action !== 'resume' && buildId !== null ? {buildId} : {}), ...rest, op: 'build', action},
       bytes === undefined && signal === undefined ? undefined : {...(bytes === undefined ? {} : {bytes}), ...(signal ? {signal} : {})});
     if (!answer.ok) return answer;
-    if (action === 'begin') buildId = answer.build?.buildId ?? null;
+    if (action === 'begin' || action === 'resume') buildId = answer.build?.buildId ?? null;
     else if (action === 'abort' || action === 'seal') buildId = null;
     return after(answer);
   });
@@ -1252,6 +1252,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
       // it, null removes it, none reads it).
       status: () => buildRun('status'),
       limit: (init = {}) => buildRun('limit', init),
+      // Provisional (#838, ADR 0045 I7): the open buffer as a file (`answer.file`, a `Uint8Array`), and a build that starts from such a file.
+      // Both need an engine with a framed call (WASM `runFramed`, native `framed`); the backend over HTTP has none.
+      checkpoint: (init = {}) => buildRun('checkpoint', init),
+      resume: (file, init = {}) => buildRun('resume', {...init, bytes: true}, undefined, file),
       // The session is a new view only once the seal has succeeded: a refused seal leaves the buffer, the view and the changes
       // under way as they were.
       // The new view starts after the seal's own step: bumped inside it, the step would answer itself as stale.

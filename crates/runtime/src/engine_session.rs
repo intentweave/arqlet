@@ -205,14 +205,33 @@ pub struct EngineSession {
     holds: crate::holds::Holds,
     /// Provisional (ADR 0057, D1): how many revisions may be held (`holdBudget`; a store sets its own before every request).
     hold_limits: HoldLimits,
+    /// Provisional (ADR 0057, D3): set on a revision a hold keeps (its own session, which never changes): its row hashes are kept.
+    held: bool,
+    /// Provisional (ADR 0057, D3): the row hashes of a held revision (empty and unused anywhere else).
+    row_hashes: crate::rows::RowHashes,
+}
+
+/// Provisional (ADR 0057, D3): what a held revision weighs, by part (see `EngineSession::hold_parts_beside`).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HoldParts {
+    pub base: u64,
+    pub flat: u64,
+    pub dense: u64,
+    pub hashes: u64,
+}
+
+impl HoldParts {
+    pub(crate) fn total(&self) -> u64 {
+        self.base + self.flat + self.dense + self.hashes
+    }
 }
 
 /// Provisional (ADR 0057, D1): the one budget of kept and held revisions as a hold sees it: the most revisions and bytes, and what
 /// the store already keeps for reads that name a revision (none in a session of its own).
 #[derive(Clone, Copy)]
 pub(crate) struct HoldLimits {
-    pub count: usize,
-    pub bytes: usize,
+    pub count: u64,
+    pub bytes: u64,
     pub kept_count: usize,
     pub kept_bytes: u64,
 }
@@ -221,7 +240,7 @@ impl Default for HoldLimits {
     fn default() -> Self {
         HoldLimits {
             count: 0,
-            bytes: usize::MAX,
+            bytes: u64::MAX,
             kept_count: 0,
             kept_bytes: 0,
         }
@@ -236,6 +255,8 @@ struct Framed {
     decoded: Option<arqlet_model::binary::Decoded>,
     /// The graph file an `import` with `bytes: true` reads (ADR 0046 stage 2), already decoded.
     graph: Option<arqlet_model::Graph>,
+    /// The checkpoint file a `build` `resume` with `bytes: true` reads (#838), already decoded.
+    checkpoint: Option<arqlet_model::binary::Checkpoint>,
     /// The lookup index an `openIndex` with `bytes: true` reads (#838), already decoded.
     index: Option<arqlet_model::lookup::LookupIndex>,
     out: Option<Vec<u8>>,
@@ -1369,11 +1390,33 @@ impl EngineSession {
         let imports = head["op"] == "import" && head["bytes"] == true;
         // Provisional (#913): a column batch of the build buffer is a frame beside its `append`.
         let appends = head["op"] == "build" && head["action"] == "append" && head["bytes"] == true;
+        // Provisional (#838): a checkpoint file of an open build is the buffer of a `resume`.
+        let resumes = head["op"] == "build" && head["action"] == "resume" && head["bytes"] == true;
         // Provisional (#838): the index file (or the record) of an `openIndex`.
         let opens = head["op"] == "openIndex" && head["bytes"] == true;
-        if !bytes.is_empty() && !loads && !imports && !appends && !opens {
+        if !bytes.is_empty() && !loads && !imports && !appends && !opens && !resumes {
             return Err(json!({"ok": false, "error": "unexpectedBytes",
-                "reason": "only {\"op\": \"load\", \"bytes\": true}, {\"op\": \"import\", \"bytes\": true}, {\"op\": \"openIndex\", \"bytes\": true} and {\"op\": \"build\", \"action\": \"append\", \"bytes\": true} take a buffer"}));
+                "reason": "only {\"op\": \"load\", \"bytes\": true}, {\"op\": \"import\", \"bytes\": true}, {\"op\": \"openIndex\", \"bytes\": true}, {\"op\": \"build\", \"action\": \"append\", \"bytes\": true} and {\"op\": \"build\", \"action\": \"resume\", \"bytes\": true} take a buffer"}));
+        }
+        if resumes {
+            if bytes.is_empty() {
+                return Err(json!({"ok": false, "error": "badBinary",
+                    "reason": "build resume with bytes: true needs the checkpoint file"}));
+            }
+            // Before anything is decoded: what the file claims, in the portable model, against the build's budget and the
+            // process-wide cap (a lower bound: the entities' index entries and the strings once).
+            let limits = Self::decode_limits(head)?;
+            let claim = arqlet_model::binary::claimed_checkpoint(bytes, &limits)
+                .map_err(|e| crate::binary::refusal(&e))?;
+            if let Some(refusal) = crate::build::precheck_resume(head, &claim)? {
+                return Err(refusal);
+            }
+            self.framed.checkpoint = Some(self.read_file(
+                head,
+                bytes,
+                arqlet_model::binary::claimed_checkpoint,
+                arqlet_model::binary::decode_checkpoint,
+            )?);
         }
         if opens {
             if bytes.is_empty() {
@@ -1446,6 +1489,7 @@ impl EngineSession {
         self.framed.active = false;
         self.framed.decoded = None;
         self.framed.graph = None;
+        self.framed.checkpoint = None;
         self.framed.index = None;
         Ok((answer, self.framed.out.take()))
     }
@@ -1932,14 +1976,44 @@ impl EngineSession {
         self.query_cache.heap_bytes_unshared()
     }
 
-    /// Provisional (ADR 0057): what a held revision weighs beside `writer` in the portable model of `crate::cap` (`u64`, counts times
-    /// fixed sizes: the same on every platform, unlike the estimate by the sizes of Rust types): nothing while it shares the writer's
-    /// snapshot, else its snapshot's model. This is the weight a hold is charged.
-    pub(crate) fn hold_bytes_beside(&self, writer: &EngineSession) -> u64 {
-        if self.snapshot.address() == writer.snapshot.address() {
-            return 0;
+    /// Provisional (ADR 0057, D3): what a held revision weighs beside `writer` in the portable model of `crate::cap` (`u64`, counts
+    /// times fixed sizes: the same on every platform, unlike the estimate by the sizes of Rust types), by part: `base`, nothing while
+    /// it shares the writer's snapshot, else its snapshot's model; `flat` and `dense`, the flat form and the compact twin a reader
+    /// made of its chunked source (they belong to it only once the writer has moved on); `hashes`, its row-hash table (charged whole, built or not). This is the weight a hold is charged.
+    pub(crate) fn hold_parts_beside(&self, writer: &EngineSession) -> HoldParts {
+        let mut parts = HoldParts::default();
+        // The row-hash table is charged whole from the hold on (its size is known from the row count), built or not.
+        if let Some(s) = self.snapshot.as_ref() {
+            if crate::rows::readable(s, &self.content, self.partial.is_some()).is_ok() {
+                parts.hashes = crate::rows::table_model(s);
+            }
         }
-        self.snapshot.as_ref().map_or(0, crate::cap::snapshot_model)
+        if self.snapshot.address() != writer.snapshot.address() {
+            if let Some(s) = self.snapshot.as_ref() {
+                parts.base = crate::cap::snapshot_model(s);
+                (parts.flat, parts.dense) = crate::cap::source_caches_model(s);
+            }
+        }
+        parts
+    }
+
+    pub(crate) fn hold_bytes_beside(&self, writer: &EngineSession) -> u64 {
+        self.hold_parts_beside(writer).total()
+    }
+
+    /// Provisional (ADR 0057, D3; tests and measurements): how many row hashes this held revision has computed so far.
+    #[doc(hidden)]
+    pub fn row_hashes_computed(&self) -> u64 {
+        self.row_hashes.computed()
+    }
+
+    /// Provisional (ADR 0057, D3; tests and measurements): the row hashes computed so far by the revision a hold names.
+    #[doc(hidden)]
+    pub fn held_row_hashes_computed(&self, hold: &str) -> Option<u64> {
+        self.holds
+            .resolve(hold, &Value::Null)
+            .ok()
+            .map(|h| h.row_hashes_computed())
     }
 
     /// Provisional (ADR 0054, S0): what this (held) revision weighs that `published` does not share, by part: unshared chunks and
@@ -3624,6 +3698,59 @@ impl EngineSession {
                 }
                 build.append(v, frame)
             }
+            Some("checkpoint") => {
+                // Provisional (#838, ADR 0045 I7): the open buffer as a file beside the answer; the build stays open.
+                if !self.framed.active {
+                    return Err("build checkpoint answers bytes: make a framed call (run_framed, lw_session_run_framed, sessionRunFramed)".into());
+                }
+                let build = self.build.as_ref().ok_or("No build is open")?;
+                build.check_id(v)?;
+                let meta = match v.get("meta").filter(|m| !m.is_null()) {
+                    None => None,
+                    Some(m) => Some(
+                        m.as_str()
+                            .filter(|m| m.len() <= 4096)
+                            .ok_or("meta must be a text of at most 4096 bytes")?,
+                    ),
+                };
+                if crate::guard::stopped() {
+                    return Ok(crate::guard::cancelled_answer());
+                }
+                let file = build.checkpoint(meta)?;
+                let mut answer = build.open_answer();
+                answer["bytes"] = json!(true);
+                answer["size"] = json!(file.len());
+                self.framed.out = Some(file);
+                Ok(answer)
+            }
+            Some("resume") => {
+                // Provisional (#838, ADR 0045 I7): `begin` from a checkpoint file (`bytes: true`): the buffer holds what the file held.
+                if self.build.is_some() {
+                    return Err("A build is already open".into());
+                }
+                if self.batch.is_some() {
+                    return Err(
+                        "A batch is open: build resume is refused until it is committed or aborted"
+                            .into(),
+                    );
+                }
+                let file = self.framed.checkpoint.take().ok_or(
+                    "build resume needs the checkpoint file beside the request (a framed call with bytes: true)",
+                )?;
+                let meta = file.meta.clone();
+                let build = match crate::build::Build::resume(v, self.builds + 1, file)? {
+                    Ok(build) => build,
+                    Err(refusal) => return Ok(refusal),
+                };
+                self.builds += 1;
+                let mut answer = build.open_answer();
+                if let Some(meta) = meta {
+                    answer["build"]["meta"] = json!(meta);
+                }
+                answer["build"]["resumed"] = json!(true);
+                self.build = Some(build);
+                Ok(answer)
+            }
             Some("status") => {
                 let build = self.build.as_ref().ok_or("No build is open")?;
                 build.check_id(v)?;
@@ -3738,7 +3865,7 @@ impl EngineSession {
                 }
                 Ok(answer)
             }
-            _ => Err("build needs `action`: begin, append, seal or abort".into()),
+            _ => Err("build needs `action`: begin, append, seal, abort, status, limit, checkpoint or resume".into()),
         }
     }
 
@@ -3775,6 +3902,7 @@ impl EngineSession {
             snapshot,
             content: &self.content,
             sequence: self.log.sequence,
+            cache: self.held.then_some(&self.row_hashes),
         })
     }
 
@@ -3849,26 +3977,31 @@ impl EngineSession {
         if self.batch.is_some() {
             return Err("hold is refused while a batch is open: it would hold the last revision, not the batch".into());
         }
-        self.holds.tick(v);
+        self.holds.tick(v)?;
         let limits = self.hold_limits;
         let (count, bytes) = self.holds.load(self);
-        let need_count = count + 1 + limits.kept_count;
-        let need_bytes = bytes + limits.kept_bytes;
-        if need_count > limits.count || need_bytes > limits.bytes as u64 {
-            return Ok(
-                json!({"ok": false, "error": "overBudget", "needBytes": need_bytes,
-                "budgetBytes": (limits.bytes != usize::MAX).then_some(limits.bytes),
-                "needCount": need_count, "budgetCount": limits.count}),
-            );
-        }
         let mut held = self.read_revision();
         // The held revision has no holds of its own: the table holding it would otherwise hold itself.
         held.holds = Default::default();
+        held.held = true;
+        // What the new hold would weigh (its row-hash table is charged whole from now on) is part of what it needs.
         let weight = held.hold_bytes_beside(self);
+        let need_count = count as u64 + 1 + limits.kept_count as u64;
+        let need_bytes = bytes
+            .saturating_add(weight)
+            .saturating_add(limits.kept_bytes);
+        if need_count > limits.count || need_bytes > limits.bytes {
+            return Ok(
+                json!({"ok": false, "error": "overBudget", "needBytes": need_bytes,
+                "budgetBytes": (limits.bytes != u64::MAX).then_some(limits.bytes),
+                "needCount": need_count, "budgetCount": limits.count}),
+            );
+        }
         let key = self.publish_key();
         let (name, expires) = self.holds.add(std::sync::Arc::new(held), key, revision);
         Ok(
             json!({"ok": true, "hold": name, "revision": revision, "contentRevision": self.content.revision,
+            "layoutVersion": self.snapshot.as_ref().map_or(0, |s| s.layout_version),
             "sequence": self.log.sequence, "bytes": weight, "expiresMs": expires}),
         )
     }
@@ -3886,11 +4019,11 @@ impl EngineSession {
     /// sets its own budget before every request, so there this changes nothing.
     fn hold_budget(&mut self, v: &Value) -> Result<Value, String> {
         let count = v["count"].as_u64().ok_or("holdBudget needs count")?;
-        self.hold_limits.count = usize::try_from(count).unwrap_or(usize::MAX);
+        // `u64` end to end: a budget over 4 GiB is the same budget in WASM (where `usize` is 32 bits) as natively.
+        self.hold_limits.count = count;
         self.hold_limits.bytes = match v.get("bytes").filter(|b| !b.is_null()) {
-            None => usize::MAX,
-            Some(b) => usize::try_from(b.as_u64().ok_or("bytes must be a whole number")?)
-                .unwrap_or(usize::MAX),
+            None => u64::MAX,
+            Some(b) => b.as_u64().ok_or("bytes must be a whole number")?,
         };
         Ok(
             json!({"ok": true, "count": count, "bytes": v.get("bytes").cloned().unwrap_or(Value::Null)}),
@@ -3903,6 +4036,11 @@ impl EngineSession {
             return (0, 0);
         }
         self.holds.load(self)
+    }
+
+    /// Provisional (ADR 0057): how many holds there are (the table is shared with the revisions made from this session).
+    pub(crate) fn hold_count(&self) -> usize {
+        self.holds.len()
     }
 
     /// Provisional (ADR 0057): whether a hold was made at this publish key.
@@ -4221,11 +4359,17 @@ impl EngineSession {
             }
             // Provisional (ADR 0023, R7): what the session holds, part by part, and giving parts back.
             Some("memory") => {
-                self.holds.tick(v);
+                self.holds.tick(v)?;
                 let mut answer = self.memory();
                 // Provisional (ADR 0057, D1): the held revisions, each with what it does not share with the session.
                 if !self.holds.is_empty() {
-                    answer["holds"] = Value::Array(self.holds.list(self));
+                    let holds = self.holds.list(self);
+                    // The sum of what they weigh (the portable model of D3: snapshot, flat form, compact twin and row hashes).
+                    answer["holdsBytes"] = json!(holds
+                        .iter()
+                        .filter_map(|h| h["bytes"].as_u64())
+                        .sum::<u64>());
+                    answer["holds"] = Value::Array(holds);
                 }
                 // Provisional (ADR 0054, S1), opt-in (`recommendations: true`): the delta of a chunked source against its live elements.
                 if asks_recommendations(v) {

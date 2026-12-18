@@ -119,4 +119,56 @@ fn builds_together_stay_under_the_process_cap_and_give_their_bytes_back() {
         json!({"op": "build", "action": "limit", "processBytes": null}),
     );
     assert_eq!(off["build"]["processBytes"], Value::Null);
+
+    // A resume from a checkpoint file (#838) is held to the same cap, counted by what the file holds.
+    let mut c = EngineSession::new();
+    begin(&mut c, 1);
+    let one = append(&mut c, 1, 0, &nodes(0, 20))["build"]["bytes"]
+        .as_u64()
+        .unwrap();
+    let (answer, file) = c.run_framed(
+        &json!({"op": "build", "action": "checkpoint", "buildId": 1}).to_string(),
+        &[],
+    );
+    assert!(answer.contains("\"ok\":true"), "{answer}");
+    let file = file.expect("the file");
+    drop(c);
+    assert_eq!(held(&mut b), 0);
+    let resume = |s: &mut EngineSession| -> Value {
+        let (answer, _) = s.run_framed(
+            &json!({"op": "build", "action": "resume", "bytes": true}).to_string(),
+            &file,
+        );
+        serde_json::from_str(&answer).unwrap()
+    };
+    run(
+        &mut b,
+        json!({"op": "build", "action": "limit", "processBytes": one - 1}),
+    );
+    let over = resume(&mut b);
+    assert_eq!(
+        (
+            over["error"].clone(),
+            over["scope"].clone(),
+            over["wanted"].clone()
+        ),
+        (json!("tooLarge"), json!("process"), json!(one)),
+        "{over}"
+    );
+    assert_eq!(held(&mut b), 0);
+    run(
+        &mut b,
+        json!({"op": "build", "action": "limit", "processBytes": one}),
+    );
+    let fits = resume(&mut b);
+    assert_eq!(fits["ok"], true, "{fits}");
+    assert_eq!(held(&mut b), one);
+    // A second resume would pass the cap: it is refused, and the first build is not touched.
+    let mut d = EngineSession::new();
+    assert_eq!(resume(&mut d)["scope"], "process");
+    assert_eq!(held(&mut b), one);
+    run(
+        &mut b,
+        json!({"op": "build", "action": "limit", "processBytes": null}),
+    );
 }

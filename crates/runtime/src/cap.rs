@@ -115,6 +115,20 @@ pub(crate) fn graph_ref_model(g: GraphRef<'_>) -> u64 {
     nodes + edges + rest
 }
 
+/// Provisional (ADR 0057, D3): the flat form and the compact twin that readers made of a snapshot's chunked source, in the model: what
+/// `snapshot_model` does not count (it counts the live entries once). `(flat, dense)`; 0 for a form that was not made.
+pub(crate) fn source_caches_model(s: &Snapshot) -> (u64, u64) {
+    let Some(full) = s.full_graph.as_deref() else {
+        return (0, 0);
+    };
+    (
+        full.pinned_flat()
+            .map_or(0, |f| graph_ref_model(GraphRef::Flat(f))),
+        full.pinned_dense()
+            .map_or(0, |d| graph_ref_model(GraphRef::Chunked(d))),
+    )
+}
+
 /// A snapshot in the model: its source graphs, the drawing's boxes and routes.
 pub(crate) fn snapshot_model(s: &Snapshot) -> u64 {
     let source = s.source_graph.as_deref().unwrap_or(&s.graph);

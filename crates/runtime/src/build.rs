@@ -35,7 +35,8 @@
 //! Not built: the chunked node and edge lists (the buffer is plain vectors and `seal` moves them into one graph, so its peak is
 //! the buffer plus what `import` makes of it), canonical encoding of the buffer, a deadline, memberships and buses (ports and edge ports are rows of a batch, #913), and unresolved edges kept in the revision (the lookup index is `crate::lookup`, #838).
 use crate::scope::evict::{edge_bytes, node_bytes, text_len};
-use arqlet_model::{Edge, EdgePorts, Graph, GraphColumns, Node, Port};
+use arqlet_model::chunked::{ChunkedVec, EDGE_CHUNK, NODE_CHUNK};
+use arqlet_model::{Edge, EdgePorts, Graph, GraphColumns, Node, NodeShape, Port};
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -87,8 +88,10 @@ pub(crate) struct Build {
     id: u64,
     cap: Option<u64>,
     bytes: u64,
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
+    /// The entities, in the chunked lists of the source form (ADR 0045 I1, #838): a chunk is a fixed allocation, so the buffer has no
+    /// spare room of a growing `Vec` and a large build is not copied when it grows.
+    nodes: ChunkedVec<Node, NODE_CHUNK>,
+    edges: ChunkedVec<Edge, EDGE_CHUNK>,
     ports: Vec<Port>,
     edge_ports: Vec<EdgePorts>,
     payload_nodes: Map<String, Value>,
@@ -269,9 +272,7 @@ impl Build {
         if seq > next {
             return Ok(json!({"ok": false, "error": "sequenceGap", "expected": next, "got": seq}));
         }
-        let wanted: u64 = nodes.iter().map(|n| node_bytes(n) + INDEX).sum::<u64>()
-            + edges.iter().map(|e| edge_bytes(e) + INDEX).sum::<u64>()
-            + (ports.len() + edge_ports.len()) as u64 * PAYLOAD_ROW
+        let wanted: u64 = model_bytes(&nodes, &edges, ports.len() + edge_ports.len())
             + payload.map_or(0, |p| {
                 text_len(p) + PAYLOAD_ROW * (payload_parts.0.len() + payload_parts.1.len()) as u64
             });
@@ -293,8 +294,8 @@ impl Build {
         }
         self.bytes += wanted;
         self.batches.push(counts);
-        self.nodes.extend(nodes);
-        self.edges.extend(edges);
+        nodes.into_iter().for_each(|n| self.nodes.push(n));
+        edges.into_iter().for_each(|e| self.edges.push(e));
         self.ports.append(&mut ports);
         self.edge_ports.append(&mut edge_ports);
         for (id, row) in payload_parts.0 {
@@ -309,18 +310,38 @@ impl Build {
     /// The graph the buffer holds, sorted by id and checked as `import` checks it. The buffer's lists are moved out (an `Err`
     /// puts them back).
     pub(crate) fn seal(&mut self) -> Result<Graph, String> {
-        self.nodes
-            .sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
-        self.edges
-            .sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+        let nodes = drain_sorted(
+            &mut self.nodes,
+            |n| n.id.as_bytes(),
+            || Node {
+                id: String::new(),
+                kind: String::new(),
+                label: String::new(),
+                parent_id: None,
+                shape: NodeShape::default(),
+                apex: Default::default(),
+                points: None,
+            },
+        );
+        let edges = drain_sorted(
+            &mut self.edges,
+            |e| e.id.as_bytes(),
+            || Edge {
+                id: String::new(),
+                kind: String::new(),
+                source: String::new(),
+                target: None,
+                weight: None,
+            },
+        );
         self.ports
             .sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
         self.edge_ports
             .sort_by(|a, b| a.edge_id.as_bytes().cmp(b.edge_id.as_bytes()));
         let mut graph: Graph =
             serde_json::from_value(json!({"nodes": [], "edges": []})).map_err(|e| e.to_string())?;
-        graph.nodes = std::mem::take(&mut self.nodes).into();
-        graph.edges = std::mem::take(&mut self.edges).into();
+        graph.nodes = nodes.into();
+        graph.edges = edges.into();
         graph.ports = std::mem::take(&mut self.ports);
         graph.edge_ports = std::mem::take(&mut self.edge_ports);
         if let Err(error) = arqlet_model::validate(&graph) {
@@ -330,10 +351,113 @@ impl Build {
         Ok(graph)
     }
 
+    /// Provisional (#838, ADR 0045 I7): the file of a checkpoint of the buffer as it is (kind 4 of `arqlet_model::binary`): the entities
+    /// sorted by id (bytes, as `seal` sorts them), the ports and the payload as the build holds them, and the host's `meta`. The same
+    /// content gives the same bytes whatever the order and the size of the batches were. The buffer is not changed and stays open; the
+    /// cost beyond the file is one word per entity (the sorted order).
+    pub(crate) fn checkpoint(&self, meta: Option<&str>) -> Result<Vec<u8>, String> {
+        let mut nodes: Vec<&Node> = self.nodes.iter().collect();
+        nodes.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+        let mut edges: Vec<&Edge> = self.edges.iter().collect();
+        edges.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+        let mut rest: Graph =
+            serde_json::from_value(json!({"nodes": [], "edges": []})).map_err(|e| e.to_string())?;
+        rest.ports = self.ports.clone();
+        rest.ports
+            .sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+        rest.edge_ports = self.edge_ports.clone();
+        rest.edge_ports
+            .sort_by(|a, b| a.edge_id.as_bytes().cmp(b.edge_id.as_bytes()));
+        let payload = self
+            .payload_preview()
+            .map(|p| serde_json::to_vec(&p).map_err(|e| e.to_string()))
+            .transpose()?;
+        arqlet_model::binary::encode_checkpoint(
+            &rest,
+            nodes.into_iter(),
+            edges.into_iter(),
+            payload,
+            meta,
+        )
+        .map_err(|e| e.reason)
+    }
+
+    /// Provisional (#838): a build whose buffer is the content of a checkpoint file; further batches are appended to it. The numbering of
+    /// batches starts at 0 again (the file carries no batch table: the host's position is in `meta`). `Ok(Err(answer))` is a refusal
+    /// by the budget or the process cap, nothing taken.
+    pub(crate) fn resume(
+        v: &Value,
+        id: u64,
+        file: arqlet_model::binary::Checkpoint,
+    ) -> Result<Result<Build, Value>, String> {
+        let mut build = Build::begin(v, id)?;
+        let mut graph = file.graph;
+        let mut wanted = model_bytes(
+            &graph.nodes,
+            &graph.edges,
+            graph.ports.len() + graph.edge_ports.len(),
+        );
+        let mut payload = (Map::new(), Map::new());
+        if let Some(text) = &file.payload {
+            let value: Value = serde_json::from_slice(text)
+                .map_err(|e| format!("Bad checkpoint: payload is not JSON: {e}"))?;
+            let object = value
+                .as_object()
+                .filter(|o| o.keys().all(|k| k == "nodes" || k == "edges"))
+                .ok_or("Bad checkpoint: payload must be {nodes, edges}")?;
+            for (key, into) in [("nodes", &mut payload.0), ("edges", &mut payload.1)] {
+                if let Some(rows) = object.get(key) {
+                    let rows = rows
+                        .as_object()
+                        .filter(|r| r.values().all(Value::is_object))
+                        .ok_or(format!(
+                            "Bad checkpoint: payload {key} must be an object of objects"
+                        ))?;
+                    *into = rows.clone();
+                }
+            }
+            wanted += text_len(&value) + PAYLOAD_ROW * (payload.0.len() + payload.1.len()) as u64;
+        }
+        if let Some(cap) = build.cap.filter(|cap| wanted > *cap) {
+            return Ok(Err(
+                json!({"ok": false, "error": "tooLarge", "scope": "build", "cap": cap,
+                "held": 0, "wanted": wanted, "bytes": wanted}),
+            ));
+        }
+        let cap = PROCESS_CAP.load(Ordering::Relaxed);
+        let taken = PROCESS_BYTES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+            (cap == 0 || held + wanted <= cap).then_some(held + wanted)
+        });
+        if let Err(held) = taken {
+            return Ok(Err(process_refusal(cap, held, wanted)));
+        }
+        build.bytes = wanted;
+        std::mem::take(&mut graph.nodes)
+            .into_vec()
+            .into_iter()
+            .for_each(|n| build.nodes.push(n));
+        std::mem::take(&mut graph.edges)
+            .into_vec()
+            .into_iter()
+            .for_each(|e| build.edges.push(e));
+        build.ports = graph.ports;
+        build.edge_ports = graph.edge_ports;
+        (build.payload_nodes, build.payload_edges) = payload;
+        Ok(Ok(build))
+    }
+
     /// Takes the graph of a refused seal back.
     pub(crate) fn unseal(&mut self, graph: Graph) {
-        self.nodes = graph.nodes.into_vec();
-        self.edges = graph.edges.into_vec();
+        graph
+            .nodes
+            .into_vec()
+            .into_iter()
+            .for_each(|n| self.nodes.push(n));
+        graph
+            .edges
+            .into_vec()
+            .into_iter()
+            .for_each(|e| self.edges.push(e));
         self.ports = graph.ports;
         self.edge_ports = graph.edge_ports;
     }
@@ -404,6 +528,56 @@ fn content_hash(v: &Value) -> u64 {
         }
     }
     h
+}
+
+/// Provisional (#838): what a framed `resume` is checked for before its file is decoded: the budget of the request and the process
+/// cap against what the file's header counts claim, in the portable model (a lower bound: an index entry per entity and the strings
+/// once). `Some(answer)` is the `tooLarge` refusal; `Err` is a request that is no good (a bad `budget`).
+pub(crate) fn precheck_resume(
+    v: &Value,
+    claim: &arqlet_model::binary::Claimed,
+) -> Result<Option<Value>, Value> {
+    let cap = Build::begin(v, 0)
+        .map_err(|e| json!({"ok": false, "error": e}))?
+        .cap;
+    let wanted = (claim.nodes + claim.edges).saturating_mul(INDEX) + claim.string_bytes;
+    if let Some(cap) = cap.filter(|cap| wanted > *cap) {
+        return Ok(Some(
+            json!({"ok": false, "error": "tooLarge", "scope": "build", "cap": cap,
+            "held": 0, "wanted": wanted, "bytes": wanted}),
+        ));
+    }
+    let (cap, held) = process_state();
+    Ok(cap
+        .filter(|cap| held + wanted > *cap)
+        .map(|cap| process_refusal(cap, held, wanted)))
+}
+
+/// The portable model of entities and the rows of ports (what a batch weighs without its payload).
+fn model_bytes(nodes: &[Node], edges: &[Edge], port_rows: usize) -> u64 {
+    nodes.iter().map(|n| node_bytes(n) + INDEX).sum::<u64>()
+        + edges.iter().map(|e| edge_bytes(e) + INDEX).sum::<u64>()
+        + port_rows as u64 * PAYLOAD_ROW
+}
+
+/// Provisional (#838): the entries of a chunked list in the byte order of `key`, moved out into one list of exactly their number
+/// (so that making a `Graph` of it does not shrink and copy it); the chunks are freed. The order is a permutation of one word per
+/// entry, and entries with an equal key keep their order (as a stable sort of the entries does). `blank` is what stays behind in a
+/// chunk while it is moved out of.
+fn drain_sorted<T: Clone, const K: usize>(
+    list: &mut ChunkedVec<T, K>,
+    key: impl Fn(&T) -> &[u8],
+    blank: impl Fn() -> T,
+) -> Vec<T> {
+    let mut order: Vec<u32> = (0..list.len() as u32).collect();
+    order.sort_by(|&a, &b| key(&list[a as usize]).cmp(key(&list[b as usize])));
+    let mut out = Vec::with_capacity(order.len());
+    for at in order {
+        let slot = list.get_mut(at as usize).expect("a position of the list");
+        out.push(std::mem::replace(slot, blank()));
+    }
+    *list = ChunkedVec::new();
+    out
 }
 
 /// A later batch's value of a property wins; the other properties of the entity stay.

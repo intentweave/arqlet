@@ -51,6 +51,8 @@ mod record_stream;
 
 #[path = "box_details.rs"]
 mod box_details;
+#[path = "build_checkpoint.rs"]
+mod build_checkpoint;
 #[path = "column_import.rs"]
 mod column_import;
 #[path = "community_algorithm.rs"]

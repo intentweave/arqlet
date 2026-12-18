@@ -190,6 +190,8 @@ pub(crate) struct Ctx<'a> {
     pub content: &'a crate::content::Content,
     /// The change log's sequence: it goes on at every change and at every import and load, so it tells one graph from the next.
     pub sequence: u64,
+    /// ADR 0057, D3: the hashes of the rows, kept for a held revision (it never changes); `None` for a session that is written to.
+    pub cache: Option<&'a RowHashes>,
 }
 
 impl Ctx<'_> {
@@ -251,7 +253,7 @@ impl Page {
                 let members = member_rows(ctx.snapshot, kinds);
                 let now = items(ctx.snapshot, kinds, &members)
                     .find(|i| i.key() == (rank, id))
-                    .map(|i| hash_of(i, ctx.content));
+                    .map(|i| hash_at(ctx, i));
                 if now.as_deref().unwrap_or("-") != hash {
                     return Err(
                         "Stale cursor: the row it stands after is not as it was (another session or graph)".into(),
@@ -408,6 +410,88 @@ fn hash_of(item: Item, content: &crate::content::Content) -> String {
     }
 }
 
+/// What one cached row weighs in the portable model of `cap.rs` (`u64`, fixed sizes, the same on every platform): the entry of an
+/// ordered map and two string headers (48), the 32 hex digits of the hash, and an id of 24 bytes taken as the size of one (the
+/// model does not read the ids, so that it is known from the row count before the table exists).
+pub(crate) const CACHED_ROW: u64 = 48 + 32 + 24;
+
+/// Provisional (ADR 0057, D3): what the row-hash table of a held revision weighs in the model: its row count times `CACHED_ROW`. It is
+/// charged to the hold budget when the hold is made, whether or not a read has made the table yet, so that making it later cannot take
+/// the budget over (the revision never changes, so neither does this number). 0 where rows are not served (a bounded or compact
+/// snapshot).
+pub(crate) fn table_model(snapshot: &Snapshot) -> u64 {
+    let rows = match (&snapshot.full_graph, &snapshot.compact_whole) {
+        (Some(full), _) => full.live_nodes() + full.live_edges(),
+        (None, Some(_)) => 0,
+        (None, None) => {
+            let g = snapshot.whole_graph();
+            g.nodes.len() + g.edges.len()
+        }
+    };
+    rows as u64 * CACHED_ROW
+}
+
+/// Provisional (ADR 0057, D3): the hashes of every row of one held revision, made by the first read that wants them and kept until
+/// the hold ends. A held revision never changes, so nothing invalidates them: a write goes to another revision. One table per
+/// revision (a table of the whole revision, not per chunk: chunked sharing between revisions is not used yet). Its weight is charged
+/// at the hold (`table_model`), not when it is made.
+#[derive(Default)]
+pub(crate) struct RowHashes {
+    table: std::sync::OnceLock<HashTable>,
+    /// How many row hashes this cache has computed (a second read computes none).
+    computed: std::sync::atomic::AtomicU64,
+}
+
+struct HashTable {
+    nodes: BTreeMap<String, String>,
+    edges: BTreeMap<String, String>,
+}
+
+impl RowHashes {
+    fn table(&self, snapshot: &Snapshot, content: &crate::content::Content) -> &HashTable {
+        self.table.get_or_init(|| {
+            let mut t = HashTable {
+                nodes: BTreeMap::new(),
+                edges: BTreeMap::new(),
+            };
+            // Nodes and edges only: membership and unresolved edge rows (ADR 0057, D5) bypass the cache, so the hold's charge
+            // (`table_model`) stays the count of nodes and edges.
+            let none = member_rows(snapshot, Kinds::DEFAULT);
+            for item in items(snapshot, Kinds::DEFAULT, &none) {
+                let hash = hash_of(item, content);
+                match item {
+                    Item::Node(n) => t.nodes.insert(n.id.clone(), hash),
+                    Item::Edge(e) => t.edges.insert(e.id.clone(), hash),
+                    Item::Member(_) | Item::Open(_) => None,
+                };
+                self.computed
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            t
+        })
+    }
+
+    /// How many hashes were computed so far.
+    pub(crate) fn computed(&self) -> u64 {
+        self.computed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The hash of a row: from the cache of a held revision, else computed.
+fn hash_at(ctx: Ctx, item: Item) -> String {
+    let Some(cache) = ctx.cache else {
+        return hash_of(item, ctx.content);
+    };
+    let t = cache.table(ctx.snapshot, ctx.content);
+    match item {
+        Item::Node(n) => t.nodes.get(&n.id),
+        Item::Edge(e) => t.edges.get(&e.id),
+        Item::Member(_) | Item::Open(_) => None,
+    }
+    .cloned()
+    .unwrap_or_else(|| hash_of(item, ctx.content))
+}
+
 /// The row as a store writes it: the entity's fields and its `properties` (left out when it has none).
 fn row_of(item: Item, content: &crate::content::Content) -> Value {
     let mut row = match item {
@@ -452,11 +536,11 @@ pub(crate) fn export_rows(ctx: Ctx, v: &Value) -> Result<Value, String> {
     let next = more
         .then(|| found.last())
         .flatten()
-        .map(|i| cursor_of(ctx, i.key(), Some(&hash_of(*i, content))));
+        .map(|i| cursor_of(ctx, i.key(), Some(&hash_at(ctx, *i))));
     let rows = found
         .iter()
         .map(|i| {
-            json!({"kind": kind_name(i.rank()), "id": i.id(), "hash": hash_of(*i, content), "row": row_of(*i, content)})
+            json!({"kind": kind_name(i.rank()), "id": i.id(), "hash": hash_at(ctx, *i), "row": row_of(*i, content)})
         })
         .collect();
     Ok(answer(ctx, rows, next))
@@ -527,12 +611,7 @@ fn held_base(base: Ctx, page: &Page) -> BTreeMap<(u8, Vec<u8>), String> {
     let members = member_rows(base.snapshot, page.kinds);
     items(base.snapshot, page.kinds, &members)
         .filter(|i| page.passes(i.key()))
-        .map(|i| {
-            (
-                (i.rank(), i.id().as_bytes().to_vec()),
-                hash_of(i, base.content),
-            )
-        })
+        .map(|i| ((i.rank(), i.id().as_bytes().to_vec()), hash_at(base, i)))
         .collect()
 }
 
@@ -568,7 +647,7 @@ pub(crate) fn diff_rows(ctx: Ctx, v: &Value, held: Option<Ctx>) -> Result<Value,
             match order {
                 Ordering::Less => {
                     let item = head.next()?;
-                    let hash = hash_of(item, content);
+                    let hash = hash_at(ctx, item);
                     return Some((
                         (item.rank(), item.id().to_string()),
                         Some(hash.clone()),
@@ -588,7 +667,7 @@ pub(crate) fn diff_rows(ctx: Ctx, v: &Value, held: Option<Ctx>) -> Result<Value,
                 Ordering::Equal => {
                     let item = head.next()?;
                     let (_, old) = base.next()?;
-                    let hash = hash_of(item, content);
+                    let hash = hash_at(ctx, item);
                     if hash != old {
                         return Some((
                             (item.rank(), item.id().to_string()),

@@ -566,7 +566,15 @@ impl Session {
                     release(Some(gone.revision));
                     p = self.published();
                 }
-                None => return (total, evicted, Some((p.held.len(), total))),
+                // Only holds (and readers' pins) are left, and they stay: a hold is promised to its host and never evicted (ADR 0057, D1),
+                // so over the budget the new `hold` is refused and the write says what is held.
+                None => {
+                    return (
+                        total,
+                        evicted,
+                        Some((p.held.len() + holds, total.saturating_add(hold_bytes))),
+                    )
+                }
             }
         }
     }
@@ -598,12 +606,26 @@ impl Session {
         }
     }
 
+    /// ADR 0057: the holds as the book counts them, when a read (not a write) found some of them expired: recounted against the
+    /// published revision, so that a budget is not charged for a hold that no longer exists until the next write.
+    fn refresh_hold_load(&self, via: &EngineSession) {
+        let mut p = self.published();
+        if p.hold_load.0 == via.hold_count() {
+            return;
+        }
+        let load = p
+            .revision
+            .as_ref()
+            .map_or_else(|| via.hold_load(), |r| r.session.hold_load());
+        p.hold_load = load;
+    }
+
     /// ADR 0057: the budget a `hold` is checked against: the store's, and what is kept for reads that name a revision.
     fn hold_limits(&self, budget: RevisionBudget) -> crate::engine_session::HoldLimits {
         let p = self.published();
         crate::engine_session::HoldLimits {
-            count: budget.count,
-            bytes: budget.bytes,
+            count: budget.count as u64,
+            bytes: budget.bytes as u64,
             kept_count: p.held.len(),
             kept_bytes: p.held.iter().map(|h| h.weight.total()).sum(),
         }
@@ -761,7 +783,10 @@ impl SharedSessionStore {
         // that is gone is not pinned: `run` answers `gone` (it is refused before it is queued).
         let held = if request.contains("\"hold\"") {
             let v: serde_json::Value = serde_json::from_str(request).ok()?;
-            revision.session.pin_hold(&v).ok()?
+            let held = revision.session.pin_hold(&v);
+            // The read may have ended holds that were past their time: the book counts the ones that are left.
+            session.refresh_hold_load(&revision.session);
+            held.ok()?
         } else {
             None
         };
@@ -771,6 +796,14 @@ impl SharedSessionStore {
             budget,
             held,
         })
+    }
+
+    /// Provisional (ADR 0057; tests): how many holds the book counts for a session, and their bytes, as of the last write or read.
+    #[doc(hidden)]
+    pub fn hold_load_counted(&self, id: u64) -> Option<(usize, u64)> {
+        let session = Arc::clone(&self.book().open.get(&id)?.session);
+        let load = session.published().hold_load;
+        Some(load)
     }
 
     /// Provisional (ADR 0054, S0): answers `request` (the read that was pinned) from the revision `pinned` holds, as the same read
