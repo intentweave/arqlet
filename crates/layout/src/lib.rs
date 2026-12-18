@@ -7908,16 +7908,23 @@ fn oriented_rank_links(
     children: &[&Node],
     index: &GraphIndex<'_>,
     options: &LayoutOptions,
-    vertical: bool,
     links: &BTreeSet<(String, String)>,
 ) -> Option<BTreeSet<(String, String)>> {
     if options.node_orientation.is_empty() || graph.edge_ports.is_empty() {
         return None;
     }
-    let (leading, trailing) = if vertical {
-        (arqlet_model::PortSide::Top, arqlet_model::PortSide::Bottom)
-    } else {
-        (arqlet_model::PortSide::Left, arqlet_model::PortSide::Right)
+    // The sides the flow of this area enters and leaves by: from its actual orientation (a free direction was chosen before
+    // the ranking and counts as left to right here).
+    let parent = children.first()?.parent_id.as_deref();
+    let flow = match direction_for(graph, parent) {
+        Mode::Orientation(o) => o,
+        _ => Orientation::Lr,
+    };
+    let (leading, trailing) = match flow {
+        Orientation::Lr => (PortSide::Left, PortSide::Right),
+        Orientation::Rl => (PortSide::Right, PortSide::Left),
+        Orientation::Tb => (PortSide::Top, PortSide::Bottom),
+        Orientation::Bt => (PortSide::Bottom, PortSide::Top),
     };
     let ports: BTreeMap<&str, &arqlet_model::Port> =
         graph.ports.iter().map(|p| (p.id.as_str(), p)).collect();
@@ -8010,7 +8017,7 @@ fn area_ranks(
     let slot: BTreeMap<&String, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
     let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
     let mut incoming: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
-    let ranked = oriented_rank_links(graph, children, index, options, vertical, &links);
+    let ranked = oriented_rank_links(graph, children, index, options, &links);
     for (a, b) in ranked.as_ref().unwrap_or(&links) {
         let (i, j) = (slot[a], slot[b]);
         outgoing[i].push(j);

@@ -7279,6 +7279,55 @@ mod container_direction_tests {
     }
 
     /// The reversed orientations mirror the forward ones on their own axis.
+    /// #967: `NodeOrientation::turn` on all four sides and offsets for the eight orientations, against the point turned in the
+    /// unit square (mirror x to 1 - x, then a quarter turn clockwise maps (x, y) to (1 - y, x)).
+    #[test]
+    fn orientation_turns_every_side_and_offset_like_a_point_in_the_unit_square() {
+        let at = |side: PortSide, o: f64| match side {
+            PortSide::Left => (0., o),
+            PortSide::Right => (1., o),
+            PortSide::Top => (o, 0.),
+            PortSide::Bottom => (o, 1.),
+        };
+        let sides = [
+            PortSide::Left,
+            PortSide::Right,
+            PortSide::Top,
+            PortSide::Bottom,
+        ];
+        for rotate in [0u16, 90, 180, 270] {
+            for mirror in [false, true] {
+                let orientation = NodeOrientation { rotate, mirror };
+                for side in sides {
+                    for offset in [0., 0.25, 0.5, 1.] {
+                        let (mut x, mut y) = at(side, offset);
+                        if mirror {
+                            x = 1. - x;
+                        }
+                        for _ in 0..rotate / 90 {
+                            (x, y) = (1. - y, x);
+                        }
+                        let (turned, o) = orientation.turn(side, offset);
+                        // The turned port is on the side it names, at the point the square turned it to.
+                        let (tx, ty) = at(turned, o);
+                        assert!(
+                            (tx - x).abs() < 1e-12 && (ty - y).abs() < 1e-12,
+                            "{orientation:?} {side:?} {offset}: {turned:?} {o}"
+                        );
+                    }
+                }
+            }
+        }
+        // Mirror leaves top and bottom ports on their side and flips their offset; two turns of 180 are the identity.
+        let m = NodeOrientation {
+            rotate: 0,
+            mirror: true,
+        };
+        assert_eq!(m.turn(PortSide::Top, 0.25), (PortSide::Top, 0.75));
+        assert_eq!(m.turn(PortSide::Bottom, 0.25), (PortSide::Bottom, 0.75));
+        assert_eq!(m.turn(PortSide::Left, 0.25), (PortSide::Right, 0.25));
+    }
+
     #[test]
     fn reversed_orientations_are_the_mirror_of_the_forward_ones() {
         assert!(Orientation::Rl.reversed() && !Orientation::Rl.vertical());

@@ -2,7 +2,7 @@
 //! such a node (side and offset, from the block's own frame to the scene's); the layout swaps the box of a node turned by 90 or
 //! 270 and ranks an edge into a trailing-side port as a back edge (`arqlet_layout`). What the view cannot follow is refused by
 //! name, so no drawing is silently wrong.
-use arqlet_model::{Graph, LayoutOptions, NodeShape};
+use arqlet_model::{Graph, LayoutOptions, Mode, NodeShape};
 use std::collections::BTreeSet;
 
 /// The declared ports of oriented nodes, turned. A no-op without the option.
@@ -38,27 +38,33 @@ pub(crate) fn check(whole: &Graph, options: &LayoutOptions) -> Result<(), String
                 o.rotate
             ));
         }
-        let why = if parents.contains(id.as_str()) {
-            Some("a container")
+        let area_fixed = matches!(
+            whole.area_mode(node.parent_id.as_deref()),
+            Ok(Mode::Orientation(_) | Mode::Chooser(_))
+        );
+        let why = if !area_fixed {
+            Some("it lies in an area that is not laid out in ranks")
+        } else if parents.contains(id.as_str()) {
+            Some("it is a container")
         } else if node.shape == NodeShape::Circle {
-            Some("a circle")
+            Some("it is a circle")
         } else if whole
             .buses
             .iter()
             .any(|b| b.taps.iter().any(|t| &t.node == id))
         {
-            Some("the end of a bus tap")
+            Some("it is the end of a bus tap")
         } else if whole
             .ports
             .iter()
             .any(|p| &p.node_id == id && (p.row.is_some() || !p.forwards.is_empty()))
         {
-            Some("a node with a row port or forwarded ports")
+            Some("it has a row port or forwarded ports")
         } else {
             None
         };
         if let Some(why) = why {
-            return Err(format!("Orientation of {id} is not supported: it is {why}"));
+            return Err(format!("Orientation of {id} is not supported: {why}"));
         }
     }
     Ok(())

@@ -400,7 +400,16 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
   const shown = {appearance: {showPorts: true, declaredPorts: true}};
   requests.push(['orientation mirrored block', {op: 'import', graph: chain, limit: 100, options: {...shown, nodeOrientation: {b: {mirror: true}}}}],
     ['orientation rotated block', {op: 'import', graph: chain, limit: 100, options: {...shown, nodeOrientation: {b: {rotate: 90}}}}],
-    ['orientation refused by name', {op: 'import', graph: chain, limit: 100, options: {nodeOrientation: {nope: {rotate: 45}}}}]);
+    ['orientation refused by name', {op: 'import', graph: chain, limit: 100, options: {nodeOrientation: {nope: {rotate: 45}}}}],
+    ['orientation in a right-to-left flow', {op: 'import', graph: chain, limit: 100, options: {...shown, direction: 'rl', nodeOrientation: {b: {mirror: true}}}}]);
+  const grouped = {...chain, nodes: [...chain.nodes.map(n => ({...n, parentId: 'g'})), node('g')]};
+  const run = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const opened = run({op: 'import', graph: grouped, limit: 100, options: {...shown, nodeOrientation: {b: {mirror: true}}}}).snapshot;
+  const on = rest => ({snapshot: opened, expectedRevision: opened.revision, expectedLayoutVersion: opened.layoutVersion, ...rest});
+  requests.push(['orientation after a toggle', {op: 'toggle', ...on({nodeId: 'g'})}],
+    ['orientation configure turns another block', {op: 'configure', ...on({options: {nodeOrientation: {c: {rotate: 90}}}})}],
+    ['orientation patch makes the block a container', {op: 'patch', ...on({patch: {nodes: [{id: 'k', kind: 'block', label: 'k', parentId: 'b'}]}})}],
+    ['orientation shape change to a circle', {op: 'shape', ...on({nodeId: 'b', shape: 'circle'})}]);
 }
 // A lens rendered layered (ADR 0049 addendum, #726, provisional): the people lens with groups by workplace (a group is a node, a
 // person with two employers has a reference), then nested by award, and a toggle that keeps the places; natively and in WASM the same.

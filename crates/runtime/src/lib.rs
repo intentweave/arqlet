@@ -4313,6 +4313,7 @@ pub fn set_shape_with(
             "Node {node} holds children: shape triangle or polygon cannot hold children"
         ));
     }
+    orientation::check(&source, &snapshot.options)?;
     let dirty = uses_organic(&source).then(|| dirty_with_ancestors(&source, [node.to_string()]));
     let mut changed = snapshot.clone();
     changed.source_graph = Some(source.into());
