@@ -364,3 +364,35 @@ fn carry_that_cannot_be_met_names_what_blocks_it() {
     let why = a["declined"].as_str().unwrap_or_default().to_string();
     assert!(why.contains("central"), "{a}");
 }
+
+/// #966: `nodeText` and `nodeRows` of units inside closed zones size the boxes when the zone opens, and the carry still
+/// carries (the answer is not declined, the places of the other boxes are kept).
+#[test]
+fn carry_still_carries_with_sizes_of_hidden_nodes() {
+    let sizes = json!({
+        "nodeText": {"front-headlamps": {"text": "lamps = 2", "width": 260, "height": 70}},
+        "nodeRows": {"zc-front": [{"id": "r1", "label": "r1", "width": 220, "height": 24}]}
+    });
+    let mut lifted = sizes.clone();
+    lifted["levelOfDetail"] = json!({"depth": 0});
+    lifted["liftEdgesFrom"] = json!(0);
+    let mut plain = ok(json!({"op": "import", "graph": graph(), "limit": 100, "options": sizes}))
+        ["snapshot"]
+        .clone();
+    for zone in ["zone-front", "zone-left", "zone-right"] {
+        plain = ok(on(&plain, json!({"op": "toggle", "nodeId": zone})))["snapshot"].clone();
+    }
+    let lifted = ok(json!({"op": "import", "graph": graph(), "limit": 100, "options": lifted}))
+        ["snapshot"]
+        .clone();
+    for (s, what) in [(plain, "makes room"), (lifted, "local toggle")] {
+        let a = ok(on(
+            &s,
+            json!({"op": "toggle", "nodeId": "zone-front", "start": {"carry": {"tolerance": 0}}}),
+        ));
+        assert_continued(&s, &a, "zone-front", 0.);
+        let now = boxes(&scene(&a["snapshot"]));
+        assert!(now["front-headlamps"][2] >= 260., "{what}");
+        assert!(now["zc-front"][2] >= 220., "{what}");
+    }
+}
