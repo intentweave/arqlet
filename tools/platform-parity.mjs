@@ -2948,6 +2948,101 @@ let binaryDiffer = 0;
   alone.close();
   fromRecord.close();
 }
+// The keyed join across sources (#845, ADR 0058 first slice, provisional): a session whose nodes carry references as text resolves them
+// against the indexes of two other sources (opened from their index files) and answers the derived edges, ambiguities, unresolved
+// references and dropped keys, a refusal at `maxRows`, and the same answer when the indexes were opened in the other order. Every
+// answer text must be the same bytes in the WASM engine and, with --node, in the native Node module; the expected edges are those of
+// a plain nested scan over the rows made here.
+{
+  const targets = tag => Array.from({length: 40}, (_, i) => ({id: `${tag}-${String(i).padStart(2, '0')}`, kind: ['table', 'column'][i % 2], label: `l ${tag} ${i}`, name: i < 18 ? 'hub' : `svc${i % 5}`, qualified: `pkg.${tag}.m${i}`}));
+  const [tb, tc] = [targets('b'), targets('c')];
+  const referrers = Array.from({length: 24}, (_, i) => ({id: `r-${String(i).padStart(2, '0')}`, kind: i % 3 ? 'svc' : 'doc', label: `svc${i % 5}`,
+    uses: [['b-03', 'svc1', 'pkg.c.m7', 'nothing', 'hub', 'hub'], 'c-09', 'svc2', ['pkg.zz.m1', 7, null, ''], ' svc1', undefined][i % 6]}));
+  const seal = (rows, source) => [
+    {op: 'build', action: 'begin'},
+    {op: 'build', action: 'append', buildId: 1, seq: 0, nodes: rows.map(r => ({id: r.id, kind: r.kind, label: r.label, parentId: null})), edges: [],
+      payload: {nodes: Object.fromEntries(rows.map(r => [r.id, {...(r.name ? {nm: r.name} : {}), ...(r.qualified ? {qn: r.qualified} : {}), ...(r.uses === undefined ? {} : {uses: r.uses})}]))}},
+    {op: 'build', action: 'seal', buildId: 1, limit: 100, scene: false, layout: 'defer', index: {source, name: 'payload:nm', qualified: 'payload:qn'}},
+  ];
+  const fileOf = rows => {
+    const t = run.openSession();
+    for (const step of seal(rows, 'x')) t.run(step);
+    const f = t.runFramed({op: 'exportIndex'});
+    t.close();
+    return Buffer.from(f.bytes ?? []);
+  };
+  const [fb, fc] = [fileOf(tb), fileOf(tc)];
+  const asks = [
+    {op: 'join', reference: 'payload:uses'},
+    {op: 'join', reference: 'payload:uses', by: ['name'], maxCandidatesPerKey: 100},
+    {op: 'join', reference: 'payload:uses', kinds: ['doc'], by: ['id', 'qualifiedName']},
+    {op: 'join', reference: 'label', by: ['name'], maxCandidatesPerKey: 20},
+    {op: 'join', reference: 'payload:uses', maxRows: 5},
+    {op: 'join', reference: 'nothing'},
+  ];
+  const drive = async (open, text, order) => {
+    const out = [];
+    for (const step of seal(referrers, 'self')) await text(step);
+    for (const [name, f] of order === 'bc' ? [['b', fb], ['c', fc]] : [['c', fc], ['b', fb]]) await open(name, f);
+    for (const a of asks) out.push(await text(a));
+    return out;
+  };
+  const viaWasm = async order => { const t = run.openSession(); try { return await drive(async (name, f) => t.runFramed({op: 'openIndex', bytes: true, source: name}, f), async r => JSON.stringify(t.run(r)), order); } finally { t.close(); } };
+  const answers = await viaWasm('bc');
+  let verdict = '';
+  const parsed = answers.map(a => JSON.parse(a));
+  // The nested scan.
+  const scan = (text, by) => ['b', 'c'].flatMap(src => (src === 'b' ? tb : tc).filter(t => (by.includes('id') && t.id === text) || (by.includes('name') && t.name === text) || (by.includes('qualifiedName') && t.qualified === text)).map(t => `${src}/${t.id}`));
+  {
+    const by = ['id', 'name', 'qualifiedName'];
+    const want = [];
+    for (const r of [...referrers].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+      const list = [].concat(r.uses ?? []).filter(x => typeof x === 'string' && x !== '');
+      for (const text of new Set(list)) { const m = scan(text, by).sort(); if (m.length >= 1 && m.length <= 16) for (const x of m) want.push(`${r.id}>${text}>${x}`); }
+    }
+    const got = parsed[0].edges.map(e => `${e.from}>${e.ref}>${e.to.source}/${e.to.id}`);
+    if (JSON.stringify(got) !== JSON.stringify(want)) verdict += ' (WASM: the edges differ from the scan)';
+  }
+  if (!(parsed[0].ok && parsed[0].droppedKeys >= 1 && parsed[0].unresolved.length > 0 && parsed[0].ambiguousReferences > 0)) verdict += ' (WASM: the join lacks a dropped, unresolved or ambiguous reference)';
+  if (!(parsed[4].ok === false && parsed[4].error === 'overBudget' && parsed[4].limit === 'maxRows')) verdict += ' (WASM: maxRows did not refuse)';
+  if (parsed[5].ok !== false) verdict += ' (WASM: a bad reference was not refused)';
+  const flipped = await viaWasm('cb');
+  if (flipped.some((a, i) => a !== answers[i])) verdict += ' (WASM: the order the indexes were opened in shows)';
+  // Backend-only mode: no framed call, the index files are base64 `data`; the native command and the WASM text engine answer the same
+  // bytes (an `expectedIndexes` of the answer's own keys is answered, a changed one is refused `stale`).
+  {
+    const keys = Object.fromEntries(Object.entries(parsed[0].indexes).map(([name, i]) => [name, i.key]));
+    const script = [...seal(referrers, 'self'),
+      {op: 'openIndex', source: 'b', data: fb.toString('base64')}, {op: 'openIndex', source: 'c', data: fc.toString('base64')},
+      ...asks,
+      {op: 'join', reference: 'payload:uses', expectedIndexes: keys},
+      {op: 'join', reference: 'payload:uses', expectedIndexes: {...keys, b: '0000000000000000'}},
+      {op: 'openIndex', source: 'x', data: 'abc'},
+      {op: 'openIndex', source: 'x', data: fb.toString('base64'), maxFileBytes: 100}];
+    const handle = wasmText.open();
+    const wasmTexts = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+    wasmText.close(handle);
+    const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+    const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+      .toString().trim().split('\n').slice(1);
+    const at = script.length - 4;
+    if (JSON.parse(wasmTexts[4]).ok !== true) verdict += ' (WASM: an index did not open from data)';
+    if (wasmTexts.slice(5, 5 + asks.length).some((t, i) => t !== JSON.stringify(parsed[i]))) verdict += ' (WASM: joins over indexes opened from data differ from the framed ones)';
+    if (JSON.parse(wasmTexts[at]).ok !== true || JSON.parse(wasmTexts[at + 1]).error !== 'stale') verdict += ' (WASM: expectedIndexes did not answer or refuse)';
+    if (JSON.parse(wasmTexts[at + 2]).ok !== false || JSON.parse(wasmTexts[at + 3]).ok !== false) verdict += ' (WASM: a bad data text was not refused)';
+    script.forEach((request, i) => { if (binary[i] !== wasmTexts[i]) verdict += ` (native command and WASM differ: ${request.op} #${i})`; });
+  }
+  if (node) {
+    const session = await node.openSession();
+    try {
+      const viaNode = await drive(async (name, f) => session.framed({op: 'openIndex', bytes: true, source: name}, f), async r => JSON.stringify(await session.run(r)), 'bc');
+      viaNode.forEach((a, i) => { if (a !== answers[i]) verdict += ` (native Node module and WASM differ: join #${i})`; });
+    } finally { await session.close(); }
+  }
+  if (verdict) { binaryDiffer++; console.error(`cross-source join:${verdict}`); }
+  const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} cross-source join (${asks.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // The binary snapshot of a layout-pending session (#827, provisional): `export` with `layout: "pending"` writes the same bytes in the
 // WASM engine and in the native Node module (with --node), the session is still pending, and a session loaded from the file lays
 // out to the JSON export of one that laid out before.

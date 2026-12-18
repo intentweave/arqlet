@@ -4362,14 +4362,48 @@ impl EngineSession {
             Some("rowsToChange") => self.rows_answer("rowsToChange", v),
             // Provisional (#838, ADR 0045 I10): the lookup index, see `crate::lookup`.
             Some("lookup") => self.lookups.lookup(v, self.lookup_stamp()),
+            // Provisional (#845, ADR 0058, first slice): the references of this session's nodes resolved against the other indexes.
+            Some("join") => {
+                let snapshot = self.current()?;
+                crate::join::join(
+                    &self.lookups,
+                    snapshot,
+                    &self.content,
+                    v,
+                    self.lookup_stamp(),
+                    self.max_bytes,
+                    self.model_total(),
+                )
+            }
             Some("openIndex") => {
                 let name = v["source"]
                     .as_str()
                     .filter(|n| !n.is_empty())
                     .ok_or("openIndex needs `source`: the name this index is asked under")?;
-                let index = self.framed.index.take().ok_or(
-                    "openIndex needs `bytes: true` and the index file beside the request (a framed call)",
-                )?;
+                // Provisional (#845): without a framed call (the HTTP backend, `layout-command`), the file is `data`, base64 text,
+                // bounded by the same `maxFileBytes` (and the decoder's limits) as the bytes of a framed call.
+                let index = match (self.framed.index.take(), v.get("data")) {
+                    (Some(index), _) => index,
+                    (None, Some(Value::String(data))) => {
+                        let limits = match Self::decode_limits(v) {
+                            Ok(limits) => limits,
+                            Err(refusal) => return Ok(refusal),
+                        };
+                        let bytes = crate::lookup::base64_decode(data, limits.max_bytes)
+                            .map_err(|reason| format!("openIndex: {reason}"))?;
+                        match arqlet_model::binary::decode_index(&bytes, &limits) {
+                            Ok(Some(index)) => index,
+                            Ok(None) => {
+                                return Ok(json!({"ok": false, "error": "noIndex",
+                                    "reason": "the record has no lookup index (LIDX): seal the build with `index`"}))
+                            }
+                            Err(e) => return Ok(crate::binary::refusal(&e)),
+                        }
+                    }
+                    (None, _) => {
+                        return Err("openIndex needs the index file: `bytes: true` beside it (a framed call), or `data`, its base64 text".into())
+                    }
+                };
                 // Provisional (#838): an opened index is charged to the session's byte cap, beside the model it holds.
                 if let Some(cap) = self.max_bytes {
                     if !self.lookups.is_own_name(name) {
@@ -7678,6 +7712,7 @@ fn reads_only(op: Option<&str>) -> bool {
                 | "diffRows"
                 | "rowsToChange"
                 | "lookup"
+                | "join"
                 | "openIndex"
                 | "closeIndex"
                 | "exportIndex"

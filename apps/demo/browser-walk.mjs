@@ -115,6 +115,25 @@ try {
             await needContrast(label, '#canvas .scope-edge', 'stroke', '#view', 3);
             await needContrast(label, '#canvas .scope-stub', 'stroke', '#view', 3);
           }
+          // Hover path (#984): the pointer over a box that has an edge lights it and what comes before and after it, in the real
+          // browser (and under the page's content security policy: a violation is a problem above); leaving takes it away.
+          if (step.view.type === 'scene') {
+            const hover = JSON.parse(await evaluate(`(() => {
+              const canvas = document.getElementById('canvas');
+              const g = [...canvas.querySelectorAll('g[data-node-id]')][0];
+              if (!g) return JSON.stringify({skipped: true});
+              g.dispatchEvent(new PointerEvent('pointerenter'));
+              const lit = canvas.querySelectorAll('.lw-hp-node').length, on = canvas.classList.contains('lw-hp-on');
+              const dimmed = [...canvas.querySelectorAll('g[data-node-id]:not(.lw-hp-node)')].map(n => getComputedStyle(n).opacity);
+              g.dispatchEvent(new PointerEvent('pointerleave'));
+              return JSON.stringify({lit, on, dimmed: dimmed.every(o => Number(o) < 0.5), left: !canvas.classList.contains('lw-hp-on') && canvas.querySelectorAll('.lw-hp-node, .lw-hp-marker, .lw-hp-ring').length === 0});
+            })()`));
+            if (hover.skipped) pass(`${label}, step ${name}: hover path skipped (no box)`);
+            else if (!hover.on || hover.lit < 1) fail(`${label}, step ${name}: hovering a box lit ${hover.lit} boxes`);
+            else if (!hover.dimmed) fail(`${label}, step ${name}: the boxes off the path are not dimmed`);
+            else if (!hover.left) fail(`${label}, step ${name}: leaving a box left the path drawn`);
+            else pass(`${label}, step ${name}: hover path lit ${hover.lit} boxes and left clean`);
+          }
           // The controls of the step: every lens button, and the drill-down when the step has one.
           if (step.view.type === 'overview') {
             const count = await evaluate(`document.querySelectorAll('#controls button').length`);

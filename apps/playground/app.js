@@ -1,6 +1,7 @@
 import {bindNavigation} from '@arqlet/viewer/navigation.js';
 import {loadEngine,sceneOf,createEngineWorker} from '@arqlet/engine-client/engine.js';
 import {renderSvg} from '@arqlet/viewer/svg.js';
+import {hoverPath,foldedPath,markHoverPath} from '@arqlet/viewer/hover-path.js';
 import {openSceneView} from '@arqlet/viewer/scene-view.js';
 import {createStyle,themeFromCss,STYLE_PRESETS} from '@arqlet/viewer/style.js';
 import {bindSceneNavigation} from '@arqlet/viewer/scene-renderer.js';
@@ -259,9 +260,9 @@ async function expandScope(end){
 $('scope-open').onclick=openScope;
 $('scope-expand').onclick=()=>expandScope(null);
 $('scope-close').onclick=()=>{closeScopeSession();scopeStore=null;reset();};
-const viewController=createViewController(layoutSession,{page:PAGE,scenes:false,
+const viewController=createViewController(layoutSession,{page:PAGE,scenes:false,hoverPath:(scene,target)=>hoverPath(scene,target,{depth:hoverDepth()}),
  refine:(request,{onPublication,signal})=>execute('refine',request,signal,onPublication?publication=>onPublication(publication):undefined)});
-viewController.subscribe(()=>{syncHistoryButtons();syncPeekButton();showDetails();showPeek();});
+viewController.subscribe(()=>{syncHistoryButtons();syncPeekButton();showDetails();showPeek();paintHoverPath();});
 // What the engine knows about the selected node or edge (`state.details`, kept up to date by the controller): the groups
 // above a node and the box that shows it, what a box holds, the edges a line stands for.
 let shownDetails;
@@ -392,10 +393,37 @@ function hideFar(){
  setHidden($('graph'),false);setHidden($('scene-view'),true);$('canvas').classList.remove('far');
  syncFarInfo();
 }
+// Hover path (#984): the path through the element under the pointer, before and after it, a few hops deep. Stage 1 comes from
+// the drawn scene (no engine call, so in every mode); a hover held for a moment asks the engine for the whole path (stage 2:
+// edges folded into collapsed boxes), through the session, which every mode has.
+const HOVER_HOLD_MS=600;
+let shownScene=null,hoverClear=null,hoverPainted=null,hoverHold=null,sourceParents=null;
+const hoverDepth=()=>Math.max(1,Math.min(20,Math.round(Number($('hover-depth').value)||4)));
+function clearHoverPaint(){hoverClear?.();hoverClear=null;hoverPainted=null;}
+function hoverAt(target){
+ clearTimeout(hoverHold);hoverHold=null;
+ if(!$('hover-path').checked||!shownScene)target=null;
+ if(!target)viewController.clearFullPath();
+ viewController.hover(target,shownScene);
+ if(target)hoverHold=setTimeout(()=>{const at=viewController.getState().hover;if(at&&shownScene)viewController.hoverFull(at,{depth:hoverDepth(),scene:shownScene});},HOVER_HOLD_MS);
+}
+function paintHoverPath(){
+ const {hoverPath:near,fullPath:full}=viewController.getState();
+ const path=full?{kind:'full',value:full}:near?{kind:'near',value:near}:null;
+ if(hoverPainted?.value===path?.value)return;
+ clearHoverPaint();
+ if(!path||!shownScene)return;
+ const marked=path.kind==='near'?near:foldedPath(shownScene,full,id=>parentOfSource(id));
+ hoverClear=markHoverPath($('graph'),shownScene,marked,{document,colour:(viewStyle??makeViewStyle()).theme.trace});
+ hoverPainted=path;
+}
+function parentOfSource(id){if(sourceParents?.of!==snapshot)sourceParents={of:snapshot,map:new Map(((snapshot?.sourceGraph??snapshot?.graph)?.nodes??[]).map(n=>[n.id,n.parentId??null]))};return sourceParents.map.get(id)??null;}
 function draw(fit=false){
  const baseline=withAggregatedWeights(sceneOf(sceneRun,snapshot),snapshot);
  const scene=curation?curation.scene(baseline):baseline;
  const shown=dragPreview?previewScene(scene,dragPreview):scene;
+ // The elements are drawn again: what the pointer was over is asked again by the next move.
+ hoverClear=null;hoverPainted=null;shownScene=shown;$('graph').classList?.remove('lw-hp-on');viewController.clearFullPath();viewController.hover(null);
  if(curation)markConflicts(scene);
  if(fit){autoFit=true;scale=Math.min(1,Math.max(.02,Math.min(($('canvas').clientWidth-30)/scene.bounds.width,($('canvas').clientHeight-30)/scene.bounds.height)));}
  // A route selection belongs to one revision and layout version; a new result drops it.
@@ -407,7 +435,7 @@ function draw(fit=false){
  const onPin=(id,on)=>{if(performance.now()<pinClickGuard)return;setPin(id,on);};
  farHandlers={onSelect,onSelectRoute,onPin};
  if(farWanted(shown))showFar(shown,fit);
- else{hideFar();renderSvg($('graph'),shown,{document,style:viewStyle??makeViewStyle(),trace:traceView(),onPortDragStart:(port,e)=>startPortDrag(port,e),onLabelDragStart:(label,e)=>startLabelDrag(label,e),onNodeDragStart:(n,e,opts)=>startDrag(n,e,opts),onToggle:toggleContainer,onPin,onReset:resetSize,onResize:startResize,sized:sizedAxes(),selected,selectedRoute,scale,pinned:new Set(Object.keys(effectiveOptions().pins)),onSelect,onSelectRoute,onOpenEnd:end=>expandScope(end)});}
+ else{hideFar();renderSvg($('graph'),shown,{document,style:viewStyle??makeViewStyle(),trace:traceView(),onHover:hoverAt,onPortDragStart:(port,e)=>startPortDrag(port,e),onLabelDragStart:(label,e)=>startLabelDrag(label,e),onNodeDragStart:(n,e,opts)=>startDrag(n,e,opts),onToggle:toggleContainer,onPin,onReset:resetSize,onResize:startResize,sized:sizedAxes(),selected,selectedRoute,scale,pinned:new Set(Object.keys(effectiveOptions().pins)),onSelect,onSelectRoute,onOpenEnd:end=>expandScope(end)});}
  renderTreeView(scene);
  syncScope();
   if(curation){markPending();bindCurationGestures($('graph'),curation,scene,{changed:()=>draw(),status,growContainers:()=>true,selectedNodes:()=>selection.nodes});}

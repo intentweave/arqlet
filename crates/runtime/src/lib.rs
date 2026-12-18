@@ -37,6 +37,7 @@ pub mod history;
 pub mod holds;
 pub mod host;
 mod import_stream;
+pub(crate) mod join;
 mod lens_parents;
 mod lens_query;
 mod lens_render;

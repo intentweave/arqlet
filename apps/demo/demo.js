@@ -3,6 +3,7 @@
 // and, where it takes a pattern from apps/playground, says so. Provisional.
 import {createEngineWorker} from './vendor/engine-client/engine.js';
 import {renderSvg} from './vendor/viewer/svg.js';
+import {hoverPath, markHoverPath} from './vendor/viewer/hover-path.js';
 import {STYLE_PRESETS} from './vendor/viewer/style.js';
 import {overviewModel, nameOf, clusterColour} from './vendor/viewer/overview.js';
 import {runRequests, checkStep, scopeModel} from './tour.js';
@@ -148,10 +149,18 @@ async function draw(step, record) {
 }
 
 // --- A scene (import, edit, query) ----------------------------------------------------------------------------------------
+let clearHover = null;
 function drawScene(step, view, record) {
   const scene = answers[view.scene].scene;
   const canvas = $('canvas');
-  renderSvg(canvas, scene, {document, style: isDark() ? undefined : STYLE_PRESETS.light});
+  // Hover path (#984, stage 1): what comes before and after the box or line under the pointer, from this scene alone.
+  clearHover?.(); clearHover = null; canvas.classList.remove('lw-hp-on');
+  const onHover = target => {
+    clearHover?.(); clearHover = null;
+    const path = target && hoverPath(scene, target);
+    if (path) clearHover = markHoverPath(canvas, scene, path, {document, colour: isDark() ? '#ffc861' : '#d98a00', inject: false});
+  };
+  renderSvg(canvas, scene, {document, style: isDark() ? undefined : STYLE_PRESETS.light, onHover});
   canvas.removeAttribute('width'); canvas.removeAttribute('height');
   canvas.setAttribute('aria-label', `${step.title}: ${scene.nodes.length} boxes and ${scene.routes.length} edges`);
   const hits = view.highlight === undefined ? [] : Object.values(answers[view.highlight].shown?.nodes ?? {}).filter(Boolean);
