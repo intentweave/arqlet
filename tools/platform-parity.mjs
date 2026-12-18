@@ -3056,6 +3056,32 @@ let binaryDiffer = 0;
     if (JSON.parse(wasmTexts[at + 2]).ok !== false || JSON.parse(wasmTexts[at + 3]).ok !== false) verdict += ' (WASM: a bad data text was not refused)';
     script.forEach((request, i) => { if (binary[i] !== wasmTexts[i]) verdict += ` (native command and WASM differ: ${request.op} #${i})`; });
   }
+  // Payload columns per kind (ADR 0058 D2): a session built with structure only gets `uses` for one kind and then the other; a join
+  // that reaches a kind without the column is refused `missingColumn`; with both loaded it equals the join of the session that
+  // had the payload from the start; dropped, it is refused again. Native command and WASM text engine answer the same bytes (but for
+  // the heap estimates of a column).
+  {
+    const uses = kinds => { const rs = referrers.filter(r => kinds.includes(r.kind) && r.uses !== undefined); return {op: 'payloadColumns', load: [{kinds, ids: rs.map(r => r.id), columns: {uses: rs.map(r => r.uses)}}]}; };
+    const join = {op: 'join', reference: 'payload:uses'};
+    const script = [{op: 'build', action: 'begin'},
+      {op: 'build', action: 'append', buildId: 1, seq: 0, nodes: referrers.map(r => ({id: r.id, kind: r.kind, label: r.label, parentId: null})), edges: [], payload: {nodes: {}}},
+      {op: 'build', action: 'seal', buildId: 1, limit: 100, scene: false, layout: 'defer'},
+      {op: 'openIndex', source: 'b', data: fb.toString('base64')}, {op: 'openIndex', source: 'c', data: fc.toString('base64')},
+      uses(['svc']), join, uses(['doc']), join, {op: 'payloadColumns', drop: ['uses']}, join, {op: 'payloadColumns'}];
+    const handle = wasmText.open();
+    const wasmTexts = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+    wasmText.close(handle);
+    const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+    const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+      .toString().trim().split('\n').slice(1);
+    const [first, missing, second, whole, dropped] = [5, 6, 7, 8, 10].map(i => JSON.parse(wasmTexts[i]));
+    if (!(first.ok && missing.ok === false && missing.error === 'missingColumn' && missing.key === 'uses' && missing.kinds.join() === 'doc')) verdict += ' (WASM: a column of one kind did not refuse the other kind)';
+    if (!(second.ok && whole.ok && JSON.stringify(whole.edges) === JSON.stringify(parsed[0].edges) && JSON.stringify(whole.unresolved) === JSON.stringify(parsed[0].unresolved))) verdict += ' (WASM: the join over loaded columns differs from the join over the payload)';
+    if (dropped.error !== 'missingColumn') verdict += ' (WASM: a dropped column did not refuse)';
+    // The heap bytes of a column (`bytes`, `memoryBytes`) are estimates of the platform's own heap (as `memory`): everything else is the same text.
+    const portable = text => text.replace(/"(bytes|memoryBytes)":\d+/g, '"$1":0');
+    script.forEach((request, i) => { if (portable(binary[i]) !== portable(wasmTexts[i])) verdict += ` (native command and WASM differ: ${request.op} #${i} of payloadColumns)`; });
+  }
   if (node) {
     const session = await node.openSession();
     try {

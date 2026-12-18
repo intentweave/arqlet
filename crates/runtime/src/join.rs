@@ -141,7 +141,11 @@ pub(crate) fn join(
     let max_candidates = whole(v, "maxCandidatesPerKey", DEFAULT_CANDIDATES, MAX_CANDIDATES)?;
     let max_rows = whole(v, "maxRows", DEFAULT_ROWS, MAX_ROWS)?;
     let max_work = whole(v, "maxWork", DEFAULT_WORK, MAX_WORK)? as u64;
-    crate::rows::readable(snapshot, content, false)?;
+    // Content loaded on demand is not refused as a whole (as rows are): a payload reference to a column that is not loaded is
+    // `missingColumn` below, and the label needs no payload.
+    if let Some(reason) = crate::diff::bounded_reason(snapshot) {
+        return Err(reason);
+    }
     if snapshot.compact_whole.is_some() {
         return Err("the session holds a compact graph form: no join over it".into());
     }
@@ -189,6 +193,19 @@ pub(crate) fn join(
         .collect();
     nodes.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
 
+    // A column the session tracks and did not load (`columns`, ADR 0058 D2) is refused by name: not read as "no references".
+    if let (Key::Payload(k), true) = (&key, content.loaded.is_some()) {
+        let missing: Vec<&str> = nodes
+            .iter()
+            .filter(|n| !content.known(true, &n.id, &n.kind, k))
+            .map(|n| n.kind.as_str())
+            .collect();
+        if !missing.is_empty() {
+            let kinds: BTreeSet<&str> = missing.iter().copied().collect();
+            return Ok(json!({"ok": false, "error": "missingColumn", "key": k,
+                "kinds": kinds, "nodes": missing.len()}));
+        }
+    }
     let (mut edges, mut unresolved) = (Vec::new(), Vec::new());
     let (mut rows, mut bytes) = (0usize, 0u64);
     let (mut refs, mut ambiguous, mut dropped_pairs) = (0u64, 0u64, 0u64);
