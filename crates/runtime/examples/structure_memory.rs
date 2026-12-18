@@ -11,6 +11,8 @@
 //!                                               # at the peak (`live-at-peak-site`; small blocks sampled, slow: minutes; build with
 //!                                               # CARGO_PROFILE_FAST_DEBUG=line-tables-only for source lines)
 //! $E compact-only target/tmp-x/graph180k.json   # the interned columns alone (typed graph dropped), live heap and RSS
+//! $E build-requests GRAPH.json OUT.jsonl 10000 # #838: the requests of a build (BATCH 0: the one import request); then
+//! $E build-session OUT.jsonl                    # the live heap and its peak of a session that runs them (one line held at a time)
 //! ```
 //!
 //! Shapes (structure only: ids, kinds, parent, edges with types; no labels, no properties; ids `<source>::<type>:<path>`, 60 to
@@ -917,10 +919,101 @@ fn first_view(file: &str) {
     store.close(id);
 }
 
+/// #838 (`build-requests`): the requests of a build of `file` as lines of JSON text, written to `out`: `begin`, `append`s of `batch` rows
+/// (all nodes, then all edges) and a `seal` with `limit` 1000 and the layout deferred; with `batch` 0 the one `import` request of the
+/// same graph instead (the baseline). Written by a process of its own so that the run that measures them holds none of it.
+fn build_requests(file: &str, out: &str, batch: usize) {
+    let g: Graph = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let mut text = String::new();
+    let mut line = |v: Value| {
+        text.push_str(&v.to_string());
+        text.push('\n');
+    };
+    if batch == 0 {
+        line(json!({"op": "import", "graph": g, "limit": 1000, "layout": "defer", "scene": false}));
+    } else {
+        line(json!({"op": "build", "action": "begin"}));
+        let mut seq = 0;
+        for (key, rows) in [
+            ("nodes", serde_json::to_value(&g.nodes).unwrap()),
+            ("edges", serde_json::to_value(&g.edges).unwrap()),
+        ] {
+            for chunk in rows.as_array().unwrap().chunks(batch) {
+                line(
+                    json!({"op": "build", "action": "append", "buildId": 1, "seq": seq, key: chunk}),
+                );
+                seq += 1;
+            }
+        }
+        line(
+            json!({"op": "build", "action": "seal", "buildId": 1, "limit": 1000, "layout": "defer", "scene": false}),
+        );
+    }
+    std::fs::write(out, text).unwrap();
+}
+
+/// #838 (`build-session`): runs the lines of `build-requests` on one `EngineSession`, one line held at a time, and prints the live heap
+/// and its peak above the start (deterministic, unlike the RSS of a loaded machine) after the last line and after the allocator gave
+/// free pages back, with the engine's `memory` total and a hash of the last answer (the same answer for an import and for a build).
+fn build_session(file: &str) {
+    use std::io::BufRead;
+    let rss0 = rss();
+    let zero = (live(), live16());
+    let mut s = arqlet_runtime::engine_session::EngineSession::new();
+    PEAK.store(live() as usize, Relaxed);
+    let (mut lines, mut last) = (0usize, String::new());
+    for line in std::io::BufReader::new(std::fs::File::open(file).unwrap()).lines() {
+        let line = line.unwrap();
+        if line.contains("\"action\":\"seal\"") {
+            // What the open buffer holds, and the peak up to here: the seal's transient is the rest.
+            print(
+                json!({"measure": "stage", "stage": "before the seal", "liveBytes": live() - zero.0,
+                "peakLiveBytes": PEAK.load(Relaxed) as i64 - zero.0}),
+            );
+        }
+        last = s.run(&line);
+        assert!(
+            last.contains("\"ok\":true"),
+            "{}",
+            &last[..last.len().min(300)]
+        );
+        lines += 1;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut answer: Value = serde_json::from_str(&last).unwrap();
+    // The build's own counters are not part of the comparison with an import.
+    answer.as_object_mut().unwrap().remove("build");
+    for b in answer.to_string().bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let stage = |name: &str| {
+        print(
+            json!({"measure": "stage", "stage": name, "liveBytes": live() - zero.0, "peakLiveBytes": PEAK.load(Relaxed) as i64 - zero.0,
+            "rssDeltaBytes": rss() - rss0, "maxRssBytes": max_rss()}),
+        );
+    };
+    stage("after the last request");
+    drop(last);
+    settle();
+    stage("answer dropped, free pages given back");
+    let mem = s.run(r#"{"op":"memory"}"#);
+    let mem: Value = serde_json::from_str(&mem).unwrap();
+    print(
+        json!({"measure": "result", "file": file, "requests": lines, "answerHash": format!("{h:016x}"), "memoryTotalBytes": mem["total"],
+        "nodes": mem["nodes"], "load": load(), "build": if cfg!(debug_assertions) { "debug" } else { "release" }}),
+    );
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (cmd, x, y) = (a.get(1).map(String::as_str), a.get(2), a.get(3));
     match (cmd, x, y) {
+        (Some("build-requests"), Some(f), Some(out)) => build_requests(
+            f,
+            out,
+            a.get(4).map_or(10_000, |n| n.parse().expect("BATCH rows")),
+        ),
+        (Some("build-session"), Some(f), _) => build_session(f),
         (Some("gen"), Some(shape), Some(path)) => {
             let (nodes, edges) = generate(shape, seed());
             let text = serde_json::to_string(&GraphOut {

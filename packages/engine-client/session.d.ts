@@ -1422,6 +1422,21 @@ export interface Session {
      */
     limit(init?: {processBytes?: number | null}): Promise<{ok: true; build: {processBytes: number | null; held: number}} | {ok: false; error?: string}>;
     /**
+     * Provisional (#838, ADR 0045 I7, ADR 0046): the open buffer as a checkpoint file (`file`, an `ARQB` file of kind 4: the entities sorted
+     * by id, the ports, the payload and the host's `meta`, up to 4096 bytes of text). The same content gives the same bytes whatever the order
+     * and the size of the batches were. The build stays open and unchanged; while it runs the engine holds, beside the file, a pointer per entity, a copy of the ports, the payload as JSON text and the string table (not counted against the budget or the process cap); a node with `apex` or `points` is refused by name (no columns yet).
+     * Needs an engine with a framed call (WASM, native): over the backend's HTTP it is refused. A cancelled call answers `cancelled`.
+     */
+    checkpoint(init?: {meta?: string}): Promise<BuildAnswer & {file: Uint8Array; size: number} | BuildRefusal>;
+    /**
+     * Provisional (#838, ADR 0045 I7): opens a build that holds what a checkpoint file held (in a session with no build open, also in
+     * another process); `append` goes on from it, with `seq` numbered from 0 again (the file keeps no batch table: the host's position is in
+     * `meta`, which the answer returns as `build.meta`). `budget` and the process cap apply to what the file claims (checked from its header before anything is decoded) and holds (`tooLarge`); `meta` is at most 4096 bytes on both sides. A damaged or
+     * foreign file is refused by name (`badBinary`, `unsupportedFormat`) and opens nothing. A resumed build that gets the batches the straight
+     * build got after the checkpoint seals to the same session as the straight build.
+     */
+    resume(file: Uint8Array, init?: {budget?: {bytes: number}; maxFileBytes?: number; verifyCrc?: boolean}): Promise<BuildAnswer & {build: {resumed: true; meta?: string}} | BuildRefusal>;
+    /**
      * Provisional (#913): `append` of a batch as the columns of the column contract (`ColumnBatch`, docs/integration-guide.md): a
      * full reload is `begin`, a few of these, `seal`, one pass over the rows. With a framed call (WASM, native) the columns travel as one
      * binary frame (`encodeColumnBatch`), with none (the backend over HTTP) as JSON; the answer and the sealed session are the same.
