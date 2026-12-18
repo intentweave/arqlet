@@ -92,3 +92,13 @@ On an idle machine (no agents or builds; load checked before and after), release
 ## 6. Not decided here
 
 Several writers per session; holds shared across processes; the content key of ADR 0045 I4 as the handle; a page index (only if step 0 shows the scan matters); splitting one large read across threads (out of scope until step 0 shows single large reads are the bottleneck).
+
+## 7. As built: D5 (memberships, unresolved edges; graph data stays a refusal)
+
+Built (#813, provisional): `kinds` on `exportRows` and `diffRows`, default `["node","edge"]` (every existing answer is unchanged); the kinds are independent (`["membership"]` alone is fine). Rank order node, edge, membership, unresolvedEdge; cursors carry `m` and `u` letters and a cursor of another kind set is refused as unknown. A base row of a kind not asked for is refused (`was not asked for`).
+
+- **Membership** (tag 3): one row per (dimension, **group**, node), id `dimension NUL group NUL node`, not the `dimension NUL node` of the sketch: a node may be in several groups of a dimension, so the pair would lose a group. A pair has no content, so there is no `change` of one; a pair named twice is one row; a member the graph lacks is a row; an empty group has none. A dimension, group or member id with NUL is refused. `rowsToChange` replaces each touched group (`memberships`) with its members from the session, with the rows added and removed; a group or dimension the session does not declare answers `{ok: false, expressible: false}` (a row says no label, order or parent), and removing a pair the session lacks is an error. An emptied group stays declared.
+- **Unresolved edge** (tag 5, the fields of an edge): the edges in `Snapshot::open_edges`, which exist only when the import had `appearance.openEnds` other than `hidden` (a null target, or a target the graph lacks). Complete when the null-target ones equal `omittedUnresolvedEdges`; after an edit that added one, or with `hidden` and some omitted, the read is refused `kind not kept` with `omitted` and `kept` (nothing omitted gives an empty answer). Properties are those of the edge id in the content. `rowsToChange` refuses every unresolved edge row with `expressible: false`: a change cannot add one to the open edges (a patch that touches one is refused, an added edge without a target only counts), so apply-gives-head is not offered for this kind; a store reloads.
+- **Graph-level data** (tag 4 reserved): refused (`kind graph is not built`). Whether `change` grows a way to set it is open question 14 of ADR 0045, which needs the owner.
+
+Tests: `crates/runtime/tests/row_kinds.rs` (oracle: `tools/row-diff-oracle.py --kinds=...`), parity cases in `tools/platform-parity.mjs`.

@@ -6,6 +6,9 @@
 //! has none, otherwise canonical JSON as a string: keys sorted bytewise, no whitespace, an integer that fits `i64` or `u64` as its
 //! decimal digits and any other number as `float_text` writes it (a float with an integer value stays a float, `1.0` and `1` differ). The hash covers
 //! kind, label, parent, shape, ends, weight and properties, not layout geometry. A change of the encoding is a new version.
+//!
+//! More row kinds (ADR 0057, D5; they change no existing hash, so the version stays 1): tag `3` a membership (dimension, group and
+//! node as strings), tag `5` an unresolved edge (the fields of an edge). Tag `4` is reserved for the graph-level row, not built.
 use crate::{Edge, Node, NodeShape};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -249,6 +252,34 @@ pub fn node_hash(node: &Node, payload: Option<&BTreeMap<String, Value>>) -> Stri
 /// The content hash of an edge row with its properties (`None`: it has none).
 pub fn edge_hash(edge: &Edge, payload: Option<&BTreeMap<String, Value>>) -> String {
     let mut out = vec![2u8];
+    put_str(&mut out, &edge.id);
+    put_str(&mut out, &edge.kind);
+    put_str(&mut out, &edge.source);
+    put_opt(&mut out, edge.target.as_deref());
+    match edge.weight {
+        None => out.push(0),
+        Some(w) => {
+            out.push(1);
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+    }
+    put_payload(&mut out, payload);
+    hash_hex(&out)
+}
+
+/// Provisional (ADR 0057, D5): the content hash of a membership row, the pair of a node and a group of a dimension.
+pub fn membership_hash(dimension: &str, group: &str, node: &str) -> String {
+    let mut out = vec![3u8];
+    put_str(&mut out, dimension);
+    put_str(&mut out, group);
+    put_str(&mut out, node);
+    hash_hex(&out)
+}
+
+/// Provisional (ADR 0057, D5): the content hash of an unresolved edge row: the encoding of an edge under its own tag, so an edge
+/// and an unresolved edge of one id never share a hash.
+pub fn unresolved_edge_hash(edge: &Edge, payload: Option<&BTreeMap<String, Value>>) -> String {
+    let mut out = vec![5u8];
     put_str(&mut out, &edge.id);
     put_str(&mut out, &edge.kind);
     put_str(&mut out, &edge.source);

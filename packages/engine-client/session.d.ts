@@ -1375,8 +1375,9 @@ export interface Session {
    * which holds the base the rows were made against, to the head: new rows are added, changed ones changed in place, removed ones
    * removed, and the properties set, and unset where the new row lacks a key the session has. Read only; one diff is one change.
    * Refused: a row that is not a diff row, an id twice, a changed node with `apex` or `points`.
+   * Provisional (ADR 0057, D5): `membership` rows are written as the replaced groups of `memberships`; a group or dimension the session does not declare, and any `unresolvedEdge` row, answer `{ok: false, expressible: false}`.
    */
-  rowsToChange(init: {rows: RowDiff[]}): Promise<{ok: true; hashVersion: 1; revision: number; contentRevision: number; change: RowsChange} | {ok: false; error?: string}>;
+  rowsToChange(init: {rows: RowDiff[]}): Promise<{ok: true; hashVersion: 1; revision: number; contentRevision: number; change: RowsChange} | {ok: false; error?: string; expressible?: false}>;
   /**
    * Provisional (#838, ADR 0045 I10, read only): finds the entities that carry `text` as their id, name or qualified name in the
    * session's own lookup index (made by `build.seal({index})` or read from the record the session was loaded from) and in the ones
@@ -2000,7 +2001,15 @@ export interface RowPageRequest {
   hold?: string;
   /** The host's clock in milliseconds (added for a read that names a hold). */
   nowMs?: number;
+  /**
+   * Provisional (ADR 0057, D5): the row kinds, default `['node', 'edge']`. `membership` is one row per (dimension, group, node) pair,
+   * its id the three joined with NUL. `unresolvedEdge` needs the session to have kept them (the import's `appearance.openEnds` not
+   * `hidden`, and no edit since added one), else the read is refused (`kind not kept`, with the omitted count). `graph` is refused (not built).
+   * A base row of a kind not named is refused. The rows of each kind follow in the order node, edge, membership, unresolvedEdge.
+   */
+  kinds?: RowKind[];
 }
+export type RowKind = 'node' | 'edge' | 'membership' | 'unresolvedEdge';
 /** Provisional (ADR 0057, D1): what `hold` answers. */
 export type HoldAnswer =
   | {ok: true; hold: string; revision: number; contentRevision: number; sequence: number; bytes: number; expiresMs: number}
@@ -2022,7 +2031,7 @@ export interface LookupAnswer {
   truncated?: true;
   stale?: string[];
 }
-export interface RowKey {kind: 'node' | 'edge'; id: string; hash: string}
+export interface RowKey {kind: RowKind; id: string; hash: string}
 export interface RowExport extends RowKey {row: Record<string, unknown>}
 export type RowDiff =
   | (RowExport & {op: 'add'})
