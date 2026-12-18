@@ -150,8 +150,7 @@ impl Kinds {
 fn kinds_ready(ctx: Ctx, kinds: Kinds) -> Result<(), String> {
     let snapshot = ctx.snapshot;
     if kinds.asked(RANK_OPEN) {
-        let kept = snapshot
-            .open_edges
+        let kept = open_rows(snapshot)
             .iter()
             .filter(|e| e.target.is_none())
             .count();
@@ -308,8 +307,47 @@ pub(crate) fn readable(
     Ok(())
 }
 
-/// The membership pairs of the source graph as rows, by key (a pair named twice is one row). Empty unless `kinds` asks.
-fn member_rows(snapshot: &Snapshot, kinds: Kinds) -> Vec<MemberRow> {
+/// The rows of the extra kinds of a session: the membership pairs and the unresolved edges.
+struct Extras<'a> {
+    members: Vec<MemberRow>,
+    open: Vec<&'a Edge>,
+}
+
+/// The unresolved edges the session kept: the entries of `open_edges` whose target is missing or not a node, one per id (the
+/// first), in id order. The one set the rows and the completeness check use.
+fn open_rows(snapshot: &Snapshot) -> Vec<&Edge> {
+    if snapshot.open_edges.is_empty() {
+        return Vec::new();
+    }
+    let nodes: std::collections::HashSet<&str> = snapshot
+        .whole_graph()
+        .nodes
+        .iter()
+        .map(|n| n.id.as_str())
+        .collect();
+    let mut open: Vec<&Edge> = snapshot
+        .open_edges
+        .iter()
+        .filter(|e| e.target.as_deref().is_none_or(|t| !nodes.contains(t)))
+        .collect();
+    open.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+    open.dedup_by(|a, b| a.id == b.id);
+    open
+}
+
+/// The extra rows of the asked kinds (a pair named twice is one row). Empty for kinds not asked.
+fn member_rows(snapshot: &Snapshot, kinds: Kinds) -> Extras<'_> {
+    Extras {
+        members: member_pairs(snapshot, kinds),
+        open: if kinds.asked(RANK_OPEN) {
+            open_rows(snapshot)
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+fn member_pairs(snapshot: &Snapshot, kinds: Kinds) -> Vec<MemberRow> {
     if !kinds.asked(RANK_MEMBER) {
         return Vec::new();
     }
@@ -339,22 +377,17 @@ fn member_key(dimension: &str, group: &str, node: &str) -> String {
 fn items<'a>(
     snapshot: &'a Snapshot,
     kinds: Kinds,
-    members: &'a [MemberRow],
+    members: &'a Extras<'a>,
 ) -> impl Iterator<Item = Item<'a>> {
     let graph = snapshot.whole_graph();
-    let open: &[Edge] = if kinds.asked(RANK_OPEN) {
-        &snapshot.open_edges
-    } else {
-        &[]
-    };
     graph
         .nodes
         .iter()
         .map(Item::Node)
         .chain(graph.edges.iter().map(Item::Edge))
         .filter(move |i| kinds.asked(i.rank()))
-        .chain(members.iter().map(Item::Member))
-        .chain(open.iter().map(Item::Open))
+        .chain(members.members.iter().map(Item::Member))
+        .chain(members.open.iter().map(|e| Item::Open(e)))
 }
 
 fn properties(item: Item, content: &crate::content::Content) -> Option<BTreeMap<String, Value>> {
@@ -390,7 +423,7 @@ fn row_of(item: Item, content: &crate::content::Content) -> Value {
 }
 
 /// The items after the page's start, the first `limit + 1` of them in id order (the extra one says there is a next page).
-fn page_items<'a>(snapshot: &'a Snapshot, page: &Page, members: &'a [MemberRow]) -> Vec<Item<'a>> {
+fn page_items<'a>(snapshot: &'a Snapshot, page: &Page, members: &'a Extras<'a>) -> Vec<Item<'a>> {
     let mut found: Vec<Item> = items(snapshot, page.kinds, members)
         .filter(|i| page.passes(i.key()))
         .collect();
@@ -766,4 +799,41 @@ pub(crate) fn rows_to_change(ctx: Ctx, v: &Value) -> Result<Value, String> {
         json!({"ok": true, "hashVersion": HASH_VERSION, "revision": ctx.snapshot.revision,
         "contentRevision": ctx.content.revision, "change": change}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rows and the completeness check use one set: a repeated entry of `open_edges` is one row, and an entry that is not
+    /// unresolved (its target is a node) is none.
+    #[test]
+    fn unresolved_rows_are_unique_unresolved_edges_by_id() {
+        let graph = serde_json::from_value(json!({
+            "nodes": [{"id": "a", "kind": "k", "label": "a"}, {"id": "b", "kind": "k", "label": "b"}],
+            "edges": [{"id": "u2", "kind": "k", "source": "a", "target": null},
+                {"id": "u1", "kind": "k", "source": "a", "target": "zz"}]}))
+        .unwrap();
+        let options =
+            serde_json::from_value(json!({"appearance": {"openEnds": "unresolved"}})).unwrap();
+        let (mut snapshot, _) = crate::import_graph_counted(graph, 100, &options).unwrap();
+        let ids = |s: &Snapshot| {
+            open_rows(s)
+                .iter()
+                .map(|e| e.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&snapshot), ["u1", "u2"]);
+        let again = snapshot.open_edges[0].clone();
+        let mut resolved = again.clone();
+        resolved.id = "resolved".into();
+        resolved.target = Some("b".into());
+        snapshot.open_edges.push(again);
+        snapshot.open_edges.push(resolved);
+        assert_eq!(ids(&snapshot), ["u1", "u2"]);
+        let kinds = Kinds([false, false, false, false, true]);
+        let extras = member_rows(&snapshot, kinds);
+        assert_eq!(extras.open.len(), 2);
+        assert_eq!(items(&snapshot, kinds, &extras).count(), 2);
+    }
 }
