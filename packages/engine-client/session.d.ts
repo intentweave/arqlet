@@ -1389,10 +1389,29 @@ export interface Session {
    */
   lookup(init: {text: string; by?: Array<'id' | 'name' | 'qualifiedName'>; limit?: number}): Promise<LookupAnswer | {ok: false; error?: string}>;
   /**
+   * Provisional (#845, ADR 0058, first slice; read only): the keyed join of this session's references against the other sources. Each
+   * node of `kinds` (default all) carries references as text in `reference`: `'label'`, or `'payload:<key>'` (a text, or a list of
+   * texts, each once; other values are no reference). Each is resolved exactly as `lookup` does (`by`, default all three fields) in
+   * the indexes `openIndex` opened; the session's own index is left out unless `crossSessionOnly: false` (default true). The answer
+   * is the derived edges `from` the referencing node `to` a node of another source (logical direction kept), each with the
+   * `ambiguity` (the number of nodes the reference resolved to; all of them are edges), the `unresolved` references, and the keys
+   * with more than `maxCandidatesPerKey` (default 16, at most 1000) nodes: no edge is made for them, they are counted in
+   * `droppedKeys` (distinct texts) and `droppedPairs`. The order is the nodes' ids, a node's references in the order of its value,
+   * the candidates by source name and id (bytes): the order the indexes were opened in does not show. Nothing is written: no
+   * session's graph gets an edge. A join that would pass `maxRows` (default 10 000, at most 1 000 000; edges and unresolved
+   * references) is refused `overBudget` naming the limit and the node it stopped at; one that would pass the session's byte cap
+   * (`sessionLimit`) is refused `tooLarge`. Nothing partial is answered. Refused too: no index to ask, a compact session, a scope.
+   * Every answer names the indexes it read (`indexes`, with a content key each) and the session's state (`asOf`); a request may pass
+   * `expectedIndexes` (the keys of an earlier answer) and is refused `stale` naming the source when one differs, is gone or is new.
+   * Not yet (ADR 0058 steps 3 and on): other key forms (`idSuffix`, case folding), a join between two sessions of a store with
+   * revisions and a cursor, a layer. A resident session only.
+   */
+  join(init: JoinRequest): Promise<JoinAnswer | {ok: false; error: 'overBudget'; limit: 'maxRows'; maxRows: number; at: string} | {ok: false; error: 'overBudget'; limit: 'maxWork'; maxWork: number; at: string} | {ok: false; error: 'tooLarge'; bytes: number; cap: number; held: number} | {ok: false; error: 'stale'; sources: Array<{source: string; expected: string | null; current: string | null}>} | {ok: false; error?: string}>;
+  /**
    * Provisional (#838): opens the lookup index of a file under `source`: an index file (`exportIndex`) or a snapshot record
    * (`exportBinary` of a session sealed with an index; only its index is read, not the graph). The session needs no graph, so a pass
    * over several sources holds nothing but their indexes. The same name again replaces the index. Refused: `noIndex` (a record
-   * without one), `badBinary`, `unsupportedFormat`, `tooLarge` (`maxFileBytes`). Needs an engine with a framed call. The opened
+   * without one), `badBinary`, `unsupportedFormat`, `tooLarge` (`maxFileBytes`). Needs an engine with a framed call; a host without one (the HTTP backend, `layout-command`) sends the raw operation `{op: 'openIndex', source, data}` with the file as base64 text, under the same limits (#845). The opened
    * indexes are not part of what a recovery rebuilds (open them again).
    */
   openIndex(file: Uint8Array, init: {source: string; maxFileBytes?: number; verifyCrc?: boolean}): Promise<{ok: true; source: string; entries: number; sources: string[]} | {ok: false; error?: string; reason?: string}>;
@@ -2044,6 +2063,38 @@ export interface LookupAnswer {
   perSource: Record<string, number>;
   matches: Array<{source: string; id: string; kind: string; name?: string; qualifiedName?: string; by: Array<'id' | 'name' | 'qualifiedName'>}>;
   truncated?: true;
+  stale?: string[];
+}
+/** Provisional (#845, ADR 0058): the request of `join`. */
+export interface JoinRequest {
+  reference: 'label' | `payload:${string}`;
+  kinds?: string[];
+  by?: Array<'id' | 'name' | 'qualifiedName'>;
+  crossSessionOnly?: boolean;
+  maxCandidatesPerKey?: number;
+  maxRows?: number;
+  /** The most work (references read plus candidates materialised; default 50 000 000, at most 4 000 000 000); over it the join is refused `overBudget` with `limit: 'maxWork'`. */
+  maxWork?: number;
+  /** The index keys an earlier answer named (`indexes`): a source asked whose key differs, is gone or is not named is refused `stale`. */
+  expectedIndexes?: Record<string, string>;
+}
+/** Provisional (#845, ADR 0058): the answer of `join`. */
+export interface JoinAnswer {
+  ok: true;
+  edges: Array<{from: string; ref: string; to: {source: string; id: string; kind: string}; by: Array<'id' | 'name' | 'qualifiedName'>; ambiguity: number}>;
+  unresolved: Array<{from: string; ref: string}>;
+  /** Distinct references per node, counted over all nodes asked. */
+  references: number;
+  /** References that resolved to more than one node (all of them are edges). */
+  ambiguousReferences: number;
+  droppedKeys: number;
+  droppedPairs: number;
+  /** The sources asked, by name. */
+  sources: string[];
+  /** The indexes this answer read: the content key (equal for equal content, the same on every platform) and the entries. */
+  indexes: Record<string, {key: string; entries: number}>;
+  /** The state of the session's own source the answer was made at. */
+  asOf: {sequence: number; contentRevision: number};
   stale?: string[];
 }
 export interface RowKey {kind: RowKind; id: string; hash: string}

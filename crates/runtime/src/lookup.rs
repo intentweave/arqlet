@@ -138,6 +138,8 @@ impl Spec {
 pub(crate) struct Lookups {
     sources: MultiIndex,
     own: Option<Own>,
+    /// Provisional (#845): the content key of each index by name (`LookupIndex::digest`), made once when the index is taken.
+    digests: BTreeMap<String, u64>,
 }
 
 #[derive(Clone)]
@@ -152,12 +154,14 @@ impl Lookups {
     pub(crate) fn drop_own(&mut self) {
         if let Some(own) = self.own.take() {
             self.sources.remove(&own.name);
+            self.digests.remove(&own.name);
         }
     }
 
     pub(crate) fn set_own(&mut self, name: &str, index: LookupIndex, stamp: (u64, u64)) {
         self.drop_own();
         let index = Arc::new(index);
+        self.digests.insert(name.to_string(), index.digest());
         self.sources.insert(name, index.clone());
         self.own = Some(Own {
             name: name.to_string(),
@@ -206,6 +210,7 @@ impl Lookups {
             ));
         }
         let entries = index.len();
+        self.digests.insert(name.to_string(), index.digest());
         self.sources.insert(name, Arc::new(index));
         Ok(json!({"ok": true, "source": name, "entries": entries, "sources": self.names()}))
     }
@@ -219,7 +224,13 @@ impl Lookups {
         if !self.sources.remove(name) {
             return Err(format!("no index is open as {name}"));
         }
+        self.digests.remove(name);
         Ok(json!({"ok": true, "source": name, "sources": self.names()}))
+    }
+
+    /// The content key of the index open as `name`.
+    pub(crate) fn digest(&self, name: &str) -> Option<u64> {
+        self.digests.get(name).copied()
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
@@ -307,4 +318,69 @@ impl Lookups {
         }
         Ok(answer)
     }
+
+    /// `join` (ADR 0058, first slice): the sources, the name left out (the session's own index when `cross_only`, or when it
+    /// describes an earlier state), and the own index named `stale` when it is asked about and describes an earlier state.
+    pub(crate) fn join_sources(
+        &self,
+        stamp: (u64, u64),
+        cross_only: bool,
+    ) -> (&MultiIndex, Option<&str>, Option<&str>) {
+        let own = self.own.as_ref();
+        let stale = own.filter(|o| o.stamp != stamp).map(|o| o.name.as_str());
+        let skipped = own
+            .filter(|o| cross_only || o.stamp != stamp)
+            .map(|o| o.name.as_str());
+        (&self.sources, skipped, stale.filter(|_| !cross_only))
+    }
+}
+
+/// Provisional (#845): the standard base64 (RFC 4648, `=` padding) of `text`, refused above `max` decoded bytes before anything is
+/// allocated for them. Used where a host cannot make a framed call.
+pub(crate) fn base64_decode(text: &str, max: u64) -> Result<Vec<u8>, String> {
+    let raw = text.as_bytes();
+    if raw.len() % 4 != 0 {
+        return Err("data is not base64: its length is not a multiple of 4".into());
+    }
+    let too_big =
+        || format!("data holds more than the {max} bytes the request allows (maxFileBytes)");
+    if (raw.len() as u64 / 4) * 3 > max.saturating_add(2) {
+        return Err(too_big());
+    }
+    let value = |c: u8| -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some(u32::from(c - b'A')),
+            b'a'..=b'z' => Some(u32::from(c - b'a') + 26),
+            b'0'..=b'9' => Some(u32::from(c - b'0') + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(raw.len() / 4 * 3);
+    let quads = raw.len() / 4;
+    for (at, quad) in raw.chunks(4).enumerate() {
+        let pad = if at + 1 == quads {
+            quad.iter().rev().take_while(|c| **c == b'=').count()
+        } else {
+            0
+        };
+        if pad > 2 {
+            return Err("data is not base64: too much padding".into());
+        }
+        let mut n = 0u32;
+        for (i, c) in quad.iter().enumerate() {
+            let v = if i >= 4 - pad {
+                0
+            } else {
+                value(*c).ok_or("data is not base64: a character is outside the alphabet")?
+            };
+            n = n << 6 | v;
+        }
+        out.extend_from_slice(&n.to_be_bytes()[1..4 - pad]);
+    }
+    if out.len() as u64 > max {
+        return Err(too_big());
+    }
+    Ok(out)
 }
