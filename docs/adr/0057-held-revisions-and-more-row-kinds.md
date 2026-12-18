@@ -1,7 +1,7 @@
 # ADR 0057: Held revisions, writes beside reads, and more row kinds
 
 Date: 2026-12-17.
-Status: accepted (owner, 2026-12-17), with the recommendations of section 2. Every name, field and limit below is a sketch (provisional). Slice 1 is built (D1 `hold`, `release`, `holdBudget` and D4 `diffRows` with `base: {hold}` and `head: {hold}`, in the native store, WASM and the sessions process; a held diff base is hashed on each call, no per-revision cache yet, so D3 and D5 are open); nothing else here is built beyond what section 1 lists.
+Status: accepted (owner, 2026-12-17), with the recommendations of section 2. Every name, field and limit below is a sketch (provisional). Slice 1 is built (D1 `hold`, `release`, `holdBudget` and D4 `diffRows` with `base: {hold}` and `head: {hold}`, in the native store, WASM and the sessions process; D3 follows below; D5 is open); nothing else here is built beyond what section 1 lists.
 Issues [#788](https://github.com/intentweave/arqlet/issues/788) (reads against a held revision) and [#813](https://github.com/intentweave/arqlet/issues/813) (the open items of the row diff follow-ups).
 Relates to: [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (patches, change log), [ADR 0045](0045-ingest-build-buffer.md) (I2 row diff, the stage 3 and S2 addenda), [ADR 0053](0053-view-source-split-unbounded.md) (revisions, as-built note on weights), [ADR 0054](0054-one-write-model-for-sessions.md) (S0 pinned reads, S4).
 
@@ -92,3 +92,9 @@ On an idle machine (no agents or builds; load checked before and after), release
 ## 6. Not decided here
 
 Several writers per session; holds shared across processes; the content key of ADR 0045 I4 as the handle; a page index (only if step 0 shows the scan matters); splitting one large read across threads (out of scope until step 0 shows single large reads are the bottleneck).
+
+## 7. As built: D3, caches per held revision (provisional)
+
+Built in two steps, in the order of section 5. The weight of a hold is now in four parts, all in the portable byte model of `cap.rs` (`u64`, counts times fixed sizes, identical natively and in WASM, no `usize` in the model): `base` (the snapshot beside the writer's, as before), `flat` (the flat form a reader made of a chunked source), `dense` (its compact twin) and `hashes`. The last three are new; `memory` lists them per hold (`holds: [{hold, revision, bytes, base, flat, dense, hashes, expiresMs}]`, `bytes` is the sum) and `holdsBytes` sums the holds. A hold's `flat` and `dense` count only once the writer has moved on (until then they are the writer's own, counted by its estimate).
+
+The row-hash cache is a table per held revision, made by the first `exportRows` or `diffRows` that names the hold (as its page, base or head) and dropped with the hold. A held revision never changes, so nothing invalidates it; a write goes to another revision and leaves the table as it was. The answers do not change: cold and warm reads are byte-identical (the table holds the same text `hash_of` gives). It counts against the one hold budget at once: a read pinned to a hold that makes it adds its bytes to the store's recorded hold load, the next write recounts. Differences from the sketch: the table is one per revision (the full-table option 1), not per chunk (option 2), so a written revision does not share its predecessor's hashes; a row weighs 48 bytes plus its id and the 64 characters of the hash text, not 16 bytes. The unheld, written session keeps no cache. Measured on a loaded machine: a repeated `diffRows` against a held base is 1.6 times faster with a live head and 4.1 times with both ends held (`benchmarks/results/revision-caches-0057-20261218.md`); the first call after a hold pays for building the table.

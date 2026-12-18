@@ -1282,9 +1282,16 @@ let heldDiffer = 0;
   send({op: 'diffRows', base: {hold: key}, nowMs: 5000});
   send({op: 'exportRows', hold: 'h1.1.0.0.99.1', nowMs: 5000});
   // A byte budget over 4 GiB is a budget (`u64` end to end; `usize` is 32 bits in WASM): not unlimited there.
+  send({op: 'release', hold: JSON.parse(answers[11]).hold, nowMs: 6000});
   send({op: 'holdBudget', count: 1, bytes: 5 * 2 ** 30});
   send({op: 'hold', nowMs: 6000});
   send({op: 'hold', nowMs: 6000});
+  // D3: the row hashes of a held revision are cached; cold and warm reads are the same bytes (and the base list's).
+  const heldAt = JSON.parse(answers[19]).hold;
+  send({op: 'exportRows', limit: 100, hold: heldAt, nowMs: 7000});
+  send({op: 'exportRows', limit: 100, hold: heldAt, nowMs: 7000});
+  send({op: 'diffRows', limit: 100, base: {hold: heldAt}, nowMs: 7000});
+  send({op: 'diffRows', limit: 100, base: {hold: heldAt}, nowMs: 7000});
   wasmText.close(handle);
   const checks = [
     [before.ok === false && before.error === 'overBudget', 'a hold under the default budget is not refused'],
@@ -1294,9 +1301,10 @@ let heldDiffer = 0;
     [JSON.parse(answers[11]).ok === true && JSON.parse(answers[12]).error === 'overBudget', 'the third revision was not refused'],
     [JSON.parse(answers[13]).released === true, 'the release failed'],
     [['released', 'released', 'restarted'].every((reason, i) => JSON.parse(answers[14 + i]).error === 'gone' && JSON.parse(answers[14 + i]).reason === reason), 'a key that is gone was not refused as gone'],
-    [JSON.parse(answers[18]).ok === true && JSON.parse(answers[19]).error === 'overBudget' && JSON.parse(answers[19]).budgetBytes === 5 * 2 ** 30, 'a budget of 5 GiB was not kept as one'],
+    [JSON.parse(answers[19]).ok === true && JSON.parse(answers[20]).error === 'overBudget' && JSON.parse(answers[20]).budgetBytes === 5 * 2 ** 30, 'a budget of 5 GiB was not kept as one'],
+    [answers[21] === answers[22] && answers[23] === answers[24] && JSON.parse(answers[21]).rows.length === 19 && JSON.parse(answers[23]).ok === true, 'cold and warm reads of a held revision differ'],
   ];
-  for (const [ok, why] of checks) if (!ok) { heldDiffer++; console.error(`held revisions: ${why}`); }
+  for (const [ok, why] of checks) if (!ok) { heldDiffer++; console.error(`held revisions: ${why}`); if (process.env.DEBUG_HELD) answers.slice(16).forEach((a, i) => console.error(i + 16, a.slice(0, 300))); }
   const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
   const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
     .toString().trim().split('\n').slice(1);
@@ -1315,8 +1323,9 @@ let heldDiffer = 0;
     const tag = `${request.op} #${i}`;
     if (binary[i] !== answers[i]) { heldDiffer++; console.error(`held revisions: native command and WASM differ: ${tag}`); }
     // The module's store counts the revisions it keeps for reads beside the holds, so its `hold` answers (the numbers of an
-    // over-budget one) are its own; everything else is the same bytes.
-    if (node && viaNode[i] !== answers[i] && request.op !== 'hold' && request.op !== 'holdBudget') { heldDiffer++; console.error(`held revisions: native Node module and WASM differ: ${tag}`); }
+    // over-budget one) are its own; everything else is the same bytes. The steps from #17 on (a 5 GiB budget and the cache's cold and
+    // warm reads) need a hold that the module's store, with its own budget, may have refused: WASM and the native command only.
+    if (node && i < 17 && viaNode[i] !== answers[i] && request.op !== 'hold' && request.op !== 'holdBudget') { heldDiffer++; console.error(`held revisions: native Node module and WASM differ: ${tag}`); }
   });
   const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${heldDiffer ? 'DIFFERENT' : 'same     '} held revisions (${script.length} requests)${digest ? `  ${hash}` : ''}`);
