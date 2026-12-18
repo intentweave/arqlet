@@ -2346,6 +2346,20 @@ impl EngineSession {
             }
         };
         self.release_structure();
+        // Provisional (#839, #971): a structure-only import read into the compact columns without the typed graph, where the
+        // request is of the plain shape it proves equal to the flat path (`import_stream`); anything else goes on below.
+        if defer && form == crate::graph_form::GraphForm::Compact && self.max_bytes.is_none() {
+            if let Some((snapshot, initial, whole)) =
+                crate::import_stream::defer_import_streamed(input)
+            {
+                return Some(self.hold_streamed_import(
+                    snapshot,
+                    initial,
+                    whole,
+                    head.scene.as_ref().and_then(Value::as_bool) != Some(false),
+                ));
+            }
+        }
         let (request, _) = crate::protocol::Request::from_json_delivered(input).ok()?;
         if let Request::Import { graph, .. } = &request {
             if let Some(refusal) = self.import_over_cap(graph) {
@@ -2375,6 +2389,40 @@ impl EngineSession {
             }
             Err(error) => json!({"ok": false, "error": error}),
         })
+    }
+
+    /// Provisional (#839): the session after an import read into the compact base (`import_stream`): what `import_deferred`, the
+    /// bookkeeping of `import_text` and `hold_graph_form` leave after a deferred, compact import of the flat path.
+    fn hold_streamed_import(
+        &mut self,
+        snapshot: Snapshot,
+        initial: crate::deferred::Initial,
+        whole: (usize, usize, usize),
+        with_scene: bool,
+    ) -> Value {
+        let counts = crate::import_counts_of(&snapshot, whole);
+        self.snapshot.set(snapshot);
+        self.columns = None;
+        self.pending = Some(Pending::first(initial));
+        match self.summary(with_scene) {
+            Ok(mut answer) => {
+                self.content = Default::default();
+                self.log.clear();
+                self.lookups.drop_own();
+                self.kept.clear();
+                self.lens_view = None;
+                self.lens_views.clear();
+                self.partial = None;
+                self.add_counts(&mut answer, Some(counts));
+                self.form_requested = crate::graph_form::GraphForm::Compact;
+                self.form_reason = None;
+                self.graph_ids = None;
+                self.chunk_adj = None;
+                self.weight_rest.set(None);
+                answer
+            }
+            Err(error) => json!({"ok": false, "error": error}),
+        }
     }
 
     /// Provisional (#350): an import that builds the source graph, the structure and the indexes and leaves the layout: the
@@ -2460,6 +2508,10 @@ impl EngineSession {
     /// Provisional (#349): an import whose view is a selection says what it keeps and leaves out (`kept`, `dropped`).
     fn add_import_counts(&self, answer: &mut Value) {
         let counts = self.snapshot.as_ref().and_then(crate::import_counts);
+        self.add_counts(answer, counts);
+    }
+
+    fn add_counts(&self, answer: &mut Value, counts: Option<Value>) {
         if let (Some(map), Some(Value::Object(extra))) = (answer.as_object_mut(), counts) {
             map.extend(extra);
         }

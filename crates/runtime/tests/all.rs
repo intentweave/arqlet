@@ -149,6 +149,8 @@ mod hidden_rows;
 mod holding;
 #[path = "import_limit.rs"]
 mod import_limit;
+#[path = "import_stream.rs"]
+mod import_stream;
 #[path = "incremental_patch.rs"]
 mod incremental_patch;
 #[path = "index_config.rs"]
