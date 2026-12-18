@@ -717,3 +717,18 @@ fn in_the_store_the_cache_is_charged_when_a_read_makes_it() {
         .get("holds")
         .is_none());
 }
+
+/// A read pinned in the store that finds a hold expired recounts the book's hold load at once, without a write (#972 review).
+#[test]
+fn a_shared_read_that_finds_a_hold_expired_recounts_the_hold_load() {
+    let (store, id) = store(2);
+    let held = parse(&store.run(id, r#"{"op":"hold","nowMs":1000}"#));
+    assert_eq!(held["ok"], true, "{held}");
+    assert_eq!(store.hold_load_counted(id).unwrap().0, 1);
+    let read = json!({"op": "exportRows", "limit": 3, "hold": held["hold"], "nowMs": 1_000_000})
+        .to_string();
+    // pinned like a host does, then answered: the hold is past its time, so the read is refused and the book no longer counts it
+    assert!(store.pin_read(id, &read).is_none());
+    assert_eq!(store.hold_load_counted(id).unwrap().0, 0);
+    assert_eq!(parse(&store.run(id, &read))["reason"], "expired");
+}
