@@ -33,7 +33,7 @@
 //!   seal asked again. In WASM nothing sets the flag during a call (one call runs to its end), so there a host cancels between calls.
 //!
 //! Not built: the chunked node and edge lists (the buffer is plain vectors and `seal` moves them into one graph, so its peak is
-//! the buffer plus what `import` makes of it), canonical encoding of the buffer, a deadline, memberships and buses (ports and edge ports are rows of a batch, #913), unresolved edges kept in the revision, and the lookup index.
+//! the buffer plus what `import` makes of it), canonical encoding of the buffer, a deadline, memberships and buses (ports and edge ports are rows of a batch, #913), and unresolved edges kept in the revision (the lookup index is `crate::lookup`, #838).
 use crate::scope::evict::{edge_bytes, node_bytes, text_len};
 use arqlet_model::chunked::{ChunkedVec, EDGE_CHUNK, NODE_CHUNK};
 use arqlet_model::{Edge, EdgePorts, Graph, GraphColumns, Node, NodeShape, Port};
@@ -528,6 +528,29 @@ fn content_hash(v: &Value) -> u64 {
         }
     }
     h
+}
+
+/// Provisional (#838): what a framed `resume` is checked for before its file is decoded: the budget of the request and the process
+/// cap against what the file's header counts claim, in the portable model (a lower bound: an index entry per entity and the strings
+/// once). `Some(answer)` is the `tooLarge` refusal; `Err` is a request that is no good (a bad `budget`).
+pub(crate) fn precheck_resume(
+    v: &Value,
+    claim: &arqlet_model::binary::Claimed,
+) -> Result<Option<Value>, Value> {
+    let cap = Build::begin(v, 0)
+        .map_err(|e| json!({"ok": false, "error": e}))?
+        .cap;
+    let wanted = (claim.nodes + claim.edges).saturating_mul(INDEX) + claim.string_bytes;
+    if let Some(cap) = cap.filter(|cap| wanted > *cap) {
+        return Ok(Some(
+            json!({"ok": false, "error": "tooLarge", "scope": "build", "cap": cap,
+            "held": 0, "wanted": wanted, "bytes": wanted}),
+        ));
+    }
+    let (cap, held) = process_state();
+    Ok(cap
+        .filter(|cap| held + wanted > *cap)
+        .map(|cap| process_refusal(cap, held, wanted)))
 }
 
 /// The portable model of entities and the rows of ports (what a batch weighs without its payload).

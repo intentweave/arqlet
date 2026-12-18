@@ -524,3 +524,101 @@ fn a_cancelled_checkpoint_changes_nothing_and_a_resume_counts_what_the_build_hel
         .unwrap();
     assert!(resumed <= before["build"]["bytes"].as_u64().unwrap() && resumed > 0);
 }
+
+/// A build with ports and edge ports, in the batch rows: `ports` and `edgePorts` go through a checkpoint and a resume and seal to the
+/// straight build's `export` (which carries them), the file being the same for the straight and the resumed build.
+#[test]
+fn ports_and_edge_ports_cross_a_resume() {
+    let n = nodes();
+    let e = edges();
+    let ports = json!([
+        {"id": "a.out", "nodeId": "a", "side": "right", "offset": 0.25},
+        {"id": "b.in", "nodeId": "b", "side": "left", "offset": 0.75}
+    ]);
+    let bound = json!([{"edgeId": "e1", "sourcePort": "a.out", "targetPort": "b.in"}]);
+    let with_ports = |h: &mut Host, nodes: &[Value], edges: &[Value], extra: bool| {
+        let seq = h.next;
+        h.next += 1;
+        let mut request =
+            json!({"op": "build", "action": "append", "seq": seq, "nodes": nodes, "edges": edges});
+        if extra {
+            request["ports"] = ports.clone();
+            request["edgePorts"] = bound.clone();
+        }
+        ok(h.call(request, &[]).0);
+    };
+    let mut straight = Host::new();
+    straight.begin();
+    with_ports(&mut straight, &n, &e[..2], true);
+    with_ports(&mut straight, &[], &e[2..], false);
+    let sealed = ok(straight.seal());
+    let reference = fingerprint(&mut straight, &sealed);
+    assert!(
+        reference.1.to_string().contains("a.out"),
+        "the export carries the ports"
+    );
+
+    let mut first = Host::new();
+    first.begin();
+    with_ports(&mut first, &n, &e[..2], true);
+    let file = first.checkpoint(None);
+    let mut second = Host::new();
+    ok(second.resume(&file, json!({})));
+    assert_eq!(second.checkpoint(None), file);
+    with_ports(&mut second, &[], &e[2..], false);
+    let sealed = ok(second.seal());
+    assert_eq!(fingerprint(&mut second, &sealed), reference);
+}
+
+/// A node with `apex` or `points` has no columns in the binary form yet: the checkpoint says so by name, writes no file, and the
+/// build stays open and can be sealed.
+#[test]
+fn a_node_with_an_apex_is_refused_by_name_at_the_checkpoint() {
+    let mut h = Host::new();
+    h.begin();
+    let mut triangle = node("t", "tri", None);
+    triangle["shape"] = json!("triangle");
+    triangle["apex"] = json!("left");
+    ok(h.append(&[triangle], &[], Value::Null));
+    let (answer, bytes) = h.call(json!({"op": "build", "action": "checkpoint"}), &[]);
+    refused(&answer, "apex");
+    refused(&answer, "node t");
+    assert!(bytes.is_none());
+    assert_eq!(
+        ok(h.call(json!({"op": "build", "action": "status"}), &[]).0)["build"]["nodes"],
+        1
+    );
+    ok(h.seal());
+}
+
+/// The claim of the file is held to the build's budget and the process cap before anything is decoded: refused `tooLarge` from the
+/// header's counts alone (a file whose body is damaged is still refused for its size first).
+#[test]
+fn a_resume_is_held_to_the_budget_by_the_claim_before_the_body_is_decoded() {
+    let all = batches();
+    let mut first = Host::new();
+    first.begin();
+    for (n, e, p) in &all {
+        ok(first.append(n, e, p.clone()));
+    }
+    let file = first.checkpoint(None);
+    let mut h = Host::new();
+    let answer = h.resume(&file, json!({"budget": {"bytes": 200}}));
+    assert_eq!(
+        (answer["error"].clone(), answer["scope"].clone()),
+        (json!("tooLarge"), json!("build")),
+        "{answer}"
+    );
+    // The same refusal for a body that would not decode: the claim comes first (the section checksums are not read either way
+    // here, the table is), so the size is what is answered.
+    let mut damaged = file.clone();
+    let at = damaged.len() / 2;
+    damaged[at] ^= 0x55;
+    let answer = h.resume(
+        &damaged,
+        json!({"budget": {"bytes": 200}, "verifyCrc": false}),
+    );
+    assert_eq!(answer["error"], "tooLarge", "{answer}");
+    // A budget that fits takes it.
+    ok(h.resume(&file, json!({"budget": {"bytes": 1_000_000}})));
+}

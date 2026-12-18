@@ -1367,6 +1367,31 @@ export interface Session {
    */
   rowsToChange(init: {rows: RowDiff[]}): Promise<{ok: true; hashVersion: 1; revision: number; contentRevision: number; change: RowsChange} | {ok: false; error?: string}>;
   /**
+   * Provisional (#838, ADR 0045 I10, read only): finds the entities that carry `text` as their id, name or qualified name in the
+   * session's own lookup index (made by `build.seal({index})` or read from the record the session was loaded from) and in the ones
+   * `openIndex` opened, in the order of the sources and then of the ids (as bytes). The match is exact: the text must equal the key
+   * byte for byte (no case folding, trimming or separator rules; the qualified name is the host's). `count` is the number of entities
+   * found, whatever `limit` (default 100) cuts from `matches`; `ambiguity` is the same number (0: none, 1: unique, more: ambiguous) and
+   * `perSource` splits it. A session's own index that describes an earlier state (the source was written since) is not asked and is
+   * named in `stale`. A resident session only.
+   */
+  lookup(init: {text: string; by?: Array<'id' | 'name' | 'qualifiedName'>; limit?: number}): Promise<LookupAnswer | {ok: false; error?: string}>;
+  /**
+   * Provisional (#838): opens the lookup index of a file under `source`: an index file (`exportIndex`) or a snapshot record
+   * (`exportBinary` of a session sealed with an index; only its index is read, not the graph). The session needs no graph, so a pass
+   * over several sources holds nothing but their indexes. The same name again replaces the index. Refused: `noIndex` (a record
+   * without one), `badBinary`, `unsupportedFormat`, `tooLarge` (`maxFileBytes`). Needs an engine with a framed call. The opened
+   * indexes are not part of what a recovery rebuilds (open them again).
+   */
+  openIndex(file: Uint8Array, init: {source: string; maxFileBytes?: number; verifyCrc?: boolean}): Promise<{ok: true; source: string; entries: number; sources: string[]} | {ok: false; error?: string; reason?: string}>;
+  /** Provisional (#838): drops an index `openIndex` opened (not the session's own). */
+  closeIndex(source: string): Promise<{ok: true; source: string; sources: string[]} | {ok: false; error?: string}>;
+  /**
+   * Provisional (#838): the session's own lookup index as a file of its own (`ARQB` kind 3), the same bytes on every platform; `{ok:
+   * false}` when the session has none of its current state. Needs an engine with a framed call.
+   */
+  exportIndex(): Promise<{ok: true; file: Uint8Array; source: string; entries: number} | {ok: false; error?: string}>;
+  /**
    * Provisional (#588, ADR 0045 I1 and I3): the build buffer of a resident session, a bulk load in batches that ends in the first
    * revision, as `import` of the same graph (nodes and edges in id order) makes it. While it is open, every other request is refused,
    * reads included. A session sealed this way cannot be recovered (the batches are not kept).
@@ -1399,14 +1424,14 @@ export interface Session {
     /**
      * Provisional (#838, ADR 0045 I7, ADR 0046): the open buffer as a checkpoint file (`file`, an `ARQB` file of kind 4: the entities sorted
      * by id, the ports, the payload and the host's `meta`, up to 4096 bytes of text). The same content gives the same bytes whatever the order
-     * and the size of the batches were. The build stays open and unchanged; the file is a copy (a resident peak of one word per entity beyond
-     * it). Needs an engine with a framed call (WASM, native): over the backend's HTTP it is refused. A cancelled call answers `cancelled`.
+     * and the size of the batches were. The build stays open and unchanged; while it runs the engine holds, beside the file, a pointer per entity, a copy of the ports, the payload as JSON text and the string table (not counted against the budget or the process cap); a node with `apex` or `points` is refused by name (no columns yet).
+     * Needs an engine with a framed call (WASM, native): over the backend's HTTP it is refused. A cancelled call answers `cancelled`.
      */
     checkpoint(init?: {meta?: string}): Promise<BuildAnswer & {file: Uint8Array; size: number} | BuildRefusal>;
     /**
      * Provisional (#838, ADR 0045 I7): opens a build that holds what a checkpoint file held (in a session with no build open, also in
      * another process); `append` goes on from it, with `seq` numbered from 0 again (the file keeps no batch table: the host's position is in
-     * `meta`, which the answer returns as `build.meta`). `budget` and the process cap apply to what the file holds (`tooLarge`). A damaged or
+     * `meta`, which the answer returns as `build.meta`). `budget` and the process cap apply to what the file claims (checked from its header before anything is decoded) and holds (`tooLarge`); `meta` is at most 4096 bytes on both sides. A damaged or
      * foreign file is refused by name (`badBinary`, `unsupportedFormat`) and opens nothing. A resumed build that gets the batches the straight
      * build got after the checkpoint seals to the same session as the straight build.
      */
@@ -1420,7 +1445,7 @@ export interface Session {
      */
     appendColumns(batch: Omit<BuildBatch, 'nodes' | 'edges' | 'columns'> & {columns: ColumnBatch} & BuildSignal): Promise<BuildAnswer | BuildRefusal>;
     /** Checks the whole graph, makes the first revision and closes the buffer; a seal that is refused (for its request or for the graph) leaves the buffer open and the session as it was; only `abort` clears it. */
-    seal(init: {limit: number; options?: Record<string, unknown>; layout?: 'defer' | 'now'; scene?: boolean}): Promise<SessionResult & {build?: {sealed: true; batches: number; nodes: number; edges: number; bytes: number}}>;
+    seal(init: {limit: number; options?: Record<string, unknown>; layout?: 'defer' | 'now'; scene?: boolean; /** Provisional (#838): makes the lookup index of the sealed graph and content (`true`: the name is the label). */ index?: true | LookupIndexSpec}): Promise<SessionResult & {build?: {sealed: true; batches: number; nodes: number; edges: number; bytes: number; /** The index made, or why it could not be (the seal itself has succeeded). */ index?: {source: string; entries: number; bytes: number} | {built: false; reason: string}}}>;
     abort(): Promise<{ok: true; build: {aborted: true; batches: number; nodes: number; edges: number}} | {ok: false; error?: string}>;
   };
   /** Provisional (ADR 0023, R2): the change groups after `sequence`, or `resync` when the log no longer has them. */
@@ -1977,6 +2002,19 @@ export interface RowPageRequest {
   expectedContentRevision?: number;
 }
 /** Provisional (#592): a row's key and content hash. */
+/** Provisional (#838): where the keys of a lookup index come from: `label`, or `payload:<key>` (a text property of the node's content; a node without one has no such key). `source` names the index (default `self`). */
+export interface LookupIndexSpec {source?: string; name?: 'label' | `payload:${string}`; qualified?: 'label' | `payload:${string}`}
+/** Provisional (#838): the answer of `lookup`. */
+export interface LookupAnswer {
+  ok: true;
+  text: string;
+  count: number;
+  ambiguity: number;
+  perSource: Record<string, number>;
+  matches: Array<{source: string; id: string; kind: string; name?: string; qualifiedName?: string; by: Array<'id' | 'name' | 'qualifiedName'>}>;
+  truncated?: true;
+  stale?: string[];
+}
 export interface RowKey {kind: 'node' | 'edge'; id: string; hash: string}
 export interface RowExport extends RowKey {row: Record<string, unknown>}
 export type RowDiff =
