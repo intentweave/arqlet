@@ -199,6 +199,8 @@ mod local_patch;
 mod local_patch_plain;
 #[path = "local_toggle.rs"]
 mod local_toggle;
+#[path = "lookup_index.rs"]
+mod lookup_index;
 #[path = "membership_hulls.rs"]
 mod membership_hulls;
 #[path = "memberships.rs"]

@@ -33,7 +33,7 @@
 //!   seal asked again. In WASM nothing sets the flag during a call (one call runs to its end), so there a host cancels between calls.
 //!
 //! Not built: the chunked node and edge lists (the buffer is plain vectors and `seal` moves them into one graph, so its peak is
-//! the buffer plus what `import` makes of it), canonical encoding of the buffer, a deadline, memberships and buses (ports and edge ports are rows of a batch, #913), unresolved edges kept in the revision, and the lookup index.
+//! the buffer plus what `import` makes of it), canonical encoding of the buffer, a deadline, memberships and buses (ports and edge ports are rows of a batch, #913), and unresolved edges kept in the revision (the lookup index is `crate::lookup`, #838).
 use crate::scope::evict::{edge_bytes, node_bytes, text_len};
 use arqlet_model::{Edge, EdgePorts, Graph, GraphColumns, Node, Port};
 use serde_json::{json, Map, Value};

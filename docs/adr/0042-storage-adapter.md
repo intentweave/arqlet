@@ -291,6 +291,8 @@ interface StorageAdapter /* extends GraphSource */ {
 `loadScope` may omit `revision` (it reads the latest); `loadBlocks` and `loadProperties` always name one. A feed page holds at most
 `limit` changes (the adapter may use a lower cap); `more: true` says to ask again from the last revision returned.
 
+> **As built, #838 (provisional):** the engine needs nothing for `storeChangesSince` beyond `changesSince`, `change` and, for a diff the log cannot carry, `diffRows` and `rowsToChange` (ADR 0045, addendum on I10 and S2); `packages/engine-client/store-changes-since.test.mjs` is the reference adapter feed and catch-up over a writer session.
+
 ### 4. Writes: `commit(change, expectedRevision)`
 
 The flow is ADR 0039 section 2, with the host's half made explicit:
