@@ -249,6 +249,8 @@ mod organic_hybrid;
 mod organic_repair;
 #[path = "organic_warm_start.rs"]
 mod organic_warm_start;
+#[path = "orientation.rs"]
+mod orientation;
 #[path = "overlaps.rs"]
 mod overlaps;
 #[path = "overlay_scene.rs"]
