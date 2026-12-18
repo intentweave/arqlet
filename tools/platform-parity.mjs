@@ -1247,6 +1247,82 @@ let nowDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${nowDiffer ? 'DIFFERENT' : 'same     '} now-path session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// Held revisions (ADR 0057, D1 and D4, provisional): `hold`, reads and a `diffRows` that name it, `release`, a key that is gone, an
+// over-budget hold. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the
+// native Node module (whose store gets the same budget of two revisions). The keys are made by the first run and replayed.
+let heldDiffer = 0;
+{
+  const nodes = Array.from({length: 8}, (_, i) => ({id: `n${i}`, kind: 'fn', label: `n${i}`, parentId: null}));
+  const edges = Array.from({length: 7}, (_, i) => ({id: `e${i}`, kind: 'calls', source: `n${i}`, target: `n${i + 1}`}));
+  const add = k => ({op: 'patch', scene: false, layout: 'now', patch: {nodes: [{id: `x${k}`, kind: 'fn', label: `x${k}`, parentId: null}], edges: [{id: `ex${k}`, kind: 'calls', source: 'n1', target: `x${k}`}]}});
+  const script = [];
+  const answers = [];
+  const handle = wasmText.open();
+  const send = request => {
+    script.push(request);
+    answers.push(wasmText.session(handle, JSON.stringify(request)));
+    return JSON.parse(answers.at(-1));
+  };
+  send({op: 'import', graph: {nodes, edges}, limit: 100, scene: false});
+  const before = send({op: 'hold', nowMs: 1000});
+  send({op: 'holdBudget', count: 2});
+  const exported = send({op: 'exportRows', limit: 100});
+  const held = send({op: 'hold', nowMs: 1000});
+  send(add(1));
+  send(add(2));
+  const key = held.hold;
+  send({op: 'exportRows', limit: 4, hold: key, nowMs: 2000});
+  send({op: 'neighbourhood', nodeId: 'n1', hops: 1, direction: 'both', hold: key, nowMs: 3000});
+  send({op: 'diffRows', limit: 100, base: {hold: key}, nowMs: 3000});
+  send({op: 'diffRows', limit: 100, base: {hashVersion: 1, rows: exported.rows.map(({kind, id, hash}) => ({kind, id, hash}))}});
+  send({op: 'hold', nowMs: 3000});
+  send({op: 'hold', nowMs: 3000});
+  send({op: 'release', hold: key, nowMs: 4000});
+  send({op: 'exportRows', hold: key, nowMs: 5000});
+  send({op: 'diffRows', base: {hold: key}, nowMs: 5000});
+  send({op: 'exportRows', hold: 'h1.1.0.0.99.1', nowMs: 5000});
+  // A byte budget over 4 GiB is a budget (`u64` end to end; `usize` is 32 bits in WASM): not unlimited there.
+  // (the hold of answers[11] is still held and would fill a budget of one: let it go first)
+  send({op: 'release', hold: JSON.parse(answers[11]).hold, nowMs: 6000});
+  send({op: 'holdBudget', count: 1, bytes: 5 * 2 ** 30});
+  send({op: 'hold', nowMs: 6000});
+  send({op: 'hold', nowMs: 6000});
+  wasmText.close(handle);
+  const checks = [
+    [before.ok === false && before.error === 'overBudget', 'a hold under the default budget is not refused'],
+    [held.ok === true && /^h1\.\d+\.\d+\.\d+\.\d+\.\d+$/.test(key), 'the hold has no key'],
+    [JSON.parse(answers[7]).rows.length === 4 && JSON.parse(answers[7]).revision === exported.revision, 'a read of the hold is not at its revision'],
+    [JSON.parse(answers[9]).rows.length === 4 && answers[9] === answers[10], 'the held base differs from the base list'],
+    [JSON.parse(answers[11]).ok === true && JSON.parse(answers[12]).error === 'overBudget', 'the third revision was not refused'],
+    [JSON.parse(answers[13]).released === true, 'the release failed'],
+    [['released', 'released', 'restarted'].every((reason, i) => JSON.parse(answers[14 + i]).error === 'gone' && JSON.parse(answers[14 + i]).reason === reason), 'a key that is gone was not refused as gone'],
+    [JSON.parse(answers[19]).ok === true && JSON.parse(answers[20]).error === 'overBudget' && JSON.parse(answers[20]).budgetBytes === 5 * 2 ** 30, 'a budget of 5 GiB was not kept as one'],
+  ];
+  for (const [ok, why] of checks) if (!ok) { heldDiffer++; console.error(`held revisions: ${why}`); }
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    node.setRevisionBudget({count: 0});
+    const session = await node.openSession();
+    for (const request of script) {
+      if (request.op === 'holdBudget') node.setRevisionBudget({count: 2});
+      viaNode.push(await session.text(JSON.stringify(request)));
+    }
+    await session.close();
+    node.setRevisionBudget({count: 0});
+  }
+  script.forEach((request, i) => {
+    const tag = `${request.op} #${i}`;
+    if (binary[i] !== answers[i]) { heldDiffer++; console.error(`held revisions: native command and WASM differ: ${tag}`); }
+    // The module's store counts the revisions it keeps for reads beside the holds, so its `hold` answers (the numbers of an
+    // over-budget one) are its own; everything else is the same bytes.
+    if (node && i < 17 && viaNode[i] !== answers[i] && request.op !== 'hold' && request.op !== 'holdBudget') { heldDiffer++; console.error(`held revisions: native Node module and WASM differ: ${tag}`); }
+  });
+  const hash = createHash('sha256').update(answers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${heldDiffer ? 'DIFFERENT' : 'same     '} held revisions (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
 // An overview on a session loaded from a snapshot needs no graph (#905, provisional): the answer is the one of a session sent the graph,
 // and the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the native Node module.
 let recordDiffer = 0;
@@ -3058,4 +3134,4 @@ let checkpointDiffer = 0;
   console.log(`${verdict ? 'DIFFERENT' : 'same     '} build checkpoint and resume (${batches.length} batches, split after ${split})${digest ? `  ${createHash('sha256').update(files[0]).digest('hex').slice(0, 16)}` : ''}`);
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer ? 1 : 0);

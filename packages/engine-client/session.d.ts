@@ -1358,7 +1358,18 @@ export interface Session {
    * row is an add). Rows at or before the cursor are ignored in `base`, so only the rest of it need be sent. An add and a change
    * carry the new `row`; a change also `from`, the hash the base held; a remove carries the base's hash.
    */
-  diffRows(init: RowPageRequest & {base: {rows: RowKey[]; hashVersion: 1} | null}): Promise<RowPage<RowDiff> | {ok: false; error?: string}>;
+  diffRows(init: RowPageRequest & {base: {rows: RowKey[]; hashVersion: 1} | {hold: string} | null; head?: {hold: string}}): Promise<RowPage<RowDiff> | {ok: false; error?: string}>;
+  /**
+   * Provisional (ADR 0057, D1): keeps the revision the session stands at. A read names it (`exportRows({hold})`, `diffRows({base:
+   * {hold}})`) and answers as the same read taken at that revision, whatever writes follow. Refused `overBudget` when the budget
+   * (`holdBudget`; the default holds none) has no room. A session that was restarted or recovered answers the key `gone`. The clock is
+   * this host's (`nowMs`): a hold expires after a minute without a read that names it.
+   */
+  hold(init?: {nowMs?: number}): Promise<HoldAnswer>;
+  /** Provisional (ADR 0057, D1): ends a hold. A hold that is gone answers `{ok: false, error: 'gone', reason}`. */
+  releaseHold(hold: string): Promise<{ok: true; released: true} | HoldGone>;
+  /** Provisional (ADR 0057, D1): the most revisions (and bytes) this session may hold; the default holds none. */
+  holdBudget(budget: {count: number; bytes?: number}): Promise<{ok: true; count: number; bytes: number | null} | {ok: false; error?: string}>;
   /**
    * Provisional (#588, ADR 0045 S2): the `rows` of `diffRows` (all pages, in order) as the body of a `change` that takes this session,
    * which holds the base the rows were made against, to the head: new rows are added, changed ones changed in place, removed ones
@@ -2000,7 +2011,18 @@ export interface RowPageRequest {
   cursor?: string | null;
   expectedRevision?: number;
   expectedContentRevision?: number;
+  /** Provisional (ADR 0057): read the revision held under this key (`hold()`) instead of the session's. */
+  hold?: string;
+  /** The host's clock in milliseconds (added for a read that names a hold). */
+  nowMs?: number;
 }
+/** Provisional (ADR 0057, D1): what `hold` answers. */
+export type HoldAnswer =
+  | {ok: true; hold: string; revision: number; contentRevision: number; sequence: number; layoutVersion: number; bytes: number; expiresMs: number | null}
+  | {ok: false; error: 'overBudget'; needBytes: number; budgetBytes: number | null; needCount: number; budgetCount: number}
+  | {ok: false; error?: string};
+/** Provisional (ADR 0057, D1): a hold that no longer exists is refused, never answered from another revision. */
+export interface HoldGone {ok: false; error: 'gone'; hold: string; reason: 'released' | 'expired' | 'evicted' | 'restarted'; revision?: number}
 /** Provisional (#592): a row's key and content hash. */
 /** Provisional (#838): where the keys of a lookup index come from: `label`, or `payload:<key>` (a text property of the node's content; a node without one has no such key). `source` names the index (default `self`). */
 export interface LookupIndexSpec {source?: string; name?: 'label' | `payload:${string}`; qualified?: 'label' | `payload:${string}`}

@@ -95,6 +95,15 @@ function asBuffer(request) {
   return Buffer.from(request.buffer, request.byteOffset, request.byteLength);
 }
 
+// Provisional (ADR 0057): a request that holds a revision or names a held one carries this host's clock (`nowMs`), so that a hold
+// lasts while it is read and expires after a minute without. The engine has no clock of its own.
+const withClock = request => {
+  if (request === null || typeof request !== 'object' || request.nowMs !== undefined) return request;
+  const names = request.op === 'hold' || (request.op === 'release' && request.hold !== undefined)
+    || typeof request.hold === 'string' || typeof request.base?.hold === 'string' || typeof request.head?.hold === 'string';
+  return names ? {...request, nowMs: Date.now()} : request;
+};
+
 const READS = new Set(['query', 'neighbourhood', 'details', 'find', 'trace', 'exportRows', 'diffRows', 'content']);
 
 const views = {f32: Float32Array, u32: Uint32Array, i32: Int32Array, f64: Float64Array};
@@ -231,7 +240,7 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
     const text = (body, init) => call(schedule, CancelToken, (b, token, pinned) => (engine.sessionRead && isRead(b) ? readOnReadThreads(engine, id, b, token, pinned) : engine.sessionRun(id, b, token)), body, init);
     return {
       id,
-      run: (request, init) => text(stringify(request), init).then(JSON.parse),
+      run: (request, init) => text(stringify(withClock(request)), init).then(JSON.parse),
       text,
       // Provisional (#614): as `text`, with the request and the answer as bytes (see `run.bytes`). Ordered like a call that is not
       // one of the reads; a signal aborted before the call is sent answers as a cancelled call does (the bytes of `cancelledText`).

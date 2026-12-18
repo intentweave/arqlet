@@ -141,6 +141,8 @@ mod graph_form;
 mod graph_patch;
 #[path = "graph_roundtrip.rs"]
 mod graph_roundtrip;
+#[path = "held_revisions.rs"]
+mod held_revisions;
 #[path = "hidden_rows.rs"]
 mod hidden_rows;
 #[path = "holding.rs"]

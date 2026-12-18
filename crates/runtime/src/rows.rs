@@ -310,11 +310,27 @@ fn read_base(v: &Value, page: &Page) -> Result<BTreeMap<(u8, Vec<u8>), String>, 
     Ok(base)
 }
 
-/// `diffRows`.
-pub(crate) fn diff_rows(ctx: Ctx, v: &Value) -> Result<Value, String> {
+/// The base of `diffRows` when it is a held revision (ADR 0057, D4): its rows as an export would give them, after the page's start.
+fn held_base(base: Ctx, page: &Page) -> BTreeMap<(u8, Vec<u8>), String> {
+    items(base.snapshot)
+        .filter(|i| page.passes(i.key()))
+        .map(|i| {
+            (
+                (i.rank(), i.id().as_bytes().to_vec()),
+                hash_of(i, base.content),
+            )
+        })
+        .collect()
+}
+
+/// `diffRows`; `held` is the base when it is a held revision (`base: {hold}`), else the base is read from the request.
+pub(crate) fn diff_rows(ctx: Ctx, v: &Value, held: Option<Ctx>) -> Result<Value, String> {
     let (snapshot, content) = (ctx.snapshot, ctx.content);
     let page = Page::read(v, ctx)?;
-    let base = read_base(v, &page)?;
+    let base = match held {
+        Some(base) => held_base(base, &page),
+        None => read_base(v, &page)?,
+    };
     let mut head: Vec<Item> = items(snapshot).filter(|i| page.passes(i.key())).collect();
     head.sort_unstable_by(|a, b| cmp_key(a.key(), b.key()));
     let mut head = head.into_iter().peekable();

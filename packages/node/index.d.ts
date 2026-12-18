@@ -37,6 +37,12 @@ export interface NativeSession {
    * `exportRows`, `diffRows` and `content`) run at the same time on the engine's read threads, each against the revision it was
    * sent at: it waits for the writes sent before it, and a write sent after it waits for it. A write that is running does not
    * change what a read answers that was sent before it. `memory`, `export`, `scene` and the other calls run alone.
+   *
+   * Provisional (ADR 0057, D1 and D4): `{op: 'hold'}` keeps the revision the session stands at (answers `hold`, a key; refused
+   * `overBudget` unless `setRevisionBudget` made room), `{op: 'release', hold}` lets go of it. A read that names it (`hold`, or
+   * `diffRows` with `base: {hold}` / `head: {hold}`) pins it when it is sent and answers as the same read taken at that revision, even
+   * when a write or a release follows it; a key that is gone (released, expired, or lost with the process) answers
+   * `{ok: false, error: 'gone', reason}`, never another revision. `run` adds the host's clock (`nowMs`) to such requests.
    */
   run(request: EngineRequest, init?: CallInit): Promise<EngineResponse>;
   /** A request as JSON text, answered as the engine's JSON text (unparsed). `init` as for `run`. */

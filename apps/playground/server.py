@@ -45,7 +45,7 @@ def local_index(root):
                       "source": "local examples folder", "overview": bool(meta.get("overview")) and "nodes" in graph})
     return index
 # Every operation handled by the Rust dispatcher; the backend adds no graph semantics.
-OPERATIONS = {"import", "add", "toggle", "reveal", "filter", "patch", "trace", "neighbourhood", "details", "find", "digest", "openScope", "openOverlay", "expandScope", "refreshScope", "evictScope", "referenceBlocks", "compactBookmark", "readBookmark", "peek", "query", "queryWrite", "batch", "payload", "diff", "change", "changesSince", "build", "exportRows", "diffRows", "rowsToChange", "lookup", "openIndex", "closeIndex", "exportIndex", "index", "layout", "layoutMode", "content", "memory", "fold", "release", "direction", "refine", "structuredRefine", "configure", "optionDefaults", "measure", "shape", "scene", "move", "strategy", "routing", "metrics", "routeConflicts", "componentRefine", "containerRefine", "elkLayout", "overview", "overviewTrace", "overviewNeighbourhood", "refineProgressive", "intent", "restore", "port", "settle", "pin", "referenceCreate", "referenceRefresh", "referenceReroute", "referenceValidate", "referenceCanonical", "referenceSvg", "referenceFromSvg", "referenceReproduce", "referenceRepair", "communities", "lens"}
+OPERATIONS = {"import", "add", "toggle", "reveal", "filter", "patch", "trace", "neighbourhood", "details", "find", "digest", "openScope", "openOverlay", "expandScope", "refreshScope", "evictScope", "referenceBlocks", "compactBookmark", "readBookmark", "peek", "query", "queryWrite", "batch", "payload", "diff", "change", "changesSince", "build", "exportRows", "diffRows", "rowsToChange", "lookup", "openIndex", "closeIndex", "exportIndex", "index", "layout", "layoutMode", "content", "memory", "fold", "release", "hold", "holdBudget", "direction", "refine", "structuredRefine", "configure", "optionDefaults", "measure", "shape", "scene", "move", "strategy", "routing", "metrics", "routeConflicts", "componentRefine", "containerRefine", "elkLayout", "overview", "overviewTrace", "overviewNeighbourhood", "refineProgressive", "intent", "restore", "port", "settle", "pin", "referenceCreate", "referenceRefresh", "referenceReroute", "referenceValidate", "referenceCanonical", "referenceSvg", "referenceFromSvg", "referenceReproduce", "referenceRepair", "communities", "lens"}
 MAX_BODY = 64_000_000
 # Operations a session runs on its own view (besides OPERATIONS): start it from a snapshot, hand its snapshot out.
 # Provisional (#590): `sessionLimit` sets the byte cap of a session (`{"session": "open", "maxBytes": n}` does it on open).
@@ -246,7 +246,7 @@ class SessionHost:
                     return 200, {"ok": True, "session": key}
                 native = self.keys.get(session) if isinstance(session, str) else None
                 if native is None:
-                    return 404, {"ok": False, "error": "Unknown session"}
+                    return 404, held_gone(body.get("request")) or {"ok": False, "error": "Unknown session"}
                 if body.get("close") is True:
                     self._ask({"session": native, "close": True})
                     del self.keys[session]
@@ -258,7 +258,7 @@ class SessionHost:
                 if answer.get("error") == "Unknown session":
                     # The process dropped it for the byte limit: forget the key too.
                     del self.keys[session]
-                    return 404, answer
+                    return 404, held_gone(request) or answer
                 if answer.get("evictedSessions"):
                     live = set(self._ask({"sessions": "list"}).get("sessions", []))
                     for key in [k for k, n in self.keys.items() if n not in live]:
@@ -269,6 +269,22 @@ class SessionHost:
             except (OSError, ValueError):
                 self._stop()
                 return 500, {"ok": False, "error": "Native binary missing or invalid result; rebuild demo"}
+
+
+def held_gone(request):
+    """ADR 0057: a request that names a held revision (`hold`, `base`/`head` with `hold`) of a session that is not there (lost with
+    a restart of the sessions process, dropped, closed) is answered `gone`, never "Unknown session"."""
+    if not isinstance(request, dict):
+        return None
+    for holder in (request, request.get("head"), request.get("base")):
+        name = holder.get("hold") if isinstance(holder, dict) else None
+        if isinstance(name, str):
+            gone = {"ok": False, "error": "gone", "hold": name, "reason": "restarted"}
+            parts = name.split(".")
+            if len(parts) > 1 and parts[1].isdigit():
+                gone["revision"] = int(parts[1])
+            return gone
+    return None
 
 
 SESSIONS = SessionHost()

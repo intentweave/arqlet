@@ -85,6 +85,10 @@ impl Pin {
     /// The pin of a read request; `None` when it names no revision.
     fn of(request: &str) -> Option<Pin> {
         let v: serde_json::Value = serde_json::from_str(request).ok()?;
+        // ADR 0057: a read that names a held revision is answered from it (a cursor made inside a hold stays good while it lasts).
+        if crate::holds::names_hold(&v) {
+            return None;
+        }
         let rows = matches!(v["op"].as_str(), Some("exportRows" | "diffRows"));
         let named = |key: &str| v.get(key).and_then(serde_json::Value::as_u64);
         let mut pin = Pin {
@@ -130,6 +134,9 @@ pub struct PinnedRead {
     revision: Option<Arc<Revision>>,
     /// The budget when the revision was pinned: when it ends and the budget is on, the revision no one holds is evicted at once.
     budget: RevisionBudget,
+    /// ADR 0057: the held revision the read names (`hold`), taken when it was pinned: a `release` that follows does not take it from
+    /// this read.
+    held: Option<Arc<EngineSession>>,
 }
 
 impl PinnedRead {
@@ -209,6 +216,9 @@ struct Published {
     held: VecDeque<Held>,
     /// Revisions evicted when a pin ended (no write was there to say so): the next write's answer reports them.
     unreported: Vec<u64>,
+    /// ADR 0057: how many revisions the session holds for its host (`hold`) and what they weigh beside the writer, as of the last
+    /// request: they count against the budget beside the kept ones.
+    hold_load: (usize, u64),
 }
 
 /// A replaced revision the session keeps (`Published::held`).
@@ -274,6 +284,7 @@ impl Session {
                 failed: false,
                 held: VecDeque::new(),
                 unreported: Vec::new(),
+                hold_load: (0, 0),
             }),
             changed: Condvar::new(),
         }
@@ -458,9 +469,9 @@ impl Session {
             // Not the empty revision a session starts with (it holds no snapshot).
             // With no budget the reader's own `Arc` is all that keeps a replaced revision alive: nothing is kept or counted.
             let keep = budget.count > 0
-                && old
-                    .as_ref()
-                    .is_some_and(|o| o.key != revision.key && o.key.5 != 0);
+                && old.as_ref().is_some_and(|o| {
+                    o.key != revision.key && o.key.5 != 0 && !writer.holds_key(&o.key)
+                });
             if let Some(o) = old.as_ref().filter(|_| keep) {
                 p.held.push_front(Held {
                     revision: Arc::clone(o),
@@ -534,7 +545,10 @@ impl Session {
         let mut evicted = Vec::new();
         loop {
             let total: u64 = p.held.iter().map(|h| h.weight.total()).sum();
-            let over = p.held.len() > budget.count || total > budget.bytes as u64;
+            // The held revisions (ADR 0057) are never evicted: they take their share of the one budget first.
+            let (holds, hold_bytes) = p.hold_load;
+            let over = p.held.len() + holds > budget.count
+                || total.saturating_add(hold_bytes) > budget.bytes as u64;
             if !over {
                 return (total, evicted, None);
             }
@@ -552,7 +566,15 @@ impl Session {
                     release(Some(gone.revision));
                     p = self.published();
                 }
-                None => return (total, evicted, Some((p.held.len(), total))),
+                // Only holds (and readers' pins) are left, and they stay: a hold is promised to its host and never evicted (ADR 0057, D1),
+                // so over the budget the new `hold` is refused and the write says what is held.
+                None => {
+                    return (
+                        total,
+                        evicted,
+                        Some((p.held.len() + holds, total.saturating_add(hold_bytes))),
+                    )
+                }
             }
         }
     }
@@ -581,6 +603,31 @@ impl Session {
         match p.held.iter().find(|h| pin.matches(&h.revision.key)) {
             Some(h) => Pinned::Found(Arc::clone(&h.revision)),
             None => Pinned::Gone(current.key),
+        }
+    }
+
+    /// ADR 0057: the holds as the book counts them, when a read (not a write) found some of them expired: recounted against the
+    /// published revision, so that a budget is not charged for a hold that no longer exists until the next write.
+    fn refresh_hold_load(&self, via: &EngineSession) {
+        let mut p = self.published();
+        if p.hold_load.0 == via.hold_count() {
+            return;
+        }
+        let load = p
+            .revision
+            .as_ref()
+            .map_or_else(|| via.hold_load(), |r| r.session.hold_load());
+        p.hold_load = load;
+    }
+
+    /// ADR 0057: the budget a `hold` is checked against: the store's, and what is kept for reads that name a revision.
+    fn hold_limits(&self, budget: RevisionBudget) -> crate::engine_session::HoldLimits {
+        let p = self.published();
+        crate::engine_session::HoldLimits {
+            count: budget.count as u64,
+            bytes: budget.bytes as u64,
+            kept_count: p.held.len(),
+            kept_bytes: p.held.iter().map(|h| h.weight.total()).sum(),
         }
     }
 
@@ -649,6 +696,11 @@ pub enum Missing {
 }
 
 impl Missing {
+    /// `answer` for the request that found no session: one that names a held revision (ADR 0057) is answered `gone` (`restarted`).
+    pub fn answer_for(self, request: &str) -> String {
+        crate::holds::gone_with_session(request).unwrap_or_else(|| self.answer())
+    }
+
     /// The answer a host gives for it (the same text as the WASM adapter's and `SessionStore`'s for an unknown session).
     pub fn answer(self) -> String {
         match self {
@@ -727,10 +779,22 @@ impl SharedSessionStore {
             },
             None => session.try_current()?,
         };
+        // A read that names a hold takes the held revision now, so that a release that follows does not take it from the read. A key
+        // that is gone is not pinned: `run` answers `gone` (it is refused before it is queued).
+        let held = if request.contains("\"hold\"") {
+            let v: serde_json::Value = serde_json::from_str(request).ok()?;
+            let held = revision.session.pin_hold(&v);
+            // The read may have ended holds that were past their time: the book counts the ones that are left.
+            session.refresh_hold_load(&revision.session);
+            held.ok()?
+        } else {
+            None
+        };
         Some(PinnedRead {
             session,
             revision: Some(revision),
             budget,
+            held,
         })
     }
 
@@ -749,6 +813,12 @@ impl SharedSessionStore {
         };
         if !EngineSession::is_shared_read(request) {
             return superseded();
+        }
+        if let Some(held) = &pinned.held {
+            let answer = serde_json::from_str::<serde_json::Value>(request)
+                .ok()
+                .and_then(|v| held.run_held(&v));
+            return answer.unwrap_or_else(superseded);
         }
         let read = &revision.session;
         let mut answer = read.run_shared(request);
@@ -966,7 +1036,10 @@ impl SharedSessionStore {
                     };
                     let took = session.begin(guard, write, from, budget)?;
                     let built = guard.cache_total_bytes();
+                    // ADR 0057: a hold is checked against the one budget of kept and held revisions.
+                    guard.set_hold_limits(session.hold_limits(budget));
                     let answer = work(guard);
+                    session.published().hold_load = guard.hold_load();
                     let mut bytes = guard.heap_estimate();
                     let unchanged = !took
                         && guard.publish_key() == before
@@ -1112,7 +1185,7 @@ impl SharedSessionStore {
                         .with_session_shared(id, |session| session.prepare_read_shared(request))
                     {
                         Ok(built) => built,
-                        Err(missing) => return missing.answer(),
+                        Err(missing) => return missing.answer_for(request),
                     };
                     // #408: what is still missing (a cache that holds part of it, or is stale) is built under the write lock,
                     // which is held for those builds only; the read itself (and the serialization of its answer) then runs with
@@ -1124,13 +1197,13 @@ impl SharedSessionStore {
                     };
                     match again {
                         Ok(Some(answer)) => return answer,
-                        Err(missing) => return missing.answer(),
+                        Err(missing) => return missing.answer_for(request),
                         Ok(None) => {}
                     }
                     if let Err(missing) =
                         self.exclusive(id, false, |session| session.prepare_read(request))
                     {
-                        return missing.answer();
+                        return missing.answer_for(request);
                     }
                     match self.with_session_shared(id, |session| session.run_shared(request)) {
                         Ok(Some(answer)) => return answer,
@@ -1138,10 +1211,10 @@ impl SharedSessionStore {
                             self.exclusive_reads
                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
-                        Err(missing) => return missing.answer(),
+                        Err(missing) => return missing.answer_for(request),
                     }
                 }
-                Err(missing) => return missing.answer(),
+                Err(missing) => return missing.answer_for(request),
             }
         }
         // Only a request that can take the in-place path takes the published revision out (and so keeps readers waiting for it);
@@ -1171,7 +1244,7 @@ impl SharedSessionStore {
                 }
                 answer
             }
-            Err(missing) => missing.answer(),
+            Err(missing) => missing.answer_for(request),
         }
     }
 
