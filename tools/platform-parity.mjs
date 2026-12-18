@@ -1033,6 +1033,33 @@ if (node) {
       edges: [{id: 'deferred-edge', kind: 'added', source: 'deferred-1', target: 'deferred-2'}]}},
     {op: 'layout', compute: false},
     {op: 'layout'},
+    // ADR 0057 D5 (provisional): the row kinds `membership` and `unresolvedEdge` behind `kinds`, on a small graph with memberships and
+    // unresolved edges that the session keeps (`openEnds`): the export, a diff against a base of hashes, pairs as a change, a
+    // group the session does not declare and an unresolved edge (both `expressible: false`), a kind that is not asked for or not built.
+    {op: 'import', graph: {
+      nodes: ['a', 'b', 'c', 'd'].map(id => ({id, kind: 'fn', label: id, parentId: null})),
+      edges: [{id: 'e1', kind: 'calls', source: 'a', target: 'b'}, {id: 'loop', kind: 'calls', source: 'c', target: 'c'},
+        {id: 'par1', kind: 'calls', source: 'a', target: 'b'}, {id: 'par2', kind: 'calls', source: 'a', target: 'b'},
+        {id: 'u-null', kind: 'calls', source: 'a', target: null}, {id: 'u-gone', kind: 'calls', source: 'b', target: 'zz'}],
+      memberships: {dimensions: [{id: 'zone', label: 'Zone', groups: [{id: 'z1', members: ['a', 'b', 'ghost']}, {id: 'z2', members: ['c']}]}]}},
+      limit: 100, scene: false, options: {appearance: {openEnds: 'unresolved'}}},
+    {op: 'exportRows', limit: 4, kinds: ['node', 'edge', 'membership', 'unresolvedEdge']},
+    {op: 'exportRows', kinds: ['membership']},
+    {op: 'exportRows', limit: 100, kinds: ['unresolvedEdge']},
+    {op: 'diffRows', limit: 100, kinds: ['membership', 'unresolvedEdge'], base: {hashVersion: 1, rows: [
+      {kind: 'membership', id: 'zone\u0000z1\u0000a', hash: '0'.repeat(32)}, {kind: 'membership', id: 'zone\u0000z9\u0000x', hash: '1'.repeat(32)},
+      {kind: 'unresolvedEdge', id: 'u-null', hash: '2'.repeat(32)}, {kind: 'unresolvedEdge', id: 'u-old', hash: '3'.repeat(32)}]}},
+    refusal({op: 'diffRows', base: {hashVersion: 1, rows: [{kind: 'membership', id: 'zone\u0000z1\u0000a', hash: '0'.repeat(32)}]}}),
+    refusal({op: 'exportRows', kinds: ['graph']}),
+    {op: 'rowsToChange', rows: [
+      {op: 'add', kind: 'membership', id: 'zone\u0000z2\u0000d', hash: '4'.repeat(32), row: {dimension: 'zone', group: 'z2', node: 'd'}},
+      {op: 'remove', kind: 'membership', id: 'zone\u0000z1\u0000ghost', hash: '5'.repeat(32)}]},
+    {op: 'change', patch: {memberships: {dimensions: [{id: 'zone', groups: [{id: 'z2', members: ['c', 'd']}]}]}}, layout: 'defer'},
+    {op: 'exportRows', kinds: ['membership']},
+    refusal({op: 'rowsToChange', rows: [{op: 'add', kind: 'membership', id: 'zone\u0000z9\u0000a', hash: '6'.repeat(32), row: {}}]}),
+    refusal({op: 'rowsToChange', rows: [{op: 'add', kind: 'unresolvedEdge', id: 'u-null', hash: '7'.repeat(32), row: {}}]}),
+    {op: 'patch', layout: 'defer', patch: {edges: [{id: 'late', kind: 'calls', source: 'a', target: null}]}},
+    refusal({op: 'exportRows', kinds: ['unresolvedEdge']}),
     {op: 'scene'},
   ];
   let sessionDiffer = 0;

@@ -12,9 +12,13 @@
 //!
 //! The first two read only. A page ends with `next`, an opaque cursor, or `null` on the last page. A cursor belongs to one revision and
 //! one content revision of the session (`Stale cursor` otherwise). Rows at or before the cursor are ignored in `base`, so a
-//! host may send only the rest of it. The unresolved edges of an import are not part of the source graph and so not of the rows.
+//! host may send only the rest of it. The unresolved edges of an import are not part of the source graph and so not of the
+//! node and edge rows. `kinds` (ADR 0057, D5) adds `membership` rows (a pair of group and node) and `unresolvedEdge` rows (those the
+//! session kept); a kind not asked for is not in the rows, and a base row of it is refused. `graph` is refused (not built).
 //! The hash and the encoding are `HASH_VERSION` 1, in every answer.
-use arqlet_model::rowhash::{edge_hash, node_hash, HASH_VERSION};
+use arqlet_model::rowhash::{
+    edge_hash, membership_hash, node_hash, unresolved_edge_hash, HASH_VERSION,
+};
 use arqlet_model::{Edge, EdgeChange, GraphPatch, Node, NodeChange, Snapshot};
 use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
@@ -23,24 +27,44 @@ use std::collections::BTreeMap;
 const DEFAULT_LIMIT: usize = 1000;
 const MAX_LIMIT: usize = 10_000;
 
-/// One row of the source graph: a node or an edge (nodes order first).
+/// One row of the source graph: a node or an edge (nodes order first), and with `kinds` (ADR 0057, D5) a membership or an
+/// unresolved edge after them.
 #[derive(Clone, Copy)]
 enum Item<'a> {
     Node(&'a Node),
     Edge(&'a Edge),
+    /// A node in a group of a dimension; `id` is `dimension`, `\0`, `group`, `\0`, node.
+    Member(&'a MemberRow),
+    Open(&'a Edge),
 }
+
+/// A membership pair as a row.
+struct MemberRow {
+    id: String,
+    dimension: String,
+    group: String,
+    node: String,
+}
+
+const RANK_NODE: u8 = 0;
+const RANK_EDGE: u8 = 1;
+const RANK_MEMBER: u8 = 2;
+const RANK_OPEN: u8 = 4;
 
 impl Item<'_> {
     fn rank(&self) -> u8 {
         match self {
-            Item::Node(_) => 0,
-            Item::Edge(_) => 1,
+            Item::Node(_) => RANK_NODE,
+            Item::Edge(_) => RANK_EDGE,
+            Item::Member(_) => RANK_MEMBER,
+            Item::Open(_) => RANK_OPEN,
         }
     }
     fn id(&self) -> &str {
         match self {
             Item::Node(n) => &n.id,
-            Item::Edge(e) => &e.id,
+            Item::Edge(e) | Item::Open(e) => &e.id,
+            Item::Member(m) => &m.id,
         }
     }
     fn key(&self) -> (u8, &str) {
@@ -54,17 +78,109 @@ fn cmp_key(a: (u8, &str), b: (u8, &str)) -> Ordering {
 }
 
 fn kind_name(rank: u8) -> &'static str {
-    if rank == 0 {
-        "node"
-    } else {
-        "edge"
+    match rank {
+        RANK_NODE => "node",
+        RANK_EDGE => "edge",
+        RANK_MEMBER => "membership",
+        _ => "unresolvedEdge",
     }
+}
+
+/// The rank of a row kind named in a request (`graph` is not built: see `Kinds::read`).
+fn rank_of(kind: &str) -> Option<u8> {
+    match kind {
+        "node" => Some(RANK_NODE),
+        "edge" => Some(RANK_EDGE),
+        "membership" => Some(RANK_MEMBER),
+        "unresolvedEdge" => Some(RANK_OPEN),
+        _ => None,
+    }
+}
+
+fn cursor_letter(rank: u8) -> char {
+    match rank {
+        RANK_NODE => 'n',
+        RANK_EDGE => 'e',
+        RANK_MEMBER => 'm',
+        _ => 'u',
+    }
+}
+
+/// Provisional (ADR 0057, D5): the row kinds a request asks for (`kinds`, default node and edge), by rank.
+#[derive(Clone, Copy)]
+struct Kinds([bool; 5]);
+
+impl Kinds {
+    const DEFAULT: Kinds = Kinds([true, true, false, false, false]);
+
+    fn read(v: &Value) -> Result<Kinds, String> {
+        let Some(list) = v.get("kinds").filter(|k| !k.is_null()) else {
+            return Ok(Kinds::DEFAULT);
+        };
+        let list = list
+            .as_array()
+            .filter(|l| !l.is_empty())
+            .ok_or("kinds must be a non-empty list of row kinds")?;
+        let mut kinds = Kinds([false; 5]);
+        for k in list {
+            if k.as_str() == Some("graph") {
+                return Err("kind graph is not built: graph-level data has no way to be set by a change (ADR 0045, open question 14); ask for node, edge, membership or unresolvedEdge".into());
+            }
+            match k.as_str().and_then(rank_of) {
+                Some(rank) => kinds.0[rank as usize] = true,
+                None => {
+                    return Err(format!(
+                        "unknown row kind {k}: node, edge, membership or unresolvedEdge"
+                    ))
+                }
+            }
+        }
+        Ok(kinds)
+    }
+
+    fn asked(&self, rank: u8) -> bool {
+        self.0[rank as usize]
+    }
+}
+
+/// Provisional (ADR 0057, D5): whether the session can give the rows of the asked kinds. Unresolved edges are in the session only
+/// when it kept them (`appearance.openEnds` not `hidden` at the import): their count is `omitted`, and a session whose kept edges
+/// do not account for it (an edit added some) refuses, never gives an incomplete list. A membership key joins its three ids with
+/// `\0`, so an id with one is refused.
+fn kinds_ready(ctx: Ctx, kinds: Kinds) -> Result<(), String> {
+    let snapshot = ctx.snapshot;
+    if kinds.asked(RANK_OPEN) {
+        let kept = open_rows(snapshot)
+            .iter()
+            .filter(|e| e.target.is_none())
+            .count();
+        if kept != snapshot.omitted_unresolved_edges {
+            return Err(format!(
+                "kind not kept: unresolvedEdge rows need the unresolved edges the session kept (the import's appearance.openEnds is not hidden, and no edit since added one); omitted: {}, kept: {kept}",
+                snapshot.omitted_unresolved_edges
+            ));
+        }
+    }
+    if kinds.asked(RANK_MEMBER) {
+        let memberships = &snapshot.whole_graph().memberships;
+        let bad = memberships.dimensions.iter().any(|d| {
+            d.id.contains('\0')
+                || d.groups
+                    .iter()
+                    .any(|g| g.id.contains('\0') || g.members.iter().any(|m| m.contains('\0')))
+        });
+        if bad {
+            return Err("membership rows are refused: a dimension, group or member id contains a NUL, the separator of the row key".into());
+        }
+    }
+    Ok(())
 }
 
 /// The page asked for: where it starts and how long it is.
 struct Page {
     after: Option<(u8, String)>,
     limit: usize,
+    kinds: Kinds,
 }
 
 /// The session as the rows are read from it.
@@ -97,6 +213,8 @@ const UNKNOWN_CURSOR: &str = "Unknown cursor: not a cursor of this operation";
 
 impl Page {
     fn read(v: &Value, ctx: Ctx) -> Result<Page, String> {
+        let kinds = Kinds::read(v)?;
+        kinds_ready(ctx, kinds)?;
         let limit = match v.get("limit").filter(|l| !l.is_null()) {
             None => DEFAULT_LIMIT,
             Some(l) => match l.as_u64() {
@@ -118,8 +236,10 @@ impl Page {
                     return Err(UNKNOWN_CURSOR.into());
                 }
                 let rank = match parts[6] {
-                    "n" => 0,
-                    "e" => 1,
+                    "n" => RANK_NODE,
+                    "e" => RANK_EDGE,
+                    "m" if kinds.asked(RANK_MEMBER) => RANK_MEMBER,
+                    "u" if kinds.asked(RANK_OPEN) => RANK_OPEN,
                     _ => return Err(UNKNOWN_CURSOR.into()),
                 };
                 let (bound, hash, id) = (parts[1..6].join("."), parts[7], parts[8]);
@@ -130,7 +250,8 @@ impl Page {
                     ));
                 }
                 // The row it stands after is still there as it was (or still not there, for a removed row).
-                let now = items(ctx.snapshot)
+                let members = member_rows(ctx.snapshot, kinds);
+                let now = items(ctx.snapshot, kinds, &members)
                     .find(|i| i.key() == (rank, id))
                     .map(|i| hash_at(ctx, i));
                 if now.as_deref().unwrap_or("-") != hash {
@@ -141,7 +262,11 @@ impl Page {
                 Some((rank, id.to_string()))
             }
         };
-        Ok(Page { after, limit })
+        Ok(Page {
+            after,
+            limit,
+            kinds,
+        })
     }
 
     fn passes(&self, key: (u8, &str)) -> bool {
@@ -156,7 +281,7 @@ fn cursor_of(ctx: Ctx, key: (u8, &str), hash: Option<&str>) -> String {
     format!(
         "r2.{}.{}.{}.{}",
         ctx.state(),
-        if key.0 == 0 { "n" } else { "e" },
+        cursor_letter(key.0),
         hash.unwrap_or("-"),
         key.1
     )
@@ -184,19 +309,94 @@ pub(crate) fn readable(
     Ok(())
 }
 
-fn items(snapshot: &Snapshot) -> impl Iterator<Item = Item<'_>> {
+/// The rows of the extra kinds of a session: the membership pairs and the unresolved edges.
+struct Extras<'a> {
+    members: Vec<MemberRow>,
+    open: Vec<&'a Edge>,
+}
+
+/// The unresolved edges the session kept: the entries of `open_edges` whose target is missing or not a node, one per id (the
+/// first), in id order. The one set the rows and the completeness check use.
+fn open_rows(snapshot: &Snapshot) -> Vec<&Edge> {
+    if snapshot.open_edges.is_empty() {
+        return Vec::new();
+    }
+    let nodes: std::collections::HashSet<&str> = snapshot
+        .whole_graph()
+        .nodes
+        .iter()
+        .map(|n| n.id.as_str())
+        .collect();
+    let mut open: Vec<&Edge> = snapshot
+        .open_edges
+        .iter()
+        .filter(|e| e.target.as_deref().is_none_or(|t| !nodes.contains(t)))
+        .collect();
+    open.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+    open.dedup_by(|a, b| a.id == b.id);
+    open
+}
+
+/// The extra rows of the asked kinds (a pair named twice is one row). Empty for kinds not asked.
+fn member_rows(snapshot: &Snapshot, kinds: Kinds) -> Extras<'_> {
+    Extras {
+        members: member_pairs(snapshot, kinds),
+        open: if kinds.asked(RANK_OPEN) {
+            open_rows(snapshot)
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+fn member_pairs(snapshot: &Snapshot, kinds: Kinds) -> Vec<MemberRow> {
+    if !kinds.asked(RANK_MEMBER) {
+        return Vec::new();
+    }
+    let mut rows: Vec<MemberRow> = Vec::new();
+    for d in &snapshot.whole_graph().memberships.dimensions {
+        for g in &d.groups {
+            for m in &g.members {
+                rows.push(MemberRow {
+                    id: member_key(&d.id, &g.id, m),
+                    dimension: d.id.clone(),
+                    group: g.id.clone(),
+                    node: m.clone(),
+                });
+            }
+        }
+    }
+    rows.sort_unstable_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+    rows.dedup_by(|a, b| a.id == b.id);
+    rows
+}
+
+fn member_key(dimension: &str, group: &str, node: &str) -> String {
+    format!("{dimension}\0{group}\0{node}")
+}
+
+/// The rows of the asked kinds; `members` is `member_rows(snapshot, kinds)`.
+fn items<'a>(
+    snapshot: &'a Snapshot,
+    kinds: Kinds,
+    members: &'a Extras<'a>,
+) -> impl Iterator<Item = Item<'a>> {
     let graph = snapshot.whole_graph();
     graph
         .nodes
         .iter()
         .map(Item::Node)
         .chain(graph.edges.iter().map(Item::Edge))
+        .filter(move |i| kinds.asked(i.rank()))
+        .chain(members.members.iter().map(Item::Member))
+        .chain(members.open.iter().map(|e| Item::Open(e)))
 }
 
 fn properties(item: Item, content: &crate::content::Content) -> Option<BTreeMap<String, Value>> {
     match item {
         Item::Node(n) => content.node(&n.id),
-        Item::Edge(e) => content.edge(&e.id),
+        Item::Edge(e) | Item::Open(e) => content.edge(&e.id),
+        Item::Member(_) => None,
     }
 }
 
@@ -205,6 +405,8 @@ fn hash_of(item: Item, content: &crate::content::Content) -> String {
     match item {
         Item::Node(n) => node_hash(n, p.as_ref()),
         Item::Edge(e) => edge_hash(e, p.as_ref()),
+        Item::Open(e) => unresolved_edge_hash(e, p.as_ref()),
+        Item::Member(m) => membership_hash(&m.dimension, &m.group, &m.node),
     }
 }
 
@@ -252,11 +454,15 @@ impl RowHashes {
                 nodes: BTreeMap::new(),
                 edges: BTreeMap::new(),
             };
-            for item in items(snapshot) {
+            // Nodes and edges only: membership and unresolved edge rows (ADR 0057, D5) bypass the cache, so the hold's charge
+            // (`table_model`) stays the count of nodes and edges.
+            let none = member_rows(snapshot, Kinds::DEFAULT);
+            for item in items(snapshot, Kinds::DEFAULT, &none) {
                 let hash = hash_of(item, content);
                 match item {
                     Item::Node(n) => t.nodes.insert(n.id.clone(), hash),
                     Item::Edge(e) => t.edges.insert(e.id.clone(), hash),
+                    Item::Member(_) | Item::Open(_) => None,
                 };
                 self.computed
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -280,6 +486,7 @@ fn hash_at(ctx: Ctx, item: Item) -> String {
     match item {
         Item::Node(n) => t.nodes.get(&n.id),
         Item::Edge(e) => t.edges.get(&e.id),
+        Item::Member(_) | Item::Open(_) => None,
     }
     .cloned()
     .unwrap_or_else(|| hash_of(item, ctx.content))
@@ -289,7 +496,8 @@ fn hash_at(ctx: Ctx, item: Item) -> String {
 fn row_of(item: Item, content: &crate::content::Content) -> Value {
     let mut row = match item {
         Item::Node(n) => serde_json::to_value(n),
-        Item::Edge(e) => serde_json::to_value(e),
+        Item::Edge(e) | Item::Open(e) => serde_json::to_value(e),
+        Item::Member(m) => Ok(json!({"dimension": m.dimension, "group": m.group, "node": m.node})),
     }
     .unwrap_or(Value::Null);
     if let Some(p) = properties(item, content).filter(|p| !p.is_empty()) {
@@ -299,8 +507,10 @@ fn row_of(item: Item, content: &crate::content::Content) -> Value {
 }
 
 /// The items after the page's start, the first `limit + 1` of them in id order (the extra one says there is a next page).
-fn page_items<'a>(snapshot: &'a Snapshot, page: &Page) -> Vec<Item<'a>> {
-    let mut found: Vec<Item> = items(snapshot).filter(|i| page.passes(i.key())).collect();
+fn page_items<'a>(snapshot: &'a Snapshot, page: &Page, members: &'a Extras<'a>) -> Vec<Item<'a>> {
+    let mut found: Vec<Item> = items(snapshot, page.kinds, members)
+        .filter(|i| page.passes(i.key()))
+        .collect();
     let order = |a: &Item, b: &Item| cmp_key(a.key(), b.key());
     if found.len() > page.limit + 1 {
         found.select_nth_unstable_by(page.limit, order);
@@ -319,7 +529,8 @@ fn answer(ctx: Ctx, rows: Vec<Value>, next: Option<String>) -> Value {
 pub(crate) fn export_rows(ctx: Ctx, v: &Value) -> Result<Value, String> {
     let (snapshot, content) = (ctx.snapshot, ctx.content);
     let page = Page::read(v, ctx)?;
-    let mut found = page_items(snapshot, &page);
+    let members = member_rows(snapshot, page.kinds);
+    let mut found = page_items(snapshot, &page, &members);
     let more = found.len() > page.limit;
     found.truncate(page.limit);
     let next = more
@@ -356,10 +567,16 @@ fn read_base(v: &Value, page: &Page) -> Result<BTreeMap<(u8, Vec<u8>), String>, 
         .and_then(Value::as_array)
         .ok_or("base must be null or {rows: [{kind, id, hash}]}")?;
     for row in rows {
-        let rank = match row.get("kind").and_then(Value::as_str) {
-            Some("node") => 0,
-            Some("edge") => 1,
-            _ => return Err("a base row needs a kind, node or edge".into()),
+        let kind = row.get("kind").and_then(Value::as_str);
+        let rank = match kind.and_then(rank_of) {
+            Some(rank) if page.kinds.asked(rank) => rank,
+            Some(_) => {
+                return Err(format!(
+                    "a base row of kind {} was not asked for: add it to kinds",
+                    kind.unwrap_or_default()
+                ))
+            }
+            None => return Err("a base row needs a kind, node or edge".into()),
         };
         let id = row
             .get("id")
@@ -391,7 +608,8 @@ fn read_base(v: &Value, page: &Page) -> Result<BTreeMap<(u8, Vec<u8>), String>, 
 
 /// The base of `diffRows` when it is a held revision (ADR 0057, D4): its rows as an export would give them, after the page's start.
 fn held_base(base: Ctx, page: &Page) -> BTreeMap<(u8, Vec<u8>), String> {
-    items(base.snapshot)
+    let members = member_rows(base.snapshot, page.kinds);
+    items(base.snapshot, page.kinds, &members)
         .filter(|i| page.passes(i.key()))
         .map(|i| ((i.rank(), i.id().as_bytes().to_vec()), hash_at(base, i)))
         .collect()
@@ -402,10 +620,16 @@ pub(crate) fn diff_rows(ctx: Ctx, v: &Value, held: Option<Ctx>) -> Result<Value,
     let (snapshot, content) = (ctx.snapshot, ctx.content);
     let page = Page::read(v, ctx)?;
     let base = match held {
-        Some(base) => held_base(base, &page),
+        Some(base) => {
+            kinds_ready(base, page.kinds)?;
+            held_base(base, &page)
+        }
         None => read_base(v, &page)?,
     };
-    let mut head: Vec<Item> = items(snapshot).filter(|i| page.passes(i.key())).collect();
+    let members = member_rows(snapshot, page.kinds);
+    let mut head: Vec<Item> = items(snapshot, page.kinds, &members)
+        .filter(|i| page.passes(i.key()))
+        .collect();
     head.sort_unstable_by(|a, b| cmp_key(a.key(), b.key()));
     let mut head = head.into_iter().peekable();
     let mut base = base.into_iter().peekable();
@@ -471,6 +695,18 @@ pub(crate) fn diff_rows(ctx: Ctx, v: &Value, held: Option<Ctx>) -> Result<Value,
     Ok(answer(ctx, rows, next))
 }
 
+/// The answer for a row set that a change cannot say (ADR 0057, D5): refused, with `expressible: false`, never approximated.
+fn not_expressible(reason: &str) -> Value {
+    json!({"ok": false, "expressible": false, "error": format!("Not expressible as a change: {reason}")})
+}
+
+/// A membership row's id as (dimension, group, node).
+fn member_pair(id: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = id.split('\0');
+    let pair = (parts.next()?, parts.next()?, parts.next()?);
+    parts.next().is_none().then_some(pair)
+}
+
 /// `rowsToChange`: the rows of `diffRows` (`rows`, pages joined in order) as `{patch, payload}` for `change`, made against this
 /// session as the base. A changed or removed entity's properties are read from the session, so the payload unsets the keys the
 /// new row no longer has. Refused: a row with a node's `apex` or `points` on a change (a `NodeChange` cannot say them), a row
@@ -483,16 +719,42 @@ pub(crate) fn rows_to_change(ctx: Ctx, v: &Value) -> Result<Value, String> {
     let mut patch = GraphPatch::default();
     let (mut set, mut unset) = (Map::new(), Map::new());
     let mut seen = std::collections::BTreeSet::new();
+    // Membership pairs by (dimension, group): the nodes added and the nodes removed.
+    let mut touched: BTreeMap<(&str, &str), (Vec<&str>, Vec<&str>)> = BTreeMap::new();
     for r in rows {
         let (op, kind, id) = (r["op"].as_str(), r["kind"].as_str(), r["id"].as_str());
         let (Some(op), Some(kind), Some(id)) = (op, kind, id) else {
             return Err("a row needs op, kind and id".into());
         };
-        if !matches!(op, "add" | "change" | "remove") || !matches!(kind, "node" | "edge") {
+        if !matches!(op, "add" | "change" | "remove")
+            || !matches!(kind, "node" | "edge" | "membership" | "unresolvedEdge")
+        {
             return Err(format!("unknown row: {op} {kind} {id}"));
         }
         if !seen.insert((kind, id)) {
             return Err(format!("duplicate row: {kind} {id}"));
+        }
+        if kind == "unresolvedEdge" {
+            return Ok(not_expressible(&format!(
+                "{op} unresolvedEdge {id}: a change cannot add, change or remove an unresolved edge (the session keeps them from the import only, and an edit that touches one is refused); import the revision again"
+            )));
+        }
+        if kind == "membership" {
+            let Some(pair) = member_pair(id) else {
+                return Err(format!(
+                    "membership row {id} is not dimension, group and node joined with NUL"
+                ));
+            };
+            match op {
+                "change" => {
+                    return Err(format!(
+                        "membership {id}: a pair has no content to change; send add or remove"
+                    ))
+                }
+                "add" => touched.entry((pair.0, pair.1)).or_default().0.push(pair.2),
+                _ => touched.entry((pair.0, pair.1)).or_default().1.push(pair.2),
+            }
+            continue;
         }
         let node = kind == "node";
         let side = if node { "nodes" } else { "edges" };
@@ -561,6 +823,41 @@ pub(crate) fn rows_to_change(ctx: Ctx, v: &Value) -> Result<Value, String> {
                 .or_insert_with(|| Value::Object(Map::new()))[id] = json!(gone);
         }
     }
+    if !touched.is_empty() {
+        let declared = &ctx.snapshot.whole_graph().memberships;
+        let mut dimensions: Vec<arqlet_model::MembershipDimension> = Vec::new();
+        for ((dimension, group), (added, removed)) in touched {
+            let Some((d, g)) = declared
+                .dimension(dimension)
+                .and_then(|d| Some((d, d.groups.iter().find(|g| g.id == group)?)))
+            else {
+                return Ok(not_expressible(&format!(
+                    "membership {dimension}/{group}: the session does not declare this group, and a row says no label, order or parent; declare it with a change first"
+                )));
+            };
+            if let Some(missing) = removed.iter().find(|n| !g.members.iter().any(|m| m == *n)) {
+                return Err(format!(
+                    "membership {dimension}/{group}/{missing} is not in the session"
+                ));
+            }
+            let mut replaced = g.clone();
+            replaced.members.retain(|m| !removed.contains(&m.as_str()));
+            for n in added {
+                if !replaced.members.iter().any(|m| m == n) {
+                    replaced.members.push(n.to_string());
+                }
+            }
+            match dimensions.iter_mut().find(|x| x.id == d.id) {
+                Some(x) => x.groups.push(replaced),
+                None => dimensions.push(arqlet_model::MembershipDimension {
+                    id: d.id.clone(),
+                    label: d.label.clone(),
+                    groups: vec![replaced],
+                }),
+            }
+        }
+        patch.memberships = Some(arqlet_model::Memberships { dimensions });
+    }
     let mut change = Map::new();
     if !patch.is_empty() {
         change.insert(
@@ -581,4 +878,41 @@ pub(crate) fn rows_to_change(ctx: Ctx, v: &Value) -> Result<Value, String> {
         json!({"ok": true, "hashVersion": HASH_VERSION, "revision": ctx.snapshot.revision,
         "contentRevision": ctx.content.revision, "change": change}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rows and the completeness check use one set: a repeated entry of `open_edges` is one row, and an entry that is not
+    /// unresolved (its target is a node) is none.
+    #[test]
+    fn unresolved_rows_are_unique_unresolved_edges_by_id() {
+        let graph = serde_json::from_value(json!({
+            "nodes": [{"id": "a", "kind": "k", "label": "a"}, {"id": "b", "kind": "k", "label": "b"}],
+            "edges": [{"id": "u2", "kind": "k", "source": "a", "target": null},
+                {"id": "u1", "kind": "k", "source": "a", "target": "zz"}]}))
+        .unwrap();
+        let options =
+            serde_json::from_value(json!({"appearance": {"openEnds": "unresolved"}})).unwrap();
+        let (mut snapshot, _) = crate::import_graph_counted(graph, 100, &options).unwrap();
+        let ids = |s: &Snapshot| {
+            open_rows(s)
+                .iter()
+                .map(|e| e.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&snapshot), ["u1", "u2"]);
+        let again = snapshot.open_edges[0].clone();
+        let mut resolved = again.clone();
+        resolved.id = "resolved".into();
+        resolved.target = Some("b".into());
+        snapshot.open_edges.push(again);
+        snapshot.open_edges.push(resolved);
+        assert_eq!(ids(&snapshot), ["u1", "u2"]);
+        let kinds = Kinds([false, false, false, false, true]);
+        let extras = member_rows(&snapshot, kinds);
+        assert_eq!(extras.open.len(), 2);
+        assert_eq!(items(&snapshot, kinds, &extras).count(), 2);
+    }
 }

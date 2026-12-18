@@ -361,6 +361,8 @@ mod route_crossings;
 mod route_kinds;
 #[path = "row_diff.rs"]
 mod row_diff;
+#[path = "row_kinds.rs"]
+mod row_kinds;
 #[path = "rows.rs"]
 mod rows;
 #[path = "scene_route_ends.rs"]
