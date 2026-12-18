@@ -815,9 +815,19 @@ impl SharedSessionStore {
             return superseded();
         }
         if let Some(held) = &pinned.held {
+            let before = held.hold_cache_bytes();
             let answer = serde_json::from_str::<serde_json::Value>(request)
                 .ok()
                 .and_then(|v| held.run_held(&v));
+            // ADR 0057, D3: a read that made the revision's row hashes charges them to the budget at once, not at the next write.
+            let grown = held.hold_cache_bytes().saturating_sub(before);
+            if grown > 0 {
+                let session = self.book().open.get(&id).map(|o| Arc::clone(&o.session));
+                if let Some(session) = session {
+                    let mut p = session.published();
+                    p.hold_load.1 = p.hold_load.1.saturating_add(grown);
+                }
+            }
             return answer.unwrap_or_else(superseded);
         }
         let read = &revision.session;

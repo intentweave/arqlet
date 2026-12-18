@@ -574,3 +574,146 @@ fn a_hold_that_outgrows_the_budget_is_reported_and_not_evicted() {
     let a = parse(&store.run(id, &write(9)));
     assert!(a.get("overBudget").is_none(), "{a}");
 }
+
+// ---- ADR 0057, D3: caches per held revision (acceptance criterion 5) ---------------------------------------------------------------
+
+/// The one hold of the session, as `memory` lists it.
+fn the_hold(s: &mut EngineSession) -> Value {
+    run(s, json!({"op": "memory"}))["holds"][0].clone()
+}
+
+/// 15 rows (8 nodes and 7 edges); a row weighs 48 bytes in the model, its id and its hash text.
+const ROWS: u64 = 15;
+
+/// 5. `memory` counts `flat`, `dense` and `hashes` of a held revision (the sum is its `bytes`); cold and warm `exportRows` and
+/// `diffRows` are byte-identical; a second `diffRows` against the same hold computes no row hash; a write after the hold does not
+/// change what the cache holds; `release` frees it (the memory answer drops).
+#[test]
+fn the_row_hashes_of_a_held_revision_are_made_once_counted_and_freed_by_the_release() {
+    let mut s = opened();
+    ok(run(&mut s, json!({"op": "holdBudget", "count": 2})));
+    let list_base = base_list(&rows(&mut s, json!({"op": "exportRows", "limit": 100})));
+    let held = ok(run(&mut s, json!({"op": "hold"})));
+    let key = held["hold"].as_str().unwrap().to_string();
+    let part = |h: &Value, k: &str| h[k].as_u64().unwrap();
+    let parts =
+        |h: &Value| part(h, "base") + part(h, "flat") + part(h, "dense") + part(h, "hashes");
+    let before = the_hold(&mut s);
+    assert_eq!(
+        part(&before, "hashes"),
+        0,
+        "nothing is cached before a read"
+    );
+    assert_eq!(parts(&before), part(&before, "bytes"));
+    assert_eq!(s.held_row_hashes_computed(&key), Some(0));
+
+    // cold, then warm: the same bytes, and the second computes no hash
+    let export = json!({"op": "exportRows", "limit": 100, "hold": key});
+    let cold = s.run(&export.to_string());
+    assert_eq!(parse(&cold)["rows"].as_array().unwrap().len() as u64, ROWS);
+    assert_eq!(s.held_row_hashes_computed(&key), Some(ROWS));
+    assert_eq!(s.run(&export.to_string()), cold);
+    assert_eq!(s.held_row_hashes_computed(&key), Some(ROWS));
+    // and the same bytes as the serial read taken at that revision, before any hold
+    let serial = parse(&cold);
+    assert_eq!(
+        serial["rows"],
+        parse(&s.run(r#"{"op":"exportRows","limit":100}"#))["rows"]
+    );
+
+    // the cache is counted, in the portable model: 48 bytes a row, its id and its hash text
+    let hash_len = serial["rows"][0]["hash"].as_str().unwrap().len() as u64;
+    let ids: u64 = serial["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().len() as u64)
+        .sum();
+    let warm = the_hold(&mut s);
+    assert_eq!(part(&warm, "hashes"), ROWS * (48 + hash_len) + ids);
+    assert_eq!(parts(&warm), part(&warm, "bytes"));
+
+    // a write after the hold does not change the held revision's hashes
+    s.run(&write(1));
+    s.run(&write(2));
+    let diff = json!({"op": "diffRows", "limit": 100, "base": {"hold": key}});
+    let first = s.run(&diff.to_string());
+    let second = s.run(&diff.to_string());
+    assert_eq!(first, second, "cold and warm diffRows are the same bytes");
+    assert_eq!(
+        s.held_row_hashes_computed(&key),
+        Some(ROWS),
+        "no hash again"
+    );
+    let after_writes = the_hold(&mut s);
+    assert_eq!(part(&after_writes, "hashes"), part(&warm, "hashes"));
+    // the answer is the diff against the rows of that revision as a list
+    let by_list = s.run(&json!({"op": "diffRows", "limit": 100, "base": list_base}).to_string());
+    assert_eq!(
+        parse(&first)["rows"],
+        parse(&by_list)["rows"],
+        "held base and list base give the same rows"
+    );
+    assert_eq!(
+        s.run(&export.to_string()),
+        cold,
+        "the held rows did not move"
+    );
+
+    // release frees the cache
+    let held_bytes = run(&mut s, json!({"op": "memory"}))["holdsBytes"]
+        .as_u64()
+        .unwrap();
+    assert!(held_bytes >= part(&warm, "hashes"));
+    ok(run(&mut s, json!({"op": "release", "hold": key})));
+    let memory = run(&mut s, json!({"op": "memory"}));
+    assert!(memory.get("holds").is_none(), "{memory}");
+    assert!(
+        memory.get("holdsBytes").is_none(),
+        "the memory answer drops the hold and its cache: {memory}"
+    );
+}
+
+/// The cache counts against the hold budget (the portable model, `u64`): a hold that was admitted when nothing was cached makes the
+/// next one over the budget once a read has made its hashes.
+#[test]
+fn the_row_hash_cache_counts_against_the_hold_budget() {
+    let mut s = opened();
+    ok(run(
+        &mut s,
+        json!({"op": "holdBudget", "count": 3, "bytes": 1000}),
+    ));
+    let a = ok(run(&mut s, json!({"op": "hold"})));
+    // nothing cached yet: a second hold fits (and is let go again)
+    let b = ok(run(&mut s, json!({"op": "hold"})));
+    ok(run(&mut s, json!({"op": "release", "hold": b["hold"]})));
+    ok(run(
+        &mut s,
+        json!({"op": "exportRows", "limit": 3, "hold": a["hold"]}),
+    ));
+    let refused = run(&mut s, json!({"op": "hold"}));
+    assert_eq!(refused["error"], "overBudget", "{refused}");
+    assert!(refused["needBytes"].as_u64().unwrap() > 1000, "{refused}");
+    ok(run(&mut s, json!({"op": "release", "hold": a["hold"]})));
+    ok(run(&mut s, json!({"op": "hold"})));
+}
+
+/// In the store, a read pinned to a hold that makes the hashes charges them at once: the next hold is refused without a write between.
+#[test]
+fn in_the_store_the_cache_is_charged_when_a_read_makes_it() {
+    let (store, id) = store(3);
+    let a = parse(&store.run(id, r#"{"op":"hold"}"#));
+    assert_eq!(a["ok"], true, "{a}");
+    let read = json!({"op": "exportRows", "limit": 100, "hold": a["hold"]}).to_string();
+    let cold = store.run(id, &read);
+    assert_eq!(store.run(id, &read), cold);
+    let memory = parse(&store.run(id, r#"{"op":"memory"}"#));
+    assert!(
+        memory["holds"][0]["hashes"].as_u64().unwrap() > 0,
+        "{memory}"
+    );
+    store.run(id, &json!({"op": "release", "hold": a["hold"]}).to_string());
+    assert!(parse(&store.run(id, r#"{"op":"memory"}"#))
+        .get("holds")
+        .is_none());
+}

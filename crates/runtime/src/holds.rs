@@ -241,14 +241,15 @@ impl Holds {
         (t.entries.len(), bytes)
     }
 
-    /// `[{hold, revision, bytes, expiresMs}]`, by key.
+    /// `[{hold, revision, bytes, base, flat, dense, hashes, expiresMs}]`, by key (`bytes` is the sum of the four parts).
     pub(crate) fn list(&self, writer: &EngineSession) -> Vec<Value> {
         let t = self.table();
         t.entries
             .iter()
             .map(|(name, e)| {
-                json!({"hold": name, "revision": e.revision,
-                    "bytes": e.session.hold_bytes_beside(writer), "expiresMs": e.expires_ms})
+                let p = e.session.hold_parts_beside(writer);
+                json!({"hold": name, "revision": e.revision, "bytes": p.total(),
+                    "base": p.base, "flat": p.flat, "dense": p.dense, "hashes": p.hashes, "expiresMs": e.expires_ms})
             })
             .collect()
     }
