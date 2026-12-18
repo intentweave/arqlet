@@ -2003,7 +2003,7 @@ export interface RowPageRequest {
 }
 /** Provisional (ADR 0057, D1): what `hold` answers. */
 export type HoldAnswer =
-  | {ok: true; hold: string; revision: number; contentRevision: number; sequence: number; bytes: number; expiresMs: number}
+  | {ok: true; hold: string; revision: number; contentRevision: number; sequence: number; layoutVersion: number; bytes: number; expiresMs: number | null}
   | {ok: false; error: 'overBudget'; needBytes: number; budgetBytes: number | null; needCount: number; budgetCount: number}
   | {ok: false; error?: string};
 /** Provisional (ADR 0057, D1): a hold that no longer exists is refused, never answered from another revision. */

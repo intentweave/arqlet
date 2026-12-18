@@ -211,8 +211,8 @@ pub struct EngineSession {
 /// the store already keeps for reads that name a revision (none in a session of its own).
 #[derive(Clone, Copy)]
 pub(crate) struct HoldLimits {
-    pub count: usize,
-    pub bytes: usize,
+    pub count: u64,
+    pub bytes: u64,
     pub kept_count: usize,
     pub kept_bytes: u64,
 }
@@ -221,7 +221,7 @@ impl Default for HoldLimits {
     fn default() -> Self {
         HoldLimits {
             count: 0,
-            bytes: usize::MAX,
+            bytes: u64::MAX,
             kept_count: 0,
             kept_bytes: 0,
         }
@@ -3849,15 +3849,15 @@ impl EngineSession {
         if self.batch.is_some() {
             return Err("hold is refused while a batch is open: it would hold the last revision, not the batch".into());
         }
-        self.holds.tick(v);
+        self.holds.tick(v)?;
         let limits = self.hold_limits;
         let (count, bytes) = self.holds.load(self);
-        let need_count = count + 1 + limits.kept_count;
-        let need_bytes = bytes + limits.kept_bytes;
-        if need_count > limits.count || need_bytes > limits.bytes as u64 {
+        let need_count = count as u64 + 1 + limits.kept_count as u64;
+        let need_bytes = bytes.saturating_add(limits.kept_bytes);
+        if need_count > limits.count || need_bytes > limits.bytes {
             return Ok(
                 json!({"ok": false, "error": "overBudget", "needBytes": need_bytes,
-                "budgetBytes": (limits.bytes != usize::MAX).then_some(limits.bytes),
+                "budgetBytes": (limits.bytes != u64::MAX).then_some(limits.bytes),
                 "needCount": need_count, "budgetCount": limits.count}),
             );
         }
@@ -3869,6 +3869,7 @@ impl EngineSession {
         let (name, expires) = self.holds.add(std::sync::Arc::new(held), key, revision);
         Ok(
             json!({"ok": true, "hold": name, "revision": revision, "contentRevision": self.content.revision,
+            "layoutVersion": self.snapshot.as_ref().map_or(0, |s| s.layout_version),
             "sequence": self.log.sequence, "bytes": weight, "expiresMs": expires}),
         )
     }
@@ -3886,11 +3887,11 @@ impl EngineSession {
     /// sets its own budget before every request, so there this changes nothing.
     fn hold_budget(&mut self, v: &Value) -> Result<Value, String> {
         let count = v["count"].as_u64().ok_or("holdBudget needs count")?;
-        self.hold_limits.count = usize::try_from(count).unwrap_or(usize::MAX);
+        // `u64` end to end: a budget over 4 GiB is the same budget in WASM (where `usize` is 32 bits) as natively.
+        self.hold_limits.count = count;
         self.hold_limits.bytes = match v.get("bytes").filter(|b| !b.is_null()) {
-            None => usize::MAX,
-            Some(b) => usize::try_from(b.as_u64().ok_or("bytes must be a whole number")?)
-                .unwrap_or(usize::MAX),
+            None => u64::MAX,
+            Some(b) => b.as_u64().ok_or("bytes must be a whole number")?,
         };
         Ok(
             json!({"ok": true, "count": count, "bytes": v.get("bytes").cloned().unwrap_or(Value::Null)}),
@@ -3903,6 +3904,11 @@ impl EngineSession {
             return (0, 0);
         }
         self.holds.load(self)
+    }
+
+    /// Provisional (ADR 0057): how many holds there are (the table is shared with the revisions made from this session).
+    pub(crate) fn hold_count(&self) -> usize {
+        self.holds.len()
     }
 
     /// Provisional (ADR 0057): whether a hold was made at this publish key.
@@ -4221,7 +4227,7 @@ impl EngineSession {
             }
             // Provisional (ADR 0023, R7): what the session holds, part by part, and giving parts back.
             Some("memory") => {
-                self.holds.tick(v);
+                self.holds.tick(v)?;
                 let mut answer = self.memory();
                 // Provisional (ADR 0057, D1): the held revisions, each with what it does not share with the session.
                 if !self.holds.is_empty() {

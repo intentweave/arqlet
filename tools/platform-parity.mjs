@@ -1280,16 +1280,21 @@ let heldDiffer = 0;
   send({op: 'release', hold: key, nowMs: 4000});
   send({op: 'exportRows', hold: key, nowMs: 5000});
   send({op: 'diffRows', base: {hold: key}, nowMs: 5000});
-  send({op: 'exportRows', hold: 'h1.1.0.0.99', nowMs: 5000});
+  send({op: 'exportRows', hold: 'h1.1.0.0.99.1', nowMs: 5000});
+  // A byte budget over 4 GiB is a budget (`u64` end to end; `usize` is 32 bits in WASM): not unlimited there.
+  send({op: 'holdBudget', count: 1, bytes: 5 * 2 ** 30});
+  send({op: 'hold', nowMs: 6000});
+  send({op: 'hold', nowMs: 6000});
   wasmText.close(handle);
   const checks = [
     [before.ok === false && before.error === 'overBudget', 'a hold under the default budget is not refused'],
-    [held.ok === true && /^h1\.\d+\.\d+\.\d+\.\d+$/.test(key), 'the hold has no key'],
+    [held.ok === true && /^h1\.\d+\.\d+\.\d+\.\d+\.\d+$/.test(key), 'the hold has no key'],
     [JSON.parse(answers[7]).rows.length === 4 && JSON.parse(answers[7]).revision === exported.revision, 'a read of the hold is not at its revision'],
     [JSON.parse(answers[9]).rows.length === 4 && answers[9] === answers[10], 'the held base differs from the base list'],
     [JSON.parse(answers[11]).ok === true && JSON.parse(answers[12]).error === 'overBudget', 'the third revision was not refused'],
     [JSON.parse(answers[13]).released === true, 'the release failed'],
     [['released', 'released', 'restarted'].every((reason, i) => JSON.parse(answers[14 + i]).error === 'gone' && JSON.parse(answers[14 + i]).reason === reason), 'a key that is gone was not refused as gone'],
+    [JSON.parse(answers[18]).ok === true && JSON.parse(answers[19]).error === 'overBudget' && JSON.parse(answers[19]).budgetBytes === 5 * 2 ** 30, 'a budget of 5 GiB was not kept as one'],
   ];
   for (const [ok, why] of checks) if (!ok) { heldDiffer++; console.error(`held revisions: ${why}`); }
   const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];

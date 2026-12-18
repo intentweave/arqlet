@@ -90,7 +90,7 @@ fn a_hold_answers_as_serially_at_its_revision_until_it_is_released() {
     let holds = memory["holds"].as_array().unwrap();
     assert_eq!(holds.len(), 1, "{memory}");
     assert_eq!(holds[0]["hold"], json!(key));
-    assert!(holds[0]["bytes"].is_u64() && holds[0]["expiresMs"].is_u64());
+    assert!(holds[0]["bytes"].is_u64() && holds[0].get("expiresMs").is_some());
     assert_eq!(
         run(&mut s, json!({"op": "release", "hold": key})),
         json!({"ok": true, "released": true})
@@ -440,9 +440,137 @@ fn a_hold_answers_its_revision_and_the_triple_of_its_key() {
     assert_eq!(held["revision"], exported["revision"]);
     assert_eq!(held["contentRevision"], exported["contentRevision"]);
     let parts: Vec<&str> = held["hold"].as_str().unwrap().split('.').collect();
-    assert_eq!(parts.len(), 5);
+    assert_eq!(parts.len(), 6);
     assert_eq!(parts[0], "h1");
     assert_eq!(parts[1], held["revision"].to_string());
     assert_eq!(parts[2], held["contentRevision"].to_string());
     assert_eq!(parts[3], held["sequence"].to_string());
+}
+
+// ---- review findings of #972 ----------------------------------------------------------------------------------------------------
+
+fn holds_in(s: &mut EngineSession) -> usize {
+    run(s, json!({"op": "memory"}))["holds"]
+        .as_array()
+        .map_or(0, Vec::len)
+}
+
+/// Two holds at the same state are two holds: each has a key of its own, a release ends only its own, and the count is two.
+#[test]
+fn two_holds_at_one_state_have_keys_of_their_own() {
+    let mut s = opened();
+    ok(run(&mut s, json!({"op": "holdBudget", "count": 2})));
+    let a = ok(run(&mut s, json!({"op": "hold"})));
+    let b = ok(run(&mut s, json!({"op": "hold"})));
+    assert_ne!(a["hold"], b["hold"]);
+    assert_eq!(a["layoutVersion"], b["layoutVersion"]);
+    assert_eq!(holds_in(&mut s), 2);
+    assert_eq!(run(&mut s, json!({"op": "hold"}))["error"], "overBudget");
+    s.run(&write(1));
+    ok(run(&mut s, json!({"op": "release", "hold": a["hold"]})));
+    assert_eq!(
+        run(&mut s, json!({"op": "exportRows", "hold": a["hold"]}))["reason"],
+        "released"
+    );
+    let still = ok(run(&mut s, json!({"op": "exportRows", "hold": b["hold"]})));
+    assert_eq!(still["revision"], b["revision"]);
+    assert_eq!(holds_in(&mut s), 1);
+    // the room of the released one is free again
+    ok(run(&mut s, json!({"op": "hold"})));
+}
+
+/// A budget over 4 GiB is a budget in `u64` (the same in WASM, where `usize` has 32 bits).
+#[test]
+fn a_byte_budget_over_four_gib_is_not_unlimited() {
+    let mut s = opened();
+    let five_gib = 5u64 << 30;
+    ok(run(
+        &mut s,
+        json!({"op": "holdBudget", "count": 1, "bytes": five_gib}),
+    ));
+    ok(run(&mut s, json!({"op": "hold"})));
+    let refused = run(&mut s, json!({"op": "hold"}));
+    assert_eq!(refused["error"], "overBudget");
+    assert_eq!(refused["budgetBytes"], five_gib);
+    // a count above 4 Gi holds as many as asked
+    ok(run(
+        &mut s,
+        json!({"op": "holdBudget", "count": 6u64 << 30, "bytes": 1u64 << 40}),
+    ));
+    ok(run(&mut s, json!({"op": "hold"})));
+}
+
+/// A hold made without a clock has no expiry until the host's clock is first seen, and then lasts the idle time from it; a `nowMs`
+/// that is not a whole number is refused, not ignored.
+#[test]
+fn a_hold_without_a_clock_lives_from_the_first_clock_and_a_bad_clock_is_refused() {
+    let mut s = opened();
+    ok(run(&mut s, json!({"op": "holdBudget", "count": 2})));
+    let held = ok(run(&mut s, json!({"op": "hold"})));
+    assert!(held["expiresMs"].is_null(), "{held}");
+    let epoch = 1_766_000_000_000u64;
+    let read = |t: u64| json!({"op": "exportRows", "limit": 3, "hold": held["hold"], "nowMs": t});
+    let first = ok(run(&mut s, read(epoch)));
+    assert_eq!(first["revision"], held["revision"]);
+    assert_eq!(
+        run(&mut s, json!({"op": "memory", "nowMs": epoch}))["holds"][0]["expiresMs"],
+        epoch + 60_000
+    );
+    ok(run(&mut s, read(epoch + 50_000)));
+    ok(run(&mut s, read(epoch + 100_000)));
+    assert_eq!(
+        run(&mut s, read(epoch + 200_000))["reason"],
+        "expired",
+        "the idle time from the last read"
+    );
+    for bad in [json!("1000"), json!(1.5), json!(-1)] {
+        let a = run(&mut s, json!({"op": "hold", "nowMs": bad}));
+        assert_eq!(a["ok"], false, "{a}");
+        assert!(a["error"].as_str().unwrap().contains("nowMs"), "{a}");
+        let b = run(
+            &mut s,
+            json!({"op": "exportRows", "hold": held["hold"], "nowMs": bad}),
+        );
+        assert!(b["error"].as_str().unwrap().contains("nowMs"), "{b}");
+    }
+}
+
+/// A hold that grows as the writer moves on: kept revisions go first (all of them when the holds alone are over), the hold is
+/// never evicted and still answers, a new hold is refused, and the write says what is held (`overBudget`); a release brings the
+/// session back within the budget.
+#[test]
+fn a_hold_that_outgrows_the_budget_is_reported_and_not_evicted() {
+    let store = SharedSessionStore::default();
+    store.set_revision_budget(RevisionBudget { count: 4, bytes: 1 });
+    let id = store.open();
+    assert_eq!(parse(&store.run(id, &import()))["ok"], true);
+    let export = store.run(id, EXPORT);
+    let held = parse(&store.run(id, r#"{"op":"hold"}"#));
+    assert_eq!(held["ok"], true, "{held}");
+    let mut over = None;
+    for k in 1..6 {
+        let a = parse(&store.run(id, &write(k)));
+        assert_eq!(a["ok"], true);
+        over = a.get("overBudget").cloned().or(over);
+    }
+    let over = over.expect("the writes say that the hold is over the budget");
+    assert!(over["bytes"].as_u64().unwrap() > 1, "{over}");
+    let read = json!({"op": "exportRows", "limit": 5, "hold": held["hold"]}).to_string();
+    assert_eq!(store.run(id, &read), export);
+    let memory = parse(&store.run(id, r#"{"op":"memory"}"#));
+    assert_eq!(
+        memory["revisionsHeld"].as_u64().unwrap_or(0),
+        0,
+        "no kept revision is left: {memory}"
+    );
+    assert_eq!(
+        parse(&store.run(id, r#"{"op":"hold"}"#))["error"],
+        "overBudget"
+    );
+    store.run(
+        id,
+        &json!({"op": "release", "hold": held["hold"]}).to_string(),
+    );
+    let a = parse(&store.run(id, &write(9)));
+    assert!(a.get("overBudget").is_none(), "{a}");
 }
