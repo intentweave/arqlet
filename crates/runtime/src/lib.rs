@@ -36,6 +36,7 @@ pub mod hierarchy;
 pub mod history;
 pub mod holds;
 pub mod host;
+mod import_stream;
 pub(crate) mod join;
 mod lens_parents;
 mod lens_query;
@@ -1291,24 +1292,45 @@ fn single_pass_options(options: &LayoutOptions) -> LayoutOptions {
 /// The view of an import within `limit` nodes: the connected neighbourhood of the most connected node, then of the next,
 /// until the limit is reached (see `import_graph_counted`).
 pub(crate) fn select_connected(graph: &Graph, limit: usize) -> BTreeSet<String> {
+    select_connected_by(
+        graph.edges.len(),
+        |k| {
+            let e = &graph.edges[k];
+            (e.source.as_str(), e.target.as_ref().unwrap().as_str())
+        },
+        graph.nodes.iter().map(|n| n.id.as_str()),
+        limit,
+    )
+}
+
+/// `select_connected` over edges and nodes read by position (#839: a loader that holds the columns of the graph and no typed
+/// graph reads the ends of an edge from its ids). `end_at(k)` is the source and the target of edge `k`; `nodes` the ids in order.
+pub(crate) fn select_connected_by<'a>(
+    edge_count: usize,
+    end_at: impl Fn(usize) -> (&'a str, &'a str),
+    nodes: impl Iterator<Item = &'a str>,
+    limit: usize,
+) -> BTreeSet<String> {
     // #839: by rank in id order, as `select_visible` does, not by a map of cloned id strings (190 MB of an import's peak on
     // 180,000 nodes). The ranks stand for the ids wherever the order of ids decides: the order of the seeds among equals and the
     // order in which a node's neighbours are taken. The selection is the one by ids.
-    let mut ids: Vec<&str> = Vec::with_capacity(graph.edges.len() * 2);
-    for e in &graph.edges {
-        ids.push(e.source.as_str());
-        ids.push(e.target.as_ref().unwrap().as_str());
+    let mut ids: Vec<&str> = Vec::with_capacity(edge_count * 2);
+    for k in 0..edge_count {
+        let (s, t) = end_at(k);
+        ids.push(s);
+        ids.push(t);
     }
     ids.sort_unstable();
     ids.dedup();
     ids.shrink_to_fit();
     let rank = |id: &str| ids.binary_search(&id).ok().map(|r| r as u32);
     // The distinct neighbours of each id with an edge (a self-loop makes the id its own neighbour once), ascending.
-    let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(graph.edges.len() * 2);
-    for e in &graph.edges {
+    let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(edge_count * 2);
+    for k in 0..edge_count {
+        let (s, t) = end_at(k);
         let (s, t) = (
-            rank(&e.source).expect("an end is in the list"),
-            rank(e.target.as_ref().unwrap()).expect("an end is in the list"),
+            rank(s).expect("an end is in the list"),
+            rank(t).expect("an end is in the list"),
         );
         pairs.push((s, t));
         pairs.push((t, s));
@@ -1350,11 +1372,11 @@ pub(crate) fn select_connected(graph: &Graph, limit: usize) -> BTreeSet<String> 
         .filter(|(_, c)| **c)
         .map(|(r, _)| ids[r].to_string())
         .collect();
-    for n in graph.nodes.iter().filter(|n| rank(&n.id).is_none()) {
+    for id in nodes.filter(|id| rank(id).is_none()) {
         if selected.len() >= limit {
             break;
         }
-        selected.insert(n.id.clone());
+        selected.insert(id.to_string());
     }
     selected
 }
@@ -7288,6 +7310,23 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
 /// answer of such an import is as it always was). The whole graph is the snapshot's `full_graph`, the view's the selection.
 pub(crate) fn import_counts(snapshot: &Snapshot) -> Option<serde_json::Value> {
     let full = snapshot.full_graph.as_deref()?;
+    let whole = (
+        full.nodes()
+            .iter()
+            .filter(|n| n.parent_id.is_none())
+            .count(),
+        full.nodes().len(),
+        full.edges().iter().filter(|e| e.target.is_some()).count(),
+    );
+    Some(import_counts_of(snapshot, whole))
+}
+
+/// `import_counts` where the whole graph is counted by the caller (roots, nodes, edges with a target): a loader that holds the
+/// compact columns and no `full_graph` (#839).
+pub(crate) fn import_counts_of(
+    snapshot: &Snapshot,
+    whole: (usize, usize, usize),
+) -> serde_json::Value {
     // The selection: the view's source graph (a deferred import has not made it a snapshot's yet: the graph it lays out).
     let selection = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
     let count = |g: &Graph| {
@@ -7297,24 +7336,16 @@ pub(crate) fn import_counts(snapshot: &Snapshot) -> Option<serde_json::Value> {
             g.edges.iter().filter(|e| e.target.is_some()).count(),
         )
     };
-    let whole = (
-        full.nodes()
-            .iter()
-            .filter(|n| n.parent_id.is_none())
-            .count(),
-        full.nodes().len(),
-        full.edges().iter().filter(|e| e.target.is_some()).count(),
-    );
     let kept = count(selection);
     let record = |(roots, nodes, edges): (usize, usize, usize)| serde_json::json!({"roots": roots, "nodes": nodes, "edges": edges});
-    Some(serde_json::json!({
+    serde_json::json!({
         "kept": record(kept),
         "dropped": record((
             whole.0.saturating_sub(kept.0),
             whole.1.saturating_sub(kept.1),
             whole.2.saturating_sub(kept.2),
         )),
-    }))
+    })
 }
 
 /// The dispatcher before the protocol was typed, kept for the test that compares both answer for answer.

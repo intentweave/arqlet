@@ -5,7 +5,7 @@
 //! are a head (prefix up to the first `::`, kept once) and a tail, kinds are `u8` indices. A reference to an id that names no node of the
 //! list (an unresolved edge, a dangling parent) is kept in a foreign table and round-trips unchanged. Everything is `u32` (WASM has a
 //! 32-bit `usize`), nothing depends on a hasher's order, and a list that does not fit refuses to build instead of wrapping.
-use crate::ids::{IdIndex, MAX_IDS};
+use crate::ids::MAX_IDS;
 use crate::{Edge, Node, NodeShape};
 use std::collections::HashMap;
 
@@ -57,6 +57,213 @@ pub struct CompactGraph {
     weights: Vec<(u32, u32)>,
     /// Ids that name no node of the list.
     foreign: Vec<Box<str>>,
+}
+
+/// Provisional (#839): `CompactGraph::build_by` in steps, so that a loader can feed the nodes and then the edges one at a time and
+/// keep no typed graph. `push_node` for every node (what does not depend on the other nodes), `finish_nodes` with the ids and the
+/// parents' ids by position (front coding, the references), `push_edge` for every edge (the ends are resolved by the ids the table
+/// of `finish_nodes` knows), `finish`. The result is exactly what `build_by` of the same lists gives (`build_by` is this).
+#[derive(Default)]
+pub struct CompactBuilder {
+    g: CompactGraph,
+    node_kind_seen: HashMap<String, u8>,
+    edge_kind_seen: HashMap<String, u8>,
+    head_seen: HashMap<String, u16>,
+    foreign_at: HashMap<String, u32>,
+    table: Option<crate::ids::Table>,
+    repeated: Option<usize>,
+}
+
+impl CompactBuilder {
+    pub fn new() -> CompactBuilder {
+        let mut b = CompactBuilder::default();
+        b.g.label_off.push(0);
+        b
+    }
+
+    /// The columns that do not depend on the other nodes: kind, shape and label.
+    pub fn push_node(
+        &mut self,
+        kind: &str,
+        shape: crate::NodeShape,
+        label: &str,
+    ) -> Result<(), CompactError> {
+        if self.g.node_kind.len() >= MAX_IDS {
+            return Err(CompactError::TooLarge);
+        }
+        self.g.node_kind.push(kind_index(
+            &mut self.g.node_kinds,
+            &mut self.node_kind_seen,
+            kind,
+        )?);
+        self.g.node_shape.push(shape.number());
+        self.g.label_bytes.extend_from_slice(label.as_bytes());
+        self.g.label_off.push(offset(self.g.label_bytes.len())?);
+        Ok(())
+    }
+
+    /// The count of nodes pushed.
+    pub fn node_count(&self) -> usize {
+        self.g.node_kind.len()
+    }
+
+    /// The first position (in order) whose id repeats an earlier one, once `finish_nodes` has run.
+    pub fn repeated_node(&self) -> Option<usize> {
+        self.repeated
+    }
+
+    /// The ids and the parents of the nodes pushed, by position: the table of ids, the references and the front coding.
+    pub fn finish_nodes<'a>(
+        &mut self,
+        id_at: impl Fn(usize) -> &'a str,
+        parent_at: impl Fn(usize) -> Option<&'a str>,
+    ) -> Result<(), CompactError> {
+        let count = self.node_count();
+        let (table, repeated) = crate::ids::Table::first(count, &id_at);
+        self.repeated = repeated;
+        let g = &mut self.g;
+        let foreign_at = &mut self.foreign_at;
+        let mut depth: Vec<u8> = Vec::with_capacity(count);
+        g.node_id_off.push(0);
+        for i in 0..count {
+            let parent = match parent_at(i) {
+                None => NONE,
+                Some(p) => match table.get(p, &id_at) {
+                    Some(at) => at as u32,
+                    None => foreign_ref(g, foreign_at, p)?,
+                },
+            };
+            let (mut pre, mut lcp, mut d) = (0usize, 0usize, 0u8);
+            if parent < FOREIGN && (parent as usize) < i && depth[parent as usize] < MAX_REF_DEPTH {
+                let (id, pid) = (id_at(i).as_bytes(), id_at(parent as usize).as_bytes());
+                let common =
+                    |a: &[u8], b: &[u8]| a.iter().zip(b).take_while(|(x, y)| x == y).count();
+                // Form 1: the id starts with the parent's id. Form 2: the heads differ (`<source>::<type>:`), the paths share a prefix.
+                let whole = common(id, pid).min(u16::MAX as usize);
+                let (c, cp) = (cut(id), cut(pid));
+                let path = if c > 0 && c <= u16::MAX as usize {
+                    common(&id[c..], &pid[cp..]).min(u16::MAX as usize)
+                } else {
+                    0
+                };
+                if path >= MIN_LCP && path > whole {
+                    (pre, lcp) = (c, path);
+                } else if whole >= MIN_LCP {
+                    lcp = whole;
+                }
+                if lcp > 0 {
+                    d = depth[parent as usize] + 1;
+                }
+            }
+            depth.push(d);
+            g.node_parent.push(parent);
+            g.node_lcp.push(lcp as u16);
+            g.node_pre.push(pre as u16);
+            // Stored: the id's own head (form 2), then what the parent's id does not give.
+            let id = id_at(i).as_bytes();
+            g.node_id_bytes.extend_from_slice(&id[..pre]);
+            g.node_id_bytes.extend_from_slice(&id[pre + lcp..]);
+            g.node_id_off.push(offset(g.node_id_bytes.len())?);
+        }
+        self.table = Some(table);
+        self.g.edge_id_off.push(0);
+        Ok(())
+    }
+
+    /// The next edge; `id_at` reads the ids of the nodes (as for `finish_nodes`).
+    pub fn push_edge<'a>(
+        &mut self,
+        e: &Edge,
+        id_at: impl Fn(usize) -> &'a str,
+    ) -> Result<(), CompactError> {
+        let table = self.table.as_ref().expect("finish_nodes ran");
+        let g = &mut self.g;
+        if g.edge_source.len() >= MAX_IDS {
+            return Err(CompactError::TooLarge);
+        }
+        let i = g.edge_source.len();
+        let source = match table.get(&e.source, &id_at) {
+            Some(at) => at as u32,
+            None => foreign_ref(g, &mut self.foreign_at, &e.source)?,
+        };
+        let target = match &e.target {
+            None => NONE,
+            Some(t) => match table.get(t, &id_at) {
+                Some(at) => at as u32,
+                None => foreign_ref(g, &mut self.foreign_at, t)?,
+            },
+        };
+        g.edge_source.push(source);
+        g.edge_target.push(target);
+        g.edge_kind.push(kind_index(
+            &mut g.edge_kinds,
+            &mut self.edge_kind_seen,
+            &e.kind,
+        )?);
+        let split = e.id.find("::").map_or(0, |at| at + 2);
+        let (head, tail) = e.id.split_at(split);
+        let head_at = if head.is_empty() {
+            Some(0)
+        } else if let Some(&h) = self.head_seen.get(head) {
+            Some(h)
+        } else if let Ok(h) = u16::try_from(g.heads.len() + 1) {
+            g.heads.push(head.into());
+            self.head_seen.insert(head.to_string(), h);
+            Some(h)
+        } else {
+            None
+        };
+        match head_at {
+            Some(h) => {
+                g.edge_head.push(h);
+                g.edge_id_bytes.extend_from_slice(tail.as_bytes());
+            }
+            // More than 65,535 heads: this id is stored whole (head 0).
+            None => {
+                g.edge_head.push(0);
+                g.edge_id_bytes.extend_from_slice(e.id.as_bytes());
+            }
+        }
+        g.edge_id_off.push(offset(g.edge_id_bytes.len())?);
+        if let Some(w) = e.weight {
+            g.weights.push((offset(i)?, w));
+        }
+        Ok(())
+    }
+
+    /// The position of the node with this id (the first when an id repeats), once `finish_nodes` has run.
+    pub fn position<'a>(&self, id: &str, id_at: impl Fn(usize) -> &'a str) -> Option<usize> {
+        self.table.as_ref()?.get(id, id_at)
+    }
+
+    /// The columns so far (the nodes' references are final after `finish_nodes`).
+    pub fn graph(&self) -> &CompactGraph {
+        &self.g
+    }
+
+    pub fn finish(mut self) -> CompactGraph {
+        self.g.shrink();
+        self.g
+    }
+}
+
+/// The foreign value of an id that names no node (a reference to an id outside the list, kept once).
+fn foreign_ref(
+    g: &mut CompactGraph,
+    foreign_at: &mut HashMap<String, u32>,
+    id: &str,
+) -> Result<u32, CompactError> {
+    if let Some(&f) = foreign_at.get(id) {
+        return Ok(f);
+    }
+    // `FOREIGN | idx` must never equal `NONE` (idx = 2^31 - 1), so that index is refused too.
+    if g.foreign.len() >= (FOREIGN - 1) as usize {
+        return Err(CompactError::TooLarge);
+    }
+    let f = FOREIGN | offset(g.foreign.len())?;
+    g.foreign.push(id.into());
+    foreign_at.insert(id.to_string(), f);
+    Ok(f)
 }
 
 /// Where the path of an id `<source>::<type>:<path>` starts: just after the first `:` that follows the first `::`; 0 when the id has no such shape.
@@ -118,118 +325,18 @@ impl CompactGraph {
         if nodes().any(|n| n.apex != crate::Apex::default() || n.points.is_some()) {
             return Err(CompactError::ShapeGeometry);
         }
-        let by_id = IdIndex::first(nodes().map(|n| n.id.as_str()));
-        let mut g = CompactGraph::default();
-        // A reference that names no node goes to the foreign table, once per distinct id. Lookups only: no order depends on the map.
-        let mut foreign_at: HashMap<String, u32> = HashMap::new();
-        let mut resolve = |g: &mut CompactGraph, id: &str| -> Result<u32, CompactError> {
-            if let Some(p) = by_id.get(id) {
-                return Ok(p as u32);
-            }
-            if let Some(&f) = foreign_at.get(id) {
-                return Ok(f);
-            }
-            // `FOREIGN | idx` must never equal `NONE` (idx = 2^31 - 1), so that index is refused too.
-            if g.foreign.len() >= (FOREIGN - 1) as usize {
-                return Err(CompactError::TooLarge);
-            }
-            let f = FOREIGN | offset(g.foreign.len())?;
-            g.foreign.push(id.into());
-            foreign_at.insert(id.to_string(), f);
-            Ok(f)
-        };
-
-        let mut kind_seen = HashMap::new();
-        let mut depth: Vec<u8> = Vec::with_capacity(node_count);
-        g.node_id_off.push(0);
-        g.label_off.push(0);
-        for (i, n) in nodes().enumerate() {
-            let parent = match &n.parent_id {
-                None => NONE,
-                Some(p) => resolve(&mut g, p)?,
-            };
-            let (mut pre, mut lcp, mut d) = (0usize, 0usize, 0u8);
-            if parent < FOREIGN && (parent as usize) < i && depth[parent as usize] < MAX_REF_DEPTH {
-                let (id, pid) = (n.id.as_bytes(), node_at(parent as usize).id.as_bytes());
-                let common =
-                    |a: &[u8], b: &[u8]| a.iter().zip(b).take_while(|(x, y)| x == y).count();
-                // Form 1: the id starts with the parent's id. Form 2: the heads differ (`<source>::<type>:`), the paths share a prefix.
-                let whole = common(id, pid).min(u16::MAX as usize);
-                let (c, cp) = (cut(id), cut(pid));
-                let path = if c > 0 && c <= u16::MAX as usize {
-                    common(&id[c..], &pid[cp..]).min(u16::MAX as usize)
-                } else {
-                    0
-                };
-                if path >= MIN_LCP && path > whole {
-                    (pre, lcp) = (c, path);
-                } else if whole >= MIN_LCP {
-                    lcp = whole;
-                }
-                if lcp > 0 {
-                    d = depth[parent as usize] + 1;
-                }
-            }
-            depth.push(d);
-            g.node_parent.push(parent);
-            g.node_kind
-                .push(kind_index(&mut g.node_kinds, &mut kind_seen, &n.kind)?);
-            g.node_shape.push(n.shape.number());
-            g.node_lcp.push(lcp as u16);
-            g.node_pre.push(pre as u16);
-            // Stored: the id's own head (form 2), then what the parent's id does not give.
-            g.node_id_bytes.extend_from_slice(&n.id.as_bytes()[..pre]);
-            g.node_id_bytes
-                .extend_from_slice(&n.id.as_bytes()[pre + lcp..]);
-            g.node_id_off.push(offset(g.node_id_bytes.len())?);
-            g.label_bytes.extend_from_slice(n.label.as_bytes());
-            g.label_off.push(offset(g.label_bytes.len())?);
+        let mut b = CompactBuilder::new();
+        for n in nodes() {
+            b.push_node(&n.kind, n.shape, &n.label)?;
         }
-
-        let mut kind_seen = HashMap::new();
-        let mut head_seen: HashMap<String, u16> = HashMap::new();
-        g.edge_id_off.push(0);
-        for (i, e) in (0..edge_count).map(&edge_at).enumerate() {
-            let source = resolve(&mut g, &e.source)?;
-            let target = match &e.target {
-                None => NONE,
-                Some(t) => resolve(&mut g, t)?,
-            };
-            g.edge_source.push(source);
-            g.edge_target.push(target);
-            g.edge_kind
-                .push(kind_index(&mut g.edge_kinds, &mut kind_seen, &e.kind)?);
-            let split = e.id.find("::").map_or(0, |at| at + 2);
-            let (head, tail) = e.id.split_at(split);
-            let head_at = if head.is_empty() {
-                Some(0)
-            } else if let Some(&h) = head_seen.get(head) {
-                Some(h)
-            } else if let Ok(h) = u16::try_from(g.heads.len() + 1) {
-                g.heads.push(head.into());
-                head_seen.insert(head.to_string(), h);
-                Some(h)
-            } else {
-                None
-            };
-            match head_at {
-                Some(h) => {
-                    g.edge_head.push(h);
-                    g.edge_id_bytes.extend_from_slice(tail.as_bytes());
-                }
-                // More than 65,535 heads: this id is stored whole (head 0).
-                None => {
-                    g.edge_head.push(0);
-                    g.edge_id_bytes.extend_from_slice(e.id.as_bytes());
-                }
-            }
-            g.edge_id_off.push(offset(g.edge_id_bytes.len())?);
-            if let Some(w) = e.weight {
-                g.weights.push((offset(i)?, w));
-            }
+        b.finish_nodes(
+            |i| node_at(i).id.as_str(),
+            |i| node_at(i).parent_id.as_deref(),
+        )?;
+        for e in (0..edge_count).map(&edge_at) {
+            b.push_edge(e, |i| node_at(i).id.as_str())?;
         }
-        g.shrink();
-        Ok(g)
+        Ok(b.finish())
     }
 
     fn shrink(&mut self) {
@@ -468,6 +575,12 @@ impl CompactWhole {
             rest: dense.rest().clone(),
             lists,
         })
+    }
+
+    /// Provisional (#839): the base of a graph that was read into columns without a typed graph: `rest` is the graph without its
+    /// lists (as `from_source` keeps it).
+    pub fn from_parts(rest: crate::Graph, lists: CompactGraph) -> CompactWhole {
+        CompactWhole { rest, lists }
     }
 
     /// The plain graph, as `SourceGraph::to_graph` of the source this was made from (O(N)).

@@ -754,6 +754,11 @@ fn session(file: &str) {
     if let Ok(form) = std::env::var("GRAPH_FORM") {
         head["graphForm"] = json!(form);
     }
+    // #839: `IMPORT_FLAT_PATH=1` adds `"options": {}`, which the streamed import does not take (`import_stream`): the same request on the
+    // typed path, for the before of a before-and-after on one build.
+    if std::env::var_os("IMPORT_FLAT_PATH").is_some() {
+        head["options"] = json!({});
+    }
     let mut request = String::with_capacity(text.len() + 256);
     request.push_str(head.to_string().trim_end_matches('}'));
     request.push_str(",\"graph\":");
