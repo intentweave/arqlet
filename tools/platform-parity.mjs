@@ -2991,6 +2991,30 @@ let binaryDiffer = 0;
   if (parsed[5].ok !== false) verdict += ' (WASM: a bad reference was not refused)';
   const flipped = await viaWasm('cb');
   if (flipped.some((a, i) => a !== answers[i])) verdict += ' (WASM: the order the indexes were opened in shows)';
+  // Backend-only mode: no framed call, the index files are base64 `data`; the native command and the WASM text engine answer the same
+  // bytes (an `expectedIndexes` of the answer's own keys is answered, a changed one is refused `stale`).
+  {
+    const keys = Object.fromEntries(Object.entries(parsed[0].indexes).map(([name, i]) => [name, i.key]));
+    const script = [...seal(referrers, 'self'),
+      {op: 'openIndex', source: 'b', data: fb.toString('base64')}, {op: 'openIndex', source: 'c', data: fc.toString('base64')},
+      ...asks,
+      {op: 'join', reference: 'payload:uses', expectedIndexes: keys},
+      {op: 'join', reference: 'payload:uses', expectedIndexes: {...keys, b: '0000000000000000'}},
+      {op: 'openIndex', source: 'x', data: 'abc'},
+      {op: 'openIndex', source: 'x', data: fb.toString('base64'), maxFileBytes: 100}];
+    const handle = wasmText.open();
+    const wasmTexts = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+    wasmText.close(handle);
+    const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+    const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+      .toString().trim().split('\n').slice(1);
+    const at = script.length - 4;
+    if (JSON.parse(wasmTexts[4]).ok !== true) verdict += ' (WASM: an index did not open from data)';
+    if (wasmTexts.slice(5, 5 + asks.length).some((t, i) => t !== JSON.stringify(parsed[i]))) verdict += ' (WASM: joins over indexes opened from data differ from the framed ones)';
+    if (JSON.parse(wasmTexts[at]).ok !== true || JSON.parse(wasmTexts[at + 1]).error !== 'stale') verdict += ' (WASM: expectedIndexes did not answer or refuse)';
+    if (JSON.parse(wasmTexts[at + 2]).ok !== false || JSON.parse(wasmTexts[at + 3]).ok !== false) verdict += ' (WASM: a bad data text was not refused)';
+    script.forEach((request, i) => { if (binary[i] !== wasmTexts[i]) verdict += ` (native command and WASM differ: ${request.op} #${i})`; });
+  }
   if (node) {
     const session = await node.openSession();
     try {

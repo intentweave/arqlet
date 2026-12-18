@@ -61,7 +61,7 @@ pub(crate) fn join(
     cap: Option<u64>,
     held: u64,
 ) -> Result<Value, String> {
-    const FIELDS: [&str; 7] = [
+    const FIELDS: [&str; 8] = [
         "op",
         "reference",
         "kinds",
@@ -69,12 +69,13 @@ pub(crate) fn join(
         "crossSessionOnly",
         "maxCandidatesPerKey",
         "maxRows",
+        "expectedIndexes",
     ];
     if let Some(unknown) = v
         .as_object()
         .and_then(|m| m.keys().find(|k| !FIELDS.contains(&k.as_str())))
     {
-        return Err(format!("join has no `{unknown}`: the fields are reference, kinds, by, crossSessionOnly, maxCandidatesPerKey and maxRows"));
+        return Err(format!("join has no `{unknown}`: the fields are reference, kinds, by, crossSessionOnly, maxCandidatesPerKey, maxRows and expectedIndexes"));
     }
     let key = match v.get("reference").and_then(Value::as_str) {
         Some("label") => Key::Label,
@@ -132,6 +133,30 @@ pub(crate) fn join(
         .collect();
     let mut asked = asked;
     asked.sort_unstable();
+    // The index each answer names: what was read, by its content key. A host that holds an earlier answer passes `expectedIndexes`
+    // and is refused `stale` when a source it asked differs, is gone or is new; never answered from another index.
+    let index_key = |name: &str| lookups.digest(name).map(|d| format!("{d:016x}"));
+    if let Some(expected) = v.get("expectedIndexes") {
+        let expected = expected.as_object().ok_or(
+            "join `expectedIndexes` is an object: source name to the index key an earlier answer named",
+        )?;
+        let named: BTreeSet<&str> = asked
+            .iter()
+            .copied()
+            .chain(expected.keys().map(String::as_str))
+            .collect();
+        let mut differs: Vec<Value> = Vec::new();
+        for name in named {
+            let current = asked.contains(&name).then(|| index_key(name)).flatten();
+            let wanted = expected.get(name).and_then(Value::as_str);
+            if current.as_deref() != wanted {
+                differs.push(json!({"source": name, "expected": wanted, "current": current}));
+            }
+        }
+        if !differs.is_empty() {
+            return Ok(json!({"ok": false, "error": "stale", "sources": differs}));
+        }
+    }
     if asked.is_empty() {
         return Err("join has no source to resolve against: open indexes (`openIndex`)".into());
     }
@@ -221,6 +246,24 @@ pub(crate) fn join(
     answer.insert("droppedKeys".into(), json!(dropped_keys.len()));
     answer.insert("droppedPairs".into(), json!(dropped_pairs));
     answer.insert("sources".into(), json!(asked));
+    let indexes: Map<String, Value> = asked
+        .iter()
+        .map(|name| {
+            let entries = sources
+                .sources()
+                .find(|(n, _)| n == name)
+                .map_or(0, |(_, i)| i.len());
+            (
+                (*name).to_string(),
+                json!({"key": index_key(name), "entries": entries}),
+            )
+        })
+        .collect();
+    answer.insert("indexes".into(), Value::Object(indexes));
+    answer.insert(
+        "asOf".into(),
+        json!({"sequence": stamp.0, "contentRevision": stamp.1}),
+    );
     if let Some(stale) = stale {
         answer.insert("stale".into(), json!([stale]));
     }

@@ -180,6 +180,30 @@ impl LookupIndex {
         self.range(&self.by_qualified, 3, qualified)
     }
 
+    /// Provisional (#845): a 64-bit FNV-1a key of the index's content (strings, string ends and entities), the same on every platform
+    /// (`u64` arithmetic, fixed byte order). Two indexes of equal content have the same key; a host compares keys to see that an
+    /// answer was made from the index it holds. Not a security measure.
+    pub fn digest(&self) -> u64 {
+        const PRIME: u64 = 0x0000_0100_0000_01b3;
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |bytes: &[u8]| {
+            for b in bytes {
+                h = (h ^ u64::from(*b)).wrapping_mul(PRIME);
+            }
+        };
+        eat(&(self.text.len() as u64).to_le_bytes());
+        eat(self.text.as_bytes());
+        for e in &self.ends {
+            eat(&e.to_le_bytes());
+        }
+        for entity in &self.entities {
+            for s in entity {
+                eat(&s.to_le_bytes());
+            }
+        }
+        h
+    }
+
     /// What the index takes in memory, in bytes.
     pub fn heap_bytes(&self) -> usize {
         self.text.len()

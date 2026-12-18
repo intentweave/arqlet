@@ -59,6 +59,7 @@ test('join gives the edges, ambiguities and unresolved references of a scan, in 
         else for (const t of m) want.push({from: r.id, ref: text, source: t.source, id: t.id, ambiguity: m.length});
       }
     }
+
     assert.deepEqual(answer.edges.map(e => ({from: e.from, ref: e.ref, source: e.to.source, id: e.to.id, ambiguity: e.ambiguity})), want);
     assert.deepEqual(answer.unresolved, unresolved);
     assert.equal(answer.droppedKeys, 1);
@@ -74,6 +75,13 @@ test('join gives the edges, ambiguities and unresolved references of a scan, in 
     const refused = await first.join({reference: 'payload:uses', maxRows: 3});
     assert.deepEqual([refused.ok, refused.error, refused.limit, refused.maxRows], [false, 'overBudget', 'maxRows', 3]);
     assert.equal((await first.join({reference: 'nothing'})).ok, false);
+    // The answer names the indexes it read; their keys handed back are answered, another key is refused stale naming the source.
+    assert.deepEqual(Object.keys(answer.indexes), ['b', 'c']);
+    const keys = Object.fromEntries(Object.entries(answer.indexes).map(([n, i]) => [n, i.key]));
+    assert.deepEqual(await first.join({reference: 'payload:uses', expectedIndexes: keys}), answer);
+    const stale = await first.join({reference: 'payload:uses', expectedIndexes: {...keys, c: '0'.repeat(16)}});
+    assert.equal(stale.sources?.length, 1, JSON.stringify(stale));
+    assert.deepEqual([stale.ok, stale.error, stale.sources.map(s => s.source)], [false, 'stale', ['c']]);
     // Read only: the rows of the session are as they were.
     const before = await first.exportRows({});
     await first.join({reference: 'payload:uses'});

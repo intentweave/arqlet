@@ -499,3 +499,131 @@ fn a_session_with_a_cap_refuses_an_answer_that_would_pass_it() {
     let answer = ok(s.run_value(&json!({"op": "join", "reference": "payload:uses"})));
     assert!(!answer["edges"].as_array().unwrap().is_empty());
 }
+
+/// The standard base64 of bytes (the test's own encoder, independent of the engine's decoder).
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for k in 0..4 {
+            if k <= chunk.len() {
+                out.push(A[(n >> (18 - 6 * k) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn an_answer_names_the_indexes_it_read_and_a_changed_one_is_refused_stale() {
+    let w = world();
+    let mut s = host(&w.refs, &[("b", &w.file_b), ("c", &w.file_c)]);
+    let first = ok(s.run_value(&json!({"op": "join", "reference": "payload:uses"})));
+    let indexes = first["indexes"].as_object().unwrap().clone();
+    assert_eq!(indexes.len(), 2);
+    assert_eq!(indexes["b"]["entries"], 50);
+    assert_eq!(indexes["c"]["entries"], 40);
+    assert_ne!(indexes["b"]["key"], indexes["c"]["key"]);
+    assert!(first["asOf"]["sequence"].is_u64() && first["asOf"]["contentRevision"].is_u64());
+    let expected: Value = json!({"b": indexes["b"]["key"], "c": indexes["c"]["key"]});
+    // The keys of an answer, handed back: answered, with the same bytes as without.
+    let again = ok(s.run_value(
+        &json!({"op": "join", "reference": "payload:uses", "expectedIndexes": expected}),
+    ));
+    assert_eq!(again, first);
+    // The same content under the same name is the same key (a fresh session, another open order).
+    let mut other = host(&w.refs, &[("c", &w.file_c), ("b", &w.file_b)]);
+    let same_keys = ok(other.run_value(&json!({"op": "join", "reference": "payload:uses"})));
+    assert_eq!(same_keys["indexes"], first["indexes"]);
+    // `b` replaced by another index: refused, naming the source, the key expected and the key now held.
+    let changed = index_file(&mut sealed(&targets(30, "b"), "b"));
+    open(&mut s, "b", &changed);
+    let stale = s.run_value(
+        &json!({"op": "join", "reference": "payload:uses", "expectedIndexes": expected}),
+    );
+    assert_eq!(stale["ok"], false, "{stale}");
+    assert_eq!(stale["error"], "stale");
+    assert_eq!(stale["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(stale["sources"][0]["source"], "b");
+    assert_eq!(stale["sources"][0]["expected"], expected["b"]);
+    assert_ne!(stale["sources"][0]["current"], expected["b"]);
+    assert!(stale.get("edges").is_none());
+    // A source that is gone, and a new one the earlier answer did not know, are stale too.
+    let now = stale["sources"][0]["current"].clone();
+    ok(s.run_value(&json!({"op": "closeIndex", "source": "c"})));
+    let gone = s.run_value(
+        &json!({"op": "join", "reference": "payload:uses", "expectedIndexes": {"b": now, "c": expected["c"]}}),
+    );
+    assert_eq!(gone["sources"][0]["source"], "c");
+    assert_eq!(gone["sources"][0]["current"], Value::Null);
+    ok(s.run_value(
+        &json!({"op": "join", "reference": "payload:uses", "expectedIndexes": {"b": now}}),
+    ));
+    open(&mut s, "d", &w.file_c);
+    let new = s.run_value(
+        &json!({"op": "join", "reference": "payload:uses", "expectedIndexes": {"b": now}}),
+    );
+    assert_eq!(new["error"], "stale");
+    assert_eq!(new["sources"][0]["source"], "d");
+    assert_eq!(new["sources"][0]["expected"], Value::Null);
+    assert_eq!(
+        s.run_value(&json!({"op": "join", "reference": "label", "expectedIndexes": 3}))["ok"],
+        false
+    );
+}
+
+#[test]
+fn an_index_opens_from_base64_json_with_the_same_limits_as_the_bytes() {
+    let w = world();
+    let mut by_bytes = host(&w.refs, &[("b", &w.file_b)]);
+    let mut by_data = host(&w.refs, &[]);
+    let opened =
+        by_data.run_value(&json!({"op": "openIndex", "source": "b", "data": base64(&w.file_b)}));
+    ok(opened.clone());
+    assert_eq!(opened["entries"], 50);
+    let request = json!({"op": "join", "reference": "payload:uses"});
+    assert_eq!(
+        by_bytes.run_value(&request).to_string(),
+        by_data.run_value(&request).to_string()
+    );
+    // Refused by name: not base64, a file over `maxFileBytes`, junk, nothing at all; the session as it was.
+    for (bad, why) in [
+        (
+            json!({"op": "openIndex", "source": "x", "data": "abc"}),
+            "length",
+        ),
+        (
+            json!({"op": "openIndex", "source": "x", "data": "ab!d"}),
+            "alphabet",
+        ),
+        (
+            json!({"op": "openIndex", "source": "x", "data": base64(&w.file_b), "maxFileBytes": 100}),
+            "bytes",
+        ),
+        (
+            json!({"op": "openIndex", "source": "x", "data": base64(&[1, 2, 3, 4, 5, 6])}),
+            "junk",
+        ),
+        (json!({"op": "openIndex", "source": "x"}), "none"),
+        (json!({"op": "openIndex", "source": "x", "data": 7}), "type"),
+    ] {
+        let answer = by_data.run_value(&bad);
+        assert_eq!(answer["ok"], false, "{why}: {answer}");
+    }
+    assert_eq!(
+        by_data.run_value(&json!({"op": "lookup", "text": "b-001"}))["perSource"]["b"],
+        1
+    );
+    // The byte cap counts it as it counts the framed one.
+    let mut capped = EngineSession::new();
+    ok(capped.run_value(&json!({"op": "sessionLimit", "maxBytes": 1_000u64})));
+    let refused =
+        capped.run_value(&json!({"op": "openIndex", "source": "b", "data": base64(&w.file_b)}));
+    assert_eq!(refused["error"], "tooLarge", "{refused}");
+}

@@ -1401,15 +1401,17 @@ export interface Session {
    * session's graph gets an edge. A join that would pass `maxRows` (default 10 000, at most 1 000 000; edges and unresolved
    * references) is refused `overBudget` naming the limit and the node it stopped at; one that would pass the session's byte cap
    * (`sessionLimit`) is refused `tooLarge`. Nothing partial is answered. Refused too: no index to ask, a compact session, a scope.
+   * Every answer names the indexes it read (`indexes`, with a content key each) and the session's state (`asOf`); a request may pass
+   * `expectedIndexes` (the keys of an earlier answer) and is refused `stale` naming the source when one differs, is gone or is new.
    * Not yet (ADR 0058 steps 3 and on): other key forms (`idSuffix`, case folding), a join between two sessions of a store with
    * revisions and a cursor, a layer. A resident session only.
    */
-  join(init: JoinRequest): Promise<JoinAnswer | {ok: false; error: 'overBudget'; limit: 'maxRows'; maxRows: number; at: string} | {ok: false; error: 'tooLarge'; bytes: number; cap: number; held: number} | {ok: false; error?: string}>;
+  join(init: JoinRequest): Promise<JoinAnswer | {ok: false; error: 'overBudget'; limit: 'maxRows'; maxRows: number; at: string} | {ok: false; error: 'tooLarge'; bytes: number; cap: number; held: number} | {ok: false; error: 'stale'; sources: Array<{source: string; expected: string | null; current: string | null}>} | {ok: false; error?: string}>;
   /**
    * Provisional (#838): opens the lookup index of a file under `source`: an index file (`exportIndex`) or a snapshot record
    * (`exportBinary` of a session sealed with an index; only its index is read, not the graph). The session needs no graph, so a pass
    * over several sources holds nothing but their indexes. The same name again replaces the index. Refused: `noIndex` (a record
-   * without one), `badBinary`, `unsupportedFormat`, `tooLarge` (`maxFileBytes`). Needs an engine with a framed call. The opened
+   * without one), `badBinary`, `unsupportedFormat`, `tooLarge` (`maxFileBytes`). Needs an engine with a framed call; a host without one (the HTTP backend, `layout-command`) sends the raw operation `{op: 'openIndex', source, data}` with the file as base64 text, under the same limits (#845). The opened
    * indexes are not part of what a recovery rebuilds (open them again).
    */
   openIndex(file: Uint8Array, init: {source: string; maxFileBytes?: number; verifyCrc?: boolean}): Promise<{ok: true; source: string; entries: number; sources: string[]} | {ok: false; error?: string; reason?: string}>;
@@ -2071,6 +2073,8 @@ export interface JoinRequest {
   crossSessionOnly?: boolean;
   maxCandidatesPerKey?: number;
   maxRows?: number;
+  /** The index keys an earlier answer named (`indexes`): a source asked whose key differs, is gone or is not named is refused `stale`. */
+  expectedIndexes?: Record<string, string>;
 }
 /** Provisional (#845, ADR 0058): the answer of `join`. */
 export interface JoinAnswer {
@@ -2085,6 +2089,10 @@ export interface JoinAnswer {
   droppedPairs: number;
   /** The sources asked, by name. */
   sources: string[];
+  /** The indexes this answer read: the content key (equal for equal content, the same on every platform) and the entries. */
+  indexes: Record<string, {key: string; entries: number}>;
+  /** The state of the session's own source the answer was made at. */
+  asOf: {sequence: number; contentRevision: number};
   stale?: string[];
 }
 export interface RowKey {kind: RowKind; id: string; hash: string}

@@ -1,7 +1,7 @@
 # ADR 0058: Cross-source join, derived edge layer and one view over several sources
 
 Date: 2026-12-17.
-Status: proposed (the owner decides). Every name, field and limit below is a sketch (provisional). Nothing here is built.
+Status: accepted (2026-12-17, owner). Every name, field and limit below is a sketch (provisional) except what section 8 records as built; the order of steps is the one of section 5 (amended 2026-12-18).
 Issues [#845](https://github.com/intentweave/arqlet/issues/845) (cross-source relations) and [#887](https://github.com/intentweave/arqlet/issues/887) (one view over several sources).
 Relates to: [ADR 0045](0045-ingest-build-buffer.md) (I2 row diff, I10 and section 7 lookup index), [ADR 0053](0053-view-source-split-unbounded.md) (view and source, revisions), [ADR 0054](0054-one-write-model-for-sessions.md) (base plus chunked delta; the constraint row for #845), [ADR 0023](0023-primary-store-replicas-and-change-stream.md) (patches, change log), [ADR 0049](0049-lenses-over-partial-graphs.md) and [ADR 0050](0050-lens-expression.md) (lenses, subgraph), [ADR 0021](0021-cypher-query-layer.md) (query isolation), ADR 0057 (proposed, branch `adr-held-revisions-788-813`: held revisions, more row kinds).
 
@@ -147,12 +147,14 @@ The expected answer comes from outside the implementation: a Python hash join ov
 
 0. Measure (section 7). Nothing below is built before its numbers exist, except the guidance.
 1. Guidance in the integration guide (#887 step 1).
-2. The join kernel and `join` over two sessions, `id` and `idSuffix`, with the oracle, ordered batches and the refusals of D1.
-3. `columns` (D2), then the key forms `column`, `qualified`, `label` and the ambiguity record.
-4. The layer in memory (D3: identity, tuple, staleness), no persistence.
-5. Persistence in the record (needs ADR 0054 S5 and the content revision; before that a stand-alone file).
-6. Incremental join (D4), after ADR 0057 D4 and ADR 0054 S4.
-7. The lens over members (D5 B).
+2. The join over lookup indexes (as built, section 8): `join` on one session against the indexes it opened, with the oracle, the refusals and the staleness keys.
+3. `columns` per kind (D2), then the key forms that need payload (`qualified` as a host-given column, `idSuffix`, case-folded `label`).
+4. The derived edge layer (D3), in memory first, then persistence in the record (needs ADR 0054 S5 and the content revision).
+5. Incremental join (D4), after ADR 0057 D4 and ADR 0054 S4.
+6. Paging: a cursor for large join results (the first slice refuses over `maxRows`).
+7. The combined view (D5, #887): the lens over members (D5 B).
+
+Later, only for hosts without a lookup index: the two-session join of D1 (`id` and `idSuffix` key columns, `expectedRevisions`, `memberGone`, cursor).
 
 ## 6. Alternatives considered and not decided here
 
@@ -166,10 +168,12 @@ On an idle machine (load checked before and after), release build, machine, revi
 
 ## 8. As built (first slice, #845; provisional)
 
-The first built slice differs from step 2 of section 5, on purpose and by the instruction of the task that built it. Step 2 names a `join` over two sessions of the shared store (member ids, `expectedRevisions`, cursor, `memberGone`, `stale`, `cancelled`) with the key forms `id` and `idSuffix`. The lookup index of ADR 0045 I10 (#838, #969) was built after this ADR was written and answers the same question for exact keys (id, name, qualified name) without a second session being read, so the slice resolves through it instead:
+The first built slice differs from the step 2 of the original order (the owner decided on 2026-12-18 to keep the index join and to defer the two-session join). That step named a `join` over two sessions of the shared store (member ids, `expectedRevisions`, cursor, `memberGone`, `stale`, `cancelled`) with the key forms `id` and `idSuffix`. The lookup index of ADR 0045 I10 (#838, #969) was built after this ADR was written and answers the same question for exact keys (id, name, qualified name) without a second session being read, so the slice resolves through it instead:
 
 - `join {reference, kinds?, by?, crossSessionOnly?, maxCandidatesPerKey?, maxRows?}` runs on one session (the one whose nodes carry the references) against the indexes it opened (`openIndex`); no operation reads two sessions, no lock order is needed, and it works in all three modes.
 - `reference` is `"label"` or `"payload:<key>"`; list values are unrolled (D1's `column` form read from content, not from a loaded payload column). Matching is `lookup`'s: exact bytes, no case folding.
 - The answer is edges with `ambiguity`, `unresolved`, `droppedKeys` and `droppedPairs`; ambiguity above `maxCandidatesPerKey` drops the key, as D1 says. Ids and counts only; the `to` side carries `source`, `id` and `kind`.
 - One answer, not batches: over `maxRows` or the byte cap it is refused (`overBudget` with `limit`, `tooLarge`), nothing partial. The cost is the row count, bounded before the answer is built.
+- Staleness (2026-12-18): every answer names the indexes it read, `indexes: {source: {key, entries}}`, where `key` is a 64-bit content key (`LookupIndex::digest`: FNV-1a over strings, string ends and entities in `u64` arithmetic, the same on every platform and equal for equal content), and the session's state, `asOf: {sequence, contentRevision}`. A request may pass `expectedIndexes: {source: key}`; a source asked whose key differs, is gone, or is not named answers `{ok: false, error: "stale", sources: [{source, expected, current}]}` and nothing else. An opened index has no revision of its own, so its content key is its identity.
+- Backend-only mode (2026-12-18): `openIndex` takes `data`, the file as base64 text, where a framed call is not possible (the HTTP backend, `layout-command`); the same `maxFileBytes`, decoder limits and byte cap apply, and a text that claims more than `maxFileBytes` is refused before it is decoded. The backend has no way yet to produce the file as text (`exportIndex` is framed), so a backend-only host opens indexes from files it holds.
 - Not built from this ADR: `idSuffix`, `qualified` as a host-given column, case-folded `label`, `columns` (D2), the layer (D3), incremental join (D4), the combined view (D5), `expectedRevisions` and cursors, `cancelled`, `completeness`. Whether the session-pair `join` of D1 is still wanted beside this form is open: it is needed for `idSuffix` over very large members whose indexes were never built, and for a join that must be pinned to the members' revisions.
