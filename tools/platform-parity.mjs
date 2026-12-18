@@ -401,7 +401,8 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
   requests.push(['orientation mirrored block', {op: 'import', graph: chain, limit: 100, options: {...shown, nodeOrientation: {b: {mirror: true}}}}],
     ['orientation rotated block', {op: 'import', graph: chain, limit: 100, options: {...shown, nodeOrientation: {b: {rotate: 90}}}}],
     ['orientation refused by name', {op: 'import', graph: chain, limit: 100, options: {nodeOrientation: {nope: {rotate: 45}}}}],
-    ['orientation in a right-to-left flow', {op: 'import', graph: chain, limit: 100, options: {...shown, direction: 'rl', nodeOrientation: {b: {mirror: true}}}}]);
+    ['orientation with back edges for trailing ports', {op: 'import', graph: chain, limit: 100, options: {...shown, orientationBackEdges: true, nodeOrientation: {b: {mirror: true}}}}],
+    ['orientation in a right-to-left flow', {op: 'import', graph: chain, limit: 100, options: {...shown, direction: 'rl', orientationBackEdges: true, nodeOrientation: {b: {mirror: true}}}}]);
   const grouped = {...chain, nodes: [...chain.nodes.map(n => ({...n, parentId: 'g'})), node('g')]};
   const run = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
   const opened = run({op: 'import', graph: grouped, limit: 100, options: {...shown, nodeOrientation: {b: {mirror: true}}}}).snapshot;

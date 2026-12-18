@@ -7910,7 +7910,10 @@ fn oriented_rank_links(
     options: &LayoutOptions,
     links: &BTreeSet<(String, String)>,
 ) -> Option<BTreeSet<(String, String)>> {
-    if options.node_orientation.is_empty() || graph.edge_ports.is_empty() {
+    if options.node_orientation.is_empty()
+        || !options.orientation_back_edges
+        || graph.edge_ports.is_empty()
+    {
         return None;
     }
     // The sides the flow of this area enters and leaves by: from its actual orientation (a free direction was chosen before

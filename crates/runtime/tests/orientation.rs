@@ -102,7 +102,15 @@ fn crosses(route: &Value, b: [f64; 4]) -> bool {
 /// edges keep their logical direction.
 #[test]
 fn a_mirrored_block_takes_its_in_edge_on_the_mirrored_side_and_nothing_crosses_it() {
-    let scene = scene_of(with(json!({"b": {"mirror": true}})));
+    for rule in [false, true] {
+        mirrored_chain(rule);
+    }
+}
+
+fn mirrored_chain(rule: bool) {
+    let mut options = with(json!({"b": {"mirror": true}}));
+    options["orientationBackEdges"] = json!(rule);
+    let scene = scene_of(options);
     assert_eq!(side_of(&scene, "b.in"), "right");
     assert_eq!(side_of(&scene, "b.out"), "left");
     let b = bounds(&scene, "b");
@@ -249,6 +257,8 @@ fn a_circle_is_refused_by_name() {
 enum Mode {
     /// Ports in the block's own frame, the mirrored blocks given to `nodeOrientation`.
     Oriented,
+    /// As `Oriented`, with `orientationBackEdges`.
+    OrientedBackEdges,
     /// Ports in the block's own frame, no orientation: the blocks are not mirrored.
     Plain,
     /// The mirrored blocks' ports declared on the mirrored sides by hand, no orientation.
@@ -297,12 +307,13 @@ fn blocks(len: usize, mirrored: &[usize], mode: Mode) -> (Value, Value) {
     link("e", "n3", None, Some(3), 101);
     let graph = json!({"nodes": nodes, "edges": edges, "ports": ports, "edgePorts": bound});
     let mut options = shown();
-    if mode == Mode::Oriented {
+    if matches!(mode, Mode::Oriented | Mode::OrientedBackEdges) {
         let map: serde_json::Map<String, Value> = mirrored
             .iter()
             .map(|i| (format!("n{i}"), json!({"mirror": true})))
             .collect();
         options["nodeOrientation"] = Value::Object(map);
+        options["orientationBackEdges"] = json!(mode == Mode::OrientedBackEdges);
     }
     (graph, options)
 }
@@ -313,7 +324,12 @@ fn blocks(len: usize, mirrored: &[usize], mode: Mode) -> (Value, Value) {
 fn oriented_views_are_measured_against_declared_sides_only() {
     let mut rows = Vec::new();
     for (len, mirrored) in [(4usize, vec![1usize]), (6, vec![1, 3]), (6, vec![2, 3, 4])] {
-        for mode in [Mode::Oriented, Mode::Plain, Mode::DeclaredOnly] {
+        for mode in [
+            Mode::Oriented,
+            Mode::OrientedBackEdges,
+            Mode::Plain,
+            Mode::DeclaredOnly,
+        ] {
             let (graph, options) = blocks(len, &mirrored, mode);
             let imported =
                 call(json!({"op": "import", "graph": graph, "limit": 100, "options": options}));
@@ -325,7 +341,7 @@ fn oriented_views_are_measured_against_declared_sides_only() {
                 "{len} blocks, mirrored {mirrored:?}, {mode:?}: crossings {}, bends {}, line-node hits {}",
                 m.crossings, m.bends, m.line_node_hits
             ));
-            if mode == Mode::Oriented {
+            if matches!(mode, Mode::Oriented | Mode::OrientedBackEdges) {
                 assert_eq!(m.line_node_hits, 0, "{rows:?}");
             }
         }
@@ -380,12 +396,16 @@ fn every_direction_and_orientation_ends_on_the_turned_side_without_crossing() {
         }
         side
     };
-    for direction in ["lr", "rl", "tb", "bt"] {
+    for (direction, rule) in ["lr", "rl", "tb", "bt"]
+        .into_iter()
+        .flat_map(|d| [(d, false), (d, true)])
+    {
         for rotate in [0u32, 90, 180, 270] {
             for mirror in [false, true] {
                 let mut options = with(json!({"b": {"rotate": rotate, "mirror": mirror}}));
                 options["direction"] = json!(direction);
-                let name = format!("{direction} rotate {rotate} mirror {mirror}");
+                options["orientationBackEdges"] = json!(rule);
+                let name = format!("{direction} rule {rule} rotate {rotate} mirror {mirror}");
                 let mut s = EngineSession::new();
                 let opened = s.run_value(
                     &json!({"op": "import", "graph": graph, "limit": 100, "options": options}),

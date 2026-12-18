@@ -3355,12 +3355,15 @@ pub struct LayoutOptions {
     pub node_text: BTreeMap<String, LabelSpec>,
     /// Provisional (#967): a rotation and a mirror per node (a block of a block diagram). The sides of the node's declared
     /// ports are given in the block's own frame and turned by it in the view; the box of a block turned by 90 or 270 swaps
-    /// width and height; in the ranking of the area, an edge into a declared port on the trailing side (after the turn) is
-    /// a back edge, so a mirrored block does not pull its lines across itself. A node the graph lacks, a rotation other than
+    /// width and height (`orientationBackEdges` adds the ranking rule). A node the graph lacks, a rotation other than
     /// 0, 90, 180 or 270, and a view that cannot follow (circles, buses, forwarded ports, rotated rows) are refused by name.
     /// Omitted when empty, so default output does not change.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_orientation: BTreeMap<String, NodeOrientation>,
+    /// Provisional (#967, off): with `nodeOrientation`, an edge into a declared port on the trailing side of the flow (or out of
+    /// one on the leading side) is ranked as a back edge. Without it only the port sides and the box turn. Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub orientation_back_edges: bool,
     /// Extra room, in layout units, for an edge that leaves a node and returns to it. Zero keeps the standard loop.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub self_loop_clearance: f64,
@@ -4362,6 +4365,7 @@ impl Default for LayoutOptions {
             node_rows: BTreeMap::new(),
             node_text: BTreeMap::new(),
             node_orientation: BTreeMap::new(),
+            orientation_back_edges: false,
             min_port_spacing: 0.,
             self_loop_clearance: 0.,
             row_port_order: RowPortOrder::Peer,
