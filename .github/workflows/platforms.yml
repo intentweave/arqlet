@@ -8,8 +8,8 @@ name: Platforms
 # `all-platforms`, and on a pull request that changes what makes platforms differ: the portable math
 # (crates/model/src/math.rs), the lock file, this workflow or the parity check. Any other pull request runs Linux x64
 # only, whose parity check still compares the native build with WASM; a difference on another platform then shows on
-# `main` right after the merge. A pull request that changes only documentation (tools/ci-changes.sh) skips this workflow's
-# jobs.
+# `main` right after the merge. For now a pull request never runs macOS or Windows (see the plan step). A pull request
+# that changes only documentation (tools/ci-changes.sh) skips this workflow's jobs.
 #
 # The Rust tests of a platform run on every platform of a full run; the Linux x64 run of a pull request leaves them to
 # `rust-test` in ci.yml (same runner, same profile).
@@ -65,11 +65,12 @@ jobs:
             full=yes; reason="platform-sensitive files changed"
           fi
           if [ "$full" = yes ]; then m="$all"; profile=release; else m="$one"; fi
-          # Hosted macOS arm64 runners are short (jobs wait or are never acquired): a pull request runs every platform
-          # but macOS; the push to main and the release still run it. Parity on macOS arm64 is also run locally before a
-          # pull request. Remove this when the runners are available again.
+          # Hosted macOS arm64 runners are short (jobs wait or are never acquired) and Windows jobs take the longest: a
+          # pull request runs the Linux platforms only; the push to main, a manual run and the release still run macOS
+          # and Windows. Parity on macOS arm64 is also run locally before a pull request. Remove this when the runners
+          # are available again.
           if [ "$EVENT" = pull_request ] && [ "$full" = yes ]; then
-            m=$(echo "$m" | sed 's/,{"os":"macos-latest","name":"macos-arm64"}//')
+            m=$(echo "$m" | sed 's/,{"os":"macos-latest","name":"macos-arm64"}//; s/,{"os":"windows-latest","name":"windows-x64"}//')
           fi
           # Documentation only: nothing to compute.
           if [ "$EVENT" = pull_request ] && [ "$full" = no ] \

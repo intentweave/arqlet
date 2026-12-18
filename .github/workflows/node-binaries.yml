@@ -68,6 +68,9 @@ jobs:
           - {key: linux-x64-gnu, os: ubuntu-latest}
           - {key: linux-arm64-gnu, os: ubuntu-24.04-arm}
           - {key: win32-x64-msvc, os: windows-latest}
+        # Hosted macOS arm64 runners are short and Windows jobs take the longest: a pull request builds the Linux
+        # modules only; the release and a manual run build all four. Remove this when the runners are available again.
+        exclude: ${{ github.event_name == 'pull_request' && fromJSON('[{"key":"darwin-arm64"},{"key":"win32-x64-msvc"}]') || fromJSON('[]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
