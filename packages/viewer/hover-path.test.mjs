@@ -98,6 +98,23 @@ test('a bus line is a node: the taps run to and from it in the edge direction', 
   assert.deepEqual(hops(hoverPath(scene, {nodeId: 'bus'}).nodes), {bus: 0, n1: 1, n2: 1, n3: 1});
 });
 
+test('a bus tap whose direction the scene does not tell is lit both ways; a route between two nodes on the path is lit', () => {
+  const bus = {id: 'bus', label: 'bus', kind: 'bus', bounds: {x: 0, y: 100, width: 200, height: 6}, taps: [
+    {edge: 'one', node: 'n1', points: [{x: 10, y: 50}]},
+    {edge: 'flat', node: 'n2', points: [{x: 90, y: 53}, {x: 90, y: 153}]},
+  ]};
+  const scene = sceneOf(['n1', 'n2'], [], {busLines: [bus]});
+  const p = hoverPath(scene, {nodeId: 'n1'});
+  assert.deepEqual(ids(p.routes), ['flat', 'one'], 'through the bus to the other tap, whichever way it runs');
+  assert.deepEqual(hops(p.nodes), {n1: 0, bus: 1, n2: 2});
+  assert.equal(hoverPath(scene, {edgeId: 'one'}).routes.get('one').direction, 'origin');
+  // At the limit: b and c are both on the path, so the route between them is too.
+  const tri = sceneOf(['a', 'b', 'c'], [route('ab', 'a', 'b'), route('ac', 'a', 'c'), route('bc', 'b', 'c')]);
+  const q = hoverPath(tri, {nodeId: 'a'}, {depth: 1});
+  assert.deepEqual(ids(q.routes), ['ab', 'ac', 'bc']);
+  assert.equal(q.routes.get('bc').hop, 1);
+});
+
 test('the answer is cheap: a scene of a few thousand routes', () => {
   const n = 4000, nodes = Array.from({length: n + 1}, (_, i) => `n${i}`);
   const routes = Array.from({length: n * 2 - 1}, (_, i) => route(`e${i}`, `n${Math.floor(i / 2)}`, `n${Math.min(n, Math.floor(i / 2) + 1 + (i % 2) * 3)}`));

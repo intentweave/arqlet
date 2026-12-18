@@ -99,6 +99,8 @@ export interface ViewProperties {
 export interface FullPath {
   target: {nodeId: string} | {edgeId: string};
   depth: number;
+  /** For a line that stands for many edges: how many of them were not asked (only the first 8 are). */
+  moreEdges?: number;
   nodes: string[];
   edges: string[];
   hops: Record<string, number>;

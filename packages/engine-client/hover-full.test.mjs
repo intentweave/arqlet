@@ -83,3 +83,24 @@ test('an answer that comes after the view changed is discarded', {skip: !engine}
   view.clearFullPath();
   assert.equal(view.getState().fullPath, null);
 });
+
+test('a held hover on a line of many folded edges sends a bounded number of requests', {skip: !engine}, async () => {
+  const graph = {nodes: [{id: 'src', kind: 'job', label: 'src'}, {id: 'group', kind: 'group', label: 'group'}], edges: []};
+  for (let i = 0; i < 30; i++) {
+    graph.nodes.push({id: `m${i}`, kind: 'job', label: `m${i}`, parentId: 'group'});
+    graph.edges.push({id: `e${i}`, kind: 'needs', source: 'src', target: `m${i}`});
+  }
+  const session = createSession(engine);
+  const counts = {details: 0, neighbourhood: 0};
+  for (const name of Object.keys(counts)) { const real = session[name]; session[name] = (...args) => { counts[name] += 1; return real(...args); }; }
+  const view = createViewController(session, {hoverPath});
+  await view.import(graph, {limit: 100, options: {levelOfDetail: {depth: 0}}});
+  const lines = view.getState().scene.routes;
+  assert.ok(lines.length >= 1);
+  const line = lines[0];
+  const answer = await view.hoverFull({edgeId: line.id}, {depth: 2});
+  assert.equal(answer.ok, true, JSON.stringify(answer));
+  assert.ok(counts.details <= 9 && counts.neighbourhood === 2, JSON.stringify(counts));
+  const standsFor = (await session.details({edgeId: line.id})).route.edgeCount;
+  assert.equal(answer.moreEdges ?? 0, Math.max(0, standsFor - 8), `the edges not asked are counted (the line stands for ${standsFor})`);
+});

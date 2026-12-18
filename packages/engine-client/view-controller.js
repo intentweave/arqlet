@@ -905,6 +905,7 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
   };
   let hoverTimer;
   let fullToken = 0;
+  const MAX_LINE_EDGES = 8;
 
   // `state.hide` in one form: keys sorted, lists sorted (the engine and the host may spell the same hide in another order).
   const canonicalHide = hide => Object.fromEntries(Object.keys(hide).sort().map(k =>
@@ -1565,12 +1566,16 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
       const token = ++fullToken, mine = generation, snapshot = session.snapshot, revision = snapshot?.revision;
       const route = 'edgeId' in target ? scene?.routes.find(r => r.id === target.edgeId) : null;
       if ('edgeId' in target && !route) return {ok: false, error: `No route ${target.edgeId} in the scene.`};
+      let moreEdges = 0;
       let before = 'nodeId' in target ? target.nodeId : route.source, after = 'nodeId' in target ? target.nodeId : route.target;
       if (route) {
         // A line may stand for several edges of the source graph (a bundle, or edges folded into a collapsed box): the ends of
-        // those edges are where the path starts (at most 50 of them are asked; without an answer the line's own ends).
-        const line = await session.details({edgeId: route.id, limit: 50});
-        const own = line.ok && line.route ? await Promise.all(line.route.edges.map(id => session.details({edgeId: id}))) : [];
+        // the first MAX_LINE_EDGES of them are where the path starts, so a held hover sends a bounded number of requests
+        // (1 + MAX_LINE_EDGES + 2); `moreEdges` counts the others. Without an answer the line's own ends are used.
+        const line = await session.details({edgeId: route.id, limit: MAX_LINE_EDGES});
+        const listed = line.ok && line.route ? line.route.edges.slice(0, MAX_LINE_EDGES) : [];
+        if (line.ok && line.route && line.route.edgeCount > listed.length) moreEdges = line.route.edgeCount - listed.length;
+        const own = await Promise.all(listed.map(id => session.details({edgeId: id})));
         const ends = own.filter(d => d.ok && d.edge).map(d => d.edge);
         if (ends.length) { before = [...new Set(ends.map(e => e.source))]; after = [...new Set(ends.map(e => e.target).filter(Boolean))]; }
       }
@@ -1583,7 +1588,7 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
       for (const [id, d] of Object.entries(down.distance ?? {})) distance[id] = Math.min(d, distance[id] ?? Infinity);
       const hops = {...up.hops};
       for (const [id, d] of Object.entries(down.hops ?? {})) hops[id] = Math.min(d, hops[id] ?? Infinity);
-      const answer = {ok: true, target, depth, nodes: union(up.nodes, down.nodes), edges: union(up.edges, down.edges), hops, distance,
+      const answer = {ok: true, target, depth, ...(moreEdges ? {moreEdges} : {}), nodes: union(up.nodes, down.nodes), edges: union(up.edges, down.edges), hops, distance,
         visible: {nodes: union(up.visible.nodes, down.visible.nodes), routes: union(up.visible.routes, down.visible.routes)}};
       publish({fullPath: answer, error: null});
       return answer;

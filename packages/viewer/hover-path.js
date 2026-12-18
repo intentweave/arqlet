@@ -5,6 +5,9 @@
 // `foldedPath` (stage 2) maps the engine's `neighbourhood` answer, which covers the whole graph, onto the scene.
 
 const DEFAULT_DEPTH = 4;
+// Suffix of the key of the reverse of a tap whose direction the scene does not tell; never in an answer.
+const REVERSE = '\u0000reverse';
+const realId = id => (id.endsWith(REVERSE) ? id.slice(0, -REVERSE.length) : id);
 
 // What a scene's walk needs, built once per scene: routes by end, and the taps of bus lines (a bus is a node; a tap is
 // a route between it and the node at its other end, in the tap's direction).
@@ -22,12 +25,17 @@ function indexOf(scene) {
   for (const r of scene.routes ?? []) add(r.id, r.source, r.target);
   for (const bus of scene.busLines ?? []) {
     nodeIds.add(bus.id);
-    // The scene's tap has no direction field; its points run in the edge's own direction, so the tap runs to the bus
-    // when its last point is nearer the bar than its first.
+    // The scene's tap has no direction field. Its points run in the edge's own direction, so with two or more distinct points
+    // the tap runs to the bus when its last point is nearer the bar than its first. Otherwise (fewer points, or both ends
+    // equally near) the direction is unknown and the tap is lit both ways: a second route, the reverse, stands for it.
     for (const tap of bus.taps ?? []) {
       const pts = tap.points ?? [], b = bus.bounds;
-      const away = p => (p && b ? Math.hypot(Math.max(b.x - p.x, 0, p.x - b.x - b.width), Math.max(b.y - p.y, 0, p.y - b.y - b.height)) : 0);
-      if (away(pts[pts.length - 1]) <= away(pts[0])) add(tap.edge, tap.node, bus.id); else add(tap.edge, bus.id, tap.node);
+      const first = pts[0], last = pts[pts.length - 1];
+      const away = p => Math.hypot(Math.max(b.x - p.x, 0, p.x - b.x - b.width), Math.max(b.y - p.y, 0, p.y - b.y - b.height));
+      const known = b && pts.length >= 2 && (first.x !== last.x || first.y !== last.y) && away(first) !== away(last);
+      if (known && away(last) < away(first)) add(tap.edge, tap.node, bus.id);
+      else if (known) add(tap.edge, bus.id, tap.node);
+      else { add(tap.edge, tap.node, bus.id); add(tap.edge + REVERSE, bus.id, tap.node); }
     }
   }
   index = {out, into, routes, nodeIds};
@@ -36,7 +44,7 @@ function indexOf(scene) {
 }
 
 // Breadth first from `starts` (node ids at hop `base`) along `next` (route -> the node it leads to). Returns the hops
-// of the nodes and of the routes (a route has the hop of the node it leads to), and the nodes at `depth` with more to go.
+// of the nodes and of the routes (a route has the hop of the node it leads to), and the routes cut at `depth`.
 function walk(starts, base, depth, edgesOf, farEnd, routes) {
   const nodeHop = new Map(starts.map(id => [id, base])), routeHop = new Map(), cut = new Map();
   let frontier = [...starts];
@@ -60,7 +68,7 @@ function walk(starts, base, depth, edgesOf, farEnd, routes) {
 /**
  * The path through a node (`{nodeId}`) or a route (`{edgeId}`) of `scene`, `depth` hops (default 4) before and after it.
  * Provisional. Hops count routes: a node reached over `k` routes has hop `k`, the origin 0; a route has the hop of the
- * node it leads to; for a route as origin, its ends have hop 0 and the next routes hop 1. Each element once, with its
+ * node it leads to (a route between two nodes already on the path, at the limit, the larger hop of its ends); for a route as origin, its ends have hop 0 and the next routes hop 1. Each element once, with its
  * shortest hop (a cycle ends; a self-loop is one route). `direction` is `origin`, `up` (before it, along the logical
  * direction), `down` (after it) or `both`. `limit` holds the ids at the last hop; `continues` those of them whose path goes
  * on past the limit (`nodes`; `routes` with the end of the route where it goes on, `source` or `target`).
@@ -91,7 +99,14 @@ export function hoverPath(scene, target, {depth = DEFAULT_DEPTH} = {}) {
   merge(nodes, up.nodeHop, 'up'); merge(nodes, down.nodeHop, 'down');
   merge(routeHops, up.routeHop, 'up'); merge(routeHops, down.routeHop, 'down');
   if (nodeIds !== null) nodes.set(nodeIds, {hop: 0, direction: 'origin'});
-  else { routeHops.set(routeId, {hop: 0, direction: 'origin'}); }
+  else routeHops.set(routeId, {hop: 0, direction: 'origin'});
+  // A route between two nodes that are both on the path is on it too, also where the walks stopped at the limit.
+  for (const [node, v] of [...nodes]) {
+    for (const id of out.get(node) ?? []) {
+      const to = nodes.get(routes.get(id).target);
+      if (to && !routeHops.has(id)) routeHops.set(id, {hop: Math.max(v.hop, to.hop), direction: 'both'});
+    }
+  }
   const limitNodes = [], limitRoutes = [], contNodes = new Set(), contRoutes = new Map();
   for (const [id, v] of nodes) if (v.hop === depth && depth > 0) limitNodes.push(id);
   for (const [id, v] of routeHops) if (v.hop === depth && depth > 0) limitRoutes.push(id);
@@ -104,7 +119,15 @@ export function hoverPath(scene, target, {depth = DEFAULT_DEPTH} = {}) {
     }
   };
   goesOn(up, 'source'); goesOn(down, 'target');
-  return {origin, depth, nodes, routes: routeHops, limit: {nodes: limitNodes, routes: limitRoutes}, continues: {nodes: contNodes, routes: contRoutes}};
+  // The reverse of an undirected tap is the same tap: one entry, the nearer hop.
+  const shown = new Map(), unique = ids => [...new Set(ids.map(realId))];
+  for (const [id, v] of routeHops) {
+    const key = realId(id), had = shown.get(key);
+    if (!had || v.hop < had.hop) shown.set(key, v); else if (v.hop === had.hop && v.direction !== had.direction) shown.set(key, {...had, direction: 'both'});
+  }
+  const shownContinues = new Map();
+  for (const [id, end] of contRoutes) shownContinues.set(realId(id), shownContinues.has(realId(id)) ? 'both' : end);
+  return {origin, depth, nodes, routes: shown, limit: {nodes: limitNodes, routes: unique(limitRoutes)}, continues: {nodes: contNodes, routes: shownContinues}};
 }
 
 /**
