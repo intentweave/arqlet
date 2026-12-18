@@ -388,6 +388,20 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['rows of an unknown node refused per reason', {op: 'import', graph: files, limit: 100, options: {nodeRows: {...nodeRows, n1: row('r'), n2: row('r'), n3: row('r'), n4: row('r')}}}],
     ['pin on an unknown node refused', {op: 'configure', ...on({options: {pins: {nope: {x: 1, y: 1}}}})}]);
 }
+// Orientation of blocks (#967, provisional): a mirrored block in a chain, a rotated block with ports on all sides and a refusal
+// by name; natively and in WASM the same.
+{
+  const node = id => ({id, kind: 'block', label: id});
+  const port = (id, nodeId, side) => ({id, nodeId, side, offset: 0.5});
+  const chain = {nodes: [node('a'), node('b'), node('c')],
+    edges: [{id: 'ab', kind: 'wire', source: 'a', target: 'b'}, {id: 'bc', kind: 'wire', source: 'b', target: 'c'}],
+    ports: [port('a.out', 'a', 'right'), port('b.in', 'b', 'left'), port('b.out', 'b', 'right'), port('b.top', 'b', 'top'), port('c.in', 'c', 'left')],
+    edgePorts: [{edgeId: 'ab', sourcePort: 'a.out', targetPort: 'b.in'}, {edgeId: 'bc', sourcePort: 'b.out', targetPort: 'c.in'}]};
+  const shown = {appearance: {showPorts: true, declaredPorts: true}};
+  requests.push(['orientation mirrored block', {op: 'import', graph: chain, limit: 100, options: {...shown, nodeOrientation: {b: {mirror: true}}}}],
+    ['orientation rotated block', {op: 'import', graph: chain, limit: 100, options: {...shown, nodeOrientation: {b: {rotate: 90}}}}],
+    ['orientation refused by name', {op: 'import', graph: chain, limit: 100, options: {nodeOrientation: {nope: {rotate: 45}}}}]);
+}
 // A lens rendered layered (ADR 0049 addendum, #726, provisional): the people lens with groups by workplace (a group is a node, a
 // person with two employers has a reference), then nested by award, and a toggle that keeps the places; natively and in WASM the same.
 {

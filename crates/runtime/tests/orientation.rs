@@ -101,7 +101,6 @@ fn crosses(route: &Value, b: [f64; 4]) -> bool {
 /// 1: a chain with one mirrored block: the in-edge enters on the declared side as mirrored, no line crosses the block, and the
 /// edges keep their logical direction.
 #[test]
-#[ignore = "#967: nodeOrientation is not built yet"]
 fn a_mirrored_block_takes_its_in_edge_on_the_mirrored_side_and_nothing_crosses_it() {
     let scene = scene_of(with(json!({"b": {"mirror": true}})));
     assert_eq!(side_of(&scene, "b.in"), "right");
@@ -138,7 +137,6 @@ fn a_mirrored_block_takes_its_in_edge_on_the_mirrored_side_and_nothing_crosses_i
 
 /// 2: a block with a port on each side, rotated by 90, 180 and 270 clockwise: the sides turn with the block.
 #[test]
-#[ignore = "#967: nodeOrientation is not built yet"]
 fn rotation_turns_the_declared_sides_with_the_block() {
     let mut graph = chain();
     for (id, side) in [("b.top", "top"), ("b.bottom", "bottom")] {
@@ -164,7 +162,6 @@ fn rotation_turns_the_declared_sides_with_the_block() {
 /// 3: without orientation the answers are the ones of today (an explicit empty map is the omitted option), and the identity
 /// orientation is the same drawing.
 #[test]
-#[ignore = "#967: nodeOrientation is not built yet"]
 fn default_answers_are_unchanged() {
     let omitted = scene_of(shown());
     assert_eq!(omitted, scene_of(with(json!({}))));
@@ -176,7 +173,6 @@ fn default_answers_are_unchanged() {
 
 /// An unknown id or a rotation other than 0, 90, 180, 270 is refused by name.
 #[test]
-#[ignore = "#967: nodeOrientation is not built yet"]
 fn bad_orientations_are_refused_by_name() {
     for (orientation, named) in [
         (json!({"nope": {"mirror": true}}), "nope"),
@@ -188,4 +184,63 @@ fn bad_orientations_are_refused_by_name() {
         assert_eq!(r["ok"], false, "{r}");
         assert!(r["error"].as_str().unwrap().contains(named), "{r}");
     }
+}
+
+fn session_scene(s: &mut arqlet_runtime::engine_session::EngineSession) -> Value {
+    let a = s.run_value(&json!({"op": "scene"}));
+    assert_eq!(a["ok"], true, "{a}");
+    a["scene"].clone()
+}
+
+/// The turn is made for the layout and never written into the source: after toggles and layouts again the sides are still
+/// the turned ones once (not turned again), in a container too.
+#[test]
+fn the_turn_is_not_applied_twice_after_toggles() {
+    use arqlet_runtime::engine_session::EngineSession;
+    let mut graph = chain();
+    for n in graph["nodes"].as_array_mut().unwrap() {
+        n["parentId"] = json!("g");
+    }
+    graph["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "g", "kind": "group", "label": "g"}));
+    let options = with(json!({"b": {"mirror": true}}));
+    let mut s = EngineSession::new();
+    let opened =
+        s.run_value(&json!({"op": "import", "graph": graph, "limit": 100, "options": options}));
+    assert_eq!(opened["ok"], true, "{opened}");
+    for _ in 0..2 {
+        let scene = session_scene(&mut s);
+        assert_eq!(side_of(&scene, "b.in"), "right");
+        for route in scene["routes"].as_array().unwrap() {
+            assert!(!crosses(route, bounds(&scene, "b")), "{route}");
+        }
+        for _ in 0..2 {
+            let t = s.run_value(&json!({"op": "toggle", "nodeId": "g"}));
+            assert_eq!(t["ok"], true, "{t}");
+        }
+    }
+}
+
+/// A block turned by 90 swaps width and height of its box.
+#[test]
+fn a_block_turned_by_90_swaps_its_box() {
+    let plain = bounds(&scene_of(shown()), "b");
+    let turned = bounds(&scene_of(with(json!({"b": {"rotate": 90}}))), "b");
+    assert_eq!((turned[2], turned[3]), (plain[3], plain[2]));
+    let same = bounds(&scene_of(with(json!({"b": {"rotate": 180}}))), "b");
+    assert_eq!((same[2], same[3]), (plain[2], plain[3]));
+}
+
+/// What the view cannot follow is refused by name.
+#[test]
+fn a_circle_is_refused_by_name() {
+    let mut graph = chain();
+    graph["nodes"][1]["shape"] = json!("circle");
+    let r = call(json!({"op": "import", "graph": graph, "limit": 100,
+        "options": with(json!({"b": {"mirror": true}}))}));
+    assert_eq!(r["ok"], false, "{r}");
+    let m = r["error"].as_str().unwrap();
+    assert!(m.contains('b') && m.contains("circle"), "{m}");
 }

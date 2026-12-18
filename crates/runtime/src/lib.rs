@@ -42,6 +42,7 @@ mod lens_render;
 mod lens_state;
 pub(crate) mod lookup;
 pub mod memory;
+mod orientation;
 pub mod overview;
 pub mod patch;
 pub mod peek;
@@ -626,12 +627,13 @@ fn project_view_on(
     // Provisional (#262): an abstracting view's projection, lift and merge by pair in one walk over the edges.
     if let Some(index) = validated {
         if merge && aggregates(options) && abstracts(options) {
-            if let Some((projected, weights)) = arqlet_view::project_merged_indexed(
+            if let Some((mut projected, weights)) = arqlet_view::project_merged_indexed(
                 &view,
                 index,
                 &collapsed,
                 options.lifts_edges(),
             )? {
+                orientation::turn_ports(&mut projected, options);
                 return Ok(View {
                     graph: view,
                     collapsed,
@@ -649,6 +651,7 @@ fn project_view_on(
     if merge && aggregates(options) {
         (projected, weights) = merge_view(&view, projected, options);
     }
+    orientation::turn_ports(&mut projected, options);
     Ok(View {
         graph: view,
         collapsed,
@@ -2008,6 +2011,7 @@ pub(crate) fn prepare_import(
     // lookup of an id (#262).
     let found = arqlet_model::validate_resolved(&graph)?;
     hidden_rows::check_option_rows(&graph, options)?;
+    orientation::check(&graph, options)?;
     // Provisional (#919): the host's order of the nodes (`options.importOrder`) replaces the engine's order of the selection.
     check_import_order(&graph, limit, given, options)?;
     let ordered = |g: &Graph, l: usize| select_ordered(g, l, &given.import_order, &given.hidden);
@@ -2077,6 +2081,7 @@ pub(crate) fn prepare_import_shared(
     let lifted = resolve_lift_edges(&graph, options);
     let options = lifted.as_ref().unwrap_or(options);
     hidden_rows::check_option_rows(&graph, options)?;
+    orientation::check(&graph, options)?;
     options.validate_grouping()?;
     arqlet_model::grouping::validate(&options.grouping_priority, &graph.memberships)?;
     // Provisional (#919): the host's order replaces the kept selection of the source (which is the engine's order).
@@ -2470,11 +2475,12 @@ fn prepare_selection(
         if !view_is_source {
             arqlet_model::validate(view)?;
         }
-        let (projected, weights) = merge_view(
+        let (mut projected, weights) = merge_view(
             view,
             arqlet_view::project_indexed(view, &index, &collapsed)?,
             options,
         );
+        orientation::turn_ports(&mut projected, options);
         let key = structure_key(options);
         let options = view_options(view, &collapsed, options, &weights);
         return Ok(PreparedImport::Projected {
@@ -2680,10 +2686,17 @@ fn lay_out_prepared(
             ));
         }
     }
+    // Provisional (#967): the layout sees the declared ports of oriented nodes turned; a plain import's graph stays the
+    // source as it is (the turn is made on a copy).
     let laid = match &prepared {
         PreparedImport::Projected {
             projected, options, ..
         } => arqlet_layout::compute_counted(projected, None, &BTreeSet::new(), options),
+        PreparedImport::Plain { graph, options, .. } if !options.node_orientation.is_empty() => {
+            let mut turned = graph.clone();
+            orientation::turn_ports(&mut turned, options);
+            arqlet_layout::compute_counted(&turned, None, &BTreeSet::new(), options)
+        }
         PreparedImport::Plain { graph, options, .. } => {
             arqlet_layout::compute_counted(graph, None, &BTreeSet::new(), options)
         }
@@ -4459,6 +4472,9 @@ pub fn configure_snapshot(
     }
     focus::refuse_pins(&options)?;
     hidden_rows::check_snapshot_rows(snapshot, &options)?;
+    if snapshot.compact_whole.is_none() && !snapshot.chunked_pending() {
+        orientation::check(snapshot.whole_graph(), &options)?;
+    }
     hidden_rows::check_view_ids(snapshot, "Pin", options.pins.keys())?;
     hidden_rows::check_view_ids(snapshot, "Order hint", options.order_hints.keys())?;
     hidden_rows::check_view_ids(snapshot, "Layer hint", options.layer_hints.keys())?;

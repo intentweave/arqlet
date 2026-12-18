@@ -1251,6 +1251,7 @@ fn lay_out_with(
         options.node_sizes.remove(id);
         options.node_rows.remove(id);
         options.node_text.remove(id);
+        options.node_orientation.remove(id);
         options.groups.remove(id);
         options.partial.remove(id);
     }
