@@ -126,7 +126,9 @@ platforms workflow or `tools/platform-parity.mjs`. Add the label when a change c
 use `release` builds; a pull request on Linux x64 alone uses `fast` builds, whose parity digests are the same
 (`ARQLET_PARITY_PROFILE=fast node tools/platform-parity.mjs --digest --node`). Add the label `node-binaries` to a pull
 request that changes the node packages, `crates/node` or the packaging tools, to run the four-platform dry run of the
-native Node packages before the merge.
+native Node packages before the merge. For now (hosted macOS runners are short, Windows jobs take the longest) a pull
+request runs only the Linux platforms of both, also with a label; macOS and Windows run on `main` after the merge and in
+the release. Run `node tools/platform-parity.mjs --node` on a Mac before a platform-sensitive pull request.
 
 Actions are pinned to a commit SHA with the version as a comment (`uses: actions/checkout@<sha> # v7.0.1`), so a moved
 tag cannot change what runs; Dependabot (`.github/dependabot.yml`) proposes updates weekly as one grouped pull request.
