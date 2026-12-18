@@ -132,6 +132,8 @@ pub struct EngineSession {
     /// Provisional (#910): the lens definitions and overview places (JSON texts) of the binary record the session was last loaded
     /// from, as `lensState` answers them; dropped by an import or a load.
     record_lens: crate::lens_state::Texts,
+    /// Provisional (#838, ADR 0045 I10): the lookup indexes the session knows (its own, and the ones `openIndex` opened).
+    lookups: crate::lookup::Lookups,
     /// Provisional (#693): whether the session's scope was opened with a choice of `liftEdges` (or `crossingEdges`) and of
     /// `levelOfDetail` (or `visibleNodeBudget`) named, `null` and `false` included, which the snapshot's options cannot say. A
     /// fresh re-import of the scope applies the default of a large scope only to what was never named.
@@ -234,6 +236,8 @@ struct Framed {
     decoded: Option<arqlet_model::binary::Decoded>,
     /// The graph file an `import` with `bytes: true` reads (ADR 0046 stage 2), already decoded.
     graph: Option<arqlet_model::Graph>,
+    /// The lookup index an `openIndex` with `bytes: true` reads (#838), already decoded.
+    index: Option<arqlet_model::lookup::LookupIndex>,
     out: Option<Vec<u8>>,
     /// Set while `export_stream` runs: an `export` with `format: "binary"` makes a writer (`writer`) instead of the file (`out`).
     stream: bool,
@@ -1365,9 +1369,26 @@ impl EngineSession {
         let imports = head["op"] == "import" && head["bytes"] == true;
         // Provisional (#913): a column batch of the build buffer is a frame beside its `append`.
         let appends = head["op"] == "build" && head["action"] == "append" && head["bytes"] == true;
-        if !bytes.is_empty() && !loads && !imports && !appends {
+        // Provisional (#838): the index file (or the record) of an `openIndex`.
+        let opens = head["op"] == "openIndex" && head["bytes"] == true;
+        if !bytes.is_empty() && !loads && !imports && !appends && !opens {
             return Err(json!({"ok": false, "error": "unexpectedBytes",
-                "reason": "only {\"op\": \"load\", \"bytes\": true}, {\"op\": \"import\", \"bytes\": true} and {\"op\": \"build\", \"action\": \"append\", \"bytes\": true} take a buffer"}));
+                "reason": "only {\"op\": \"load\", \"bytes\": true}, {\"op\": \"import\", \"bytes\": true}, {\"op\": \"openIndex\", \"bytes\": true} and {\"op\": \"build\", \"action\": \"append\", \"bytes\": true} take a buffer"}));
+        }
+        if opens {
+            if bytes.is_empty() {
+                return Err(json!({"ok": false, "error": "badBinary",
+                    "reason": "openIndex with bytes: true needs the index file or the record"}));
+            }
+            let limits = Self::decode_limits(head)?;
+            self.framed.index = Some(
+                arqlet_model::binary::decode_index(bytes, &limits)
+                    .map_err(|e| crate::binary::refusal(&e))?
+                    .ok_or_else(|| {
+                        json!({"ok": false, "error": "noIndex",
+                            "reason": "the record has no lookup index (LIDX): seal the build with `index`"})
+                    })?,
+            );
         }
         if appends {
             if bytes.is_empty() {
@@ -1425,6 +1446,7 @@ impl EngineSession {
         self.framed.active = false;
         self.framed.decoded = None;
         self.framed.graph = None;
+        self.framed.index = None;
         Ok((answer, self.framed.out.take()))
     }
 
@@ -2266,6 +2288,7 @@ impl EngineSession {
             Ok(mut answer) => {
                 self.content = Default::default();
                 self.log.clear();
+                self.lookups.drop_own();
                 // As the general `import`: the kept snapshots (#148) belong to the graph that was replaced.
                 self.kept.clear();
 
@@ -2420,6 +2443,14 @@ impl EngineSession {
             self.lens_view = None;
             self.lens_views.clear();
             self.record_lens = Default::default();
+            self.lookups.drop_own();
+        }
+        // Provisional (#838): a scope session is another graph than the index was made of.
+        if matches!(
+            v["op"].as_str(),
+            Some("openScope" | "expandScope" | "refreshScope" | "evictScope")
+        ) {
+            self.lookups.drop_own();
         }
         if !keeps_weight(v["op"].as_str(), || v["action"].as_str().map(str::to_owned))
             || self.pending.is_some()
@@ -3475,6 +3506,7 @@ impl EngineSession {
         };
         self.content = Default::default();
         self.log.clear();
+        self.lookups.drop_own();
         self.kept.clear();
         self.partial = None;
         self.add_import_counts(&mut answer);
@@ -3592,6 +3624,12 @@ impl EngineSession {
                 }
                 build.append(v, frame)
             }
+            Some("status") => {
+                let build = self.build.as_ref().ok_or("No build is open")?;
+                build.check_id(v)?;
+                Ok(build.open_answer())
+            }
+            Some("limit") => crate::build::limit_op(v),
             Some("abort") => {
                 self.build.as_ref().ok_or("No build is open")?.check_id(v)?;
                 let build = self.build.take().ok_or("No build is open")?;
@@ -3604,6 +3642,8 @@ impl EngineSession {
                 let limit = v["limit"].as_u64().ok_or("Missing limit")?;
                 usize::try_from(limit).map_err(|e| e.to_string())?;
                 let defer = self.wants_defer(v)?;
+                // Provisional (#838): the key specification of the lookup index, checked before the buffer is taken.
+                let index_spec = crate::lookup::Spec::parse(v)?;
                 let options = match v.get("options").filter(|o| !o.is_null()) {
                     Some(patch) => crate::options_from_patch(patch)?,
                     None => arqlet_model::LayoutOptions::default(),
@@ -3625,6 +3665,9 @@ impl EngineSession {
                         None,
                     )?;
                 }
+                if crate::guard::stopped() {
+                    return Ok(crate::guard::cancelled_answer());
+                }
                 let mut build = self.build.take().ok_or("No build is open")?;
                 let graph = match build.seal() {
                     Ok(graph) => graph,
@@ -3645,6 +3688,11 @@ impl EngineSession {
                     build.unseal(graph);
                     self.build = Some(build);
                     return Err(error);
+                }
+                if crate::guard::stopped() {
+                    build.unseal(graph);
+                    self.build = Some(build);
+                    return Ok(crate::guard::cancelled_answer());
                 }
                 // Past this point `import` consumes the graph; what it can still refuse is a layout that fails (not a request).
                 let request = Request::Import {
@@ -3668,6 +3716,26 @@ impl EngineSession {
                     }
                 }
                 answer["build"] = build.sealed_answer(nodes, edges);
+                // Provisional (#838, ADR 0045 I10): the lookup index of the sealed graph and payload. The seal itself has
+                // succeeded, so an index that cannot be made is said in the answer, not refused.
+                self.lookups.drop_own();
+                if let Some(spec) = index_spec {
+                    let made = match self.snapshot.as_ref() {
+                        Some(snapshot) => {
+                            spec.build(snapshot, &self.content, self.partial.is_some())
+                        }
+                        None => Err("the session holds no snapshot".to_string()),
+                    };
+                    answer["build"]["index"] = match made {
+                        Ok(index) => {
+                            let (entries, bytes) = (index.len(), index.heap_bytes());
+                            let source = spec.source().to_string();
+                            self.lookups.set_own(&source, index, self.lookup_stamp());
+                            json!({"source": source, "entries": entries, "bytes": bytes})
+                        }
+                        Err(reason) => json!({"built": false, "reason": reason}),
+                    };
+                }
                 Ok(answer)
             }
             _ => Err("build needs `action`: begin, append, seal or abort".into()),
@@ -4102,6 +4170,47 @@ impl EngineSession {
             Some(op @ ("exportRows" | "diffRows")) => self.rows_answer(op, v),
             // Provisional (#588, ADR 0045 S2): the rows of `diffRows` as the body of a `change` for this session.
             Some("rowsToChange") => self.rows_answer("rowsToChange", v),
+            // Provisional (#838, ADR 0045 I10): the lookup index, see `crate::lookup`.
+            Some("lookup") => self.lookups.lookup(v, self.lookup_stamp()),
+            Some("openIndex") => {
+                let name = v["source"]
+                    .as_str()
+                    .filter(|n| !n.is_empty())
+                    .ok_or("openIndex needs `source`: the name this index is asked under")?;
+                let index = self.framed.index.take().ok_or(
+                    "openIndex needs `bytes: true` and the index file beside the request (a framed call)",
+                )?;
+                // Provisional (#838): an opened index is charged to the session's byte cap, beside the model it holds.
+                if let Some(cap) = self.max_bytes {
+                    if !self.lookups.is_own_name(name) {
+                        let bytes = self.lookups.opened_after(name, &index);
+                        let held = self.model_total();
+                        if held + bytes > cap {
+                            return Ok(crate::cap::refusal(bytes, cap, held));
+                        }
+                    }
+                }
+                self.lookups.open(name, index)
+            }
+            Some("closeIndex") => {
+                let name = v["source"]
+                    .as_str()
+                    .ok_or("closeIndex needs `source`: the name the index was opened under")?;
+                self.lookups.close(name)
+            }
+            Some("exportIndex") => {
+                if !self.framed.active {
+                    return Err("exportIndex answers bytes: make a framed call (run_framed, lw_session_run_framed, sessionRunFramed)".into());
+                }
+                let (source, index) = self
+                    .lookups
+                    .fresh_own(self.lookup_stamp())
+                    .ok_or("the session has no lookup index of its current state: seal a build with `index`")?;
+                let (source, entries) = (source.to_string(), index.len());
+                let bytes = arqlet_model::binary::encode_index(index).map_err(|e| e.to_string())?;
+                self.framed.out = Some(bytes);
+                Ok(json!({"ok": true, "bytes": true, "source": source, "entries": entries}))
+            }
             Some("changesSince") => {
                 let since = v["sequence"].as_u64().ok_or("Missing sequence")?;
                 // Provisional (#886): `marks: true` answers what changed since, by id, instead of the groups.
@@ -4152,6 +4261,7 @@ impl EngineSession {
                 let binary = v["bytes"].as_bool() == Some(true);
                 let mut packed: Option<Value> = None;
                 let mut record_lens = crate::lens_state::Texts::default();
+                let mut record_lookup = None;
                 let mut snapshot: Snapshot = if binary {
                     let decoded = self.framed.decoded.take().ok_or(
                         "load with bytes: true needs the snapshot file beside the request (a framed call)",
@@ -4164,6 +4274,7 @@ impl EngineSession {
                         .map_err(|e| format!("badBinary: LENS: {e}"))?;
                     }
                     record_lens = (decoded.lenses, decoded.overviews);
+                    record_lookup = decoded.lookup;
                     if let Some(text) = decoded.content {
                         packed = Some(serde_json::from_slice(&text).map_err(|e| e.to_string())?);
                     }
@@ -4247,6 +4358,12 @@ impl EngineSession {
                 {
                     Some(sequence) => self.log = crate::changes::ChangeLog::starting_at(sequence),
                     None => self.log.clear(),
+                }
+                // Provisional (#838): the record's lookup index describes the state it was written at, which is this one.
+                self.lookups.drop_own();
+                if let Some(index) = record_lookup {
+                    self.lookups
+                        .set_own(crate::lookup::OWN, index, self.lookup_stamp());
                 }
                 let mut answer = self.with_stored_import(self.summary(with_scene)?);
                 if self.record_lens.0.is_some() || !self.record_lens.1.is_empty() {
@@ -4399,13 +4516,21 @@ impl EngineSession {
             + usize::try_from(self.hold_load().1).unwrap_or(usize::MAX)
     }
 
+    /// Provisional (#838): the state a lookup index describes: the change log's number and the content's revision, which every write
+    /// of the source moves.
+    fn lookup_stamp(&self) -> (u64, u64) {
+        (self.log.sequence, self.content.revision)
+    }
+
     /// Provisional (#509): the open batch's overlay, outside the kept weight of the parts (a batch write changes it, not them).
     fn lens_heap(&self) -> usize {
-        self.lens_view
-            .iter()
-            .chain(self.lens_views.values())
-            .map(crate::lens_render::LensView::heap_estimate)
-            .sum()
+        self.lookups.heap_bytes()
+            + self
+                .lens_view
+                .iter()
+                .chain(self.lens_views.values())
+                .map(crate::lens_render::LensView::heap_estimate)
+                .sum::<usize>()
     }
 
     fn batch_heap(&self) -> usize {
@@ -6773,7 +6898,12 @@ impl EngineSession {
         }
         let content = (v["content"].as_bool() == Some(true))
             .then(|| self.content_answer(true).to_string().into_bytes());
-        let lens = crate::lens_state::from_request(v)?;
+        let mut lens = crate::lens_state::from_request(v)?;
+        // Provisional (#838): the session's own lookup index, when it describes the state that is written.
+        lens.lookup = self
+            .lookups
+            .fresh_own(self.lookup_stamp())
+            .map(|(_, index)| index.clone());
         if self.framed.stream {
             return Ok(
                 match arqlet_model::binary::RecordWriter::with_lens(snapshot.clone(), content, lens)
@@ -7351,6 +7481,10 @@ fn reads_only(op: Option<&str>) -> bool {
                 | "exportRows"
                 | "diffRows"
                 | "rowsToChange"
+                | "lookup"
+                | "openIndex"
+                | "closeIndex"
+                | "exportIndex"
                 | "memory"
                 | "hold"
                 | "holdBudget"

@@ -105,10 +105,15 @@ pub fn enters(a: &Point, b: &Point, r: &Rect) -> bool {
 /// entering an obstacle. The ends stay; every kept point is a point of the route, and the next one is always accepted, so
 /// a route that is clear stays clear. The result is a polyline whose segments may run at any angle.
 pub fn pull_taut(points: &[Point], obstacles: &[Rect]) -> Vec<Point> {
+    pull_taut_by(points, |a, b| !obstacles.iter().any(|r| enters(a, b, r)))
+}
+
+/// `pull_taut` with the test of a direct segment given: `clear(a, b)` is true when the segment enters no obstacle. A caller
+/// that finds the obstacles near a segment (a grid) does not test all of them.
+pub fn pull_taut_by(points: &[Point], clear: impl Fn(&Point, &Point) -> bool) -> Vec<Point> {
     if points.len() < 3 {
         return points.to_vec();
     }
-    let clear = |a: &Point, b: &Point| !obstacles.iter().any(|r| enters(a, b, r));
     let mut out = vec![points[0].clone()];
     let mut at = 0;
     while at < points.len() - 1 {

@@ -11,6 +11,8 @@ pub struct LensSections {
     pub lenses: Option<Vec<u8>>,
     /// `OVWP`: the places of each lens's overview.
     pub overviews: OverviewSet,
+    /// Provisional (#838): `LIDX`, the lookup index (not lens state; it travels with these optional sections).
+    pub lookup: Option<std::sync::Arc<LookupIndex>>,
 }
 
 /// The places of one lens's overview as a host has them: the columns of an `overview` answer.

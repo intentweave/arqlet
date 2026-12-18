@@ -212,7 +212,7 @@ const RECOVERY_ATTEMPTS = 3;
 const NO_VIEW = /^The session has no view yet/;
 const isUnknown = answer => answer?.ok === false && answer.error === UNKNOWN_SESSION;
 // Requests that never change the session; and reads that change it only when they made a pending layout (`laidOut`).
-const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content', 'exportRows', 'diffRows', 'rowsToChange', 'hold', 'holdBudget']);
+const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content', 'exportRows', 'diffRows', 'rowsToChange', 'hold', 'holdBudget', 'lookup', 'openIndex', 'closeIndex', 'exportIndex']);
 const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', 'details', 'find', 'peek', 'digest',
   'compactBookmark', 'readBookmark', 'query']);
 // Requests that change the source graph itself (a lean checkpoint then needs the new graph, see `checkpoint`).
@@ -583,7 +583,7 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     const seen = rec.epoch;
     const handle = await opened;
     const started = performance.now();
-    const framed = bytes !== undefined || request.format === 'binary';
+    const framed = bytes !== undefined || request.format === 'binary' || request.op === 'exportIndex';
     let file;
     const send = async (h, init) => {
       if (!framed) return h.run(request, init);
@@ -662,7 +662,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
   let buildId = null;
   const buildRun = (action, init = {}, after = answer => answer, bytes) => enqueue(async () => {
     if (!resident) return {ok: false, error: 'build needs a resident session'};
-    const answer = await call({...(action !== 'begin' && buildId !== null ? {buildId} : {}), ...init, op: 'build', action}, bytes === undefined ? undefined : {bytes});
+    // Provisional (#838): `signal` (an AbortSignal) of an `append` is not part of the request; see `build.append` in session.d.ts.
+    const {signal, ...rest} = init;
+    const answer = await call({...(action !== 'begin' && buildId !== null ? {buildId} : {}), ...rest, op: 'build', action},
+      bytes === undefined && signal === undefined ? undefined : {...(bytes === undefined ? {} : {bytes}), ...(signal ? {signal} : {})});
     if (!answer.ok) return answer;
     if (action === 'begin') buildId = answer.build?.buildId ?? null;
     else if (action === 'abort' || action === 'seal') buildId = null;
@@ -1245,6 +1248,10 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
           : buildRun('append', {...batch, columns});
       },
       abort: () => buildRun('abort'),
+      // Provisional (#838): the counters of the open build, and the cap on all open builds of the process (`processBytes`: a number sets
+      // it, null removes it, none reads it).
+      status: () => buildRun('status'),
+      limit: (init = {}) => buildRun('limit', init),
       // The session is a new view only once the seal has succeeded: a refused seal leaves the buffer, the view and the changes
       // under way as they were.
       // The new view starts after the seal's own step: bumped inside it, the step would answer itself as stale.
@@ -1295,6 +1302,24 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     async holdBudget({count, bytes} = {}) {
       if (!resident) return {ok: false, error: 'holdBudget needs a resident session'};
       return call({op: 'holdBudget', count, ...(bytes === undefined ? {} : {bytes})});
+    },
+    /** Provisional (#838, ADR 0045 I10, read only): see `session.d.ts`. */
+    async lookup(init) {
+      if (!resident) return {ok: false, error: 'lookup needs a resident session'};
+      return call({...init, op: 'lookup'});
+    },
+    async openIndex(file, init) {
+      if (!resident) return {ok: false, error: 'openIndex needs a resident session'};
+      return call({...init, op: 'openIndex', bytes: true}, {bytes: file});
+    },
+    async closeIndex(source) {
+      if (!resident) return {ok: false, error: 'closeIndex needs a resident session'};
+      return call({op: 'closeIndex', source});
+    },
+    async exportIndex() {
+      if (!resident) return {ok: false, error: 'exportIndex needs a resident session'};
+      await queue;
+      return engineRun({op: 'exportIndex'});
     },
 
     /** Provisional (ADR 0023, R2, read only): the whole content and the log's sequence, for a replica that resyncs. */

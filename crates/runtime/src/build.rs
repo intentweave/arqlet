@@ -22,13 +22,60 @@
 //!   the payload) or for the graph (a dangling end, a duplicate id, a cycle of parents, the session's cap) leaves the buffer open and the
 //!   last revision as it was; only `abort` clears it. What can still refuse after the buffer is handed to `import` is a failing layout.
 //! - `abort`: drops the buffer.
+//! - `status` (#838, ADR 0045 I12): the counters of the open build (`next`, `nodes`, `edges`, `bytes`, `cap`), as every answer of an `append`
+//!   carries them; the same request gives the same answer (no clock, no thread). No callback crosses the boundary.
+//! - `limit {processBytes?}` (#838, ADR 0045 I5, S4): the process-wide cap on the open builds together (the sum of their `bytes`, the
+//!   portable model): a number sets it, `null` removes it, no field reads it. An `append` that would take the sum over it is refused with
+//!   `tooLarge`, `scope: "process"`, `cap`, `held` (what all open builds hold now), `wanted` and `bytes`, and the build is unchanged. A build
+//!   gives its bytes back when it is sealed, aborted or its session is dropped. Without a cap nothing is refused here.
+//! - Cancel (#838, I12): `append` and `seal` look at the cancel flag of the call (`crate::guard`; the Node adapter's `CancelToken`) before
+//!   anything is changed and answer `cancelled` (`guard::cancelled_answer`), the buffer as it was: the same batch can be sent again, the
+//!   seal asked again. In WASM nothing sets the flag during a call (one call runs to its end), so there a host cancels between calls.
 //!
 //! Not built: the chunked node and edge lists (the buffer is plain vectors and `seal` moves them into one graph, so its peak is
-//! the buffer plus what `import` makes of it), the process-wide cap, canonical encoding of the buffer, progress and cancel,
-//! memberships and buses (ports and edge ports are rows of a batch, #913), unresolved edges kept in the revision, and the lookup index.
+//! the buffer plus what `import` makes of it), canonical encoding of the buffer, a deadline, memberships and buses (ports and edge ports are rows of a batch, #913), and unresolved edges kept in the revision (the lookup index is `crate::lookup`, #838).
 use crate::scope::evict::{edge_bytes, node_bytes, text_len};
 use arqlet_model::{Edge, EdgePorts, Graph, GraphColumns, Node, Port};
 use serde_json::{json, Map, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// What all open builds of the process hold together (the portable model), and the cap on it (0: none).
+static PROCESS_BYTES: AtomicU64 = AtomicU64::new(0);
+static PROCESS_CAP: AtomicU64 = AtomicU64::new(0);
+
+/// Provisional (#838): sets or removes the cap on the open builds of this process together (see `build` `limit`).
+pub fn set_process_cap(cap: Option<u64>) {
+    PROCESS_CAP.store(cap.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// Provisional (#838): the cap on the open builds together and what they hold now.
+pub fn process_state() -> (Option<u64>, u64) {
+    let cap = PROCESS_CAP.load(Ordering::Relaxed);
+    (
+        (cap != 0).then_some(cap),
+        PROCESS_BYTES.load(Ordering::Relaxed),
+    )
+}
+
+fn process_refusal(cap: u64, held: u64, wanted: u64) -> Value {
+    json!({"ok": false, "error": "tooLarge", "scope": "process", "cap": cap,
+        "held": held, "wanted": wanted, "bytes": held + wanted})
+}
+
+/// `build` `limit {processBytes?}`.
+pub(crate) fn limit_op(v: &Value) -> Result<Value, String> {
+    match v.get("processBytes") {
+        None => {}
+        Some(Value::Null) => set_process_cap(None),
+        Some(n) => set_process_cap(Some(
+            n.as_u64()
+                .filter(|n| *n >= 1)
+                .ok_or("processBytes must be a whole number of at least 1, or null")?,
+        )),
+    }
+    let (cap, held) = process_state();
+    Ok(json!({"ok": true, "build": {"processBytes": cap, "held": held}}))
+}
 
 /// The index entry the portable model counts per node and edge (`crate::cap`).
 const INDEX: u64 = 32;
@@ -50,6 +97,13 @@ pub(crate) struct Build {
     batches: Vec<(u64, u64, u64)>,
 }
 
+impl Drop for Build {
+    /// The bytes of an aborted, sealed or dropped build leave the process total.
+    fn drop(&mut self) {
+        PROCESS_BYTES.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
 impl Build {
     pub(crate) fn begin(v: &Value, id: u64) -> Result<Build, String> {
         let cap = match v.get("budget").filter(|b| !b.is_null()) {
@@ -61,11 +115,10 @@ impl Build {
                     .ok_or("budget must be {bytes: n} with n a whole number of at least 1")?,
             ),
         };
-        Ok(Build {
-            id,
-            cap,
-            ..Default::default()
-        })
+        let mut build = Build::default();
+        build.id = id;
+        build.cap = cap;
+        Ok(build)
     }
 
     pub(crate) fn open_answer(&self) -> Value {
@@ -119,11 +172,21 @@ impl Build {
                 ));
             }
         }
+        let wanted = (nodes + edges) * INDEX + text;
+        let (cap, held) = process_state();
+        if let (Some(cap), true) = (cap, seq == Some(self.batches.len() as u64)) {
+            if held + wanted > cap {
+                return Ok(Some(process_refusal(cap, held, wanted)));
+            }
+        }
         Ok(None)
     }
 
     /// One batch. `framed` is the columns of a binary frame (`bytes: true`) already decoded.
     pub(crate) fn append(&mut self, v: &Value, framed: Option<Graph>) -> Result<Value, String> {
+        if crate::guard::stopped() {
+            return Ok(crate::guard::cancelled_answer());
+        }
         let seq = v.get("seq").and_then(Value::as_u64).ok_or(
             "append needs `seq`, the number of the batch (a whole number from 0, without gaps)",
         )?;
@@ -217,6 +280,16 @@ impl Build {
                 json!({"ok": false, "error": "tooLarge", "scope": "build", "cap": cap,
                 "held": self.bytes, "wanted": wanted, "bytes": self.bytes + wanted}),
             );
+        }
+        if crate::guard::stopped() {
+            return Ok(crate::guard::cancelled_answer());
+        }
+        let cap = PROCESS_CAP.load(Ordering::Relaxed);
+        let taken = PROCESS_BYTES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+            (cap == 0 || held + wanted <= cap).then_some(held + wanted)
+        });
+        if let Err(held) = taken {
+            return Ok(process_refusal(cap, held, wanted));
         }
         self.bytes += wanted;
         self.batches.push(counts);

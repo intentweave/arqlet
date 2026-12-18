@@ -78,6 +78,7 @@ pub(crate) fn from_request(v: &Value) -> Result<arqlet_model::binary::LensSectio
     Ok(arqlet_model::binary::LensSections {
         lenses,
         overviews: OverviewSet::from_places(&overviews)?,
+        lookup: None,
     })
 }
 

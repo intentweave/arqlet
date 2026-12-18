@@ -259,6 +259,25 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(got,want)
         self.assertEqual(self.session({"session":key,"close":True})[0],200)
         self.assertEqual(self.session({"session":whole_key,"close":True})[0],200)
+    def test_a_backend_build_reports_progress_and_answers_to_the_process_cap(self):
+        # Provisional (#838): `status` is the counters of the open build; `limit` sets the cap on all open builds of the backend process,
+        # and a batch over it is refused 400 `tooLarge` with `scope: "process"`, the build unchanged.
+        nodes=[{"id":f"n{i}","kind":"fn","label":f"node {i}","parentId":None} for i in range(50)]
+        status,opened=self.session({"session":"open"});key=opened["session"]
+        run=lambda request:self.session({"session":key,"request":request})
+        try:
+            bid=run({"op":"build","action":"begin"})[1]["build"]["buildId"]
+            self.assertEqual(run({"op":"build","action":"limit","processBytes":1000})[1]["build"],{"processBytes":1000,"held":0})
+            status,refused=run({"op":"build","buildId":bid,"action":"append","seq":0,"nodes":nodes})
+            self.assertEqual((status,refused["error"],refused["scope"],refused["cap"],refused["held"]),(400,"tooLarge","process",1000,0))
+            self.assertEqual(run({"op":"build","buildId":bid,"action":"status"})[1]["build"]["next"],0)
+            self.assertEqual(run({"op":"build","action":"limit","processBytes":None})[1]["build"]["processBytes"],None)
+            self.assertEqual(run({"op":"build","buildId":bid,"action":"append","seq":0,"nodes":nodes})[0],200)
+            status,state=run({"op":"build","buildId":bid,"action":"status"})
+            self.assertEqual((status,state["build"]["next"],state["build"]["nodes"]),(200,1,50))
+        finally:
+            run({"op":"build","action":"limit","processBytes":None})
+            self.assertEqual(self.session({"session":key,"close":True})[0],200)
     def test_a_backend_session_takes_a_byte_cap_and_refuses_with_too_large(self):
         # Provisional (#590): `maxBytes` on open (and `sessionLimit` in band); a refusal answers 400 with `tooLarge` and changes nothing.
         graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())

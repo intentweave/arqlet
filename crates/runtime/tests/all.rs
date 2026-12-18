@@ -42,6 +42,8 @@ mod columnar_payload_bench;
 mod deep_tree;
 #[path = "import_order.rs"]
 mod import_order;
+#[path = "open_container.rs"]
+mod open_container;
 #[path = "port_forwards.rs"]
 mod port_forwards;
 #[path = "record_stream.rs"]
@@ -163,6 +165,8 @@ mod lanes;
 mod layer_hints;
 #[path = "layered_construction.rs"]
 mod layered_construction;
+#[path = "layered_reveal.rs"]
+mod layered_reveal;
 #[path = "lens_bus.rs"]
 mod lens_bus;
 #[path = "lens_carry.rs"]
@@ -197,6 +201,8 @@ mod local_patch;
 mod local_patch_plain;
 #[path = "local_toggle.rs"]
 mod local_toggle;
+#[path = "lookup_index.rs"]
+mod lookup_index;
 #[path = "membership_hulls.rs"]
 mod membership_hulls;
 #[path = "memberships.rs"]
@@ -343,6 +349,8 @@ mod reference_corpus;
 mod region_child_ports;
 #[path = "region_ports.rs"]
 mod region_ports;
+#[path = "reload_threshold_bench.rs"]
+mod reload_threshold_bench;
 #[path = "reproduce.rs"]
 mod reproduce;
 #[path = "route_crossings.rs"]
