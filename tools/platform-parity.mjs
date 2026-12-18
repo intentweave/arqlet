@@ -3079,5 +3079,57 @@ let lensStateDiffer = 0;
   if (verdict) { lensStateDiffer++; console.error(`lens state in a record:${verdict}`); }
   console.log(`${verdict ? 'DIFFERENT' : 'same     '} lens state in a binary record`);
 }
+// A checkpoint of an open build and its resume (#838, ADR 0045 I7, provisional): the checkpoint file is the same bytes in WASM and, with
+// --node, in the native Node module (the native `layout-command` has no framed mode); the build checkpointed after one batch and resumed in
+// a session of the other engine seals to the straight build's answer, export and rows.
+let checkpointDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const size = 7;
+  const batches = [];
+  for (let at = 0; at < Math.max(base.nodes.length, base.edges.length); at += size) {
+    batches.push({nodes: base.nodes.slice(at, at + size), edges: base.edges.slice(at, at + size), payload: {nodes: {[base.nodes[at]?.id ?? 'none']: {at}}}});
+  }
+  const split = Math.floor(batches.length / 2);
+  const appendTo = (session, from, to) => async () => {
+    for (let seq = from; seq < to; seq++) await session.run({op: 'build', action: 'append', buildId: 1, seq: seq - from, ...batches[seq]});
+  };
+  const finish = async session => {
+    // (Without the build's own counters: the batches taken and the bytes counted are those of this session's build.)
+    const {build: _counters, ...sealed} = await session.run({op: 'build', action: 'seal', buildId: 1, limit: 400, scene: false});
+    const exported = await session.run({op: 'export'});
+    const content = await session.run({op: 'content'});
+    const file = await session.framed({op: 'export', format: 'binary', content: true});
+    return JSON.stringify([sealed, exported, content]) + Buffer.from(file.bytes).toString('base64');
+  };
+  const wasmOpen = () => { const s = run.openSession(); return {run: async r => s.run(r), framed: async (r, b) => s.runFramed(r, b), close: async () => s.close()}; };
+  const engines = [['WASM', wasmOpen], ...(node ? [['native Node module', async () => node.openSession()]] : [])];
+  let verdict = '';
+  const straightOf = async open => { const s = await open(); await s.run({op: 'build', action: 'begin'}); await appendTo(s, 0, batches.length)(); const out = await finish(s); await s.close(); return out; };
+  const reference = await straightOf(wasmOpen);
+  const files = [];
+  for (const [name, open] of engines) {
+    if (await straightOf(open) !== reference) verdict += ` (${name}: the straight build differs from WASM)`;
+    const writer = await open();
+    await writer.run({op: 'build', action: 'begin'});
+    await appendTo(writer, 0, split)();
+    const written = await writer.framed({op: 'build', action: 'checkpoint', buildId: 1, meta: 'position'});
+    files.push(Buffer.from(written.bytes ?? []));
+    if (!written.answer.ok || !written.bytes) verdict += ` (${name}: no checkpoint file)`;
+    await writer.close();
+  }
+  if (files.some(f => !f.equals(files[0]))) verdict += ' (the checkpoint files differ between the engines)';
+  // Resume the first engine's file in every engine.
+  for (const [name, open] of engines) {
+    const reader = await open();
+    const resumed = await reader.framed({op: 'build', action: 'resume', bytes: true}, files[0]);
+    if (!resumed.answer.ok || resumed.answer.build?.meta !== 'position') verdict += ` (${name}: the resume was refused)`;
+    await appendTo(reader, split, batches.length)();
+    if (await finish(reader) !== reference) verdict += ` (${name}: the resumed build does not seal to the straight build)`;
+    await reader.close();
+  }
+  if (verdict) { checkpointDiffer++; console.error(`build checkpoint:${verdict}`); }
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} build checkpoint and resume (${batches.length} batches, split after ${split})${digest ? `  ${createHash('sha256').update(files[0]).digest('hex').slice(0, 16)}` : ''}`);
+}
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer ? 1 : 0);
