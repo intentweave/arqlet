@@ -32,8 +32,10 @@
 //!   anything is changed and answer `cancelled` (`guard::cancelled_answer`), the buffer as it was: the same batch can be sent again, the
 //!   seal asked again. In WASM nothing sets the flag during a call (one call runs to its end), so there a host cancels between calls.
 //!
-//! Not built: the chunked node and edge lists (the buffer is plain vectors and `seal` moves them into one graph, so its peak is
-//! the buffer plus what `import` makes of it), canonical encoding of the buffer, a deadline, memberships and buses (ports and edge ports are rows of a batch, #913), and unresolved edges kept in the revision (the lookup index is `crate::lookup`, #838).
+//! - `seal` with `graphForm: "compact"` (#971): for a deferred, bounded seal of a plain buffer without `options` the buffer is read into the
+//!   compact columns without the flat graph (`import_stream::defer_seal_streamed`); anything else takes the flat way above.
+//!
+//! Not built: canonical encoding of the buffer, a deadline, memberships and buses (ports and edge ports are rows of a batch, #913), and unresolved edges kept in the revision (the lookup index is `crate::lookup`, #838).
 use crate::scope::evict::{edge_bytes, node_bytes, text_len};
 use arqlet_model::chunked::{ChunkedVec, EDGE_CHUNK, NODE_CHUNK};
 use arqlet_model::{Edge, EdgePorts, Graph, GraphColumns, Node, NodeShape, Port};
@@ -305,6 +307,25 @@ impl Build {
             merge(&mut self.payload_edges, id, row);
         }
         Ok(self.open_answer())
+    }
+
+    /// Provisional (#971): the seal read straight into the compact columns (`import_stream::defer_seal_streamed`), for a seal that
+    /// asks for them; `None` when the flat path has to decide (the buffer has ports, or the streamed reading cannot prove its
+    /// answer equal), and then the buffer is as it was. On success the entities are gone from the buffer: the columns hold them.
+    pub(crate) fn seal_streamed(
+        &mut self,
+        limit: usize,
+    ) -> Option<(
+        arqlet_model::Snapshot,
+        crate::deferred::Initial,
+        (usize, usize, usize),
+    )> {
+        if !self.ports.is_empty() || !self.edge_ports.is_empty() {
+            return None;
+        }
+        let done =
+            crate::import_stream::defer_seal_streamed(&mut self.nodes, &mut self.edges, limit)?;
+        Some(done)
     }
 
     /// The graph the buffer holds, sorted by id and checked as `import` checks it. The buffer's lists are moved out (an `Err`

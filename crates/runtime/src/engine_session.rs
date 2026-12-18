@@ -3847,46 +3847,62 @@ impl EngineSession {
                 if crate::guard::stopped() {
                     return Ok(crate::guard::cancelled_answer());
                 }
+                // Provisional (#971): `graphForm: "compact"` on a deferred seal of a structure-only session reads the buffer straight
+                // into the compact columns, with no flat graph (`import_stream`); what it cannot prove equal goes the flat way below.
+                let form = match crate::graph_form::GraphForm::of_request(v)? {
+                    Some(form) => form,
+                    None => crate::graph_form::GraphForm::run_default(),
+                };
                 let mut build = self.build.take().ok_or("No build is open")?;
-                let graph = match build.seal() {
-                    Ok(graph) => graph,
-                    Err(error) => {
+                let streamed = if defer
+                    && form == crate::graph_form::GraphForm::Compact
+                    && self.max_bytes.is_none()
+                    && v.get("options").is_none_or(Value::is_null)
+                {
+                    build.seal_streamed(limit as usize)
+                } else {
+                    None
+                };
+                let (mut answer, nodes, edges) = if let Some((snapshot, initial, whole)) = streamed {
+                    self.release_structure();
+                    let answer = self.hold_streamed_import(snapshot, initial, whole, with_scene);
+                    (answer, whole.1, whole.2)
+                } else {
+                    let graph = match build.seal() {
+                        Ok(graph) => graph,
+                        Err(error) => {
+                            self.build = Some(build);
+                            return Err(error);
+                        }
+                    };
+                    let (nodes, edges) = (graph.nodes.len(), graph.edges.len());
+                    if self.import_over_cap(&graph).is_some() {
+                        build.unseal(graph);
+                        self.build = Some(build);
+                        return Err("tooLarge".into());
+                    }
+                    if let Err(error) =
+                        crate::check_import_order(&graph, limit as usize, &options, &options)
+                    {
+                        build.unseal(graph);
                         self.build = Some(build);
                         return Err(error);
                     }
+                    if crate::guard::stopped() {
+                        build.unseal(graph);
+                        self.build = Some(build);
+                        return Ok(crate::guard::cancelled_answer());
+                    }
+                    // Past this point `import` consumes the graph; what it can still refuse is a layout that fails (not a request).
+                    let request = Request::Import {
+                        graph: Box::new(graph),
+                        limit,
+                        options: v.get("options").cloned(),
+                    };
+                    self.release_structure();
+                    let answer = self.import_request(request, defer, None, with_scene, form)?;
+                    (answer, nodes, edges)
                 };
-                let (nodes, edges) = (graph.nodes.len(), graph.edges.len());
-                if self.import_over_cap(&graph).is_some() {
-                    build.unseal(graph);
-                    self.build = Some(build);
-                    return Err("tooLarge".into());
-                }
-                if let Err(error) =
-                    crate::check_import_order(&graph, limit as usize, &options, &options)
-                {
-                    build.unseal(graph);
-                    self.build = Some(build);
-                    return Err(error);
-                }
-                if crate::guard::stopped() {
-                    build.unseal(graph);
-                    self.build = Some(build);
-                    return Ok(crate::guard::cancelled_answer());
-                }
-                // Past this point `import` consumes the graph; what it can still refuse is a layout that fails (not a request).
-                let request = Request::Import {
-                    graph: Box::new(graph),
-                    limit,
-                    options: v.get("options").cloned(),
-                };
-                self.release_structure();
-                let mut answer = self.import_request(
-                    request,
-                    defer,
-                    None,
-                    with_scene,
-                    crate::graph_form::GraphForm::run_default(),
-                )?;
                 if let Some(payload) = build.payload() {
                     let request = json!({"op": "payload", "set": payload});
                     let (_, log) = self.payload_apply(&request)?;

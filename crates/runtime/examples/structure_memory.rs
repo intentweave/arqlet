@@ -950,9 +950,16 @@ fn build_requests(file: &str, out: &str, batch: usize) {
                 seq += 1;
             }
         }
-        line(
-            json!({"op": "build", "action": "seal", "buildId": 1, "limit": 1000, "layout": "defer", "scene": false}),
-        );
+        let mut seal = json!({"op": "build", "action": "seal", "buildId": 1, "limit": 1000, "layout": "defer", "scene": false});
+        // #971: `SEAL_FORM=compact` seals into the compact columns (the streamed seal); `SEAL_FLAT_PATH=1` adds `"options": {}`, which
+        // the streamed seal does not take, so the same seal goes the flat way (the flat graph, then the compact base).
+        if let Ok(form) = std::env::var("SEAL_FORM") {
+            seal["graphForm"] = json!(form);
+        }
+        if std::env::var_os("SEAL_FLAT_PATH").is_some() {
+            seal["options"] = json!({});
+        }
+        line(seal);
     }
     std::fs::write(out, text).unwrap();
 }
