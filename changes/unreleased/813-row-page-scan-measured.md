@@ -1,1 +1,0 @@
-- **Row export: the cost of a page measured at 500 thousand elements** (#813; no engine change). `exportRows` pages (limit 1000) take a median 6.8 ms and `diffRows` against the whole export 0.77 s on a loaded Apple M3, release build, so the per-page scan needs no index on this evidence. Driver `benchmarks/row_page_scan.py`; record `benchmarks/results/row-page-scan-20261217.md`.

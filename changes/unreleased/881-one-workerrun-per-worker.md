@@ -1,1 +1,0 @@
-- **A second `workerRun` on one worker is refused** (#881). One `workerRun` serves any number of sessions and overview sessions, whose requests run in the order sent; `workerRun` and `workerRefineRun` on a worker that already has a wrapper now throw instead of mixing request ids. Rule in the typings and the integration guide.

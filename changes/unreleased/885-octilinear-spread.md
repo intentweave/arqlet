@@ -1,1 +1,0 @@
-- **Octilinear star: the spread of a node (its distance sum) is computed once** (#885; pure speedup, answers byte-identical). Choosing the middle of a group compared the spread of nodes, a search over string maps per comparison; it is now one search over indices per node, memoized.
