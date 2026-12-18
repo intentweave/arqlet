@@ -3353,6 +3353,17 @@ pub struct LayoutOptions {
     /// and a circle get none (a routing issue says so for the last two). Omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_text: BTreeMap<String, LabelSpec>,
+    /// Provisional (#967): a rotation and a mirror per node (a block of a block diagram). The sides of the node's declared
+    /// ports are given in the block's own frame and turned by it in the view; the box of a block turned by 90 or 270 swaps
+    /// width and height (`orientationBackEdges` adds the ranking rule). A node the graph lacks, a rotation other than
+    /// 0, 90, 180 or 270, and a view that cannot follow (circles, buses, forwarded ports, rotated rows) are refused by name.
+    /// Omitted when empty, so default output does not change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub node_orientation: BTreeMap<String, NodeOrientation>,
+    /// Provisional (#967, off): with `nodeOrientation`, an edge into a declared port on the trailing side of the flow (or out of
+    /// one on the leading side) is ranked as a back edge. Without it only the port sides and the box turn. Omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub orientation_back_edges: bool,
     /// Extra room, in layout units, for an edge that leaves a node and returns to it. Zero keeps the standard loop.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub self_loop_clearance: f64,
@@ -4353,6 +4364,8 @@ impl Default for LayoutOptions {
             label_positions: BTreeMap::new(),
             node_rows: BTreeMap::new(),
             node_text: BTreeMap::new(),
+            node_orientation: BTreeMap::new(),
+            orientation_back_edges: false,
             min_port_spacing: 0.,
             self_loop_clearance: 0.,
             row_port_order: RowPortOrder::Peer,
@@ -4989,6 +5002,72 @@ pub fn container_extent(sizing: Option<&ContainerSizing>, content: NodeSize) -> 
         NodeSize { width, height },
         width_conflict || height_conflict,
     )
+}
+
+/// Provisional (#967): the orientation of a block. The mirror (left to right, before the rotation) is applied first, then the
+/// rotation clockwise by `rotate` degrees.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeOrientation {
+    /// 0, 90, 180 or 270 degrees clockwise.
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub rotate: u16,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mirror: bool,
+}
+
+fn is_zero_u16(value: &u16) -> bool {
+    *value == 0
+}
+
+impl NodeOrientation {
+    /// Whether the rotation is one of 0, 90, 180, 270.
+    pub fn valid(&self) -> bool {
+        self.rotate % 90 == 0 && self.rotate < 360
+    }
+
+    /// The side and offset (fraction along the side, from the top or the left) in the scene of a port at `side` and `offset`
+    /// of the block's own frame: mirrored (x to 1 - x), then turned clockwise.
+    pub fn turn(&self, side: PortSide, offset: f64) -> (PortSide, f64) {
+        let (mut x, mut y) = match side {
+            PortSide::Left => (0., offset),
+            PortSide::Right => (1., offset),
+            PortSide::Top => (offset, 0.),
+            PortSide::Bottom => (offset, 1.),
+        };
+        if self.mirror {
+            x = 1. - x;
+        }
+        for _ in 0..(self.rotate / 90) {
+            (x, y) = (1. - y, x);
+        }
+        let mut turned = side;
+        if self.mirror {
+            turned = match turned {
+                PortSide::Left => PortSide::Right,
+                PortSide::Right => PortSide::Left,
+                other => other,
+            };
+        }
+        for _ in 0..(self.rotate / 90) {
+            turned = match turned {
+                PortSide::Top => PortSide::Right,
+                PortSide::Right => PortSide::Bottom,
+                PortSide::Bottom => PortSide::Left,
+                PortSide::Left => PortSide::Top,
+            };
+        }
+        match turned {
+            PortSide::Left | PortSide::Right => (turned, y),
+            PortSide::Top | PortSide::Bottom => (turned, x),
+        }
+    }
+
+    /// Whether the box swaps width and height.
+    pub fn swaps(&self) -> bool {
+        self.rotate == 90 || self.rotate == 270
+    }
 }
 
 /// Measured text rectangle. Hosts may supply exact font measurements.
@@ -7204,6 +7283,55 @@ mod container_direction_tests {
     }
 
     /// The reversed orientations mirror the forward ones on their own axis.
+    /// #967: `NodeOrientation::turn` on all four sides and offsets for the eight orientations, against the point turned in the
+    /// unit square (mirror x to 1 - x, then a quarter turn clockwise maps (x, y) to (1 - y, x)).
+    #[test]
+    fn orientation_turns_every_side_and_offset_like_a_point_in_the_unit_square() {
+        let at = |side: PortSide, o: f64| match side {
+            PortSide::Left => (0., o),
+            PortSide::Right => (1., o),
+            PortSide::Top => (o, 0.),
+            PortSide::Bottom => (o, 1.),
+        };
+        let sides = [
+            PortSide::Left,
+            PortSide::Right,
+            PortSide::Top,
+            PortSide::Bottom,
+        ];
+        for rotate in [0u16, 90, 180, 270] {
+            for mirror in [false, true] {
+                let orientation = NodeOrientation { rotate, mirror };
+                for side in sides {
+                    for offset in [0., 0.25, 0.5, 1.] {
+                        let (mut x, mut y) = at(side, offset);
+                        if mirror {
+                            x = 1. - x;
+                        }
+                        for _ in 0..rotate / 90 {
+                            (x, y) = (1. - y, x);
+                        }
+                        let (turned, o) = orientation.turn(side, offset);
+                        // The turned port is on the side it names, at the point the square turned it to.
+                        let (tx, ty) = at(turned, o);
+                        assert!(
+                            (tx - x).abs() < 1e-12 && (ty - y).abs() < 1e-12,
+                            "{orientation:?} {side:?} {offset}: {turned:?} {o}"
+                        );
+                    }
+                }
+            }
+        }
+        // Mirror leaves top and bottom ports on their side and flips their offset; two turns of 180 are the identity.
+        let m = NodeOrientation {
+            rotate: 0,
+            mirror: true,
+        };
+        assert_eq!(m.turn(PortSide::Top, 0.25), (PortSide::Top, 0.75));
+        assert_eq!(m.turn(PortSide::Bottom, 0.25), (PortSide::Bottom, 0.75));
+        assert_eq!(m.turn(PortSide::Left, 0.25), (PortSide::Right, 0.25));
+    }
+
     #[test]
     fn reversed_orientations_are_the_mirror_of_the_forward_ones() {
         assert!(Orientation::Rl.reversed() && !Orientation::Rl.vertical());

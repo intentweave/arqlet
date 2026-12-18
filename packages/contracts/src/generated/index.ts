@@ -74,6 +74,7 @@ export * from './Node';
 export * from './NodeChange';
 export * from './NodeDetails';
 export * from './NodeGrouping';
+export * from './NodeOrientation';
 export * from './NodeShape';
 export * from './NodeSize';
 export * from './Objective';
