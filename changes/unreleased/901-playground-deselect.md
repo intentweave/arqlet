@@ -1,1 +1,0 @@
-- **Playground: a click on the empty background or Escape clears the selection.** The single selection, the multi-selection and the selected route are cleared together, so the dimmed routes are drawn normally again (the layout view, also from afar; the cluster overview clears its selected cluster with Escape). A pan that ends over the background keeps the selection.
