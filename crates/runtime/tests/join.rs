@@ -627,3 +627,37 @@ fn an_index_opens_from_base64_json_with_the_same_limits_as_the_bytes() {
         capped.run_value(&json!({"op": "openIndex", "source": "b", "data": base64(&w.file_b)}));
     assert_eq!(refused["error"], "tooLarge", "{refused}");
 }
+
+/// The hub key: as many nodes labelled `x` as entries named `x`. Collecting, sorting and counting the postings once per reference
+/// is n squared work (about 2.5e9 sorted entries here); the join must answer from the bound of the posting range, once per text.
+#[test]
+fn a_hub_key_is_dropped_from_the_bound_and_each_distinct_text_is_resolved_once() {
+    let n = 50_000;
+    let row = |i: usize, tag: &str, x: bool| Row {
+        id: format!("{tag}-{i:06}"),
+        kind: "svc",
+        label: if x { "x".into() } else { format!("l{i}") },
+        name: (!x).then(|| "x".to_string()),
+        qualified: None,
+        uses: None,
+    };
+    let refs: Vec<Row> = (0..n).map(|i| row(i, "r", true)).collect();
+    let hub: Vec<Row> = (0..n).map(|i| row(i, "t", false)).collect();
+    let file = index_file(&mut sealed(&hub, "t"));
+    let mut s = host(&refs, &[("t", &file)]);
+    let started = std::time::Instant::now();
+    let answer = ok(s.run_value(&json!({"op": "join", "reference": "label", "by": ["name"]})));
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    assert_eq!(answer["references"], n);
+    assert_eq!(answer["droppedKeys"], 1);
+    assert_eq!(answer["droppedPairs"], n as u64 * n as u64);
+    assert!(answer["edges"].as_array().unwrap().is_empty());
+    // The work budget refuses a join that would read more references than it allows, naming the limit.
+    let refused =
+        s.run_value(&json!({"op": "join", "reference": "label", "by": ["name"], "maxWork": 1000}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(
+        (&refused["error"], &refused["limit"], &refused["maxWork"]),
+        (&json!("overBudget"), &json!("maxWork"), &json!(1000))
+    );
+}

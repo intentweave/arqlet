@@ -6,14 +6,18 @@
 //! graph changes and no edge is added to one.
 //!
 //! The answer is deterministic: nodes in the order of their ids (bytes), the references of a node in the order of its value (a
-//! repeat once), the candidates of a reference in the order of source name and then id (bytes), so the order in which the indexes were
+//! repeat once), the candidates of a reference in the order of source name and then ordinal (an index keeps its entities in the order of their ids as bytes), so the order in which the indexes were
 //! opened does not show. A join that would pass `maxRows` (edges and unresolved references together) or the session's byte cap is
 //! refused at the reference that passes it, with the limit named; nothing partial is answered.
+//!
+//! The work is bounded: a distinct reference is resolved once (memoised), a key whose postings exceed `maxCandidatesPerKey` is
+//! dropped from the lengths of its posting ranges without collecting them (`droppedPairs` then counts postings by field: an entity
+//! found by two fields counts twice), and `maxWork` (references read plus candidates materialised) refuses a join that would pass it.
 use crate::lookup::Lookups;
 use arqlet_model::lookup::{Field, LookupIndex};
 use arqlet_model::Snapshot;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 const DEFAULT_ROWS: usize = 10_000;
 const MAX_ROWS: usize = 1_000_000;
@@ -21,6 +25,19 @@ const DEFAULT_CANDIDATES: usize = 16;
 const MAX_CANDIDATES: usize = 1_000;
 /// The model of one answer row in bytes, besides its texts (the byte cap's measure: portable, not the heap).
 const ROW: u64 = 96;
+
+/// The default and the most of `maxWork`: references read plus postings materialised (a key over the bound costs one unit).
+const DEFAULT_WORK: usize = 50_000_000;
+const MAX_WORK: usize = 4_000_000_000;
+/// The most distinct reference texts a join remembers the resolution of.
+const MEMO_ENTRIES: usize = 100_000;
+
+/// What one distinct reference resolved to: over the bound (the number of postings of its key, by field), or its candidates as
+/// (source position, ordinal, fields), in the order of source name and then ordinal, with the total.
+enum Memo {
+    Dropped(usize),
+    Found(usize, Vec<(usize, usize, Vec<Field>)>),
+}
 
 enum Key {
     Label,
@@ -39,8 +56,9 @@ fn whole(v: &Value, field: &str, default: usize, max: usize) -> Result<usize, St
 
 /// The references of a value: a text, or the texts of a list (other items are no reference), each once, in order.
 fn references<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut push = |s: &'a str| {
-        if !s.is_empty() && !out.contains(&s) {
+        if !s.is_empty() && seen.insert(s) {
             out.push(s);
         }
     };
@@ -61,7 +79,7 @@ pub(crate) fn join(
     cap: Option<u64>,
     held: u64,
 ) -> Result<Value, String> {
-    const FIELDS: [&str; 8] = [
+    const FIELDS: [&str; 9] = [
         "op",
         "reference",
         "kinds",
@@ -70,12 +88,13 @@ pub(crate) fn join(
         "maxCandidatesPerKey",
         "maxRows",
         "expectedIndexes",
+        "maxWork",
     ];
     if let Some(unknown) = v
         .as_object()
         .and_then(|m| m.keys().find(|k| !FIELDS.contains(&k.as_str())))
     {
-        return Err(format!("join has no `{unknown}`: the fields are reference, kinds, by, crossSessionOnly, maxCandidatesPerKey, maxRows and expectedIndexes"));
+        return Err(format!("join has no `{unknown}`: the fields are reference, kinds, by, crossSessionOnly, maxCandidatesPerKey, maxRows, maxWork and expectedIndexes"));
     }
     let key = match v.get("reference").and_then(Value::as_str) {
         Some("label") => Key::Label,
@@ -121,6 +140,7 @@ pub(crate) fn join(
     };
     let max_candidates = whole(v, "maxCandidatesPerKey", DEFAULT_CANDIDATES, MAX_CANDIDATES)?;
     let max_rows = whole(v, "maxRows", DEFAULT_ROWS, MAX_ROWS)?;
+    let max_work = whole(v, "maxWork", DEFAULT_WORK, MAX_WORK)? as u64;
     crate::rows::readable(snapshot, content, false)?;
     if snapshot.compact_whole.is_some() {
         return Err("the session holds a compact graph form: no join over it".into());
@@ -173,6 +193,7 @@ pub(crate) fn join(
     let (mut rows, mut bytes) = (0usize, 0u64);
     let (mut refs, mut ambiguous, mut dropped_pairs) = (0u64, 0u64, 0u64);
     let mut dropped_keys: BTreeSet<String> = BTreeSet::new();
+    let (mut work, mut memo): (u64, HashMap<String, Memo>) = (0, HashMap::new());
     for node in nodes {
         let mut refs_of = Vec::new();
         let props;
@@ -191,22 +212,67 @@ pub(crate) fn join(
         }
         for text in refs_of.iter().copied() {
             refs += 1;
-            let found = sources.resolve(text, &by, max_candidates, |n| Some(n) != skipped);
-            if found.total > max_candidates {
-                dropped_keys.insert(text.to_string());
-                dropped_pairs += found.total as u64;
-                continue;
+            let mut scratch: Option<Memo> = None;
+            // The work of the join: one unit per reference read, and the postings a reference materialises.
+            work += 1;
+            if work > max_work {
+                return Ok(
+                    json!({"ok": false, "error": "overBudget", "limit": "maxWork",
+                    "maxWork": max_work, "at": node.id}),
+                );
             }
-            // Source name and then id: the order the indexes were opened in does not show.
-            let mut matches: Vec<(&str, &LookupIndex, usize, &[Field])> = found
-                .matches
+            if !memo.contains_key(text) {
+                // The cheap bound first (the lengths of the posting ranges, nothing materialised): a key over the bound of
+                // candidates is dropped without its postings being collected, sorted or counted.
+                let bound = sources.bound(text, &by, |n| Some(n) != skipped);
+                let entry = if bound > max_candidates {
+                    Memo::Dropped(bound)
+                } else {
+                    let found = sources.resolve(text, &by, max_candidates, |n| Some(n) != skipped);
+                    work += found.matches.len() as u64;
+                    // Source name and then ordinal (the ids as bytes): the order the indexes were opened in does not show.
+                    let mut matches: Vec<(usize, usize, Vec<Field>)> = found
+                        .matches
+                        .into_iter()
+                        .map(|m| (m.source, m.ordinal, m.by))
+                        .collect();
+                    matches.sort_by(|a, b| {
+                        sources
+                            .source(a.0)
+                            .0
+                            .as_bytes()
+                            .cmp(sources.source(b.0).0.as_bytes())
+                            .then(a.1.cmp(&b.1))
+                    });
+                    Memo::Found(found.total, matches)
+                };
+                if memo.len() < MEMO_ENTRIES {
+                    memo.insert(text.to_string(), entry);
+                } else {
+                    scratch = Some(entry);
+                }
+            }
+            let entry = match scratch.as_ref() {
+                Some(e) => e,
+                None => &memo[text],
+            };
+            let (total, matches) = match entry {
+                Memo::Dropped(bound) => {
+                    if !dropped_keys.contains(text) {
+                        dropped_keys.insert(text.to_string());
+                    }
+                    dropped_pairs += *bound as u64;
+                    continue;
+                }
+                Memo::Found(total, matches) => (*total, matches),
+            };
+            let matches: Vec<(&str, &LookupIndex, usize, &[Field])> = matches
                 .iter()
-                .map(|m| {
-                    let (name, index) = sources.source(m.source);
-                    (name, index, m.ordinal, m.by.as_slice())
+                .map(|(s, o, by)| {
+                    let (name, index) = sources.source(*s);
+                    (name, index, *o, by.as_slice())
                 })
                 .collect();
-            matches.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()).then(a.2.cmp(&b.2)));
             // One row each: an edge per candidate, or the unresolved reference.
             let needed = matches.len().max(1);
             let after = bytes + needed as u64 * (ROW + (node.id.len() + text.len()) as u64);
@@ -233,7 +299,7 @@ pub(crate) fn join(
                 edges.push(json!({"from": node.id, "ref": text,
                     "to": {"source": source, "id": target.id, "kind": target.kind},
                     "by": fields.iter().map(|f| f.name()).collect::<Vec<_>>(),
-                    "ambiguity": found.total}));
+                    "ambiguity": total}));
             }
         }
     }

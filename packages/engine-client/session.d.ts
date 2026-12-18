@@ -1406,7 +1406,7 @@ export interface Session {
    * Not yet (ADR 0058 steps 3 and on): other key forms (`idSuffix`, case folding), a join between two sessions of a store with
    * revisions and a cursor, a layer. A resident session only.
    */
-  join(init: JoinRequest): Promise<JoinAnswer | {ok: false; error: 'overBudget'; limit: 'maxRows'; maxRows: number; at: string} | {ok: false; error: 'tooLarge'; bytes: number; cap: number; held: number} | {ok: false; error: 'stale'; sources: Array<{source: string; expected: string | null; current: string | null}>} | {ok: false; error?: string}>;
+  join(init: JoinRequest): Promise<JoinAnswer | {ok: false; error: 'overBudget'; limit: 'maxRows'; maxRows: number; at: string} | {ok: false; error: 'overBudget'; limit: 'maxWork'; maxWork: number; at: string} | {ok: false; error: 'tooLarge'; bytes: number; cap: number; held: number} | {ok: false; error: 'stale'; sources: Array<{source: string; expected: string | null; current: string | null}>} | {ok: false; error?: string}>;
   /**
    * Provisional (#838): opens the lookup index of a file under `source`: an index file (`exportIndex`) or a snapshot record
    * (`exportBinary` of a session sealed with an index; only its index is read, not the graph). The session needs no graph, so a pass
@@ -2073,6 +2073,8 @@ export interface JoinRequest {
   crossSessionOnly?: boolean;
   maxCandidatesPerKey?: number;
   maxRows?: number;
+  /** The most work (references read plus candidates materialised; default 50 000 000, at most 4 000 000 000); over it the join is refused `overBudget` with `limit: 'maxWork'`. */
+  maxWork?: number;
   /** The index keys an earlier answer named (`indexes`): a source asked whose key differs, is gone or is not named is refused `stale`. */
   expectedIndexes?: Record<string, string>;
 }

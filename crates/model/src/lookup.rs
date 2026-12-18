@@ -257,6 +257,26 @@ impl MultiIndex {
         (n, i)
     }
 
+    /// Provisional (#845): an upper bound of what `resolve` would count for `text`: the postings of the key in the sources `ask`
+    /// accepts, by field (an entity found by two fields is counted twice). Two binary searches per source and field; nothing is
+    /// collected or sorted, so it is cheap however many entities carry the key.
+    pub fn bound(&self, text: &str, fields: &[Field], ask: impl Fn(&str) -> bool) -> usize {
+        self.sources
+            .iter()
+            .filter(|(name, _)| ask(name))
+            .map(|(_, index)| {
+                fields
+                    .iter()
+                    .map(|f| match f {
+                        Field::Id => usize::from(index.find_id(text).is_some()),
+                        Field::Name => index.find_name(text).len(),
+                        Field::Qualified => index.find_qualified(text).len(),
+                    })
+                    .sum::<usize>()
+            })
+            .sum()
+    }
+
     /// The entities of the sources `ask` accepts that `text` equals in one of `fields`, each once, in source order and then ordinal order.
     /// All are counted (`total`, and `per_source`, aligned with `sources()`); only the first `limit` are materialised.
     pub fn resolve(
