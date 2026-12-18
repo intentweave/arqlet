@@ -1,0 +1,1 @@
+- **Timings: the ports an import resolves before its single-pass completion are in `routing`** (#880). `portResolution` was counted in no other phase on this path, so an import of a bus network left 6.5 % of `total` in `other`; it is now 1.0 % (no lines, default strategy) and 3.3 % (explicit lines). Only the `timings` object changes; answers are unchanged. No new phase name.

@@ -6559,6 +6559,12 @@ fn compute_once(
                 .search
                 .port_resolution_nanos
                 .saturating_add(elapsed_nanos(started));
+            // Provisional (#880): the ports resolved before the completion are routing time as well (`portResolution` is part
+            // of `routing`), which the completion's own timer does not reach.
+            run.search.routing_nanos = run
+                .search
+                .routing_nanos
+                .saturating_add(elapsed_nanos(started));
             let input_started = stage_timer_start();
             let mut input = placed_snapshot(
                 graph,
