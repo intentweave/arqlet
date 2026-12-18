@@ -798,6 +798,14 @@ impl SharedSessionStore {
         })
     }
 
+    /// Provisional (ADR 0057; tests): how many holds the book counts for a session, and their bytes, as of the last write or read.
+    #[doc(hidden)]
+    pub fn hold_load_counted(&self, id: u64) -> Option<(usize, u64)> {
+        let session = Arc::clone(&self.book().open.get(&id)?.session);
+        let load = session.published().hold_load;
+        Some(load)
+    }
+
     /// Provisional (ADR 0054, S0): answers `request` (the read that was pinned) from the revision `pinned` holds, as the same read
     /// issued serially at that revision, from that `Arc` and nothing else: it never runs against the session again. A read that
     /// needs a structure only the writer can build gets it built by the writer when the session still stands at the pinned revision

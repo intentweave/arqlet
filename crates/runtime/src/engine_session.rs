@@ -205,6 +205,25 @@ pub struct EngineSession {
     holds: crate::holds::Holds,
     /// Provisional (ADR 0057, D1): how many revisions may be held (`holdBudget`; a store sets its own before every request).
     hold_limits: HoldLimits,
+    /// Provisional (ADR 0057, D3): set on a revision a hold keeps (its own session, which never changes): its row hashes are kept.
+    held: bool,
+    /// Provisional (ADR 0057, D3): the row hashes of a held revision (empty and unused anywhere else).
+    row_hashes: crate::rows::RowHashes,
+}
+
+/// Provisional (ADR 0057, D3): what a held revision weighs, by part (see `EngineSession::hold_parts_beside`).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HoldParts {
+    pub base: u64,
+    pub flat: u64,
+    pub dense: u64,
+    pub hashes: u64,
+}
+
+impl HoldParts {
+    pub(crate) fn total(&self) -> u64 {
+        self.base + self.flat + self.dense + self.hashes
+    }
 }
 
 /// Provisional (ADR 0057, D1): the one budget of kept and held revisions as a hold sees it: the most revisions and bytes, and what
@@ -1957,14 +1976,44 @@ impl EngineSession {
         self.query_cache.heap_bytes_unshared()
     }
 
-    /// Provisional (ADR 0057): what a held revision weighs beside `writer` in the portable model of `crate::cap` (`u64`, counts times
-    /// fixed sizes: the same on every platform, unlike the estimate by the sizes of Rust types): nothing while it shares the writer's
-    /// snapshot, else its snapshot's model. This is the weight a hold is charged.
-    pub(crate) fn hold_bytes_beside(&self, writer: &EngineSession) -> u64 {
-        if self.snapshot.address() == writer.snapshot.address() {
-            return 0;
+    /// Provisional (ADR 0057, D3): what a held revision weighs beside `writer` in the portable model of `crate::cap` (`u64`, counts
+    /// times fixed sizes: the same on every platform, unlike the estimate by the sizes of Rust types), by part: `base`, nothing while
+    /// it shares the writer's snapshot, else its snapshot's model; `flat` and `dense`, the flat form and the compact twin a reader
+    /// made of its chunked source (they belong to it only once the writer has moved on); `hashes`, its row-hash table (charged whole, built or not). This is the weight a hold is charged.
+    pub(crate) fn hold_parts_beside(&self, writer: &EngineSession) -> HoldParts {
+        let mut parts = HoldParts::default();
+        // The row-hash table is charged whole from the hold on (its size is known from the row count), built or not.
+        if let Some(s) = self.snapshot.as_ref() {
+            if crate::rows::readable(s, &self.content, self.partial.is_some()).is_ok() {
+                parts.hashes = crate::rows::table_model(s);
+            }
         }
-        self.snapshot.as_ref().map_or(0, crate::cap::snapshot_model)
+        if self.snapshot.address() != writer.snapshot.address() {
+            if let Some(s) = self.snapshot.as_ref() {
+                parts.base = crate::cap::snapshot_model(s);
+                (parts.flat, parts.dense) = crate::cap::source_caches_model(s);
+            }
+        }
+        parts
+    }
+
+    pub(crate) fn hold_bytes_beside(&self, writer: &EngineSession) -> u64 {
+        self.hold_parts_beside(writer).total()
+    }
+
+    /// Provisional (ADR 0057, D3; tests and measurements): how many row hashes this held revision has computed so far.
+    #[doc(hidden)]
+    pub fn row_hashes_computed(&self) -> u64 {
+        self.row_hashes.computed()
+    }
+
+    /// Provisional (ADR 0057, D3; tests and measurements): the row hashes computed so far by the revision a hold names.
+    #[doc(hidden)]
+    pub fn held_row_hashes_computed(&self, hold: &str) -> Option<u64> {
+        self.holds
+            .resolve(hold, &Value::Null)
+            .ok()
+            .map(|h| h.row_hashes_computed())
     }
 
     /// Provisional (ADR 0054, S0): what this (held) revision weighs that `published` does not share, by part: unshared chunks and
@@ -3853,6 +3902,7 @@ impl EngineSession {
             snapshot,
             content: &self.content,
             sequence: self.log.sequence,
+            cache: self.held.then_some(&self.row_hashes),
         })
     }
 
@@ -3930,8 +3980,16 @@ impl EngineSession {
         self.holds.tick(v)?;
         let limits = self.hold_limits;
         let (count, bytes) = self.holds.load(self);
+        let mut held = self.read_revision();
+        // The held revision has no holds of its own: the table holding it would otherwise hold itself.
+        held.holds = Default::default();
+        held.held = true;
+        // What the new hold would weigh (its row-hash table is charged whole from now on) is part of what it needs.
+        let weight = held.hold_bytes_beside(self);
         let need_count = count as u64 + 1 + limits.kept_count as u64;
-        let need_bytes = bytes.saturating_add(limits.kept_bytes);
+        let need_bytes = bytes
+            .saturating_add(weight)
+            .saturating_add(limits.kept_bytes);
         if need_count > limits.count || need_bytes > limits.bytes {
             return Ok(
                 json!({"ok": false, "error": "overBudget", "needBytes": need_bytes,
@@ -3939,10 +3997,6 @@ impl EngineSession {
                 "needCount": need_count, "budgetCount": limits.count}),
             );
         }
-        let mut held = self.read_revision();
-        // The held revision has no holds of its own: the table holding it would otherwise hold itself.
-        held.holds = Default::default();
-        let weight = held.hold_bytes_beside(self);
         let key = self.publish_key();
         let (name, expires) = self.holds.add(std::sync::Arc::new(held), key, revision);
         Ok(
@@ -4309,7 +4363,13 @@ impl EngineSession {
                 let mut answer = self.memory();
                 // Provisional (ADR 0057, D1): the held revisions, each with what it does not share with the session.
                 if !self.holds.is_empty() {
-                    answer["holds"] = Value::Array(self.holds.list(self));
+                    let holds = self.holds.list(self);
+                    // The sum of what they weigh (the portable model of D3: snapshot, flat form, compact twin and row hashes).
+                    answer["holdsBytes"] = json!(holds
+                        .iter()
+                        .filter_map(|h| h["bytes"].as_u64())
+                        .sum::<u64>());
+                    answer["holds"] = Value::Array(holds);
                 }
                 // Provisional (ADR 0054, S1), opt-in (`recommendations: true`): the delta of a chunked source against its live elements.
                 if asks_recommendations(v) {
