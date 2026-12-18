@@ -135,17 +135,25 @@ fn a_second_hold_over_the_budget_is_refused_and_the_first_still_answers() {
     assert!(refused["needBytes"].is_u64());
     let still = run(&mut s, json!({"op": "exportRows", "hold": first["hold"]}));
     assert_eq!(still["ok"], true);
-    // a byte budget of zero refuses too
+    // a byte budget of zero refuses too (a hold weighs its row-hash table from the start)
     ok(run(&mut s, json!({"op": "release", "hold": first["hold"]})));
     ok(run(
         &mut s,
         json!({"op": "holdBudget", "count": 4, "bytes": 0}),
     ));
+    let refused = run(&mut s, json!({"op": "hold"}));
+    assert_eq!(refused["error"], "overBudget", "{refused}");
+    assert_eq!(refused["budgetBytes"], 0);
+    // room for one table: the first is admitted, the second is not
+    ok(run(
+        &mut s,
+        json!({"op": "holdBudget", "count": 4, "bytes": 25 * ROW_MODEL}),
+    ));
     ok(run(&mut s, json!({"op": "hold"})));
     s.run(&write(2));
     let refused = run(&mut s, json!({"op": "hold"}));
     assert_eq!(refused["error"], "overBudget", "{refused}");
-    assert_eq!(refused["budgetBytes"], 0);
+    assert_eq!(refused["budgetBytes"], 25 * ROW_MODEL);
 }
 
 /// 3. Gone is never a newer answer: after `load` or a new `import` the old hold answers `gone` (`restarted`); a key made up, or one
@@ -541,7 +549,10 @@ fn a_hold_without_a_clock_lives_from_the_first_clock_and_a_bad_clock_is_refused(
 #[test]
 fn a_hold_that_outgrows_the_budget_is_reported_and_not_evicted() {
     let store = SharedSessionStore::default();
-    store.set_revision_budget(RevisionBudget { count: 4, bytes: 1 });
+    store.set_revision_budget(RevisionBudget {
+        count: 4,
+        bytes: 1700,
+    });
     let id = store.open();
     assert_eq!(parse(&store.run(id, &import()))["ok"], true);
     let export = store.run(id, EXPORT);
@@ -554,7 +565,7 @@ fn a_hold_that_outgrows_the_budget_is_reported_and_not_evicted() {
         over = a.get("overBudget").cloned().or(over);
     }
     let over = over.expect("the writes say that the hold is over the budget");
-    assert!(over["bytes"].as_u64().unwrap() > 1, "{over}");
+    assert!(over["bytes"].as_u64().unwrap() > 1700, "{over}");
     let read = json!({"op": "exportRows", "limit": 5, "hold": held["hold"]}).to_string();
     assert_eq!(store.run(id, &read), export);
     let memory = parse(&store.run(id, r#"{"op":"memory"}"#));
@@ -584,6 +595,8 @@ fn the_hold(s: &mut EngineSession) -> Value {
 
 /// 15 rows (8 nodes and 7 edges); a row weighs 48 bytes in the model, its id and its hash text.
 const ROWS: u64 = 15;
+/// What a cached row weighs in the model (`rows::CACHED_ROW`): 48 + 32 + 24.
+const ROW_MODEL: u64 = 104;
 
 /// 5. `memory` counts `flat`, `dense` and `hashes` of a held revision (the sum is its `bytes`); cold and warm `exportRows` and
 /// `diffRows` are byte-identical; a second `diffRows` against the same hold computes no row hash; a write after the hold does not
@@ -601,8 +614,8 @@ fn the_row_hashes_of_a_held_revision_are_made_once_counted_and_freed_by_the_rele
     let before = the_hold(&mut s);
     assert_eq!(
         part(&before, "hashes"),
-        0,
-        "nothing is cached before a read"
+        ROWS * ROW_MODEL,
+        "the table is charged whole at the hold, before a read makes it"
     );
     assert_eq!(parts(&before), part(&before, "bytes"));
     assert_eq!(s.held_row_hashes_computed(&key), Some(0));
@@ -621,16 +634,15 @@ fn the_row_hashes_of_a_held_revision_are_made_once_counted_and_freed_by_the_rele
         parse(&s.run(r#"{"op":"exportRows","limit":100}"#))["rows"]
     );
 
-    // the cache is counted, in the portable model: 48 bytes a row, its id and its hash text
-    let hash_len = serial["rows"][0]["hash"].as_str().unwrap().len() as u64;
-    let ids: u64 = serial["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["id"].as_str().unwrap().len() as u64)
-        .sum();
+    // the model of a row: 48 bytes of entry and headers, its 32 hex digits and an id taken as 24 bytes (the hash text is 32 long)
+    assert_eq!(serial["rows"][0]["hash"].as_str().unwrap().len(), 32);
     let warm = the_hold(&mut s);
-    assert_eq!(part(&warm, "hashes"), ROWS * (48 + hash_len) + ids);
+    assert_eq!(
+        part(&warm, "hashes"),
+        ROWS * ROW_MODEL,
+        "building it adds nothing"
+    );
+    assert_eq!(part(&warm, "hashes"), part(&before, "hashes"));
     assert_eq!(parts(&warm), part(&warm, "bytes"));
 
     // a write after the hold does not change the held revision's hashes
@@ -674,33 +686,76 @@ fn the_row_hashes_of_a_held_revision_are_made_once_counted_and_freed_by_the_rele
     );
 }
 
-/// The cache counts against the hold budget (the portable model, `u64`): a hold that was admitted when nothing was cached makes the
-/// next one over the budget once a read has made its hashes.
+/// The table counts against the hold budget (the portable model, `u64`) from the hold on, built or not: a read that makes it changes
+/// nothing, so it cannot take the budget over.
 #[test]
-fn the_row_hash_cache_counts_against_the_hold_budget() {
+fn the_row_hash_table_is_charged_at_the_hold_and_a_read_adds_nothing() {
     let mut s = opened();
     ok(run(
         &mut s,
-        json!({"op": "holdBudget", "count": 3, "bytes": 1000}),
+        json!({"op": "holdBudget", "count": 3, "bytes": 2 * ROWS * ROW_MODEL + 100}),
     ));
     let a = ok(run(&mut s, json!({"op": "hold"})));
-    // nothing cached yet: a second hold fits (and is let go again)
     let b = ok(run(&mut s, json!({"op": "hold"})));
-    ok(run(&mut s, json!({"op": "release", "hold": b["hold"]})));
+    let refused = run(&mut s, json!({"op": "hold"}));
+    assert_eq!(refused["error"], "overBudget", "{refused}");
+    assert_eq!(refused["needBytes"], 3 * ROWS * ROW_MODEL);
+    let before = run(&mut s, json!({"op": "memory"}))["holdsBytes"].clone();
     ok(run(
         &mut s,
         json!({"op": "exportRows", "limit": 3, "hold": a["hold"]}),
     ));
-    let refused = run(&mut s, json!({"op": "hold"}));
-    assert_eq!(refused["error"], "overBudget", "{refused}");
-    assert!(refused["needBytes"].as_u64().unwrap() > 1000, "{refused}");
-    ok(run(&mut s, json!({"op": "release", "hold": a["hold"]})));
+    assert_eq!(run(&mut s, json!({"op": "memory"}))["holdsBytes"], before);
+    ok(run(&mut s, json!({"op": "release", "hold": b["hold"]})));
     ok(run(&mut s, json!({"op": "hold"})));
 }
 
-/// In the store, a read pinned to a hold that makes the hashes charges them at once: the next hold is refused without a write between.
+/// Native, concurrent: several reads of one held revision at once, and a release in the middle of them: the book counts the table
+/// once while the hold stands (reads change nothing), and nothing after the release; every answer is the serial one or `gone`.
 #[test]
-fn in_the_store_the_cache_is_charged_when_a_read_makes_it() {
+fn concurrent_reads_of_one_hold_and_a_release_in_the_middle_leave_the_book_exact() {
+    let (store, id) = store(2);
+    let held = parse(&store.run(id, r#"{"op":"hold"}"#));
+    let read = json!({"op": "exportRows", "limit": 100, "hold": held["hold"]}).to_string();
+    let serial = store.run(id, &read);
+    let counted = store.hold_load_counted(id).unwrap();
+    assert_eq!(counted.0, 1);
+    assert!(counted.1 >= ROWS * ROW_MODEL, "{counted:?}");
+    let release = json!({"op": "release", "hold": held["hold"]}).to_string();
+    let answers: Vec<String> = std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..6)
+            .map(|_| {
+                scope.spawn(|| {
+                    (0..20)
+                        .map(|_| match store.pin_read(id, &read) {
+                            Some(pinned) => store.run_at(id, &pinned, &read),
+                            None => store.run(id, &read),
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        store.run(id, &r#"{"op":"memory"}"#.to_string());
+        assert_eq!(store.hold_load_counted(id).unwrap().1, counted.1);
+        let ended = parse(&store.run(id, &release));
+        assert_eq!(ended["released"], true);
+        readers
+            .into_iter()
+            .flat_map(|r| r.join().unwrap())
+            .collect()
+    });
+    for a in &answers {
+        assert!(
+            *a == serial || parse(a)["error"] == "gone",
+            "a read answered neither the serial rows nor gone: {a}"
+        );
+    }
+    assert_eq!(store.hold_load_counted(id).unwrap(), (0, 0));
+}
+
+/// In the store, a read pinned to a hold makes the table; `memory` lists it, and the release frees it.
+#[test]
+fn in_the_store_the_table_is_listed_and_freed_by_the_release() {
     let (store, id) = store(3);
     let a = parse(&store.run(id, r#"{"op":"hold"}"#));
     assert_eq!(a["ok"], true, "{a}");

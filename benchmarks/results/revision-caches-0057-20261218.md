@@ -22,8 +22,8 @@ Reading: the first call after a hold now builds the table of the revision (all 3
 every call before). From the second call on, the base costs no hashing: a
 repeated diff against the same held base is 1.6 times faster with a live head (the head's rows are still hashed on each call: a revision
 that is written to has no cache) and 4.1 times faster with both ends held. What remains at 104 ms is the walk and sort of the rows by key,
-not hashing. Memory: the table of this revision weighs, in the portable model, 48 bytes a row plus the id and the 64 characters of the hash
-text, about 38 MB for 320000 rows (reported as `hashes` in `memory`).
+not hashing. Memory: the table of this revision weighs, in the portable model, 104 bytes a row (48 for an entry, 32 hex digits of hash,
+an id taken as 24 bytes), 33 MB for 320000 rows (reported as `hashes` in `memory`; charged at the hold, not when built).
 
 Not measured: 1M nodes and 2.2M edges (not run on a loaded machine), the page scan of `exportRows` at 500k (step 0), several readers.
 Table per revision, not per chunk (ADR 0057 D3 option 2 is not built): a written revision shares nothing with its predecessor's table.

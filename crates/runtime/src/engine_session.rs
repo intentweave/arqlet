@@ -1979,13 +1979,15 @@ impl EngineSession {
     /// Provisional (ADR 0057, D3): what a held revision weighs beside `writer` in the portable model of `crate::cap` (`u64`, counts
     /// times fixed sizes: the same on every platform, unlike the estimate by the sizes of Rust types), by part: `base`, nothing while
     /// it shares the writer's snapshot, else its snapshot's model; `flat` and `dense`, the flat form and the compact twin a reader
-    /// made of its chunked source (they belong to it only once the writer has moved on); `hashes`, its row-hash table (always its
-    /// own). This is the weight a hold is charged.
+    /// made of its chunked source (they belong to it only once the writer has moved on); `hashes`, its row-hash table (charged whole, built or not). This is the weight a hold is charged.
     pub(crate) fn hold_parts_beside(&self, writer: &EngineSession) -> HoldParts {
-        let mut parts = HoldParts {
-            hashes: self.row_hashes.bytes(),
-            ..HoldParts::default()
-        };
+        let mut parts = HoldParts::default();
+        // The row-hash table is charged whole from the hold on (its size is known from the row count), built or not.
+        if let Some(s) = self.snapshot.as_ref() {
+            if crate::rows::readable(s, &self.content, self.partial.is_some()).is_ok() {
+                parts.hashes = crate::rows::table_model(s);
+            }
+        }
         if self.snapshot.address() != writer.snapshot.address() {
             if let Some(s) = self.snapshot.as_ref() {
                 parts.base = crate::cap::snapshot_model(s);
@@ -2012,11 +2014,6 @@ impl EngineSession {
             .resolve(hold, &Value::Null)
             .ok()
             .map(|h| h.row_hashes_computed())
-    }
-
-    /// Provisional (ADR 0057, D3): the weight of the row-hash table of the revision a hold names (the cache a read may have made).
-    pub(crate) fn hold_cache_bytes(&self) -> u64 {
-        self.row_hashes.bytes()
     }
 
     /// Provisional (ADR 0054, S0): what this (held) revision weighs that `published` does not share, by part: unshared chunks and
@@ -3983,8 +3980,16 @@ impl EngineSession {
         self.holds.tick(v)?;
         let limits = self.hold_limits;
         let (count, bytes) = self.holds.load(self);
+        let mut held = self.read_revision();
+        // The held revision has no holds of its own: the table holding it would otherwise hold itself.
+        held.holds = Default::default();
+        held.held = true;
+        // What the new hold would weigh (its row-hash table is charged whole from now on) is part of what it needs.
+        let weight = held.hold_bytes_beside(self);
         let need_count = count as u64 + 1 + limits.kept_count as u64;
-        let need_bytes = bytes.saturating_add(limits.kept_bytes);
+        let need_bytes = bytes
+            .saturating_add(weight)
+            .saturating_add(limits.kept_bytes);
         if need_count > limits.count || need_bytes > limits.bytes {
             return Ok(
                 json!({"ok": false, "error": "overBudget", "needBytes": need_bytes,
@@ -3992,11 +3997,6 @@ impl EngineSession {
                 "needCount": need_count, "budgetCount": limits.count}),
             );
         }
-        let mut held = self.read_revision();
-        // The held revision has no holds of its own: the table holding it would otherwise hold itself.
-        held.holds = Default::default();
-        held.held = true;
-        let weight = held.hold_bytes_beside(self);
         let key = self.publish_key();
         let (name, expires) = self.holds.add(std::sync::Arc::new(held), key, revision);
         Ok(

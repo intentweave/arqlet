@@ -208,13 +208,31 @@ fn hash_of(item: Item, content: &crate::content::Content) -> String {
     }
 }
 
-/// The bytes one cached row weighs besides its key and its hash text, in the portable model (`u64`, fixed sizes: the same on every
-/// platform): two string headers and the share of an ordered map's entry.
-const CACHED_ROW: u64 = 48;
+/// What one cached row weighs in the portable model of `cap.rs` (`u64`, fixed sizes, the same on every platform): the entry of an
+/// ordered map and two string headers (48), the 32 hex digits of the hash, and an id of 24 bytes taken as the size of one (the
+/// model does not read the ids, so that it is known from the row count before the table exists).
+pub(crate) const CACHED_ROW: u64 = 48 + 32 + 24;
+
+/// Provisional (ADR 0057, D3): what the row-hash table of a held revision weighs in the model: its row count times `CACHED_ROW`. It is
+/// charged to the hold budget when the hold is made, whether or not a read has made the table yet, so that making it later cannot take
+/// the budget over (the revision never changes, so neither does this number). 0 where rows are not served (a bounded or compact
+/// snapshot).
+pub(crate) fn table_model(snapshot: &Snapshot) -> u64 {
+    let rows = match (&snapshot.full_graph, &snapshot.compact_whole) {
+        (Some(full), _) => full.live_nodes() + full.live_edges(),
+        (None, Some(_)) => 0,
+        (None, None) => {
+            let g = snapshot.whole_graph();
+            g.nodes.len() + g.edges.len()
+        }
+    };
+    rows as u64 * CACHED_ROW
+}
 
 /// Provisional (ADR 0057, D3): the hashes of every row of one held revision, made by the first read that wants them and kept until
 /// the hold ends. A held revision never changes, so nothing invalidates them: a write goes to another revision. One table per
-/// revision (a table of the whole revision, not per chunk: chunked sharing between revisions is not used yet).
+/// revision (a table of the whole revision, not per chunk: chunked sharing between revisions is not used yet). Its weight is charged
+/// at the hold (`table_model`), not when it is made.
 #[derive(Default)]
 pub(crate) struct RowHashes {
     table: std::sync::OnceLock<HashTable>,
@@ -225,7 +243,6 @@ pub(crate) struct RowHashes {
 struct HashTable {
     nodes: BTreeMap<String, String>,
     edges: BTreeMap<String, String>,
-    bytes: u64,
 }
 
 impl RowHashes {
@@ -234,11 +251,9 @@ impl RowHashes {
             let mut t = HashTable {
                 nodes: BTreeMap::new(),
                 edges: BTreeMap::new(),
-                bytes: 0,
             };
             for item in items(snapshot) {
                 let hash = hash_of(item, content);
-                t.bytes += CACHED_ROW + (item.id().len() + hash.len()) as u64;
                 match item {
                     Item::Node(n) => t.nodes.insert(n.id.clone(), hash),
                     Item::Edge(e) => t.edges.insert(e.id.clone(), hash),
@@ -248,11 +263,6 @@ impl RowHashes {
             }
             t
         })
-    }
-
-    /// What the table weighs in the portable model; 0 until it is made.
-    pub(crate) fn bytes(&self) -> u64 {
-        self.table.get().map_or(0, |t| t.bytes)
     }
 
     /// How many hashes were computed so far.
