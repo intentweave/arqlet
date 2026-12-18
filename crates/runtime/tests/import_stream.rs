@@ -109,6 +109,12 @@ fn same_text(request: &Value, input: &str) -> Value {
         json!({"op": "details", "nodeId": "no such node"}),
         json!({"op": "scene"}),
         json!({"op": "export"}),
+        json!({"op": "exportBinary"}),
+        json!({"op": "exportRows"}),
+        json!({"op": "diffRows", "base": {}, "limit": 100}),
+        json!({"op": "patch", "patch": {"addNodes": [{"id": "new", "kind": "k", "label": ""}]}}),
+        json!({"op": "revisionKey"}),
+        json!({"op": "layout"}),
     ];
     for read in reads {
         assert_eq!(flat.run_value(&read), text.run_value(&read), "{read}");
@@ -227,5 +233,64 @@ fn a_second_import_replaces_the_first_as_on_the_flat_path() {
         );
         let m = json!({"op": "memory"});
         assert_eq!(flat.run_value(&m), text.run_value(&m));
+    }
+}
+
+/// Ids that front coding treats differently: multi-byte characters, ids past 65,535 bytes, long shared heads and paths, ids that are
+/// prefixes of each other, and the heads of edge ids.
+#[test]
+fn unicode_long_and_shared_prefix_ids_answer_as_the_flat_path_does() {
+    let long = "x".repeat(70_000);
+    let heads = [
+        "repo::module:",
+        "repo::type:",
+        "ünï::módule:",
+        "日本::モジュール:",
+    ];
+    let mut nodes = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+    for t in 0..30usize {
+        let root = format!("{}pkg/日本語-{t}", heads[t % heads.len()]);
+        ids.push(root.clone());
+        nodes.push(json!({"id": root, "kind": "module", "label": "ü"}));
+        let mut parent = root;
+        for d in 0..40usize {
+            let seg = match d % 4 {
+                0 => "ä".repeat(3 + d),
+                1 => format!("😀{d}"),
+                2 => format!("é{}", "e".repeat(d)),
+                _ => d.to_string(),
+            };
+            let id = format!("{parent}/{seg}");
+            nodes.push(json!({"id": id, "kind": "fn", "label": "", "parentId": parent}));
+            ids.push(id.clone());
+            if d % 13 == 5 {
+                // An id that extends a sibling's id.
+                let sibling = format!("{id}x");
+                nodes.push(json!({"id": sibling, "kind": "fn", "label": "", "parentId": parent}));
+                ids.push(sibling);
+            }
+            parent = id;
+        }
+    }
+    let (a, b) = (format!("h::t:{long}a"), format!("h::t:{long}b"));
+    for id in [&a, &b] {
+        nodes.push(json!({"id": id, "kind": "fn", "label": ""}));
+        ids.push(id.clone());
+    }
+    let edges: Vec<Value> = (0..ids.len() * 2)
+        .map(|k| {
+            let id = if k % 5 == 0 {
+                format!("日本::edge:{k}")
+            } else {
+                format!("e{k}")
+            };
+            json!({"id": id, "kind": "calls", "source": ids[k % ids.len()], "target": ids[(k * 7 + 1) % ids.len()]})
+        })
+        .collect();
+    let g = json!({"nodes": nodes, "edges": edges});
+    for limit in [5, 40, 300] {
+        let a = same(&request(&g, limit));
+        assert_eq!(a["ok"], true, "{a}");
     }
 }

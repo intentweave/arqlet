@@ -284,6 +284,10 @@ fn tight_edge(mut e: Edge) -> Edge {
     e
 }
 
+/// A request that passes the reading and fails a later guard (a selection that fills the graph, a view that cannot be prepared) is
+/// read twice, here and by the typed path: acceptable, bounded by one more pass over the text, and only for requests the typed path
+/// decides.
+///
 /// The deferred, bounded import of `input` read into the compact columns: the placeholder snapshot (with the compact base as its
 /// whole graph) and the pending first layout, as `defer_import` of the flat path makes them for a request of the shape above;
 /// `None` for any other request or any doubt (the flat path then runs on the same text).
@@ -423,6 +427,52 @@ mod tests {
             json!(nodes),
             json!(edges)
         )
+    }
+
+    /// Every field of the placeholder snapshot is the typed path's: the same request prepared on the whole graph (`defer_import`, then
+    /// the move into the compact base) and streamed give the same snapshot value, source digest, open ends and pending layout.
+    #[test]
+    fn the_placeholder_is_the_one_the_typed_path_makes() {
+        for limit in [3, 10, 25] {
+            let input = text(json!({}), limit);
+            let (streamed, initial, _) = defer_import_streamed(&input).expect("streamed");
+            let (request, _) = crate::protocol::Request::from_json_delivered(&input).unwrap();
+            let crate::protocol::Request::Import { graph, .. } = request else {
+                panic!("an import")
+            };
+            let (mut typed, typed_initial) =
+                crate::defer_import(*graph, limit, &arqlet_model::LayoutOptions::default())
+                    .unwrap();
+            crate::graph_form::compact_snapshot(&mut typed).unwrap();
+            let value = |s: &arqlet_model::Snapshot| serde_json::to_value(s).unwrap();
+            assert_eq!(value(&streamed), value(&typed));
+            assert_eq!(
+                arqlet_model::source_digest(streamed.source_graph.as_deref().unwrap()),
+                arqlet_model::source_digest(typed.source_graph.as_deref().unwrap())
+            );
+            assert_eq!(streamed.open_edges, typed.open_edges);
+            assert_eq!(
+                (
+                    streamed.source_bounded,
+                    streamed.view_limit,
+                    streamed.omitted_unresolved_edges
+                ),
+                (
+                    typed.source_bounded,
+                    typed.view_limit,
+                    typed.omitted_unresolved_edges
+                )
+            );
+            assert_eq!(initial.limit, typed_initial.limit);
+            assert_eq!(
+                serde_json::to_value(initial.prepared.laid_out()).unwrap(),
+                serde_json::to_value(typed_initial.prepared.laid_out()).unwrap()
+            );
+            assert_eq!(
+                streamed.compact_whole.as_ref().unwrap().lists(),
+                typed.compact_whole.as_ref().unwrap().lists()
+            );
+        }
     }
 
     /// The streaming path is the one taken for the plain request (the answers are compared with the flat path in
