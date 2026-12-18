@@ -411,6 +411,23 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['orientation patch makes the block a container', {op: 'patch', ...on({patch: {nodes: [{id: 'k', kind: 'block', label: 'k', parentId: 'b'}]}})}],
     ['orientation shape change to a circle', {op: 'shape', ...on({nodeId: 'b', shape: 'circle'})}]);
 }
+// Sizes of nodes the view does not show (#966, provisional): `nodeText` and `nodeRows` of nodes inside a closed container size
+// their boxes when `toggle`, `reveal` or expanding all shows them; natively and in WASM the same.
+{
+  const node = (id, parentId) => ({id, kind: 'k', label: id, ...(parentId ? {parentId} : {})});
+  const edge = (id, source, target) => ({id, kind: 'calls', source, target});
+  const files = {nodes: [node('p'), node('p/a', 'p'), node('p/b', 'p'), node('q'), node('q/a', 'q'), node('q/b', 'q')],
+    edges: [edge('c0', 'p/a', 'q/a'), edge('c1', 'q/b', 'p/b')]};
+  const options = {nodeText: {'p/a': {text: 'gain = 2', width: 240, height: 60}}, nodeRows: {'q/b': [{id: 'r1', label: 'r1', width: 200, height: 30}]}};
+  const run = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const opened = run({op: 'import', graph: files, limit: 100, options}).snapshot;
+  const on = rest => ({snapshot: opened, expectedRevision: opened.revision, expectedLayoutVersion: opened.layoutVersion, ...rest});
+  const closed = run({op: 'toggle', ...on({containers: 'all', to: 'collapsed'})}).snapshot;
+  const onClosed = rest => ({snapshot: closed, expectedRevision: closed.revision, expectedLayoutVersion: closed.layoutVersion, ...rest});
+  requests.push(['sizes on toggle', {op: 'toggle', ...onClosed({nodeId: 'p'})}],
+    ['sizes on expand all', {op: 'toggle', ...onClosed({containers: 'all', to: 'expanded'})}],
+    ['sizes on reveal', {op: 'reveal', ...onClosed({nodeIds: ['p/a', 'q/b'], partial: false})}]);
+}
 // A lens rendered layered (ADR 0049 addendum, #726, provisional): the people lens with groups by workplace (a group is a node, a
 // person with two employers has a reference), then nested by award, and a toggle that keeps the places; natively and in WASM the same.
 {
