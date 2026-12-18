@@ -7776,8 +7776,9 @@ fn known_reversals(
         } else {
             BTreeMap::new()
         };
-        let (_, links, ranks) =
-            area_ranks(&children, index, options, false, 1., false, pins, &phase);
+        let (_, links, ranks) = area_ranks(
+            graph, &children, index, options, false, 1., false, pins, &phase,
+        );
         out.insert(
             parent.unwrap_or("<root>").to_string(),
             links
@@ -7898,7 +7899,83 @@ fn organic_anchors<'g>(
     }
 }
 
+/// Provisional (#967): with `nodeOrientation`, the links the ranking takes. An edge into a declared port on the trailing side
+/// of the flow (or out of one on the leading side) is a back edge: its link is turned for the ranking (the area's links stay
+/// as they are, so the cycle break and the routes see a backward edge with its ports on the reversed sides). `None` without
+/// the option, or when no edge is turned.
+fn oriented_rank_links(
+    graph: &Graph,
+    children: &[&Node],
+    index: &GraphIndex<'_>,
+    options: &LayoutOptions,
+    links: &BTreeSet<(String, String)>,
+) -> Option<BTreeSet<(String, String)>> {
+    if options.node_orientation.is_empty()
+        || !options.orientation_back_edges
+        || graph.edge_ports.is_empty()
+    {
+        return None;
+    }
+    // The sides the flow of this area enters and leaves by: from its actual orientation (a free direction was chosen before
+    // the ranking and counts as left to right here).
+    let parent = children.first()?.parent_id.as_deref();
+    let flow = match direction_for(graph, parent) {
+        Mode::Orientation(o) => o,
+        _ => Orientation::Lr,
+    };
+    let (leading, trailing) = match flow {
+        Orientation::Lr => (PortSide::Left, PortSide::Right),
+        Orientation::Rl => (PortSide::Right, PortSide::Left),
+        Orientation::Tb => (PortSide::Top, PortSide::Bottom),
+        Orientation::Bt => (PortSide::Bottom, PortSide::Top),
+    };
+    let ports: BTreeMap<&str, &arqlet_model::Port> =
+        graph.ports.iter().map(|p| (p.id.as_str(), p)).collect();
+    let bound: BTreeMap<&str, &arqlet_model::EdgePorts> = graph
+        .edge_ports
+        .iter()
+        .map(|p| (p.edge_id.as_str(), p))
+        .collect();
+    let child_position = ChildOwners::new(children, index);
+    let owner = |id: usize| owner_among(&child_position, index, id);
+    let mut turned: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut straight: BTreeSet<(String, String)> = BTreeSet::new();
+    for (i, edge) in graph.edges.iter().enumerate() {
+        let (Some(s), Some(t)) = index.edge_ends[i] else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (owner(s), owner(t)) else {
+            continue;
+        };
+        if a == b {
+            continue;
+        }
+        let side_of =
+            |port: &Option<String>| port.as_deref().and_then(|id| ports.get(id)).map(|p| p.side);
+        let back = bound.get(edge.id.as_str()).is_some_and(|e| {
+            side_of(&e.target_port) == Some(trailing) || side_of(&e.source_port) == Some(leading)
+        });
+        let pair = (children[a].id.clone(), children[b].id.clone());
+        if back {
+            turned.insert(pair);
+        } else {
+            straight.insert(pair);
+        }
+    }
+    if turned.is_empty() {
+        return None;
+    }
+    let mut out: BTreeSet<(String, String)> = links
+        .iter()
+        .filter(|l| !turned.contains(*l) || straight.contains(*l))
+        .cloned()
+        .collect();
+    out.extend(turned.into_iter().map(|(a, b)| (b, a)));
+    Some(out)
+}
+
 fn area_ranks(
+    graph: &Graph,
     children: &[&Node],
     index: &GraphIndex<'_>,
     options: &LayoutOptions,
@@ -7943,7 +8020,8 @@ fn area_ranks(
     let slot: BTreeMap<&String, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
     let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
     let mut incoming: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
-    for (a, b) in &links {
+    let ranked = oriented_rank_links(graph, children, index, options, &links);
+    for (a, b) in ranked.as_ref().unwrap_or(&links) {
         let (i, j) = (slot[a], slot[b]);
         outgoing[i].push(j);
         incoming[j].push(i);
@@ -8494,6 +8572,15 @@ fn place_enter<'a>(
                     + arqlet_model::NODE_TEXT_PAD,
             );
         }
+        // Provisional (#967): a block turned by 90 or 270 is as wide as it is tall otherwise; a size the host measured
+        // (`nodeSizes`) is the scene's and stays.
+        if let Some(p) = parent {
+            if options.node_orientation.get(p).is_some_and(|o| o.swaps())
+                && !options.node_sizes.contains_key(p)
+            {
+                std::mem::swap(&mut width, &mut height);
+            }
+        }
         // A collapsed container takes the size estimated from its content (global layering, iteration 1).
         if let Some(size) = parent.and_then(|p| options.collapsed_sizes.get(p)) {
             width = width.max(size.width);
@@ -8651,6 +8738,7 @@ fn place_after(
     let build_structure = || {
         let mut virtual_sizes = BTreeMap::new();
         let (child_position, links, mut ranks) = area_ranks(
+            graph,
             &children,
             index,
             options,

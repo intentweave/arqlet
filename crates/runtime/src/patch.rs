@@ -1251,9 +1251,12 @@ fn lay_out_with(
         options.node_sizes.remove(id);
         options.node_rows.remove(id);
         options.node_text.remove(id);
+        options.node_orientation.remove(id);
         options.groups.remove(id);
         options.partial.remove(id);
     }
+    // Provisional (#967): a patch must not make an oriented node something the orientation cannot follow.
+    crate::orientation::check(&source, &options)?;
     options.hidden.nodes.retain(|id| !removed.contains(id));
     // A moved node (#292) is placed in another container: its pin is an offset in the old one and means nothing in the new
     // (the pins of its descendants are relative to their parents, which did not change), and so is an order hint it had.
