@@ -95,6 +95,17 @@ export interface ViewProperties {
   shownLines: number; omittedLines: number; omittedNodes: number;
 }
 
+/** Provisional (#984): the engine's path through an element (`hoverFull`); node ids are the source graph's. */
+export interface FullPath {
+  target: {nodeId: string} | {edgeId: string};
+  depth: number;
+  nodes: string[];
+  edges: string[];
+  hops: Record<string, number>;
+  distance: Record<string, number>;
+  visible: {nodes: string[]; routes: string[]};
+}
+
 export interface ViewState {
   /** The session's snapshot (with a resident session only its state). */
   readonly snapshot: Snapshot | null;
@@ -129,6 +140,10 @@ export interface ViewState {
   readonly discarded: number;
   /** What the pointer is over (`hover`), or null. */
   readonly hover: DetailTarget | null;
+  /** Provisional (#984): what the option `hoverPath` made of the hover over the scene (stage 1, no engine call), or null. */
+  readonly hoverPath: unknown | null;
+  /** Provisional (#984): the engine's full path through the hovered or clicked element (`hoverFull`, stage 2), or null. */
+  readonly fullPath: FullPath | null;
   /** What the view hides (the last `filter`), in one form: keys and lists sorted, also after `back` and `forward`. */
   readonly hide: Hidden;
   readonly canBack: boolean;
@@ -194,7 +209,15 @@ export interface ViewController {
    */
   prefetch(ids: {nodeIds?: string[]; edgeIds?: string[]}): Promise<{ok: boolean; loaded?: number; error?: string; unsupported?: true}>;
   /** What the pointer is over (no engine call; with `resolveDemand` the element is prefetched after `prefetchDelay`). */
-  hover(target: DetailTarget | null): void;
+  hover(target: DetailTarget | null, scene?: ViewScene): void;
+  /**
+   * Provisional (#984, stage 2): the path through a node or a route over the whole graph (`neighbourhood` before and after
+   * it, `depth` hops, default 4), in `state.fullPath`. Read only; discarded when a step or another request came in meanwhile
+   * (`{ok: false, cancelled: true}`); a new scene clears it. `null` clears it.
+   */
+  hoverFull(target: {nodeId: string} | {edgeId: string} | null, options?: {depth?: number; edgeKinds?: string[]; maxSteps?: number; overBudget?: 'error' | 'answer'; scene?: ViewScene}): Promise<(FullPath & {ok: true}) | {ok: false; cancelled?: true; error?: string} | {ok: true; cleared: true}>;
+  /** Clears `state.fullPath`. */
+  clearFullPath(): void;
   /** Finds nodes by label or id, also hidden ones (`state.search` until `clearSearch`). */
   find(query: string, init?: {limit?: number; nodeKinds?: string[]}): Promise<ViewResult>;
   clearSearch(): void;
@@ -257,6 +280,8 @@ export interface ViewController {
 export function createViewController(session: Session, options?: {page?: number; historyLimit?: number; scenes?: boolean; detailLimit?: number; refine?: RefineRun; publicationInterval?: number; keepGeometry?: boolean;
   /** Provisional (#336): loads what a demand answer of `details` names (`demand => cache.resolve(sourceId, demand)`). */
   resolveDemand?: (demand: Demand) => Promise<unknown>;
+  /** Provisional (#984): `(scene, target) => path` run on every hover over the scene, its answer in `state.hoverPath` (the viewer's `hoverPath`). */
+  hoverPath?: (scene: ViewScene, target: DetailTarget) => unknown | null;
   /** Provisional (#336): demands resolved for one details request (default 4). */
   demandRounds?: number;
   /** Provisional (#336): ms to wait on a hover before its element is prefetched (default 150). */

@@ -217,10 +217,10 @@ export function decodeBookmark(text) {
  */
 export function createViewController(session, {page = 12, historyLimit = 50, scenes = true, detailLimit, refine: refineRun,
   publicationInterval = 120, keepGeometry = true, resolveDemand, demandRounds = 4, prefetchDelay = 150,
-  prefetchVisible = false, maxPrefetchIds = 500, measureText} = {}) {
+  prefetchVisible = false, maxPrefetchIds = 500, measureText, hoverPath: pathOf} = {}) {
   let state = Object.freeze({
     snapshot: null, scene: null, diff: null, busy: false, error: null,
-    highlight: null, selection: null, details: null, hover: null, search: null, focus: null, peek: null, refining: null, refined: null,
+    highlight: null, selection: null, details: null, hover: null, hoverPath: null, fullPath: null, search: null, focus: null, peek: null, refining: null, refined: null,
     properties: null, discarded: 0, hide: {}, canBack: false, backDepth: 0, canForward: false, backLabel: null, forwardLabel: null, steps: 0,
   });
   const listeners = new Set();
@@ -904,6 +904,7 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
     }).catch(() => {});
   };
   let hoverTimer;
+  let fullToken = 0;
 
   // `state.hide` in one form: keys sorted, lists sorted (the engine and the host may spell the same hide in another order).
   const canonicalHide = hide => Object.fromEntries(Object.keys(hide).sort().map(k =>
@@ -923,6 +924,7 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
     publish({
       details, selection: details ? state.selection : null,
       snapshot: session.snapshot, scene, diff: scenes ? sceneDiff(state.scene, scene) : null, highlight, error: null,
+      hoverPath: state.hover && pathOf && scene ? pathOf(scene, state.hover) : null, fullPath: null,
       canBack: back.length > 0, backDepth: back.length, canForward: forward.length > 0,
       backLabel: back.at(-1)?.label ?? null, forwardLabel: forward.at(-1)?.label ?? null, steps: state.steps + 1, ...extra,
       ...(extra.hide && {hide: canonicalHide(extra.hide)}),
@@ -1069,7 +1071,7 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
           return result;
         }
         newView();
-        state = Object.freeze({...state, scene: null, highlight: null, selection: null, details: null, hover: null,
+        state = Object.freeze({...state, scene: null, highlight: null, selection: null, details: null, hover: null, hoverPath: null, fullPath: null,
           search: null, focus: null, peek: null, hide: {}, steps: 0});
         await settle({}, current);
         return result;
@@ -1528,12 +1530,14 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
     /**
      * What the pointer is over (`{nodeId}`, `{edgeId}` or `null`), for a renderer's hover state (a tooltip from the
      * scene's label, a lighter outline); no engine call. A tooltip with the engine's facts asks `select` or
-     * `session.details` itself.
+     * `session.details` itself. `scene` (default the state's) is what the option `hoverPath` reads, for a host that draws a
+     * scene the controller does not hold (`scenes: false`).
      */
-    hover(target) {
+    hover(target, scene = state.scene) {
       const next = target ? ('nodeId' in target ? {nodeId: target.nodeId} : {edgeId: target.edgeId}) : null;
       if (same(next, state.hover)) return;
-      publish({hover: next});
+      // Provisional (#984, stage 1): the path through the element, from the scene (the host's `hoverPath`), no engine call.
+      publish({hover: next, hoverPath: next && pathOf && scene ? pathOf(scene, next) : null});
       // Provisional (#336): the element under the pointer is loaded ahead (debounced), so that its details open at once.
       clearTimeout(hoverTimer);
       if (next && typeof resolveDemand === 'function') {
@@ -1547,6 +1551,46 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
         hoverTimer.unref?.();
       }
     },
+
+    /**
+     * Provisional (#984, stage 2): the full path through a node or a route from the engine (`neighbourhood` before and
+     * after it, `depth` hops, default 4), beyond what the scene shows: edges folded into collapsed boxes, the hidden part
+     * of a partial graph. Read only; `state.fullPath` is `{target, depth, nodes, edges, visible: {nodes, routes},
+     * distance}` (the node ids of the source graph with their hops; `visible` is what the view shows of them). A step or
+     * another request that came in meanwhile discards the answer (`{ok: false, cancelled: true}`); a new scene clears
+     * it. For a route the ends are the scene's `source` and `target` (`scene`: default the state's); a box's own id is asked as it is.
+     */
+    async hoverFull(target, {depth = 4, edgeKinds, maxSteps, overBudget, scene = state.scene} = {}) {
+      if (!target) { controller.clearFullPath(); return {ok: true, cleared: true}; }
+      const token = ++fullToken, mine = generation, snapshot = session.snapshot, revision = snapshot?.revision;
+      const route = 'edgeId' in target ? scene?.routes.find(r => r.id === target.edgeId) : null;
+      if ('edgeId' in target && !route) return {ok: false, error: `No route ${target.edgeId} in the scene.`};
+      let before = 'nodeId' in target ? target.nodeId : route.source, after = 'nodeId' in target ? target.nodeId : route.target;
+      if (route) {
+        // A line may stand for several edges of the source graph (a bundle, or edges folded into a collapsed box): the ends of
+        // those edges are where the path starts (at most 50 of them are asked; without an answer the line's own ends).
+        const line = await session.details({edgeId: route.id, limit: 50});
+        const own = line.ok && line.route ? await Promise.all(line.route.edges.map(id => session.details({edgeId: id}))) : [];
+        const ends = own.filter(d => d.ok && d.edge).map(d => d.edge);
+        if (ends.length) { before = [...new Set(ends.map(e => e.source))]; after = [...new Set(ends.map(e => e.target).filter(Boolean))]; }
+      }
+      const init = {hops: depth, edgeKinds, maxSteps, overBudget};
+      const [up, down] = await Promise.all([session.neighbourhood(before, {...init, direction: 'in'}), session.neighbourhood(after, {...init, direction: 'out'})]);
+      if (token !== fullToken || mine !== generation || session.snapshot !== snapshot || session.snapshot?.revision !== revision) return {ok: false, cancelled: true};
+      for (const answer of [up, down]) if (!answer.ok) { publish({error: answer.error ?? 'No path.'}); return answer; }
+      const union = (a, b) => [...new Set([...a, ...b])];
+      const distance = {...up.distance};
+      for (const [id, d] of Object.entries(down.distance ?? {})) distance[id] = Math.min(d, distance[id] ?? Infinity);
+      const hops = {...up.hops};
+      for (const [id, d] of Object.entries(down.hops ?? {})) hops[id] = Math.min(d, hops[id] ?? Infinity);
+      const answer = {ok: true, target, depth, nodes: union(up.nodes, down.nodes), edges: union(up.edges, down.edges), hops, distance,
+        visible: {nodes: union(up.visible.nodes, down.visible.nodes), routes: union(up.visible.routes, down.visible.routes)}};
+      publish({fullPath: answer, error: null});
+      return answer;
+    },
+
+    /** Clears the full path of `hoverFull`. */
+    clearFullPath() { fullToken += 1; if (state.fullPath) publish({fullPath: null}); },
 
     /**
      * Provisional (#336): loads the rows of nodes (`nodeIds`) and edges (`edgeIds`) through `resolveDemand` ahead of a
@@ -1588,7 +1632,7 @@ export function createViewController(session, {page = 12, historyLimit = 50, sce
           newView();
           back = [];
           forward = [];
-          state = Object.freeze({...state, highlight: null, selection: null, details: null, hover: null, search: null,
+          state = Object.freeze({...state, highlight: null, selection: null, details: null, hover: null, hoverPath: null, fullPath: null, search: null,
             focus: null, peek: null, hide: {}});
         } else if (before) {
           const after = await intent();

@@ -8,6 +8,7 @@ Rendering helpers for Arqlet scenes. The engine computes all geometry; these mod
   `hubRefs`), or, with `overlayNode`, as one inert node of type `arqletOverlay` that a host's node type draws;
 - `navigation.js`: wheel zoom at the pointer and drag panning;
 - `scene.js`, `routes.js`: schema check, path data and route details;
+- `hover-path.js` (provisional): the path before and after a hovered node or line from the scene alone (`hoverPath`, pure), its drawing over a `renderSvg` drawing (`markHoverPath`), and the engine's full path laid over the scene (`foldedPath`);
 - `scene-view.js`: a scene for large views (provisional, ADR 0025): `await openSceneView(element, scene, options)` draws
   it on the GPU from afar (WebGPU, else WebGL 2: `scene-gpu.js`, `scene-gl.js`) and with `renderSvg` up close, switching
   by the elements in view and their size on screen; `bindSceneNavigation(element, view)` adds wheel zoom and panning;

@@ -45,7 +45,7 @@ export function renderSvg(host,scene,options={}){
 }
 // Draws the scene's elements into `svg` (the host, or a stage that is compared with it afterwards); the host carries the view box
 // and the arrow marker's identity.
-function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH}){
+function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,onHover,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH}){
  if(scene.schemaVersion!==1)throw Error('Unsupported scene schema');
  const T=style.theme,HOVER_STROKE=T.hover,looks=style.bind(scene);
  // A corner radius from the style: a number, or 'pill' (half the shorter side).
@@ -237,7 +237,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  for(const net of scene.nets??[]){const members=net.edges.map(m=>byRoute.get(m.edge)),sig=r=>{const l=looks.edge(r);return JSON.stringify([l.stroke,l.width,l.opacity,l.dash,l.arrow]);};
   if(members.every(r=>r&&(r.weight??1)===1&&(r.backWeight===undefined||r.backWeight===null)&&!r.members?.length&&!glyphs.has(r.source)&&!glyphs.has(r.target))&&new Set(members.map(sig)).size===1)for(const r of members)netOf.set(r.id,net);}
  for(const route of scene.routes){const weight=route.weight??1,isActive=route===active,dim=!!active&&!isActive;
-  if(netOf.has(route.id)){if(onSelectRoute){const hit=element('polyline',{points:route.points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'transparent','stroke-width':10,'pointer-events':'stroke',class:'route-hit','data-route-id':route.id});hit.onclick=()=>onSelectRoute(route.id);svg.append(hit);}continue;}
+  if(netOf.has(route.id)){if(onSelectRoute){const hit=element('polyline',{points:route.points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'transparent','stroke-width':10,'pointer-events':'stroke',class:'route-hit','data-route-id':route.id});hit.onclick=()=>onSelectRoute(route.id);if(onHover){hit.onpointerenter=()=>onHover({edgeId:route.id});hit.onpointerleave=()=>onHover(null);}svg.append(hit);}continue;}
   // The engine's points already contain the arcs of a rounded route (crates/scene realize.rs); they are drawn as given.
   const points=routeToGlyphs(route.points,glyphs.get(route.source),glyphs.get(route.target)).map(p=>`${p.x},${p.y}`).join(' ');
   // A route that stands for collapsed content (communities) carries its edges in both directions: it grows wider and
@@ -252,7 +252,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   if(aggregated&&total>1){line.append(element('title',{},`${weight} edge${weight===1?'':'s'} ${route.source} → ${route.target}${back?`, ${back} back`:''}`));const mid=route.points[Math.floor(route.points.length/2)];svg.append(element('text',{x:mid.x+6,y:mid.y-6,fill:T.text,'font-size':12,'pointer-events':'none'},back?`${weight} ⇄ ${back}`:String(weight)));}
   else if(weight>1){line.append(element('title',{},`${weight} bundled edges${route.members?.length?': '+route.members.join(', '):''}`));const mid=route.points[Math.floor(route.points.length/2)];svg.append(element('text',{x:mid.x+6,y:mid.y-6,fill:T.text,'font-size':12,'pointer-events':'none'},String(weight)));}
   svg.append(line);
-  if(onSelectRoute){const hit=element('polyline',{points,fill:'none',stroke:'transparent','stroke-width':10,'pointer-events':'stroke',class:'route-hit','data-route-id':route.id});hit.onclick=()=>onSelectRoute(route.id);svg.append(hit);}
+  if(onSelectRoute){const hit=element('polyline',{points,fill:'none',stroke:'transparent','stroke-width':10,'pointer-events':'stroke',class:'route-hit','data-route-id':route.id});hit.onclick=()=>onSelectRoute(route.id);if(onHover){hit.onpointerenter=()=>onHover({edgeId:route.id});hit.onpointerleave=()=>onHover(null);}svg.append(hit);}
  }
   for(const net of new Set(netOf.values())){
    const look=looks.edge(byRoute.get(net.edges[0].edge)),width=look.width??1.6,opacity=look.opacity??.75,arrow=look.arrow==='none'?null:markerFor(look.arrow);
@@ -279,7 +279,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
    g.append(element('text',flat?{x:at,y:r.y-6,'text-anchor':'middle',fill:T.busText,'font-size':12,'pointer-events':'none'}:{x:r.x+r.width+14,y:at,'text-anchor':'middle',transform:`rotate(-90 ${r.x+r.width+14} ${at})`,fill:T.busText,'font-size':12,'pointer-events':'none'},bus.label.slice(0,40)));
    g.append(element('title',{},`${bus.id} · ${bus.taps.length} connection${bus.taps.length===1?'':'s'}`));
    const node={id:bus.id,label:bus.label,kind:bus.kind,shape:'busLine'};g.onclick=e=>choose(node,e);g.onkeydown=e=>{if(e.key==='Enter')choose(node,e);};
-   g.onpointerenter=()=>shape.setAttribute('stroke',HOVER_STROKE);g.onpointerleave=()=>shape.setAttribute('stroke',bus.id===selected?T.selectedStroke:T.leafStroke);
+   g.onpointerenter=()=>{shape.setAttribute('stroke',HOVER_STROKE);onHover?.({nodeId:bus.id});};g.onpointerleave=()=>{shape.setAttribute('stroke',bus.id===selected?T.selectedStroke:T.leafStroke);onHover?.(null);};
    svg.append(g);}
   // Provisional (hubRefs): an edge of a hub drawn as a stub at its other end with the hub's name, as a wiring diagram
   // refers to another sheet; the stub answers to the edge's id as a route does (selection, trace).
@@ -338,8 +338,8 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   :glyph?element('circle',{cx:glyph.cx,cy:glyph.cy,r:glyph.r,...look})
   :n.shape==='circle'?element('circle',{cx,cy,r:Math.min(r.width,r.height)/2,...look}):outline?element('polygon',{points:outline.map(p=>`${p.x},${p.y}`).join(' '),...look}):element('rect',{...r,rx:radiusOf(own,r,7),...look});
  g.append(shape);
- g.onpointerenter=()=>shape.setAttribute('stroke',HOVER_STROKE);
- g.onpointerleave=()=>shape.setAttribute('stroke',attribute?'transparent':look.stroke);if(pinned.has(n.id)){g.setAttribute('data-pinned-id',n.id);if(!onPin){const pin=element('circle',{cx:round?cx+rad*.62:r.x+r.width-10,cy:round?cy-rad*.62:r.y+10,r:4,fill:T.pin,'pointer-events':'none'});pin.append(element('title',{},'Pinned: layout keeps this position'));g.append(pin);}}
+ g.onpointerenter=()=>{shape.setAttribute('stroke',HOVER_STROKE);onHover?.({nodeId:n.id});};
+ g.onpointerleave=()=>{shape.setAttribute('stroke',attribute?'transparent':look.stroke);onHover?.(null);};if(pinned.has(n.id)){g.setAttribute('data-pinned-id',n.id);if(!onPin){const pin=element('circle',{cx:round?cx+rad*.62:r.x+r.width-10,cy:round?cy-rad*.62:r.y+10,r:4,fill:T.pin,'pointer-events':'none'});pin.append(element('title',{},'Pinned: layout keeps this position'));g.append(pin);}}
  const size=controlSize(Math.min(r.height*.5,r.width/5,24)),toggled=onToggle&&collapsed.has(n.id);
  // A glyph's name stands outside it, right of and below the dot.
  // A tick's or a pill's name beyond its tip or end.
