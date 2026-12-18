@@ -145,6 +145,8 @@ mod graph_roundtrip;
 mod held_revisions;
 #[path = "hidden_rows.rs"]
 mod hidden_rows;
+#[path = "hidden_sizes.rs"]
+mod hidden_sizes;
 #[path = "holding.rs"]
 mod holding;
 #[path = "import_limit.rs"]
