@@ -4310,6 +4310,19 @@ impl EngineSession {
             Some("rowsToChange") => self.rows_answer("rowsToChange", v),
             // Provisional (#838, ADR 0045 I10): the lookup index, see `crate::lookup`.
             Some("lookup") => self.lookups.lookup(v, self.lookup_stamp()),
+            // Provisional (#845, ADR 0058, first slice): the references of this session's nodes resolved against the other indexes.
+            Some("join") => {
+                let snapshot = self.current()?;
+                crate::join::join(
+                    &self.lookups,
+                    snapshot,
+                    &self.content,
+                    v,
+                    self.lookup_stamp(),
+                    self.max_bytes,
+                    self.model_total(),
+                )
+            }
             Some("openIndex") => {
                 let name = v["source"]
                     .as_str()
@@ -7626,6 +7639,7 @@ fn reads_only(op: Option<&str>) -> bool {
                 | "diffRows"
                 | "rowsToChange"
                 | "lookup"
+                | "join"
                 | "openIndex"
                 | "closeIndex"
                 | "exportIndex"

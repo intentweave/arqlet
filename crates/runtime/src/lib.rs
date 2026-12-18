@@ -36,6 +36,7 @@ pub mod hierarchy;
 pub mod history;
 pub mod holds;
 pub mod host;
+pub(crate) mod join;
 mod lens_parents;
 mod lens_query;
 mod lens_render;

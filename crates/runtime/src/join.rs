@@ -1,0 +1,228 @@
+//! Provisional (ADR 0058, #845, first read-only slice): the keyed join of one session's references against the lookup indexes of
+//! other sources. Every node of the asked kinds carries references as text (its label, or a string or a list of strings under a
+//! payload key); each reference is resolved through the session's `MultiIndex` (its own index left out by default; `openIndex`
+//! opened the others) and the answer is the derived cross-source edges with the ambiguity of each, the references that resolved to
+//! nothing, and the keys that matched more nodes than `maxCandidatesPerKey` (dropped, never guessed). Nothing is written: no session's
+//! graph changes and no edge is added to one.
+//!
+//! The answer is deterministic: nodes in the order of their ids (bytes), the references of a node in the order of its value (a
+//! repeat once), the candidates of a reference in the order of source name and then id (bytes), so the order in which the indexes were
+//! opened does not show. A join that would pass `maxRows` (edges and unresolved references together) or the session's byte cap is
+//! refused at the reference that passes it, with the limit named; nothing partial is answered.
+use crate::lookup::Lookups;
+use arqlet_model::lookup::{Field, LookupIndex};
+use arqlet_model::Snapshot;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
+
+const DEFAULT_ROWS: usize = 10_000;
+const MAX_ROWS: usize = 1_000_000;
+const DEFAULT_CANDIDATES: usize = 16;
+const MAX_CANDIDATES: usize = 1_000;
+/// The model of one answer row in bytes, besides its texts (the byte cap's measure: portable, not the heap).
+const ROW: u64 = 96;
+
+enum Key {
+    Label,
+    Payload(String),
+}
+
+fn whole(v: &Value, field: &str, default: usize, max: usize) -> Result<usize, String> {
+    match v.get(field) {
+        None | Some(Value::Null) => Ok(default),
+        Some(n) => match n.as_u64() {
+            Some(n) if (1..=max as u64).contains(&n) => Ok(n as usize),
+            _ => Err(format!("{field} must be a whole number from 1 to {max}")),
+        },
+    }
+}
+
+/// The references of a value: a text, or the texts of a list (other items are no reference), each once, in order.
+fn references<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+    let mut push = |s: &'a str| {
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    match value {
+        Value::String(s) => push(s),
+        Value::Array(items) => items.iter().filter_map(Value::as_str).for_each(push),
+        _ => {}
+    }
+}
+
+/// `join`: `{reference, kinds?, by?, crossSessionOnly?, maxCandidatesPerKey?, maxRows?}`.
+pub(crate) fn join(
+    lookups: &Lookups,
+    snapshot: &Snapshot,
+    content: &crate::content::Content,
+    v: &Value,
+    stamp: (u64, u64),
+    cap: Option<u64>,
+    held: u64,
+) -> Result<Value, String> {
+    const FIELDS: [&str; 7] = [
+        "op",
+        "reference",
+        "kinds",
+        "by",
+        "crossSessionOnly",
+        "maxCandidatesPerKey",
+        "maxRows",
+    ];
+    if let Some(unknown) = v
+        .as_object()
+        .and_then(|m| m.keys().find(|k| !FIELDS.contains(&k.as_str())))
+    {
+        return Err(format!("join has no `{unknown}`: the fields are reference, kinds, by, crossSessionOnly, maxCandidatesPerKey and maxRows"));
+    }
+    let key = match v.get("reference").and_then(Value::as_str) {
+        Some("label") => Key::Label,
+        Some(s) => match s.strip_prefix("payload:") {
+            Some(k) if !k.is_empty() => Key::Payload(k.to_string()),
+            _ => return Err("join `reference` must be \"label\" or \"payload:<key>\"".into()),
+        },
+        None => {
+            return Err("join needs `reference`: \"label\" or \"payload:<key>\", where the references of a node are".into())
+        }
+    };
+    let by_error = "join `by` is a list of id, name and qualifiedName";
+    let by: Vec<Field> = match v.get("by") {
+        None | Some(Value::Null) => Field::ALL.to_vec(),
+        Some(Value::Array(list)) if !list.is_empty() => {
+            let mut fields = Vec::new();
+            for item in list {
+                let f = Field::ALL
+                    .into_iter()
+                    .find(|f| item.as_str() == Some(f.name()))
+                    .ok_or(by_error)?;
+                if !fields.contains(&f) {
+                    fields.push(f);
+                }
+            }
+            fields
+        }
+        Some(_) => return Err(by_error.into()),
+    };
+    let kinds: Option<BTreeSet<&str>> = match v.get("kinds") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(list)) => Some(
+            list.iter()
+                .map(|k| k.as_str().ok_or("join `kinds` is a list of texts"))
+                .collect::<Result<_, _>>()?,
+        ),
+        Some(_) => return Err("join `kinds` is a list of texts".into()),
+    };
+    let cross_only = match v.get("crossSessionOnly") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("join `crossSessionOnly` is true or false".into()),
+    };
+    let max_candidates = whole(v, "maxCandidatesPerKey", DEFAULT_CANDIDATES, MAX_CANDIDATES)?;
+    let max_rows = whole(v, "maxRows", DEFAULT_ROWS, MAX_ROWS)?;
+    crate::rows::readable(snapshot, content, false)?;
+    if snapshot.compact_whole.is_some() {
+        return Err("the session holds a compact graph form: no join over it".into());
+    }
+    let (sources, skipped, stale) = lookups.join_sources(stamp, cross_only);
+    let asked: Vec<&str> = sources
+        .sources()
+        .map(|(n, _)| n)
+        .filter(|n| Some(*n) != skipped)
+        .collect();
+    let mut asked = asked;
+    asked.sort_unstable();
+    if asked.is_empty() {
+        return Err("join has no source to resolve against: open indexes (`openIndex`)".into());
+    }
+
+    let graph = snapshot.whole_graph();
+    let mut nodes: Vec<&arqlet_model::Node> = graph
+        .nodes
+        .iter()
+        .filter(|n| kinds.as_ref().map_or(true, |k| k.contains(n.kind.as_str())))
+        .collect();
+    nodes.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+
+    let (mut edges, mut unresolved) = (Vec::new(), Vec::new());
+    let (mut rows, mut bytes) = (0usize, 0u64);
+    let (mut refs, mut ambiguous, mut dropped_pairs) = (0u64, 0u64, 0u64);
+    let mut dropped_keys: BTreeSet<String> = BTreeSet::new();
+    for node in nodes {
+        let mut refs_of = Vec::new();
+        let props;
+        match &key {
+            Key::Label => {
+                if !node.label.is_empty() {
+                    refs_of.push(node.label.as_str());
+                }
+            }
+            Key::Payload(k) => {
+                props = content.node(&node.id);
+                if let Some(value) = props.as_ref().and_then(|p| p.get(k)) {
+                    references(value, &mut refs_of);
+                }
+            }
+        }
+        for text in refs_of.iter().copied() {
+            refs += 1;
+            let found = sources.resolve(text, &by, max_candidates, |n| Some(n) != skipped);
+            if found.total > max_candidates {
+                dropped_keys.insert(text.to_string());
+                dropped_pairs += found.total as u64;
+                continue;
+            }
+            // Source name and then id: the order the indexes were opened in does not show.
+            let mut matches: Vec<(&str, &LookupIndex, usize, &[Field])> = found
+                .matches
+                .iter()
+                .map(|m| {
+                    let (name, index) = sources.source(m.source);
+                    (name, index, m.ordinal, m.by.as_slice())
+                })
+                .collect();
+            matches.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()).then(a.2.cmp(&b.2)));
+            // One row each: an edge per candidate, or the unresolved reference.
+            let needed = matches.len().max(1);
+            let after = bytes + needed as u64 * (ROW + (node.id.len() + text.len()) as u64);
+            if rows + needed > max_rows {
+                return Ok(
+                    json!({"ok": false, "error": "overBudget", "limit": "maxRows",
+                    "maxRows": max_rows, "at": node.id}),
+                );
+            }
+            if cap.is_some_and(|cap| held + after > cap) {
+                return Ok(crate::cap::refusal(after, cap.unwrap_or(0), held));
+            }
+            rows += needed;
+            bytes = after;
+            if matches.is_empty() {
+                unresolved.push(json!({"from": node.id, "ref": text}));
+                continue;
+            }
+            if matches.len() > 1 {
+                ambiguous += 1;
+            }
+            for (source, index, ordinal, fields) in matches {
+                let target = index.entity(ordinal);
+                edges.push(json!({"from": node.id, "ref": text,
+                    "to": {"source": source, "id": target.id, "kind": target.kind},
+                    "by": fields.iter().map(|f| f.name()).collect::<Vec<_>>(),
+                    "ambiguity": found.total}));
+            }
+        }
+    }
+    let mut answer = Map::new();
+    answer.insert("ok".into(), json!(true));
+    answer.insert("edges".into(), Value::Array(edges));
+    answer.insert("unresolved".into(), Value::Array(unresolved));
+    answer.insert("references".into(), json!(refs));
+    answer.insert("ambiguousReferences".into(), json!(ambiguous));
+    answer.insert("droppedKeys".into(), json!(dropped_keys.len()));
+    answer.insert("droppedPairs".into(), json!(dropped_pairs));
+    answer.insert("sources".into(), json!(asked));
+    if let Some(stale) = stale {
+        answer.insert("stale".into(), json!([stale]));
+    }
+    Ok(Value::Object(answer))
+}

@@ -212,7 +212,7 @@ const RECOVERY_ATTEMPTS = 3;
 const NO_VIEW = /^The session has no view yet/;
 const isUnknown = answer => answer?.ok === false && answer.error === UNKNOWN_SESSION;
 // Requests that never change the session; and reads that change it only when they made a pending layout (`laidOut`).
-const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content', 'exportRows', 'diffRows', 'rowsToChange', 'hold', 'holdBudget', 'lookup', 'openIndex', 'closeIndex', 'exportIndex']);
+const NEVER_CHANGE = new Set(['estimate', 'memory', 'changesSince', 'content', 'exportRows', 'diffRows', 'rowsToChange', 'hold', 'holdBudget', 'lookup', 'join', 'openIndex', 'closeIndex', 'exportIndex']);
 const READS = new Set(['scene', 'columns', 'export', 'trace', 'neighbourhood', 'details', 'find', 'peek', 'digest',
   'compactBookmark', 'readBookmark', 'query']);
 // Requests that change the source graph itself (a lean checkpoint then needs the new graph, see `checkpoint`).
@@ -1311,6 +1311,11 @@ export function createSession(engine, {onChange, resident: wanted = 'auto', reco
     async lookup(init) {
       if (!resident) return {ok: false, error: 'lookup needs a resident session'};
       return call({...init, op: 'lookup'});
+    },
+    /** Provisional (#845, ADR 0058, first slice, read only): see `session.d.ts`. */
+    async join(init) {
+      if (!resident) return {ok: false, error: 'join needs a resident session'};
+      return call({...init, op: 'join'});
     },
     async openIndex(file, init) {
       if (!resident) return {ok: false, error: 'openIndex needs a resident session'};

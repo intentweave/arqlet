@@ -307,4 +307,19 @@ impl Lookups {
         }
         Ok(answer)
     }
+
+    /// `join` (ADR 0058, first slice): the sources, the name left out (the session's own index when `cross_only`, or when it
+    /// describes an earlier state), and the own index named `stale` when it is asked about and describes an earlier state.
+    pub(crate) fn join_sources(
+        &self,
+        stamp: (u64, u64),
+        cross_only: bool,
+    ) -> (&MultiIndex, Option<&str>, Option<&str>) {
+        let own = self.own.as_ref();
+        let stale = own.filter(|o| o.stamp != stamp).map(|o| o.name.as_str());
+        let skipped = own
+            .filter(|o| cross_only || o.stamp != stamp)
+            .map(|o| o.name.as_str());
+        (&self.sources, skipped, stale.filter(|_| !cross_only))
+    }
 }
