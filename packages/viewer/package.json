@@ -51,6 +51,10 @@
       "types": "./routes.d.ts",
       "default": "./routes.js"
     },
+    "./hover-path.js": {
+      "types": "./hover-path.d.ts",
+      "default": "./hover-path.js"
+    },
     "./overview.js": {
       "types": "./overview.d.ts",
       "default": "./overview.js"
@@ -109,6 +113,8 @@
     "scene.d.ts",
     "react-flow.d.ts",
     "routes.d.ts",
+    "hover-path.js",
+    "hover-path.d.ts",
     "overview.js",
     "overview.d.ts",
     "overview-gl.js",

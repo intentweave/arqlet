@@ -76,3 +76,14 @@ h3 { margin: 16px 0 6px; font-size: 16px; }
 #canvas .scope-label, #canvas .overview-label { fill: var(--text); }
 #canvas .overview-edges { stroke: var(--edge-soft); }
 #canvas .overview-label { paint-order: stroke; stroke: var(--canvas); stroke-width: 2px; stroke-linejoin: round; }
+
+/* Hover path (#984): the rules of HOVER_PATH_CSS in packages/viewer/hover-path.js; the page policy forbids the style element the viewer would add. */
+#canvas.lw-hp-on polyline[data-route-id]:not(.route-hit):not(.lw-hp-route), #canvas.lw-hp-on polyline[data-route-ids]:not(.lw-hp-route) {stroke-opacity:.12}
+#canvas.lw-hp-on g[data-node-id]:not(.lw-hp-node) {opacity:.35}
+#canvas.lw-hp-on polyline.lw-hp-route {stroke:var(--lw-hp-colour,#ffc861);stroke-opacity:1}
+#canvas.lw-hp-on g.lw-hp-node > :not(.lw-hit):not(text):not(title):not(g) {stroke:var(--lw-hp-colour,#ffc861);stroke-width:2.5}
+#canvas.lw-hp-on .lw-hp-glow {filter:drop-shadow(0 0 5px var(--lw-hp-colour,#ffc861)) drop-shadow(0 0 10px var(--lw-hp-colour,#ffc861))}
+#canvas .lw-hp-marker {fill:var(--lw-hp-colour,#ffc861);stroke:none;pointer-events:none}
+#canvas .lw-hp-ring {fill:none;stroke:var(--lw-hp-colour,#ffc861);stroke-width:1.5;stroke-dasharray:4 3;pointer-events:none}
+#canvas .lw-hp-count {fill:#10151c;font-size:10px;font-weight:600;text-anchor:middle;dominant-baseline:central;pointer-events:none}
+#canvas .lw-hp-badge {fill:var(--lw-hp-colour,#ffc861);stroke:none;pointer-events:none}

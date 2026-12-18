@@ -34,6 +34,8 @@ export interface RenderSvgOptions {
    * events. A host expands the scope there (`session.expandScope`).
    */
   onOpenEnd?: (end: SceneOpenEnd, event: Event) => void;
+  /** Provisional (#984): what the pointer is over, `{nodeId}` or `{edgeId}` (a route's wide hit line), or `null` when it leaves. Not called for a container's frame. */
+  onHover?: (target: {nodeId: string} | {edgeId: string} | null) => void;
   onPin?: (nodeId: string, pin: boolean) => void;
   onReset?: (nodeId: string, axis: string) => void;
   onNodeDragStart?: (node: SceneNode, event: PointerEvent, detail?: {fromPin: boolean}) => void;

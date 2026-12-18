@@ -3,6 +3,7 @@ import {evaluateSnapshot} from './comparison.js';
 import {withAggregatedWeights} from './aggregation.js';
 import {routeDetails,routeConflictsOf} from '@arqlet/viewer/routes.js';
 import {renderSvg} from '@arqlet/viewer/svg.js';
+import {hoverPath,foldedPath} from '@arqlet/viewer/hover-path.js';
 import {createStyle,themeFromCss,STYLE_PRESETS} from '@arqlet/viewer/style.js';
 import {sceneOf} from '@arqlet/engine-client/engine.js';
 import {Selection,describeSelection} from './generated/editor/index.js';
@@ -42,6 +43,39 @@ class Element{
 const ids=new Map();const get=id=>{if(!ids.has(id))ids.set(id,new Element());return ids.get(id);};
 // The opt-in automatic single pass in a deployment mode: it reaches the engine through that mode's lane, a pin (outside single
 // pass) falls back with a report instead of failing, and the view is left as it was.
+// Hover path (#984): the pointer over a node lights its path from the scene (stage 1, no engine call, every mode); held, the
+// engine adds the whole path (stage 2, through the mode's lane). The expected hops come from an independent computation
+// (relaxation over the drawn routes, not the viewer's walk). `markHoverPath` is recorded: the DOM here is a stand-in.
+const hoverFlow=async mode=>{
+ get('hover-path').checked=true;get('hover-depth').value='3';
+ const read=source=>runInNewContext(source,context);
+ const scene=read('shownScene'),depth=3;
+ const node=get('graph').children.find(e=>e.children&&e['data-node-id']&&scene.routes.some(r=>r.source===e['data-node-id']||r.target===e['data-node-id']));
+ assert.ok(node,`${mode}: a drawn node with a route`);
+ const id=node['data-node-id'];
+ const relax=next=>{const hop=new Map([[id,0]]);for(let round=0;round<scene.routes.length+1;round++)for(const r of scene.routes){const [from,to]=next(r);if(hop.has(from)&&hop.get(from)<depth&&!(hop.get(to)<=hop.get(from)+1))hop.set(to,hop.get(from)+1);}return hop;};
+ const expected=new Map();for(const m of [relax(r=>[r.source,r.target]),relax(r=>[r.target,r.source])])for(const [n,h] of m)expected.set(n,Math.min(h,expected.get(n)??Infinity));
+ const opsBefore=backendOps.length,sessionBefore=sessionOps.length,marksBefore=hoverMarks.length,timersBefore=new Set(timers.keys());
+ node.onpointerenter();
+ const near=hoverMarks.slice(marksBefore).at(-1);
+ assert.ok(near,`${mode}: the hover is drawn at once`);
+ assert.deepEqual([...near.path.nodes].map(([n,v])=>[n,v.hop]).sort(),[...expected].sort(),`${mode}: the path is the nodes within ${depth} hops, with their shortest hops`);
+ assert.equal(backendOps.length,opsBefore,`${mode}: stage 1 asks no engine`);assert.equal(sessionOps.length,sessionBefore);
+ assert.deepEqual(read('viewController.getState().hoverPath.origin'),{nodeId:id});
+ // Held: the engine answers (neighbourhood before and after, in this mode's lane); the full path replaces the near one.
+ for(const [key,fn] of [...timers])if(!timersBefore.has(key)){timers.delete(key);await fn();}
+ await settle();
+ const full=hoverMarks.slice(marksBefore).at(-1);
+ assert.ok(full!==near&&near.cleared,`${mode}: the held hover replaces the near path`);
+ assert.ok(full.path.nodes instanceof Set&&full.path.nodes.has(id),`${mode}: the engine's path holds the node`);
+ const engineNodes=read('viewController.getState().fullPath.nodes');
+ for(const n of expected.keys())assert.ok(engineNodes.includes(n),`${mode}: the engine's path holds ${n}, which the scene's path holds`);
+ node.onpointerleave();
+ assert.equal(read('viewController.getState().hover'),null,`${mode}: the pointer left`);
+ assert.equal(read('viewController.getState().fullPath'),null);
+ assert.ok(hoverMarks.slice(marksBefore).every(m=>m.cleared),`${mode}: everything drawn is taken away again`);
+ console.log(`Hover path passed in ${mode} mode: ${expected.size} elements within ${depth} hops, then the engine's path (${engineNodes.length} nodes).`);
+};
 const autoSinglePass=async mode=>{
  const leaf=latest.graph.nodes.find(n=>!latest.graph.nodes.some(c=>c.parentId===n.id)).id;
  get('options-json').value='{"singlePassAuto": true}';get('apply-options').click();await settle();
@@ -67,10 +101,11 @@ class Worker{
 // What the page registers on the document (key handlers), so that a test can press keys.
 const listeners={};
 // The scene view of the large-view mode (ADR 0025, V4) needs a GPU and a real DOM: here a stand-in records what the page asks of it.
+const hoverMarks=[];
 const sceneViews=[];let sceneNavigation=null;
 const fakeSceneView=async(host,scene,options)=>{const v={backend:'webgl2',layer:'far',host,options,scenes:[scene],states:[options.state],destroyed:false,view:{centreX:0,centreY:0,scale:1},
  setScene(next){this.scenes.push(next);},setState(state){this.states.push(state);},fit(){this.fitted=true;},resize(){},setView(view){this.view=view;},pick:()=>v.nextPick,destroy(){this.destroyed=true;}};sceneViews.push(v);return v;};
-const context={createStyle,themeFromCss,STYLE_PRESETS,openSceneView:fakeSceneView,bindSceneNavigation:(host,view,handlers)=>{sceneNavigation=handlers;return()=>{sceneNavigation=null;};},GeometryReports,bindNavigation,routeDetails,routeConflictsOf,evaluateSnapshot,withAggregatedWeights,Selection,describeSelection,containmentRows,settingsOf,rootSettingsOf,renderContainmentTree,settingsElementOf,layoutFieldsElementOf,loadEngine:async()=>engine,sceneOf,renderSvg,document:{addEventListener:(type,fn)=>{(listeners[type]??=[]).push(fn);},getElementById:get,createElement:()=>new Element(),createElementNS:()=>new Element(),activeElement:null,createTextNode:text=>{const e=new Element();e.textContent=text;return e;}},Worker,createEngineWorker:()=>new Worker(),refinementFits,createLayoutSession,httpRun,createViewController,describeDetails,console,AbortController,Blob,URL,queueMicrotask,performance,
+const context={createStyle,themeFromCss,STYLE_PRESETS,openSceneView:fakeSceneView,bindSceneNavigation:(host,view,handlers)=>{sceneNavigation=handlers;return()=>{sceneNavigation=null;};},GeometryReports,bindNavigation,routeDetails,routeConflictsOf,evaluateSnapshot,withAggregatedWeights,Selection,describeSelection,containmentRows,settingsOf,rootSettingsOf,renderContainmentTree,settingsElementOf,layoutFieldsElementOf,loadEngine:async()=>engine,sceneOf,renderSvg,hoverPath,foldedPath,markHoverPath:(host,scene,path)=>{const mark={host,scene,path,cleared:false};hoverMarks.push(mark);return()=>{mark.cleared=true;};},document:{addEventListener:(type,fn)=>{(listeners[type]??=[]).push(fn);},getElementById:get,createElement:()=>new Element(),createElementNS:()=>new Element(),activeElement:null,createTextNode:text=>{const e=new Element();e.textContent=text;return e;}},Worker,createEngineWorker:()=>new Worker(),refinementFits,createLayoutSession,httpRun,createViewController,describeDetails,console,AbortController,Blob,URL,queueMicrotask,performance,
  setTimeout:fn=>{timers.set(++tid,fn);return tid;},clearTimeout:id=>timers.delete(id),
  fetch:async(url,options)=>{
    if(url.includes('snapshot.json')){latest=structuredClone(initial);return {ok:true,json:async()=>structuredClone(initial)};}
@@ -134,6 +169,7 @@ assert.equal(latest.layoutVersion,layoutBefore+1,'an applied result advances the
 assert.equal(latest.revision,revisionBefore,'the graph revision stays');
 assert.match(get('structure-summary').textContent,/Chosen:/);
 await autoSinglePass('split');
+await hoverFlow('split');
 console.log('Split mode passed: initial auto, collapse/expand, LR/TB/hybrid and inherited override with real WASM.');
 
 // Undo and redo run through the view controller (@arqlet/engine-client): a remembered toggle, undone and redone by the
@@ -314,6 +350,7 @@ get('structured').click();await settle();
 assert.equal(backendOps.length,opsBeforeBrowser,'browser-only structured optimization never calls the backend');
 assert.equal(latest.layoutVersion,layoutBeforeBrowser+1,'the browser result is applied with the layout version advanced');
 await autoSinglePass('browser');
+await hoverFlow('browser');
 console.log('Browser-only mode passed: graph imported in WASM, toggle and background refinement without backend.');
 await scopeFlow('browser');
 
@@ -342,6 +379,7 @@ await flush();
 assert.deepEqual(backendOps.slice(backendStart).filter(op=>op!=='scene'&&op!=='intent').slice(0,2),['configure','refine']);
 assert.ok(backendOps.slice(backendStart).includes('refine'),'backend mode must send refinement to /api/op');
 await autoSinglePass('backend');
+await hoverFlow('backend');
 console.log('Backend-only mode passed: edits and refinement run through /api/op.');
 await scopeFlow('backend');
 
