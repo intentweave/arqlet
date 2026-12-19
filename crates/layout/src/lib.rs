@@ -5230,16 +5230,12 @@ fn corridor_gaps(
         .collect();
     // Routes that overlap another route: a corridor that holds one needs a spare track, so the next routing has room to
     // move it apart.
-    let overlapped: BTreeSet<&str> = routes
-        .iter()
-        .enumerate()
-        .filter(|(i, a)| {
-            a.bundle_of.is_none()
-                && routes.iter().enumerate().any(|(j, b)| {
-                    *i != j && b.bundle_of.is_none() && arqlet_routing::shares_segment(a, b)
-                })
-        })
-        .map(|(_, r)| r.id.as_str())
+    // The pairs come from the sorted segments of `PreparedRoutes` (the same pairs as testing every pair; #885).
+    let single: Vec<&Route> = routes.iter().filter(|r| r.bundle_of.is_none()).collect();
+    let overlapped: BTreeSet<&str> = arqlet_routing::PreparedRoutes::new(&single)
+        .sharing_pairs()
+        .into_iter()
+        .flat_map(|(i, j)| [single[i].id.as_str(), single[j].id.as_str()])
         .collect();
     let absolute = absolute_all(graph, boxes);
     // Siblings that are containers have corridors too (a container beside a leaf, or two containers). Only siblings are
@@ -5258,6 +5254,9 @@ fn corridor_gaps(
     } else {
         (BTreeMap::new(), BTreeMap::new())
     };
+    // The axis-parallel segments of the routes by their coordinate across (`y` of a horizontal one, `x` of a vertical one),
+    // so the routes through a corridor are found by a range search, not by a scan of every route (#885).
+    let (horizontal_segments, vertical_segments) = axis_segments(routes);
     let mut gaps = BTreeMap::new();
     for (parent, leaves) in &siblings {
         let flow_axis = if options.layered_construction {
@@ -5266,6 +5265,8 @@ fn corridor_gaps(
             None
         };
         for (i, (a_id, a)) in leaves.iter().enumerate() {
+            // The leaf that blocked the last pair of `a`: the next pairs of `a` mostly meet the same one first.
+            let mut last_blocker = i;
             for (b_id, b) in leaves.iter().skip(i + 1) {
                 // The corridor lies between the two boxes along one axis, over their overlap on the other.
                 let overlap = |lo1: f64, hi1: f64, lo2: f64, hi2: f64| (lo1.max(lo2), hi1.min(hi2));
@@ -5288,7 +5289,7 @@ fn corridor_gaps(
                     continue;
                 }
                 // Only consecutive siblings: a third leaf inside the corridor makes the pair non-adjacent.
-                let blocked = leaves.iter().any(|(_, c)| {
+                let blocks = |c: &Rect| {
                     // Only siblings can lie between two siblings (this group holds nothing else); an enclosing container is not a
                     // third node.
                     // The leaf's extent along the gap axis must reach into the corridor, its extent across must reach the overlap.
@@ -5301,31 +5302,26 @@ fn corridor_gaps(
                         && along1 > gap_lo + EPS
                         && across0 < over_hi - EPS
                         && across1 > over_lo + EPS
-                });
-                if blocked {
+                };
+                if blocks(leaves[last_blocker].1) {
+                    continue;
+                }
+                if let Some(at) = leaves.iter().position(|(_, c)| blocks(c)) {
+                    last_blocker = at;
                     continue;
                 }
                 // Routes that run along the corridor: a segment across it, inside the overlap.
-                let users: BTreeSet<&str> = routes
+                let segments = if horizontal_run {
+                    &horizontal_segments
+                } else {
+                    &vertical_segments
+                };
+                let from = segments.partition_point(|s| s.across <= gap_lo + EPS);
+                let users: BTreeSet<&str> = segments[from..]
                     .iter()
-                    .filter(|route| {
-                        route.points.windows(2).any(|w| {
-                            if horizontal_run {
-                                (w[0].y - w[1].y).abs() < EPS
-                                    && w[0].y > gap_lo + EPS
-                                    && w[0].y < gap_hi - EPS
-                                    && w[0].x.min(w[1].x) < over_hi
-                                    && w[0].x.max(w[1].x) > over_lo
-                            } else {
-                                (w[0].x - w[1].x).abs() < EPS
-                                    && w[0].x > gap_lo + EPS
-                                    && w[0].x < gap_hi - EPS
-                                    && w[0].y.min(w[1].y) < over_hi
-                                    && w[0].y.max(w[1].y) > over_lo
-                            }
-                        })
-                    })
-                    .map(|route| route.id.as_str())
+                    .take_while(|s| s.across < gap_hi - EPS)
+                    .filter(|s| s.lo < over_hi && s.hi > over_lo)
+                    .map(|s| routes[s.route].id.as_str())
                     .collect();
                 let spare = if users.iter().any(|id| overlapped.contains(id)) {
                     track
@@ -5366,6 +5362,43 @@ fn corridor_gaps(
         }
     }
     gaps
+}
+
+/// A segment of a route that runs along an axis: its coordinate across, its extent along, the route's index.
+struct AxisSegment {
+    across: f64,
+    lo: f64,
+    hi: f64,
+    route: usize,
+}
+
+/// The horizontal and the vertical segments of the routes (a segment whose ends differ by less than `EPS` across), each
+/// sorted by the coordinate across (the first point's, as `corridor_gaps` compares it).
+fn axis_segments(routes: &[Route]) -> (Vec<AxisSegment>, Vec<AxisSegment>) {
+    let (mut horizontal, mut vertical) = (Vec::new(), Vec::new());
+    for (route, r) in routes.iter().enumerate() {
+        for w in r.points.windows(2) {
+            if (w[0].y - w[1].y).abs() < EPS {
+                horizontal.push(AxisSegment {
+                    across: w[0].y,
+                    lo: w[0].x.min(w[1].x),
+                    hi: w[0].x.max(w[1].x),
+                    route,
+                });
+            }
+            if (w[0].x - w[1].x).abs() < EPS {
+                vertical.push(AxisSegment {
+                    across: w[0].x,
+                    lo: w[0].y.min(w[1].y),
+                    hi: w[0].y.max(w[1].y),
+                    route,
+                });
+            }
+        }
+    }
+    horizontal.sort_by(|a, b| a.across.total_cmp(&b.across));
+    vertical.sort_by(|a, b| a.across.total_cmp(&b.across));
+    (horizontal, vertical)
 }
 
 /// The axis of an area's fixed flow: `Some(true)` for top-to-bottom, `Some(false)` for left-to-right, `None` otherwise.
