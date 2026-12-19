@@ -5825,9 +5825,21 @@ fn compute_once(
     }
     validate(graph)?;
     let index = GraphIndex::new(graph);
-    let port_context = ports::PortContext::new(graph)
+    let mut port_context = ports::PortContext::new(graph)
         .with_flow_sides(options.layered_construction)
         .with_loop_space(options.loop_space);
+    // Provisional (#398): the cells of the children that an earlier layout placed on a grid; this pass adds and removes some.
+    run.search.organic_grids = match previous.filter(|p| !p.organic_grids.is_empty()) {
+        Some(p) => {
+            let present: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+            p.organic_grids
+                .iter()
+                .filter(|(id, _)| present.contains(id.as_str()))
+                .map(|(id, c)| (id.clone(), *c))
+                .collect()
+        }
+        None => BTreeMap::new(),
+    };
     for label in options
         .edge_labels
         .values()
@@ -6416,6 +6428,7 @@ fn compute_once(
         .search
         .placement_nanos
         .saturating_add(elapsed_nanos(placement_started));
+    port_context.set_grid_cells(&run.search.organic_grids);
     let channel = options.routing_engine == RoutingEngine::Channel;
     if options.strict_clearance && channel {
         // Strict clearance needs room. The demand for each corridor comes from unconstrained routes: under strict
@@ -6545,6 +6558,7 @@ fn compute_once(
                 ports::PortContext::new(sub)
                     .with_flow_sides(options.layered_construction)
                     .with_loop_space(options.loop_space)
+                    .with_grid_cells(&run.search.organic_grids)
             });
             // The lanes of a container's border nodes are plan geometry (the border node's place in the container's frame). A push
             // moves the plan's dummies with the boxes but not with the container's own size, so such a lane can lie beyond the
@@ -7358,6 +7372,7 @@ fn compute_once(
         assembly: elapsed_nanos(assembly_started) as f64 / 1e6,
         ..Default::default()
     });
+    snapshot.organic_grids = run.search.organic_grids.clone();
     finish_routes(&mut snapshot, true);
     labels::decorate(&mut snapshot);
     Ok(snapshot)
@@ -7379,6 +7394,7 @@ fn placed_snapshot(
     Snapshot {
         labels: vec![],
         layout_diagnostics: Vec::new(),
+        organic_grids: BTreeMap::new(),
         // Each corridor that strict clearance had to widen is reported, so the bottleneck is visible.
         edit_report: None,
         area_orientations: orientations,
@@ -10675,6 +10691,20 @@ fn place_after(
                 options.organic_method,
                 counters,
             );
+            // Provisional (#398): the children of a fresh constructive arrangement are on a grid (a block with an orientation
+            // keeps its sides: it has no cell); a fresh stress picture takes the cells away, and a held area keeps them.
+            if counters.organic_last == 1 || counters.organic_last == 2 {
+                for id in &ids {
+                    counters.organic_grids.remove(id);
+                }
+            }
+            if counters.organic_last == 1 {
+                for (id, cell) in std::mem::take(&mut counters.organic_cells) {
+                    if !options.node_orientation.contains_key(&id) {
+                        counters.organic_grids.insert(id, cell);
+                    }
+                }
+            }
             if extra > 0. {
                 for rect in placed.values_mut() {
                     rect.x += extra / 2.;
@@ -11984,6 +12014,7 @@ fn reroute_with(
     if snapshot.options.routing_engine == RoutingEngine::Channel {
         let port_context = ports::PortContext::new(&snapshot.graph)
             .with_flow_sides(snapshot.options.layered_construction)
+            .with_grid_cells(&snapshot.organic_grids)
             .with_loop_space(snapshot.options.loop_space);
         let routing_started = stage_timer_start();
         let routes = best_channel_routes(
@@ -12231,6 +12262,7 @@ fn finish_routes(snapshot: &mut Snapshot, bundle: bool) {
     // on the flow sides, so the published ports are the ones the routes start and end at.
     let mut resolved = ports::PortContext::new(&snapshot.graph)
         .with_flow_sides(snapshot.options.layered_construction)
+        .with_grid_cells(&snapshot.organic_grids)
         .with_loop_space(snapshot.options.loop_space)
         .resolve_with(
             &snapshot.boxes,
@@ -12343,6 +12375,7 @@ pub fn search_placement_counted(
     let graph = &snapshot.graph;
     let port_context = ports::PortContext::new(graph)
         .with_flow_sides(snapshot.options.layered_construction)
+        .with_grid_cells(&snapshot.organic_grids)
         .with_loop_space(snapshot.options.loop_space);
     let parents: BTreeMap<&str, Option<&str>> = graph
         .nodes
@@ -12790,6 +12823,7 @@ pub fn preview_move(base: &Snapshot, node: &str, at: &Point) -> Snapshot {
     rect.y = at.y;
     let port_context = ports::PortContext::new(&base.graph)
         .with_flow_sides(base.options.layered_construction)
+        .with_grid_cells(&base.organic_grids)
         .with_loop_space(base.options.loop_space);
     let mut search = arqlet_routing::channel::SearchCounters::default();
     local_candidate(base, &boxes, &[node], &|| false, &mut search, &port_context).unwrap_or_else(
@@ -13327,8 +13361,9 @@ pub fn flat_candidate_until(
     search: &mut arqlet_routing::channel::SearchCounters,
 ) -> Result<Option<Snapshot>, String> {
     let graph = &base.graph;
-    let port_context =
-        ports::PortContext::new(graph).with_flow_sides(base.options.layered_construction);
+    let port_context = ports::PortContext::new(graph)
+        .with_flow_sides(base.options.layered_construction)
+        .with_grid_cells(&base.organic_grids);
     if graph.nodes.iter().any(|n| n.parent_id.is_some()) {
         return Ok(None);
     }

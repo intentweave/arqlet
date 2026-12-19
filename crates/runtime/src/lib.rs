@@ -7863,6 +7863,7 @@ mod tests {
             labels: Vec::new(),
             routing_issues: Vec::new(),
             layout_diagnostics: Vec::new(),
+            organic_grids: BTreeMap::new(),
             corridor_gaps: Vec::new(),
             placement_boxes: BTreeMap::new(),
             placement_plans: BTreeMap::new(),

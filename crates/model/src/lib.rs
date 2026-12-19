@@ -1027,6 +1027,11 @@ pub struct Snapshot {
     /// Why the selected layout pipeline fell back from the requested default.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layout_diagnostics: Vec<String>,
+    /// Provisional (ADR 0056, #398): for every child that `organicMethod` placed on a grid, its cell: the group (unique in the
+    /// area), the row and the column in it. The ports of an edge between two children of one group take the sides that face
+    /// along the grid. Omitted when no child is, so a snapshot without the field loads and answers as before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub organic_grids: BTreeMap<String, [u32; 3]>,
     /// The corridors the layout widened for the routes that run through them, one entry per pair of neighbouring siblings.
     /// A later edit that lays out only part of the drawing starts its areas with these widths instead of from nothing.
     /// Omitted when no corridor was widened.

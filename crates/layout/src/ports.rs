@@ -69,6 +69,9 @@ pub(crate) struct PortContext<'g> {
     flow_sides: bool,
     /// `loopSpace`: the loops of a node take a corner where no other box lies in their way.
     loop_space: bool,
+    /// Provisional (ADR 0056, #398): the grid cell (group, row, column) of every child that `organicMethod` placed on a grid,
+    /// by node index. An automatic port between two cells of one group takes the side that faces along the grid.
+    grid_cell: Vec<Option<[u32; 3]>>,
     /// Experimental (plan section 4a, step 3): order keys of automatic ports by (edge, source end), from the layered plan
     /// (`layered_plan::port_keys`). A node side whose ports all have a key is ordered by them instead of by the geometry.
     order_keys: BTreeMap<(String, bool), f64>,
@@ -252,6 +255,7 @@ impl<'g> PortContext<'g> {
             loop_counts,
             flow_sides: false,
             loop_space: false,
+            grid_cell: Vec::new(),
             order_keys: BTreeMap::new(),
             end_sides: BTreeMap::new(),
             end_side_of,
@@ -290,6 +294,23 @@ impl<'g> PortContext<'g> {
     pub(crate) fn with_order_keys(mut self, keys: BTreeMap<(String, bool), f64>) -> Self {
         self.order_keys = keys;
         self
+    }
+
+    /// The context with the grid cells of the children placed on a grid (see `grid_cell`).
+    pub(crate) fn with_grid_cells(mut self, cells: &BTreeMap<String, [u32; 3]>) -> Self {
+        self.set_grid_cells(cells);
+        self
+    }
+
+    pub(crate) fn set_grid_cells(&mut self, cells: &BTreeMap<String, [u32; 3]>) {
+        self.grid_cell = if cells.is_empty() {
+            Vec::new()
+        } else {
+            self.node_ids
+                .iter()
+                .map(|id| cells.get(*id).copied())
+                .collect()
+        };
     }
 
     /// The context with the loops' corner chosen by free space first (see `loop_space`).
@@ -504,7 +525,20 @@ impl<'g> PortContext<'g> {
                         .flatten()
                 })
                 .flatten()
-                .unwrap_or_else(|| facing_sides(src, dst, self.edge_mode[k], self_loop));
+                .unwrap_or_else(|| {
+                    let grid = match (a, b, self.grid_cell.is_empty()) {
+                        (Some(a), Some(b), false)
+                            if !self_loop && self.edge_mode[k] == Mode::Organic =>
+                        {
+                            match (self.grid_cell[a], self.grid_cell[b]) {
+                                (Some(ca), Some(cb)) => grid_sides(src, dst, ca, cb),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    grid.unwrap_or_else(|| facing_sides(src, dst, self.edge_mode[k], self_loop))
+                });
             let (source, target) = sides;
             let [s, t] = self.end_side_of.get(k).copied().unwrap_or([None, None]);
             (s.unwrap_or(source), t.unwrap_or(target))
@@ -1469,6 +1503,37 @@ fn flow_side_pair(vertical: bool, src: &Rect, dst: &Rect) -> Option<(PortSide, P
         Some((out_side, in_side))
     } else if backward {
         Some((in_side, out_side))
+    } else {
+        None
+    }
+}
+
+/// Provisional (ADR 0056, #398): the sides of an edge between two cells of one grid. The routes of a grid run in the gaps
+/// between the rows and the columns: cells in the same or the next row use the top and bottom faces (both ends on one face
+/// when they share a row), cells in the same or the next column the left and right faces; neighbours in a line and cells far
+/// apart in both directions keep the facing sides. `None` for two groups.
+fn grid_sides(src: &Rect, dst: &Rect, a: [u32; 3], b: [u32; 3]) -> Option<(PortSide, PortSide)> {
+    if a[0] != b[0] {
+        return None;
+    }
+    let (dr, dc) = (a[1].abs_diff(b[1]), a[2].abs_diff(b[2]));
+    let dx = dst.x + dst.width / 2. - src.x - src.width / 2.;
+    let dy = dst.y + dst.height / 2. - src.y - src.height / 2.;
+    let even = (a[1] + a[2] + b[2]) % 2 == 0;
+    if dr <= 1 && dc >= 2 {
+        Some(match (dr, dy >= 0., even) {
+            (1, true, _) => (PortSide::Bottom, PortSide::Top),
+            (1, false, _) => (PortSide::Top, PortSide::Bottom),
+            (_, _, true) => (PortSide::Top, PortSide::Top),
+            _ => (PortSide::Bottom, PortSide::Bottom),
+        })
+    } else if dc <= 1 && dr >= 2 {
+        Some(match (dc, dx >= 0., even) {
+            (1, true, _) => (PortSide::Right, PortSide::Left),
+            (1, false, _) => (PortSide::Left, PortSide::Right),
+            (_, _, true) => (PortSide::Left, PortSide::Left),
+            _ => (PortSide::Right, PortSide::Right),
+        })
     } else {
         None
     }
