@@ -3564,6 +3564,33 @@ impl EngineSession {
     }
 
     /// `payload`: applies it and says whether it goes into the change log (a change of the content, or of what is loaded).
+    /// Provisional (#845, ADR 0058 D2): `columns`, see `crate::column_load`. The loads are `payload` writes, each in the change log.
+    fn columns_op(&mut self, v: &Value) -> Result<Value, String> {
+        self.compact_chunks();
+        let request = match crate::column_load::plan(self.current()?, &self.content, v)? {
+            Ok(request) => request,
+            Err(refusal) => return Ok(refusal),
+        };
+        if let Some(request) = request {
+            // One request, applied or not: if the log refuses it, the content is as it was.
+            let saved = self.content.clone();
+            let cascade = self.payload_cascade(&request);
+            let (_, log) = self.payload_apply(&request)?;
+            if log {
+                if let Err(e) = self
+                    .log
+                    .push_with(json!({"payload": payload_part(&request)}), cascade)
+                {
+                    self.content = saved;
+                    return Err(e);
+                }
+            }
+        }
+        Ok(json!({"ok": true, "columns": self.content.column_report(),
+            "memoryBytes": self.content.heap_bytes(), "contentRevision": self.content.revision,
+            "sequence": self.log.sequence}))
+    }
+
     fn payload_apply(&mut self, v: &Value) -> Result<(Value, bool), String> {
         // A payload reads the whole graph by position (#778).
         self.compact_chunks();
@@ -3583,7 +3610,16 @@ impl EngineSession {
         if self.partial.is_some()
             && matches!(
                 op,
-                Some("patch" | "change" | "diff" | "payload" | "queryWrite" | "batch" | "add")
+                Some(
+                    "patch"
+                        | "change"
+                        | "diff"
+                        | "payload"
+                        | "payloadColumns"
+                        | "queryWrite"
+                        | "batch"
+                        | "add"
+                )
             )
         {
             return Some(format!(
@@ -4375,6 +4411,8 @@ impl EngineSession {
                     self.model_total(),
                 )
             }
+            // Provisional (#845, ADR 0058 D2): payload columns per kind for a session that holds structure only.
+            Some("payloadColumns") => self.columns_op(v),
             Some("openIndex") => {
                 let name = v["source"]
                     .as_str()

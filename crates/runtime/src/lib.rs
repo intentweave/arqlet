@@ -12,6 +12,7 @@ pub mod cap;
 pub use arqlet_model::clock;
 pub mod change_marks;
 pub mod changes;
+pub(crate) mod column_load;
 pub mod columns;
 pub mod components;
 pub mod containers;

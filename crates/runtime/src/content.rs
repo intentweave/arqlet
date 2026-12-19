@@ -854,6 +854,24 @@ impl Content {
         }
     }
 
+    /// Provisional (#845, ADR 0058 D2): the node columns whose loading is tracked, each with the kinds it was loaded for (`null`:
+    /// every node), the rows that have a value and the heap the column holds. Empty while the content is complete.
+    pub fn column_report(&self) -> Vec<Value> {
+        let Some(loaded) = &self.loaded else {
+            return Vec::new();
+        };
+        loaded
+            .nodes
+            .columns
+            .iter()
+            .map(|(key, c)| {
+                let (rows, bytes) = self.nodes.column_stats(key).unwrap_or((0, 0));
+                json!({"key": key, "kinds": if c.all { Value::Null } else { json!(c.kinds) },
+                    "rows": rows, "bytes": bytes})
+            })
+            .collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty() && self.edges.is_empty()
     }
