@@ -18,6 +18,7 @@ addedNodes: Array<string>, addedEdges: Array<string>,
  */
 closed: Array<string>,
 /**
- * The boxes that were on screen before and are still, how many of them kept their place and size, and how many moved.
+ * Boxes that were on screen (drawn by the scene) before and are still: `boxes` of them, `kept` at the same place and size,
+ * `moved` not. The same in both operations; the boxes of what stays hidden are not counted.
  */
 boxes: number, kept: number, moved: number, };
