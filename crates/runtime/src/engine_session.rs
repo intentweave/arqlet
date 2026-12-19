@@ -94,6 +94,9 @@ impl SnapSlot {
 #[derive(Default)]
 pub struct EngineSession {
     snapshot: SnapSlot,
+    /// Provisional (#836): the overlay (a layout of the whole model, made earlier) this session holds, a delivery of one in pieces.
+    /// Beside the snapshot, never in it; nothing of it is exported.
+    overlay: crate::scope::lens_overlay_session::OverlaySession,
     /// The scene as columns, built by a `columns` request; dropped when the snapshot changes.
     columns: Option<crate::columns::SceneColumns>,
     overview: crate::overview::OverviewSession,
@@ -4254,6 +4257,10 @@ impl EngineSession {
     }
 
     fn answer(&mut self, v: &Value) -> Result<Value, String> {
+        // Provisional (#836): the session form of `openOverlay`, `overlayPiece` and `refreshOverlay` read no graph.
+        if let Some(answer) = self.overlay.handle(v) {
+            return Ok(answer);
+        }
         // Provisional (ADR 0057, D1): a read that names a held revision answers from it.
         if let Some(target) = self.hold_target(v) {
             return match target {

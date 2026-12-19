@@ -9,7 +9,13 @@
 //! top-level ids, opening a group demands the children of that group, nothing deeper. The blocks are certified like those of a
 //! scope and checked against the overlay (an id the store lacks, another parent: `blockMismatch`). A request or block of
 //! another revision than the overlay's is `stale`. With `graph` in the request the content is that resident model and nothing
-//! is demanded; the answer is the same. Pure: no state between requests.
+//! is demanded; the answer is the same. Pure: no state between requests (the session form is `lens_overlay_session`).
+//!
+//! Options, all omitted by default (#836): `realEdges: true` draws an edge of a visible child of an open group to a node outside
+//! that group from the child (not from the container: the edge's own ends, shown as the nodes that show them), taken from the
+//! adjacency the demand already loads (`real` on the scene edge counts them); `withPayload: true` puts the payload of the shown
+//! nodes on them, from the blocks (`payload: {nodes: {id: P}}`, demanded with `payload: true`) or, with a resident `graph`, from the
+//! request's `payload: {nodes: {id: P}}`.
 use super::*;
 
 #[derive(Deserialize)]
@@ -56,6 +62,19 @@ fn stale(overlay_revision: &Value, other: &Value, what: &str) -> Value {
     );
     e["storeRevision"] = overlay_revision.clone();
     e
+}
+
+/// The revision of an overlay and which of its nodes have children, after the whole overlay is checked (the session form validates
+/// before it holds anything).
+pub(super) fn describe(overlay: &Value) -> Result<(Value, BTreeMap<String, bool>), Value> {
+    let tree = parse_tree(overlay)?;
+    let has = tree
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.clone(), !tree.children[i].is_empty()))
+        .collect();
+    Ok((tree.revision, has))
 }
 
 fn parse_tree(overlay: &Value) -> Result<Tree, Value> {
@@ -197,8 +216,20 @@ pub(crate) fn open_overlay_response(v: &Value) -> Value {
     }
 }
 
-fn run(v: &Value) -> Result<Value, Value> {
+/// An optional boolean of the request: absent or null is false.
+fn flag(v: &Value, key: &str) -> Result<bool, Value> {
+    match v.get(key).filter(|x| !x.is_null()) {
+        None => Ok(false),
+        Some(b) => b
+            .as_bool()
+            .ok_or_else(|| refusal(key, format!("{key} must be true or false"))),
+    }
+}
+
+pub(super) fn run(v: &Value) -> Result<Value, Value> {
     let tree = parse_tree(&v["overlay"])?;
+    let real = flag(v, "realEdges")?;
+    let with_payload = flag(v, "withPayload")?;
     if let Some(r) = v.get("revision").filter(|r| !r.is_null()) {
         if *r != tree.revision {
             return Err(stale(&tree.revision, r, "request"));
@@ -253,6 +284,7 @@ fn run(v: &Value) -> Result<Value, Value> {
     // The content of the visible nodes: the resident model, or the blocks, or the demand for what the blocks lack.
     let wanted: Vec<usize> = (0..tree.nodes.len()).filter(|i| visible[*i]).collect();
     let mut loaded_counts = None;
+    let mut payloads: BTreeMap<String, Value> = BTreeMap::new();
     let (content, edges): (BTreeMap<String, Node>, Vec<Edge>) = match resident {
         Some(g) => {
             let mut nodes = BTreeMap::new();
@@ -264,12 +296,17 @@ fn run(v: &Value) -> Result<Value, Value> {
                     ));
                 }
             }
+            if with_payload {
+                if let Some(map) = v["payload"]["nodes"].as_object() {
+                    payloads = map.iter().map(|(k, p)| (k.clone(), p.clone())).collect();
+                }
+            }
             (nodes, g.edges.to_vec())
         }
         None => {
             let blocks = parse_blocks(v)?;
             let mut revision = Some(tree.revision.clone());
-            let loaded = load_blocks(&blocks, &mut revision).map_err(|mut e| {
+            let mut loaded = load_blocks(&blocks, &mut revision).map_err(|mut e| {
                 if e["error"] == "stale" {
                     e["storeRevision"] = tree.revision.clone();
                 }
@@ -278,17 +315,28 @@ fn run(v: &Value) -> Result<Value, Value> {
             let need: Vec<String> = wanted
                 .iter()
                 .map(|i| tree.nodes[*i].id.clone())
-                .filter(|id| !loaded.adjacency.contains_key(id) && !loaded.missing.contains(id))
+                .filter(|id| {
+                    !loaded.missing.contains(id)
+                        && (!loaded.adjacency.contains_key(id)
+                            || (with_payload && !loaded.payload_stated.contains(id)))
+                })
                 .collect();
             if !need.is_empty() {
                 let max_demand = v["maxDemand"].as_u64().map_or(DEFAULT_MAX_DEMAND, |m| {
                     usize::try_from(m).unwrap_or(usize::MAX)
                 });
                 let round = v["round"].as_u64().unwrap_or(0);
-                return Err(chunked_adjacency_demand(need, round, max_demand));
+                let mut demand = chunked_adjacency_demand(need, round, max_demand);
+                if with_payload {
+                    demand["demand"]["blocks"][0]["payload"] = json!(true);
+                }
+                return Err(demand);
             }
             loaded_counts = Some(json!({"nodes": loaded.nodes.len(), "edges": loaded.edges.len()}));
-            (loaded.nodes, Vec::new())
+            if with_payload {
+                payloads = std::mem::take(&mut loaded.payload);
+            }
+            (loaded.nodes, loaded.edges.into_values().collect())
         }
     };
     let content_code = if loaded_counts.is_some() {
@@ -351,8 +399,50 @@ fn run(v: &Value) -> Result<Value, Value> {
         };
     }
     let rep = |i: usize| shown[i];
+    // Provisional (#836): the real edges of a visible child of an open group to a node outside that group are drawn from the nodes that
+    // show their ends; each is taken out of the link it was lifted into. The edges are those the blocks carry (every edge of a
+    // visible node) or the resident model's.
+    let mut real_pairs: BTreeMap<(usize, usize), u64> = BTreeMap::new();
+    let mut links = links;
+    if real {
+        let under = |mut y: usize, group: usize| {
+            while tree.depth[y] > tree.depth[group] {
+                y = tree.parent[y].expect("a node below the root has a parent");
+            }
+            y == group
+        };
+        let outside =
+            |x: usize, y: usize| visible[x] && tree.parent[x].is_some_and(|p| !under(y, p));
+        let mut take: BTreeMap<(usize, usize), u64> = BTreeMap::new();
+        for e in &edges {
+            let (Some(&s), Some(&t)) = (
+                tree.index.get(&e.source),
+                e.target.as_ref().and_then(|t| tree.index.get(t)),
+            ) else {
+                continue;
+            };
+            if outside(s, t) || outside(t, s) {
+                *take.entry(tree.attach(s, t)).or_default() += 1;
+                *real_pairs.entry((rep(s), rep(t))).or_default() += 1;
+            }
+        }
+        for l in links.iter_mut() {
+            if let Some(k) = take.get_mut(&(l.0, l.1)) {
+                let n = (*k).min(l.2);
+                l.2 -= n;
+                *k -= n;
+            }
+        }
+        links.retain(|l| l.2 > 0);
+    }
     let mut scene_edges: BTreeMap<(&str, &str), u64> = BTreeMap::new();
     let mut inside = vec![0u64; tree.nodes.len()];
+    let mut real_count: BTreeMap<(&str, &str), u64> = BTreeMap::new();
+    for ((rs, rt), c) in real_pairs {
+        let key = (tree.nodes[rs].id.as_str(), tree.nodes[rt].id.as_str());
+        *scene_edges.entry(key).or_default() += c;
+        real_count.insert(key, c);
+    }
     for (s, t, c) in links {
         let (rs, rt) = (rep(s), rep(t));
         if rs != rt || (s == t && visible[s]) {
@@ -384,6 +474,9 @@ fn run(v: &Value) -> Result<Value, Value> {
             if inside[*i] > 0 {
                 j["edgesInside"] = json!(inside[*i]);
             }
+            if let Some(p) = payloads.get(&o.id) {
+                j["payload"] = p.clone();
+            }
             j
         })
         .collect();
@@ -395,7 +488,13 @@ fn run(v: &Value) -> Result<Value, Value> {
         "ok": true, "op": "openOverlay",
         "overlay": {"revision": tree.revision, "nodes": tree.nodes.len()},
         "nodes": nodes,
-        "edges": scene_edges.iter().map(|((s, t), c)| json!({"id": format!("{}:{s}>{t}", s.len()), "source": s, "target": t, "count": c})).collect::<Vec<_>>(),
+        "edges": scene_edges.iter().map(|((s, t), c)| {
+            let mut e = json!({"id": format!("{}:{s}>{t}", s.len()), "source": s, "target": t, "count": c});
+            if let Some(r) = real_count.get(&(*s, *t)) {
+                e["real"] = json!(r);
+            }
+            e
+        }).collect::<Vec<_>>(),
         "detail": {"tier": "overlay", "nodesDrawn": wanted.len(), "total": tree.nodes.len(),
             "membersHidden": tree.nodes.len() - wanted.len(), "groupsClosed": closed},
     });

@@ -3,7 +3,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
-import {openOverlayWith} from './overlay.js';
+import {deliverOverlay, openOverlayWith, overlaySessionWith} from './overlay.js';
 import {createEngine} from './wasm-client.js';
 
 const wasmPath = process.env.LW_WASM ?? new URL('../../apps/playground/generated/arqlet.wasm', import.meta.url).pathname;
@@ -46,4 +46,26 @@ test('a host that cannot load, or a loop that does not end, is reported', async 
   const run = () => ({ok: false, error: 'demand', demand: {blocks: [{on: 'adjacency', ids: ['A']}], round: 1}});
   assert.match((await openOverlayWith(run, overlay, () => { throw Error('down'); })).error, /loadBlocks failed: down/);
   assert.equal((await openOverlayWith(run, overlay, () => [], {maxRounds: 2})).error, 'demandRounds');
+});
+
+// #836: a session of the engine holds the overlay; the same scene as the stateless and the resident forms, in pieces and refreshed.
+test('a session holds the overlay, takes it in pieces and refreshes it', {skip}, async () => {
+  const engine = await createEngine(readFileSync(wasmPath));
+  const held = engine.openSession();
+  const session = request => held.run(request);
+  const loadAt = revision => demand => engine({op: 'referenceBlocks', graph, revision, demands: demand.blocks});
+  const delivered = await deliverOverlay(session, overlay, {pageSize: 3});
+  assert.equal(delivered.done, true, JSON.stringify(delivered));
+  const opened = await overlaySessionWith(session, {op: 'openOverlay', expand: ['A'], realEdges: true}, loadAt(1));
+  assert.equal(opened.ok, true, JSON.stringify(opened));
+  const resident = await engine({op: 'openOverlay', overlay, expand: ['A'], graph, revision: 1, realEdges: true});
+  assert.deepEqual({nodes: opened.nodes, edges: opened.edges}, {nodes: resident.nodes, edges: resident.edges});
+  assert.ok(opened.edges.some(e => e.source === 'a1' && e.target === 'B' && e.real === 1));
+  const newer = {...overlay, revision: 2};
+  const refreshed = await overlaySessionWith(session, {op: 'refreshOverlay', overlay: newer}, loadAt(2));
+  assert.equal(refreshed.ok, true, JSON.stringify(refreshed));
+  assert.deepEqual(refreshed.refreshed, {from: 1, to: 2});
+  const stale = await session({op: 'refreshOverlay', overlay});
+  assert.equal(stale.error, 'stale');
+  assert.equal((await session({op: 'openOverlay', revision: 1})).error, 'stale');
 });

@@ -38,6 +38,12 @@ export interface OpenOverlayInit {
   maxDemand?: number;
   /** The store revision of the request; default the overlay's. Another than the overlay's is refused as `stale`. */
   revision?: number | string;
+  /** Provisional (#836): draw the edges of an opened child to nodes outside its group from the child (`real` on the scene edge). */
+  realEdges?: boolean;
+  /** Provisional (#836): the payload of the shown nodes (with `payload: {nodes: {id: P}}` for a resident `graph`). */
+  withPayload?: boolean;
+  payload?: {nodes: Record<string, unknown>};
+  graph?: unknown;
   signal?: AbortSignal;
 }
 
@@ -58,3 +64,22 @@ export function openOverlayWith(
   loadBlocks: LoadBlocks,
   init?: OpenOverlayInit,
 ): Promise<OpenOverlayAnswer>;
+
+/**
+ * Provisional (#836): the session form: `first` is `{op: 'openOverlay', open: true, overlay, ...}`, `{op: 'openOverlay', ...}` (on the
+ * held overlay) or `{op: 'refreshOverlay', overlay, ...}`; the loop then sends only the new blocks. `held`, `refreshed` and
+ * `expandDropped` are on the answer.
+ */
+export function overlaySessionWith(
+  run: (request: EngineRequest) => EngineResponse | Promise<EngineResponse>,
+  first: EngineRequest,
+  loadBlocks: LoadBlocks,
+  init?: {maxRounds?: number; signal?: AbortSignal},
+): Promise<OpenOverlayAnswer>;
+
+/** Provisional (#836): delivers an overlay to a session in pieces (`overlayPiece`), following the cursor the engine states. */
+export function deliverOverlay(
+  run: (request: EngineRequest) => EngineResponse | Promise<EngineResponse>,
+  overlay: Overlay,
+  init?: {pageSize?: number; signal?: AbortSignal},
+): Promise<EngineResponse & {ok: boolean; error?: string; cursor?: number; done?: boolean; refreshed?: {from: number | string; to: number | string}}>;

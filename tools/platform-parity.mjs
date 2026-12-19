@@ -632,6 +632,12 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
   held = [...held, ...nativeCall({op: 'referenceBlocks', graph: base, revision: 1, demands: second.demand.blocks}).blocks];
   requests.push(['openOverlay group demand', opened], ['openOverlay group', {...opened, blocks: held}],
     ['openOverlay resident', {...first, expand: [group], graph: base}]);
+  // #836 (provisional): real edges of the opened children, and the payload of the shown nodes, from blocks and resident; the
+  // operations that need a session are refused without one.
+  requests.push(['openOverlay real edges blocks', {...opened, blocks: held, realEdges: true}],
+    ['openOverlay real edges resident', {...first, expand: [group], graph: base, realEdges: true}],
+    ['openOverlay payload resident', {...first, expand: [group], graph: base, withPayload: true, payload: {nodes: {[group]: {owner: 'x', n: [1, 2]}}}}],
+    ['refreshOverlay without a session', {op: 'refreshOverlay', overlay}], ['overlayPiece without a session', {op: 'overlayPiece', revision: 1, nodes: []}]);
 }
 // `localToggle` (ADR 0035 addendum): toggles in a fully collapsed view of nested containers continue the drawing; native and
 // WASM must answer the same (an expand, a deep expand, a collapse, each on the snapshot before it).
@@ -1070,6 +1076,43 @@ if (node) {
   // A request that the engine must refuse (the same bytes everywhere, and `ok: false`).
   const refused = new Set();
   const refusal = request => { refused.add(request); return request; };
+  // #836 (provisional): an overlay held by the session, its real edges and payload, an overlay in pieces and a refresh to a newer
+  // revision (a demand is not `ok`: those requests are the refused ones).
+  const overlayScript = () => {
+    const call = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+    const n = (id, parentId) => ({id, kind: 'k', label: `label ${id}`, ...(parentId ? {parentId} : {})});
+    const model = {nodes: [n('A'), n('a1', 'A'), n('a2', 'A'), n('B')], edges: [
+      {id: 'e1', kind: 'c', source: 'a1', target: 'B'}, {id: 'e2', kind: 'c', source: 'B', target: 'a2'}, {id: 'e3', kind: 'c', source: 'a1', target: 'a2'}]};
+    const boxes = model.nodes.map((m, i) => ({id: m.id, ...(m.parentId ? {parentId: m.parentId} : {}), x: 11.5 * i, y: 3.25 * i, width: 40, height: 18}));
+    const links = [{source: 'A', target: 'B', count: 1}, {source: 'B', target: 'A', count: 1}, {source: 'a1', target: 'a2', count: 1}];
+    const at = (revision, shift = 0) => ({revision, nodes: boxes.map(b => ({...b, x: b.x + shift})), links});
+    const blocks = (revision, ids, payload) => call({op: 'referenceBlocks', graph: model, revision, ...(payload ? {payload} : {}),
+      demands: [{on: 'adjacency', ids, direction: 'both', ...(payload ? {payload: true} : {})}]}).blocks;
+    const payload = {nodes: {A: {owner: 'team-a', tags: ['x']}, a1: {owner: 'team-1'}}};
+    const roots = ['A', 'B'], all = ['A', 'B', 'a1', 'a2'];
+    const two = at(2, 5);
+    const items = two.nodes.length;
+    return [
+      refusal({op: 'openOverlay', open: true, overlay: at(1), revision: 1}),
+      {op: 'openOverlay', blocks: blocks(1, roots), round: 1},
+      refusal({op: 'openOverlay', expand: ['A'], realEdges: true}),
+      {op: 'openOverlay', expand: ['A'], realEdges: true, blocks: blocks(1, ['a1', 'a2']), round: 1},
+      refusal({op: 'openOverlay', withPayload: true}),
+      {op: 'openOverlay', withPayload: true, blocks: blocks(1, all, payload), round: 1},
+      refusal({op: 'overlayPiece', revision: 2, cursor: 3, nodes: []}),
+      {op: 'overlayPiece', revision: 2, cursor: 0, nodes: two.nodes.slice(0, 2)},
+      refusal({op: 'overlayPiece', revision: 2, cursor: 0, nodes: []}),
+      refusal({op: 'overlayPiece', revision: 3, cursor: 2, nodes: []}),
+      {op: 'overlayPiece', revision: 2, cursor: 2, nodes: two.nodes.slice(2), links: two.links, done: true},
+      refusal({op: 'overlayPiece', revision: 2, cursor: 0, nodes: []}),
+      refusal({op: 'refreshOverlay', overlay: at(3, 9), revision: 3}),
+      refusal({op: 'openOverlay', blocks: blocks(2, all), round: 1}),
+      {op: 'openOverlay', blocks: blocks(3, all), round: 1},
+      refusal({op: 'refreshOverlay', overlay: at(1)}),
+      refusal({op: 'openOverlay', revision: 1}),
+      {op: 'openOverlay', realEdges: true, expand: ['A']},
+    ];
+  };
   const script = [
     {op: 'import', graph: mixed, limit: 200},
     {op: 'direction', direction: 'lr'},
@@ -1149,6 +1192,7 @@ if (node) {
     {op: 'patch', layout: 'defer', patch: {edges: [{id: 'late', kind: 'calls', source: 'a', target: null}]}},
     refusal({op: 'exportRows', kinds: ['unresolvedEdge']}),
     {op: 'scene'},
+    ...overlayScript(),
   ];
   let sessionDiffer = 0;
   for (const request of script) {
