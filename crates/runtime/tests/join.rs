@@ -825,3 +825,47 @@ fn a_column_load_is_a_write_and_is_refused_whole_where_it_names_what_the_session
         "a"
     );
 }
+
+#[test]
+fn several_entries_are_one_write_and_a_reload_clears_the_nodes_it_does_not_list() {
+    let w = world();
+    let mut s = plain(&w.refs);
+    let entry = |kinds: Value, ids: Value, values: Value| json!({"kinds": kinds, "ids": ids, "columns": {"uses": values}});
+    // Two entries are one write: one change-log group, one content revision.
+    let before = ok(s.run_value(&json!({"op": "payloadColumns"})));
+    let loaded = ok(s.run_value(&json!({"op": "payloadColumns", "load": [
+        entry(json!(["svc"]), json!(["r-001", "r-002"]), json!(["a", "b"])),
+        entry(json!(["doc"]), json!(["r-000"]), json!(["c"]))]})));
+    assert_eq!(
+        loaded["contentRevision"].as_u64().unwrap(),
+        before["contentRevision"].as_u64().unwrap() + 1,
+        "{loaded}"
+    );
+    let log = ok(s.run_value(&json!({"op": "changesSince", "sequence": 0})));
+    assert_eq!(log["changes"].as_array().unwrap().len(), 1, "{log}");
+    // A reload that lists one node of the kind leaves the others absent, as the load says.
+    ok(s.run_value(&json!({"op": "payloadColumns", "load": [entry(json!(["svc"]), json!(["r-001"]), json!(["a2"]))]})));
+    let content = s.run_value(&json!({"op": "content"}));
+    assert_eq!(content["nodes"]["r-001"]["uses"], "a2");
+    assert!(content["nodes"]["r-002"].get("uses").is_none(), "{content}");
+    assert_eq!(content["nodes"]["r-000"]["uses"], "c");
+}
+
+#[test]
+fn a_drop_on_a_complete_session_leaves_other_columns_known() {
+    let w = world();
+    let mut s = host(&w.refs, &[("b", &w.file_b), ("c", &w.file_c)]);
+    let want = oracle(
+        &w.refs,
+        None,
+        "payload:uses",
+        &[("b", &w.b), ("c", &w.c)],
+        &["id", "name", "qualifiedName"],
+        16,
+    );
+    ok(s.run_value(&json!({"op": "payloadColumns", "drop": ["never"]})));
+    same(
+        &s.run_value(&json!({"op": "join", "reference": "payload:uses"})),
+        &want,
+    );
+}

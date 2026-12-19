@@ -3515,20 +3515,28 @@ impl EngineSession {
     /// Provisional (#845, ADR 0058 D2): `columns`, see `crate::column_load`. The loads are `payload` writes, each in the change log.
     fn columns_op(&mut self, v: &Value) -> Result<Value, String> {
         self.compact_chunks();
-        let requests = match crate::column_load::plan(self.current()?, v)? {
-            Ok(requests) => requests,
+        let request = match crate::column_load::plan(self.current()?, &self.content, v)? {
+            Ok(request) => request,
             Err(refusal) => return Ok(refusal),
         };
-        for request in &requests {
-            let cascade = self.payload_cascade(request);
-            let (_, log) = self.payload_apply(request)?;
+        if let Some(request) = request {
+            // One request, applied or not: if the log refuses it, the content is as it was.
+            let saved = self.content.clone();
+            let cascade = self.payload_cascade(&request);
+            let (_, log) = self.payload_apply(&request)?;
             if log {
-                self.log
-                    .push_with(json!({"payload": payload_part(request)}), cascade)?;
+                if let Err(e) = self
+                    .log
+                    .push_with(json!({"payload": payload_part(&request)}), cascade)
+                {
+                    self.content = saved;
+                    return Err(e);
+                }
             }
         }
         Ok(json!({"ok": true, "columns": self.content.column_report(),
-            "memoryBytes": self.content.heap_bytes(), "contentRevision": self.content.revision}))
+            "memoryBytes": self.content.heap_bytes(), "contentRevision": self.content.revision,
+            "sequence": self.log.sequence}))
     }
 
     fn payload_apply(&mut self, v: &Value) -> Result<(Value, bool), String> {

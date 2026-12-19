@@ -8,7 +8,7 @@
 //! A value is any JSON value (the join reads a text, or the texts of a list). Without `load` and `drop` the request only reports.
 //! All entries are checked before any is applied; a refusal changes nothing.
 use arqlet_model::Snapshot;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
 const FIELDS: [&str; 3] = ["op", "load", "drop"];
@@ -21,7 +21,11 @@ fn strings<'a>(v: &'a Value, what: &str) -> Result<Vec<&'a str>, String> {
 }
 
 /// The `payload` requests that apply `v` (nothing for a report), or the refusal naming what the session lacks.
-pub(crate) fn plan(snapshot: &Snapshot, v: &Value) -> Result<Result<Vec<Value>, Value>, String> {
+pub(crate) fn plan(
+    snapshot: &Snapshot,
+    content: &crate::content::Content,
+    v: &Value,
+) -> Result<Result<Option<Value>, Value>, String> {
     if let Some(unknown) = v
         .as_object()
         .and_then(|m| m.keys().find(|k| !FIELDS.contains(&k.as_str())))
@@ -39,7 +43,9 @@ pub(crate) fn plan(snapshot: &Snapshot, v: &Value) -> Result<Result<Vec<Value>, 
         None | Some(Value::Null) => Vec::new(),
         Some(d) => strings(d, "`drop`")?,
     };
-    let mut requests = Vec::new();
+    // One `payload` request for the whole of it: applied all or not at all, one content revision, one group in the change log.
+    let (mut rows, mut unset, mut marks): (Map<String, Value>, Map<String, Value>, Vec<Value>) =
+        (Map::new(), Map::new(), Vec::new());
     if !entries.is_empty() {
         if snapshot.compact_whole.is_some() {
             return Err(
@@ -94,19 +100,54 @@ pub(crate) fn plan(snapshot: &Snapshot, v: &Value) -> Result<Result<Vec<Value>, 
                     Some(_) => {}
                 }
             }
-            let marks: Vec<Value> = columns
-                .keys()
-                .map(|key| json!({"on": "nodes", "key": key, "kinds": kinds}))
-                .collect();
-            let request = json!({"op": "payload", "set": {"nodes": {"ids": ids, "columns": columns}},
-                "loaded": {"columns": marks}});
-            crate::content::Content::validate_payload(&request)?;
-            requests.push(request);
+            for key in columns.keys() {
+                marks.push(json!({"on": "nodes", "key": key, "kinds": kinds}));
+            }
+            for (at, id) in ids.iter().enumerate() {
+                let row = rows
+                    .entry(id.to_string())
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .ok_or("payloadColumns: a row is an object")?;
+                for (key, values) in columns {
+                    row.insert(key.clone(), values[at].clone());
+                }
+            }
+            // A node of these kinds that is not listed is loaded as absent: a value an earlier load put there goes.
+            let listed: HashSet<&str> = ids.iter().copied().collect();
+            for (id, kind) in &kind_of {
+                if kinds.contains(kind) && !listed.contains(id) {
+                    for key in columns.keys() {
+                        if content.side(true).has_key(id, key) {
+                            unset
+                                .entry(id.to_string())
+                                .or_insert_with(|| json!([]))
+                                .as_array_mut()
+                                .ok_or("payloadColumns: unset is a list")?
+                                .push(json!(key));
+                        }
+                    }
+                }
+            }
         }
     }
+    // A drop does not start the tracking of what is loaded: a session that did not track stays complete for its other keys.
+    let mut request = json!({"op": "payload"});
     if !dropped.is_empty() {
-        // `loaded: {}` starts the tracking of what is loaded, so a dropped column reads as missing and not as absent.
-        requests.push(json!({"op": "payload", "dropKeys": dropped, "loaded": {}}));
+        request["dropKeys"] = json!(dropped);
     }
-    Ok(Ok(requests))
+    if !rows.is_empty() {
+        request["set"] = json!({"nodes": rows});
+    }
+    if !marks.is_empty() {
+        request["loaded"] = json!({"columns": marks});
+    }
+    if !unset.is_empty() {
+        request["unset"] = json!({"nodes": unset});
+    }
+    if request.as_object().map_or(0, |m| m.len()) == 1 && entries.is_empty() {
+        return Ok(Ok(None));
+    }
+    crate::content::Content::validate_payload(&request)?;
+    Ok(Ok(Some(request)))
 }
