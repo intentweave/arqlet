@@ -265,6 +265,8 @@ mod orientation;
 mod overlaps;
 #[path = "overlay_add.rs"]
 mod overlay_add;
+#[path = "overlay_followups.rs"]
+mod overlay_followups;
 #[path = "overlay_scene.rs"]
 mod overlay_scene;
 #[path = "overview.rs"]
