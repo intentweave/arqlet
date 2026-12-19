@@ -543,7 +543,7 @@ fn kind_of(op: &str) -> Option<&'static str> {
         "overview" => "overview",
         "toggle" | "reveal" | "filter" | "configure" | "restore" => "open",
         "direction" | "strategy" | "routing" | "move" | "port" | "settle" | "pin" | "shape"
-        | "measure" => "keep",
+        | "measure" | "overlayAdd" | "closeGaps" => "keep",
         "patch" | "add" | "change" | "diff" | "batch" => "patch",
         "refine" | "refineProgressive" => "refine",
         _ => return None,

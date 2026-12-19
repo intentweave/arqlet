@@ -468,3 +468,293 @@ fn filter_refuses_the_closed_key() {
     );
     assert_eq!(refused["ok"], false);
 }
+
+// ---- Review findings of #1002 ----
+
+/// Sessions: both operations run on the session's snapshot, as `filter` does.
+#[test]
+fn a_resident_session_adds_an_overlay_and_closes_gaps() {
+    let mut session = arqlet_runtime::engine_session::EngineSession::new();
+    let opened = session.run_value(&json!({"op": "import", "graph": people(), "limit": 100}));
+    assert_eq!(opened["ok"], true, "{opened}");
+    let hidden = session.run_value(&json!({"op": "filter", "hide": {"edgeKinds": ["worksAt"],
+        "nodeKinds": ["institution"], "compact": true}, "scene": true}));
+    assert_eq!(hidden["ok"], true, "{hidden}");
+    let added = session.run_value(&json!({"op": "overlayAdd", "show": ASPECT(), "scene": true}));
+    assert_eq!(added["ok"], true, "{added}");
+    let ids = |scene: &Value| bounds(scene).keys().cloned().collect::<Vec<_>>();
+    assert!(ids(&added["scene"]).contains(&"i0".to_string()));
+    for (id, b) in bounds(&hidden["scene"]) {
+        assert_eq!(bounds(&added["scene"])[&id], b, "{id} keeps its place");
+    }
+    let exported = session.run_value(&json!({"op": "export"}));
+    assert_eq!(exported["snapshot"]["overlay"]["report"]["op"], "add");
+    let stale = session
+        .run_value(&json!({"op": "overlayAdd", "show": ASPECT(), "expectedLayoutVersion": 0}));
+    assert_eq!(stale["ok"], false);
+    // closeGaps on a session of a chain.
+    let mut session = arqlet_runtime::engine_session::EngineSession::new();
+    session.run_value(&json!({"op": "import", "graph": chain(), "limit": 100}));
+    session.run_value(&json!({"op": "filter", "hide": {"nodes": ["x", "y"]}}));
+    let closed =
+        session.run_value(&json!({"op": "closeGaps", "gaps": {"nodes": ["x"]}, "scene": true}));
+    assert_eq!(closed["ok"], true, "{closed}");
+    assert!(!ids(&closed["scene"]).contains(&"x".to_string()));
+}
+
+/// A node that was closed and removed is no longer closed: adding it again shows it.
+#[test]
+fn a_closed_gap_of_a_removed_node_is_forgotten() {
+    let full = imported(chain());
+    let hidden = ok(on(&full, "filter", "hide", json!({"nodes": ["x", "y"]})));
+    let closed = ok(on(&hidden, "closeGaps", "gaps", json!({"nodes": ["x"]})));
+    let patch = |s: &Value, p: Value| {
+        ok(call(json!({"op": "patch", "snapshot": s, "patch": p,
+            "expectedRevision": s["revision"], "expectedLayoutVersion": s["layoutVersion"]})))
+    };
+    let removed = patch(&closed, json!({"removeNodes": ["x"]}));
+    assert_eq!(removed["options"]["hidden"], json!({"nodes": ["y"]}));
+    let again = patch(
+        &removed,
+        json!({"nodes": [{"id": "x", "kind": "step", "label": "x"}],
+            "edges": [{"id": "ax2", "kind": "next", "source": "a", "target": "x"}]}),
+    );
+    assert!(bounds(&scene(&again)).contains_key("x"), "x appears");
+    assert!(again.get("overlay").is_none(), "an edit ends the overlay");
+}
+
+/// Only closed gaps in the hidden still count as hidden: a closed-only state is not empty.
+#[test]
+fn a_bookmark_of_closed_gaps_is_refused_not_restored_as_another_drawing() {
+    let full = imported(chain());
+    let hidden = ok(on(&full, "filter", "hide", json!({"nodes": ["x", "y"]})));
+    let closed = ok(on(&hidden, "closeGaps", "gaps", json!({"nodes": ["x"]})));
+    let refused = call(json!({"op": "compactBookmark", "snapshot": closed}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["error"].as_str().unwrap().contains("closed gaps"));
+    let fine = call(json!({"op": "compactBookmark", "snapshot": hidden}));
+    assert_eq!(fine["ok"], true, "{fine}");
+    // The intent carries the closed gaps with the rest of the hiding.
+    let intent = call(json!({"op": "intent", "snapshot": closed}));
+    assert_eq!(intent["intent"]["hidden"]["closed"], json!(["x"]));
+}
+
+/// The same `hide` after `closeGaps` is no change; the closed gaps stay.
+#[test]
+fn the_same_hide_after_close_gaps_keeps_the_closed_gaps() {
+    let full = imported(chain());
+    let hide = json!({"nodes": ["x", "y"]});
+    let hidden = ok(on(&full, "filter", "hide", hide.clone()));
+    let closed = ok(on(&hidden, "closeGaps", "gaps", json!({"nodes": ["x"]})));
+    let again = ok(on(
+        &closed,
+        "filter",
+        "hide",
+        json!({"nodes": ["y", "x", "x"]}),
+    ));
+    assert_eq!(again["options"]["hidden"]["closed"], json!(["x"]));
+    assert_eq!(scene_text(&again), scene_text(&closed));
+    assert_eq!(again["layoutVersion"], closed["layoutVersion"]);
+}
+
+/// Hiding again compares the lists as sets: order and repetition do not matter.
+#[test]
+fn hiding_again_compares_the_lists_as_sets() {
+    let full = imported(people());
+    let hide = json!({"edgeKinds": ["worksAt", "knowsNobody"], "nodeKinds": ["institution"], "compact": true});
+    let compact = ok(on(&full, "filter", "hide", hide.clone()));
+    let added = ok(on(&compact, "overlayAdd", "show", ASPECT()));
+    let again = ok(on(
+        &added,
+        "filter",
+        "hide",
+        json!({"edgeKinds": ["knowsNobody", "worksAt", "worksAt"], "nodeKinds": ["institution", "institution"], "compact": true}),
+    ));
+    assert_eq!(scene_text(&again), scene_text(&compact));
+}
+
+/// What an import says beside the drawing holds for the new nodes too: unresolved edges and open ends.
+#[test]
+fn the_import_fields_of_the_new_nodes_are_those_of_a_fresh_layout() {
+    let mut graph = people();
+    let edges = graph["edges"].as_array_mut().unwrap();
+    edges.push(json!({"id": "ghost", "kind": "worksAt", "source": "i0", "target": "nowhere"}));
+    edges.push(json!({"id": "open", "kind": "worksAt", "source": "i1"}));
+    let options = json!({"appearance": {"openEnds": "unresolved"}});
+    let fresh = ok(call(
+        json!({"op": "import", "graph": graph, "limit": 100, "options": options}),
+    ));
+    assert!(
+        fresh["omittedUnresolvedEdges"].as_u64().unwrap() > 0
+            || !fresh["openEdges"].as_array().unwrap().is_empty()
+    );
+    let compact = ok(on(
+        &fresh,
+        "filter",
+        "hide",
+        json!({"nodeKinds": ["institution"], "edgeKinds": ["worksAt"], "compact": true}),
+    ));
+    let added = ok(on(&compact, "overlayAdd", "show", ASPECT()));
+    assert_eq!(
+        added["omittedUnresolvedEdges"],
+        fresh["omittedUnresolvedEdges"]
+    );
+    assert_eq!(
+        added["openEdges"], fresh["openEdges"],
+        "compact {}",
+        compact["openEdges"]
+    );
+    assert_eq!(added.get("fullGraph"), fresh.get("fullGraph"));
+}
+
+/// The labels that are on screen are the earlier ones, or the add is refused.
+#[test]
+fn old_labels_are_unchanged_by_an_add() {
+    let options = json!({"edgeLabels": {"k0": {"text": "k0", "width": 20, "height": 10},
+        "k1": {"text": "k1", "width": 20, "height": 10}, "w0": {"text": "w0", "width": 20, "height": 10}}});
+    let full = ok(call(
+        json!({"op": "import", "graph": people(), "limit": 100, "options": options}),
+    ));
+    let compact = hide_aspect(&full);
+    assert!(!compact["labels"].as_array().unwrap().is_empty());
+    let answer = on(&compact, "overlayAdd", "show", ASPECT());
+    if answer["ok"] == true {
+        let added = &answer["snapshot"];
+        for l in compact["labels"].as_array().unwrap() {
+            assert!(added["labels"].as_array().unwrap().contains(l), "{l}");
+        }
+    } else {
+        assert!(
+            answer["error"].as_str().unwrap().contains("label"),
+            "{answer}"
+        );
+    }
+}
+
+/// `closeGaps` is built for the views `overlayAdd` is built for: pins are refused. A route that bends in the room is refused, never
+/// squeezed onto a box border: what closes leaves no defect.
+#[test]
+fn close_gaps_refuses_pins_and_leaves_no_defect() {
+    let pinned = ok(call(json!({"op": "import", "graph": chain(), "limit": 100,
+        "options": {"pins": {"a": {"x": 24, "y": 126}}}})));
+    let hidden = ok(on(&pinned, "filter", "hide", json!({"nodes": ["x"]})));
+    let refused = on(&hidden, "closeGaps", "gaps", json!({"nodes": ["x"]}));
+    assert_eq!(refused["ok"], false);
+    assert!(
+        refused["error"].as_str().unwrap().contains("pins"),
+        "{refused}"
+    );
+    // Each hidden node of a chain with a long edge: closed without a defect, or refused naming the route.
+    for gap in ["x", "y"] {
+        let full = imported(chain());
+        let hidden = ok(on(&full, "filter", "hide", json!({"nodes": [gap]})));
+        let answer = on(&hidden, "closeGaps", "gaps", json!({"nodes": [gap]}));
+        if answer["ok"] == true {
+            let s = scene(&answer["snapshot"]);
+            assert_eq!(s["conflicts"], Value::Null, "{gap}");
+            for r in s["routes"].as_array().unwrap() {
+                let pts = r["points"].as_array().unwrap();
+                assert!(
+                    pts.windows(2).all(|w| w[0] != w[1]),
+                    "{gap}: a collapsed segment in {r}"
+                );
+            }
+        } else {
+            assert!(
+                answer["error"].as_str().unwrap().contains("bends inside"),
+                "{answer}"
+            );
+        }
+    }
+}
+
+/// The overlay state ends with the next edit: the doubled size does not stay.
+#[test]
+fn the_overlay_state_ends_with_the_next_change() {
+    let full = imported(people());
+    let compact = hide_aspect(&full);
+    let added = ok(on(&compact, "overlayAdd", "show", ASPECT()));
+    assert!(added["overlay"]["base"].is_object());
+    let patched = ok(call(json!({"op": "patch", "snapshot": added,
+        "patch": {"nodes": [{"id": "z", "kind": "person", "label": "z"}]},
+        "expectedRevision": added["revision"], "expectedLayoutVersion": added["layoutVersion"]})));
+    assert!(patched.get("overlay").is_none());
+    let hidden_again = ok(on(
+        &added,
+        "filter",
+        "hide",
+        json!({"nodeKinds": ["person"]}),
+    ));
+    assert!(hidden_again.get("overlay").is_none());
+    let closed = ok(on(
+        &ok(on(
+            &imported(chain()),
+            "filter",
+            "hide",
+            json!({"nodes": ["x"]}),
+        )),
+        "closeGaps",
+        "gaps",
+        json!({"nodes": ["x"]}),
+    ));
+    assert!(closed["overlay"]["report"].is_object());
+    let next = ok(on(&closed, "filter", "hide", json!({"nodes": ["x", "y"]})));
+    assert!(next.get("overlay").is_none());
+}
+
+/// A show that names a child of a hidden node does nothing by itself: refused, naming the node that hides it.
+#[test]
+fn a_child_under_a_hidden_parent_is_refused_with_the_parent_named() {
+    let mut graph = people();
+    graph["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "r0", "kind": "room", "label": "r0", "parentId": "i0"}));
+    let full = imported(graph);
+    let compact = ok(on(
+        &full,
+        "filter",
+        "hide",
+        json!({"nodes": ["i0"], "compact": true}),
+    ));
+    let refused = on(&compact, "overlayAdd", "show", json!({"nodes": ["r0"]}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("r0") && error.contains("i0"), "{error}");
+}
+
+/// `boxes`, `kept` and `moved` count the boxes that were on screen, in both operations.
+#[test]
+fn the_report_counts_boxes_on_screen_in_both_operations() {
+    let full = imported(people());
+    let hidden = ok(on(
+        &full,
+        "filter",
+        "hide",
+        json!({"nodeKinds": ["institution"]}),
+    ));
+    let on_screen = bounds(&scene(&hidden)).len();
+    let added = ok(on(
+        &hidden,
+        "overlayAdd",
+        "show",
+        json!({"nodeKinds": ["institution"]}),
+    ));
+    let report = &added["overlay"]["report"];
+    assert_eq!(
+        (
+            report["boxes"].as_u64().unwrap() as usize,
+            report["kept"].as_u64().unwrap() as usize
+        ),
+        (on_screen, on_screen)
+    );
+    let hidden = ok(on(
+        &imported(chain()),
+        "filter",
+        "hide",
+        json!({"nodes": ["x", "y"]}),
+    ));
+    let on_screen = bounds(&scene(&hidden)).len();
+    let closed = ok(on(&hidden, "closeGaps", "gaps", json!({"nodes": ["x"]})));
+    assert_eq!(closed["overlay"]["report"]["boxes"], on_screen);
+}

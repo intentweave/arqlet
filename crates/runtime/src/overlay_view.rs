@@ -68,13 +68,19 @@ fn drawn(snapshot: &Snapshot) -> Result<(BTreeSet<String>, BTreeSet<String>), St
     ))
 }
 
-/// How many of the boxes of `before` are in `after` at the same place and size (absolute).
-fn kept_boxes(before: &Snapshot, after: &Snapshot) -> (usize, usize) {
+/// The boxes of `before` that a scene drew (`on_screen`) and `after` still has, and how many of them are at the same place and
+/// size (absolute). The boxes of what stays hidden are not on screen and are not counted.
+fn kept_boxes(on_screen: &BTreeSet<String>, before: &Snapshot, after: &Snapshot) -> (usize, usize) {
     let was = arqlet_layout::absolute_all(&before.graph, &before.boxes);
     let now = arqlet_layout::absolute_all(&after.graph, &after.boxes);
     let mut present = 0;
     let mut kept = 0;
-    for n in &before.graph.nodes {
+    for n in before
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| on_screen.contains(&n.id))
+    {
         let (Some(a), Some(b)) = (was.get(&n.id), now.get(&n.id)) else {
             continue;
         };
@@ -107,6 +113,42 @@ fn without(now: &Hidden, show: &Hidden) -> Hidden {
     }
 }
 
+/// The node of the view that hides `id` when `id` itself is not named or of a hidden kind (`None` when it is, or is not hidden).
+fn hidden_through(snapshot: &Snapshot, id: &str) -> Result<Option<String>, String> {
+    let canonical = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let mut shown_all = snapshot.options.clone();
+    shown_all.hidden = Hidden::default();
+    let view = crate::structured(canonical, &shown_all)?;
+    let parent: BTreeMap<&str, Option<&str>> = view
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+        .collect();
+    let kind: BTreeMap<&str, &str> = view
+        .nodes
+        .iter()
+        .map(|n| (n.id.as_str(), n.kind.as_str()))
+        .collect();
+    let h = &snapshot.options.hidden;
+    let named = |x: &str| {
+        h.nodes.iter().any(|n| n == x)
+            || kind
+                .get(x)
+                .is_some_and(|k| h.node_kinds.iter().any(|n| n == k))
+    };
+    if named(id) {
+        return Ok(None);
+    }
+    let mut at = parent.get(id).copied().flatten();
+    while let Some(x) = at {
+        if named(x) {
+            return Ok(Some(x.to_string()));
+        }
+        at = parent.get(x).copied().flatten();
+    }
+    Ok(None)
+}
+
 /// Shows what `show` names on `snapshot`, keeping every box and route that is on screen. `Err`: a stale request, a name the graph
 /// lacks (the kind or node is named in the text), or a view this path cannot continue (the reason is the text).
 pub fn overlay_add(
@@ -118,13 +160,24 @@ pub fn overlay_add(
     check_version(snapshot, expected, layout)?;
     check_names(snapshot, &show, "overlayAdd")?;
     let now = &snapshot.options.hidden;
+    // A child of a hidden node is shown by showing that node: naming the child alone would do nothing, silently.
+    for id in &show.nodes {
+        if let Some(above) = hidden_through(snapshot, id)? {
+            return Err(format!(
+                "overlayAdd: {id} is hidden through {above}; name {above} to show it"
+            ));
+        }
+    }
     let mut next = without(now, &show);
     if !next.closed.is_empty() {
         // A closed gap stays closed while its node is hidden.
         let still = hidden_nodes(snapshot, &next)?;
         next.closed.retain(|id| still.contains(id));
+        if next.is_empty() {
+            next = Hidden::default();
+        }
     }
-    if next == *now {
+    if next.same_as(now) {
         return Ok(snapshot.clone());
     }
     let (nodes_before, routes_before) = drawn(snapshot)?;
@@ -136,11 +189,14 @@ pub fn overlay_add(
         // The hidden kept their room: the drawing has a place for everything that is shown now.
         let mut r = snapshot.clone();
         r.options.hidden = next;
-        r.layout_version += 1;
+        r.layout_version = r
+            .layout_version
+            .checked_add(1)
+            .ok_or("Layout version overflow")?;
         r
     };
     let (nodes_after, routes_after) = drawn(&result)?;
-    let (boxes, kept) = kept_boxes(snapshot, &result);
+    let (boxes, kept) = kept_boxes(&nodes_before, snapshot, &result);
     let report = OverlayReport {
         op: "add".into(),
         added_nodes: nodes_after.difference(&nodes_before).cloned().collect(),
@@ -224,7 +280,10 @@ fn appended(prev: &Snapshot, next: &Hidden) -> Result<Snapshot, String> {
         // Shown ones that have a place already (what a closed gap does not hold, or what hides but keeps its room).
         let mut r = prev.clone();
         r.options = shown.options.clone();
-        r.layout_version += 1;
+        r.layout_version = r
+            .layout_version
+            .checked_add(1)
+            .ok_or("Layout version overflow")?;
         return Ok(r);
     }
     let mut sub_nodes = Vec::new();
@@ -292,6 +351,19 @@ fn appended(prev: &Snapshot, next: &Hidden) -> Result<Snapshot, String> {
     if crossings(prev, &had_edges) != crossings(&laid, &had_edges) {
         return Err("a route that is on screen would cross a border elsewhere (not built)".into());
     }
+    // The labels that are on screen are the earlier ones.
+    let placed: BTreeMap<&str, String> = laid
+        .labels
+        .iter()
+        .map(|l| (l.id.as_str(), json_of(l)))
+        .collect();
+    if let Some(l) = prev
+        .labels
+        .iter()
+        .find(|l| placed.get(l.id.as_str()) != Some(&json_of(l)))
+    {
+        return Err(format!("the label {} would change (not built)", l.id));
+    }
     let items = arqlet_layout::quality_items(&laid);
     if !items.is_empty() {
         let before = arqlet_layout::quality_items(prev);
@@ -301,6 +373,8 @@ fn appended(prev: &Snapshot, next: &Hidden) -> Result<Snapshot, String> {
     }
     laid.source_graph = shown.source_graph.clone();
     laid.collapsed_ids = shown.collapsed_ids.clone();
+    // What an import says beside the drawing: the count of edges it left out does not depend on the view; the open ends are those
+    // of the drawing and of the nodes that are shown now (an edge without a target, or to a node the graph lacks).
     laid.omitted_unresolved_edges = prev.omitted_unresolved_edges;
     laid.options = shown.options.clone();
     laid.revision = prev.revision;
@@ -311,8 +385,17 @@ fn appended(prev: &Snapshot, next: &Hidden) -> Result<Snapshot, String> {
         .ok_or("Layout version overflow")?;
     laid.source_bounded = prev.source_bounded;
     laid.view_limit = prev.view_limit;
-    laid.full_graph = prev.full_graph.clone();
-    laid.open_edges = prev.open_edges.clone();
+    laid.full_graph = shown.full_graph.clone();
+    let mut open = prev.open_edges.clone();
+    let have: BTreeSet<&str> = prev.open_edges.iter().map(|e| e.id.as_str()).collect();
+    open.extend(
+        shown
+            .open_edges
+            .iter()
+            .filter(|e| !have.contains(e.id.as_str()))
+            .cloned(),
+    );
+    laid.open_edges = open;
     Ok(laid)
 }
 
@@ -322,13 +405,13 @@ pub(crate) fn restored(snapshot: &Snapshot, hidden: &Hidden) -> Option<Snapshot>
     let base = state.base.as_deref()?;
     if state.revision != snapshot.revision
         || state.layout_version != snapshot.layout_version
-        || base.options.hidden != *hidden
+        || !base.options.hidden.same_as(hidden)
     {
         return None;
     }
     let mut back = base.clone();
     back.revision = snapshot.revision;
-    back.layout_version = snapshot.layout_version + 1;
+    back.layout_version = snapshot.layout_version.checked_add(1)?;
     back.overlay = None;
     Some(back)
 }
@@ -431,6 +514,32 @@ fn close_one(s: &mut Snapshot, id: &str, axis: usize) -> Result<(), String> {
             return Err(format!("{} shares the place of {id} along this axis", n.id));
         }
     }
+    // A route that bends inside the room would be squeezed onto its edge: not built.
+    let inside = |v: f64| v > a0 && v < a1;
+    let touching: BTreeSet<&str> = s
+        .graph
+        .edges
+        .iter()
+        .filter(|e| {
+            within(&parent, Some(e.source.as_str()), id)
+                || e.target
+                    .as_deref()
+                    .is_some_and(|t| within(&parent, Some(t), id))
+        })
+        .map(|e| e.id.as_str())
+        .collect();
+    for r in s
+        .routes
+        .iter()
+        .filter(|r| !touching.contains(r.id.as_str()))
+    {
+        if r.points
+            .iter()
+            .any(|p| inside(if axis == 0 { p.x } else { p.y }))
+        {
+            return Err(format!("the route {} bends inside the room of {id}", r.id));
+        }
+    }
     let delta = a1 - a0;
     let behind = |r: &Rect| span(r).0 >= a1;
     // Boxes are relative to their parent: a child of the root or of a container that holds the node moves by `delta` when it
@@ -504,6 +613,8 @@ pub fn close_gaps(
         || !o.partial.is_empty()
         || o.visible_node_budget > 0
         || !o.node_rows.is_empty()
+        || !o.pins.is_empty()
+        || !o.focus_places.is_empty()
         || snapshot.source_bounded.is_some()
         || snapshot.partial.is_some()
         || !snapshot.collapsed_ids.is_empty()
@@ -513,7 +624,7 @@ pub fn close_gaps(
         || !snapshot.straight_edges.is_empty()
         || !snapshot.bus_lines.is_empty()
     {
-        return Err("closeGaps is built for plain layered views (no communities, groups, partial or collapsed content, node budget, rows, labels, buses or hubs)".into());
+        return Err("closeGaps is built for plain layered views (no communities, groups, partial or collapsed content, node budget, rows, pins, focus places, labels, buses or hubs)".into());
     }
     let hidden = hidden_nodes(snapshot, &snapshot.options.hidden)?;
     let drawn_ids: BTreeSet<&str> = snapshot.graph.nodes.iter().map(|n| n.id.as_str()).collect();

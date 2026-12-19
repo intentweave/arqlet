@@ -3221,7 +3221,23 @@ pub struct Hidden {
 
 impl Hidden {
     pub fn is_empty(&self) -> bool {
-        self.node_kinds.is_empty() && self.nodes.is_empty() && self.edge_kinds.is_empty()
+        self.node_kinds.is_empty()
+            && self.nodes.is_empty()
+            && self.edge_kinds.is_empty()
+            && self.closed.is_empty()
+    }
+
+    /// Provisional (#708): the same hiding, whatever the order and repetition of the lists.
+    pub fn same_as(&self, other: &Hidden) -> bool {
+        fn set(v: &[String]) -> std::collections::BTreeSet<&str> {
+            v.iter().map(String::as_str).collect()
+        }
+        set(&self.node_kinds) == set(&other.node_kinds)
+            && set(&self.nodes) == set(&other.nodes)
+            && set(&self.edge_kinds) == set(&other.edge_kinds)
+            && set(&self.closed) == set(&other.closed)
+            && self.compact == other.compact
+            && self.drop_orphans == other.drop_orphans
     }
 
     /// Whether the view leaves something hidden out of its layout (`compact` with something hidden, or gaps that were closed).
@@ -3255,7 +3271,8 @@ pub struct OverlayReport {
     pub added_edges: Vec<String>,
     /// The nodes whose room was closed (`closeGaps`).
     pub closed: Vec<String>,
-    /// The boxes that were on screen before and are still, how many of them kept their place and size, and how many moved.
+    /// Boxes that were on screen (drawn by the scene) before and are still: `boxes` of them, `kept` at the same place and size,
+    /// `moved` not. The same in both operations; the boxes of what stays hidden are not counted.
     pub boxes: usize,
     pub kept: usize,
     pub moved: usize,

@@ -1410,7 +1410,16 @@ pub(crate) fn handle_keeping(request: Request) -> (Response, Option<Box<Snapshot
 fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) -> Response {
     use crate::*;
     let snapshot = |r: Result<Snapshot, String>| match r {
-        Ok(s) => Response::Snapshot(Box::new(s)),
+        Ok(mut s) => {
+            // (#708) What an overlay request left on the snapshot (the earlier drawing, its report) is of that snapshot only.
+            if s.overlay
+                .as_ref()
+                .is_some_and(|o| o.revision != s.revision || o.layout_version != s.layout_version)
+            {
+                s.overlay = None;
+            }
+            Response::Snapshot(Box::new(s))
+        }
         Err(e) => Response::Error(e),
     };
     // An edit of the snapshot in the request: answered, and the snapshot is handed back (`handle_keeping`).

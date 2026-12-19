@@ -185,6 +185,28 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(self.session({"session":key,"close":True})[0],200)
         self.assertEqual(self.session({"session":key,"request":{"op":"export"}}),(404,{"ok":False,"error":"Unknown session"}))
         self.assertEqual(self.session({"session":"guessed","request":{"op":"export"}})[0],404)
+    def test_a_backend_session_adds_an_overlay_and_closes_gaps(self):
+        # #708 (provisional): overlayAdd and closeGaps are operations of the backend and of its sessions.
+        node=lambda i,k:{"id":i,"kind":k,"label":i}
+        edge=lambda i,k,s,t:{"id":i,"kind":k,"source":s,"target":t}
+        graph={"nodes":[node("p0","person"),node("p1","person"),node("i0","institution"),node("x","tmp")],
+               "edges":[edge("k0","knows","p0","p1"),edge("w0","worksAt","p0","i0")]}
+        status,opened=self.session({"session":"open"})
+        self.assertEqual(status,200);key=opened["session"]
+        self.session({"session":key,"request":{"op":"import","graph":graph,"limit":100}})
+        status,hidden=self.session({"session":key,"request":{"op":"filter","hide":{"nodeKinds":["institution"],"edgeKinds":["worksAt"],"compact":True}}})
+        self.assertEqual(status,200)
+        status,added=self.session({"session":key,"request":{"op":"overlayAdd","show":{"nodeKinds":["institution"],"edgeKinds":["worksAt"]}}})
+        self.assertEqual(status,200,added)
+        status,exported=self.session({"session":key,"request":{"op":"export"}})
+        self.assertEqual(exported["snapshot"]["overlay"]["report"]["addedNodes"],["i0"])
+        status,refused=self.session({"session":key,"request":{"op":"overlayAdd","show":{"nodeKinds":["planet"]}}})
+        self.assertEqual(status,400);self.assertIn("planet",refused["error"])
+        self.assertEqual(self.session({"session":key,"close":True})[0],200)
+        # The stateless endpoint takes both, too.
+        snapshot=exported["snapshot"]
+        with self.request({"op":"overlayAdd","snapshot":snapshot,"show":{"nodeKinds":["tmp"]},"expectedRevision":snapshot["revision"],"expectedLayoutVersion":snapshot["layoutVersion"]}) as response:
+            self.assertTrue(json.load(response)["ok"])
     def test_a_backend_session_holds_a_revision_and_a_restart_answers_gone(self):
         # ADR 0057 (provisional): a hold keeps a revision across writes; the sessions process that restarts loses it: `gone`, not a
         # read of whatever revision has that number.

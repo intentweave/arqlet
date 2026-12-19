@@ -46,6 +46,14 @@ pub fn filter_view(
     if snapshot.options.hidden == hidden {
         return Ok(snapshot.clone());
     }
+    // (#708) The same hide after `closeGaps` is no change: the closed gaps stay closed (a different hide lays the view out again).
+    if !snapshot.options.hidden.closed.is_empty() {
+        let mut open = snapshot.options.hidden.clone();
+        open.closed.clear();
+        if open.same_as(&hidden) {
+            return Ok(snapshot.clone());
+        }
+    }
     // (#708) Hiding again what an overlay add showed gives the drawing before the add back.
     if let Some(back) = crate::overlay_view::restored(snapshot, &hidden) {
         return Ok(back);
