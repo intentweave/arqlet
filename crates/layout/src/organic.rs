@@ -72,6 +72,8 @@ pub struct Stages {
     pub separation_nanos: u64,
     /// Force continuations (`organicForces`) whose arrangement replaced the stress layout's (or that relaxed a continuation).
     pub forces_taken: usize,
+    /// Provisional (#398): the grid cell of every child when the placement was constructive, else empty.
+    pub cells: Vec<spike::Cell>,
 }
 
 /// `organicMethod: auto` (provisional, ADR 0056): the constructive placement for an area of at least `AUTO_MIN_NODES`
@@ -1522,7 +1524,7 @@ fn organic_stages_full(
     if method == OrganicMethod::Constructive && fresh && n > 0 {
         // Spike (ADR 0056): no simulation (see `spike`); the separation only guards the rounding of the packing.
         let extent: Vec<(f64, f64)> = ids.iter().map(|id| sizes[id]).collect();
-        let mut x = spike::constructive_positions(ids, links, &extent);
+        let (mut x, cells) = spike::constructive_cells(ids, links, &extent);
         let started = crate::stage_timer_start();
         separate_overlaps(&mut x, &extent, &vec![false; n]);
         return Stages {
@@ -1536,6 +1538,7 @@ fn organic_stages_full(
             stress_nanos: 0,
             separation_nanos: crate::elapsed_nanos(started),
             forces_taken: 0,
+            cells,
         };
     }
     // The size-aware targets add each child's half-extent (a quarter of its width plus height) to both ends of a pair.
@@ -1868,6 +1871,7 @@ fn organic_stages_full(
         stress_nanos,
         separation_nanos,
         forces_taken,
+        cells: Vec::new(),
     }
 }
 
@@ -1962,9 +1966,8 @@ fn organic_arrange_inner(
     mut counters: Option<&mut crate::SearchCounters>,
 ) -> (BTreeMap<String, Rect>, (f64, f64)) {
     let mut method = method;
+    let fresh = fixed.is_empty() && !start.is_some_and(|s| ids.iter().all(|id| s.contains_key(id)));
     if method == OrganicMethod::Auto {
-        let fresh =
-            fixed.is_empty() && !start.is_some_and(|s| ids.iter().all(|id| s.contains_key(id)));
         if fresh {
             let dense = auto_dense(ids.len(), links);
             method = if dense {
@@ -1982,6 +1985,17 @@ fn organic_arrange_inner(
         } else {
             method = OrganicMethod::None;
         }
+    }
+    // Provisional (#398): what this arrangement did, for the layout driver that records the areas on a grid.
+    if let Some(c) = counters.as_deref_mut() {
+        c.organic_last = if !fresh {
+            3
+        } else if method == OrganicMethod::Constructive && !ids.is_empty() {
+            1
+        } else {
+            2
+        };
+        c.organic_cells.clear();
     }
     let snap = |v: f64| {
         if grid > 0. {
@@ -2010,6 +2024,13 @@ fn organic_arrange_inner(
         method,
     );
     if let Some(counters) = counters.as_deref_mut() {
+        if !stages.cells.is_empty() {
+            counters.organic_cells = ids
+                .iter()
+                .cloned()
+                .zip(stages.cells.iter().copied())
+                .collect();
+        }
         counters.organic_stress_nanos = counters
             .organic_stress_nanos
             .saturating_add(stages.stress_nanos);

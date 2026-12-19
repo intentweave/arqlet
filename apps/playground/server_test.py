@@ -456,4 +456,92 @@ class BackendTest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as error:self.request({"op":"shell"})
         self.assertEqual(error.exception.code,400)
 
+class StoreSidecarTest(unittest.TestCase):
+    """Provisional (#837, ADR 0042): the opt-in store sidecar of the end-to-end example. A scope session at the backend takes its blocks
+    from the store through `/api/store`; the answers must be those of `referenceBlocks` (the engine's own operation over the whole
+    graph) for the same demands, and a backend started without the flag has no `/api/store`."""
+    GRAPH=ROOT/"../../examples/fixtures/small.json"
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        if shutil.which(module.NODE) is None:raise unittest.SkipTest(f"store sidecar scenario: Node ({module.NODE}) not found")
+        if not module.SIDECAR.exists():raise unittest.SkipTest(f"store sidecar scenario: {module.SIDECAR.name} is missing")
+        module.STORE.enable(cls.GRAPH)
+        if not module.STORE.available():raise unittest.SkipTest("store sidecar scenario: the sidecar is not available")
+        cls.graph=json.loads(cls.GRAPH.read_text())
+        cls.server=ThreadingHTTPServer(("127.0.0.1",0),module.Handler)
+        cls.thread=threading.Thread(target=cls.server.serve_forever,daemon=True)
+        cls.thread.start()
+        cls.url=f"http://127.0.0.1:{cls.server.server_port}/api/op"
+    @classmethod
+    def tearDownClass(cls):
+        if getattr(cls,"server",None):cls.server.shutdown();cls.server.server_close();cls.thread.join()
+        module.STORE.stop();module.STORE.graph=None
+    def request_json(self,payload):
+        request=urllib.request.Request(self.url,json.dumps(payload).encode(),{"Content-Type":"application/json"})
+        with urllib.request.urlopen(request,timeout=20) as response:return json.load(response)
+    def session(self,payload):
+        request=urllib.request.Request(self.url.replace("/api/op","/api/session"),json.dumps(payload).encode(),{"Content-Type":"application/json"})
+        try:
+            with urllib.request.urlopen(request,timeout=30) as response:return response.status,json.load(response)
+        except urllib.error.HTTPError as error:return error.code,json.load(error)
+    def store(self,payload):
+        request=urllib.request.Request(self.url.replace("/api/op","/api/store"),json.dumps(payload).encode(),{"Content-Type":"application/json"})
+        try:
+            with urllib.request.urlopen(request,timeout=30) as response:return response.status,json.load(response)
+        except urllib.error.HTTPError as error:return error.code,json.load(error)
+    def drive(self,scope,blocks_of):
+        """`openScope` in a backend session, its demand rounds answered by `blocks_of(demand, revision)`; returns (final answer, demands)."""
+        status,opened=self.session({"session":"open"});key=opened["session"]
+        blocks=[];demands=[];round=None
+        try:
+            for _ in range(10):
+                request={"op":"openScope","open":True,"scope":scope,"revision":self.revision,"blocks":blocks}
+                if round is not None:request["round"]=round
+                status,answer=self.session({"session":key,"request":request})
+                if answer.get("ok") or answer.get("error")!="demand":return answer,demands
+                demands.append(answer["demand"]);round=answer["demand"]["round"]
+                blocks=blocks+blocks_of(answer["demand"])
+            self.fail("the scope never opened")
+        finally:self.session({"session":key,"close":True})
+    def test_the_store_answers_info_and_only_info_and_blocks(self):
+        status,info=self.store({"op":"info"})
+        self.assertEqual((status,info["ok"],info["nodes"],info["edges"],info["resolvedEdges"]),(200,True,len(self.graph["nodes"]),len(self.graph["edges"]),len([e for e in self.graph["edges"] if e.get("target")])))
+        self.assertIsInstance(info["revision"],int)
+        status,refused=self.store({"op":"rm -rf"})
+        self.assertEqual(status,400)
+        status,refused=self.store({"op":"blocks","demands":"no","revision":info["revision"]})
+        self.assertFalse(refused["ok"])
+    def test_blocks_through_the_store_equal_referenceBlocks_and_open_the_same_scope(self):
+        self.revision=self.store({"op":"info"})[1]["revision"]
+        def from_store(demand):
+            status,answer=self.store({"op":"blocks","demands":demand["blocks"],"revision":self.revision})
+            self.assertEqual((status,answer["ok"]),(200,True),answer);return answer["blocks"]
+        def from_graph(demand):
+            return self.request_json({"op":"referenceBlocks","graph":self.graph,"revision":self.revision,"demands":demand["blocks"]})["blocks"]
+        for scope in [{"kind":"neighbourhood","anchors":["a"],"hops":1},{"kind":"neighbourhood","anchors":["b"],"hops":2},{"kind":"subtree","root":"root"}]:
+            with self.subTest(scope=scope):
+                stored,stored_demands=self.drive(scope,from_store)
+                reference,reference_demands=self.drive(scope,from_graph)
+                self.assertTrue(stored["ok"],stored)
+                self.assertEqual(stored_demands,reference_demands,"the engine asks the same of both")
+                # The order of the edges in a block is the store's (by id) and the graph's; everything else is compared as it is.
+                same=lambda blocks:[{**b,"edges":sorted(b.get("edges",[]),key=lambda e:e["id"])} for b in blocks]
+                for demand in stored_demands:self.assertEqual(same(from_store(demand)),same(from_graph(demand)),"the same blocks, demand by demand")
+                self.assertEqual(stored,reference,"the same scope")
+    def test_a_stale_revision_is_refused_by_the_store(self):
+        revision=self.store({"op":"info"})[1]["revision"]
+        status,answer=self.store({"op":"blocks","demands":[{"on":"adjacency","ids":["a"]}],"revision":revision+1})
+        self.assertEqual((status,answer["ok"],answer["error"],answer["storeRevision"]),(400,False,"stale",revision))
+    def test_without_the_flag_there_is_no_store(self):
+        graph,module.STORE.graph=module.STORE.graph,None
+        try:
+            self.assertEqual(self.store({"op":"info"}),(404,{"ok":False,"error":"No store"}))
+            self.assertEqual(self.store({"op":"blocks","demands":[],"revision":1})[0],404)
+        finally:module.STORE.graph=graph
+    def test_the_store_is_behind_the_same_checks_as_the_other_endpoints(self):
+        request=urllib.request.Request(self.url.replace("/api/op","/api/store"),b'{"op":"info"}',{"Content-Type":"application/json","Origin":"http://evil.example"})
+        with self.assertRaises(urllib.error.HTTPError) as refused:urllib.request.urlopen(request,timeout=10)
+        self.assertEqual(refused.exception.code,403)
+
 if __name__=='__main__':unittest.main()

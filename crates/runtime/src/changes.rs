@@ -47,6 +47,11 @@ impl ChangeLog {
         self.push_with(change, Cascade::default())
     }
 
+    /// Whether `push` has a sequence number left (it fails only when the counter would overflow).
+    pub fn can_push(&self) -> bool {
+        self.sequence.checked_add(1).is_some()
+    }
+
     /// Appends a group that removed nodes, with what the removal took along (#886).
     pub fn push_with(&mut self, change: Value, cascade: Cascade) -> Result<u64, String> {
         self.sequence = self

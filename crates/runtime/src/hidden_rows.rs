@@ -85,7 +85,7 @@ pub(crate) fn check_option_rows(
 
 /// The ids of the whole graph of a snapshot, flat, chunked or compact.
 fn whole_ids(snapshot: &Snapshot) -> BTreeSet<String> {
-    if let Some(compact) = &snapshot.compact_whole {
+    if let Some(compact) = snapshot.compact_read() {
         let lists = compact.lists();
         (0..lists.node_count()).map(|i| lists.node_id(i)).collect()
     } else if let Some(full) = &snapshot.full_graph {
