@@ -391,11 +391,32 @@ fn hide(snapshot: &Snapshot, scene: &mut Scene) -> Result<(), String> {
         if named.contains(line.id.as_str()) || kinds.contains(kind) {
             return false;
         }
-        line.taps.retain(|t| {
-            !is_hidden(&t.node)
-                && !tap_kinds
+        line.taps.retain_mut(|t| {
+            if is_hidden(&t.node) {
+                return false;
+            }
+            // A tap that carries several edges (#883) goes when all of them are hidden; otherwise it keeps the visible
+            // ones, and is the first visible edge's (its points run the other way when that edge's direction differs).
+            if t.edges.is_empty() {
+                return !tap_kinds
                     .get(t.edge.as_str())
-                    .is_some_and(|k| edge_kinds.contains(k))
+                    .is_some_and(|k| edge_kinds.contains(k));
+            }
+            let first_to_bus = t.edges[0].to_bus;
+            t.edges.retain(|e| !edge_kinds.contains(e.kind.as_str()));
+            let Some(first) = t.edges.first() else {
+                return false;
+            };
+            if first.id != t.edge {
+                t.edge = first.id.clone();
+                if first.to_bus != first_to_bus {
+                    t.points.reverse();
+                }
+            }
+            if t.edges.len() < 2 {
+                t.edges.clear();
+            }
+            true
         });
         true
     });

@@ -162,3 +162,14 @@ test('a morph starts every box where the same id was, a new one in place', () =>
   assert.deepEqual([...starts[1]], [0, 0, 300, 200], 'the container did not move');
   assert.equal(starts.length, b.layers.length);
 });
+
+test('a trace through the second edge of a bus tap lights the drawn tap (#883)', () => {
+  const s = tiny();
+  s.routes = [];
+  s.busLines = [{id: 'bus', label: 'bus', kind: 'bus', bounds: {x: 0, y: 0, width: 100, height: 6}, taps: [
+    {edge: 'in0', node: 'a', points: [{x: 10, y: 30}, {x: 10, y: 6}], edges: [{id: 'in0', toBus: true, kind: 'c'}, {id: 'recv', toBus: false, kind: 'c'}]},
+  ]}];
+  const width = routes => sceneBuffers(s, {trace: {nodes: [], routes}}).layers[2].segments[4];
+  assert.ok(Math.abs(width(['recv']) - 3.1) < 1e-6, 'lit through its second edge');
+  assert.ok(Math.abs(width(['other']) - 1.6) < 1e-6, 'not lit by an unrelated route');
+});

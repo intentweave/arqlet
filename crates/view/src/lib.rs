@@ -90,14 +90,20 @@ pub fn project_indexed(
                 .is_none_or(|p| index.node.get(p).is_some_and(|i| shown[i] == i))
     });
     for bus in graph.buses.iter_mut().filter(|b| !b.taps.is_empty()) {
-        let mut seen = std::collections::BTreeSet::new();
-        bus.taps.retain_mut(|tap| {
+        // The taps of the members one shown node stands for merge into the first one, which takes the edges of the others in
+        // the order of the taps, each once (#883).
+        let mut merged: Vec<arqlet_model::BusTap> = Vec::new();
+        for mut tap in std::mem::take(&mut bus.taps) {
             let Some(i) = index.node.get(tap.node.as_str()) else {
-                return false;
+                continue;
             };
             tap.node = id(shown[i]);
-            seen.insert(tap.node.clone())
-        });
+            match merged.iter_mut().find(|k| k.node == tap.node) {
+                Some(first) => first.absorb(&tap),
+                None => merged.push(tap),
+            }
+        }
+        bus.taps = merged;
     }
     graph.ports = source
         .ports
