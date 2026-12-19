@@ -213,6 +213,7 @@ const requests = [
   // placement), once with the stress for comparison (a sparse view), on 1 and on 4 threads.
   ['import dense organic, organicMethod auto', {op: 'import', graph: denseOrganic(150, 450), limit: 200, options: {organicMethod: 'auto'}, threads: 1}],
   ['import dense organic, organicMethod auto, 4 threads', {op: 'import', graph: denseOrganic(150, 450), limit: 200, options: {organicMethod: 'auto'}, threads: 4}],
+  ['import dense organic, organicMethod constructive, grid cells in the snapshot and ports along the grid, 4 threads', {op: 'import', graph: denseOrganic(120, 300), limit: 200, options: {organicMethod: 'constructive'}, threads: 4}],
   ['import dense organic, organicMethod constructive', {op: 'import', graph: denseOrganic(60, 150), limit: 200, options: {organicMethod: 'constructive'}}],
   ['import many components, organicMethod constructive', {op: 'import', graph: manyComponents(40, 3, 30), limit: 200, options: {organicMethod: 'constructive'}}],
   ['import many components, organicMethod auto, 4 threads', {op: 'import', graph: manyComponents(40, 3, 30), limit: 200, options: {organicMethod: 'auto'}, threads: 4}],
