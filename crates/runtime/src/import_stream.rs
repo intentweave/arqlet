@@ -345,6 +345,7 @@ pub(crate) fn defer_seal_streamed(
         return None;
     }
     let mut b = CompactBuilder::new();
+    let mut ids = Arena::default();
     {
         let node_order = sorted_by(n, |i| nodes[i].id.as_bytes())?;
         for &at in &node_order {
@@ -353,6 +354,7 @@ pub(crate) fn defer_seal_streamed(
                 return None;
             }
             b.push_node(&node.kind, node.shape, &node.label).ok()?;
+            ids.push(&node.id)?;
         }
         let id_at = |i: usize| nodes[node_order[i] as usize].id.as_str();
         b.finish_nodes(id_at, |i| {
@@ -363,11 +365,19 @@ pub(crate) fn defer_seal_streamed(
             return None;
         }
         parents_are_nodes(b.graph()).ok()?;
-        let edge_order = sorted_by(edges.len(), |i| edges[i].id.as_bytes())?;
-        for &at in &edge_order {
-            push_plain_edge(&mut b, &edges[at as usize], id_at).ok()?;
+    }
+    let edge_order = sorted_by(edges.len(), |i| edges[i].id.as_bytes())?;
+    // The nodes are in the columns and their ids in one arena (the edges need them to find their ends): the node chunks go now, so
+    // that they are not alive beside the edges' columns. An edge that fails from here makes them again from the columns.
+    *nodes = ChunkedVec::new();
+    for &at in &edge_order {
+        if push_plain_edge(&mut b, &edges[at as usize], |i| ids.get(i)).is_err() {
+            b.graph().to_nodes().into_iter().for_each(|x| nodes.push(x));
+            return None;
         }
     }
+    drop(edge_order);
+    drop(ids);
     // The columns hold the buffer: it goes before the checks that read only the columns and before the selection's working set. A
     // check that fails from here makes the buffer again from the columns (the flat seal sorts it and says what is wrong).
     *nodes = ChunkedVec::new();
