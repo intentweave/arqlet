@@ -153,6 +153,22 @@ function denseOrganic(nodes, edges) {
   });
   return {nodes: ns, edges: es, defaultStrategy: 'organic'};
 }
+// An organic view of many small components (chains, a parallel link and a loop on some, isolated nodes), for the component packing.
+function manyComponents(chains, len, singles) {
+  const ns = [], es = [];
+  for (let c = 0; c < chains; c++) {
+    for (let k = 0; k < len; k++) {
+      ns.push({id: `c${c}-${k}`, kind: 'entity', label: `C${c} ${k}`});
+      if (k > 0) es.push({id: `e${c}-${k}`, kind: 'link', source: `c${c}-${k}`, target: `c${c}-${k - 1}`});
+    }
+    if (c % 7 === 0) {
+      es.push({id: `p${c}`, kind: 'link', source: `c${c}-1`, target: `c${c}-0`});
+      es.push({id: `l${c}`, kind: 'link', source: `c${c}-0`, target: `c${c}-0`});
+    }
+  }
+  for (let s = 0; s < singles; s++) ns.push({id: `s${s}`, kind: 'entity', label: `S${s}`});
+  return {nodes: ns, edges: es, defaultStrategy: 'organic'};
+}
 const requests = [
   ['import small (layered)', {op: 'import', graph: graph('examples/fixtures/small.json'), limit: 100}],
   ['import cloud-architecture', {op: 'import', graph: graph('benchmarks/datasets/cloud-architecture.json'), limit: 100}],
@@ -198,6 +214,9 @@ const requests = [
   ['import dense organic, organicMethod auto', {op: 'import', graph: denseOrganic(150, 450), limit: 200, options: {organicMethod: 'auto'}, threads: 1}],
   ['import dense organic, organicMethod auto, 4 threads', {op: 'import', graph: denseOrganic(150, 450), limit: 200, options: {organicMethod: 'auto'}, threads: 4}],
   ['import dense organic, organicMethod constructive', {op: 'import', graph: denseOrganic(60, 150), limit: 200, options: {organicMethod: 'constructive'}}],
+  ['import many components, organicMethod constructive', {op: 'import', graph: manyComponents(40, 3, 30), limit: 200, options: {organicMethod: 'constructive'}}],
+  ['import many components, organicMethod auto, 4 threads', {op: 'import', graph: manyComponents(40, 3, 30), limit: 200, options: {organicMethod: 'auto'}, threads: 4}],
+  ['import advisor (161 components), organicMethod auto', {op: 'import', graph: graph('examples/fixtures/organic-advisor-200.json'), limit: 200, options: {organicMethod: 'auto'}}],
   ['import organic-100, organicMethod auto (stress)', {op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200, options: {organicMethod: 'auto'}}],
   ['import organic-100, Leiden communities', {op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200, options: {communities: 8, communityAlgorithm: 'leiden'}}],
 ];
