@@ -94,6 +94,9 @@ impl SnapSlot {
 #[derive(Default)]
 pub struct EngineSession {
     snapshot: SnapSlot,
+    /// Provisional (#836): the overlay (a layout of the whole model, made earlier) this session holds, a delivery of one in pieces.
+    /// Beside the snapshot, never in it; nothing of it is exported.
+    overlay: crate::scope::lens_overlay_session::OverlaySession,
     /// The scene as columns, built by a `columns` request; dropped when the snapshot changes.
     columns: Option<crate::columns::SceneColumns>,
     overview: crate::overview::OverviewSession,
@@ -1173,7 +1176,7 @@ impl EngineSession {
             Some((k, bytes)) if k == key => bytes,
             _ => self.model_session(),
         };
-        session + self.batch.as_ref().map_or(0, |b| b.bytes)
+        session + self.batch.as_ref().map_or(0, |b| b.bytes) + self.overlay.bytes()
     }
 
     fn cap_backup(&mut self, op: &str) -> Backup {
@@ -1277,7 +1280,7 @@ impl EngineSession {
             return answer;
         }
         let session = self.model_session();
-        let after = session + self.batch.as_ref().map_or(0, |b| b.bytes);
+        let after = session + self.batch.as_ref().map_or(0, |b| b.bytes) + self.overlay.bytes();
         // A session that is over its cap already (by a request that is not held to it) may shrink: only a request that makes
         // it larger than it was, and than the cap, is refused.
         if after > cap && after > held {
@@ -2629,6 +2632,8 @@ impl EngineSession {
             && answer["ok"].as_bool() == Some(true)
         {
             self.holds.reset();
+            // Provisional (#836): an overlay is a layer over one model; a session that starts another holds none.
+            self.overlay.clear();
         }
         answer
     }
@@ -4312,13 +4317,28 @@ impl EngineSession {
             && !reads_only(v["op"].as_str())
             && !matches!(
                 v["op"].as_str(),
-                Some("batch" | "changesSince" | "estimate" | "index")
+                Some(
+                    "batch"
+                        | "changesSince"
+                        | "estimate"
+                        | "index"
+                        // Provisional (#836): the overlay is held beside the graph and reads none: it cannot change the source,
+                        // the snapshot or the revision a batch was begun at.
+                        | "openOverlay"
+                        | "overlayPiece"
+                        | "refreshOverlay"
+                )
             )
         {
             return Err(format!(
                 "A batch is open: {} is refused until it is committed or aborted (reads and batch requests run)",
                 v["op"].as_str().unwrap_or("")
             ));
+        }
+        // Provisional (#836): the session form of `openOverlay`, `overlayPiece` and `refreshOverlay`, held to the byte cap.
+        let cap = self.max_bytes.map(|cap| (cap, self.model_total()));
+        if let Some(answer) = self.overlay.handle(v, cap) {
+            return Ok(answer);
         }
         // Provisional (#448, step 2): a scoped session reads one store revision and holds a cut of the graph; an edit of its graph
         // would leave the boundary describing what is no longer there (the writes belong to the store adapter, step 7; the expansion of step 4 is the only merge), so none is applied.

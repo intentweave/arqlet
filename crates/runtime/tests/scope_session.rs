@@ -51,12 +51,12 @@ fn graph_with_unresolved() -> Value {
     g
 }
 
-fn scope(anchor: &str, hops: u64) -> Value {
+pub(crate) fn scope(anchor: &str, hops: u64) -> Value {
     json!({"kind": "neighbourhood", "anchors": [anchor], "hops": hops})
 }
 
 /// Opens a session on the scope, answering each demand from the reference adapter, as a host would from a store.
-fn open_with(graph: &Value, scope: &Value, extra: Value) -> (EngineSession, Value) {
+pub(crate) fn open_with(graph: &Value, scope: &Value, extra: Value) -> (EngineSession, Value) {
     let mut session = EngineSession::default();
     let mut blocks: Vec<Value> = Vec::new();
     for round in 0..20 {

@@ -68,6 +68,8 @@ class BackendTest(unittest.TestCase):
         if origin: headers["Origin"]=origin
         request=urllib.request.Request(self.url,json.dumps(payload).encode(),headers)
         return urllib.request.urlopen(request,timeout=20)
+    def request_json(self,payload):
+        with self.request(payload) as response:return json.load(response)
     def test_native_refinement(self):
         snapshot=json.loads((ROOT/"generated/snapshot.json").read_text())
         with self.request({"op":"refine","snapshot":snapshot,"expectedRevision":snapshot["revision"],"expectedLayoutVersion":snapshot.get("layoutVersion",0)}) as response:
@@ -207,6 +209,34 @@ class BackendTest(unittest.TestCase):
         snapshot=exported["snapshot"]
         with self.request({"op":"overlayAdd","snapshot":snapshot,"show":{"nodeKinds":["tmp"]},"expectedRevision":snapshot["revision"],"expectedLayoutVersion":snapshot["layoutVersion"]}) as response:
             self.assertTrue(json.load(response)["ok"])
+    def test_a_backend_session_holds_an_overlay_and_refreshes_it(self):
+        # #836 (provisional): the session form of openOverlay, overlayPiece and refreshOverlay are operations of the backend's sessions
+        # (the precomputed layer of the whole model, #650; not the overlay of #708).
+        node=lambda i,p=None:{"id":i,"kind":"k","label":i,**({"parentId":p} if p else {})}
+        model={"nodes":[node("A"),node("a1","A"),node("B")],"edges":[{"id":"e1","kind":"c","source":"a1","target":"B"}]}
+        def overlay(revision,shift=0):
+            boxes=[{"id":n["id"],**({"parentId":n["parentId"]} if "parentId" in n else {}),"x":10*i+shift,"y":2*i,"width":30,"height":10} for i,n in enumerate(model["nodes"])]
+            return {"revision":revision,"nodes":boxes,"links":[{"source":"A","target":"B","count":1}]}
+        status,opened=self.session({"session":"open"});key=opened["session"]
+        send=lambda request:self.session({"session":key,"request":request})
+        blocks=lambda revision,ids:self.request_json({"op":"referenceBlocks","graph":model,"revision":revision,"demands":[{"on":"adjacency","ids":ids,"direction":"both"}]})["blocks"]
+        status,demand=send({"op":"openOverlay","open":True,"overlay":overlay(1)})
+        self.assertEqual(demand["error"],"demand",demand)
+        status,top=send({"op":"openOverlay","blocks":blocks(1,["A","B"]),"round":1})
+        self.assertEqual((status,top["ok"],top["held"]["revision"]),(200,True,1),top)
+        status,refreshed=send({"op":"refreshOverlay","overlay":overlay(2,5)})
+        self.assertEqual(refreshed["error"],"demand",refreshed)
+        status,stale=send({"op":"refreshOverlay","overlay":overlay(1)})
+        self.assertEqual((status,stale["error"]),(400,"stale"))
+        status,late=send({"op":"openOverlay","blocks":blocks(1,["A","B"]),"round":1})
+        self.assertEqual((status,late["error"]),(400,"stale"))
+        status,done=send({"op":"openOverlay","blocks":blocks(2,["A","B"]),"round":1})
+        self.assertEqual((status,done["ok"],done["refreshed"]),(200,True,{"from":1,"to":2}),done)
+        status,piece=send({"op":"overlayPiece","revision":3,"cursor":0,"nodes":overlay(3)["nodes"][:1]})
+        self.assertEqual((status,piece["cursor"]),(200,1),piece)
+        status,wrong=send({"op":"overlayPiece","revision":3,"cursor":0,"nodes":[]})
+        self.assertEqual((status,wrong["error"],wrong["expected"]),(400,"cursor",1))
+        self.assertEqual(self.session({"session":key,"close":True})[0],200)
     def test_a_backend_session_holds_a_revision_and_a_restart_answers_gone(self):
         # ADR 0057 (provisional): a hold keeps a revision across writes; the sessions process that restarts loses it: `gone`, not a
         # read of whatever revision has that number.
