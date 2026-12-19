@@ -1019,10 +1019,12 @@ fn build_session(file: &str) {
 /// #600 (ADR 0059): `to-binary GRAPH.json OUT.arqb` writes the graph file (kind 1) of a graph given as JSON.
 fn to_binary(file: &str, out: &str) {
     let graph: Graph = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let t = std::time::Instant::now();
     let bytes = arqlet_model::binary::encode_graph(&graph).unwrap();
+    let encode_ms = t.elapsed().as_secs_f64() * 1e3;
     std::fs::write(out, &bytes).unwrap();
     print(
-        json!({"measure": "binary", "path": out, "bytes": bytes.len(), "nodes": graph.nodes.len(), "edges": graph.edges.len()}),
+        json!({"measure": "binary", "path": out, "encodeMs": encode_ms, "bytes": bytes.len(), "nodes": graph.nodes.len(), "edges": graph.edges.len()}),
     );
 }
 
@@ -1064,6 +1066,41 @@ fn file_import(file: &str) {
     );
 }
 
+/// #600 (ADR 0059, export half): `export-graph FILE.arqb` imports the graph file into a deferred, bounded session (`compact`, or flat
+/// with `FLAT=1`: the form a host had to import again to write a file), then writes the graph file with `export` (`format: "binary"`,
+/// `graph: true`). The live-heap peak and the wall time of the export alone, and whether its bytes equal the input file's.
+fn export_graph(file: &str) {
+    let bytes = std::fs::read(file).unwrap();
+    let flat = std::env::var_os("FLAT").is_some();
+    let limit: usize = std::env::var("LIMIT").map_or(1000, |l| l.parse().unwrap());
+    let mut head =
+        json!({"op": "import", "bytes": true, "limit": limit, "scene": false, "layout": "defer"});
+    if !flat {
+        head["graphForm"] = json!("compact");
+    }
+    let mut session = arqlet_runtime::engine_session::EngineSession::new();
+    let (answer, _) = session.run_framed(&head.to_string(), &bytes);
+    assert!(answer.contains("\"ok\":true"), "{answer}");
+    drop(answer);
+    settle();
+    let held = live();
+    let rss0 = rss();
+    PEAK.store(live() as usize, Relaxed);
+    let t = std::time::Instant::now();
+    let request = json!({"op": "export", "format": "binary", "graph": true}).to_string();
+    let (answer, out) = session.run_framed(&request, &[]);
+    let wall = t.elapsed();
+    let out = out.unwrap_or_else(|| panic!("no file: {answer}"));
+    let peak = PEAK.load(Relaxed) as i64;
+    print(
+        json!({"measure": "export-graph", "file": file, "form": if flat { "flat" } else { "compact" }, "limit": limit,
+        "fileBytes": bytes.len(), "outBytes": out.len(), "equalToInput": out == bytes,
+        "heldBeforeBytes": held, "peakLiveBytes": peak, "peakAboveHeldBytes": peak - held, "wallMs": wall.as_secs_f64() * 1e3,
+        "rssDeltaBytes": rss() - rss0, "maxRssBytes": max_rss(), "load": load(),
+        "build": if cfg!(debug_assertions) { "debug" } else { "release" }}),
+    );
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (cmd, x, y) = (a.get(1).map(String::as_str), a.get(2), a.get(3));
@@ -1086,6 +1123,7 @@ fn main() {
         }
         (Some("to-binary"), Some(f), Some(out)) => to_binary(f, out),
         (Some("file-import"), Some(f), _) => file_import(f),
+        (Some("export-graph"), Some(f), _) => export_graph(f),
         (Some("components"), Some(f), _) => components(f),
         (Some("compact-only"), Some(f), _) => compact_only(f),
         (Some("session"), Some(f), _) => session(f),
