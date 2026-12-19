@@ -176,17 +176,38 @@ impl CompactBuilder {
         e: &Edge,
         id_at: impl Fn(usize) -> &'a str,
     ) -> Result<(), CompactError> {
+        self.push_edge_parts(
+            &e.id,
+            &e.kind,
+            &e.source,
+            e.target.as_deref(),
+            e.weight,
+            id_at,
+        )
+    }
+
+    /// Provisional (#600): `push_edge` with the fields, for a reader that borrows them (a binary file's string table) and builds
+    /// no `Edge` per edge.
+    pub fn push_edge_parts<'a>(
+        &mut self,
+        id: &str,
+        kind: &str,
+        source: &str,
+        target: Option<&str>,
+        weight: Option<u32>,
+        id_at: impl Fn(usize) -> &'a str,
+    ) -> Result<(), CompactError> {
         let table = self.table.as_ref().expect("finish_nodes ran");
         let g = &mut self.g;
         if g.edge_source.len() >= MAX_IDS {
             return Err(CompactError::TooLarge);
         }
         let i = g.edge_source.len();
-        let source = match table.get(&e.source, &id_at) {
+        let source = match table.get(source, &id_at) {
             Some(at) => at as u32,
-            None => foreign_ref(g, &mut self.foreign_at, &e.source)?,
+            None => foreign_ref(g, &mut self.foreign_at, source)?,
         };
-        let target = match &e.target {
+        let target = match target {
             None => NONE,
             Some(t) => match table.get(t, &id_at) {
                 Some(at) => at as u32,
@@ -198,10 +219,10 @@ impl CompactBuilder {
         g.edge_kind.push(kind_index(
             &mut g.edge_kinds,
             &mut self.edge_kind_seen,
-            &e.kind,
+            kind,
         )?);
-        let split = e.id.find("::").map_or(0, |at| at + 2);
-        let (head, tail) = e.id.split_at(split);
+        let split = id.find("::").map_or(0, |at| at + 2);
+        let (head, tail) = id.split_at(split);
         let head_at = if head.is_empty() {
             Some(0)
         } else if let Some(&h) = self.head_seen.get(head) {
@@ -221,14 +242,60 @@ impl CompactBuilder {
             // More than 65,535 heads: this id is stored whole (head 0).
             None => {
                 g.edge_head.push(0);
-                g.edge_id_bytes.extend_from_slice(e.id.as_bytes());
+                g.edge_id_bytes.extend_from_slice(id.as_bytes());
             }
         }
         g.edge_id_off.push(offset(g.edge_id_bytes.len())?);
-        if let Some(w) = e.weight {
+        if let Some(w) = weight {
             g.weights.push((offset(i)?, w));
         }
         Ok(())
+    }
+
+    /// Provisional (#839, #600): whether the nodes pushed are what `validate` accepts, once `finish_nodes` has run: no id repeats,
+    /// every parent is a node, and no walk to the top comes back to where it began. The reason, when not.
+    pub fn nodes_are_valid(&self) -> Result<(), &'static str> {
+        if self.repeated.is_some() {
+            return Err("a repeated node id");
+        }
+        let g = &self.g;
+        let n = g.node_count();
+        let mut good = vec![false; n];
+        let mut walked = vec![usize::MAX; n];
+        let mut chain: Vec<usize> = Vec::new();
+        for start in 0..n {
+            chain.clear();
+            chain.push(start);
+            walked[start] = start;
+            let mut parent = g.parent_of(start);
+            while let Some(p) = parent {
+                if p >= FOREIGN {
+                    return Err("a parent that is no node");
+                }
+                let at = p as usize;
+                if good[at] {
+                    break;
+                }
+                if walked[at] == start {
+                    return Err("a containment cycle");
+                }
+                walked[at] = start;
+                chain.push(at);
+                parent = g.parent_of(at);
+            }
+            for &at in &chain {
+                good[at] = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Provisional (#839, #600): whether the ids of the edges pushed are unique, as `validate` checks them.
+    pub fn edge_ids_are_unique(&self) -> bool {
+        let g = &self.g;
+        crate::ids::Table::first(g.edge_count(), |i| g.with_edge_id(i, |id| id.to_string()))
+            .1
+            .is_none()
     }
 
     /// The position of the node with this id (the first when an id repeats), once `finish_nodes` has run.

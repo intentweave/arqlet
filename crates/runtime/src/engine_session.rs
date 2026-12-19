@@ -255,6 +255,9 @@ struct Framed {
     decoded: Option<arqlet_model::binary::Decoded>,
     /// The graph file an `import` with `bytes: true` reads (ADR 0046 stage 2), already decoded.
     graph: Option<arqlet_model::Graph>,
+    /// Provisional (#600, ADR 0059): the same file read straight into the compact columns (`import_stream`), when the request is of the
+    /// plain shape; then `graph` is empty and `import_text` takes this.
+    streamed: Option<(Snapshot, crate::deferred::Initial, (usize, usize, usize))>,
     /// The checkpoint file a `build` `resume` with `bytes: true` reads (#838), already decoded.
     checkpoint: Option<arqlet_model::binary::Checkpoint>,
     /// The lookup index an `openIndex` with `bytes: true` reads (#838), already decoded.
@@ -1464,12 +1467,18 @@ impl EngineSession {
                 return Err(json!({"ok": false, "error": "badRequest",
                     "reason": "import takes `graph` or `bytes: true`, not both"}));
             }
-            self.framed.graph = Some(self.read_file(
-                head,
-                bytes,
-                arqlet_model::binary::claimed_graph,
-                |b, l| arqlet_model::binary::decode_graph(b, l),
-            )?);
+            // Provisional (#600, ADR 0059): a plain request reads the file into the compact columns; anything else, and any
+            // doubt (a refusal included), takes the typed graph below, which gives its answers and refusals.
+            if let Some(streamed) = self.stream_file_import(head, bytes) {
+                self.framed.streamed = Some(streamed);
+            } else {
+                self.framed.graph = Some(self.read_file(
+                    head,
+                    bytes,
+                    arqlet_model::binary::claimed_graph,
+                    |b, l| arqlet_model::binary::decode_graph(b, l),
+                )?);
+            }
         }
         if loads {
             if bytes.is_empty() {
@@ -1489,6 +1498,7 @@ impl EngineSession {
         self.framed.active = false;
         self.framed.decoded = None;
         self.framed.graph = None;
+        self.framed.streamed = None;
         self.framed.checkpoint = None;
         self.framed.index = None;
         Ok((answer, self.framed.out.take()))
@@ -1628,6 +1638,46 @@ impl EngineSession {
             Some(_) => return Err(bad("verifyCrc must be true or false")),
         }
         Ok(limits)
+    }
+
+    /// Provisional (#600, ADR 0059): the import of a graph file into the compact columns, for the plain request of the text path
+    /// (`op`, `bytes`, `limit`, `scene`, `layout: "defer"`, `graphForm: "compact"`, the two file limits; no cap of the session).
+    /// `None` for any other request and any doubt: the typed path then reads the same bytes.
+    fn stream_file_import(
+        &self,
+        head: &Value,
+        bytes: &[u8],
+    ) -> Option<(Snapshot, crate::deferred::Initial, (usize, usize, usize))> {
+        let fields = head.as_object()?;
+        const PLAIN: [&str; 8] = [
+            "op",
+            "bytes",
+            "limit",
+            "scene",
+            "layout",
+            "graphForm",
+            "maxFileBytes",
+            "verifyCrc",
+        ];
+        if self.max_bytes.is_some()
+            || fields.keys().any(|k| !PLAIN.contains(&k.as_str()))
+            || fields.get("layout") != Some(&json!("defer"))
+            || fields.get("graphForm") != Some(&json!("compact"))
+            || fields.get("scene").is_some_and(|s| !s.is_boolean())
+        {
+            return None;
+        }
+        let limit = fields.get("limit")?.as_u64()?;
+        let limits = Self::decode_limits(head).ok()?;
+        // As `read_file`: a 32-bit build refuses a file whose counts claim more than its memory can hold; the typed path says so.
+        if cfg!(target_pointer_width = "32") {
+            let claim = arqlet_model::binary::claimed_graph(bytes, &limits).ok()?;
+            let bound = crate::binary::claimed_model(&claim);
+            if bound > (1u64 << 31) && bound > self.model_total() {
+                return None;
+            }
+        }
+        crate::import_stream::defer_import_file(bytes, &limits, limit)
     }
 
     /// The file of a framed `load` (a snapshot) or `import` (a graph), checked and decoded; `tooLarge` before the first column is
@@ -2321,12 +2371,20 @@ impl EngineSession {
             return None;
         }
         let head: Head = serde_json::from_str(input).ok()?;
-        if head.op.as_deref() != Some("import")
-            || (head.timings.is_some() && !strip_timings)
-            // Provisional (ADR 0046, stage 2): a graph file beside the request goes the general way.
-            || head.bytes.is_some()
-        {
+        if head.op.as_deref() != Some("import") || (head.timings.is_some() && !strip_timings) {
             return None;
+        }
+        // Provisional (ADR 0046, stage 2): a graph file beside the request goes the general way, unless `framed_with` has read it
+        // into the compact columns already (#600, ADR 0059).
+        if head.bytes.is_some() {
+            let (snapshot, initial, whole) = self.framed.streamed.take()?;
+            self.release_structure();
+            return Some(self.hold_streamed_import(
+                snapshot,
+                initial,
+                whole,
+                head.scene.as_ref().and_then(Value::as_bool) != Some(false),
+            ));
         }
         // Provisional (#350): `layout: "defer"`, or the session mode without `layout: "now"`, leaves the first layout for later.
         let defer = match head.layout {

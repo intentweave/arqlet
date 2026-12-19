@@ -1936,6 +1936,16 @@ fn claim_from(
 /// Reads a graph file (kind 1). A refusal builds nothing the caller keeps. The graph is read as the JSON `import` reads it: the
 /// rules of `import` (an empty or duplicate id, a dangling parent) are the import's, which runs on the graph after this.
 pub fn decode_graph(bytes: &[u8], limits: &DecodeLimits) -> Result<Graph, BinaryError> {
+    let (sections, pool) = open_graph(bytes, limits)?;
+    get_graph(&pool, &sections, 0)?.ok_or_else(|| BinaryError::bad("no graph (NODE and EDGE)"))
+}
+
+/// The container of a graph file (kind 1) checked as far as `decode_graph` checks it before it reads a column: the sections, the
+/// claim against their lengths, `META`, and the string table (UTF-8 once).
+fn open_graph<'a>(
+    bytes: &'a [u8],
+    limits: &DecodeLimits,
+) -> Result<(Vec<Section<'a>>, Pool<'a>), BinaryError> {
     let sections = open(bytes, limits, KIND_GRAPH)?;
     claim_of(&sections)?;
     for s in &sections {
@@ -1959,7 +1969,143 @@ pub fn decode_graph(bytes: &[u8], limits: &DecodeLimits) -> Result<Graph, Binary
         return Err(BinaryError::bad("META reserved fields are not zero").at(META));
     }
     let pool = Pool::parse(find(STRS).ok_or_else(|| BinaryError::bad("no STRS section"))?)?;
-    get_graph(&pool, &sections, 0)?.ok_or_else(|| BinaryError::bad("no graph (NODE and EDGE)"))
+    Ok((sections, pool))
+}
+
+/// Provisional (#600, ADR 0059): the ids of a graph file's nodes by position, borrowed from its string table (no copy).
+pub struct GraphIds<'a> {
+    pool: Pool<'a>,
+    ids: &'a [u8],
+}
+
+impl<'a> GraphIds<'a> {
+    /// The id of node `i`; every index was checked against the table when the file was read.
+    pub fn id(&self, i: usize) -> &'a str {
+        self.pool
+            .get(rd32(self.ids, i * 4))
+            .expect("checked when the file was read")
+    }
+}
+
+/// Provisional (#600, ADR 0059): reads a graph file (kind 1) straight into `builder`, without the typed graph: the strings are
+/// borrowed from the file's table. The file is checked as `decode_graph` checks it (a refusal is the same `BinaryError`).
+///
+/// It answers only what it can prove equal to `decode_graph` followed by the compact build of the plain import: `Ok(None)` for
+/// anything else (a shape that is a triangle or polygon, an edge without a target or with weight 0, an end that is no node, more
+/// than 255 kinds, `MEMB` that carries anything), and the caller then runs `decode_graph` on the same bytes. `builder` is
+/// then unusable. The checks that need the whole table (unique ids, parents, cycles) are the builder's
+/// (`nodes_are_valid`, `edge_ids_are_unique`).
+pub fn decode_graph_compact<'a>(
+    bytes: &'a [u8],
+    limits: &DecodeLimits,
+    builder: &mut crate::compact::CompactBuilder,
+) -> Result<Option<GraphIds<'a>>, BinaryError> {
+    let (sections, pool) = open_graph(bytes, limits)?;
+    let find = |t: u32| sections.iter().find(|s| s.tag == t);
+    let (Some(n), Some(e)) = (find(NODE), find(EDGE)) else {
+        return Err(BinaryError::bad("no graph (NODE and EDGE)"));
+    };
+    // MEMB is the graph's other fields as JSON: the compact base carries none of them.
+    if let Some(m) = find(MEMB) {
+        let rest: Graph = json(m)?;
+        if !rest.nodes.is_empty() || !rest.edges.is_empty() {
+            return Err(BinaryError::bad("MEMB carries nodes or edges").at(MEMB));
+        }
+        let empty: Graph = serde_json::from_slice(EMPTY_GRAPH).expect("an empty graph reads");
+        if serde_json::to_value(&rest).ok() != serde_json::to_value(&empty).ok() {
+            return Ok(None);
+        }
+    }
+    let mut c = Columns {
+        tag: NODE,
+        data: n.data,
+        at: 0,
+    };
+    let count = n.count;
+    let (id, kind, label, parent, shape) = (
+        c.column(count, 4)?,
+        c.column(count, 4)?,
+        c.column(count, 4)?,
+        c.column(count, 4)?,
+        c.column(count, 1)?,
+    );
+    c.done()?;
+    for i in 0..count as usize {
+        let number = shape[i];
+        let shape = NodeShape::from_number(number).ok_or_else(|| {
+            BinaryError::bad(format!("shape number {number} is not defined")).at(NODE)
+        })?;
+        if shape == NodeShape::Polygon {
+            return Err(BinaryError::bad(
+                "shape polygon needs points, which the binary form does not carry yet",
+            )
+            .at(NODE));
+        }
+        // Every index is checked here, once, so that the reads below cannot fail.
+        pool.get(rd32(id, i * 4))?;
+        pool.opt(rd32(parent, i * 4))?;
+        let (k, l) = (pool.get(rd32(kind, i * 4))?, pool.get(rd32(label, i * 4))?);
+        if shape == NodeShape::Triangle || pool.get(rd32(id, i * 4))?.is_empty() {
+            return Ok(None);
+        }
+        if builder.push_node(k, shape, l).is_err() {
+            return Ok(None);
+        }
+    }
+    let ids = GraphIds { pool, ids: id };
+    let pool = &ids.pool;
+    let get = |i: usize| ids.id(i);
+    let parent_at = |i: usize| pool.opt(rd32(parent, i * 4)).expect("checked above");
+    if builder.finish_nodes(get, parent_at).is_err() {
+        return Ok(None);
+    }
+    let mut c = Columns {
+        tag: EDGE,
+        data: e.data,
+        at: 0,
+    };
+    let count = e.count;
+    let (eid, ekind, source, target, weight) = (
+        c.column(count, 4)?,
+        c.column(count, 4)?,
+        c.column(count, 4)?,
+        c.column(count, 4)?,
+        c.column(count, 4)?,
+    );
+    let valid = c.column(count.div_ceil(8), 1)?;
+    c.done()?;
+    if count % 8 != 0 && valid[valid.len() - 1] >> (count % 8) != 0 {
+        return Err(BinaryError::bad("validity bits past the count are set").at(EDGE));
+    }
+    for i in 0..count as usize {
+        let w = rd32(weight, i * 4);
+        let has = valid[i / 8] >> (i % 8) & 1 == 1;
+        if !has && w != 0 {
+            return Err(BinaryError::bad("a missing weight is not 0").at(EDGE));
+        }
+        let (edge_id, edge_kind, s) = (
+            pool.get(rd32(eid, i * 4))?,
+            pool.get(rd32(ekind, i * 4))?,
+            pool.get(rd32(source, i * 4))?,
+        );
+        let t = pool.opt(rd32(target, i * 4))?;
+        // An open end or a weight of 0 is the flat path's to decide.
+        let (Some(t), false) = (t, has && w == 0) else {
+            return Ok(None);
+        };
+        let weight = has.then_some(w);
+        if builder
+            .push_edge_parts(edge_id, edge_kind, s, Some(t), weight, get)
+            .is_err()
+        {
+            return Ok(None);
+        }
+        let (a, b) = builder.graph().ends(i);
+        if a >= crate::FOREIGN_REF || b.is_none_or(|b| b >= crate::FOREIGN_REF) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(ids))
 }
 
 /// The numbers of a snapshot as `META` holds them, checked.
