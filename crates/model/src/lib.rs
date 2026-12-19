@@ -5,6 +5,8 @@ pub mod columns;
 pub use columns::GraphColumns;
 #[doc(hidden)]
 pub mod compact;
+#[doc(hidden)]
+pub mod compact_delta;
 pub mod source;
 pub use source::SourceGraph;
 pub mod read;
@@ -780,6 +782,15 @@ pub struct Route {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle_of: Option<String>,
 }
+/// Provisional (ADR 0054, S3): the parts of a compact snapshot (`Snapshot::compact_bytes`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CompactBytes {
+    pub base: u64,
+    pub delta: u64,
+    pub read: u64,
+    pub flat: u64,
+}
+
 impl Snapshot {
     /// Provisional (#349): the graph a request that reads the graph (not the drawing) sees: the whole import when the view
     /// is a selection of it, else the source graph, else the view's graph.
@@ -796,6 +807,115 @@ impl Snapshot {
     /// graph a reader sees is `whole()`. The session makes the flat source graph again before any request that reads the drawing.
     pub fn chunked_pending(&self) -> bool {
         self.full_graph.is_some() && self.source_bounded.is_none()
+    }
+
+    /// Provisional (ADR 0054, S3): the whole graph of a compact snapshot as the columns that stand for this revision: the base, or
+    /// the base with the delta folded in (made on the first call, kept with the delta). `None` for a snapshot that is not compact.
+    pub fn compact_read(&self) -> Option<&compact::CompactWhole> {
+        self.compact_read_arc().map(|w| w.as_ref())
+    }
+
+    /// `compact_read` as the shared handle (what a reader keeps an index of, by the handle's address).
+    pub fn compact_read_arc(&self) -> Option<&std::sync::Arc<compact::CompactWhole>> {
+        let base = self.compact_whole.as_ref()?;
+        match &self.compact_delta {
+            None => Some(base),
+            Some(delta) => delta.read_form(base),
+        }
+    }
+
+    /// Provisional (ADR 0054, S3): what a compact snapshot holds, in bytes of the compact accounting: the base, the delta, and the two
+    /// forms readers made of them (the folded read form and the plain graph), when they exist.
+    pub fn compact_bytes(&self) -> Option<CompactBytes> {
+        let base = self.compact_whole.as_ref()?;
+        let mut b = CompactBytes {
+            base: base.heap_bytes() as u64,
+            delta: 0,
+            read: 0,
+            flat: 0,
+        };
+        if let Some(d) = &self.compact_delta {
+            let (flat, read) = d.memo_bytes();
+            b.delta = d.heap_bytes() as u64;
+            b.read = read as u64;
+            b.flat += flat as u64;
+        }
+        Some(b)
+    }
+
+    /// Provisional (ADR 0054, S3): the plain whole graph of a compact snapshot (base and delta applied), made on the first call and
+    /// kept with the revision. O(N). `None` for a snapshot that is not compact.
+    pub fn compact_flat(&self) -> Option<&std::sync::Arc<Graph>> {
+        let base = self.compact_whole.as_ref()?;
+        self.compact_delta.as_ref().map(|delta| delta.flat(base))
+    }
+
+    /// Provisional (ADR 0054, S3): the compact snapshot with a delta (an empty one when it had none), which is where the memos of
+    /// base and delta live: the base is shared by every revision and never holds one. `None` for a snapshot that is not compact.
+    pub fn with_compact_delta(&self) -> Option<Snapshot> {
+        let base = self.compact_whole.as_ref()?;
+        let mut copy = self.clone();
+        if copy.compact_delta.is_none() {
+            copy.compact_delta = Some(std::sync::Arc::new(compact_delta::CompactDelta::new(base)));
+        }
+        Some(copy)
+    }
+
+    /// The node and edge counts of a compact snapshot's whole graph (O(1)).
+    pub fn compact_live_counts(&self) -> Option<(usize, usize)> {
+        let base = self.compact_whole.as_ref()?;
+        Some(match &self.compact_delta {
+            None => (base.node_count(), base.edge_count()),
+            Some(d) => d.live_counts(),
+        })
+    }
+
+    /// Provisional (ADR 0054, S3): the snapshot of a compact one with its whole graph as the chunked source a flat session holds
+    /// (`full_graph`), and no compact base. What the operations that read or write the plain whole graph run on; the compact
+    /// snapshot itself is not changed. A snapshot that is not compact is cloned.
+    pub fn inflated(&self) -> Snapshot {
+        let mut copy = self.clone();
+        if let Some(flat) = self.compact_flat() {
+            copy.full_graph = Some(std::sync::Arc::new(SourceGraph::from_arc(flat.clone())));
+            copy.compact_whole = None;
+            copy.compact_delta = None;
+        }
+        copy
+    }
+
+    /// Provisional (ADR 0054, S3): the compact snapshot that stands for `self`, an inflated one, after an operation ran on it. `held` is
+    /// the compact snapshot `self` was inflated from, `inflated` the chunked source it was given. The whole graph the operation left is the one it got (the same chunked source):
+    /// then the compact base and delta of `held` stand again; else the next delta is made over the same base (`between`). The error
+    /// is what the compact form cannot hold, or `None` when `self` has no whole graph to compact (it stays as it is).
+    pub fn deflated(
+        mut self,
+        held: &Snapshot,
+        inflated: &std::sync::Arc<SourceGraph>,
+    ) -> Result<Snapshot, (Option<compact::CompactError>, Snapshot)> {
+        let (Some(base), Some(prev), Some(before)) = (
+            held.compact_whole.as_ref(),
+            held.compact_delta.as_ref(),
+            held.compact_flat(),
+        ) else {
+            return Err((None, self));
+        };
+        let Some(full) = self.full_graph.take() else {
+            return Err((None, self));
+        };
+        let delta = if std::sync::Arc::ptr_eq(&full, inflated) {
+            prev.clone()
+        } else {
+            match compact_delta::CompactDelta::between(base, prev, before, full.flat()) {
+                Ok(d) => std::sync::Arc::new(d),
+                Err(e) => {
+                    self.full_graph = Some(full);
+                    return Err((Some(e), self));
+                }
+            }
+        };
+        self.compact_whole = Some(base.clone());
+        self.compact_delta = Some(delta);
+        Ok(self)
     }
 
     /// The node count of `whole_graph`, without making the flat form of a chunked whole graph (#583).
@@ -1144,6 +1264,12 @@ pub struct Snapshot {
     #[serde(skip)]
     #[cfg_attr(feature = "ts", ts(skip))]
     pub compact_whole: Option<std::sync::Arc<compact::CompactWhole>>,
+    /// Provisional (ADR 0054, S3, #856): the writes since `compact_whole` (the immutable base), by stable key. `None` while there are
+    /// none; set only with `compact_whole`. The whole graph of this revision is the base with the delta applied.
+    /// Never serialized.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub compact_delta: Option<std::sync::Arc<compact_delta::CompactDelta>>,
     #[serde(default)]
     pub geometry_issues: Vec<GeometryIssue>,
     #[serde(default)]

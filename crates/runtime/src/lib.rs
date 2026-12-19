@@ -7895,6 +7895,7 @@ mod tests {
             structure: None,
             separate_cache: None,
             compact_whole: None,
+            compact_delta: None,
             source_digest: None,
             geometry_issues: Vec::new(),
             resolved_ports: Vec::new(),

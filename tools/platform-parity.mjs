@@ -2214,8 +2214,8 @@ let graphFormDiffer = 0;
     // PR 6: `query`, `find`, `neighbourhood` and `details` are served on the compact base and give what a flat session gives.
     ...served,
     {op: 'scene'},
-    {op: 'patch', patch: {removeNodes: [anchor]}, expectedRevision: 0},
-    {op: 'export'},
+    {op: 'expandScope', moreHops: 1},
+    {op: 'trace', from: anchor, to: anchor},
     open(),
     {op: 'scene'},
   ];
@@ -2247,6 +2247,108 @@ let graphFormDiffer = 0;
   });
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${graphFormDiffer ? 'DIFFERENT' : 'same     '} graph form (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+}
+// Writes on a compact session through a delta over the compact base (ADR 0054, S3, #856, provisional): the same patches, the rows of the
+// whole graph, the snapshot and the reads answer on a compact session what they answer on a flat one, and a fold into a new base
+// changes no read. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the
+// native Node module. (`memory` is not among them: its estimate counts sizes of Rust types, which differ on wasm32.)
+let compactDeltaDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const ids = base.nodes.map(n => n.id);
+  const open = form => ({op: 'import', graph: base, limit: 8, layout: 'defer', scene: false, graphForm: form});
+  const patchA = {op: 'patch', layout: 'defer', patch: {
+    nodes: [{id: `${ids[0]}/added`, kind: base.nodes[0].kind, label: 'added', parentId: ids[0]}],
+    edges: [{id: 'delta-e1', kind: base.edges[0].kind, source: `${ids[0]}/added`, target: ids[1]}],
+    changeNodes: [{id: ids[2], label: 'renamed'}]}};
+  const patchB = {op: 'patch', layout: 'defer', patch: {removeNodes: [ids[3]], removeEdges: [base.edges[1].id],
+    changeEdges: [{id: base.edges[2].id, kind: base.edges[0].kind}]}};
+  const reads = [{op: 'exportRows', limit: 1000}, {op: 'query', query: 'MATCH (n) RETURN n.id, n.label ORDER BY n.id'}, {op: 'find', query: 'added'}, {op: 'export'}];
+  const settled = [{op: 'query', query: 'MATCH (n) RETURN n.id, n.label ORDER BY n.id'}, {op: 'find', query: 'added'}];
+  const compactScript = [open('compact'), patchA, ...reads, patchB, ...reads, {op: 'fold'}, ...settled, {op: 'fold'}];
+  const flatScript = [open('flat'), patchA, ...reads, patchB, ...reads, ...settled];
+  const handle = wasmText.open();
+  const wasmAnswers = compactScript.map(r => wasmText.session(handle, JSON.stringify(r)));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...compactScript.map(r => ({session: 1, request: r}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const r of compactScript) viaNode.push(await session.text(JSON.stringify(r)));
+    await session.close();
+  }
+  const flat = wasmText.open();
+  const flatAnswers = flatScript.map(r => wasmText.session(flat, JSON.stringify(r)));
+  wasmText.close(flat);
+  const folded = 1 + 1 + reads.length + 1 + reads.length;
+  compactScript.forEach((r, i) => {
+    if (i < folded && wasmAnswers[i] !== flatAnswers[i]) { compactDeltaDiffer++; console.error(`compact delta: ${r.op} #${i} on the compact session differs from the flat one`); }
+    if (i > folded && i < folded + 1 + settled.length && wasmAnswers[i] !== flatAnswers[i - 1]) { compactDeltaDiffer++; console.error(`compact delta: ${r.op} #${i} after the fold differs from the flat one`); }
+    if (JSON.parse(wasmAnswers[i]).ok !== true) { compactDeltaDiffer++; console.error(`compact delta: ${r.op} #${i} was refused: ${wasmAnswers[i].slice(0, 200)}`); }
+    if (binary[i] !== wasmAnswers[i]) { compactDeltaDiffer++; console.error(`compact delta: native command and WASM differ: ${r.op} #${i}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { compactDeltaDiffer++; console.error(`compact delta: native Node module and WASM differ: ${r.op} #${i}`); }
+  });
+  if (JSON.parse(wasmAnswers[folded]).folded !== true || JSON.parse(wasmAnswers.at(-1)).folded !== false) { compactDeltaDiffer++; console.error('compact delta: the fold did not fold once and then find an empty delta'); }
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${compactDeltaDiffer ? 'DIFFERENT' : 'same     '} compact delta (${compactScript.length} requests)${digest ? `  ${hash}` : ''}`);
+}
+// A capped compact session (ADR 0054, S3, review of #1004): caps and hold budgets count in the portable model, so the same decisions
+// fall on every platform whatever was read before (a walk of rows left open holds the plain graph, a read of the folded columns holds
+// them: neither counts). Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with
+// --node, in the native Node module, and at least three writes must be refused as too large.
+let compactCapDiffer = 0;
+// A hold's name carries the epoch of its process (the count of hold tables made so far), which differs between processes.
+const noEpoch = text => text.replace(/h1\.(\d+\.\d+\.\d+)\.\d+\.(\d+)/g, 'h1.$1.E.$2');
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const [first, second] = base.nodes;
+  const open = {op: 'import', graph: base, limit: 8, layout: 'defer', scene: false, graphForm: 'compact'};
+  const probe = wasmText.open();
+  wasmText.session(probe, JSON.stringify(open));
+  const held = JSON.parse(wasmText.session(probe, '{"op":"sessionLimit"}')).bytes;
+  wasmText.close(probe);
+  const cap = held + 3000;
+  const many = Array.from({length: 120}, (_, i) => ({id: `cap-${i}`, kind: first.kind, label: `cap ${i}`, parentId: null}));
+  const script = [
+    open,
+    {op: 'sessionLimit', maxBytes: cap},
+    {op: 'sessionLimit'},
+    {op: 'holdBudget', count: 3},
+    {op: 'exportRows', limit: 2},
+    {op: 'find', query: first.label ?? 'a'},
+    {op: 'hold'},
+    {op: 'patch', layout: 'defer', patch: {nodes: many}, scene: false},
+    {op: 'patch', layout: 'defer', patch: {nodes: many, removeNodes: [second.id]}, scene: false},
+    {op: 'patch', layout: 'defer', patch: {nodes: [{id: 'cap-ok', kind: first.kind, label: 'ok', parentId: null}]}, scene: false},
+    {op: 'patch', layout: 'defer', patch: {changeNodes: [{id: second.id, label: 'y'.repeat(9000)}]}, scene: false},
+    {op: 'sessionLimit'},
+    {op: 'exportRows', limit: 1000},
+    {op: 'fold'},
+    {op: 'exportRows', limit: 1000},
+  ];
+  const handle = wasmText.open();
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession();
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const refused = wasmAnswers.filter(a => JSON.parse(a).error === 'tooLarge').length;
+  if (refused < 3) { compactCapDiffer++; console.error(`capped compact session: expected at least 3 tooLarge answers, got ${refused}: ${wasmAnswers.map(a => JSON.parse(a).error ?? 'ok').join(', ')}`); }
+  script.forEach((request, i) => {
+    if (noEpoch(binary[i]) !== noEpoch(wasmAnswers[i])) { compactCapDiffer++; console.error(`capped compact session: native command and WASM differ: ${request.op} #${i}\n  native ${binary[i].slice(0, 300)}\n  wasm   ${wasmAnswers[i].slice(0, 300)}`); }
+    // The Node module's sessions are shared sessions: a hold there is checked against the store's budget, not `holdBudget`.
+    if (node && request.op !== 'hold' && noEpoch(viaNode[i]) !== noEpoch(wasmAnswers[i])) { compactCapDiffer++; console.error(`capped compact session: native Node module and WASM differ: ${request.op} #${i}\n  node ${viaNode[i].slice(0, 300)}\n  wasm ${wasmAnswers[i].slice(0, 300)}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${compactCapDiffer ? 'DIFFERENT' : 'same     '} capped compact session (${script.length} requests, ${refused} refusals)${digest ? `  ${hash}` : ''}`);
 }
 // Export that leaves the layout pending (#827, provisional): `export` with `layout: "pending"` of a deferred import answers the source
 // graph and the state without a drawing, the session is still pending, a session that loads it lays out on first use, and its
@@ -3460,4 +3562,4 @@ let checkpointDiffer = 0;
   console.log(`${verdict ? 'DIFFERENT' : 'same     '} build checkpoint and resume (${batches.length} batches, split after ${split})${digest ? `  ${createHash('sha256').update(files[0]).digest('hex').slice(0, 16)}` : ''}`);
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || compactDeltaDiffer || compactCapDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer ? 1 : 0);

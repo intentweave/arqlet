@@ -417,12 +417,12 @@ pub(crate) const CACHED_ROW: u64 = 48 + 32 + 24;
 
 /// Provisional (ADR 0057, D3): what the row-hash table of a held revision weighs in the model: its row count times `CACHED_ROW`. It is
 /// charged to the hold budget when the hold is made, whether or not a read has made the table yet, so that making it later cannot take
-/// the budget over (the revision never changes, so neither does this number). 0 where rows are not served (a bounded or compact
-/// snapshot).
+/// the budget over (the revision never changes, so neither does this number). 0 where rows are not served (a bounded snapshot).
 pub(crate) fn table_model(snapshot: &Snapshot) -> u64 {
     let rows = match (&snapshot.full_graph, &snapshot.compact_whole) {
         (Some(full), _) => full.live_nodes() + full.live_edges(),
-        (None, Some(_)) => 0,
+        // Provisional (ADR 0054, S3): the rows of a compact session are served from the plain graph made for them.
+        (None, Some(_)) => snapshot.compact_live_counts().map_or(0, |(n, e)| n + e),
         (None, None) => {
             let g = snapshot.whole_graph();
             g.nodes.len() + g.edges.len()
