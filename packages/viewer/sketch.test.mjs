@@ -6,7 +6,7 @@ import {renderSvg} from './svg.js';
 import {markHoverPath} from './hover-path.js';
 import {createStyle, STYLE_PRESETS, DEFAULT_THEME} from './style.js';
 import {sceneBuffers} from './scene-buffers.js';
-import {sketchBand, sketchSeed, sketchRoute, sketchOutline, rectOutline, sketchHatch} from './sketch.js';
+import {sketchBand, sketchSeed, sketchRoute, sketchOutline, rectOutline, circleOutline, sketchHatch, sketchOf, sketchPoints} from './sketch.js';
 
 const fixture = name => JSON.parse(readFileSync(new URL(`./fixtures/${name}.scene.json`, import.meta.url)));
 
@@ -20,6 +20,7 @@ class El {
   }
   append(...c) { this.children.push(...c); }
   appendChild(c) { this.children.push(c); return c; }
+  removeAttribute(k) { delete this.attrs[k]; }
   removeChild(c) { this.children = this.children.filter(x => x !== c); }
   replaceChildren() { this.children = []; }
   setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') for (const c of String(v).split(' ')) this.classList.add(c); }
@@ -232,7 +233,7 @@ test('3. the pieces: both strokes of a route and an outline keep their promises 
   for (const id of ['a', 'b', 'c', 'e1', 'ü', 'x'.repeat(200)]) for (const r of [0, 0.3, 1, 3]) {
     const route = [{x: 0, y: 0}, {x: 120, y: 0}, {x: 120, y: 80}, {x: 200, y: 80}];
     const {line, echo} = sketchRoute(route, id, r);
-    assert.deepEqual([line[0], line[line.length - 1]], [route[0], route[3]], 'the first stroke keeps both ends');
+    assert.deepEqual([line[0], line[line.length - 1]].map(p => [p.x, p.y]), [route[0], route[3]].map(p => [p.x, p.y]), 'the first stroke keeps both ends');
     for (const p of [...line, ...echo]) assert.ok(distToPath(p, route) <= sketchBand(r) + 1e-9);
     const o = rectOutline({x: 5, y: 5, width: 90, height: 40}, 8), s = sketchOutline(o, id, r);
     for (const p of [...s.line, ...s.echo]) assert.ok(distToPath(p, o, true) <= sketchBand(r) + 1e-9);
@@ -292,9 +293,139 @@ test('5. the hand-written types cover the new fields and the README shows the pr
   for (const word of ['strokeStyle', 'roughness', 'hatch', "'sketch'", 'font?: string']) assert.ok(dts.includes(word), `style.d.ts mentions ${word}`);
   assert.match(dts, /'default' \| 'byKind' \| 'metro' \| 'light' \| 'sketch'/);
   const sk = readFileSync(new URL('./sketch.d.ts', import.meta.url), 'utf8');
-  for (const name of ['sketchBand', 'sketchRoute', 'sketchOutline', 'sketchHatch', 'sketchSeed', 'sketchOf']) assert.ok(sk.includes(name), name);
+  for (const name of ['sketchBand', 'sketchRoute', 'sketchOutline', 'sketchHatch', 'sketchSeed', 'sketchOf', 'shapeOutline', 'MAX_ROUGHNESS']) assert.ok(sk.includes(name), name);
   const readme = readFileSync(new URL('./README.md', import.meta.url), 'utf8');
   assert.match(readme, /STYLE_PRESETS\.sketch/);
   const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
   assert.ok(pkg.exports['./sketch.js'] && pkg.files.includes('sketch.js') && pkg.files.includes('sketch.d.ts'));
+});
+
+// --- Review findings -----------------------------------------------------------------------------------------------
+
+const finite = text => !/NaN|Infinity/.test(text);
+
+test('roughness is clamped to 0..10: Infinity, NaN and negative values never reach a coordinate', () => {
+  assert.equal(sketchOf({strokeStyle: 'sketch', roughness: Infinity}).roughness, 10);
+  assert.equal(sketchOf({strokeStyle: 'sketch', roughness: 99}).roughness, 10);
+  assert.equal(sketchOf({strokeStyle: 'sketch', roughness: -2}).roughness, 0);
+  assert.equal(sketchOf({strokeStyle: 'sketch', roughness: NaN}).roughness, 0);
+  assert.equal(sketchOf({strokeStyle: 'sketch', roughness: 'rough'}).roughness, 1, 'not a number: the default');
+  const route = [{x: 0, y: 0}, {x: 100, y: 30}, {x: 100, y: 90}];
+  for (const r of [Infinity, -Infinity, NaN, -3, 1e9]) {
+    const {line, echo} = sketchRoute(route, 'x', r), o = sketchOutline(rectOutline({x: 0, y: 0, width: 50, height: 30}, 5), 'x', r);
+    assert.ok(finite(JSON.stringify([line, echo, o])), `roughness ${r}`);
+    assert.ok(finite(sketchPoints(route, 'x', r)));
+    for (const p of [...line, ...echo]) assert.ok(distToPath(p, route) <= sketchBand(10) + 1e-9);
+  }
+  assert.deepEqual(sketchRoute(route, 'x', -1).line.map(p => [p.x, p.y]), sketchRoute(route, 'x', 0).line.map(p => [p.x, p.y]), 'negative is no wobble');
+  const svg = markup(draw(dense(), {style: {rules: [{selector: '*', style: {strokeStyle: 'sketch', roughness: Infinity}}]}}));
+  assert.ok(finite(svg));
+});
+
+test('the band holds against the true curve: large circles and pills, and a tiny roughness', () => {
+  const trueCircle = (p, c, R) => Math.abs(Math.hypot(p.x - c.x, p.y - c.y) - R);
+  for (const R of [50, 500, 2000]) for (const r of [0.01, 1, 3]) {
+    const c = {x: 100, y: 100}, {line, echo} = sketchOutline(circleOutline(c.x, c.y, R), 'big', r);
+    for (const ring of [line, echo]) {
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length], m = {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2};
+        for (const p of [a, m]) assert.ok(trueCircle(p, c, R) <= sketchBand(r) + 1e-9, `circle R=${R} r=${r}: ${trueCircle(p, c, R)}`);
+      }
+    }
+  }
+  // Through the renderer (rounded numbers included): a big disc and two pills.
+  const nodes = [
+    {id: 'disc', label: 'd', shape: 'circle', bounds: {x: 0, y: 0, width: 1000, height: 1000}},
+    {id: 'pill', label: 'p', bounds: {x: 0, y: 1100, width: 1200, height: 80}},
+    {id: 'fat', label: 'f', bounds: {x: 0, y: 1300, width: 1000, height: 600}},
+  ];
+  const scene = {schemaVersion: 1, revision: 1, layoutVersion: 1, bounds: {x: 0, y: 0, width: 1300, height: 2000}, nodes, routes: [], crossings: [], labels: []};
+  for (const r of [0.01, 1]) {
+    const svg = draw(scene, {style: {rules: [{selector: '*', style: {strokeStyle: 'sketch', roughness: r}}, {selector: 'node#pill', style: {radius: 'pill'}}, {selector: 'node#fat', style: {radius: 300}}]}});
+    for (const n of nodes) {
+      const shape = svg.querySelector(`g[data-node-id="${n.id}"]`).children.find(c => c.tag === 'path');
+      const truth = n.id === 'disc' ? null : rectOutline(n.bounds, n.id === 'pill' ? 40 : 300);
+      for (const ring of parsePath(shape.attrs.d)) for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length];
+        for (const p of [a, {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2}]) {
+          const off = truth ? distToPath(p, rectOutlineExact(n.bounds, n.id === 'pill' ? 40 : 300), true) : trueCircle(p, {x: 500, y: 500}, 500);
+          assert.ok(off <= sketchBand(r) + 1e-9, `${n.id} r=${r}: ${off}`);
+        }
+      }
+    }
+  }
+});
+// The true rounded rectangle, sampled finely (1000 steps per corner) as the reference.
+function rectOutlineExact(b, c) {
+  const out = [], K = 1000;
+  for (const [cx, cy, a0] of [[b.x + b.width - c, b.y + c, -90], [b.x + b.width - c, b.y + b.height - c, 0], [b.x + c, b.y + b.height - c, 90], [b.x + c, b.y + c, 180]])
+    for (let k = 0; k <= K; k++) { const a = (a0 + 90 * k / K) * Math.PI / 180; out.push({x: cx + c * Math.cos(a), y: cy + c * Math.sin(a)}); }
+  return out;
+}
+
+test('point counts do not depend on Math.hypot', () => {
+  const code = readFileSync(new URL('./sketch.js', import.meta.url), 'utf8').split('\n').filter(l => !l.trim().startsWith('//')).join('\n');
+  assert.doesNotMatch(code, /Math\.hypot/);
+});
+
+const unit = (a, b) => { const l = Math.sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2); return {x: (b.x - a.x) / l, y: (b.y - a.y) / l}; };
+const lastDistinct = pts => { const e = pts[pts.length - 1]; let j = pts.length - 2; while (pts[j].x === e.x && pts[j].y === e.y) j--; return pts[j]; };
+const firstDistinct = pts => { const s = pts[0]; let j = 1; while (pts[j].x === s.x && pts[j].y === s.y) j++; return pts[j]; };
+
+test('arrowheads keep the true direction at both ends, in SVG and in the GPU buffers', () => {
+  const scene = dense();
+  // Short last segments, long ones, an aggregated route with an arrow at both ends.
+  scene.routes.push({id: 'short', source: 'n0_0', target: 'n1_0', points: [{x: 0, y: 0}, {x: 50, y: 20}, {x: 50, y: 23}, {x: 52, y: 23}]});
+  scene.routes.push({id: 'both', source: 'n0_0', target: 'n1_0', weight: 3, backWeight: 2, points: [{x: 0, y: 0}, {x: 2, y: 0}, {x: 90, y: 40}, {x: 90, y: 42}]});
+  for (const roughness of [1, 3]) {
+    const svg = draw(scene, {style: {rules: [{selector: '*', style: {strokeStyle: 'sketch', roughness}}]}});
+    for (const route of scene.routes) {
+      const pts = parsePoints(svg.querySelector(`polyline[data-route-id="${route.id}"]:not(.route-hit)`).attrs.points), t = route.points;
+      const want = unit(t[t.length - 2], t[t.length - 1]), got = unit(lastDistinct(pts), pts[pts.length - 1]);
+      assert.ok(Math.abs(want.x - got.x) < 1e-6 && Math.abs(want.y - got.y) < 1e-6, `${route.id}: end direction ${JSON.stringify(got)} vs ${JSON.stringify(want)}`);
+      assert.deepEqual(pts[pts.length - 1], t[t.length - 1]);
+      // The start marker (aggregated routes): the element starts at the exact start, along the true first segment.
+      assert.deepEqual(pts[0], t[0], `${route.id}: starts at the route start`);
+      const s0 = unit(t[0], t[1]), s1 = unit(pts[0], firstDistinct(pts));
+      assert.ok(Math.abs(s0.x - s1.x) < 1e-6 && Math.abs(s0.y - s1.y) < 1e-6, `${route.id}: start direction`);
+    }
+  }
+  assert.ok(draw(scene, {style: STYLE_PRESETS.sketch}).querySelector('polyline[data-route-id="both"]:not(.route-hit)').attrs['marker-start']);
+  // The same for the strokes the GPU draws: the first stroke's last segment lies on the true last segment.
+  for (const r of scene.routes) {
+    const {line} = sketchRoute(r.points, r.id, 1), t = r.points;
+    const want = unit(t[t.length - 2], t[t.length - 1]), got = unit(lastDistinct(line), line[line.length - 1]);
+    assert.ok(Math.abs(want.x - got.x) < 1e-9 && Math.abs(want.y - got.y) < 1e-9, r.id);
+  }
+});
+
+test('the GPU draws a disc with the id box a disc had (kind 1, its radius); a large rounded container is filled whole', () => {
+  const nodes = [{id: 'disc', label: 'd', shape: 'circle', bounds: {x: 0, y: 0, width: 80, height: 80}},
+    {id: 'big', label: 'b', container: true, bounds: {x: 200, y: 0, width: 2000, height: 1500}}, {id: 'in', label: 'i', parentId: 'big', bounds: {x: 300, y: 100, width: 60, height: 30}}];
+  const scene = {schemaVersion: 1, revision: 1, layoutVersion: 1, bounds: {x: 0, y: 0, width: 2300, height: 1600}, nodes, routes: [], crossings: [], labels: []};
+  const plain = sceneBuffers(scene), sketch = sceneBuffers(scene, {style: {rules: [{selector: '*', style: {strokeStyle: 'sketch'}}, {selector: 'container', style: {radius: 40}}]}});
+  const idBox = (b, layer, id) => { const i = b.layers[layer].ids.indexOf(id), at = i * 16; return Array.from(b.layers[layer].boxes.subarray(at + 4, at + 7)); };
+  assert.deepEqual(idBox(sketch, 3, 'disc'), idBox(plain, 3, 'disc').map((v, k) => (k === 2 ? 0 : v)), 'radius and kind 1, no stroke');
+  assert.equal(idBox(sketch, 3, 'disc')[1], 1);
+  assert.equal(idBox(sketch, 3, 'disc')[0], 40);
+  // The fill: triangles over the true outline, so the whole container is covered whatever the wobble.
+  const tri = sketch.layers[1].triangles, T = 7;
+  let area = 0;
+  for (let i = 0; i + 3 * T <= tri.length; i += 3 * T) {
+    const [ax, ay, bx, by, cx, cy] = [tri[i], tri[i + 1], tri[i + T], tri[i + T + 1], tri[i + 2 * T], tri[i + 2 * T + 1]];
+    area += Math.abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2;
+  }
+  const truth = 2000 * 1500 - (4 - Math.PI) * 40 * 40;
+  assert.ok(Math.abs(area - truth) / truth < 0.001, `filled ${area} of ${truth}`);
+});
+
+test('the font hint is removed again when the style has none, and only what the viewer set', () => {
+  const host = new El('svg');
+  host.setAttribute('font-family', 'host font');
+  renderSvg(host, dense(), {document, style: STYLE_PRESETS.sketch});
+  assert.equal(host.attrs['font-family'], 'host font', 'a style without a hint leaves the host alone');
+  renderSvg(host, dense(), {document, style: {...STYLE_PRESETS.sketch, font: 'Some Hand'}});
+  assert.equal(host.attrs['font-family'], 'Some Hand');
+  renderSvg(host, dense(), {document, style: STYLE_PRESETS.sketch});
+  assert.equal(host.attrs['font-family'], undefined, 'switching back is clean');
 });

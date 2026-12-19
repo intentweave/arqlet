@@ -8,6 +8,7 @@ const markerIds=new WeakMap();
 // kept element by element.
 const signatures=new WeakMap();
 const keptHosts=new WeakSet();
+const fontHosts=new WeakSet();
 const ELEMENT_NS='http://www.w3.org/2000/svg';
 /**
  * Paints a scene into `host`. With `keyed: true` (and a real DOM) the drawing is made aside and then compared with what the host holds:
@@ -51,9 +52,10 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  const T=style.theme,HOVER_STROKE=T.hover,looks=style.bind(scene);
  // Provisional (#1000): the hand-drawn look (sketch.js). A sketched box is one path holding both strokes, a sketched route one
  // polyline holding both: the same element, id and attributes as the plain drawing, so selection, hover and trace mark it alike.
- if(style.font)host.setAttribute('font-family',style.font);
- const SKETCH_ATTRS={'stroke-linejoin':'round','stroke-linecap':'round',class:'lw-sketch'};
- const sketched=(sk,kind,geometry,id,attrs)=>{const {line,echo}=sketchShape(kind,geometry,id,sk.roughness);return element('path',{d:sketchPath([line,echo]),...attrs,...SKETCH_ATTRS});};
+ // The font hint is the viewer's only while it sets it: a style without one takes it off again, and leaves a host's own alone.
+ if(style.font){host.setAttribute('font-family',style.font);fontHosts.add(host);}else if(fontHosts.has(host)){host.removeAttribute?.('font-family');fontHosts.delete(host);}
+ const SKETCH_ATTRS={'stroke-linejoin':'round','stroke-linecap':'round'},sketchClass=attrs=>[attrs.class,'lw-sketch'].filter(Boolean).join(' ');
+ const sketched=(sk,kind,geometry,id,attrs)=>{const {line,echo}=sketchShape(kind,geometry,id,sk.roughness);return element('path',{d:sketchPath([line,echo]),...attrs,...SKETCH_ATTRS,class:sketchClass(attrs)});};
  const hatched=(sk,shape,id,colour)=>sk.hatch?element('path',{d:hatchPath(sketchHatch(shape,id,sk.roughness,sk.hatch)),fill:'none',stroke:colour,'stroke-width':.8,'stroke-opacity':.45,'pointer-events':'none',class:'lw-sketch-hatch'}):null;
  // A corner radius from the style: a number, or 'pill' (half the shorter side).
  const radiusOf=(own,r,fallback)=>own.radius==='pill'?Math.min(r.width,r.height)/2:own.radius??fallback;
@@ -256,7 +258,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   const opacity=look.opacity??(aggregated?0.3+0.55*Math.min(1,Math.log2(total+1)/6):.75);
   const arrow=look.arrow==='none'?null:markerFor(look.arrow);
   const skR=sketchOf(look);
-  const line=element('polyline',{'data-route-id':route.id,points:skR?sketchPoints(drawn,route.id,skR.roughness,!!look.dash):points,fill:'none',stroke:route.invalid||conflictedRoutes.has(route.id)?T.invalid:isActive?T.activeRoute:look.stroke??T.route,'stroke-width':width+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow?{'marker-end':`url(#${arrow})`,...(back>0?{'marker-start':`url(#${arrow})`}:{})}:{}),'pointer-events':'none',...(skR?SKETCH_ATTRS:{})});
+  const line=element('polyline',{'data-route-id':route.id,points:skR?sketchPoints(drawn,route.id,skR.roughness,!!look.dash):points,fill:'none',stroke:route.invalid||conflictedRoutes.has(route.id)?T.invalid:isActive?T.activeRoute:look.stroke??T.route,'stroke-width':width+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow?{'marker-end':`url(#${arrow})`,...(back>0?{'marker-start':`url(#${arrow})`}:{})}:{}),'pointer-events':'none',...(skR?{...SKETCH_ATTRS,class:'lw-sketch'}:{})});
   if(aggregated&&total>1){line.append(element('title',{},`${weight} edge${weight===1?'':'s'} ${route.source} → ${route.target}${back?`, ${back} back`:''}`));const mid=route.points[Math.floor(route.points.length/2)];svg.append(element('text',{x:mid.x+6,y:mid.y-6,fill:T.text,'font-size':12,'pointer-events':'none'},back?`${weight} ⇄ ${back}`:String(weight)));}
   else if(weight>1){line.append(element('title',{},`${weight} bundled edges${route.members?.length?': '+route.members.join(', '):''}`));const mid=route.points[Math.floor(route.points.length/2)];svg.append(element('text',{x:mid.x+6,y:mid.y-6,fill:T.text,'font-size':12,'pointer-events':'none'},String(weight)));}
   svg.append(line);

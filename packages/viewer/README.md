@@ -63,8 +63,10 @@ renderSvg(svg, scene, {style: {
 - Deterministic: the jitter is seeded from the element's id (32-bit FNV-1a, integer mixing), so a redraw, a hover or a
   pan gives the same picture, and the same SVG byte for byte on every platform.
 - Readable: the ends of a route stay where they are (its arrowhead sits at the end), ports are drawn at the engine's
-  positions on the true outline, and no drawn point is farther than `sketchBand(roughness)` (3 times the roughness, 3
-  units by default) from the true route or outline.
+  positions on the true outline, the last stretch into a route's end (and out of its start) runs along the true segment, so
+  an arrowhead points the way the route does, and no drawn point is farther than `sketchBand(roughness)` (3 times the
+  roughness plus 0.26 for sampled arcs and rounding: 3.26 units by default) from the true route or outline.
+  `roughness` is clamped to 0..10 (negative values and NaN: no wobble).
 - Not sketched: glyph nodes (dots, ticks, pills), bus bars and taps, hub stubs, open ends, hulls and lanes; the hover
   outline of the GPU layer stays exact.
 - `font` (sheet field): a CSS font-family hint for every text, set on the SVG and used by the GPU layer's texts. No

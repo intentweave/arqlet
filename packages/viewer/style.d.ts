@@ -13,12 +13,12 @@ export interface StyleTheme {
 /** `radius`: the corner radius, a number or `'pill'` (half the shorter side). */
 export interface NodeStyle { fill?: string; stroke?: string; strokeWidth?: number; text?: string; dash?: string; radius?: number | 'pill'; /** `'dot'`: a station dot of `glyphSize` (default 7) instead of the box, the name outside. Provisional `'tick'`: a stub of `glyphSize` (default 9) and `strokeWidth` (default 4) in `stroke`, across the station's line (`orientGlyphs`), the name beyond its tip. Provisional `'pill'`: a pill `glyphSize` thick (default 11) and 2.4 times as long, `fill` with a `strokeWidth` border (default 3), across the station's lines, the name beyond its end. */ glyph?: 'dot' | 'tick' | 'pill'; glyphSize?: number;
   /** Provisional (#1000): `'sketch'` draws the outline twice, a little differently, with a jitter seeded from the node's id (sketch.js; boxes, discs, triangles and polygons; not glyphs). */ strokeStyle?: 'sketch' | 'plain';
-  /** Provisional: the size of the jitter in units (default 1); a drawn point is at most `sketchBand(roughness)` = 3 times that from the true outline. */ roughness?: number;
+  /** Provisional: the size of the jitter in units, 0 to 10 (default 1; larger values and Infinity are 10, negative values and NaN 0, no wobble); a drawn point is at most `sketchBand(roughness)` (3 times that plus 0.26) from the true outline. */ roughness?: number;
   /** Provisional: hatching inside a sketched box or disc: `true` (strokes 7 apart) or the spacing. */ hatch?: boolean | number }
 /** What a rule sets on an edge (route). `width` and `opacity` replace the weight-based defaults; `arrow: 'none'` draws no arrowhead. */
 export interface EdgeStyle { stroke?: string; arrow?: string; width?: number; opacity?: number; dash?: string;
   /** Provisional (#1000): `'sketch'` draws the route twice (once when dashed), its ends and arrowhead where the route's are. */ strokeStyle?: 'sketch' | 'plain';
-  /** Provisional: the size of the jitter in units (default 1); a drawn point stays within `sketchBand(roughness)` of the route. */ roughness?: number }
+  /** Provisional: the size of the jitter in units, 0 to 10 (default 1; larger values and Infinity are 10, negative values and NaN 0, no wobble); a drawn point stays within `sketchBand(roughness)` of the route. */ roughness?: number }
 /**
  * A rule: a selector over an element's data and its properties. Selectors: `node`, `container`, `leaf`, `edge` or `*`,
  * then any of `[key=value]` (for example `[kind=module]`, `[shape=circle]`), `[key]` (the field is set) and `#id`.
