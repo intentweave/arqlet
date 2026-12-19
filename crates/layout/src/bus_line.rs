@@ -1088,12 +1088,14 @@ pub(crate) fn project(graph: &Graph) -> Option<Graph> {
                 node: t.expect("a target").to_string(),
                 to_bus: false,
                 kind: e.kind.clone(),
+                edges: Vec::new(),
             }),
             (false, Some(true)) => taps.entry(t.expect("a target")).or_default().push(BusTap {
                 edge: e.id.clone(),
                 node: s.to_string(),
                 to_bus: true,
                 kind: e.kind.clone(),
+                edges: Vec::new(),
             }),
             _ => {}
         }
@@ -1120,9 +1122,14 @@ pub(crate) fn project(graph: &Graph) -> Option<Graph> {
             label: Some(node.label.clone()),
             // One tap per attached node (edges of collapsed members end at their container, several at one).
             taps: {
-                let mut seen = BTreeSet::new();
-                let mut list = taps.remove(node.id.as_str()).unwrap_or_default();
-                list.retain(|t| seen.insert(t.node.clone()));
+                // The first edge of a node is its tap; when it has more, the tap lists them all (#883).
+                let mut list: Vec<BusTap> = Vec::new();
+                for t in taps.remove(node.id.as_str()).unwrap_or_default() {
+                    match list.iter_mut().find(|k| k.node == t.node) {
+                        Some(first) => first.absorb(&t),
+                        None => list.push(t),
+                    }
+                }
                 list
             },
             kind: Some(node.kind.clone()),
@@ -1276,6 +1283,15 @@ pub(crate) fn expand_snapshot(snapshot: &mut Snapshot) -> bool {
     let Some(graph) = expand(&snapshot.graph) else {
         return false;
     };
+    // The layout sees one edge per tap: the lists of the taps that carry several wait in the snapshot (#883).
+    for bus in &snapshot.graph.buses {
+        for tap in bus.taps.iter().filter(|t| !t.edges.is_empty()) {
+            snapshot
+                .bus_taps
+                .tap_edges
+                .insert(format!("{}\u{1f}{}", bus.id, tap.edge), tap.edges.clone());
+        }
+    }
     for bus in snapshot
         .graph
         .buses
@@ -1294,6 +1310,7 @@ pub(crate) fn expand_snapshot(snapshot: &mut Snapshot) -> bool {
         .collect();
     let kept = std::mem::take(&mut snapshot.bus_taps);
     snapshot.bus_taps.roots = kept.roots;
+    snapshot.bus_taps.tap_edges = kept.tap_edges;
     snapshot.routes.extend(
         kept.routes
             .into_iter()
@@ -1319,7 +1336,21 @@ pub(crate) fn expand_snapshot(snapshot: &mut Snapshot) -> bool {
 /// lines are drawn anew. Applying it again changes nothing.
 pub(crate) fn collapse_snapshot(snapshot: &mut Snapshot) {
     match project(&snapshot.graph) {
-        Some(view) => collapse(snapshot, &view),
+        Some(mut view) => {
+            // The lists of the taps that carry several come back, for the taps still on the same node (#883).
+            let lists = std::mem::take(&mut snapshot.bus_taps.tap_edges);
+            for bus in &mut view.buses {
+                for tap in &mut bus.taps {
+                    if let Some(list) = lists.get(&format!("{}\u{1f}{}", bus.id, tap.edge)) {
+                        tap.edges = list.clone();
+                        if tap.edges.len() < 2 {
+                            tap.edges.clear();
+                        }
+                    }
+                }
+            }
+            collapse(snapshot, &view)
+        }
         None => redraw(snapshot),
     }
     turn_trunks(snapshot, true);

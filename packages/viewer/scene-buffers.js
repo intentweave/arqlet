@@ -182,9 +182,9 @@ export function sceneBuffers(input, state = {}) {
   const onPath = new Set(trace?.nodes ?? []), onTraceRoute = new Set(trace?.routes ?? []);
   const hops = id => (trace?.distance instanceof Map ? trace.distance.get(id) : trace?.distance?.[id]);
   const faint = id => { if (!trace?.fade || onPath.has(id)) return 1; const d = hops(id); return d === undefined ? 0.12 : Math.max(0.15, 1 - 0.3 * d); };
-  const traced = (id, colour, width, opacity) => {
+  const traced = (id, colour, width, opacity, more) => {
     if (!trace) return {colour: withAlpha(colour, opacity), width};
-    if (onTraceRoute.has(id)) return {colour: COLOURS.trace, width: width + 1.5};
+    if (onTraceRoute.has(id) || more?.some(e => onTraceRoute.has(e.id))) return {colour: COLOURS.trace, width: width + 1.5};
     return {colour: withAlpha(colour, trace.fade ? 0.08 : 0.25), width};
   };
   const layers = LAYERS.map(() => ({boxes: new Floats(), segments: new Floats(), triangles: new Floats(), ids: []}));
@@ -259,7 +259,7 @@ export function sceneBuffers(input, state = {}) {
       text({x: mid.x + 6, y: mid.y - 6, text: aggregated && back ? `${weight} ⇄ ${back}` : String(weight), size: 12, colour: COLOURS.text});
     }
   }
-  for (const bus of scene.busLines ?? []) for (const tap of bus.taps) lines.push({points: tap.points, ...traced(tap.edge, COLOURS.route, 1.6, active ? 0.2 : 0.75)});
+  for (const bus of scene.busLines ?? []) for (const tap of bus.taps) lines.push({points: tap.points, ...traced(tap.edge, COLOURS.route, 1.6, active ? 0.2 : 0.75, tap.edges)});
   for (const ref of scene.hubRefs ?? []) lines.push({points: ref.points, ...traced(ref.edge, COLOURS.route, 1.6, active ? 0.2 : 0.85)});
   lines.forEach((line, i) => {
     // Later lines nearer (smaller depth), as later SVG elements cover earlier ones.
@@ -578,7 +578,7 @@ export function sceneExcerpt(scene, index, rect) {
   };
   if (scene.junctions) out.junctions = scene.junctions.filter(inside);
   if (scene.membershipHulls) out.membershipHulls = scene.membershipHulls.filter(h => h.points?.some(inside) || intersects(boundsOf(h.points ?? []), rect));
-  if (scene.busLines) out.busLines = scene.busLines.filter(b => nodeIds.has(b.id) || b.taps.some(t => routeIds.has(t.edge)));
+  if (scene.busLines) out.busLines = scene.busLines.filter(b => nodeIds.has(b.id) || b.taps.some(t => routeIds.has(t.edge) || t.edges?.some(e => routeIds.has(e.id))));
   if (scene.hubRefs) out.hubRefs = scene.hubRefs.filter(h => routeIds.has(h.edge) || intersects(h.label, rect));
   return out;
 }

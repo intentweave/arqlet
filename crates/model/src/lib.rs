@@ -4279,6 +4279,48 @@ pub struct BusTap {
     pub node: String,
     pub to_bus: bool,
     pub kind: String,
+    /// All the edges between the node and the bus (#883), each with its direction and kind, when there are several
+    /// (a member that sends and receives, or sends twice): the tap is drawn once, for the first edge. Empty for a tap of one
+    /// edge, so that every other answer stays as it was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<BusTapEdge>,
+}
+
+impl BusTap {
+    /// The tap's edges with their direction: `edges`, or the one edge of a tap without a list.
+    pub fn edge_list(&self) -> Vec<BusTapEdge> {
+        if self.edges.is_empty() {
+            vec![BusTapEdge {
+                id: self.edge.clone(),
+                to_bus: self.to_bus,
+                kind: self.kind.clone(),
+            }]
+        } else {
+            self.edges.clone()
+        }
+    }
+
+    /// Takes the edges of `other` (a tap of the same node and bus) after its own, each edge id once; the tap's own `edge`,
+    /// `to_bus` and `kind` stay the first edge's. The list stays empty when the result is one edge.
+    pub fn absorb(&mut self, other: &BusTap) {
+        let mut list = self.edge_list();
+        for e in other.edge_list() {
+            if !list.iter().any(|k| k.id == e.id) {
+                list.push(e);
+            }
+        }
+        self.edges = if list.len() > 1 { list } else { Vec::new() };
+    }
+}
+
+/// Provisional (#883): one edge of a tap that carries several (`BusTap::edges`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct BusTapEdge {
+    pub id: String,
+    pub to_bus: bool,
+    pub kind: String,
 }
 
 /// Provisional: where a bus line is drawn (`Snapshot::bus_lines`), in absolute coordinates as the routes are: its bar, and
@@ -4306,6 +4348,10 @@ pub struct BusTapLayout {
     /// (a toggle, an edit) grows its trees from the same roots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roots: Vec<String>,
+    /// The edges of the taps that carry several (`BusTap::edges`) while the snapshot is the layout's: the layout sees one edge
+    /// per tap, so the lists wait here, by bus and the tap's first edge, until the view is given back (#883).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tap_edges: BTreeMap<String, Vec<BusTapEdge>>,
 }
 
 impl BusTapLayout {
@@ -4314,6 +4360,7 @@ impl BusTapLayout {
             && self.resolved_ports.is_empty()
             && self.boundary_crossings.is_empty()
             && self.roots.is_empty()
+            && self.tap_edges.is_empty()
     }
 }
 

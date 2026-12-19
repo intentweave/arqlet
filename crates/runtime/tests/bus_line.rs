@@ -1385,3 +1385,214 @@ fn an_empty_view_refines() {
     );
     on(&first, json!({"op": "refine"}));
 }
+
+/// #883: a member that sends and receives on one bus has one tap, drawn once, which lists its edges with their direction;
+/// a member with one edge has a tap as before (no `edges` key).
+#[test]
+fn a_member_with_several_edges_on_one_bus_has_one_tap_that_lists_them() {
+    let run = |v: serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(&arqlet_runtime::dispatch(&v.to_string())).unwrap()
+    };
+    for strategy in [None, Some("organic")] {
+        let mut g = graph(2, strategy);
+        let both = |id: &str, source: &str, target: &str, kind: &str| -> arqlet_model::Edge {
+            serde_json::from_value(
+                json!({"id": id, "kind": kind, "source": source, "target": target}),
+            )
+            .unwrap()
+        };
+        // ecu0 sends twice (parallel) and receives once; ecu1 keeps its one edge.
+        g.edges.push(both("send2", "ecu0", "can", "diag"));
+        g.edges.push(both("recv", "can", "ecu0", "status"));
+        let imported = run(json!({"op": "import", "graph": g, "limit": 100}));
+        assert_eq!(imported["ok"], true, "{imported}");
+        let scene = run(json!({"op": "scene", "snapshot": imported["snapshot"]}));
+        let line = &scene["scene"]["busLines"][0];
+        let taps = line["taps"].as_array().unwrap();
+        let of = |node: &str| -> Vec<&serde_json::Value> {
+            taps.iter().filter(|t| t["node"] == node).collect()
+        };
+        assert_eq!(of("ecu0").len(), 1, "one tap per member: {taps:?}");
+        assert_eq!(of("ecu1").len(), 1);
+        assert_eq!(of("display").len(), 1);
+        let edges = of("ecu0")[0]["edges"].as_array().unwrap().clone();
+        let seen: Vec<(String, bool)> = edges
+            .iter()
+            .map(|e| {
+                (
+                    e["id"].as_str().unwrap().to_string(),
+                    e["toBus"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("in0".to_string(), true),
+                ("send2".to_string(), true),
+                ("recv".to_string(), false)
+            ]
+        );
+        assert_eq!(edges[1]["kind"], "diag");
+        assert_eq!(edges[2]["kind"], "status");
+        // A tap with one edge carries no list.
+        assert!(of("ecu1")[0].get("edges").is_none(), "{:?}", of("ecu1")[0]);
+        assert!(of("display")[0].get("edges").is_none());
+        // The snapshot's view keeps the same: one tap of the bus per member, listing its edges.
+        let s: Snapshot = serde_json::from_value(imported["snapshot"].clone()).unwrap();
+        let bus = s.graph.buses.iter().find(|b| b.id == "can").unwrap();
+        assert_eq!(bus.taps.iter().filter(|t| t.node == "ecu0").count(), 1);
+        // Drawn once: the first edge's points; the others are listed on the tap, not drawn again.
+        let line = &s.bus_lines["can"];
+        assert!(line.taps.contains_key("in0"));
+        assert!(!line.taps.contains_key("send2") && !line.taps.contains_key("recv"));
+    }
+}
+
+/// A bus with `m` that sends (`s1`), receives (`r1`, back along the bus) and sends again (`s2`), and `n` with one edge.
+fn two_way(options: serde_json::Value) -> Snapshot {
+    let node = |id: &str, bus: bool| {
+        let mut n = json!({"id": id, "kind": if bus { "bus" } else { "ecu" }, "label": id});
+        if bus {
+            n["shape"] = json!("busLine");
+        }
+        n
+    };
+    let edge = |id: &str, s: &str, t: &str, k: &str| json!({"id": id, "kind": k, "source": s, "target": t});
+    let g: Graph = serde_json::from_value(json!({
+        "defaultDirection": "tb",
+        "nodes": [node("gw", false), node("can", true), node("m", false), node("n", false)],
+        "edges": [edge("g", "gw", "can", "x"), edge("s1", "m", "can", "x"), edge("r1", "can", "m", "y"),
+            edge("s2", "m", "can", "x"), edge("n1", "n", "can", "x")]
+    }))
+    .unwrap();
+    let options: LayoutOptions = serde_json::from_value(options).unwrap();
+    import_graph_with(g, 100, &options).unwrap()
+}
+
+/// #883 (review): the same member in every bus style lists its edges once, in the graph's order, with their direction.
+#[test]
+fn the_edges_of_a_tap_are_listed_in_every_bus_style() {
+    for style in ["bar", "trunk", "lines"] {
+        let s = two_way(json!({"busStyle": style}));
+        let bus = s.graph.buses.iter().find(|b| b.id == "can").unwrap();
+        assert_eq!(
+            bus.taps.iter().filter(|t| t.node == "m").count(),
+            1,
+            "{style}"
+        );
+        let m = bus.taps.iter().find(|t| t.node == "m").unwrap();
+        let listed: Vec<(&str, bool)> = m.edges.iter().map(|e| (e.id.as_str(), e.to_bus)).collect();
+        assert_eq!(
+            listed,
+            [("s1", true), ("r1", false), ("s2", true)],
+            "{style}"
+        );
+        let n = bus.taps.iter().find(|t| t.node == "n").unwrap();
+        assert!(n.edges.is_empty(), "{style}");
+        // The first edge is the tap's own.
+        assert_eq!((m.edge.as_str(), m.to_bus), ("s1", true), "{style}");
+    }
+}
+
+/// #883 (review): hiding an edge kind drops the edges of that kind from a tap, and the tap when none is left.
+#[test]
+fn hiding_an_edge_kind_filters_the_edges_of_a_tap() {
+    let run = |v: serde_json::Value| -> serde_json::Value {
+        serde_json::from_str(&arqlet_runtime::dispatch(&v.to_string())).unwrap()
+    };
+    let s = two_way(json!({}));
+    let snapshot = serde_json::to_value(&s).unwrap();
+    let tap_of = |hidden: serde_json::Value, node: &str| -> Option<serde_json::Value> {
+        let a = run(json!({"op": "filter", "snapshot": snapshot, "hide": hidden,
+            "expectedRevision": s.revision, "expectedLayoutVersion": s.layout_version}));
+        assert_eq!(a["ok"], true, "{a}");
+        let scene = run(json!({"op": "scene", "snapshot": a["snapshot"]}));
+        scene["scene"]["busLines"][0]["taps"]
+            .as_array()
+            .and_then(|t| t.iter().find(|t| t["node"] == node).cloned())
+    };
+    // Hiding `x`: `m` keeps only `r1`, now its first edge, drawn from the bus to `m`: the points run the other way round.
+    let all = tap_of(json!({}), "m").unwrap();
+    let kept = tap_of(json!({"edgeKinds": ["x"]}), "m").unwrap();
+    assert_eq!(kept["edge"], "r1");
+    assert!(
+        kept.get("edges").is_none(),
+        "one edge left: no list: {kept}"
+    );
+    let (mut before, after) = (
+        all["points"].as_array().unwrap().clone(),
+        kept["points"].as_array().unwrap(),
+    );
+    before.reverse();
+    assert_eq!(&before, after);
+    // `n` has only `x` edges: its tap goes.
+    assert!(tap_of(json!({"edgeKinds": ["x"]}), "n").is_none());
+    // Hiding `y`: `m` keeps `s1` and `s2`.
+    let kept = tap_of(json!({"edgeKinds": ["y"]}), "m").unwrap();
+    let ids: Vec<&str> = kept["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["s1", "s2"]);
+    assert_eq!(kept["edge"], "s1");
+}
+
+/// #883 (review): the members of a collapsed container have one tap at it, which lists the edges of all of them.
+#[test]
+fn a_collapsed_container_has_one_tap_that_lists_the_edges_of_its_members() {
+    let g: Graph = serde_json::from_value(json!({"nodes": [
+        {"id": "can", "kind": "bus", "label": "CAN", "shape": "busLine"},
+        {"id": "left", "kind": "zone", "label": "left"},
+        {"id": "e0", "kind": "ecu", "label": "e0", "parentId": "left"},
+        {"id": "e1", "kind": "ecu", "label": "e1", "parentId": "left"},
+        {"id": "e2", "kind": "ecu", "label": "e2"}],
+        "edges": [
+        {"id": "t0", "kind": "c", "source": "e0", "target": "can"},
+        {"id": "t1", "kind": "c", "source": "can", "target": "e1"},
+        {"id": "t0b", "kind": "c", "source": "e0", "target": "can"},
+        {"id": "t2", "kind": "c", "source": "e2", "target": "can"}]}))
+    .unwrap();
+    let open = import_graph_with(g, 100, &LayoutOptions::default()).unwrap();
+    let closed =
+        arqlet_runtime::toggle_container(&open, open.revision, open.layout_version, "left")
+            .unwrap();
+    let bus = closed.graph.buses.iter().find(|b| b.id == "can").unwrap();
+    let left: Vec<_> = bus.taps.iter().filter(|t| t.node == "left").collect();
+    assert_eq!(left.len(), 1);
+    let listed: Vec<(&str, bool)> = left[0]
+        .edges
+        .iter()
+        .map(|e| (e.id.as_str(), e.to_bus))
+        .collect();
+    assert_eq!(listed, [("t0", true), ("t1", false), ("t0b", true)]);
+    // Opened again: back to a tap per member.
+    let again =
+        arqlet_runtime::toggle_container(&closed, closed.revision, closed.layout_version, "left")
+            .unwrap();
+    let bus = again.graph.buses.iter().find(|b| b.id == "can").unwrap();
+    assert_eq!(
+        bus.taps
+            .iter()
+            .find(|t| t.node == "e0")
+            .unwrap()
+            .edges
+            .len(),
+        2
+    );
+}
+
+/// #883 (review): a trace follows every listed edge of a tap, each in its own direction.
+#[test]
+fn a_trace_follows_the_listed_edges_of_a_tap() {
+    let s = two_way(json!({}));
+    let path =
+        arqlet_runtime::trace::trace_answer_on(&s, &json!({"from": "m", "to": "gw"})).unwrap();
+    assert_eq!(path.length, Some(2));
+    // The back edge of the tap is found as a route from the bus to `m`.
+    let back =
+        arqlet_runtime::trace::trace_answer_on(&s, &json!({"from": "gw", "to": "m"})).unwrap();
+    assert!(back.length.is_some(), "{back:?}");
+}

@@ -438,13 +438,16 @@ impl ViewData {
             .collect();
         let taps = || {
             lines.iter().flat_map(|b| {
-                b.taps.iter().map(move |t| {
-                    let ends = if t.to_bus {
-                        (t.node.clone(), b.id.clone())
-                    } else {
-                        (b.id.clone(), t.node.clone())
-                    };
-                    (t.edge.clone(), ends, t.kind.clone())
+                b.taps.iter().flat_map(move |t| {
+                    // Every edge of a tap that carries several (#883), each in its own direction.
+                    t.edge_list().into_iter().map(move |e| {
+                        let ends = if e.to_bus {
+                            (t.node.clone(), b.id.clone())
+                        } else {
+                            (b.id.clone(), t.node.clone())
+                        };
+                        (e.id, ends, e.kind)
+                    })
                 })
             })
         };
