@@ -328,6 +328,20 @@ pub(crate) fn defer_import_streamed(
     defer_from_state(state, limit)
 }
 
+thread_local! {
+    static STREAMED_SEALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Provisional, for tests (#971): how many seals of this thread were read into the compact columns without the flat graph, and back
+/// to 0 (an answer alone cannot tell the streamed seal from the flat one: they are byte-identical).
+pub(crate) fn take_streamed_seals() -> usize {
+    STREAMED_SEALS.with(|c| c.replace(0))
+}
+
+pub(crate) fn note_streamed_seal() {
+    STREAMED_SEALS.with(|c| c.set(c.get() + 1));
+}
+
 /// Provisional (#971): the seal of a chunked build, read into the compact columns from the buffer's chunks, in the order of the ids
 /// (bytes, a stable sort, as `seal` sorts), without the flat graph `seal` hands `import`. The same proof as for a text: `None` for
 /// anything the flat path decides (the faults `validate` finds, an open end, a weight of 0, a shape or an apex the columns do not
@@ -366,13 +380,37 @@ pub(crate) fn defer_seal_streamed(
         }
         parents_are_nodes(b.graph()).ok()?;
     }
+    // An end that is no node, an edge with no target or a weight of 0 is the flat path's to decide. It is found here, while the node
+    // chunks are alive: after they are let go, the way back makes them again from the columns (a transient peak above the flat
+    // seal's), and exports often have unresolved edges. The ids in the arena are in byte order, so a binary search finds an end.
+    let known = |id: &str| {
+        let (mut lo, mut hi) = (0, n);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            match ids.get(mid).as_bytes().cmp(id.as_bytes()) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Equal => return true,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        false
+    };
+    for k in 0..edges.len() {
+        let e = &edges[k];
+        if e.weight == Some(0) || !known(&e.source) || !e.target.as_deref().is_some_and(known) {
+            return None;
+        }
+    }
     let edge_order = sorted_by(edges.len(), |i| edges[i].id.as_bytes())?;
     // The nodes are in the columns and their ids in one arena (the edges need them to find their ends): the node chunks go now, so
     // that they are not alive beside the edges' columns. An edge that fails from here makes them again from the columns.
     *nodes = ChunkedVec::new();
     for &at in &edge_order {
         if push_plain_edge(&mut b, &edges[at as usize], |i| ids.get(i)).is_err() {
-            b.graph().to_nodes().into_iter().for_each(|x| nodes.push(x));
+            b.graph()
+                .to_nodes()
+                .into_iter()
+                .for_each(|x| nodes.push(tight_node(x)));
             return None;
         }
     }
@@ -385,8 +423,14 @@ pub(crate) fn defer_seal_streamed(
     let restore = |lists: CompactGraph,
                    nodes: &mut ChunkedVec<Node, NODE_CHUNK>,
                    edges: &mut ChunkedVec<Edge, EDGE_CHUNK>| {
-        lists.to_nodes().into_iter().for_each(|x| nodes.push(x));
-        lists.to_edges().into_iter().for_each(|x| edges.push(x));
+        lists
+            .to_nodes()
+            .into_iter()
+            .for_each(|x| nodes.push(tight_node(x)));
+        lists
+            .to_edges()
+            .into_iter()
+            .for_each(|x| edges.push(tight_edge(x)));
     };
     if edge_ids_are_unique(b.graph()).is_err() {
         restore(b.finish(), nodes, edges);

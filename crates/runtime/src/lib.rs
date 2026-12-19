@@ -1081,6 +1081,14 @@ pub fn take_prepared_candidates() -> usize {
     PREPARED.with(|p| p.replace(0))
 }
 
+/// Provisional, for tests (#971): how many seals of a chunked build on this thread were read into the compact columns without the
+/// flat graph (`import_stream::defer_seal_streamed`), and back to 0. The answers of the two ways are byte-identical, so only this
+/// shows which one ran.
+#[doc(hidden)]
+pub fn take_streamed_seals() -> usize {
+    import_stream::take_streamed_seals()
+}
+
 /// Provisional, for tests (#460): the search over thresholds prepares every candidate and compares after preparing (the
 /// reference the faster search is tested against) while set, for this thread.
 #[doc(hidden)]

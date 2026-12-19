@@ -2352,12 +2352,11 @@ impl EngineSession {
             if let Some((snapshot, initial, whole)) =
                 crate::import_stream::defer_import_streamed(input)
             {
-                return Some(self.hold_streamed_import(
-                    snapshot,
-                    initial,
-                    whole,
-                    head.scene.as_ref().and_then(Value::as_bool) != Some(false),
-                ));
+                let with_scene = head.scene.as_ref().and_then(Value::as_bool) != Some(false);
+                return Some(
+                    self.hold_streamed_import(snapshot, initial, whole, with_scene)
+                        .unwrap_or_else(|error| json!({"ok": false, "error": error})),
+                );
             }
         }
         let (request, _) = crate::protocol::Request::from_json_delivered(input).ok()?;
@@ -2399,7 +2398,7 @@ impl EngineSession {
         initial: crate::deferred::Initial,
         whole: (usize, usize, usize),
         with_scene: bool,
-    ) -> Value {
+    ) -> Result<Value, String> {
         let counts = crate::import_counts_of(&snapshot, whole);
         self.snapshot.set(snapshot);
         self.columns = None;
@@ -2419,9 +2418,9 @@ impl EngineSession {
                 self.graph_ids = None;
                 self.chunk_adj = None;
                 self.weight_rest.set(None);
-                answer
+                Ok(answer)
             }
-            Err(error) => json!({"ok": false, "error": error}),
+            Err(error) => Err(error),
         }
     }
 
@@ -3854,6 +3853,13 @@ impl EngineSession {
                     None => crate::graph_form::GraphForm::run_default(),
                 };
                 let mut build = self.build.take().ok_or("No build is open")?;
+                // A compact session refuses `payload` (it reads the flat whole graph), and the seal applies the buffer's payload
+                // to the session it makes: a build with a payload is sealed in the flat form, whatever `graphForm` asks.
+                let form = if build.payload_preview().is_some() {
+                    crate::graph_form::GraphForm::Flat
+                } else {
+                    form
+                };
                 let streamed = if defer
                     && form == crate::graph_form::GraphForm::Compact
                     && self.max_bytes.is_none()
@@ -3864,8 +3870,10 @@ impl EngineSession {
                     None
                 };
                 let (mut answer, nodes, edges) = if let Some((snapshot, initial, whole)) = streamed {
+                    crate::import_stream::note_streamed_seal();
                     self.release_structure();
-                    let answer = self.hold_streamed_import(snapshot, initial, whole, with_scene);
+                    // The buffer is in the columns now: an error is the flat path's (it too has consumed the buffer by then).
+                    let answer = self.hold_streamed_import(snapshot, initial, whole, with_scene)?;
                     (answer, whole.1, whole.2)
                 } else {
                     let graph = match build.seal() {
