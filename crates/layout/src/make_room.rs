@@ -512,7 +512,8 @@ fn make_room_on(
     };
     let port_context = ports::PortContext::new(graph)
         .with_flow_sides(options.layered_construction)
-        .with_loop_space(options.loop_space);
+        .with_loop_space(options.loop_space)
+        .with_grid_cells(&base.organic_grids);
     let resolve = |b: &BTreeMap<String, Rect>| -> BTreeMap<(String, String), Point> {
         port_context
             .resolve_with(

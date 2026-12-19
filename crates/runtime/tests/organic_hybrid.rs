@@ -561,3 +561,394 @@ fn one_large_sparse_component_with_a_tenth_isolated_children() {
     );
     assert_valid_and_complete(&auto, n);
 }
+
+// ---- Review of the grid sides (#398): an oracle for every end of every edge, and the cases that broke it ----
+
+use arqlet_model::PortSide;
+
+fn absolute(s: &Snapshot, id: &str) -> arqlet_model::Rect {
+    let mut r = s.boxes[id].clone();
+    let mut parent = s
+        .graph
+        .nodes
+        .iter()
+        .find(|n| n.id == id)
+        .and_then(|n| n.parent_id.clone());
+    while let Some(p) = parent {
+        r.x += s.boxes[&p].x;
+        r.y += s.boxes[&p].y;
+        parent = s
+            .graph
+            .nodes
+            .iter()
+            .find(|n| n.id == p)
+            .and_then(|n| n.parent_id.clone());
+    }
+    r
+}
+
+/// The facing sides of an organic area (a copy of the rule of `ports::facing_sides`, the tie going to the horizontal).
+fn facing(src: &arqlet_model::Rect, dst: &arqlet_model::Rect) -> (PortSide, PortSide) {
+    let dx = dst.x + dst.width / 2. - src.x - src.width / 2.;
+    let dy = dst.y + dst.height / 2. - src.y - src.height / 2.;
+    let x_gap = dx.abs() - (src.width + dst.width) / 2.;
+    let y_gap = dy.abs() - (src.height + dst.height) / 2.;
+    let vertical = if x_gap <= 0. && y_gap > 0. {
+        true
+    } else if y_gap <= 0. && x_gap > 0. {
+        false
+    } else if (x_gap - y_gap).abs() < 1e-6 {
+        false
+    } else {
+        y_gap > x_gap
+    };
+    match (vertical, if vertical { dy >= 0. } else { dx >= 0. }) {
+        (true, true) => (PortSide::Bottom, PortSide::Top),
+        (true, false) => (PortSide::Top, PortSide::Bottom),
+        (false, true) => (PortSide::Right, PortSide::Left),
+        (false, false) => (PortSide::Left, PortSide::Right),
+    }
+}
+
+/// The sides the rule asks for two cells of one group; `None` where the facing sides stay.
+fn grid_rule(
+    a: [u32; 3],
+    b: [u32; 3],
+    src: &arqlet_model::Rect,
+    dst: &arqlet_model::Rect,
+) -> Option<(PortSide, PortSide)> {
+    use PortSide::*;
+    let (dr, dc) = (a[1].abs_diff(b[1]), a[2].abs_diff(b[2]));
+    let even = (a[1] + a[2] + b[1] + b[2]) % 2 == 0;
+    let (dx, dy) = (
+        dst.x + dst.width / 2. - src.x - src.width / 2.,
+        dst.y + dst.height / 2. - src.y - src.height / 2.,
+    );
+    if dr <= 1 && dc >= 2 {
+        Some(match (dr, dy >= 0., even) {
+            (1, true, _) => (Bottom, Top),
+            (1, false, _) => (Top, Bottom),
+            (_, _, true) => (Top, Top),
+            _ => (Bottom, Bottom),
+        })
+    } else if dc <= 1 && dr >= 2 {
+        Some(match (dc, dx >= 0., even) {
+            (1, true, _) => (Right, Left),
+            (1, false, _) => (Left, Right),
+            (_, _, true) => (Left, Left),
+            _ => (Right, Right),
+        })
+    } else {
+        None
+    }
+}
+
+/// Every edge whose ends have no explicit port has the sides the oracle gives: the grid rule between two cells of one group of
+/// one area, else the facing sides of the boxes (a loop: right and top). Returns how many edges the grid rule decided.
+fn assert_exact_sides(s: &Snapshot) -> usize {
+    assert_exact_sides_except(s, "")
+}
+
+/// As `assert_exact_sides`, leaving out the edges whose source id starts with `except` (an area that is not organic). With
+/// `except` set, a ranked area is in the view, which turns the flow sides on: the edges the grid does not decide are not checked.
+fn assert_exact_sides_except(s: &Snapshot, except: &str) -> usize {
+    let explicit: std::collections::BTreeSet<&str> = s
+        .resolved_ports
+        .iter()
+        .filter(|p| p.explicit)
+        .map(|p| p.edge_id.as_str())
+        .collect();
+    let mut by_grid = 0;
+    for e in &s.graph.edges {
+        let target = e.target.as_deref().unwrap();
+        if explicit.contains(e.id.as_str()) || (!except.is_empty() && e.source.starts_with(except))
+        {
+            continue;
+        }
+        let parent = |id: &str| {
+            s.graph
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .and_then(|n| n.parent_id.clone())
+        };
+        let expected = if e.source == target {
+            if !except.is_empty() {
+                continue;
+            }
+            (PortSide::Right, PortSide::Top)
+        } else {
+            let (src, dst) = (absolute(s, &e.source), absolute(s, target));
+            match (s.organic_grids.get(&e.source), s.organic_grids.get(target)) {
+                (Some(a), Some(b)) if a[0] == b[0] && parent(&e.source) == parent(target) => {
+                    match grid_rule(*a, *b, &src, &dst) {
+                        Some(sides) => {
+                            by_grid += 1;
+                            sides
+                        }
+                        None if !except.is_empty() => continue,
+                        None => facing(&src, &dst),
+                    }
+                }
+                _ if !except.is_empty() => continue,
+                _ => facing(&src, &dst),
+            }
+        };
+        let got = (side_of(s, &e.id, "source"), side_of(s, &e.id, "target"));
+        assert_eq!(got, expected, "edge {} ({} to {})", e.id, e.source, target);
+    }
+    by_grid
+}
+
+fn on(snapshot: &Value, mut request: Value) -> Value {
+    request["snapshot"] = snapshot.clone();
+    request["expectedRevision"] = snapshot["revision"].clone();
+    request["expectedLayoutVersion"] = snapshot["layoutVersion"].clone();
+    request["scene"] = json!(false);
+    let r: Value = serde_json::from_str(&dispatch(&request.to_string())).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    r["snapshot"].clone()
+}
+
+fn import_value(graph: &Value, options: Value) -> Value {
+    let limit = graph["nodes"].as_array().unwrap().len();
+    let r: Value = serde_json::from_str(&dispatch(
+        &json!({"op": "import", "graph": graph, "limit": limit, "scene": false, "options": options}).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    r["snapshot"].clone()
+}
+
+fn snap(v: &Value) -> Snapshot {
+    serde_json::from_value(v.clone()).unwrap()
+}
+
+#[test]
+fn the_exact_sides_hold_on_a_fresh_constructive_area() {
+    let s = import(
+        &dense(120, 300),
+        json!({"organicMethod": "constructive"}),
+        1,
+    );
+    let by_grid = assert_exact_sides(&s);
+    assert!(by_grid > 20, "{by_grid}");
+}
+
+#[test]
+fn an_edge_between_two_sibling_organic_containers_has_facing_sides() {
+    // Two containers with dense children (group 0 in each): the cells of different areas never meet.
+    let options = json!({"organicMethod": "constructive"});
+    let first = snap(&import_value(&nested(110, 260), options.clone()));
+    let pick = |side: &str| -> Vec<(String, [u32; 3])> {
+        first
+            .organic_grids
+            .iter()
+            .filter(|(id, c)| id.starts_with(side) && c[0] == 0)
+            .map(|(id, c)| (id.clone(), *c))
+            .collect()
+    };
+    let (l, r) = (pick("left-"), pick("right-"));
+    // A pair whose cells would ask for the grid sides if the areas were not told apart.
+    let (a, b) = l
+        .iter()
+        .flat_map(|a| r.iter().map(move |b| (a, b)))
+        .find(|(a, b)| a.1[1].abs_diff(b.1[1]) <= 1 && a.1[2].abs_diff(b.1[2]) >= 2)
+        .expect("a pair of cells");
+    let mut graph = nested(110, 260);
+    graph["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "across", "kind": "link", "source": a.0, "target": b.0}));
+    let s = snap(&import_value(&graph, options));
+    assert_eq!(
+        s.organic_grids.get(&a.0),
+        Some(&a.1),
+        "the cells of the area do not change"
+    );
+    assert_exact_sides(&s);
+}
+
+#[test]
+fn a_loop_parallel_edges_an_edge_into_a_container_and_antiparallel_edges_keep_the_oracle() {
+    let mut graph = dense(120, 300);
+    let es = graph["edges"].as_array_mut().unwrap();
+    es.push(json!({"id": "loop", "kind": "link", "source": "q3", "target": "q3"}));
+    // Parallel and antiparallel pairs on a far pair of cells (found below by their cells; the ids are fixed here).
+    for (i, (a, b)) in [("q10", "q40"), ("q10", "q40"), ("q40", "q10")]
+        .iter()
+        .enumerate()
+    {
+        es.push(json!({"id": format!("pp{i}"), "kind": "link", "source": a, "target": b}));
+    }
+    let s = snap(&import_value(
+        &graph,
+        json!({"organicMethod": "constructive"}),
+    ));
+    assert_exact_sides(&s);
+    // The reverse edge has the same faces as the edge it reverses.
+    assert_eq!(side_of(&s, "pp0", "source"), side_of(&s, "pp2", "target"));
+    assert_eq!(side_of(&s, "pp0", "target"), side_of(&s, "pp2", "source"));
+    assert_eq!(side_of(&s, "pp0", "source"), side_of(&s, "pp1", "source"));
+    // An edge into a container of an organic root: the child end is a facing side of the two boxes.
+    let mut mixed = nested(110, 260);
+    mixed["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "into", "kind": "link", "source": "left-q1", "target": "right"}));
+    let m = snap(&import_value(
+        &mixed,
+        json!({"organicMethod": "constructive"}),
+    ));
+    assert!(m.routes.iter().any(|r| r.id == "into"));
+    assert!(m.geometry_issues.is_empty(), "{:?}", m.geometry_issues);
+}
+
+#[test]
+fn edges_across_components_use_the_facing_sides() {
+    // Components are groups of their own: the cells of two components never share a group.
+    let s = snap(&import_value(
+        &components(40, 3, 30),
+        json!({"organicMethod": "constructive"}),
+    ));
+    let groups: std::collections::BTreeSet<u32> = s.organic_grids.values().map(|c| c[0]).collect();
+    assert!(groups.len() >= 40, "{}", groups.len());
+    assert_exact_sides(&s);
+}
+
+#[test]
+fn explicit_ports_on_both_ends_and_fixed_sides_keep_their_configuration() {
+    let mut graph = dense(120, 300);
+    let edges = graph["edges"].as_array().unwrap().clone();
+    let from_q5 = edges.iter().find(|e| e["source"] == "q5").unwrap()["id"].clone();
+    let into_q9 = edges.iter().find(|e| e["target"] == "q9").unwrap()["id"].clone();
+    graph["ports"] = json!([
+        {"id": "q5-out", "nodeId": "q5", "side": "top", "offset": 0.5},
+        {"id": "q9-in", "nodeId": "q9", "side": "bottom", "offset": 0.5}
+    ]);
+    graph["edgePorts"] = json!([
+        {"edgeId": from_q5, "sourcePort": "q5-out"},
+        {"edgeId": into_q9, "targetPort": "q9-in"}
+    ]);
+    let v = import_value(&graph, json!({"organicMethod": "constructive"}));
+    let s = snap(&v);
+    assert_eq!(
+        side_of(&s, from_q5.as_str().unwrap(), "source"),
+        PortSide::Top
+    );
+    assert_eq!(
+        side_of(&s, into_q9.as_str().unwrap(), "target"),
+        PortSide::Bottom
+    );
+    assert_exact_sides(&s);
+    // A side fixed afterwards with the `port` operation, on the source end of another edge.
+    let other = edges.iter().find(|e| e["source"] == "q20").unwrap()["id"].clone();
+    let fixed = snap(&on(
+        &v,
+        json!({"op": "port", "edgeId": other, "endpoint": "source", "side": "left", "offset": 0.5}),
+    ));
+    assert_eq!(
+        side_of(&fixed, other.as_str().unwrap(), "source"),
+        PortSide::Left
+    );
+    assert!(fixed
+        .resolved_ports
+        .iter()
+        .any(|p| p.edge_id == other.as_str().unwrap() && p.explicit));
+}
+
+#[test]
+fn a_switch_from_constructive_to_stress_clears_the_cells() {
+    let v = import_value(&dense(120, 300), json!({"organicMethod": "constructive"}));
+    assert_eq!(snap(&v).organic_grids.len(), 120);
+    let back = snap(&on(
+        &v,
+        json!({"op": "configure", "options": {"organicMethod": "none"}}),
+    ));
+    assert!(
+        back.organic_grids.is_empty(),
+        "{}",
+        back.organic_grids.len()
+    );
+    assert!(serde_json::to_value(&back)
+        .unwrap()
+        .get("organicGrids")
+        .is_none());
+    assert_exact_sides(&back);
+}
+
+#[test]
+fn a_drag_takes_the_cells_of_the_area_away_and_the_sides_face() {
+    let v = import_value(&dense(120, 300), json!({"organicMethod": "constructive"}));
+    let mut moved = v.clone();
+    for (seq, phase) in [(1, "begin"), (2, "finish")] {
+        moved = on(
+            &moved,
+            json!({"op": "move", "gestureId": "g", "seq": seq, "phase": phase, "node": "q7",
+                "position": {"x": 1500.0, "y": 40.0}, "release": false}),
+        );
+    }
+    let s = snap(&moved);
+    assert!(!s.organic_grids.contains_key("q7"));
+    assert_exact_sides(&s);
+}
+
+#[test]
+fn a_pin_and_a_reparented_node_do_not_leave_stale_cells() {
+    let v = import_value(&nested(110, 260), json!({"organicMethod": "constructive"}));
+    assert_eq!(snap(&v).organic_grids.len(), 222);
+    let pinned = snap(&on(
+        &v,
+        json!({"op": "pin", "nodeId": "left-q3", "position": {"x": 40.0, "y": 40.0}}),
+    ));
+    assert_exact_sides(&pinned);
+    assert!(!pinned.organic_grids.contains_key("left-q3"));
+    // A node moved to the other container: whatever cells are left describe boxes that are where they were placed.
+    let moved = snap(&on(
+        &v,
+        json!({"op": "patch", "patch": {"changeNodes": [{"id": "left-q4", "parentId": "right"}]}}),
+    ));
+    assert_exact_sides(&moved);
+    // A direction change of an area (to ranks) and back: the area is arranged afresh each time, the cells are those of the last drawing.
+    let tree = on(
+        &v,
+        json!({"op": "direction", "nodeId": "left", "direction": "lr"}),
+    );
+    let t = snap(&tree);
+    assert!(
+        t.organic_grids.keys().all(|id| !id.starts_with("left-")),
+        "cells of a ranked area"
+    );
+    assert_exact_sides_except(&t, "left-");
+    let again = snap(&on(
+        &tree,
+        json!({"op": "direction", "nodeId": "left", "direction": null}),
+    ));
+    assert_exact_sides(&again);
+}
+
+#[test]
+fn a_toggle_and_a_local_patch_keep_the_cells_of_areas_they_do_not_touch() {
+    let options =
+        json!({"organicMethod": "constructive", "continueToggle": true, "localPatch": true});
+    let v = import_value(&nested(110, 260), options);
+    let before = snap(&v);
+    assert_eq!(before.organic_grids.len(), 222);
+    let toggled = snap(&on(&v, json!({"op": "toggle", "nodeId": "left"})));
+    let diag = toggled.layout_diagnostics.join(" | ");
+    assert!(
+        toggled.geometry_issues.is_empty(),
+        "{:?}",
+        toggled.geometry_issues
+    );
+    // Whichever way the toggle was drawn (continued or laid out again), the sides follow the cells that are left, and the area
+    // that was not touched keeps its cells.
+    assert_exact_sides(&toggled);
+    assert!(
+        toggled
+            .organic_grids
+            .keys()
+            .any(|id| id.starts_with("right-")),
+        "the untouched area lost its cells ({diag})"
+    );
+}

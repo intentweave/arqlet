@@ -170,6 +170,13 @@ The three sparse imports: workplace x38 b276 to x18 b256 (default x3 b254), awar
 advisor unchanged; the other 68 requests are identical in geometry in all columns (68 of 76 "same"; the eight imports differ).
 The crossings are the price: the grid sides send more routes through the gap rows and columns.
 
+**After the review of the grid sides** (cells keyed per area, a symmetric parity, grid sides ahead of the flow sides, cells
+dropped where an arrangement does not hold them exactly, cells carried through the local toggle and patch): the same 76
+requests, release build, instructions retired: 67.3 e9, 0 geometry issues, 0 overlaps, 0 hits, **182,338 crossings, 29,828
+bends** (before the review fixes 182,250 and 29,806). Seven imports differ by a few bends or crossings (the symmetric parity
+changes the face of half the same-row pairs); d2000 is 8,796 bends (+22 % over the default, unchanged in kind), d500 8,338,
+d1000 3,822, all 1,760, works 1,380.
+
 **Shapes the review asked for** (tests through `dispatch` in `organic_hybrid.rs`, no overlaps, no hits, every edge routed):
 a container inside an area of many components, under `constructive` and `auto`; a path of 150 nodes next to 30 chains and 30
 isolated nodes (area bounded; and `a_very_wide_and_a_very_tall_component_are_packed_apart` in `spike.rs` for the packing of

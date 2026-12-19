@@ -5831,10 +5831,24 @@ fn compute_once(
     // Provisional (#398): the cells of the children that an earlier layout placed on a grid; this pass adds and removes some.
     run.search.organic_grids = match previous.filter(|p| !p.organic_grids.is_empty()) {
         Some(p) => {
-            let present: BTreeSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+            // A node that is still there under the same parent keeps its cell until its area is arranged again.
+            let now: BTreeMap<&str, Option<&str>> = graph
+                .nodes
+                .iter()
+                .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+                .collect();
+            let was: BTreeMap<&str, Option<&str>> = p
+                .graph
+                .nodes
+                .iter()
+                .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+                .collect();
             p.organic_grids
                 .iter()
-                .filter(|(id, _)| present.contains(id.as_str()))
+                .filter(|(id, _)| {
+                    now.get(id.as_str())
+                        .is_some_and(|at| was.get(id.as_str()) == Some(at))
+                })
                 .map(|(id, c)| (id.clone(), *c))
                 .collect()
         }
@@ -6496,6 +6510,8 @@ fn compute_once(
         None => repair::Effort::Full,
     };
     let mut repair_memo = repair::Memo::new(effort);
+    // Provisional (#398): a repair that moves a box takes the cell of that box away.
+    let before_repair = (!run.search.organic_grids.is_empty()).then(|| boxes.clone());
     let mut repair_issues = repair_and_replace(
         graph,
         &index,
@@ -6532,6 +6548,12 @@ fn compute_once(
             &mut ordering,
             &mut run.capacity_seeds,
         );
+    }
+    if let Some(before) = before_repair {
+        run.search
+            .organic_grids
+            .retain(|id, _| before.get(id) == boxes.get(id));
+        port_context.set_grid_cells(&run.search.organic_grids);
     }
     if options.abstract_routing {
         if (run.stop)() {
@@ -6695,6 +6717,8 @@ fn compute_once(
                                     .layout_diagnostics
                                     .push(format!("Local toggle widened {widen_attempt} time(s)"));
                             }
+                            // Provisional (#398): the areas are as they were; the cells stay with the boxes that keep them.
+                            snapshot.organic_grids = run.search.organic_grids.clone();
                             return Ok(snapshot);
                         }
                         Err(reason) => {
@@ -10482,6 +10506,13 @@ fn place_after(
             }
         };
     }
+    // Provisional (#398): an area that is not placed organically has no grid: its children's cells (an earlier layout, another
+    // strategy) go.
+    if !matches!(direction_for(graph, parent), Mode::Organic) {
+        for child in children.iter() {
+            counters.organic_grids.remove(&child.id);
+        }
+    }
     let (placed, size) = match direction_for(graph, parent) {
         Mode::Orientation(orientation) => mirrored(arrange(orientation.vertical()), orientation),
         Mode::Chooser(Chooser::Compact) => {
@@ -10692,19 +10723,15 @@ fn place_after(
                 options.organic_method,
                 counters,
             );
-            // Provisional (#398): the children of a fresh constructive arrangement are on a grid (a block with an orientation
-            // keeps its sides: it has no cell); a fresh stress picture takes the cells away, and a held area keeps them.
-            if counters.organic_last == 1 || counters.organic_last == 2 {
-                for id in &ids {
-                    counters.organic_grids.remove(id);
-                }
+            // Provisional (#398): the children of a fresh constructive arrangement are on a grid; every other arrangement of the
+            // area (a fresh stress picture, a held, pinned, warm-started or partly dirty area) does not hold the cells exactly,
+            // so the cells of its children go.
+            for id in &ids {
+                counters.organic_grids.remove(id);
             }
             if counters.organic_last == 1 {
-                for (id, cell) in std::mem::take(&mut counters.organic_cells) {
-                    if !options.node_orientation.contains_key(&id) {
-                        counters.organic_grids.insert(id, cell);
-                    }
-                }
+                // A node with an orientation (#967) cannot lie in an organic area (the layout refuses it), so no cell is left out.
+                counters.organic_grids.append(&mut counters.organic_cells);
             }
             if extra > 0. {
                 for rect in placed.values_mut() {

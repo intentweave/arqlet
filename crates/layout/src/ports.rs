@@ -514,31 +514,35 @@ impl<'g> PortContext<'g> {
             let src = a.map_or_else(|| rect_for(edge.source.as_str()), |i| &rects[i]);
             let dst = b.map_or_else(|| rect_for(edge.target.as_deref().unwrap()), |i| &rects[i]);
             let self_loop = self.edge_loop[k];
-            let sides = self
-                .flow_sides
-                .then(|| {
-                    (!self_loop)
+            // Provisional (#398): two children of one grid take the faces the grid gives, before the flow sides (a ranked area
+            // elsewhere in the view turns the flow sides on for the whole view).
+            let grid = match (a, b, self.grid_cell.is_empty()) {
+                (Some(a), Some(b), false)
+                    if !self_loop
+                        && self.edge_mode[k] == Mode::Organic
+                        && self.parent_index[a] == self.parent_index[b] =>
+                {
+                    match (self.grid_cell[a], self.grid_cell[b]) {
+                        (Some(ca), Some(cb)) => grid_sides(src, dst, ca, cb),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let sides = grid
+                .or_else(|| {
+                    self.flow_sides
                         .then(|| {
-                            self.edge_axis[k]
-                                .and_then(|vertical| flow_side_pair(vertical, src, dst))
+                            (!self_loop)
+                                .then(|| {
+                                    self.edge_axis[k]
+                                        .and_then(|vertical| flow_side_pair(vertical, src, dst))
+                                })
+                                .flatten()
                         })
                         .flatten()
                 })
-                .flatten()
-                .unwrap_or_else(|| {
-                    let grid = match (a, b, self.grid_cell.is_empty()) {
-                        (Some(a), Some(b), false)
-                            if !self_loop && self.edge_mode[k] == Mode::Organic =>
-                        {
-                            match (self.grid_cell[a], self.grid_cell[b]) {
-                                (Some(ca), Some(cb)) => grid_sides(src, dst, ca, cb),
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    };
-                    grid.unwrap_or_else(|| facing_sides(src, dst, self.edge_mode[k], self_loop))
-                });
+                .unwrap_or_else(|| facing_sides(src, dst, self.edge_mode[k], self_loop));
             let (source, target) = sides;
             let [s, t] = self.end_side_of.get(k).copied().unwrap_or([None, None]);
             (s.unwrap_or(source), t.unwrap_or(target))
@@ -1519,7 +1523,8 @@ fn grid_sides(src: &Rect, dst: &Rect, a: [u32; 3], b: [u32; 3]) -> Option<(PortS
     let (dr, dc) = (a[1].abs_diff(b[1]), a[2].abs_diff(b[2]));
     let dx = dst.x + dst.width / 2. - src.x - src.width / 2.;
     let dy = dst.y + dst.height / 2. - src.y - src.height / 2.;
-    let even = (a[1] + a[2] + b[2]) % 2 == 0;
+    // The same for both directions of an edge, so that an edge and its reverse use the same faces.
+    let even = (a[1] + a[2] + b[1] + b[2]) % 2 == 0;
     if dr <= 1 && dc >= 2 {
         Some(match (dr, dy >= 0., even) {
             (1, true, _) => (PortSide::Bottom, PortSide::Top),
