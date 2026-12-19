@@ -66,6 +66,12 @@ pub(crate) fn served_on_compact(op: Option<&str>, v: Option<&Value>) -> bool {
         // Provisional (PR 6 slice 2): read through the structures kept over the columns, with owned nodes and edges (`ReadGraph`).
         // A request that would need the whole graph as `&Node` is refused by the read itself with the same answer (`trace::compact_serves`).
         Some("find" | "neighbourhood" | "details") => true,
+        // Provisional (#600): the graph file (`format: "binary"`, `graph: true`) is written from the columns, one node and one edge
+        // decoded at a time. The JSON export and the snapshot file need the flat graph and stay refused.
+        Some("export") => v.is_some_and(|v| {
+            v.get("format").and_then(Value::as_str) == Some("binary")
+                && v.get("graph").and_then(Value::as_bool) == Some(true)
+        }),
         _ => false,
     }
 }
@@ -74,7 +80,7 @@ pub(crate) fn served_on_compact(op: Option<&str>, v: Option<&Value>) -> bool {
 pub(crate) fn refusal(op: Option<&str>) -> Value {
     let name = op.unwrap_or("(none)");
     json!({"ok": false, "error": "graphForm", "op": name, "graphForm": "compact",
-        "message": format!("{name} is not supported on a session with graphForm \"compact\" yet (the compact base serves memory, query, find, neighbourhood and details; import again with graphForm \"flat\")")})
+        "message": format!("{name} is not supported on a session with graphForm \"compact\" yet (the compact base serves memory, query, find, neighbourhood, details and the graph file of export; import again with graphForm \"flat\")")})
 }
 
 /// Moves the whole graph of a deferred, bounded snapshot into the compact base (`full_graph` is dropped, `source_bounded` stays).
