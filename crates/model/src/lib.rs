@@ -4279,6 +4279,21 @@ pub struct BusTap {
     pub node: String,
     pub to_bus: bool,
     pub kind: String,
+    /// All the edges between the node and the bus (#883), each with its direction and kind, when there are several
+    /// (a member that sends and receives, or sends twice): the tap is drawn once, for the first edge. Empty for a tap of one
+    /// edge, so that every other answer stays as it was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<BusTapEdge>,
+}
+
+/// Provisional (#883): one edge of a tap that carries several (`BusTap::edges`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct BusTapEdge {
+    pub id: String,
+    pub to_bus: bool,
+    pub kind: String,
 }
 
 /// Provisional: where a bus line is drawn (`Snapshot::bus_lines`), in absolute coordinates as the routes are: its bar, and

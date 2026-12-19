@@ -1001,6 +1001,7 @@ fn group_bus_graph(
                 node,
                 to_bus: target,
                 kind: edge.kind.clone(),
+                edges: Vec::new(),
             });
         }
     }

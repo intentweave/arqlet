@@ -10,7 +10,9 @@
 //! with one bend. Edges keep their logical direction.
 
 use crate::box_grid::BoxGrid;
-use arqlet_model::{Bus, BusLine, BusTap, Edge, Graph, Node, NodeShape, Point, Rect, Snapshot};
+use arqlet_model::{
+    Bus, BusLine, BusTap, BusTapEdge, Edge, Graph, Node, NodeShape, Point, Rect, Snapshot,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How thick a bar is drawn.
@@ -1088,12 +1090,14 @@ pub(crate) fn project(graph: &Graph) -> Option<Graph> {
                 node: t.expect("a target").to_string(),
                 to_bus: false,
                 kind: e.kind.clone(),
+                edges: Vec::new(),
             }),
             (false, Some(true)) => taps.entry(t.expect("a target")).or_default().push(BusTap {
                 edge: e.id.clone(),
                 node: s.to_string(),
                 to_bus: true,
                 kind: e.kind.clone(),
+                edges: Vec::new(),
             }),
             _ => {}
         }
@@ -1120,9 +1124,27 @@ pub(crate) fn project(graph: &Graph) -> Option<Graph> {
             label: Some(node.label.clone()),
             // One tap per attached node (edges of collapsed members end at their container, several at one).
             taps: {
-                let mut seen = BTreeSet::new();
-                let mut list = taps.remove(node.id.as_str()).unwrap_or_default();
-                list.retain(|t| seen.insert(t.node.clone()));
+                // The first edge of a node is its tap; when it has more, the tap lists them all (#883).
+                let mut list: Vec<BusTap> = Vec::new();
+                for t in taps.remove(node.id.as_str()).unwrap_or_default() {
+                    match list.iter_mut().find(|k| k.node == t.node) {
+                        Some(first) => {
+                            if first.edges.is_empty() {
+                                first.edges.push(BusTapEdge {
+                                    id: first.edge.clone(),
+                                    to_bus: first.to_bus,
+                                    kind: first.kind.clone(),
+                                });
+                            }
+                            first.edges.push(BusTapEdge {
+                                id: t.edge,
+                                to_bus: t.to_bus,
+                                kind: t.kind,
+                            });
+                        }
+                        None => list.push(t),
+                    }
+                }
                 list
             },
             kind: Some(node.kind.clone()),

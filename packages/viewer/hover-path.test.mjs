@@ -115,6 +115,16 @@ test('a bus tap whose direction the scene does not tell is lit both ways; a rout
   assert.equal(q.routes.get('bc').hop, 1);
 });
 
+test('a tap that lists several edges (#883) is walked with each edge in its own direction', () => {
+  const bus = {id: 'bus', label: 'bus', kind: 'bus', bounds: {x: 0, y: 100, width: 200, height: 6}, taps: [
+    {edge: 'n1-bus', node: 'n1', points: [{x: 10, y: 50}, {x: 10, y: 100}], edges: [{id: 'n1-bus', toBus: true, kind: 'c'}, {id: 'bus-n1', toBus: false, kind: 'c'}]},
+    {edge: 'bus-n3', node: 'n3', points: [{x: 150, y: 106}, {x: 150, y: 180}]},
+  ]};
+  const scene = sceneOf(['n1', 'n3'], [], {busLines: [bus]});
+  const p = hoverPath(scene, {nodeId: 'n1'});
+  assert.deepEqual(ids(p.routes), ['bus-n1', 'bus-n3', 'n1-bus']);
+});
+
 test('the answer is cheap: a scene of a few thousand routes', () => {
   const n = 4000, nodes = Array.from({length: n + 1}, (_, i) => `n${i}`);
   const routes = Array.from({length: n * 2 - 1}, (_, i) => route(`e${i}`, `n${Math.floor(i / 2)}`, `n${Math.min(n, Math.floor(i / 2) + 1 + (i % 2) * 3)}`));
