@@ -4,11 +4,11 @@
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn call(request: Value) -> Value {
+pub(crate) fn call(request: Value) -> Value {
     serde_json::from_str(&arqlet_runtime::dispatch(&request.to_string())).unwrap()
 }
 
-fn node(id: &str, parent: Option<&str>) -> Value {
+pub(crate) fn node(id: &str, parent: Option<&str>) -> Value {
     let mut n = json!({"id": id, "kind": "k", "label": format!("label {id}")});
     if let Some(p) = parent {
         n["parentId"] = json!(p);
@@ -16,14 +16,14 @@ fn node(id: &str, parent: Option<&str>) -> Value {
     n
 }
 
-fn edge(id: &str, s: &str, t: &str) -> Value {
+pub(crate) fn edge(id: &str, s: &str, t: &str) -> Value {
     json!({"id": id, "kind": "calls", "source": s, "target": t})
 }
 
 /// A > {A1 > {a11, a12}, A2}, B > {b1, b2 > {b21}}, C, D. Edges: parallel (a11 to b1 twice), a cycle (a11, b1), self-loops
 /// (a12, A2), an edge inside a group (a11 to a12), an edge from a container to its own descendant (A1 to a11), edges between
 /// the roots and across the levels (a12 to C, b21 to a11, A2 to D).
-fn graph() -> Value {
+pub(crate) fn graph() -> Value {
     json!({
         "nodes": [node("A", None), node("A1", Some("A")), node("a11", Some("A1")), node("a12", Some("A1")), node("A2", Some("A")),
                   node("B", None), node("b1", Some("B")), node("b2", Some("B")), node("b21", Some("b2")),
@@ -36,7 +36,7 @@ fn graph() -> Value {
     })
 }
 
-fn parents(g: &Value) -> BTreeMap<String, Option<String>> {
+pub(crate) fn parents(g: &Value) -> BTreeMap<String, Option<String>> {
     g["nodes"]
         .as_array()
         .unwrap()
@@ -51,7 +51,7 @@ fn parents(g: &Value) -> BTreeMap<String, Option<String>> {
 }
 
 /// The path from the root to the node, the node last.
-fn path(p: &BTreeMap<String, Option<String>>, id: &str) -> Vec<String> {
+pub(crate) fn path(p: &BTreeMap<String, Option<String>>, id: &str) -> Vec<String> {
     let mut out = vec![id.to_string()];
     while let Some(Some(up)) = p.get(out.last().unwrap()) {
         out.push(up.clone());
@@ -62,7 +62,7 @@ fn path(p: &BTreeMap<String, Option<String>>, id: &str) -> Vec<String> {
 
 /// The ends an edge attaches to, by a rule stated apart from the engine's: the outermost ancestor-or-self of each end that is not an
 /// ancestor-or-self of the other end; an end with none (a container whose descendant is the other end, or a self-loop) stays itself.
-fn attach(p: &BTreeMap<String, Option<String>>, s: &str, t: &str) -> (String, String) {
+pub(crate) fn attach(p: &BTreeMap<String, Option<String>>, s: &str, t: &str) -> (String, String) {
     let (cs, ct) = (path(p, s), path(p, t));
     let outermost = |mine: &[String], other: &[String], me: &str| {
         mine.iter()
@@ -110,7 +110,7 @@ fn the_lifted_links_are_the_hand_written_ones() {
     assert_eq!(links, hand_links());
 }
 
-fn overlay(g: &Value, revision: u64, with_links: bool) -> Value {
+pub(crate) fn overlay(g: &Value, revision: u64, with_links: bool) -> Value {
     let p = parents(g);
     let nodes: Vec<Value> = p
         .iter()
@@ -143,10 +143,10 @@ fn overlay(g: &Value, revision: u64, with_links: bool) -> Value {
     o
 }
 
-type Counted = BTreeSet<(String, String, u64)>;
+pub(crate) type Counted = BTreeSet<(String, String, u64)>;
 
 /// The scene's edges and inside counts by the evaluator: each edge's attached ends, lifted to the visible cut.
-fn expected(g: &Value, open: &[&str]) -> (Counted, BTreeMap<String, u64>) {
+pub(crate) fn expected(g: &Value, open: &[&str]) -> (Counted, BTreeMap<String, u64>) {
     let p = parents(g);
     let mut opened: BTreeSet<String> = BTreeSet::new();
     for o in open {
@@ -184,7 +184,7 @@ fn expected(g: &Value, open: &[&str]) -> (Counted, BTreeMap<String, u64>) {
 
 /// Runs the demand protocol with the reference adapter over `store`. Returns the answer, the demanded ids of each round and the
 /// blocks held at the end (a host keeps the blocks it has: the next request sends them again).
-fn serve(
+pub(crate) fn serve(
     request: Value,
     store: &Value,
     revision: u64,
@@ -218,7 +218,7 @@ fn serve(
     panic!("the demand never ended");
 }
 
-fn ids_of(list: &Value) -> BTreeSet<String> {
+pub(crate) fn ids_of(list: &Value) -> BTreeSet<String> {
     list.as_array()
         .unwrap()
         .iter()
@@ -226,11 +226,11 @@ fn ids_of(list: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-fn set(ids: &[&str]) -> BTreeSet<String> {
+pub(crate) fn set(ids: &[&str]) -> BTreeSet<String> {
     ids.iter().map(|s| s.to_string()).collect()
 }
 
-fn edge_set(answer: &Value) -> Counted {
+pub(crate) fn edge_set(answer: &Value) -> Counted {
     answer["edges"]
         .as_array()
         .unwrap()
@@ -245,7 +245,7 @@ fn edge_set(answer: &Value) -> Counted {
         .collect()
 }
 
-fn inside_of(answer: &Value) -> BTreeMap<String, u64> {
+pub(crate) fn inside_of(answer: &Value) -> BTreeMap<String, u64> {
     answer["nodes"]
         .as_array()
         .unwrap()
@@ -255,7 +255,7 @@ fn inside_of(answer: &Value) -> BTreeMap<String, u64> {
         .collect()
 }
 
-fn check_positions(answer: &Value, o: &Value) {
+pub(crate) fn check_positions(answer: &Value, o: &Value) {
     let boxes: BTreeMap<&str, &Value> = o["nodes"]
         .as_array()
         .unwrap()

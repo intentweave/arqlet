@@ -23,6 +23,7 @@ pub(crate) mod expand;
 #[cfg(test)]
 mod generic_tests;
 pub(crate) mod lens_overlay;
+pub(crate) mod lens_overlay_session;
 #[cfg(feature = "query")]
 pub(crate) mod overlay;
 pub(crate) mod refresh;
@@ -87,6 +88,13 @@ pub(crate) fn apply_large_scope_default(
     Some(report)
 }
 
+/// Provisional (#836): the payload a block states for its ids.
+#[derive(Deserialize)]
+struct BlockPayload {
+    #[serde(default)]
+    nodes: BTreeMap<String, Value>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Block {
@@ -128,6 +136,10 @@ struct Block {
     /// The host's count of the nodes of each kind of the block (all of them, not the page): `{kind: n}`.
     #[serde(default)]
     kind_counts: BTreeMap<String, usize>,
+    /// Provisional (#836): the payload of the block's ids, `{nodes: {id: P}}`, for a block demanded with `payload: true`. A block that
+    /// has the field states the payload of every id it lists (an id without an entry has none); one without it states nothing.
+    #[serde(default)]
+    payload: Option<BlockPayload>,
     /// The ids of the nodes of each kind, ascending by id, after the demand's cursor (one page; the whole kind when it fits).
     #[serde(default)]
     by_kind: BTreeMap<String, Vec<String>>,
@@ -724,6 +736,10 @@ struct Loaded {
     kinds: BTreeMap<String, KindSet>,
     /// #765: the blocks `on: "subtree"` by `(root, depth)`, with the block's index and its number of ids.
     subtrees: BTreeMap<(String, Option<u64>), (usize, usize)>,
+    /// Provisional (#836): the payload that blocks state for their ids, and the ids whose payload some block states (also those
+    /// that have none).
+    payload: BTreeMap<String, Value>,
+    payload_stated: BTreeSet<String>,
 }
 
 /// The nodes of one kind that blocks `on: "kind"` list, with the host's count.
@@ -827,6 +843,30 @@ fn load_blocks(blocks: &[Block], revision: &mut Option<Value>) -> Result<Loaded,
             } else {
                 loaded.nodes.insert(n.id.clone(), n.clone());
                 loaded.node_block.insert(n.id.clone(), i);
+            }
+        }
+        if let Some(p) = &b.payload {
+            if let Some(id) = p.nodes.keys().find(|k| !ids.contains(k.as_str())) {
+                return Err(mismatch(
+                    i,
+                    format!("payload for {id}, which is no id of the block"),
+                ));
+            }
+            for id in &ids {
+                let new = p.nodes.get(*id);
+                if loaded.payload_stated.contains(*id) {
+                    if loaded.payload.get(*id) != new {
+                        return Err(mismatch(
+                            i,
+                            format!("blocks disagree on the payload of node {id}"),
+                        ));
+                    }
+                } else {
+                    loaded.payload_stated.insert(id.to_string());
+                    if let Some(v) = new {
+                        loaded.payload.insert(id.to_string(), v.clone());
+                    }
+                }
             }
         }
         if b.on == "kind" {
@@ -2054,7 +2094,28 @@ pub fn reference_blocks_response(v: &Value) -> Value {
         return refusal("demands", "demands must be a list".into());
     };
     let revision = v.get("revision").cloned().unwrap_or(Value::Null);
-    reference_blocks(&graph, &revision, demands)
+    let mut answer = reference_blocks(&graph, &revision, demands);
+    // Provisional (#836): a demand with `payload: true` is answered with the payload of its ids from the request's
+    // `payload: {nodes: {id: P}}` (one block per demand, in order; a block states the ids it has no entry for as without payload).
+    if let (Some(map), Some(blocks)) = (
+        v["payload"]["nodes"].as_object(),
+        answer["blocks"].as_array_mut(),
+    ) {
+        for (d, block) in demands.iter().zip(blocks.iter_mut()) {
+            if d["payload"].as_bool() != Some(true) || block["on"] != "adjacency" {
+                continue;
+            }
+            let nodes: serde_json::Map<String, Value> = block["ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str())
+                .filter_map(|id| Some((id.to_string(), map.get(id)?.clone())))
+                .collect();
+            block["payload"] = json!({ "nodes": nodes });
+        }
+    }
+    answer
 }
 
 /// `reference_blocks_response` on a graph in hand (a lens evaluates its subgraph over the graph it lays out, ADR 0050).
