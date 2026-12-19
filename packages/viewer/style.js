@@ -58,8 +58,9 @@ function matches(selector, type, item) {
   return selector.tests.every(([k, v]) => (v === undefined ? item[k] !== undefined && item[k] !== null && item[k] !== false : String(item[k] ?? '') === v));
 }
 
-const NODE_PROPERTIES = ['fill', 'stroke', 'strokeWidth', 'text', 'dash', 'radius', 'glyph', 'glyphSize'];
-const EDGE_PROPERTIES = ['stroke', 'arrow', 'width', 'opacity', 'dash'];
+// `strokeStyle`, `roughness` and `hatch` (provisional, #1000): the hand-drawn look, see sketch.js.
+const NODE_PROPERTIES = ['fill', 'stroke', 'strokeWidth', 'text', 'dash', 'radius', 'glyph', 'glyphSize', 'strokeStyle', 'roughness', 'hatch'];
+const EDGE_PROPERTIES = ['stroke', 'arrow', 'width', 'opacity', 'dash', 'strokeStyle', 'roughness'];
 
 /**
  * A resolved style from a sheet `{theme?, rules?}` (theme: tokens over the defaults; rules: `[{selector, style}]`), or
@@ -94,8 +95,10 @@ export function createStyle(sheet = {}) {
     palette,
     /** Whether the sheet brings its own palette (the cluster overview then colours its clusters from it). */
     hasOwnPalette: Array.isArray(sheet?.palette),
+    /** The CSS font-family hint of the sheet (provisional, #1000), or undefined: the host's font. */
+    font: typeof sheet?.font === 'string' && sheet.font ? sheet.font : undefined,
     /** Whether the sheet only has the default theme and no rules (renderers may take their fast paths). */
-    isDefault: plain && Object.keys(theme).every(k => theme[k] === DEFAULT_THEME[k]),
+    isDefault: plain && !sheet?.font && Object.keys(theme).every(k => theme[k] === DEFAULT_THEME[k]),
     node,
     edge,
     /** `node` and `edge` for the elements of `scene`, with the data the scene derives (bus, interchange). */
@@ -312,4 +315,14 @@ export const STYLE_PRESETS = Object.freeze({
     selectedFill: '#dff3ea', selectedStroke: '#2f8f6b', invalid: '#c9473a', route: '#4f8f7e', activeRoute: '#1f5f4e', arrow: '#4f8f7e',
     bus: '#6f93b8', busText: '#3d5470', hubFill: '#ffffff', hubStroke: '#8a9bb0', labelFill: '#ffffff', labelText: '#1b2a3a',
     crossing: '#c9922a', pin: '#c9922a', control: '#6b7f96', controlIcon: '#3d5470', hover: '#2f6fd0', trace: '#d98a00'}},
+  // Provisional (#1000): hand-drawn strokes on paper: every box and route is drawn twice, a little differently, with a
+  // jitter seeded from the element's id (sketch.js). On a light background. Hatching is a rule away
+  // (`{selector: 'leaf', style: {hatch: true}}`), a handwriting font the sheet's `font`.
+  sketch: {
+    theme: {frameFill: '#fbf8f1', frameStroke: '#4a4a48', title: '#33332f', leafFill: '#fffdf8', leafStroke: '#33332f', text: '#22221f', row: '#55554f',
+      selectedFill: '#fff0b8', selectedStroke: '#22221f', invalid: '#c9473a', route: '#33332f', activeRoute: '#0b3d91', arrow: '#33332f',
+      bus: '#9a9a94', busText: '#55554f', hubFill: '#fffdf8', hubStroke: '#33332f', labelFill: '#fbf8f1', labelText: '#22221f',
+      crossing: '#c9922a', pin: '#c9922a', control: '#77776f', controlIcon: '#33332f', hover: '#0b5fd0', trace: '#d98a00'},
+    rules: [{selector: '*', style: {strokeStyle: 'sketch', roughness: 1}}],
+  },
 });
