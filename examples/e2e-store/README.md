@@ -135,6 +135,14 @@ succeeds after reading again); and both run 100 read-modify-write commits each o
 not the writer's: the counter must be 200 (a lost update would leave it short), the revision moves by exactly 200, the rows are the 200 nodes and edges the processes made (listed by hand), and the feed holds every commit once, in revision order, each
 process's request ids in its own order, with the counter values 1 to 200 in revision order. The test fails when no conflict happened (the processes did not overlap). Not covered: crashes in the middle of a commit, a store other than SQLite.
 
+## The store behind the playground backend (`sidecar.mjs`; provisional)
+
+`python3 apps/playground/server.py --store GRAPH.json` (or `ARQLET_STORE_GRAPH`; opt-in, needs Node 24 on the path, `ARQLET_NODE` names another) starts `sidecar.mjs`: the adapter over an in-memory SQLite store loaded from the file, one JSON line in and one out
+(`{op: 'info'}` and `{op: 'blocks', demands, revision}`; nothing else is forwarded). The backend serves it at `POST /api/store` behind the checks of its other endpoints (host, origin, JSON, body size, one message at a time, a time limit that restarts the sidecar);
+without the flag the endpoint is 404. The page (`apps/playground/app.js`), in the split and the backend-only mode, asks `info` when it opens a scope; if the store holds the graph it shows (the same number of nodes, and of edges or of resolved edges) it reads the scope's blocks
+from the store at the store's revision instead of answering from the whole graph. Scenarios: `StoreSidecarTest` in `server_test.py` (the blocks of the store equal `referenceBlocks` demand by demand, the same scopes open the same, a stale revision is refused, no flag is 404; skipped with the reason when Node or the sidecar is missing) and `storeScopeFlow` in
+`ui-regression.mjs` (split and backend mode: the same scope from the store and from the graph; the store may know open ends of edges the engine's graph excludes, and nothing else differs). Not covered: writes through the backend, browser-only mode (it has no backend), a store other than the in-memory SQLite.
+
 ## Lens latency against the store (`lens-latency.mjs`; a measurement, provisional)
 
 Not a test: it runs the phases of the in-memory lens baseline (open with `layout: 'defer'`, first scene, expand, evict) with the rounds answered by the adapter, and prints raw lines. The measurement, its machine, load and caveats are in
