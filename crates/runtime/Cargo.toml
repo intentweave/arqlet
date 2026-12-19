@@ -45,6 +45,11 @@ path = "tests/delta_on_loaded_record.rs"
 name = "build_process_cap"
 path = "tests/build_process_cap.rs"
 
+# A measurement, not a test (`--ignored`): a binary of its own, so that its release build does not link the whole suite (#856).
+[[test]]
+name = "compact_delta_bench"
+path = "tests/compact_delta_bench.rs"
+
 [features]
 benchmark-timings = ["arqlet-layout/benchmark-timings"]
 # The operation `query` (ADR 0021, M5b; provisional). Off by default; the query crates are published as provisional.

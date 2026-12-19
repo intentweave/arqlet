@@ -66,21 +66,37 @@ pub(crate) fn served_on_compact(op: Option<&str>, v: Option<&Value>) -> bool {
         // Provisional (PR 6 slice 2): read through the structures kept over the columns, with owned nodes and edges (`ReadGraph`).
         // A request that would need the whole graph as `&Node` is refused by the read itself with the same answer (`trace::compact_serves`).
         Some("find" | "neighbourhood" | "details") => true,
-        // Provisional (#600): the graph file (`format: "binary"`, `graph: true`) is written from the columns, one node and one edge
-        // decoded at a time. The JSON export and the snapshot file need the flat graph and stay refused.
-        Some("export") => v.is_some_and(|v| {
-            v.get("format").and_then(Value::as_str) == Some("binary")
-                && v.get("graph").and_then(Value::as_bool) == Some(true)
-        }),
-        _ => false,
+        // Provisional (ADR 0054, S3): writes through a delta over the base, the reads of the rows and the snapshot, and the fold.
+        Some(op) => {
+            written_on_compact(op) || matches!(op, "fold" | "hold" | "release" | "holdBudget")
+        }
+        None => false,
     }
+}
+
+/// Provisional (ADR 0054, S3): the operations a compact session runs on the plain whole graph made from base and delta
+/// (`EngineSession::run_on_compact`): `patch` also writes the result back as the next delta.
+pub(crate) fn written_on_compact(op: &str) -> bool {
+    matches!(op, "patch" | "exportRows" | "diffRows" | "export")
+}
+
+/// Provisional (ADR 0054, S3): the refusal of a write the compact form cannot hold (it would need more than 256 kinds, or a shape
+/// the columns do not carry): nothing is applied.
+pub(crate) fn write_refusal(why: CompactError) -> Value {
+    let what = match why {
+        CompactError::TooManyKinds => "more than 256 kinds among the live elements",
+        CompactError::TooLarge => "more elements, keys or text than the compact form holds",
+        CompactError::ShapeGeometry => "a node with an apex or polygon points",
+    };
+    json!({"ok": false, "error": "graphForm", "op": "patch", "graphForm": "compact",
+        "message": format!("the compact form cannot hold this write ({what}); nothing was applied (a fold frees the keys of removed elements and the kinds only they had; else import with graphForm \"flat\")")})
 }
 
 /// The refusal of `op` on a session that holds the compact base.
 pub(crate) fn refusal(op: Option<&str>) -> Value {
     let name = op.unwrap_or("(none)");
     json!({"ok": false, "error": "graphForm", "op": name, "graphForm": "compact",
-        "message": format!("{name} is not supported on a session with graphForm \"compact\" yet (the compact base serves memory, query, find, neighbourhood, details and the graph file of export; import again with graphForm \"flat\")")})
+        "message": format!("{name} is not supported on a session with graphForm \"compact\" yet (the compact base serves memory, query, find, neighbourhood, details, patch, exportRows, diffRows, export, fold, hold and release; import again with graphForm \"flat\")")})
 }
 
 /// Moves the whole graph of a deferred, bounded snapshot into the compact base (`full_graph` is dropped, `source_bounded` stays).

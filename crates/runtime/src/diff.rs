@@ -712,7 +712,10 @@ pub fn properties_of(v: &Value, old: &Content) -> Result<Content, String> {
 /// (a `limit` or a budget), so the source graph is only the selection. `None` when it can.
 pub fn bounded_reason(snapshot: &arqlet_model::Snapshot) -> Option<String> {
     // Provisional (#349): a bounded import that kept its whole graph compares against it.
-    snapshot.source_bounded.filter(|_| snapshot.full_graph.is_none()).map(|whole| {
+    snapshot
+        .source_bounded
+        .filter(|_| snapshot.full_graph.is_none() && snapshot.compact_whole.is_none())
+        .map(|whole| {
         format!(
             "bounded import: the source graph is the selection of the {whole} nodes imported, not the whole graph; \
              import the revision again, or diff against a session that holds the full graph"

@@ -521,36 +521,46 @@ fn a_compact_session_writes_the_file_a_flat_session_writes() {
     }
 }
 
-/// What the compact session still refuses: the JSON export, the snapshot file, a graph file without a bound view, and a call that is
-/// not framed (the flat session's words).
+/// The rest of `export` on a compact session (ADR 0054, S3) is answered on the plain whole graph, as the flat session answers it (the
+/// oracle); only the graph file of the columns (`format: "binary"`, `graph: true`) is written from them. After a write the file is the
+/// flat session's too (the columns of the base alone would be the old graph).
 #[test]
-fn the_rest_of_export_stays_refused_on_a_compact_session() {
+fn the_rest_of_export_is_the_flat_sessions_answer_on_a_compact_session() {
     let g = graph(8, 40);
     let mut s = EngineSession::new();
     assert_eq!(s.run_value(&json_request(&g, 10))["ok"], true);
+    let mut flat = EngineSession::new();
+    let mut open = json_request(&g, 10);
+    open.as_object_mut().unwrap().remove("graphForm");
+    assert_eq!(flat.run_value(&open)["ok"], true);
     for request in [
         json!({"op": "export"}),
         json!({"op": "export", "graph": true}),
         json!({"op": "export", "format": "binary"}),
         json!({"op": "export", "format": "binary", "graph": false}),
         json!({"op": "export", "format": "binary", "graph": {"nodes": [], "edges": []}}),
+        json!({"op": "export", "format": "binary", "graph": true}),
     ] {
-        let (answer, bytes) = s.run_framed(&request.to_string(), &[]);
-        let answer: Value = serde_json::from_str(&answer).unwrap();
-        assert_eq!(answer["error"], "graphForm", "{request}: {answer}");
-        assert!(bytes.is_none());
-        assert_eq!(s.run_value(&request)["error"], "graphForm", "{request}");
+        let want = flat.run_framed(&request.to_string(), &[]);
+        let got = s.run_framed(&request.to_string(), &[]);
+        assert_eq!(got.0, want.0, "{request}");
+        assert_eq!(got.1, want.1, "{request}");
+        assert_eq!(s.run_value(&request), flat.run_value(&request), "{request}");
     }
-    // Not framed: the answer of the flat session.
-    let request = json!({"op": "export", "format": "binary", "graph": true});
-    let mut flat = EngineSession::new();
-    let mut open = json_request(&g, 10);
-    open.as_object_mut().unwrap().remove("graphForm");
-    flat.run_value(&open);
-    assert_eq!(s.run_value(&request), flat.run_value(&request));
     // A request with bytes beside it is refused as on any export.
+    let request = json!({"op": "export", "format": "binary", "graph": true});
     let (answer, _) = s.run_framed(&request.to_string(), &[1, 2, 3]);
     assert!(answer.contains("unexpectedBytes"), "{answer}");
+    // After a write the graph file is the flat session's, not the base's.
+    let patch =
+        json!({"op": "patch", "patch": {"addNodes": [{"id": "new", "kind": "k", "label": ""}]}});
+    assert_eq!(s.run_value(&patch), flat.run_value(&patch));
+    let (a, b) = (
+        s.run_framed(&request.to_string(), &[]),
+        flat.run_framed(&request.to_string(), &[]),
+    );
+    assert_eq!(a, b);
+    assert_ne!(a.1, None);
 }
 
 /// A file written from the columns, cut or flipped, is refused with a named error, never a panic, and the session that reads it is

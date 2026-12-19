@@ -2465,7 +2465,8 @@ fn patch_in_place_with(
     let sub = reduced_graph(graph, &changed);
     let context = ports::PortContext::new(&sub)
         .with_flow_sides(options.layered_construction)
-        .with_loop_space(options.loop_space);
+        .with_loop_space(options.loop_space)
+        .with_grid_cells(&previous.organic_grids);
     let mut lanes = crate::layered_plan::port_lanes(&plans, &sub, &absolute_all(&sub, &boxes));
     {
         // As a toggle: the lane of a container's border node is plan geometry, ports of a container are spread along its side.

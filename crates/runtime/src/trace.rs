@@ -261,9 +261,12 @@ pub(crate) fn shared_ready(snapshot: &Snapshot, cache: &crate::query::QueryCache
 /// Whether a read of this snapshot may answer from the session's structures (see `kept_reads`), as far as the snapshot alone
 /// says: the graph has no buses given as data, and the options can be read (`reads::options_readable`).
 pub(crate) fn reads_apply(snapshot: &Snapshot) -> bool {
-    let buses = match snapshot.compact_whole.as_deref() {
-        Some(compact) => compact.rest().buses.as_slice(),
-        None => snapshot.whole_ref().buses(),
+    let buses = if snapshot.compact_whole.is_some() {
+        snapshot
+            .compact_read()
+            .map_or(&[][..], |compact| compact.rest().buses.as_slice())
+    } else {
+        snapshot.whole_ref().buses()
     };
     crate::reads::options_readable(&snapshot.options) && !arqlet_layout::has_bus_nodes(buses)
 }

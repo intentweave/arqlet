@@ -100,7 +100,6 @@ D1 and D2 are about 200 lines in `model` (the column walk and the one builder en
 Provisional. A session that holds the compact base serves `export` with `format: "binary"` and `graph: true` (a framed call), written
 from the columns by `encode_compact_graph` (`crates/model/src/binary.rs`): one node and one edge are decoded at a time (the writer's string
 table holds borrowed or owned strings, so the bytes of every other file are unchanged), nothing is thawed, and the layout the deferred
-session owes is not made. The file equals what a flat session of the same import writes. Everything else of `export` stays refused on a
-compact session (`graphForm`): the JSON export, the snapshot file, `graph` as an object. **Not built:** the snapshot file of a compact
+session owes is not made. The file equals what a flat session of the same import writes. The rest of `export` (JSON, the snapshot file, `graph` as an object) is answered on the plain whole graph made from base and delta, as the flat session answers it (ADR 0054, S3); the column writer is taken first for the plain graph file when the session holds no delta (a write since the import makes the file come from the plain graph, which is the flat session's). **Not built:** the snapshot file of a compact
 session and `load` of a snapshot into the compact base (a snapshot's whole graph is read as typed lists), the framed modes of
 `layout-command` and `server.py`, a buffer for the stateless `dispatch`. Measured: `benchmarks/results/binary-rest-600-20261219.md`.
