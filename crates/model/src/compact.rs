@@ -515,6 +515,16 @@ impl CompactGraph {
         (0..self.edge_count()).map(|i| self.edge(i)).collect()
     }
 
+    /// The kinds the nodes use, by `u8` index (at most 256).
+    pub fn node_kinds(&self) -> &[Box<str>] {
+        &self.node_kinds
+    }
+
+    /// The kinds the edges use, by `u8` index (at most 256).
+    pub fn edge_kinds(&self) -> &[Box<str>] {
+        &self.edge_kinds
+    }
+
     /// The heap this list holds (capacities of the columns and the strings of the small tables).
     pub fn heap_bytes(&self) -> usize {
         fn strs(t: &[Box<str>]) -> usize {

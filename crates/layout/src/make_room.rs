@@ -457,6 +457,7 @@ fn make_room_on(
     base.structure = None;
     base.separate_cache = None;
     base.compact_whole = None;
+    base.compact_delta = None;
     base.source_digest = None;
     base.area_orientations = area_orientations;
     base.area_strategies = area_strategies;

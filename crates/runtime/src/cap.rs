@@ -141,8 +141,8 @@ pub(crate) fn snapshot_model(s: &Snapshot) -> u64 {
     }
     // Provisional (#605, PR 5): the compact base counts by its heap (its columns), not by the model weight the flat form would have;
     // a compact session writes nothing, so the figure only has to be there, and it is the smaller.
-    if let Some(compact) = s.compact_whole.as_deref() {
-        total += compact.heap_bytes() as u64;
+    if let Some(b) = s.compact_bytes() {
+        total += b.base + b.delta + b.read + b.flat;
     }
     total += s
         .boxes
