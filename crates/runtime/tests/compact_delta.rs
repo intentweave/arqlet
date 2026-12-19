@@ -867,3 +867,311 @@ fn a_small_write_by_key_answers_as_a_flat_session() {
     same(&mut flat, &mut compact, json!({"op": "export"}));
     assert_eq!(memory(&mut compact)["graphForm"], "compact");
 }
+
+// ---- second review of #1004: the by-key path against the flat oracle ----
+
+/// Runs `patches` on a flat and a compact session (the same answer each, the same rows after each) and checks how many of them took
+/// the by-key path: `fast[i]` says whether the patch `i` is meant to. Each patch is deferred and carries the expected revision.
+fn twin(g: &Value, limit: usize, patches: Vec<(Value, bool)>) -> (EngineSession, EngineSession) {
+    let mut flat = open(g, limit, "flat");
+    let mut compact = open(g, limit, "compact");
+    let (mut revision, mut expect) = (0, 0);
+    for (i, (patch, fast)) in patches.into_iter().enumerate() {
+        let mut request = defer(patch);
+        request["expectedRevision"] = json!(revision);
+        let a = same(&mut flat, &mut compact, request);
+        if a["ok"] == true {
+            revision = a["revision"].as_u64().unwrap();
+        }
+        expect += u64::from(fast);
+        assert_eq!(compact.compact_fast_writes(), expect, "patch {i}");
+        assert_eq!(
+            pages(&mut flat, "exportRows", json!({})),
+            pages(&mut compact, "exportRows", json!({})),
+            "patch {i}"
+        );
+        same(
+            &mut flat,
+            &mut compact,
+            json!({"op": "export", "layout": "pending"}),
+        );
+    }
+    (flat, compact)
+}
+
+/// A triangle, a polygon, a polygon without points, points on another shape, a child of a triangle or a polygon: the flat session says
+/// what is wrong with each, and so does the compact one (it takes the plain path for them).
+#[test]
+fn shape_rules_are_the_flat_sessions() {
+    // 80 nodes, a view of 78: a node a patch adds beyond the view is not checked by either form, so room is made first.
+    let g = graph(4, 20);
+    let pkg = "repo::module:pkg0";
+    let cases: Vec<(Option<Value>, Value, bool)> = vec![
+        (
+            None,
+            json!({"nodes": [{"id": "p0", "kind": "fn", "label": "p", "shape": "polygon"}]}),
+            false,
+        ),
+        (
+            None,
+            json!({"nodes": [{"id": "t0", "kind": "fn", "label": "t", "shape": "triangle"}]}),
+            false,
+        ),
+        (
+            None,
+            json!({"nodes": [{"id": "t1", "kind": "fn", "label": "t", "shape": "triangle"},
+                                {"id": "t1/c", "kind": "fn", "label": "c", "parentId": "t1"}]}),
+            false,
+        ),
+        (
+            Some(json!({"nodes": [{"id": "t2", "kind": "fn", "label": "t", "shape": "triangle"}]})),
+            json!({"nodes": [{"id": "t2/c", "kind": "fn", "label": "c", "parentId": "t2"}]}),
+            false,
+        ),
+        (
+            None,
+            json!({"changeNodes": [{"id": pkg, "shape": "triangle"}]}),
+            false,
+        ),
+        (
+            None,
+            json!({"changeNodes": [{"id": pkg, "shape": "polygon"}]}),
+            false,
+        ),
+        (
+            Some(json!({"nodes": [{"id": "t3", "kind": "fn", "label": "t", "shape": "triangle"}]})),
+            json!({"changeNodes": [{"id": "t3", "shape": "rect"}]}),
+            false,
+        ),
+        // a shape that is no triangle or polygon is by key
+        (
+            None,
+            json!({"changeNodes": [{"id": "repo::module:pkg1/member1", "shape": "circle"}]}),
+            true,
+        ),
+    ];
+    for (i, (setup, patch, fast)) in cases.into_iter().enumerate() {
+        let (mut flat, mut compact) = (open(&g, 78, "flat"), open(&g, 78, "compact"));
+        let mut revision = 0;
+        // Three leaves are removed first (on the plain path), so that the view has room for the new nodes.
+        let leaves: Vec<Value> = [19, 18, 17]
+            .map(|i| g["nodes"][60 + i]["id"].clone())
+            .to_vec();
+        let room = json!({"removeNodes": leaves});
+        for (n, patch) in [room].into_iter().chain(setup).chain([patch]).enumerate() {
+            let mut request = defer(patch);
+            request["expectedRevision"] = json!(revision);
+            let a = same(&mut flat, &mut compact, request);
+            eprintln!(
+                "SHAPE {i}.{n} {}",
+                a.to_string().chars().take(140).collect::<String>()
+            );
+            if a["ok"] == true {
+                revision = a["revision"].as_u64().unwrap();
+            }
+        }
+        assert_eq!(
+            pages(&mut flat, "exportRows", json!({})),
+            pages(&mut compact, "exportRows", json!({})),
+            "case {i}"
+        );
+        // and the layout of what was written (a flat session checks the shapes there too)
+        let laid = same(&mut flat, &mut compact, json!({"op": "export"}));
+        // the setup of a case is a write the path does not take either (a polygon), and the last patch is by key only if marked
+        assert_eq!(compact.compact_fast_writes(), u64::from(fast), "case {i}");
+    }
+}
+
+#[test]
+fn self_loops_and_parallel_edges_by_key() {
+    let g = graph(4, 20);
+    let p = |t: usize, i: usize| format!("repo::module:pkg{t}/member{i}");
+    twin(
+        &g,
+        60,
+        vec![
+            (
+                json!({"edges": [
+                    {"id": "sl", "kind": "calls", "source": p(1, 1), "target": p(1, 1)},
+                    {"id": "pa", "kind": "calls", "source": p(1, 1), "target": p(2, 1)},
+                    {"id": "pb", "kind": "calls", "source": p(1, 1), "target": p(2, 1)}]}),
+                true,
+            ),
+            (json!({"removeEdges": ["pa"]}), true),
+            (
+                json!({"changeEdges": [{"id": "sl", "weight": 4}, {"id": "pb", "kind": "uses"}]}),
+                true,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn weight_null_and_one_by_key() {
+    let g = graph(4, 20);
+    let p = |t: usize, i: usize| format!("repo::module:pkg{t}/member{i}");
+    twin(
+        &g,
+        60,
+        vec![
+            (
+                json!({"edges": [
+                    {"id": "w1", "kind": "calls", "source": p(1, 1), "target": p(2, 1), "weight": 1},
+                    {"id": "w2", "kind": "calls", "source": p(1, 2), "target": p(2, 1)}]}),
+                true,
+            ),
+            (
+                json!({"changeEdges": [{"id": "w1", "weight": null}, {"id": "w2", "weight": 1}]}),
+                true,
+            ),
+            (json!({"changeEdges": [{"id": "w2", "weight": 0}]}), false),
+            (
+                json!({"changeEdges": [{"id": "e4", "weight": 1}, {"id": "e6", "weight": null}]}),
+                true,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_edge_removed_and_added_again_takes_the_plain_path() {
+    let g = graph(4, 20);
+    let p = |t: usize, i: usize| format!("repo::module:pkg{t}/member{i}");
+    let edge = |id: &str| json!({"id": id, "kind": "calls", "source": p(1, 1), "target": p(2, 1)});
+    twin(
+        &g,
+        60,
+        vec![
+            (json!({"edges": [edge("r1")]}), true),
+            (json!({"removeEdges": ["r1"]}), true),
+            // an edge added by the delta and removed: its id is free again, and the new one gets a new key
+            (json!({"edges": [edge("r1")]}), true),
+            // a base edge removed, then added again
+            (json!({"removeEdges": ["e3"]}), true),
+            (json!({"edges": [edge("e3")]}), false),
+            // two edges with one id in one patch
+            (json!({"edges": [edge("d1"), edge("d1")]}), false),
+            // and by key again
+            (json!({"edges": [edge("d2")]}), true),
+        ],
+    );
+}
+
+#[test]
+fn changes_of_elements_added_by_earlier_writes() {
+    let g = graph(4, 20);
+    let p = |t: usize, i: usize| format!("repo::module:pkg{t}/member{i}");
+    twin(
+        &g,
+        60,
+        vec![
+            (
+                json!({"nodes": [{"id": "n1", "kind": "fn", "label": "n1", "parentId": p(1, 0).replace("/member0", "")}],
+                       "edges": [{"id": "x1", "kind": "calls", "source": "n1", "target": p(2, 1)}]}),
+                true,
+            ),
+            (
+                json!({"nodes": [{"id": "n2", "kind": "type", "label": "n2", "parentId": "n1"}]}),
+                true,
+            ),
+            (
+                json!({"changeNodes": [{"id": "n1", "label": "renamed", "kind": "type"}, {"id": "n2", "shape": "circle"}],
+                    "changeEdges": [{"id": "x1", "kind": "uses", "weight": 5}]}),
+                true,
+            ),
+            (
+                json!({"changeNodes": [{"id": "n1", "label": "again"}], "removeEdges": ["x1"]}),
+                true,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_hold_taken_before_by_key_writes_reads_the_old_revision_after_them() {
+    let g = graph(4, 20);
+    let mut flat = open(&g, 60, "flat");
+    let mut compact = open(&g, 60, "compact");
+    for s in [&mut flat, &mut compact] {
+        ok(run(s, json!({"op": "holdBudget", "count": 4})));
+    }
+    let hf = ok(run(&mut flat, json!({"op": "hold"})))["hold"].clone();
+    let hc = ok(run(&mut compact, json!({"op": "hold"})))["hold"].clone();
+    let before = (
+        run(
+            &mut flat,
+            json!({"op": "exportRows", "limit": 1000, "hold": hf}),
+        ),
+        run(
+            &mut compact,
+            json!({"op": "exportRows", "limit": 1000, "hold": hc}),
+        ),
+    );
+    assert_eq!(before.0["rows"], before.1["rows"]);
+    for i in 0..3 {
+        same(
+            &mut flat,
+            &mut compact,
+            defer(
+                json!({"nodes": [{"id": format!("h{i}"), "kind": "fn", "label": "h"}],
+                         "removeEdges": [format!("e{i}")]}),
+            ),
+        );
+    }
+    assert_eq!(compact.compact_fast_writes(), 3);
+    let after = (
+        run(
+            &mut flat,
+            json!({"op": "exportRows", "limit": 1000, "hold": hf}),
+        ),
+        run(
+            &mut compact,
+            json!({"op": "exportRows", "limit": 1000, "hold": hc}),
+        ),
+    );
+    assert_eq!(after.0["rows"], before.0["rows"], "the flat hold moved");
+    assert_eq!(after.1["rows"], before.1["rows"], "the compact hold moved");
+    let d = (
+        run(
+            &mut flat,
+            json!({"op": "diffRows", "limit": 1000, "base": {"hold": hf}}),
+        ),
+        run(
+            &mut compact,
+            json!({"op": "diffRows", "limit": 1000, "base": {"hold": hc}}),
+        ),
+    );
+    assert_eq!(d.0["rows"], d.1["rows"]);
+}
+
+#[test]
+fn a_fold_after_by_key_writes_and_then_another_by_key_write() {
+    let g = graph(4, 20);
+    let mut flat = open(&g, 60, "flat");
+    let mut compact = open(&g, 60, "compact");
+    let rows = |s: &mut EngineSession| base_of(&pages(s, "exportRows", json!({})))["rows"].clone();
+    for i in 0..2 {
+        same(
+            &mut flat,
+            &mut compact,
+            defer(json!({"nodes": [{"id": format!("f{i}"), "kind": "fn", "label": "f"}]})),
+        );
+    }
+    ok(run(&mut compact, json!({"op": "fold"})));
+    assert_eq!(rows(&mut flat), rows(&mut compact));
+    let fast = compact.compact_fast_writes();
+    for i in 2..4 {
+        let patch = defer(
+            json!({"nodes": [{"id": format!("f{i}"), "kind": "fn", "label": "f", "parentId": "f0"}],
+                                 "changeNodes": [{"id": "f1", "label": "after"}]}),
+        );
+        ok(run(&mut flat, patch.clone()));
+        ok(run(&mut compact, patch));
+    }
+    assert_eq!(
+        compact.compact_fast_writes(),
+        fast + 2,
+        "the index is made again for the new base"
+    );
+    assert_eq!(rows(&mut flat), rows(&mut compact));
+}

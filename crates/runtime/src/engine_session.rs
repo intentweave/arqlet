@@ -3927,7 +3927,8 @@ impl EngineSession {
             return None;
         }
         let patch: arqlet_model::GraphPatch = serde_json::from_value(v["patch"].clone()).ok()?;
-        if patch.is_empty() || patch.omitted_only() {
+        // Nothing after the commit may fail: the log must have a number left for it (the plain path words that refusal).
+        if patch.is_empty() || patch.omitted_only() || !self.log.can_push() {
             return None;
         }
         let snapshot = self.snapshot.as_ref()?;
@@ -3948,9 +3949,9 @@ impl EngineSession {
             .as_ref()
             .is_some_and(|i| i.describes(&base))
         {
-            self.compact_index = plan::CompactIndex::build(&base).map(std::sync::Arc::new);
+            self.compact_index = Some(std::sync::Arc::new(plan::CompactIndex::build(&base)));
         }
-        let index = self.compact_index.clone()?;
+        let index = self.compact_index.clone().filter(|i| i.usable())?;
         let view = plan::View {
             base: &base,
             delta: &delta,
@@ -4050,24 +4051,21 @@ impl EngineSession {
         snapshot.omitted_unresolved_edges = omitted;
         snapshot.compact_delta = Some(std::sync::Arc::new(next));
         snapshot.revision = revision;
+        // The view is pending now, so the answer is the head and the pending fields: no scene, and nothing that can fail.
+        let head = Self::summary_head(snapshot);
         self.columns = None;
         self.forget_flat_tables();
-        let with_scene = v["scene"].as_bool() != Some(false);
-        let mut answer = match self.summary(with_scene) {
-            Ok(a) => a,
-            Err(e) => return Some(json!({"ok": false, "error": e})),
-        };
+        let mut answer = self.with_pending(head);
         if left_out > 0 {
             answer["droppedFromView"] = json!(left_out);
         }
         self.compact_fast += 1;
         self.structure_changed(&v["patch"]);
-        match self
+        if let Ok(sequence) = self
             .log
             .push_with(json!({"patch": v["patch"].clone()}), Default::default())
         {
-            Ok(sequence) => answer["sequence"] = json!(sequence),
-            Err(e) => return Some(json!({"ok": false, "error": e})),
+            answer["sequence"] = json!(sequence);
         }
         Some(answer)
     }
@@ -4136,10 +4134,7 @@ impl EngineSession {
                 &empty
             }
         };
-        let mut answer = match self.summary(false) {
-            Ok(a) => a,
-            Err(e) => return Err(e),
-        };
+        let mut answer = self.summary(false)?;
         answer["op"] = json!("fold");
         if delta.is_empty() && delta.rest_is(base) {
             answer["folded"] = json!(false);
@@ -4164,10 +4159,14 @@ impl EngineSession {
             s.revision = revision;
         }
         self.forget_flat_tables();
-        drop(held);
+        // The answer of the new revision; if it cannot be made, the session is as it was.
         answer = match self.summary(false) {
             Ok(a) => a,
-            Err(e) => return Err(e),
+            Err(e) => {
+                self.snapshot.set(held);
+                self.forget_flat_tables();
+                return Err(e);
+            }
         };
         answer["op"] = json!("fold");
         answer["folded"] = json!(true);
@@ -8262,14 +8261,19 @@ impl EngineSession {
         answer
     }
 
-    fn summary(&self, with_scene: bool) -> Result<Value, String> {
-        let s = self.current()?;
-        let mut answer = json!({
+    /// The first fields of every write's answer.
+    fn summary_head(s: &Snapshot) -> Value {
+        json!({
             "ok": true,
             "revision": s.revision,
             "layoutVersion": s.layout_version,
             "collapsedIds": s.collapsed_ids,
-        });
+        })
+    }
+
+    fn summary(&self, with_scene: bool) -> Result<Value, String> {
+        let s = self.current()?;
+        let mut answer = Self::summary_head(s);
         // Provisional (#294): while the layout is pending the drawing is of an earlier revision, so no scene is given as the
         // answer's: a host asks for it (`scene`, `layout`) and gets the layout made.
         if self.pending.is_some() {

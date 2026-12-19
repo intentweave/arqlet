@@ -364,6 +364,13 @@ impl CompactDelta {
             nid += n.id.len() as u64;
             lab += n.label.len() as u64;
         }
+        // A changed label is text of the fold too (the old one only shrinks the arena, so it is counted as new in full).
+        lab += patch
+            .change_nodes
+            .iter()
+            .filter_map(|c| c.label.as_deref())
+            .map(|l| l.len() as u64)
+            .sum::<u64>();
         for e in self.edges.values().chain(patch.edges.iter()) {
             eid += e.id.len() as u64;
         }

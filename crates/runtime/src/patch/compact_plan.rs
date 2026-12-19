@@ -20,6 +20,8 @@ pub(crate) struct CompactIndex {
     base: Weak<CompactWhole>,
     nodes: Vec<u32>,
     edges: Vec<u32>,
+    /// A base too large to count the slots of its tables (a 32-bit build): no table, and none is tried again for this base.
+    too_large: bool,
 }
 
 /// FNV-1a in `u64` (the same on every platform).
@@ -64,12 +66,17 @@ fn find(table: &[u32], id: &str, is: impl Fn(usize, &str) -> bool) -> Option<usi
 }
 
 impl CompactIndex {
-    /// The table of `base`; `None` when the base is too large for the slots of a table to be counted (a 32-bit build).
-    pub(crate) fn build(base: &Arc<CompactWhole>) -> Option<CompactIndex> {
+    /// The table of `base` (`usable` says whether there is one: not for a base too large for the slots of a table to be counted).
+    pub(crate) fn build(base: &Arc<CompactWhole>) -> CompactIndex {
         let lists = base.lists();
         let (n, e) = (lists.node_count(), lists.edge_count());
         if slots(n).max(slots(e)) > (1usize << 31) {
-            return None;
+            return CompactIndex {
+                base: Arc::downgrade(base),
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                too_large: true,
+            };
         }
         let mut nodes = vec![0u32; slots(n)];
         for at in 0..n {
@@ -79,11 +86,16 @@ impl CompactIndex {
         for at in 0..e {
             lists.with_edge_id(at, |id| insert(&mut edges, id, at));
         }
-        Some(CompactIndex {
+        CompactIndex {
             base: Arc::downgrade(base),
             nodes,
             edges,
-        })
+            too_large: false,
+        }
+    }
+
+    pub(crate) fn usable(&self) -> bool {
+        !self.too_large
     }
 
     pub(crate) fn describes(&self, base: &Arc<CompactWhole>) -> bool {
@@ -154,6 +166,14 @@ impl View<'_> {
     }
 }
 
+/// A triangle or a polygon: the shapes with rules of their own (corners, no children).
+fn outlined(shape: arqlet_model::NodeShape) -> bool {
+    matches!(
+        shape,
+        arqlet_model::NodeShape::Triangle | arqlet_model::NodeShape::Polygon
+    )
+}
+
 /// What a planned patch does to the next delta, and what the session records of it.
 pub(crate) struct Edit {
     pub nodes: Vec<Node>,
@@ -186,12 +206,17 @@ pub(crate) fn plan(view: &View<'_>, pending: Option<&Pending>, patch: &GraphPatc
             || view.node_ever(&node.id)
             || node.apex != arqlet_model::Apex::default()
             || node.points.is_some()
+            || outlined(node.shape)
         {
             return None;
         }
+        // A parent that is a triangle or a polygon is the plain path's to word (a new parent is no such shape: it was checked above).
         if let Some(parent) = node.parent_id.as_deref() {
-            if !fresh.contains(parent) && view.node_key(parent).is_none() {
-                return None;
+            if !fresh.contains(parent) {
+                match view.node(parent) {
+                    Some(p) if !outlined(p.shape) => {}
+                    _ => return None,
+                }
             }
         }
         fresh.insert(node.id.as_str());
@@ -242,6 +267,10 @@ pub(crate) fn plan(view: &View<'_>, pending: Option<&Pending>, patch: &GraphPatc
         }
         let key = view.node_key(&change.id)?;
         let mut node = view.delta.node_at(view.base, key)?;
+        // The shape rules (points, no children) are the plain path's: a triangle or polygon, new or old, is not planned here.
+        if outlined(node.shape) || change.shape.is_some_and(outlined) {
+            return None;
+        }
         if let Some(kind) = &change.kind {
             node.kind = kind.clone();
         }
