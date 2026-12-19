@@ -4386,6 +4386,11 @@ impl EngineSession {
                 answer
             });
         }
+        // The graph file of a compact session needs no layout, but its expectations are checked as for any request that would have
+        // made one (`Stale edit revision`).
+        if self.pending.is_some() && needs_layout(v) && self.writes_graph_file_of_compact(v) {
+            self.check_expected(v)?;
+        }
         if self.pending.is_some() && needs_layout(v) && !self.writes_graph_file_of_compact(v) {
             self.check_expected(v)?;
             let undo = self.lay_out_pending()?;

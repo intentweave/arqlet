@@ -571,3 +571,99 @@ fn a_damaged_file_from_the_columns_is_refused() {
         refused(&mut reader, &bad, &format!("flip at {at}"));
     }
 }
+
+/// What the graph file is for graphs the compact base may or may not carry: a compact request and a flat session write the same
+/// file, and it is `encode_graph` of the graph as the import keeps it (without its unresolved edges); where the import is refused
+/// both refuse alike.
+#[test]
+fn the_file_of_a_compact_request_is_the_flat_sessions_file_for_every_shape() {
+    let base = graph(6, 20);
+    let with = |f: &dyn Fn(&mut Value)| {
+        let mut g = base.clone();
+        f(&mut g);
+        g
+    };
+    let prefix = "m\u{e4}\u{1F600}/\u{4e2d}\u{6587}/";
+    let multibyte = json!({
+        "nodes": (0..60).map(|i| {
+            let mut n = json!({"id": format!("{prefix}{i}"), "kind": "k", "label": format!("\u{4e2d} {i}")});
+            if i > 0 { n["parentId"] = json!(format!("{prefix}{}", i / 3)); }
+            n
+        }).collect::<Vec<_>>(),
+        "edges": (0..60).map(|i| json!({"id": format!("{prefix}e{i}"), "kind": "c",
+            "source": format!("{prefix}{i}"), "target": format!("{prefix}{}", (i * 7 + 1) % 60)})).collect::<Vec<_>>(),
+    });
+    let cases: Vec<(&str, Value)> = vec![
+        ("plain", base.clone()),
+        ("multibyte prefixes", multibyte),
+        ("weight 1", with(&|g| g["edges"][2]["weight"] = json!(1))),
+        ("weight 0", with(&|g| g["edges"][2]["weight"] = json!(0))),
+        (
+            "dangling parent",
+            with(&|g| g["nodes"][5]["parentId"] = json!("no such parent")),
+        ),
+        (
+            "unresolved edge",
+            with(&|g| g["edges"][2]["target"] = Value::Null),
+        ),
+        (
+            "ports, bindings, buses, memberships",
+            with(&|g| {
+                let (a, b) = (g["nodes"][1]["id"].clone(), g["nodes"][2]["id"].clone());
+                g["ports"] = json!([{"id": "p.out", "nodeId": a, "side": "right", "offset": 0.5}]);
+                g["edgePorts"] =
+                    json!([{"edgeId": "e0", "sourcePort": "p.out", "targetPort": null}]);
+                g["buses"] = json!([{"id": "bus1", "edges": ["e1", "e2"]}]);
+                g["memberships"] = json!({"dimensions": [{"id": "zone", "groups": [{"id": "z1", "members": [a, b]}]}]});
+            }),
+        ),
+    ];
+    for (name, g) in cases {
+        let (mut compact, mut flat) = (EngineSession::new(), EngineSession::new());
+        let c = compact.run_value(&json_request(&g, 7));
+        let mut open = json_request(&g, 7);
+        open.as_object_mut().unwrap().remove("graphForm");
+        let f = flat.run_value(&open);
+        assert_eq!(f["ok"], c["ok"], "{name}");
+        if f["ok"] != true {
+            assert_eq!(f["error"], c["error"], "{name}");
+            continue;
+        }
+        let (_, from_compact) = exported(&mut compact);
+        let (_, from_flat) = exported(&mut flat);
+        assert_eq!(from_compact, from_flat, "{name}");
+        // The graph as the import keeps it: the edges without a target are left out (`omittedUnresolvedEdges`).
+        let mut kept = g.clone();
+        kept["edges"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|e| !e["target"].is_null());
+        assert_eq!(from_compact.unwrap(), file_of(&kept), "{name}");
+    }
+}
+
+/// The guards of the other requests hold for the file too: an `expectedRevision` or `expectedLayoutVersion` that is not the
+/// session's is stale, as on a flat session, and nothing is written; the right one is served.
+#[test]
+fn a_stale_expectation_is_refused_for_the_file_of_a_compact_session() {
+    let g = graph(6, 20);
+    let (mut compact, mut flat) = (EngineSession::new(), EngineSession::new());
+    assert_eq!(compact.run_value(&json_request(&g, 7))["ok"], true);
+    let mut open = json_request(&g, 7);
+    open.as_object_mut().unwrap().remove("graphForm");
+    assert_eq!(flat.run_value(&open)["ok"], true);
+    for key in ["expectedRevision", "expectedLayoutVersion"] {
+        let request = json!({"op": "export", "format": "binary", "graph": true, key: 99});
+        for (s, form) in [(&mut compact, "compact"), (&mut flat, "flat")] {
+            let (answer, bytes) = s.run_framed(&request.to_string(), &[]);
+            assert!(
+                answer.contains("Stale edit revision"),
+                "{form} {key}: {answer}"
+            );
+            assert!(bytes.is_none(), "{form} {key}");
+        }
+    }
+    let request = json!({"op": "export", "format": "binary", "graph": true, "expectedRevision": 0, "expectedLayoutVersion": 0});
+    let (answer, bytes) = compact.run_framed(&request.to_string(), &[]);
+    assert!(bytes.is_some(), "{answer}");
+}

@@ -2735,6 +2735,64 @@ mod tests {
         .unwrap()
     }
 
+    /// `encode_compact_graph` writes the bytes `encode_graph` writes for the same graph, whatever the rest of the graph holds.
+    #[test]
+    fn the_compact_writer_writes_the_bytes_of_the_typed_writer() {
+        let prefix = "m\u{e4}\u{1F600}/\u{4e2d}\u{6587}/";
+        let multibyte: Vec<serde_json::Value> = (0..40)
+            .map(|i| {
+                let mut n = serde_json::json!({"id": format!("{prefix}{i}"), "kind": "k\u{e9}", "label": format!("\u{4e2d} {i}")});
+                if i > 0 {
+                    n["parentId"] = serde_json::json!(format!("{prefix}{}", i / 2));
+                }
+                n
+            })
+            .collect();
+        let multibyte_edges: Vec<serde_json::Value> = (0..40)
+            .map(|i| serde_json::json!({"id": format!("{prefix}e{i}"), "kind": "c", "source": format!("{prefix}{i}"), "target": format!("{prefix}{}", (i * 7 + 1) % 40)}))
+            .collect();
+        let fixtures = vec![
+            // ports, port bindings, buses, memberships, directions: the rest of the graph (`MEMB`)
+            serde_json::json!({"defaultDirection": "tb", "containerDirections": {"p": "lr"},
+                "nodes": [{"id": "p", "kind": "k", "label": "P"}, {"id": "a", "kind": "k", "label": "A", "parentId": "p"},
+                          {"id": "b", "kind": "k", "label": "B", "parentId": "p"}, {"id": "c", "kind": "k", "label": "C"}],
+                "edges": [{"id": "ab", "kind": "c", "source": "a", "target": "b"}, {"id": "bc1", "kind": "c", "source": "b", "target": "c"},
+                          {"id": "bc2", "kind": "c", "source": "b", "target": "c"}],
+                "ports": [{"id": "a.out", "nodeId": "a", "side": "right", "offset": 0.5}],
+                "edgePorts": [{"edgeId": "ab", "sourcePort": "a.out", "targetPort": null}],
+                "buses": [{"id": "bus1", "edges": ["bc1", "bc2"]}],
+                "memberships": {"dimensions": [{"id": "zone", "label": "Zone", "groups": [{"id": "z1", "members": ["a", "c"]},
+                                {"id": "z2", "parent": "z1", "members": ["b"]}]}]}}),
+            // a dangling parent, an unresolved edge (no target), an edge whose end is no node
+            serde_json::json!({"nodes": [{"id": "a", "kind": "k", "label": "", "parentId": "gone"}, {"id": "b", "kind": "k", "label": "b"}],
+                "edges": [{"id": "open", "kind": "c", "source": "a", "target": null},
+                          {"id": "loose", "kind": "c", "source": "a", "target": "nowhere"},
+                          {"id": "ok", "kind": "c", "source": "a", "target": "b"}]}),
+            // weights 0 and 1, a self-loop, parallel edges
+            serde_json::json!({"nodes": [{"id": "a", "kind": "k", "label": ""}, {"id": "b", "kind": "k", "label": ""}],
+                "edges": [{"id": "z", "kind": "c", "source": "a", "target": "b", "weight": 0},
+                          {"id": "o", "kind": "c", "source": "a", "target": "b", "weight": 1},
+                          {"id": "l", "kind": "c", "source": "b", "target": "b", "weight": 1}, {"id": "n", "kind": "c", "source": "a", "target": "b"}]}),
+            // non-ASCII ids with shared multi-byte prefixes
+            serde_json::json!({"nodes": multibyte, "edges": multibyte_edges}),
+            serde_json::json!({"nodes": [], "edges": []}),
+        ];
+        for (k, fixture) in fixtures.into_iter().enumerate() {
+            let graph: Graph = serde_json::from_value(fixture).unwrap();
+            let lists =
+                crate::compact::CompactGraph::build(&graph.nodes, &graph.edges).expect("compact");
+            // The rest of the graph as the compact base keeps it: everything but the two lists (`shell` drops the ports too).
+            let mut rest = graph.clone();
+            rest.nodes = Vec::new().into();
+            rest.edges = Vec::new().into();
+            let whole = crate::compact::CompactWhole::from_parts(rest, lists);
+            assert!(
+                encode_compact_graph(&whole).unwrap() == encode_graph(&graph).unwrap(),
+                "fixture {k}"
+            );
+        }
+    }
+
     #[test]
     fn a_checkpoint_round_trips_and_is_not_a_graph_or_a_snapshot() {
         let s = snapshot();
