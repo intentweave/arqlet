@@ -1,5 +1,6 @@
 import {isSceneColumns,sceneOfColumns} from './scene-columns.js';
 import {createStyle, glyphOf, orientGlyphs, outlineOf, routeToGlyphs} from './style.js';
+import {hatchPath, sketchHatch, sketchOf, sketchPath, sketchPoints, sketchShape} from './sketch.js';
 let viewerId=0;
 const markerIds=new WeakMap();
 /** Paint a scene. Selection is an event; this module never mutates or computes layout. */
@@ -7,6 +8,7 @@ const markerIds=new WeakMap();
 // kept element by element.
 const signatures=new WeakMap();
 const keptHosts=new WeakSet();
+const fontHosts=new WeakSet();
 const ELEMENT_NS='http://www.w3.org/2000/svg';
 /**
  * Paints a scene into `host`. With `keyed: true` (and a real DOM) the drawing is made aside and then compared with what the host holds:
@@ -48,6 +50,13 @@ export function renderSvg(host,scene,options={}){
 function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,onHover,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH}){
  if(scene.schemaVersion!==1)throw Error('Unsupported scene schema');
  const T=style.theme,HOVER_STROKE=T.hover,looks=style.bind(scene);
+ // Provisional (#1000): the hand-drawn look (sketch.js). A sketched box is one path holding both strokes, a sketched route one
+ // polyline holding both: the same element, id and attributes as the plain drawing, so selection, hover and trace mark it alike.
+ // The font hint is the viewer's only while it sets it: a style without one takes it off again, and leaves a host's own alone.
+ if(style.font){host.setAttribute('font-family',style.font);fontHosts.add(host);}else if(fontHosts.has(host)){host.removeAttribute?.('font-family');fontHosts.delete(host);}
+ const SKETCH_ATTRS={'stroke-linejoin':'round','stroke-linecap':'round'},sketchClass=attrs=>[attrs.class,'lw-sketch'].filter(Boolean).join(' ');
+ const sketched=(sk,kind,geometry,id,attrs)=>{const {line,echo}=sketchShape(kind,geometry,id,sk.roughness);return element('path',{d:sketchPath([line,echo]),...attrs,...SKETCH_ATTRS,class:sketchClass(attrs)});};
+ const hatched=(sk,shape,id,colour)=>sk.hatch?element('path',{d:hatchPath(sketchHatch(shape,id,sk.roughness,sk.hatch)),fill:'none',stroke:colour,'stroke-width':.8,'stroke-opacity':.45,'pointer-events':'none',class:'lw-sketch-hatch'}):null;
  // A corner radius from the style: a number, or 'pill' (half the shorter side).
  const radiusOf=(own,r,fallback)=>own.radius==='pill'?Math.min(r.width,r.height)/2:own.radius??fallback;
  const ns='http://www.w3.org/2000/svg';
@@ -161,8 +170,8 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   // A circle container is a disc inscribed in its square box, like a circle leaf; its controls sit on the disc.
   const round=n.shape==='circle',mx=r.x+r.width/2,my=r.y+r.height/2,rad=Math.min(r.width,r.height)/2,on45=rad*.62,look=looks.node(n);
   const frameStroke=invalid.has(n.id)?T.invalid:look.stroke??T.frameStroke,extra={...(look.strokeWidth!==undefined?{'stroke-width':look.strokeWidth}:{}),...(look.dash?{'stroke-dasharray':look.dash}:{})};
-  const frame=round?element('circle',{cx:mx,cy:my,r:rad,fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})})
-   :element('rect',{...r,rx:radiusOf(look,r,10),fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})});if(stubs.has(n.id)){frame.setAttribute('stroke-dasharray','6 4');frame.setAttribute('opacity','.45');frame.setAttribute('data-stub','true');}if(pinned.has(n.id))frame.setAttribute('data-pinned-id',n.id);{const why=hint(n.id);if(why)frame.append(why);}svg.append(frame);if(n.kind==='entity')svg.append(element('line',{x1:r.x,y1:r.y+34,x2:r.x+r.width,y2:r.y+34,stroke:T.frameStroke,'pointer-events':'none'}));
+  const skF=sketchOf(look),frame=skF?sketched(skF,round?'circle':'rect',round?{cx:mx,cy:my,r:rad}:{rect:r,radius:radiusOf(look,r,10)},n.id,{fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})}):round?element('circle',{cx:mx,cy:my,r:rad,fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})})
+   :element('rect',{...r,rx:radiusOf(look,r,10),fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})});if(stubs.has(n.id)){frame.setAttribute('stroke-dasharray','6 4');frame.setAttribute('opacity','.45');frame.setAttribute('data-stub','true');}if(pinned.has(n.id))frame.setAttribute('data-pinned-id',n.id);{const why=hint(n.id);if(why)frame.append(why);}svg.append(frame);{const h=skF&&hatched(skF,round?{cx:mx,cy:my,r:rad}:r,n.id,frameStroke);if(h)svg.append(h);}if(n.kind==='entity')svg.append(element('line',{x1:r.x,y1:r.y+34,x2:r.x+r.width,y2:r.y+34,stroke:T.frameStroke,'pointer-events':'none'}));
   const size=controlSize(Math.min(24,r.width/4));
   // The inside of the frame, 18 screen pixels wide, is the handle of a container: a press there starts a move, as a press on
   // a leaf does (ADR 0009, section 4). Top-level containers move the same way; their pins are in the view's frame. Hovering
@@ -239,7 +248,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  for(const route of scene.routes){const weight=route.weight??1,isActive=route===active,dim=!!active&&!isActive;
   if(netOf.has(route.id)){if(onSelectRoute){const hit=element('polyline',{points:route.points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:'transparent','stroke-width':10,'pointer-events':'stroke',class:'route-hit','data-route-id':route.id});hit.onclick=()=>onSelectRoute(route.id);if(onHover){hit.onpointerenter=()=>onHover({edgeId:route.id});hit.onpointerleave=()=>onHover(null);}svg.append(hit);}continue;}
   // The engine's points already contain the arcs of a rounded route (crates/scene realize.rs); they are drawn as given.
-  const points=routeToGlyphs(route.points,glyphs.get(route.source),glyphs.get(route.target)).map(p=>`${p.x},${p.y}`).join(' ');
+  const drawn=routeToGlyphs(route.points,glyphs.get(route.source),glyphs.get(route.target)),points=drawn.map(p=>`${p.x},${p.y}`).join(' ');
   // A route that stands for collapsed content (communities) carries its edges in both directions: it grows wider and
   // more opaque with their number (logarithmically, so strong links stand out), and has an arrow at the start too when
   // some run back.
@@ -248,19 +257,20 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   const width=look.width??(aggregated?Math.min(7,1+1.2*Math.log2(total+1)):Math.min(4,1.6+0.4*(weight-1)));
   const opacity=look.opacity??(aggregated?0.3+0.55*Math.min(1,Math.log2(total+1)/6):.75);
   const arrow=look.arrow==='none'?null:markerFor(look.arrow);
-  const line=element('polyline',{'data-route-id':route.id,points,fill:'none',stroke:route.invalid||conflictedRoutes.has(route.id)?T.invalid:isActive?T.activeRoute:look.stroke??T.route,'stroke-width':width+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow?{'marker-end':`url(#${arrow})`,...(back>0?{'marker-start':`url(#${arrow})`}:{})}:{}),'pointer-events':'none'});
+  const skR=sketchOf(look);
+  const line=element('polyline',{'data-route-id':route.id,points:skR?sketchPoints(drawn,route.id,skR.roughness,!!look.dash):points,fill:'none',stroke:route.invalid||conflictedRoutes.has(route.id)?T.invalid:isActive?T.activeRoute:look.stroke??T.route,'stroke-width':width+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow?{'marker-end':`url(#${arrow})`,...(back>0?{'marker-start':`url(#${arrow})`}:{})}:{}),'pointer-events':'none',...(skR?{...SKETCH_ATTRS,class:'lw-sketch'}:{})});
   if(aggregated&&total>1){line.append(element('title',{},`${weight} edge${weight===1?'':'s'} ${route.source} → ${route.target}${back?`, ${back} back`:''}`));const mid=route.points[Math.floor(route.points.length/2)];svg.append(element('text',{x:mid.x+6,y:mid.y-6,fill:T.text,'font-size':12,'pointer-events':'none'},back?`${weight} ⇄ ${back}`:String(weight)));}
   else if(weight>1){line.append(element('title',{},`${weight} bundled edges${route.members?.length?': '+route.members.join(', '):''}`));const mid=route.points[Math.floor(route.points.length/2)];svg.append(element('text',{x:mid.x+6,y:mid.y-6,fill:T.text,'font-size':12,'pointer-events':'none'},String(weight)));}
   svg.append(line);
   if(onSelectRoute){const hit=element('polyline',{points,fill:'none',stroke:'transparent','stroke-width':10,'pointer-events':'stroke',class:'route-hit','data-route-id':route.id});hit.onclick=()=>onSelectRoute(route.id);if(onHover){hit.onpointerenter=()=>onHover({edgeId:route.id});hit.onpointerleave=()=>onHover(null);}svg.append(hit);}
  }
   for(const net of new Set(netOf.values())){
-   const look=looks.edge(byRoute.get(net.edges[0].edge)),width=look.width??1.6,opacity=look.opacity??.75,arrow=look.arrow==='none'?null:markerFor(look.arrow);
+   const look=looks.edge(byRoute.get(net.edges[0].edge)),skN=sketchOf(look),width=look.width??1.6,opacity=look.opacity??.75,arrow=look.arrow==='none'?null:markerFor(look.arrow);
    const ids=new Set(net.edges.map(m=>m.edge)),dim=!!active&&!ids.has(active.id);
    // The branch each edge ends on (the trunk, -1, for an edge that ends where the trunk does) carries the arrow.
    const ends=new Set(net.edges.map(m=>m.branches.length?m.branches[m.branches.length-1]:-1));
    const part=(index,points,edges)=>{if(points.length<2)return;const isActive=!!active&&edges.includes(active.id),bad=edges.some(id=>{const r=byRoute.get(id);return r.invalid||conflictedRoutes.has(id);});
-    const line=element('polyline',{'data-net':net.id,'data-net-part':index<0?'trunk':String(index),'data-route-ids':edges.join(' '),...(edges.length===1?{'data-route-id':edges[0]}:{}),points:points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:bad?T.invalid:isActive?T.activeRoute:look.stroke??T.route,'stroke-width':width+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow&&ends.has(index)?{'marker-end':`url(#${arrow})`}:{}),'pointer-events':'none','stroke-linejoin':'round'});
+    const line=element('polyline',{'data-net':net.id,'data-net-part':index<0?'trunk':String(index),'data-route-ids':edges.join(' '),...(edges.length===1?{'data-route-id':edges[0]}:{}),points:skN?sketchPoints(points,`${net.id}:${index}`,skN.roughness,!!look.dash):points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:bad?T.invalid:isActive?T.activeRoute:look.stroke??T.route,'stroke-width':width+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow&&ends.has(index)?{'marker-end':`url(#${arrow})`}:{}),'pointer-events':'none','stroke-linejoin':'round',...(skN?{'stroke-linecap':'round',class:'lw-sketch'}:{})});
     svg.append(line);};
    part(-1,net.trunk,[...ids]);
    net.branches.forEach((b,i)=>part(i,b.points,b.edges));
@@ -331,13 +341,15 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  const attribute=n.kind==='attribute';
  const glyph=glyphs.get(n.id);
  // Provisional (#771): a triangle or polygon is drawn as its outline, the points the engine puts its ports on.
- const outline=attribute||glyph?null:outlineOf({...n,bounds:r});
- const shape=attribute?element('rect',{...r,rx:4,fill:'transparent',stroke:'transparent'})
+ const outline=attribute||glyph?null:outlineOf({...n,bounds:r}),skL=attribute||glyph?null:sketchOf(own);
+ const shape=skL?sketched(skL,n.shape==='circle'?'circle':outline?'polygon':'rect',n.shape==='circle'?{cx,cy,r:Math.min(r.width,r.height)/2}:outline?{points:outline}:{rect:r,radius:radiusOf(own,r,7)},n.id,look)
+  :attribute?element('rect',{...r,rx:4,fill:'transparent',stroke:'transparent'})
   :glyph?.kind==='pill'?element('rect',{x:glyph.cx-glyph.length/2,y:glyph.cy-glyph.thickness/2,width:glyph.length,height:glyph.thickness,rx:glyph.thickness/2,transform:`rotate(${Math.round(Math.atan2(glyph.ny,glyph.nx)*180/Math.PI*1e6)/1e6} ${glyph.cx} ${glyph.cy})`,...look,'stroke-width':glyph.width})
   :glyph?.kind==='tick'?element('line',{x1:glyph.cx,y1:glyph.cy,x2:glyph.x2,y2:glyph.y2,stroke:look.stroke,'stroke-width':glyph.width,'stroke-linecap':'butt'})
   :glyph?element('circle',{cx:glyph.cx,cy:glyph.cy,r:glyph.r,...look})
   :n.shape==='circle'?element('circle',{cx,cy,r:Math.min(r.width,r.height)/2,...look}):outline?element('polygon',{points:outline.map(p=>`${p.x},${p.y}`).join(' '),...look}):element('rect',{...r,rx:radiusOf(own,r,7),...look});
  g.append(shape);
+ {const h=skL&&!outline&&hatched(skL,n.shape==='circle'?{cx,cy,r:Math.min(r.width,r.height)/2}:r,n.id,look.stroke);if(h)g.append(h);}
  g.onpointerenter=()=>{shape.setAttribute('stroke',HOVER_STROKE);onHover?.({nodeId:n.id});};
  g.onpointerleave=()=>{shape.setAttribute('stroke',attribute?'transparent':look.stroke);onHover?.(null);};if(pinned.has(n.id)){g.setAttribute('data-pinned-id',n.id);if(!onPin){const pin=element('circle',{cx:round?cx+rad*.62:r.x+r.width-10,cy:round?cy-rad*.62:r.y+10,r:4,fill:T.pin,'pointer-events':'none'});pin.append(element('title',{},'Pinned: layout keeps this position'));g.append(pin);}}
  const size=controlSize(Math.min(r.height*.5,r.width/5,24)),toggled=onToggle&&collapsed.has(n.id);
@@ -457,7 +469,7 @@ function markRests(root,scene){
  for(const n of scene.nodes){
   if(n.kind!=='rest')continue;
   const g=root.querySelector(`g[data-node-id="${globalThis.CSS?.escape?globalThis.CSS.escape(n.id):n.id.replace(/"/g,'\\"')}"]`);
-  const shape=g?.querySelector('rect:not(.lw-hit), circle');
+  const shape=g?.querySelector('rect:not(.lw-hit), circle, path.lw-sketch');
   shape?.setAttribute('stroke-dasharray','6 4');
  }
 }

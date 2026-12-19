@@ -328,6 +328,51 @@ pub(crate) fn defer_import_streamed(
     defer_from_state(state, limit)
 }
 
+/// Provisional (#600, ADR 0059): the same import read from a graph file (`kind` 1) into the compact columns, the strings borrowed
+/// from the file's table. `None` for any file or request that the flat path decides (a refusal included): it then runs on the same
+/// bytes and gives its answer. The file's table is the id arena; it is dropped (the caller's bytes stay) once the view is copied out.
+pub(crate) fn defer_import_file(
+    bytes: &[u8],
+    limits: &arqlet_model::binary::DecodeLimits,
+    limit: u64,
+) -> Option<(Snapshot, crate::deferred::Initial, (usize, usize, usize))> {
+    let limit = usize::try_from(limit).ok()?;
+    if limit == 0 || limit > crate::MAX_VIEW_LIMIT {
+        return None;
+    }
+    let mut b = CompactBuilder::new();
+    let ids = arqlet_model::binary::decode_graph_compact(bytes, limits, &mut b)
+        .ok()
+        .flatten()?;
+    if b.repeated_node().is_some() {
+        return None;
+    }
+    parents_are_nodes(b.graph()).ok()?;
+    edge_ids_are_unique(b.graph()).ok()?;
+    let g = b.graph();
+    let (n, m) = (g.node_count(), g.edge_count());
+    if n <= limit {
+        return None;
+    }
+    let id_at = |i: usize| ids.id(i);
+    let selected = select_connected_by(
+        m,
+        |k| {
+            let (s, t) = g.ends(k);
+            (id_at(s as usize), id_at(t.expect("a target") as usize))
+        },
+        (0..n).map(id_at),
+        limit,
+    );
+    let keep = keep_with_ancestors(g, |keep| {
+        for id in &selected {
+            keep[b.position(id, id_at).expect("a selected id is a node")] = true;
+        }
+    })?;
+    drop(selected);
+    finish_view(b, keep, limit, || drop(ids)).ok()
+}
+
 thread_local! {
     static STREAMED_SEALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -747,5 +792,43 @@ mod tests {
             );
             assert_eq!((n.len(), e.len()), counts, "{why}");
         }
+    }
+
+    /// #600: the file reader is the one taken for a graph file of the plain shape, and builds the very columns the text reader builds.
+    #[test]
+    fn a_graph_file_is_read_into_the_columns_the_text_reader_builds() {
+        let text = text(json!({}), 10);
+        let request: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let graph: arqlet_model::Graph = serde_json::from_value(request["graph"].clone()).unwrap();
+        let bytes = arqlet_model::binary::encode_graph(&graph).unwrap();
+        let limits = arqlet_model::binary::DecodeLimits::default();
+        let (from_text, ..) = super::defer_import_streamed(&text).expect("streamed");
+        let (from_file, initial, whole) =
+            super::defer_import_file(&bytes, &limits, 10).expect("read from the file");
+        assert_eq!((initial.limit, whole.1), (10, 30));
+        assert_eq!(
+            from_file.compact_whole.as_ref().unwrap().lists(),
+            from_text.compact_whole.as_ref().unwrap().lists()
+        );
+        // The bound, and a file the flat path decides (cut, or an open end), are left to it.
+        assert!(super::defer_import_file(&bytes, &limits, 30).is_none());
+        assert!(super::defer_import_file(&bytes, &limits, 0).is_none());
+        assert!(super::defer_import_file(&bytes[..bytes.len() - 8], &limits, 10).is_none());
+        let mut open = graph.clone();
+        open.edges = open
+            .edges
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, mut e)| {
+                if i == 2 {
+                    e.target = None;
+                }
+                e
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let bytes = arqlet_model::binary::encode_graph(&open).unwrap();
+        assert!(super::defer_import_file(&bytes, &limits, 10).is_none());
     }
 }
