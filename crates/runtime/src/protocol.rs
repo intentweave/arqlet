@@ -252,6 +252,18 @@ pub enum Request {
         #[serde(flatten)]
         body: Map<String, Value>,
     },
+    /// Provisional (#836): `refreshOverlay` brings the overlay of a session to a newer revision; it needs the session, so the
+    /// stateless operation refuses.
+    RefreshOverlay {
+        #[serde(flatten)]
+        body: Map<String, Value>,
+    },
+    /// Provisional (#836): `overlayPiece` delivers an overlay to a session in pieces; it needs the session, so the stateless
+    /// operation refuses.
+    OverlayPiece {
+        #[serde(flatten)]
+        body: Map<String, Value>,
+    },
     /// Provisional (#448, step 4): `expandScope` grows the scope of a scope session; it needs the session, so the stateless
     /// operation refuses.
     ExpandScope {
@@ -1058,6 +1070,8 @@ impl Request {
             Some("digest") => return Ok(Request::Digest { body: body() }),
             Some("openScope") => return Ok(Request::OpenScope { body: body() }),
             Some("openOverlay") => return Ok(Request::OpenOverlay { body: body() }),
+            Some("refreshOverlay") => return Ok(Request::RefreshOverlay { body: body() }),
+            Some("overlayPiece") => return Ok(Request::OverlayPiece { body: body() }),
             Some("expandScope") => return Ok(Request::ExpandScope { body: body() }),
             Some("refreshScope") => return Ok(Request::RefreshScope { body: body() }),
             Some("evictScope") => return Ok(Request::EvictScope { body: body() }),
@@ -1757,6 +1771,12 @@ fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) ->
         Request::OpenOverlay { body } => Response::Encoded(
             crate::scope::lens_overlay::open_overlay_response(&with_op("openOverlay", body))
                 .to_string(),
+        ),
+        Request::RefreshOverlay { .. } => Response::Encoded(
+            serde_json::json!({"ok": false, "error": "session", "message": "refreshOverlay brings the overlay of a session to a newer revision (openOverlay with open: true); the stateless operation has none"}).to_string(),
+        ),
+        Request::OverlayPiece { .. } => Response::Encoded(
+            serde_json::json!({"ok": false, "error": "session", "message": "overlayPiece delivers an overlay to a session in pieces; the stateless operation has none"}).to_string(),
         ),
         Request::ExpandScope { .. } => Response::Encoded(
             serde_json::json!({"ok": false, "error": "session", "message": "expandScope grows the scope of a scope session (openScope with open: true); the stateless operation has none"}).to_string(),

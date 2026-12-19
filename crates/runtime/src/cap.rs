@@ -232,7 +232,8 @@ pub(crate) fn grows(op: Option<&str>, action: Option<&str>) -> bool {
     match op {
         Some(
             "import" | "load" | "patch" | "change" | "diff" | "payload" | "payloadColumns"
-            | "queryWrite" | "expandScope" | "refreshScope" | "fold",
+            | "queryWrite" | "expandScope" | "refreshScope" | "fold" | "openOverlay"
+            | "overlayPiece" | "refreshOverlay",
         ) => true,
         Some("batch") => matches!(action, Some("write" | "commit" | "properties")),
         // Provisional (#588): a sealed build is an import (the append is held to the build's own budget).
