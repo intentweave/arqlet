@@ -2719,6 +2719,7 @@ fn repair_raw(
         .keys()
         .map(|id| spans.get(id.as_str()).copied())
         .collect();
+    let plain: std::cell::OnceCell<Vec<Outline>> = std::cell::OnceCell::new();
     routes
         .iter()
         .map(|route| {
@@ -2799,16 +2800,32 @@ fn repair_raw(
                     .enumerate()
                     .filter(|(i, _)| !left_out.contains(i))
             };
-            let owned: Vec<Outline> = kept()
-                .map(|(i, (id, r, shape))| {
-                    let end = ends.contains(&i);
-                    match corners_in(&info, id) {
-                        Some(c) if end => Outline::of_corners(*shape, Some(&c), r),
-                        _ => obstacle_with(end, r, *shape, params),
-                    }
+            // The outlines of the boxes that are not ends are the same for every route: built once, lazily (#885: they were
+            // built again for all boxes by each route that hits one, routes times boxes). Only the ends' are built here.
+            let plain = plain.get_or_init(|| {
+                all.iter()
+                    .map(|(_, r, shape)| obstacle_with(false, r, *shape, params))
+                    .collect::<Vec<Outline>>()
+            });
+            let end_outlines: Vec<(usize, Outline)> = ends
+                .iter()
+                .map(|&i| {
+                    let (id, r, shape) = &all[i];
+                    let outline = match corners_in(&info, id) {
+                        Some(c) => Outline::of_corners(*shape, Some(&c), r),
+                        None => obstacle_with(true, r, *shape, params),
+                    };
+                    (i, outline)
                 })
                 .collect();
-            let obstacles: Vec<&Outline> = owned.iter().collect();
+            let obstacles: Vec<&Outline> = kept()
+                .map(|(i, _)| {
+                    end_outlines
+                        .iter()
+                        .find(|(end, _)| *end == i)
+                        .map_or(&plain[i], |(_, outline)| outline)
+                })
+                .collect();
             let own: Vec<bool> = kept().map(|(i, _)| ends.contains(&i)).collect();
             if obstacles.iter().any(|o| hits_outline(route, o)) {
                 grid_route(route, &obstacles, &own, params, counters)
@@ -3066,9 +3083,9 @@ fn grid_route_search(
                 ys.extend([r.y + 6., r.y + r.height - 6.]);
             }
         }
-        xs.sort_by(f64::total_cmp);
+        xs.sort_unstable_by(f64::total_cmp);
         xs.dedup();
-        ys.sort_by(f64::total_cmp);
+        ys.sort_unstable_by(f64::total_cmp);
         ys.dedup();
         (xs, ys)
     };
@@ -3270,7 +3287,7 @@ fn sparse_lines(
             middle
         });
     }
-    lines.sort_by(f64::total_cmp);
+    lines.sort_unstable_by(f64::total_cmp);
     lines.dedup();
     lines
 }

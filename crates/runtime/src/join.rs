@@ -14,7 +14,7 @@
 //! dropped from the lengths of its posting ranges without collecting them (`droppedPairs` then counts postings by field: an entity
 //! found by two fields counts twice), and `maxWork` (references read plus candidates materialised) refuses a join that would pass it.
 use crate::lookup::Lookups;
-use arqlet_model::lookup::{Field, LookupIndex};
+use arqlet_model::lookup::Field;
 use arqlet_model::Snapshot;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -24,7 +24,20 @@ const MAX_ROWS: usize = 1_000_000;
 const DEFAULT_CANDIDATES: usize = 16;
 const MAX_CANDIDATES: usize = 1_000;
 /// The model of one answer row in bytes, besides its texts (the byte cap's measure: portable, not the heap).
-const ROW: u64 = 96;
+const ROW: u64 = 1_400;
+
+/// One row of the answer while it is collected: indices only (the texts are interned once), so a refusal at `maxRows` or the cap
+/// costs these 24 bytes a row and not the JSON of the row. `source` is `NONE` for an unresolved reference.
+struct Found {
+    node: u32,
+    text: u32,
+    source: u32,
+    ordinal: u32,
+    by: u8,
+    ambiguity: u32,
+}
+
+const NONE: u32 = u32::MAX;
 
 /// The default and the most of `maxWork`: references read plus postings materialised (a key over the bound costs one unit).
 const DEFAULT_WORK: usize = 50_000_000;
@@ -141,7 +154,11 @@ pub(crate) fn join(
     let max_candidates = whole(v, "maxCandidatesPerKey", DEFAULT_CANDIDATES, MAX_CANDIDATES)?;
     let max_rows = whole(v, "maxRows", DEFAULT_ROWS, MAX_ROWS)?;
     let max_work = whole(v, "maxWork", DEFAULT_WORK, MAX_WORK)? as u64;
-    crate::rows::readable(snapshot, content, false)?;
+    // Content loaded on demand is not refused as a whole (as rows are): a payload reference to a column that is not loaded is
+    // `missingColumn` below, and the label needs no payload.
+    if let Some(reason) = crate::diff::bounded_reason(snapshot) {
+        return Err(reason);
+    }
     if snapshot.compact_whole.is_some() {
         return Err("the session holds a compact graph form: no join over it".into());
     }
@@ -189,12 +206,27 @@ pub(crate) fn join(
         .collect();
     nodes.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
 
-    let (mut edges, mut unresolved) = (Vec::new(), Vec::new());
+    // A column the session tracks and did not load (`columns`, ADR 0058 D2) is refused by name: not read as "no references".
+    if let (Key::Payload(k), true) = (&key, content.loaded.is_some()) {
+        let missing: Vec<&str> = nodes
+            .iter()
+            .filter(|n| !content.known(true, &n.id, &n.kind, k))
+            .map(|n| n.kind.as_str())
+            .collect();
+        if !missing.is_empty() {
+            let kinds: BTreeSet<&str> = missing.iter().copied().collect();
+            return Ok(json!({"ok": false, "error": "missingColumn", "key": k,
+                "kinds": kinds, "nodes": missing.len()}));
+        }
+    }
+    let mut found: Vec<Found> = Vec::new();
+    let (mut texts, mut text_ids): (Vec<String>, HashMap<String, u32>) =
+        (Vec::new(), HashMap::new());
     let (mut rows, mut bytes) = (0usize, 0u64);
     let (mut refs, mut ambiguous, mut dropped_pairs) = (0u64, 0u64, 0u64);
     let mut dropped_keys: BTreeSet<String> = BTreeSet::new();
     let (mut work, mut memo): (u64, HashMap<String, Memo>) = (0, HashMap::new());
-    for node in nodes {
+    for (node_at, node) in nodes.iter().copied().enumerate() {
         let mut refs_of = Vec::new();
         let props;
         match &key {
@@ -266,13 +298,6 @@ pub(crate) fn join(
                 }
                 Memo::Found(total, matches) => (*total, matches),
             };
-            let matches: Vec<(&str, &LookupIndex, usize, &[Field])> = matches
-                .iter()
-                .map(|(s, o, by)| {
-                    let (name, index) = sources.source(*s);
-                    (name, index, *o, by.as_slice())
-                })
-                .collect();
             // One row each: an edge per candidate, or the unresolved reference.
             let needed = matches.len().max(1);
             let after = bytes + needed as u64 * (ROW + (node.id.len() + text.len()) as u64);
@@ -287,21 +312,56 @@ pub(crate) fn join(
             }
             rows += needed;
             bytes = after;
+            let text_at = match text_ids.get(text) {
+                Some(&t) => t,
+                None => {
+                    texts.push(text.to_string());
+                    text_ids.insert(text.to_string(), texts.len() as u32 - 1);
+                    texts.len() as u32 - 1
+                }
+            };
+            let row = |source: u32, ordinal: u32, by: u8| Found {
+                node: node_at as u32,
+                text: text_at,
+                source,
+                ordinal,
+                by,
+                ambiguity: total as u32,
+            };
             if matches.is_empty() {
-                unresolved.push(json!({"from": node.id, "ref": text}));
+                found.push(row(NONE, 0, 0));
                 continue;
             }
             if matches.len() > 1 {
                 ambiguous += 1;
             }
-            for (source, index, ordinal, fields) in matches {
-                let target = index.entity(ordinal);
-                edges.push(json!({"from": node.id, "ref": text,
-                    "to": {"source": source, "id": target.id, "kind": target.kind},
-                    "by": fields.iter().map(|f| f.name()).collect::<Vec<_>>(),
-                    "ambiguity": total}));
+            for (source, ordinal, fields) in matches.iter() {
+                let mask = fields.iter().fold(0u8, |m, f| {
+                    m | 1 << Field::ALL.iter().position(|a| a == f).unwrap_or(0)
+                });
+                found.push(row(*source as u32, *ordinal as u32, mask));
             }
         }
+    }
+    // The answer is built from the rows once the join is within its limits.
+    let (mut edges, mut unresolved) = (Vec::new(), Vec::new());
+    for r in &found {
+        let (id, text) = (&nodes[r.node as usize].id, &texts[r.text as usize]);
+        if r.source == NONE {
+            unresolved.push(json!({"from": id, "ref": text}));
+            continue;
+        }
+        let (source, index) = sources.source(r.source as usize);
+        let target = index.entity(r.ordinal as usize);
+        let by: Vec<&str> = Field::ALL
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| r.by >> i & 1 == 1)
+            .map(|(_, f)| f.name())
+            .collect();
+        edges.push(json!({"from": id, "ref": text,
+            "to": {"source": source, "id": target.id, "kind": target.kind},
+            "by": by, "ambiguity": r.ambiguity}));
     }
     let mut answer = Map::new();
     answer.insert("ok".into(), json!(true));

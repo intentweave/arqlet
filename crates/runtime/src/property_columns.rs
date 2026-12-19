@@ -560,6 +560,11 @@ impl Side {
         self.row_of(id).is_some_and(|r| self.alive[r])
     }
 
+    /// How many rows have a value under `key`, and the heap the column holds (`None`: no such column).
+    pub fn column_stats(&self, key: &str) -> Option<(usize, usize)> {
+        self.cols.get(key).map(|c| (c.count, c.heap_bytes()))
+    }
+
     pub fn column(&self, key: &str) -> Option<&Column> {
         self.cols.get(key)
     }
