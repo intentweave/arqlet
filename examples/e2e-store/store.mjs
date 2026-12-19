@@ -41,10 +41,17 @@ CREATE TRIGGER relationships_delete AFTER DELETE ON relationships BEGIN UPDATE m
 `;
 
 export class GraphStore {
-  /** @param {string} [path] a file, or `:memory:` (default). */
-  constructor(path = ':memory:') {
-    this.db = new DatabaseSync(path);
-    this.db.exec(SCHEMA);
+  /**
+   * @param {string} [path] a file, or `:memory:` (default).
+   * @param {{timeout?: number}} [options] `timeout`: milliseconds a statement waits for another process's lock (SQLite's busy timeout; 0 refuses at once).
+   * An existing file keeps its tables: the schema is made only when the file has none (several processes open one file).
+   */
+  constructor(path = ':memory:', {timeout = 0} = {}) {
+    this.db = new DatabaseSync(path, {timeout});
+    if (path !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL');
+    this.db.exec('BEGIN IMMEDIATE');
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'meta'").get()) this.db.exec(SCHEMA);
+    this.db.exec('COMMIT');
     this.statements = new Map();
   }
 

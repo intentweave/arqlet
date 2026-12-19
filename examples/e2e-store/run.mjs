@@ -6,6 +6,6 @@ import {spawnSync} from 'node:child_process';
 import {join} from 'node:path';
 
 const here = import.meta.dirname;
-const files = ['adapter.test.mjs', 'continuation.test.mjs', 'scenarios.test.mjs', 'payload.test.mjs', 'writes.test.mjs', 'ingest.test.mjs'].map(f => join(here, f));
+const files = ['adapter.test.mjs', 'continuation.test.mjs', 'scenarios.test.mjs', 'payload.test.mjs', 'writes.test.mjs', 'ingest.test.mjs', 'concurrent.test.mjs'].map(f => join(here, f));
 const result = spawnSync(process.execPath, ['--test', ...files], {stdio: 'inherit'});
 process.exit(result.status ?? 1);
