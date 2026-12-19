@@ -546,32 +546,31 @@ impl CompactGraph {
         &self.edge_kinds
     }
 
-    /// Provisional (ADR 0054, S3): what the columns weigh in a portable model (the same on every platform and for every history of the
-    /// list: lengths and fixed sizes, no capacities and no `size_of`), which is what caps and hold budgets count.
+    /// Provisional (ADR 0054, S3): what the list weighs in a portable model: counts, fixed sizes per element and the lengths of the
+    /// text of the elements as they read (not the bytes of the columns, which depend on how the columns were built and on front
+    /// coding, nor capacities nor `size_of`). The same on every platform, for every history and every route the list was made by,
+    /// which is what caps and hold budgets count. One pass over the ids (O(N)).
     pub fn model_bytes(&self) -> u64 {
-        fn strs(t: &[Box<str>]) -> u64 {
-            t.iter().map(|s| 16 + s.len() as u64).sum()
+        const NODE: u64 = 24;
+        const EDGE: u64 = 16;
+        let n = self.node_parent.len();
+        let mut total = 0u64;
+        for at in 0..n {
+            total += NODE
+                + self.with_node_id(at, |id| id.len() as u64)
+                + (self.label_off[at + 1] - self.label_off[at]) as u64;
         }
-        (self.node_parent.len() * 4
-            + self.node_kind.len()
-            + self.node_shape.len()
-            + self.node_lcp.len() * 2
-            + self.node_pre.len() * 2
-            + self.node_id_off.len() * 4
-            + self.node_id_bytes.len()
-            + self.label_off.len() * 4
-            + self.label_bytes.len()
-            + self.edge_source.len() * 4
-            + self.edge_target.len() * 4
-            + self.edge_kind.len()
-            + self.edge_head.len() * 2
-            + self.edge_id_off.len() * 4
-            + self.edge_id_bytes.len()
-            + self.weights.len() * 8) as u64
-            + strs(&self.node_kinds)
-            + strs(&self.edge_kinds)
-            + strs(&self.heads)
-            + strs(&self.foreign)
+        for at in 0..self.edge_source.len() {
+            let tail = (self.edge_id_off[at + 1] - self.edge_id_off[at]) as u64;
+            let head = match self.edge_head[at] {
+                0 => 0,
+                h => self.heads[h as usize - 1].len() as u64,
+            };
+            total += EDGE + tail + head;
+        }
+        total += 8 * self.weights.len() as u64;
+        let strs = |t: &[Box<str>]| t.iter().map(|s| 16 + s.len() as u64).sum::<u64>();
+        total + strs(&self.node_kinds) + strs(&self.edge_kinds) + strs(&self.foreign)
     }
 
     /// Provisional (ADR 0054, S3): the bytes of the three string arenas (node ids, labels, edge ids); each must stay within `u32`.
@@ -628,6 +627,8 @@ impl CompactGraph {
 pub struct CompactWhole {
     rest: crate::Graph,
     lists: CompactGraph,
+    /// `CompactGraph::model_bytes`, made by the first caller (the base never changes).
+    model: std::sync::OnceLock<u64>,
 }
 
 impl CompactWhole {
@@ -649,16 +650,17 @@ impl CompactWhole {
                 |i| dense.edges().raw(i),
             )?,
         };
-        Ok(CompactWhole {
-            rest: dense.rest().clone(),
-            lists,
-        })
+        Ok(CompactWhole::from_parts(dense.rest().clone(), lists))
     }
 
     /// Provisional (#839): the base of a graph that was read into columns without a typed graph: `rest` is the graph without its
     /// lists (as `from_source` keeps it).
     pub fn from_parts(rest: crate::Graph, lists: CompactGraph) -> CompactWhole {
-        CompactWhole { rest, lists }
+        CompactWhole {
+            rest,
+            lists,
+            model: std::sync::OnceLock::new(),
+        }
     }
 
     /// The plain graph, as `SourceGraph::to_graph` of the source this was made from (O(N)).
@@ -694,7 +696,7 @@ impl CompactWhole {
 
     /// The columns in the portable model (`CompactGraph::model_bytes`).
     pub fn model_bytes(&self) -> u64 {
-        self.lists.model_bytes()
+        *self.model.get_or_init(|| self.lists.model_bytes())
     }
 }
 

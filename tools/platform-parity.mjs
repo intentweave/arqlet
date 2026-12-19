@@ -2207,6 +2207,8 @@ let compactDeltaDiffer = 0;
 // them: neither counts). Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with
 // --node, in the native Node module, and at least three writes must be refused as too large.
 let compactCapDiffer = 0;
+// A hold's name carries the epoch of its process (the count of hold tables made so far), which differs between processes.
+const noEpoch = text => text.replace(/h1\.(\d+\.\d+\.\d+)\.\d+\.(\d+)/g, 'h1.$1.E.$2');
 {
   const base = graph('benchmarks/datasets/cloud-architecture.json');
   const [first, second] = base.nodes;
@@ -2219,6 +2221,7 @@ let compactCapDiffer = 0;
   const many = Array.from({length: 120}, (_, i) => ({id: `cap-${i}`, kind: first.kind, label: `cap ${i}`, parentId: null}));
   const script = [
     open,
+    {op: 'sessionLimit', maxBytes: cap},
     {op: 'sessionLimit'},
     {op: 'holdBudget', count: 3},
     {op: 'exportRows', limit: 2},
@@ -2234,23 +2237,23 @@ let compactCapDiffer = 0;
     {op: 'exportRows', limit: 1000},
   ];
   const handle = wasmText.open();
-  wasmText.session(handle, JSON.stringify({op: 'sessionLimit', maxBytes: cap}));
   const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
   wasmText.close(handle);
-  const lines = [{session: 'open', maxBytes: cap}, ...script.map(request => ({session: 1, request}))];
+  const lines = [{session: 'open'}, ...script.map(request => ({session: 1, request}))];
   const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
     .toString().trim().split('\n').slice(1);
   const viaNode = [];
   if (node) {
-    const session = await node.openSession({maxBytes: cap});
+    const session = await node.openSession();
     for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
     await session.close();
   }
   const refused = wasmAnswers.filter(a => JSON.parse(a).error === 'tooLarge').length;
-  if (refused < 3) { compactCapDiffer++; console.error(`capped compact session: expected at least 3 tooLarge answers, got ${refused}`); }
+  if (refused < 3) { compactCapDiffer++; console.error(`capped compact session: expected at least 3 tooLarge answers, got ${refused}: ${wasmAnswers.map(a => JSON.parse(a).error ?? 'ok').join(', ')}`); }
   script.forEach((request, i) => {
-    if (binary[i] !== wasmAnswers[i]) { compactCapDiffer++; console.error(`capped compact session: native command and WASM differ: ${request.op} #${i}`); }
-    if (node && viaNode[i] !== wasmAnswers[i]) { compactCapDiffer++; console.error(`capped compact session: native Node module and WASM differ: ${request.op} #${i}`); }
+    if (noEpoch(binary[i]) !== noEpoch(wasmAnswers[i])) { compactCapDiffer++; console.error(`capped compact session: native command and WASM differ: ${request.op} #${i}\n  native ${binary[i].slice(0, 300)}\n  wasm   ${wasmAnswers[i].slice(0, 300)}`); }
+    // The Node module's sessions are shared sessions: a hold there is checked against the store's budget, not `holdBudget`.
+    if (node && request.op !== 'hold' && noEpoch(viaNode[i]) !== noEpoch(wasmAnswers[i])) { compactCapDiffer++; console.error(`capped compact session: native Node module and WASM differ: ${request.op} #${i}\n  node ${viaNode[i].slice(0, 300)}\n  wasm ${wasmAnswers[i].slice(0, 300)}`); }
   });
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${compactCapDiffer ? 'DIFFERENT' : 'same     '} capped compact session (${script.length} requests, ${refused} refusals)${digest ? `  ${hash}` : ''}`);
