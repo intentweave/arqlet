@@ -33,6 +33,8 @@ function indexOf(scene) {
       const first = pts[0], last = pts[pts.length - 1];
       const away = p => Math.hypot(Math.max(b.x - p.x, 0, p.x - b.x - b.width), Math.max(b.y - p.y, 0, p.y - b.y - b.height));
       const known = b && pts.length >= 2 && (first.x !== last.x || first.y !== last.y) && away(first) !== away(last);
+      // A tap that carries several edges (#883) lists each with its direction.
+      if (tap.edges?.length) { for (const e of tap.edges) e.toBus ? add(e.id, tap.node, bus.id) : add(e.id, bus.id, tap.node); continue; }
       if (known && away(last) < away(first)) add(tap.edge, tap.node, bus.id);
       else if (known) add(tap.edge, bus.id, tap.node);
       else { add(tap.edge, tap.node, bus.id); add(tap.edge + REVERSE, bus.id, tap.node); }

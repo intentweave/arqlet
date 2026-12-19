@@ -2393,12 +2393,11 @@ impl EngineSession {
         if head.bytes.is_some() {
             let (snapshot, initial, whole) = self.framed.streamed.take()?;
             self.release_structure();
-            return Some(self.hold_streamed_import(
-                snapshot,
-                initial,
-                whole,
-                head.scene.as_ref().and_then(Value::as_bool) != Some(false),
-            ));
+            let with_scene = head.scene.as_ref().and_then(Value::as_bool) != Some(false);
+            return Some(
+                self.hold_streamed_import(snapshot, initial, whole, with_scene)
+                    .unwrap_or_else(|error| json!({"ok": false, "error": error})),
+            );
         }
         // Provisional (#350): `layout: "defer"`, or the session mode without `layout: "now"`, leaves the first layout for later.
         let defer = match head.layout {
@@ -2424,12 +2423,11 @@ impl EngineSession {
             if let Some((snapshot, initial, whole)) =
                 crate::import_stream::defer_import_streamed(input)
             {
-                return Some(self.hold_streamed_import(
-                    snapshot,
-                    initial,
-                    whole,
-                    head.scene.as_ref().and_then(Value::as_bool) != Some(false),
-                ));
+                let with_scene = head.scene.as_ref().and_then(Value::as_bool) != Some(false);
+                return Some(
+                    self.hold_streamed_import(snapshot, initial, whole, with_scene)
+                        .unwrap_or_else(|error| json!({"ok": false, "error": error})),
+                );
             }
         }
         let (request, _) = crate::protocol::Request::from_json_delivered(input).ok()?;
@@ -2471,7 +2469,7 @@ impl EngineSession {
         initial: crate::deferred::Initial,
         whole: (usize, usize, usize),
         with_scene: bool,
-    ) -> Value {
+    ) -> Result<Value, String> {
         let counts = crate::import_counts_of(&snapshot, whole);
         self.snapshot.set(snapshot);
         self.columns = None;
@@ -2491,9 +2489,9 @@ impl EngineSession {
                 self.graph_ids = None;
                 self.chunk_adj = None;
                 self.weight_rest.set(None);
-                answer
+                Ok(answer)
             }
-            Err(error) => json!({"ok": false, "error": error}),
+            Err(error) => Err(error),
         }
     }
 
@@ -3636,6 +3634,33 @@ impl EngineSession {
     }
 
     /// `payload`: applies it and says whether it goes into the change log (a change of the content, or of what is loaded).
+    /// Provisional (#845, ADR 0058 D2): `columns`, see `crate::column_load`. The loads are `payload` writes, each in the change log.
+    fn columns_op(&mut self, v: &Value) -> Result<Value, String> {
+        self.compact_chunks();
+        let request = match crate::column_load::plan(self.current()?, &self.content, v)? {
+            Ok(request) => request,
+            Err(refusal) => return Ok(refusal),
+        };
+        if let Some(request) = request {
+            // One request, applied or not: if the log refuses it, the content is as it was.
+            let saved = self.content.clone();
+            let cascade = self.payload_cascade(&request);
+            let (_, log) = self.payload_apply(&request)?;
+            if log {
+                if let Err(e) = self
+                    .log
+                    .push_with(json!({"payload": payload_part(&request)}), cascade)
+                {
+                    self.content = saved;
+                    return Err(e);
+                }
+            }
+        }
+        Ok(json!({"ok": true, "columns": self.content.column_report(),
+            "memoryBytes": self.content.heap_bytes(), "contentRevision": self.content.revision,
+            "sequence": self.log.sequence}))
+    }
+
     fn payload_apply(&mut self, v: &Value) -> Result<(Value, bool), String> {
         // A payload reads the whole graph by position (#778).
         self.compact_chunks();
@@ -3655,7 +3680,16 @@ impl EngineSession {
         if self.partial.is_some()
             && matches!(
                 op,
-                Some("patch" | "change" | "diff" | "payload" | "queryWrite" | "batch" | "add")
+                Some(
+                    "patch"
+                        | "change"
+                        | "diff"
+                        | "payload"
+                        | "payloadColumns"
+                        | "queryWrite"
+                        | "batch"
+                        | "add"
+                )
             )
         {
             return Some(format!(
@@ -3919,46 +3953,71 @@ impl EngineSession {
                 if crate::guard::stopped() {
                     return Ok(crate::guard::cancelled_answer());
                 }
+                // Provisional (#971): `graphForm: "compact"` on a deferred seal of a structure-only session reads the buffer straight
+                // into the compact columns, with no flat graph (`import_stream`); what it cannot prove equal goes the flat way below.
+                let form = match crate::graph_form::GraphForm::of_request(v)? {
+                    Some(form) => form,
+                    None => crate::graph_form::GraphForm::run_default(),
+                };
                 let mut build = self.build.take().ok_or("No build is open")?;
-                let graph = match build.seal() {
-                    Ok(graph) => graph,
-                    Err(error) => {
+                // A compact session refuses `payload` (it reads the flat whole graph), and the seal applies the buffer's payload
+                // to the session it makes: a build with a payload is sealed in the flat form, whatever `graphForm` asks.
+                let form = if build.payload_preview().is_some() {
+                    crate::graph_form::GraphForm::Flat
+                } else {
+                    form
+                };
+                let streamed = if defer
+                    && form == crate::graph_form::GraphForm::Compact
+                    && self.max_bytes.is_none()
+                    && v.get("options").is_none_or(Value::is_null)
+                {
+                    build.seal_streamed(limit as usize)
+                } else {
+                    None
+                };
+                let (mut answer, nodes, edges) = if let Some((snapshot, initial, whole)) = streamed {
+                    crate::import_stream::note_streamed_seal();
+                    self.release_structure();
+                    // The buffer is in the columns now: an error is the flat path's (it too has consumed the buffer by then).
+                    let answer = self.hold_streamed_import(snapshot, initial, whole, with_scene)?;
+                    (answer, whole.1, whole.2)
+                } else {
+                    let graph = match build.seal() {
+                        Ok(graph) => graph,
+                        Err(error) => {
+                            self.build = Some(build);
+                            return Err(error);
+                        }
+                    };
+                    let (nodes, edges) = (graph.nodes.len(), graph.edges.len());
+                    if self.import_over_cap(&graph).is_some() {
+                        build.unseal(graph);
+                        self.build = Some(build);
+                        return Err("tooLarge".into());
+                    }
+                    if let Err(error) =
+                        crate::check_import_order(&graph, limit as usize, &options, &options)
+                    {
+                        build.unseal(graph);
                         self.build = Some(build);
                         return Err(error);
                     }
+                    if crate::guard::stopped() {
+                        build.unseal(graph);
+                        self.build = Some(build);
+                        return Ok(crate::guard::cancelled_answer());
+                    }
+                    // Past this point `import` consumes the graph; what it can still refuse is a layout that fails (not a request).
+                    let request = Request::Import {
+                        graph: Box::new(graph),
+                        limit,
+                        options: v.get("options").cloned(),
+                    };
+                    self.release_structure();
+                    let answer = self.import_request(request, defer, None, with_scene, form)?;
+                    (answer, nodes, edges)
                 };
-                let (nodes, edges) = (graph.nodes.len(), graph.edges.len());
-                if self.import_over_cap(&graph).is_some() {
-                    build.unseal(graph);
-                    self.build = Some(build);
-                    return Err("tooLarge".into());
-                }
-                if let Err(error) =
-                    crate::check_import_order(&graph, limit as usize, &options, &options)
-                {
-                    build.unseal(graph);
-                    self.build = Some(build);
-                    return Err(error);
-                }
-                if crate::guard::stopped() {
-                    build.unseal(graph);
-                    self.build = Some(build);
-                    return Ok(crate::guard::cancelled_answer());
-                }
-                // Past this point `import` consumes the graph; what it can still refuse is a layout that fails (not a request).
-                let request = Request::Import {
-                    graph: Box::new(graph),
-                    limit,
-                    options: v.get("options").cloned(),
-                };
-                self.release_structure();
-                let mut answer = self.import_request(
-                    request,
-                    defer,
-                    None,
-                    with_scene,
-                    crate::graph_form::GraphForm::run_default(),
-                )?;
                 if let Some(payload) = build.payload() {
                     let request = json!({"op": "payload", "set": payload});
                     let (_, log) = self.payload_apply(&request)?;
@@ -4447,6 +4506,8 @@ impl EngineSession {
                     self.model_total(),
                 )
             }
+            // Provisional (#845, ADR 0058 D2): payload columns per kind for a session that holds structure only.
+            Some("payloadColumns") => self.columns_op(v),
             Some("openIndex") => {
                 let name = v["source"]
                     .as_str()

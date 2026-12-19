@@ -252,52 +252,6 @@ impl CompactBuilder {
         Ok(())
     }
 
-    /// Provisional (#839, #600): whether the nodes pushed are what `validate` accepts, once `finish_nodes` has run: no id repeats,
-    /// every parent is a node, and no walk to the top comes back to where it began. The reason, when not.
-    pub fn nodes_are_valid(&self) -> Result<(), &'static str> {
-        if self.repeated.is_some() {
-            return Err("a repeated node id");
-        }
-        let g = &self.g;
-        let n = g.node_count();
-        let mut good = vec![false; n];
-        let mut walked = vec![usize::MAX; n];
-        let mut chain: Vec<usize> = Vec::new();
-        for start in 0..n {
-            chain.clear();
-            chain.push(start);
-            walked[start] = start;
-            let mut parent = g.parent_of(start);
-            while let Some(p) = parent {
-                if p >= FOREIGN {
-                    return Err("a parent that is no node");
-                }
-                let at = p as usize;
-                if good[at] {
-                    break;
-                }
-                if walked[at] == start {
-                    return Err("a containment cycle");
-                }
-                walked[at] = start;
-                chain.push(at);
-                parent = g.parent_of(at);
-            }
-            for &at in &chain {
-                good[at] = true;
-            }
-        }
-        Ok(())
-    }
-
-    /// Provisional (#839, #600): whether the ids of the edges pushed are unique, as `validate` checks them.
-    pub fn edge_ids_are_unique(&self) -> bool {
-        let g = &self.g;
-        crate::ids::Table::first(g.edge_count(), |i| g.with_edge_id(i, |id| id.to_string()))
-            .1
-            .is_none()
-    }
-
     /// The position of the node with this id (the first when an id repeats), once `finish_nodes` has run.
     pub fn position<'a>(&self, id: &str, id_at: impl Fn(usize) -> &'a str) -> Option<usize> {
         self.table.as_ref()?.get(id, id_at)

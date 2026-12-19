@@ -12,6 +12,7 @@
 //! unique ids; and a bound below the node count that the selection does not fill with ancestors.
 
 use crate::{prepare_import_timed, select_connected_by, Bounds, PreparedImport};
+use arqlet_model::chunked::{ChunkedVec, EDGE_CHUNK, NODE_CHUNK};
 use arqlet_model::compact::{CompactBuilder, CompactGraph, CompactWhole};
 use arqlet_model::{Edge, Graph, LayoutOptions, Node, NodeShape, Snapshot};
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -53,6 +54,76 @@ struct State {
     limit: Option<u64>,
 }
 
+/// A node the columns carry and the flat path does not decide on: an id, no apex or points, a plain shape.
+fn plain_node(n: &Node) -> bool {
+    !n.id.is_empty()
+        && n.apex == arqlet_model::Apex::default()
+        && n.points.is_none()
+        && !matches!(n.shape, NodeShape::Triangle | NodeShape::Polygon)
+}
+
+/// As `validate`: every parent is a node, and no walk to the top comes back to where it began.
+fn parents_are_nodes(g: &CompactGraph) -> Result<(), &'static str> {
+    let n = g.node_count();
+    let mut good = vec![false; n];
+    let mut walked = vec![usize::MAX; n];
+    let mut chain: Vec<usize> = Vec::new();
+    for start in 0..n {
+        chain.clear();
+        chain.push(start);
+        walked[start] = start;
+        let mut parent = g.parent_of(start);
+        while let Some(p) = parent {
+            if p >= arqlet_model::FOREIGN_REF {
+                return Err("a parent that is no node");
+            }
+            let at = p as usize;
+            if good[at] {
+                break;
+            }
+            if walked[at] == start {
+                return Err("a containment cycle");
+            }
+            walked[at] = start;
+            chain.push(at);
+            parent = g.parent_of(at);
+        }
+        for &at in &chain {
+            good[at] = true;
+        }
+    }
+    Ok(())
+}
+
+/// The next edge, as the flat path reads it: a target, a weight other than 0, ends that are nodes.
+fn push_plain_edge<'a>(
+    b: &mut CompactBuilder,
+    e: &Edge,
+    id_at: impl Fn(usize) -> &'a str,
+) -> Result<(), &'static str> {
+    if e.target.is_none() || e.weight == Some(0) {
+        return Err("an edge the flat path decides on");
+    }
+    let at = b.graph().edge_count();
+    b.push_edge(e, id_at).map_err(|_| "not compact")?;
+    let (s, t) = b.graph().ends(at);
+    let foreign = arqlet_model::FOREIGN_REF;
+    if s >= foreign || t.is_none_or(|t| t >= foreign) {
+        return Err("an end that is no node");
+    }
+    Ok(())
+}
+
+/// The ids of the edges, as `validate` checks them: a table over the decoded ids finds the first one that repeats.
+fn edge_ids_are_unique(g: &CompactGraph) -> Result<(), &'static str> {
+    let (_, repeated) =
+        arqlet_model::ids::Table::first(g.edge_count(), |i| g.with_edge_id(i, |id| id.to_string()));
+    if repeated.is_some() {
+        return Err("a repeated edge id");
+    }
+    Ok(())
+}
+
 fn refuse<E: de::Error>(why: &str) -> E {
     E::custom(why)
 }
@@ -62,12 +133,8 @@ impl State {
         self.b.get_or_insert_with(CompactBuilder::new)
     }
 
-    fn node<E: de::Error>(&mut self, n: Node) -> Result<(), E> {
-        if n.id.is_empty()
-            || n.apex != arqlet_model::Apex::default()
-            || n.points.is_some()
-            || matches!(n.shape, NodeShape::Triangle | NodeShape::Polygon)
-        {
+    fn node<E: de::Error>(&mut self, n: &Node) -> Result<(), E> {
+        if !plain_node(n) {
             return Err(refuse("a node the flat path decides on"));
         }
         let ok = self.ids.push(&n.id).is_some()
@@ -90,33 +157,23 @@ impl State {
         let b = self.b.get_or_insert_with(CompactBuilder::new);
         b.finish_nodes(|i| ids.get(i), |i| has[i].then(|| parents.get(i)))
             .map_err(|_| refuse("not compact"))?;
-        b.nodes_are_valid().map_err(refuse)?;
+        if b.repeated_node().is_some() {
+            return Err(refuse("a repeated node id"));
+        }
+        parents_are_nodes(b.graph()).map_err(refuse)?;
         self.nodes_done = true;
         Ok(())
     }
 
-    fn edge<E: de::Error>(&mut self, e: Edge) -> Result<(), E> {
-        if e.target.is_none() || e.weight == Some(0) {
-            return Err(refuse("an edge the flat path decides on"));
-        }
+    fn edge<E: de::Error>(&mut self, e: &Edge) -> Result<(), E> {
         let ids = &self.ids;
         let b = self.b.as_mut().expect("the nodes came first");
-        let at = b.graph().edge_count();
-        b.push_edge(&e, |i| ids.get(i))
-            .map_err(|_| refuse("not compact"))?;
-        let (s, t) = b.graph().ends(at);
-        let foreign = arqlet_model::FOREIGN_REF;
-        if s >= foreign || t.is_none_or(|t| t >= foreign) {
-            return Err(refuse("an end that is no node"));
-        }
-        Ok(())
+        push_plain_edge(b, e, |i| ids.get(i)).map_err(refuse)
     }
 
     fn end_edges<E: de::Error>(&mut self) -> Result<(), E> {
-        let b = self.b.as_ref().expect("the nodes came first");
-        if !b.edge_ids_are_unique() {
-            return Err(refuse("a repeated edge id"));
-        }
+        edge_ids_are_unique(self.b.as_ref().expect("the nodes came first").graph())
+            .map_err(refuse)?;
         self.edges_done = true;
         Ok(())
     }
@@ -138,7 +195,7 @@ impl<'de> DeserializeSeed<'de> for Nodes<'_> {
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
                 while let Some(n) = seq.next_element::<Node>()? {
-                    self.0.node(n)?;
+                    self.0.node(&n)?;
                 }
                 self.0.end_nodes()
             }
@@ -158,7 +215,7 @@ impl<'de> DeserializeSeed<'de> for Edges<'_> {
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
                 while let Some(e) = seq.next_element::<Edge>()? {
-                    self.0.edge(e)?;
+                    self.0.edge(&e)?;
                 }
                 self.0.end_edges()
             }
@@ -268,60 +325,36 @@ pub(crate) fn defer_import_streamed(
         return None;
     }
     let limit = usize::try_from(state.limit?).ok()?;
-    let b = state.b.take()?;
-    let ids = std::mem::take(&mut state.ids);
-    let selected = select_view(&b, |i| ids.get(i), limit)?;
-    // The ids are dropped before the view is prepared, as the typed path's graph would be.
-    drop(ids);
-    drop(state);
-    finish_view(b, selected, limit)
+    defer_from_state(state, limit)
 }
 
 /// Provisional (#600, ADR 0059): the same import read from a graph file (`kind` 1) into the compact columns, the strings borrowed
 /// from the file's table. `None` for any file or request that the flat path decides (a refusal included): it then runs on the same
-/// bytes and gives its answer. The file's table is the id arena; it is dropped (the caller's bytes stay) before the view is prepared.
+/// bytes and gives its answer. The file's table is the id arena; it is dropped (the caller's bytes stay) once the view is copied out.
 pub(crate) fn defer_import_file(
     bytes: &[u8],
     limits: &arqlet_model::binary::DecodeLimits,
     limit: u64,
 ) -> Option<(Snapshot, crate::deferred::Initial, (usize, usize, usize))> {
     let limit = usize::try_from(limit).ok()?;
+    if limit == 0 || limit > crate::MAX_VIEW_LIMIT {
+        return None;
+    }
     let mut b = CompactBuilder::new();
     let ids = arqlet_model::binary::decode_graph_compact(bytes, limits, &mut b)
         .ok()
         .flatten()?;
-    b.nodes_are_valid().ok()?;
-    if !b.edge_ids_are_unique() {
+    if b.repeated_node().is_some() {
         return None;
     }
-    let selected = select_view(&b, |i| ids.id(i), limit)?;
-    drop(ids);
-    finish_view(b, selected, limit)
-}
-
-/// What `select_view` found: the typed view, and the counts of the whole graph (roots, nodes, edges).
-struct Selected {
-    view: Graph,
-    whole: (usize, usize, usize),
-}
-
-/// The bound, the selection and its ancestors, and the typed view of them; `None` where the flat path decides (a bound that is 0,
-/// above the view limit or not below the node count, a selection that fills the graph).
-fn select_view<'a>(
-    b: &CompactBuilder,
-    id_at: impl Fn(usize) -> &'a str + Copy,
-    limit: usize,
-) -> Option<Selected> {
-    if limit == 0 || limit > crate::MAX_VIEW_LIMIT {
-        return None;
-    }
+    parents_are_nodes(b.graph()).ok()?;
+    edge_ids_are_unique(b.graph()).ok()?;
     let g = b.graph();
     let (n, m) = (g.node_count(), g.edge_count());
-    // Roots, nodes and edges (every edge has a target) of the whole graph, for the counts of the answer.
-    let whole = ((0..n).filter(|&i| g.parent_of(i).is_none()).count(), n, m);
     if n <= limit {
         return None;
     }
+    let id_at = |i: usize| ids.id(i);
     let selected = select_connected_by(
         m,
         |k| {
@@ -331,11 +364,199 @@ fn select_view<'a>(
         (0..n).map(id_at),
         limit,
     );
-    // The selection and its ancestors, on positions as `prepare_selection` does.
-    let mut keep = vec![false; n];
-    for id in &selected {
-        keep[b.position(id, id_at).expect("a selected id is a node")] = true;
+    let keep = keep_with_ancestors(g, |keep| {
+        for id in &selected {
+            keep[b.position(id, id_at).expect("a selected id is a node")] = true;
+        }
+    })?;
+    drop(selected);
+    finish_view(b, keep, limit, || drop(ids)).ok()
+}
+
+thread_local! {
+    static STREAMED_SEALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Provisional, for tests (#971): how many seals of this thread were read into the compact columns without the flat graph, and back
+/// to 0 (an answer alone cannot tell the streamed seal from the flat one: they are byte-identical).
+pub(crate) fn take_streamed_seals() -> usize {
+    STREAMED_SEALS.with(|c| c.replace(0))
+}
+
+pub(crate) fn note_streamed_seal() {
+    STREAMED_SEALS.with(|c| c.set(c.get() + 1));
+}
+
+/// Provisional (#971): the seal of a chunked build, read into the compact columns from the buffer's chunks, in the order of the ids
+/// (bytes, a stable sort, as `seal` sorts), without the flat graph `seal` hands `import`. The same proof as for a text: `None` for
+/// anything the flat path decides (the faults `validate` finds, an open end, a weight of 0, a shape or an apex the columns do not
+/// carry, a selection that fills the graph, a limit that is 0 or as large as the graph), and the buffer is then as it was, for `seal`
+/// to run the flat path on it. Nothing is copied beside the columns: the ids are read from the buffer, and the selection runs on
+/// positions (their order is the order of the ids). The buffer is let go of as soon as the columns hold it, before the selection's own
+/// working set and the view; if a check fails after that, the buffer is made again from the columns.
+pub(crate) fn defer_seal_streamed(
+    nodes: &mut ChunkedVec<Node, NODE_CHUNK>,
+    edges: &mut ChunkedVec<Edge, EDGE_CHUNK>,
+    limit: usize,
+) -> Option<(Snapshot, crate::deferred::Initial, (usize, usize, usize))> {
+    let n = nodes.len();
+    if limit == 0 || limit > crate::MAX_VIEW_LIMIT || n <= limit {
+        return None;
     }
+    let mut b = CompactBuilder::new();
+    let mut ids = Arena::default();
+    {
+        let node_order = sorted_by(n, |i| nodes[i].id.as_bytes())?;
+        for &at in &node_order {
+            let node = &nodes[at as usize];
+            if !plain_node(node) {
+                return None;
+            }
+            b.push_node(&node.kind, node.shape, &node.label).ok()?;
+            ids.push(&node.id)?;
+        }
+        let id_at = |i: usize| nodes[node_order[i] as usize].id.as_str();
+        b.finish_nodes(id_at, |i| {
+            nodes[node_order[i] as usize].parent_id.as_deref()
+        })
+        .ok()?;
+        if b.repeated_node().is_some() {
+            return None;
+        }
+        parents_are_nodes(b.graph()).ok()?;
+    }
+    // An end that is no node, an edge with no target or a weight of 0 is the flat path's to decide. It is found here, while the node
+    // chunks are alive: after they are let go, the way back makes them again from the columns (a transient peak above the flat
+    // seal's), and exports often have unresolved edges. The ids in the arena are in byte order, so a binary search finds an end.
+    let known = |id: &str| {
+        let (mut lo, mut hi) = (0, n);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            match ids.get(mid).as_bytes().cmp(id.as_bytes()) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Equal => return true,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        false
+    };
+    for k in 0..edges.len() {
+        let e = &edges[k];
+        if e.weight == Some(0) || !known(&e.source) || !e.target.as_deref().is_some_and(known) {
+            return None;
+        }
+    }
+    let edge_order = sorted_by(edges.len(), |i| edges[i].id.as_bytes())?;
+    // The nodes are in the columns and their ids in one arena (the edges need them to find their ends): the node chunks go now, so
+    // that they are not alive beside the edges' columns. An edge that fails from here makes them again from the columns.
+    *nodes = ChunkedVec::new();
+    for &at in &edge_order {
+        if push_plain_edge(&mut b, &edges[at as usize], |i| ids.get(i)).is_err() {
+            b.graph()
+                .to_nodes()
+                .into_iter()
+                .for_each(|x| nodes.push(tight_node(x)));
+            return None;
+        }
+    }
+    drop(edge_order);
+    drop(ids);
+    // The columns hold the buffer: it goes before the checks that read only the columns and before the selection's working set. A
+    // check that fails from here makes the buffer again from the columns (the flat seal sorts it and says what is wrong).
+    *nodes = ChunkedVec::new();
+    *edges = ChunkedVec::new();
+    let restore = |lists: CompactGraph,
+                   nodes: &mut ChunkedVec<Node, NODE_CHUNK>,
+                   edges: &mut ChunkedVec<Edge, EDGE_CHUNK>| {
+        lists
+            .to_nodes()
+            .into_iter()
+            .for_each(|x| nodes.push(tight_node(x)));
+        lists
+            .to_edges()
+            .into_iter()
+            .for_each(|x| edges.push(tight_edge(x)));
+    };
+    if edge_ids_are_unique(b.graph()).is_err() {
+        restore(b.finish(), nodes, edges);
+        return None;
+    }
+    let g = b.graph();
+    let selected = crate::select_ranked(
+        g.edge_count(),
+        |k| {
+            let (s, t) = g.ends(k);
+            (s, t.expect("a target"))
+        },
+        0..n as u32,
+        limit,
+    );
+    let Some(keep) = keep_with_ancestors(g, |keep| {
+        for &p in &selected {
+            keep[p as usize] = true;
+        }
+    }) else {
+        drop(selected);
+        restore(b.finish(), nodes, edges);
+        return None;
+    };
+    drop(selected);
+    match finish_view(b, keep, limit, || {}) {
+        Ok(done) => Some(done),
+        Err(lists) => {
+            restore(lists, nodes, edges);
+            None
+        }
+    }
+}
+
+/// The positions `0..n` in the byte order of `key` (a stable sort).
+fn sorted_by<'a>(n: usize, key: impl Fn(usize) -> &'a [u8]) -> Option<Vec<u32>> {
+    let mut order: Vec<u32> = (0..u32::try_from(n).ok()?).collect();
+    order.sort_by(|&a, &b| key(a as usize).cmp(key(b as usize)));
+    Some(order)
+}
+
+/// The text's tail: the selection on the ids the request named, then `finish_view`.
+fn defer_from_state(
+    mut state: State,
+    limit: usize,
+) -> Option<(Snapshot, crate::deferred::Initial, (usize, usize, usize))> {
+    if limit == 0 || limit > crate::MAX_VIEW_LIMIT {
+        return None;
+    }
+    let b = state.b.take()?;
+    let g = b.graph();
+    let (n, m) = (g.node_count(), g.edge_count());
+    if n <= limit {
+        return None;
+    }
+    let ids = &state.ids;
+    let id_at = |i: usize| ids.get(i);
+    let selected = select_connected_by(
+        m,
+        |k| {
+            let (s, t) = g.ends(k);
+            (id_at(s as usize), id_at(t.expect("a target") as usize))
+        },
+        (0..n).map(id_at),
+        limit,
+    );
+    let keep = keep_with_ancestors(g, |keep| {
+        for id in &selected {
+            keep[b.position(id, id_at).expect("a selected id is a node")] = true;
+        }
+    })?;
+    drop(selected);
+    finish_view(b, keep, limit, || drop(state)).ok()
+}
+
+/// The selection and its ancestors, on positions as `prepare_selection` does; `None` for a selection that fills the graph (the flat
+/// path's unbounded import, which stays flat).
+fn keep_with_ancestors(g: &CompactGraph, mark: impl FnOnce(&mut [bool])) -> Option<Vec<bool>> {
+    let n = g.node_count();
+    let mut keep = vec![false; n];
+    mark(&mut keep);
     for start in 0..n {
         if !keep[start] {
             continue;
@@ -348,11 +569,23 @@ fn select_view<'a>(
             at = g.parent_of(p as usize);
         }
     }
-    // A selection that fills the graph is the flat path's unbounded import, which stays flat.
-    if keep.iter().all(|&k| k) {
-        return None;
-    }
-    let rest: Graph = serde_json::from_str(r#"{"nodes":[],"edges":[]}"#).ok()?;
+    (!keep.iter().all(|&k| k)).then_some(keep)
+}
+
+/// The placeholder snapshot and the pending first layout from the columns and the positions kept; `release` runs once the view has
+/// been copied out of the columns (what the caller held to read ids can go). `Err` gives the columns back, for a caller that has
+/// let go of what they were made from.
+fn finish_view(
+    b: CompactBuilder,
+    keep: Vec<bool>,
+    limit: usize,
+    release: impl FnOnce(),
+) -> Result<(Snapshot, crate::deferred::Initial, (usize, usize, usize)), CompactGraph> {
+    let g = b.graph();
+    let (n, m) = (g.node_count(), g.edge_count());
+    // Roots, nodes and edges (every edge has a target) of the whole graph, for the counts of the answer.
+    let whole = ((0..n).filter(|&i| g.parent_of(i).is_none()).count(), n, m);
+    let rest: Graph = serde_json::from_str(r#"{"nodes":[],"edges":[]}"#).expect("an empty graph");
     let mut view = rest.shell();
     view.nodes = (0..n)
         .filter(|&i| keep[i])
@@ -367,31 +600,24 @@ fn select_view<'a>(
         .collect::<Vec<_>>()
         .into();
     view.shrink_to_fit();
-    Some(Selected { view, whole })
-}
-
-fn finish_view(
-    b: CompactBuilder,
-    selected: Selected,
-    limit: usize,
-) -> Option<(Snapshot, crate::deferred::Initial, (usize, usize, usize))> {
-    let Selected { view, whole } = selected;
-    let n = whole.1;
-    let rest: Graph = serde_json::from_str(r#"{"nodes":[],"edges":[]}"#).ok()?;
+    drop(keep);
     let lists: CompactGraph = b.finish();
+    release();
     // The view is prepared as an import of its own, which keeps all of it (its node count is the limit); the bound it came from
     // is what a bounded import records.
     let options = LayoutOptions::default();
     let in_view = view.nodes.len();
-    let mut prepared = prepare_import_timed(view, in_view, &options).ok()?;
+    let Ok(mut prepared) = prepare_import_timed(view, in_view, &options) else {
+        return Err(lists);
+    };
     let PreparedImport::Plain {
         bounded, omitted, ..
     } = &mut prepared
     else {
-        return None;
+        return Err(lists);
     };
     if bounded.is_some() || *omitted != 0 {
-        return None;
+        return Err(lists);
     }
     *bounded = Some(Bounds {
         whole: n,
@@ -402,7 +628,7 @@ fn finish_view(
     let laid_out = prepared.take_laid_out();
     let mut snapshot = prepared.placeholder(laid_out);
     snapshot.compact_whole = Some(std::sync::Arc::new(CompactWhole::from_parts(rest, lists)));
-    Some((
+    Ok((
         snapshot,
         crate::deferred::Initial { prepared, limit },
         whole,
@@ -505,6 +731,66 @@ mod tests {
             (json!({"extra": 1}), 10),
         ] {
             assert!(defer_import_streamed(&text(extra, limit)).is_none());
+        }
+    }
+
+    /// The seal of a chunked build takes the streaming path for the plain buffer (the integration tests cannot tell the paths apart by
+    /// their answers) and leaves what it cannot prove equal to the flat path, the buffer untouched.
+    #[test]
+    fn the_seal_is_streamed_for_a_plain_buffer_and_left_to_the_flat_path_otherwise() {
+        use super::defer_seal_streamed;
+        use arqlet_model::chunked::ChunkedVec;
+        use arqlet_model::{Edge, Node};
+        let rows = |input: String| {
+            let v: serde_json::Value = serde_json::from_str(&input).unwrap();
+            let g = &v["graph"];
+            let nodes: Vec<Node> = serde_json::from_value(g["nodes"].clone()).unwrap();
+            let edges: Vec<Edge> = serde_json::from_value(g["edges"].clone()).unwrap();
+            (nodes, edges)
+        };
+        let (mut nodes, edges) = rows(text(json!({}), 10));
+        // The buffer is in no order of the ids.
+        nodes.reverse();
+        let list =
+            |n: Vec<Node>| ChunkedVec::<Node, { arqlet_model::chunked::NODE_CHUNK }>::from_vec(n);
+        let elist =
+            |e: Vec<Edge>| ChunkedVec::<Edge, { arqlet_model::chunked::EDGE_CHUNK }>::from_vec(e);
+        let (mut n, mut e) = (list(nodes.clone()), elist(edges.clone()));
+        let (snapshot, _, whole) = defer_seal_streamed(&mut n, &mut e, 10).expect("streamed");
+        assert!(snapshot.compact_whole.is_some() && snapshot.full_graph.is_none());
+        assert_eq!((whole.1, whole.2), (30, 30));
+        assert_eq!(
+            (n.len(), e.len()),
+            (0, 0),
+            "the columns hold the buffer now"
+        );
+        // What it cannot prove equal leaves the buffer with all it held (in the order of the ids when the columns had it).
+        let mut twice = nodes.clone();
+        twice[3].id = twice[4].id.clone();
+        let mut open = edges.clone();
+        open[2].target = None;
+        let mut same_edge = edges.clone();
+        same_edge[3].id = same_edge[4].id.clone();
+        let cases = [
+            (
+                nodes.clone(),
+                edges.clone(),
+                30,
+                "a bound that fills the graph",
+            ),
+            (nodes.clone(), edges.clone(), 0, "a bound of 0"),
+            (twice, edges.clone(), 10, "a repeated id"),
+            (nodes.clone(), open, 10, "an open end"),
+            (nodes.clone(), same_edge, 10, "a repeated edge id"),
+        ];
+        for (nodes, edges, limit, why) in cases {
+            let (mut n, mut e) = (list(nodes), elist(edges));
+            let counts = (n.len(), e.len());
+            assert!(
+                defer_seal_streamed(&mut n, &mut e, limit).is_none(),
+                "{why}"
+            );
+            assert_eq!((n.len(), e.len()), counts, "{why}");
         }
     }
 

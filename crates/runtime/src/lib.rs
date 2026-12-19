@@ -12,6 +12,7 @@ pub mod cap;
 pub use arqlet_model::clock;
 pub mod change_marks;
 pub mod changes;
+pub(crate) mod column_load;
 pub mod columns;
 pub mod components;
 pub mod containers;
@@ -1081,6 +1082,14 @@ pub fn take_prepared_candidates() -> usize {
     PREPARED.with(|p| p.replace(0))
 }
 
+/// Provisional, for tests (#971): how many seals of a chunked build on this thread were read into the compact columns without the
+/// flat graph (`import_stream::defer_seal_streamed`), and back to 0. The answers of the two ways are byte-identical, so only this
+/// shows which one ran.
+#[doc(hidden)]
+pub fn take_streamed_seals() -> usize {
+    import_stream::take_streamed_seals()
+}
+
 /// Provisional, for tests (#460): the search over thresholds prepares every candidate and compares after preparing (the
 /// reference the faster search is tested against) while set, for this thread.
 #[doc(hidden)]
@@ -1311,10 +1320,24 @@ pub(crate) fn select_connected_by<'a>(
     nodes: impl Iterator<Item = &'a str>,
     limit: usize,
 ) -> BTreeSet<String> {
+    select_ranked(edge_count, end_at, nodes, limit)
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+/// `select_connected_by` over any key whose order is the order of the ids (#971: the positions of the nodes of a graph held in the
+/// order of its ids, with no id string at all).
+pub(crate) fn select_ranked<K: Ord + Copy>(
+    edge_count: usize,
+    end_at: impl Fn(usize) -> (K, K),
+    nodes: impl Iterator<Item = K>,
+    limit: usize,
+) -> BTreeSet<K> {
     // #839: by rank in id order, as `select_visible` does, not by a map of cloned id strings (190 MB of an import's peak on
     // 180,000 nodes). The ranks stand for the ids wherever the order of ids decides: the order of the seeds among equals and the
     // order in which a node's neighbours are taken. The selection is the one by ids.
-    let mut ids: Vec<&str> = Vec::with_capacity(edge_count * 2);
+    let mut ids: Vec<K> = Vec::with_capacity(edge_count * 2);
     for k in 0..edge_count {
         let (s, t) = end_at(k);
         ids.push(s);
@@ -1323,7 +1346,7 @@ pub(crate) fn select_connected_by<'a>(
     ids.sort_unstable();
     ids.dedup();
     ids.shrink_to_fit();
-    let rank = |id: &str| ids.binary_search(&id).ok().map(|r| r as u32);
+    let rank = |id: K| ids.binary_search(&id).ok().map(|r| r as u32);
     // The distinct neighbours of each id with an edge (a self-loop makes the id its own neighbour once), ascending.
     let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(edge_count * 2);
     for k in 0..edge_count {
@@ -1366,17 +1389,17 @@ pub(crate) fn select_connected_by<'a>(
             queue.extend(row(r).iter().map(|p| p.1).filter(|&n| !chosen[n as usize]));
         }
     }
-    let mut selected: BTreeSet<String> = chosen
+    let mut selected: BTreeSet<K> = chosen
         .iter()
         .enumerate()
         .filter(|(_, c)| **c)
-        .map(|(r, _)| ids[r].to_string())
+        .map(|(r, _)| ids[r])
         .collect();
-    for id in nodes.filter(|id| rank(id).is_none()) {
+    for id in nodes.filter(|id| rank(*id).is_none()) {
         if selected.len() >= limit {
             break;
         }
-        selected.insert(id.to_string());
+        selected.insert(id);
     }
     selected
 }

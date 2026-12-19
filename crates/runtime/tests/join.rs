@@ -661,3 +661,211 @@ fn a_hub_key_is_dropped_from_the_bound_and_each_distinct_text_is_resolved_once()
         (&json!("overBudget"), &json!("maxWork"), &json!(1000))
     );
 }
+
+// ---- D2 (ADR 0058): payload columns per kind in a session that holds structure only ----
+
+/// A session with the structure of `rows` and no payload at all, and no index of its own.
+fn plain(rows: &[Row]) -> EngineSession {
+    let mut s = EngineSession::new();
+    ok(run_build(&mut s, json!({"op": "build", "action": "begin"})));
+    let nodes: Vec<Value> = rows
+        .iter()
+        .map(|r| json!({"id": r.id, "kind": r.kind, "label": r.label, "parentId": null}))
+        .collect();
+    ok(run_build(
+        &mut s,
+        json!({"op": "build", "action": "append", "seq": 0, "nodes": nodes, "edges": [], "payload": {"nodes": {}}}),
+    ));
+    ok(run_build(
+        &mut s,
+        json!({"op": "build", "action": "seal", "limit": 1000, "scene": false, "layout": "defer"}),
+    ));
+    s
+}
+
+/// The `columns` request that loads `uses` for the rows of `kinds` that have it (a row without it is loaded as absent).
+fn load_uses(rows: &[Row], kinds: &[&str]) -> Value {
+    let of_kind: Vec<&Row> = rows
+        .iter()
+        .filter(|r| kinds.contains(&r.kind) && r.uses.is_some())
+        .collect();
+    json!({"op": "payloadColumns", "load": [{"kinds": kinds,
+        "ids": of_kind.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+        "columns": {"uses": of_kind.iter().map(|r| r.uses.clone().unwrap()).collect::<Vec<_>>()}}]})
+}
+
+fn content_bytes(s: &mut EngineSession) -> u64 {
+    s.run_value(&json!({"op": "memory"}))["parts"]["content"]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn columns_per_kind_make_a_structure_only_session_joinable_and_a_missing_one_is_named() {
+    let w = world();
+    let both: [(&str, &[Row]); 2] = [("b", &w.b), ("c", &w.c)];
+    let by = ["id", "name", "qualifiedName"];
+    let mut s = plain(&w.refs);
+    open(&mut s, "b", &w.file_b);
+    open(&mut s, "c", &w.file_c);
+    let empty = content_bytes(&mut s);
+
+    // One kind loaded: a join over it is the scan's; a join that reaches the other kind says which column of which kinds is missing.
+    let loaded = ok(s.run_value(&load_uses(&w.refs, &["svc"])));
+    let svc = loaded["columns"].as_array().unwrap();
+    assert_eq!(svc.len(), 1, "{loaded}");
+    assert_eq!(
+        (&svc[0]["key"], &svc[0]["kinds"]),
+        (&json!("uses"), &json!(["svc"]))
+    );
+    let svc_with_uses = w
+        .refs
+        .iter()
+        .filter(|r| r.kind == "svc" && r.uses.is_some())
+        .count();
+    assert_eq!(svc[0]["rows"], svc_with_uses);
+    let svc_bytes = svc[0]["bytes"].as_u64().unwrap();
+    assert!(svc_bytes > 0);
+    same(
+        &s.run_value(&json!({"op": "join", "reference": "payload:uses", "kinds": ["svc"]})),
+        &oracle(&w.refs, Some(&["svc"]), "payload:uses", &both, &by, 16),
+    );
+    let doc_nodes = w.refs.iter().filter(|r| r.kind == "doc").count();
+    for request in [
+        json!({"op": "join", "reference": "payload:uses", "kinds": ["doc"]}),
+        json!({"op": "join", "reference": "payload:uses"}),
+    ] {
+        let refused = s.run_value(&request);
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(refused["error"], "missingColumn", "{refused}");
+        assert_eq!(
+            (&refused["key"], &refused["kinds"], &refused["nodes"]),
+            (&json!("uses"), &json!(["doc"]), &json!(doc_nodes))
+        );
+    }
+
+    // The second kind: the whole join is the scan's, and the memory of a column grows with the rows of its kinds only.
+    let loaded = ok(s.run_value(&load_uses(&w.refs, &["doc"])));
+    let uses = &loaded["columns"].as_array().unwrap()[0];
+    assert_eq!(uses["kinds"], json!(["doc", "svc"]));
+    assert!(uses["bytes"].as_u64().unwrap() > svc_bytes);
+    assert_eq!(loaded["memoryBytes"], content_bytes(&mut s));
+    same(
+        &s.run_value(&json!({"op": "join", "reference": "payload:uses"})),
+        &oracle(&w.refs, None, "payload:uses", &both, &by, 16),
+    );
+
+    // Dropped: the column is gone, the join says so again, and the memory it held is given back.
+    let full = content_bytes(&mut s);
+    assert!(full > empty);
+    let dropped = ok(s.run_value(&json!({"op": "payloadColumns", "drop": ["uses"]})));
+    assert_eq!(dropped["columns"], json!([]));
+    assert!(content_bytes(&mut s) < full);
+    let refused = s.run_value(&json!({"op": "join", "reference": "payload:uses"}));
+    assert_eq!(refused["error"], "missingColumn", "{refused}");
+    // The report alone changes nothing.
+    assert_eq!(
+        ok(s.run_value(&json!({"op": "payloadColumns"})))["columns"],
+        json!([])
+    );
+}
+
+#[test]
+fn a_column_load_is_a_write_and_is_refused_whole_where_it_names_what_the_session_lacks() {
+    let w = world();
+    let mut s = plain(&w.refs);
+    let before = s.run_value(&json!({"op": "content"}));
+    let load = |kinds: Value, ids: Value, values: Value| json!({"op": "payloadColumns", "load": [{"kinds": kinds, "ids": ids, "columns": {"uses": values}}]});
+    let refused = s.run_value(&load(json!(["nope"]), json!([]), json!([])));
+    assert_eq!(
+        (&refused["ok"], &refused["error"], &refused["kind"]),
+        (&json!(false), &json!("unknownKind"), &json!("nope"))
+    );
+    let refused = s.run_value(&load(
+        json!(["svc"]),
+        json!(["r-001", "ghost"]),
+        json!(["a", "b"]),
+    ));
+    assert_eq!(
+        (&refused["error"], &refused["id"]),
+        (&json!("unknownId"), &json!("ghost"))
+    );
+    // `r-000` is a `doc`.
+    let refused = s.run_value(&load(
+        json!(["svc"]),
+        json!(["r-001", "r-000"]),
+        json!(["a", "b"]),
+    ));
+    assert_eq!(
+        (&refused["error"], &refused["id"], &refused["kinds"]),
+        (&json!("kindMismatch"), &json!("r-000"), &json!(["svc"]))
+    );
+    // Shapes: a list of values as long as the ids, a list of entries, no field the request does not know.
+    for request in [
+        load(json!(["svc"]), json!(["r-001"]), json!(["a", "b"])),
+        load(json!([]), json!(["r-001"]), json!(["a"])),
+        json!({"op": "payloadColumns", "load": {"kinds": ["svc"]}}),
+        json!({"op": "payloadColumns", "load": [{"kinds": ["svc"], "ids": ["r-001"], "columns": {"id": ["x"]}}]}),
+        json!({"op": "payloadColumns", "drop": "uses"}),
+        json!({"op": "payloadColumns", "keys": ["uses"]}),
+    ] {
+        let refused = s.run_value(&request);
+        assert_eq!(refused["ok"], false, "{request}: {refused}");
+    }
+    // Nothing of the refused requests is applied.
+    assert_eq!(s.run_value(&json!({"op": "content"})), before);
+    // A load is a write: it moves the content revision.
+    let loaded = ok(s.run_value(&load(json!(["svc"]), json!(["r-001"]), json!(["a"]))));
+    assert_ne!(
+        loaded["contentRevision"], before["contentRevision"],
+        "{loaded}"
+    );
+    assert_eq!(
+        s.run_value(&json!({"op": "content"}))["nodes"]["r-001"]["uses"],
+        "a"
+    );
+}
+
+#[test]
+fn several_entries_are_one_write_and_a_reload_clears_the_nodes_it_does_not_list() {
+    let w = world();
+    let mut s = plain(&w.refs);
+    let entry = |kinds: Value, ids: Value, values: Value| json!({"kinds": kinds, "ids": ids, "columns": {"uses": values}});
+    // Two entries are one write: one change-log group, one content revision.
+    let before = ok(s.run_value(&json!({"op": "payloadColumns"})));
+    let loaded = ok(s.run_value(&json!({"op": "payloadColumns", "load": [
+        entry(json!(["svc"]), json!(["r-001", "r-002"]), json!(["a", "b"])),
+        entry(json!(["doc"]), json!(["r-000"]), json!(["c"]))]})));
+    assert_eq!(
+        loaded["contentRevision"].as_u64().unwrap(),
+        before["contentRevision"].as_u64().unwrap() + 1,
+        "{loaded}"
+    );
+    let log = ok(s.run_value(&json!({"op": "changesSince", "sequence": 0})));
+    assert_eq!(log["changes"].as_array().unwrap().len(), 1, "{log}");
+    // A reload that lists one node of the kind leaves the others absent, as the load says.
+    ok(s.run_value(&json!({"op": "payloadColumns", "load": [entry(json!(["svc"]), json!(["r-001"]), json!(["a2"]))]})));
+    let content = s.run_value(&json!({"op": "content"}));
+    assert_eq!(content["nodes"]["r-001"]["uses"], "a2");
+    assert!(content["nodes"]["r-002"].get("uses").is_none(), "{content}");
+    assert_eq!(content["nodes"]["r-000"]["uses"], "c");
+}
+
+#[test]
+fn a_drop_on_a_complete_session_leaves_other_columns_known() {
+    let w = world();
+    let mut s = host(&w.refs, &[("b", &w.file_b), ("c", &w.file_c)]);
+    let want = oracle(
+        &w.refs,
+        None,
+        "payload:uses",
+        &[("b", &w.b), ("c", &w.c)],
+        &["id", "name", "qualifiedName"],
+        16,
+    );
+    ok(s.run_value(&json!({"op": "payloadColumns", "drop": ["never"]})));
+    same(
+        &s.run_value(&json!({"op": "join", "reference": "payload:uses"})),
+        &want,
+    );
+}

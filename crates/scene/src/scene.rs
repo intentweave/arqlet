@@ -233,6 +233,20 @@ pub struct SceneTap {
     pub edge: String,
     pub node: String,
     pub points: Vec<Point>,
+    /// Every edge of the tap with its direction and kind (#883), only when the tap carries more than one: a member that
+    /// sends and receives on the bus has one tap, drawn once, for these edges. `edge` and `points` are the first's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<SceneTapEdge>,
+}
+
+/// Provisional (#883): one edge of a tap that carries several (`SceneTap::edges`).
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SceneTapEdge {
+    pub id: String,
+    pub to_bus: bool,
+    pub kind: String,
 }
 
 /// One conflict of the drawing. A renderer marks every node and route it names and shows `reason` for them.
@@ -706,6 +720,15 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
                             edge: tap.edge.clone(),
                             node: tap.node.clone(),
                             points: line.taps.get(&tap.edge)?.clone(),
+                            edges: tap
+                                .edges
+                                .iter()
+                                .map(|e| SceneTapEdge {
+                                    id: e.id.clone(),
+                                    to_bus: e.to_bus,
+                                    kind: e.kind.clone(),
+                                })
+                                .collect(),
                         })
                     })
                     .collect(),

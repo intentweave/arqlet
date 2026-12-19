@@ -231,8 +231,8 @@ pub(crate) fn write_model(v: &Value) -> u64 {
 pub(crate) fn grows(op: Option<&str>, action: Option<&str>) -> bool {
     match op {
         Some(
-            "import" | "load" | "patch" | "change" | "diff" | "payload" | "queryWrite"
-            | "expandScope" | "refreshScope" | "fold",
+            "import" | "load" | "patch" | "change" | "diff" | "payload" | "payloadColumns"
+            | "queryWrite" | "expandScope" | "refreshScope" | "fold",
         ) => true,
         Some("batch") => matches!(action, Some("write" | "commit" | "properties")),
         // Provisional (#588): a sealed build is an import (the append is held to the build's own budget).

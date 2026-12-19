@@ -269,7 +269,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   // one tap per edge of the bus in the edge's direction. The bar answers to the bus's id as a node does (selection, trace),
   // each tap to its edge's id as a route does.
   for(const bus of scene.busLines??[]){const r=bus.bounds,flat=r.width>=r.height,cx=r.x+r.width/2,cy=r.y+r.height/2;
-   for(const tap of bus.taps){const dim=!!active;svg.append(element('polyline',{'data-route-id':tap.edge,points:tap.points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:T.route,'stroke-width':1.6,'stroke-opacity':dim?.2:.75,'marker-end':`url(#${markerId})`,'pointer-events':'none'}));}
+   for(const tap of bus.taps){const dim=!!active;svg.append(element('polyline',{'data-route-id':tap.edge,...(tap.edges?.length?{'data-route-ids':tap.edges.map(e=>e.id).join(' ')}:{}),points:tap.points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:T.route,'stroke-width':1.6,'stroke-opacity':dim?.2:.75,'marker-end':`url(#${markerId})`,'pointer-events':'none'}));}
    const g=element('g',{class:'node lw-bus-line',tabindex:0,role:'button','aria-label':bus.label,'data-node-id':bus.id});
    const shape=element('rect',{...r,rx:Math.min(r.width,r.height)/2,fill:bus.id===selected?T.selectedStroke:T.bus,stroke:bus.id===selected?T.selectedStroke:T.leafStroke});
    g.append(element('rect',{x:r.x-4,y:r.y-4,width:r.width+8,height:r.height+8,fill:'transparent',class:'lw-hit'}),shape);
@@ -433,7 +433,9 @@ function applyTrace(root,{nodes=[],routes=[],distance={},fade=false}={},TRACE_CO
  for(const line of all('polyline[data-route-id]')){
   if(line.getAttribute('class')==='route-hit')continue;
   const id=line.getAttribute('data-route-id');
-  if(onRoute.has(id)){line.setAttribute('stroke',TRACE_COLOUR);line.setAttribute('stroke-opacity','1');line.setAttribute('stroke-width',String(Number(line.getAttribute('stroke-width')??2)+1.5));}
+  // A drawn tap that stands for several edges (#883) is on the path when any of them is.
+  const ids=line.getAttribute('data-route-ids');
+  if(onRoute.has(id)||(ids&&ids.split(' ').some(e=>onRoute.has(e)))){line.setAttribute('stroke',TRACE_COLOUR);line.setAttribute('stroke-opacity','1');line.setAttribute('stroke-width',String(Number(line.getAttribute('stroke-width')??2)+1.5));}
   else line.setAttribute('stroke-opacity',String(fade?0.08:0.25));
  }
  for(const g of all('g[data-node-id]')){

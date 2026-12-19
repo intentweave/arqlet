@@ -1998,7 +1998,7 @@ impl<'a> GraphIds<'a> {
 /// anything else (a shape that is a triangle or polygon, an edge without a target or with weight 0, an end that is no node, more
 /// than 255 kinds, `MEMB` that carries anything), and the caller then runs `decode_graph` on the same bytes. `builder` is
 /// then unusable. The checks that need the whole table (unique ids, parents, cycles) are the builder's
-/// (`nodes_are_valid`, `edge_ids_are_unique`).
+/// (the runtime's `parents_are_nodes`, `edge_ids_are_unique` and the builder's `repeated_node`).
 pub fn decode_graph_compact<'a>(
     bytes: &'a [u8],
     limits: &DecodeLimits,
