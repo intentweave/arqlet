@@ -139,10 +139,15 @@ pub(crate) fn snapshot_model(s: &Snapshot) -> u64 {
     if let Some(full) = s.full_graph.as_deref() {
         total += graph_ref_model(GraphRef::Chunked(full));
     }
-    // Provisional (#605, PR 5): the compact base counts by its heap (its columns), not by the model weight the flat form would have;
-    // a compact session writes nothing, so the figure only has to be there, and it is the smaller.
-    if let Some(b) = s.compact_bytes() {
-        total += b.base + b.delta + b.read + b.flat;
+    // Provisional (ADR 0054, S3): the compact base and its delta in the portable model (lengths and fixed sizes, never capacities,
+    // `size_of` or what readers made of them: the folded read form and the plain graph are derived and not counted, so a cap or a
+    // hold budget decides the same on every platform and whatever was read before).
+    if let Some(base) = s.compact_whole.as_deref() {
+        total += base.model_bytes();
+        match s.compact_delta.as_deref() {
+            Some(d) => total += d.model_bytes() + rest_model(d.rest()),
+            None => total += rest_model(base.rest()),
+        }
     }
     total += s
         .boxes

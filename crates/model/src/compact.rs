@@ -546,6 +546,53 @@ impl CompactGraph {
         &self.edge_kinds
     }
 
+    /// Provisional (ADR 0054, S3): what the columns weigh in a portable model (the same on every platform and for every history of the
+    /// list: lengths and fixed sizes, no capacities and no `size_of`), which is what caps and hold budgets count.
+    pub fn model_bytes(&self) -> u64 {
+        fn strs(t: &[Box<str>]) -> u64 {
+            t.iter().map(|s| 16 + s.len() as u64).sum()
+        }
+        (self.node_parent.len() * 4
+            + self.node_kind.len()
+            + self.node_shape.len()
+            + self.node_lcp.len() * 2
+            + self.node_pre.len() * 2
+            + self.node_id_off.len() * 4
+            + self.node_id_bytes.len()
+            + self.label_off.len() * 4
+            + self.label_bytes.len()
+            + self.edge_source.len() * 4
+            + self.edge_target.len() * 4
+            + self.edge_kind.len()
+            + self.edge_head.len() * 2
+            + self.edge_id_off.len() * 4
+            + self.edge_id_bytes.len()
+            + self.weights.len() * 8) as u64
+            + strs(&self.node_kinds)
+            + strs(&self.edge_kinds)
+            + strs(&self.heads)
+            + strs(&self.foreign)
+    }
+
+    /// Provisional (ADR 0054, S3): the bytes of the three string arenas (node ids, labels, edge ids); each must stay within `u32`.
+    pub fn arena_sizes(&self) -> (u64, u64, u64) {
+        (
+            self.node_id_bytes.len() as u64,
+            self.label_bytes.len() as u64,
+            self.edge_id_bytes.len() as u64,
+        )
+    }
+
+    /// Provisional (ADR 0054, S3): the kind table number of the node at `at` (an index into `node_kinds`).
+    pub fn node_kind_at(&self, at: usize) -> usize {
+        self.node_kind[at] as usize
+    }
+
+    /// Provisional (ADR 0054, S3): the kind table number of the edge at `at` (an index into `edge_kinds`).
+    pub fn edge_kind_at(&self, at: usize) -> usize {
+        self.edge_kind[at] as usize
+    }
+
     /// The heap this list holds (capacities of the columns and the strings of the small tables).
     pub fn heap_bytes(&self) -> usize {
         fn strs(t: &[Box<str>]) -> usize {
@@ -643,6 +690,11 @@ impl CompactWhole {
     /// The heap of the columns (the small `rest` is counted by its caller as the graph's own fields).
     pub fn heap_bytes(&self) -> usize {
         self.lists.heap_bytes()
+    }
+
+    /// The columns in the portable model (`CompactGraph::model_bytes`).
+    pub fn model_bytes(&self) -> u64 {
+        self.lists.model_bytes()
     }
 }
 

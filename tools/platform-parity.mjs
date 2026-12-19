@@ -2202,6 +2202,59 @@ let compactDeltaDiffer = 0;
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
   console.log(`${compactDeltaDiffer ? 'DIFFERENT' : 'same     '} compact delta (${compactScript.length} requests)${digest ? `  ${hash}` : ''}`);
 }
+// A capped compact session (ADR 0054, S3, review of #1004): caps and hold budgets count in the portable model, so the same decisions
+// fall on every platform whatever was read before (a walk of rows left open holds the plain graph, a read of the folded columns holds
+// them: neither counts). Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with
+// --node, in the native Node module, and at least three writes must be refused as too large.
+let compactCapDiffer = 0;
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const [first, second] = base.nodes;
+  const open = {op: 'import', graph: base, limit: 8, layout: 'defer', scene: false, graphForm: 'compact'};
+  const probe = wasmText.open();
+  wasmText.session(probe, JSON.stringify(open));
+  const held = JSON.parse(wasmText.session(probe, '{"op":"sessionLimit"}')).bytes;
+  wasmText.close(probe);
+  const cap = held + 3000;
+  const many = Array.from({length: 120}, (_, i) => ({id: `cap-${i}`, kind: first.kind, label: `cap ${i}`, parentId: null}));
+  const script = [
+    open,
+    {op: 'sessionLimit'},
+    {op: 'holdBudget', count: 3},
+    {op: 'exportRows', limit: 2},
+    {op: 'find', query: first.label ?? 'a'},
+    {op: 'hold'},
+    {op: 'patch', layout: 'defer', patch: {nodes: many}, scene: false},
+    {op: 'patch', layout: 'defer', patch: {nodes: many, removeNodes: [second.id]}, scene: false},
+    {op: 'patch', layout: 'defer', patch: {nodes: [{id: 'cap-ok', kind: first.kind, label: 'ok', parentId: null}]}, scene: false},
+    {op: 'patch', layout: 'defer', patch: {changeNodes: [{id: second.id, label: 'y'.repeat(9000)}]}, scene: false},
+    {op: 'sessionLimit'},
+    {op: 'exportRows', limit: 1000},
+    {op: 'fold'},
+    {op: 'exportRows', limit: 1000},
+  ];
+  const handle = wasmText.open();
+  wasmText.session(handle, JSON.stringify({op: 'sessionLimit', maxBytes: cap}));
+  const wasmAnswers = script.map(request => wasmText.session(handle, JSON.stringify(request)));
+  wasmText.close(handle);
+  const lines = [{session: 'open', maxBytes: cap}, ...script.map(request => ({session: 1, request}))];
+  const binary = execFileSync(native, ['--sessions'], {input: lines.map(l => JSON.stringify(l)).join('\n') + '\n', maxBuffer: 1 << 30})
+    .toString().trim().split('\n').slice(1);
+  const viaNode = [];
+  if (node) {
+    const session = await node.openSession({maxBytes: cap});
+    for (const request of script) viaNode.push(await session.text(JSON.stringify(request)));
+    await session.close();
+  }
+  const refused = wasmAnswers.filter(a => JSON.parse(a).error === 'tooLarge').length;
+  if (refused < 3) { compactCapDiffer++; console.error(`capped compact session: expected at least 3 tooLarge answers, got ${refused}`); }
+  script.forEach((request, i) => {
+    if (binary[i] !== wasmAnswers[i]) { compactCapDiffer++; console.error(`capped compact session: native command and WASM differ: ${request.op} #${i}`); }
+    if (node && viaNode[i] !== wasmAnswers[i]) { compactCapDiffer++; console.error(`capped compact session: native Node module and WASM differ: ${request.op} #${i}`); }
+  });
+  const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
+  console.log(`${compactCapDiffer ? 'DIFFERENT' : 'same     '} capped compact session (${script.length} requests, ${refused} refusals)${digest ? `  ${hash}` : ''}`);
+}
 // Export that leaves the layout pending (#827, provisional): `export` with `layout: "pending"` of a deferred import answers the source
 // graph and the state without a drawing, the session is still pending, a session that loads it lays out on first use, and its
 // scene, search and snapshot equal those of a session that laid out before the export. Every answer text must be the same bytes in
@@ -3414,4 +3467,4 @@ let checkpointDiffer = 0;
   console.log(`${verdict ? 'DIFFERENT' : 'same     '} build checkpoint and resume (${batches.length} batches, split after ${split})${digest ? `  ${createHash('sha256').update(files[0]).digest('hex').slice(0, 16)}` : ''}`);
 }
 console.log(`${process.platform}-${process.arch}: ${requests.length - differ} of ${requests.length} identical between native and WASM`);
-process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || compactDeltaDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer ? 1 : 0);
+process.exit(differ || nodeSessionsDiffer || viewsDiffer || batchDiffer || foldDiffer || nowDiffer || heldDiffer || recordDiffer || buildDiffer || capDiffer || scopeDiffer || scopeDefaultDiffer || openEndsDiffer || levelsDiffer || expandDiffer || graphFormDiffer || compactDeltaDiffer || compactCapDiffer || pendingExportDiffer || refreshDiffer || pageDiffer || subtreeDiffer || subtreeBlocksDiffer || evictDiffer || labelsDiffer || payloadDiffer || fieldsDiffer || binaryDiffer || pendingFileDiffer || graphFileDiffer || recordSourceDiffer || columnsDiffer || lensStateDiffer || checkpointDiffer ? 1 : 0);

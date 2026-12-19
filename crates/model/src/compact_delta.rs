@@ -26,10 +26,24 @@ pub struct CompactDelta {
     /// A key below the base's count: the entry replaces the base's. A key at or above it: an added element.
     nodes: BTreeMap<u32, Node>,
     edges: BTreeMap<u32, Edge>,
+    /// The keys of the added elements by id (what a lookup by id finds of them; the base's are found by its own index).
+    added_node_ids: BTreeMap<String, u32>,
+    added_edge_ids: BTreeMap<String, u32>,
     /// Everything of the graph but its lists, as it is now (constraints, ports, buses, memberships).
     rest: Graph,
     flat: OnceLock<Arc<Graph>>,
     read: OnceLock<Option<Arc<CompactWhole>>>,
+}
+
+thread_local! {
+    static FAIL_NEXT_BETWEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: the next `between` of this thread fails (as one the checks of `admits` could not foresee would), so that the refusal that
+/// leaves nothing applied can be exercised.
+#[doc(hidden)]
+pub fn fail_next_between_for_tests() {
+    FAIL_NEXT_BETWEEN.with(|f| f.set(true));
 }
 
 /// What a delta holds, for `memory` and the answers of a fold.
@@ -57,6 +71,8 @@ impl CompactDelta {
             removed_edges: BTreeSet::new(),
             nodes: BTreeMap::new(),
             edges: BTreeMap::new(),
+            added_node_ids: BTreeMap::new(),
+            added_edge_ids: BTreeMap::new(),
             rest: base.rest().clone(),
             flat: OnceLock::new(),
             read: OnceLock::new(),
@@ -141,7 +157,13 @@ impl CompactDelta {
                     + e.target.as_deref().map_or(0, s)
             })
             .sum();
-        nodes + edges + (self.removed_nodes.len() + self.removed_edges.len()) * 24
+        let ids: usize = self
+            .added_node_ids
+            .keys()
+            .chain(self.added_edge_ids.keys())
+            .map(|id| id.len() + ENTRY)
+            .sum();
+        nodes + edges + ids + (self.removed_nodes.len() + self.removed_edges.len()) * 24
     }
 
     /// Whether the plain graph is held (the memo a one-shot read need not leave behind).
@@ -160,6 +182,8 @@ impl CompactDelta {
             removed_edges: self.removed_edges.clone(),
             nodes: self.nodes.clone(),
             edges: self.edges.clone(),
+            added_node_ids: self.added_node_ids.clone(),
+            added_edge_ids: self.added_edge_ids.clone(),
             rest: self.rest.clone(),
             flat: OnceLock::new(),
             read: self.read.clone(),
@@ -218,6 +242,8 @@ impl CompactDelta {
         let mut graph = self.rest.clone();
         graph.nodes = nodes.into();
         graph.edges = edges.into();
+        // Held by the revision as it is: nothing in the lists but the live elements (so `memory` counts what is held).
+        graph.shrink_to_fit();
         graph
     }
 
@@ -251,6 +277,9 @@ impl CompactDelta {
         before: &Graph,
         new: &Graph,
     ) -> Result<CompactDelta, CompactError> {
+        if FAIL_NEXT_BETWEEN.with(|f| f.replace(false)) {
+            return Err(CompactError::TooLarge);
+        }
         let (nk, _, ek, _) = prev.live(base);
         let mut d = CompactDelta {
             base_nodes: prev.base_nodes,
@@ -261,6 +290,8 @@ impl CompactDelta {
             removed_edges: prev.removed_edges.clone(),
             nodes: prev.nodes.clone(),
             edges: prev.edges.clone(),
+            added_node_ids: BTreeMap::new(),
+            added_edge_ids: BTreeMap::new(),
             rest: new.shell(),
             flat: OnceLock::new(),
             read: OnceLock::new(),
@@ -288,11 +319,23 @@ impl CompactDelta {
             &mut d.edges,
         )?;
         d.check_fits(base)?;
+        d.added_node_ids = d
+            .nodes
+            .range(d.base_nodes..)
+            .map(|(k, n)| (n.id.clone(), *k))
+            .collect();
+        d.added_edge_ids = d
+            .edges
+            .range(d.base_edges..)
+            .map(|(k, e)| (e.id.clone(), *k))
+            .collect();
         Ok(d)
     }
 
-    /// Whether the compact form can hold the graph after `patch`, judged from the patch alone (before it is applied): the kinds
-    /// it would have and the shapes of the nodes it adds. A patch it admits cannot make `between` fail for these reasons.
+    /// Whether the compact form can hold the graph after `patch`, judged from the patch alone (before it is applied): the kinds the
+    /// live elements would have (not the kinds the base's table keeps for elements that are removed since), the live elements against
+    /// the form's limit, the keys the delta has left, the arenas, and the shapes of the nodes it adds. A patch it admits cannot make
+    /// `between` or a fold fail. Conservative only for what the patch itself removes.
     pub fn admits(
         &self,
         base: &CompactWhole,
@@ -305,6 +348,28 @@ impl CompactDelta {
         {
             return Err(CompactError::ShapeGeometry);
         }
+        let (live_nodes, live_edges) = self.live_counts();
+        if live_nodes + patch.nodes.len() > MAX_IDS
+            || live_edges + patch.edges.len() > MAX_IDS
+            || self.next_node as usize + patch.nodes.len() > MAX_IDS
+            || self.next_edge as usize + patch.edges.len() > MAX_IDS
+        {
+            return Err(CompactError::TooLarge);
+        }
+        // The arenas of a fold are at most the base's plus the raw text of the entries and the patch (a removal only shrinks them).
+        let (nid, lab, eid) = base.lists().arena_sizes();
+        let (mut nid, mut lab, mut eid) = (nid, lab, eid);
+        let nodes = self.nodes.values().chain(patch.nodes.iter());
+        for n in nodes {
+            nid += n.id.len() as u64;
+            lab += n.label.len() as u64;
+        }
+        for e in self.edges.values().chain(patch.edges.iter()) {
+            eid += e.id.len() as u64;
+        }
+        if nid.max(lab).max(eid) > u32::MAX as u64 {
+            return Err(CompactError::TooLarge);
+        }
         let lists = base.lists();
         let mut node_kinds: BTreeSet<&str> = lists.node_kinds().iter().map(|k| &**k).collect();
         node_kinds.extend(self.nodes.values().map(|n| n.kind.as_str()));
@@ -315,19 +380,57 @@ impl CompactDelta {
         edge_kinds.extend(patch.edges.iter().map(|e| e.kind.as_str()));
         edge_kinds.extend(patch.change_edges.iter().filter_map(|c| c.kind.as_deref()));
         if node_kinds.len() > MAX_KINDS || edge_kinds.len() > MAX_KINDS {
-            return Err(CompactError::TooManyKinds);
-        }
-        let (nodes, edges) = (
-            self.next_node as usize + patch.nodes.len(),
-            self.next_edge as usize + patch.edges.len(),
-        );
-        if nodes > MAX_IDS || edges > MAX_IDS {
-            return Err(CompactError::TooLarge);
+            // The base's table also names the kinds of elements removed since: only the kinds of live elements count.
+            let (mut live_n, mut live_e) = self.live_kinds(base);
+            live_n.extend(patch.nodes.iter().map(|n| n.kind.clone()));
+            live_n.extend(patch.change_nodes.iter().filter_map(|c| c.kind.clone()));
+            live_e.extend(patch.edges.iter().map(|e| e.kind.clone()));
+            live_e.extend(patch.change_edges.iter().filter_map(|c| c.kind.clone()));
+            if live_n.len() > MAX_KINDS || live_e.len() > MAX_KINDS {
+                return Err(CompactError::TooManyKinds);
+            }
         }
         Ok(())
     }
 
-    /// What the compact form cannot hold, found before a write is accepted: more than 256 kinds, a node with an apex or points.
+    /// The kinds of the live elements (O(N) over the base's kind column; the rare case at the limit).
+    fn live_kinds(&self, base: &CompactWhole) -> (BTreeSet<String>, BTreeSet<String>) {
+        let lists = base.lists();
+        let mut nodes: BTreeSet<String> = BTreeSet::new();
+        let mut seen = vec![false; lists.node_kinds().len()];
+        for at in 0..self.base_nodes as usize {
+            let k = at as u32;
+            if !self.removed_nodes.contains(&k) && !self.nodes.contains_key(&k) {
+                seen[lists.node_kind_at(at)] = true;
+            }
+        }
+        nodes.extend(
+            seen.iter()
+                .enumerate()
+                .filter(|(_, s)| **s)
+                .map(|(i, _)| lists.node_kinds()[i].to_string()),
+        );
+        nodes.extend(self.nodes.values().map(|n| n.kind.clone()));
+        let mut edges: BTreeSet<String> = BTreeSet::new();
+        let mut seen = vec![false; lists.edge_kinds().len()];
+        for at in 0..self.base_edges as usize {
+            let k = at as u32;
+            if !self.removed_edges.contains(&k) && !self.edges.contains_key(&k) {
+                seen[lists.edge_kind_at(at)] = true;
+            }
+        }
+        edges.extend(
+            seen.iter()
+                .enumerate()
+                .filter(|(_, s)| **s)
+                .map(|(i, _)| lists.edge_kinds()[i].to_string()),
+        );
+        edges.extend(self.edges.values().map(|e| e.kind.clone()));
+        (nodes, edges)
+    }
+
+    /// What the compact form cannot hold, found before a write is accepted: more than 256 kinds among the live elements, a node with
+    /// an apex or points.
     fn check_fits(&self, base: &CompactWhole) -> Result<(), CompactError> {
         if self
             .nodes
@@ -342,9 +445,131 @@ impl CompactDelta {
         let mut edge_kinds: BTreeSet<&str> = lists.edge_kinds().iter().map(|k| &**k).collect();
         edge_kinds.extend(self.edges.values().map(|e| e.kind.as_str()));
         if node_kinds.len() > MAX_KINDS || edge_kinds.len() > MAX_KINDS {
-            return Err(CompactError::TooManyKinds);
+            let (n, e) = self.live_kinds(base);
+            if n.len() > MAX_KINDS || e.len() > MAX_KINDS {
+                return Err(CompactError::TooManyKinds);
+            }
         }
         Ok(())
+    }
+
+    /// The live node under `key` (a base position or an added key): the delta's entry, else the base's; `None` when it is removed or
+    /// the key was never used.
+    pub fn node_at(&self, base: &CompactWhole, key: u32) -> Option<Node> {
+        if self.removed_nodes.contains(&key) {
+            return None;
+        }
+        match self.nodes.get(&key) {
+            Some(n) => Some(n.clone()),
+            None if key < self.base_nodes => Some(base.lists().node(key as usize)),
+            None => None,
+        }
+    }
+
+    /// The live edge under `key`, as `node_at`.
+    pub fn edge_at(&self, base: &CompactWhole, key: u32) -> Option<Edge> {
+        if self.removed_edges.contains(&key) {
+            return None;
+        }
+        match self.edges.get(&key) {
+            Some(e) => Some(e.clone()),
+            None if key < self.base_edges => Some(base.lists().edge(key as usize)),
+            None => None,
+        }
+    }
+
+    /// The key of the node added under `id` (the base's nodes are found by the base's own index).
+    pub fn added_node_key(&self, id: &str) -> Option<u32> {
+        self.added_node_ids.get(id).copied()
+    }
+
+    /// The key of the edge added under `id`.
+    pub fn added_edge_key(&self, id: &str) -> Option<u32> {
+        self.added_edge_ids.get(id).copied()
+    }
+
+    /// The number of nodes (edges) of the base: the keys below are positions in it.
+    pub fn base_counts(&self) -> (u32, u32) {
+        (self.base_nodes, self.base_edges)
+    }
+
+    /// Provisional (ADR 0054, S3): the delta after a write of the clean shapes, made by key: nodes and edges appended under the next
+    /// keys, entries replaced under their keys, edges removed. The cost is the write's (plus a copy of the maps when another revision
+    /// holds this delta: `Arc::try_unwrap`). The memos of the revision this was made for do not carry over. The caller has checked
+    /// the write with `admits` and against the live elements.
+    pub fn extended(
+        this: Arc<CompactDelta>,
+        node_changes: Vec<(u32, Node)>,
+        edge_changes: Vec<(u32, Edge)>,
+        removed_edges: Vec<u32>,
+        nodes: Vec<Node>,
+        edges: Vec<Edge>,
+    ) -> CompactDelta {
+        let mut d = match Arc::try_unwrap(this) {
+            Ok(mut d) => {
+                d.flat = OnceLock::new();
+                d.read = OnceLock::new();
+                d
+            }
+            Err(shared) => {
+                let mut d = shared.without_flat();
+                d.read = OnceLock::new();
+                d
+            }
+        };
+        for (key, n) in node_changes {
+            d.nodes.insert(key, n);
+        }
+        for (key, e) in edge_changes {
+            d.edges.insert(key, e);
+        }
+        for key in removed_edges {
+            if key < d.base_edges {
+                d.removed_edges.insert(key);
+                d.edges.remove(&key);
+            } else if let Some(e) = d.edges.remove(&key) {
+                d.added_edge_ids.remove(&e.id);
+            }
+        }
+        for n in nodes {
+            let key = d.next_node;
+            d.next_node += 1;
+            d.added_node_ids.insert(n.id.clone(), key);
+            d.nodes.insert(key, n);
+        }
+        for e in edges {
+            let key = d.next_edge;
+            d.next_edge += 1;
+            d.added_edge_ids.insert(e.id.clone(), key);
+            d.edges.insert(key, e);
+        }
+        d
+    }
+
+    /// The portable model of the delta (counts times fixed sizes and the lengths of the text: the same on every platform, whatever
+    /// the delta's history), which caps and hold budgets count. The memos (`flat`, `read`) are derived, never counted by it.
+    pub fn model_bytes(&self) -> u64 {
+        const NODE: u64 = 96;
+        const EDGE: u64 = 80;
+        let s = |x: &str| x.len() as u64;
+        let nodes: u64 = self
+            .nodes
+            .values()
+            .map(|n| {
+                NODE + s(&n.id) + s(&n.kind) + s(&n.label) + n.parent_id.as_deref().map_or(0, s)
+            })
+            .sum();
+        let edges: u64 = self
+            .edges
+            .values()
+            .map(|e| EDGE + s(&e.id) + s(&e.kind) + s(&e.source) + e.target.as_deref().map_or(0, s))
+            .sum();
+        nodes + edges + 4 * (self.removed_nodes.len() + self.removed_edges.len()) as u64
+    }
+
+    /// Everything of the graph but its lists, as the delta has it.
+    pub fn rest(&self) -> &Graph {
+        &self.rest
     }
 }
 

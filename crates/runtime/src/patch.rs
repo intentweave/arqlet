@@ -9,6 +9,7 @@ pub(crate) mod bounded;
 mod bounded_tests;
 #[cfg(test)]
 mod chunk_writes_tests;
+pub(crate) mod compact_plan;
 mod fast;
 #[cfg(test)]
 mod fast_tests;

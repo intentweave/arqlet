@@ -460,3 +460,410 @@ fn a_write_the_compact_form_cannot_hold_is_refused() {
     assert_eq!(pages(&mut s, "exportRows", json!({})), before);
     assert_eq!(memory(&mut s)["graphForm"], "compact");
 }
+
+// ---- review of #1004: each of these was a bug first ----
+
+/// The same request on both sessions: the same answer, byte for byte. The flat session is the oracle.
+fn same(flat: &mut EngineSession, compact: &mut EngineSession, request: Value) -> Value {
+    let (f, c) = (
+        flat.run(&request.to_string()),
+        compact.run(&request.to_string()),
+    );
+    assert_eq!(f, c, "{request}");
+    serde_json::from_str(&c).unwrap()
+}
+
+fn defer(patch: Value) -> Value {
+    json!({"op": "patch", "layout": "defer", "patch": patch})
+}
+
+/// `diffRows` with `base: {hold}` or `head: {hold}` on a held compact revision answers as a flat session does, and the hold is charged
+/// its row-hash table.
+#[test]
+fn a_held_compact_revision_diffs_as_a_flat_one() {
+    let g = graph(6, 40);
+    let mut flat = open(&g, 100, "flat");
+    let mut compact = open(&g, 100, "compact");
+    for s in [&mut flat, &mut compact] {
+        ok(run(s, json!({"op": "holdBudget", "count": 4})));
+    }
+    let hf = ok(run(&mut flat, json!({"op": "hold"})));
+    let hc = ok(run(&mut compact, json!({"op": "hold"})));
+    let p = "repo::module:pkg2";
+    same(
+        &mut flat,
+        &mut compact,
+        defer(
+            json!({"nodes": [{"id": format!("{p}/new1"), "kind": "fn", "label": "n", "parentId": p}],
+            "changeNodes": [{"id": format!("{p}/member1"), "label": "renamed"}]}),
+        ),
+    );
+    let hf2 = ok(run(&mut flat, json!({"op": "hold"})));
+    let hc2 = ok(run(&mut compact, json!({"op": "hold"})));
+    same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"removeEdges": ["e3"]})),
+    );
+    let (mut f_pages, mut c_pages) = (Vec::new(), Vec::new());
+    for (s, base, head, out) in [
+        (&mut flat, &hf, &hf2, &mut f_pages),
+        (&mut compact, &hc, &hc2, &mut c_pages),
+    ] {
+        for request in [
+            json!({"op": "diffRows", "limit": 7, "base": {"hold": base["hold"]}}),
+            json!({"op": "diffRows", "base": {"hold": base["hold"]}, "head": {"hold": head["hold"]}}),
+            json!({"op": "diffRows", "hold": head["hold"], "base": {"hold": base["hold"]}}),
+        ] {
+            out.push(s.run(&request.to_string()));
+        }
+    }
+    assert_eq!(f_pages, c_pages);
+    assert!(
+        f_pages.iter().all(|t| t.contains("\"ok\":true")),
+        "{f_pages:?}"
+    );
+    // The hold is charged its row-hash table: both held revisions weigh something.
+    let m = memory(&mut compact);
+    let bytes: Vec<u64> = m["holds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["bytes"].as_u64().unwrap())
+        .collect();
+    assert!(bytes.iter().all(|b| *b > 0), "{m}");
+}
+
+/// What is refused changes nothing: no delta is installed (memory has no `delta` block), a stale request is stale whatever it holds.
+#[test]
+fn a_refused_write_installs_no_delta() {
+    let g = graph(4, 30);
+    let mut flat = open(&g, 60, "flat");
+    let mut compact = open(&g, 60, "compact");
+    let kinds: Vec<Value> = (0..300)
+        .map(|k| json!({"id": format!("kk{k}"), "kind": format!("kind{k}"), "label": "x"}))
+        .collect();
+    let stale = json!({"op": "patch", "expectedRevision": 9, "patch": {"nodes": kinds.clone()}});
+    let a = same(&mut flat, &mut compact, stale);
+    assert_eq!(a["error"], "Stale edit revision");
+    let stale = json!({"op": "patch", "expectedLayoutVersion": 9, "layout": "defer", "patch": {"nodes": kinds.clone()}});
+    assert_eq!(
+        same(&mut flat, &mut compact, stale)["error"],
+        "Stale edit revision"
+    );
+    let a = run(&mut compact, defer(json!({"nodes": kinds})));
+    assert_eq!(a["error"], "graphForm", "{a}");
+    assert!(a["message"].as_str().unwrap().contains("fold"), "{a}");
+    let m = memory(&mut compact);
+    assert!(m.get("delta").is_none(), "no delta was installed: {m}");
+    assert_eq!(part(&m, "compactDelta"), 0, "{m}");
+}
+
+/// A kind only the removed elements had is not a kind of the graph: the limit counts the live ones.
+#[test]
+fn the_kind_limit_counts_live_kinds() {
+    let nodes: Vec<Value> = (0..256)
+        .map(|k| json!({"id": format!("n{k}"), "kind": format!("k{k}"), "label": "x"}))
+        .collect();
+    let edges: Vec<Value> = (0..255)
+        .map(|k| json!({"id": format!("e{k}"), "kind": "calls", "source": format!("n{k}"), "target": format!("n{}", k + 1)}))
+        .collect();
+    let g = json!({"nodes": nodes, "edges": edges});
+    let mut flat = open(&g, 100, "flat");
+    let mut compact = open(&g, 100, "compact");
+    assert_eq!(memory(&mut compact)["graphForm"], "compact");
+    let more = defer(json!({"nodes": [{"id": "extra", "kind": "k256", "label": "y"}]}));
+    let refused = run(&mut compact, more.clone());
+    assert_eq!(refused["error"], "graphForm", "{refused}");
+    same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"removeNodes": ["n0"]})),
+    );
+    same(&mut flat, &mut compact, more);
+    assert_eq!(
+        pages(&mut flat, "exportRows", json!({})),
+        pages(&mut compact, "exportRows", json!({}))
+    );
+    ok(run(&mut compact, json!({"op": "fold"})));
+    // the fold published the next revision: the rows are the same, the revision number is not
+    assert_eq!(
+        base_of(&pages(&mut flat, "exportRows", json!({}))),
+        base_of(&pages(&mut compact, "exportRows", json!({})))
+    );
+    assert_eq!(memory(&mut compact)["graphForm"], "compact");
+}
+
+/// Two patches that together pass 256 kinds: the first is held, the second refused and nothing of it applied.
+#[test]
+fn the_kind_limit_holds_across_two_patches() {
+    let g = graph(2, 20);
+    let mut s = open(&g, 20, "compact");
+    let batch = |from: usize, to: usize| {
+        let nodes: Vec<Value> = (from..to)
+            .map(|k| json!({"id": format!("kk{k}"), "kind": format!("kind{k}"), "label": "x"}))
+            .collect();
+        defer(json!({"nodes": nodes}))
+    };
+    ok(run(&mut s, batch(0, 200)));
+    let before = pages(&mut s, "exportRows", json!({}));
+    let a = run(&mut s, batch(200, 300));
+    assert_eq!(a["error"], "graphForm", "{a}");
+    assert_eq!(pages(&mut s, "exportRows", json!({})), before);
+    ok(run(&mut s, batch(200, 250)));
+}
+
+/// A write the checks could not foresee is refused and leaves nothing applied (never a silent change of form).
+#[test]
+fn a_write_the_compact_form_cannot_make_is_refused_and_not_applied() {
+    let g = graph(3, 20);
+    let mut s = open(&g, 40, "compact");
+    let before = pages(&mut s, "exportRows", json!({}));
+    let rev = memory(&mut s)["revision"].clone();
+    arqlet_model::compact_delta::fail_next_between_for_tests();
+    let patch =
+        json!({"op": "patch", "patch": {"nodes": [{"id": "late", "kind": "fn", "label": "l"}]}});
+    let a = run(&mut s, patch.clone());
+    assert_eq!(a["ok"], false, "{a}");
+    assert_eq!(a["error"], "graphForm", "{a}");
+    let m = memory(&mut s);
+    assert_eq!(m["graphForm"], "compact", "{m}");
+    assert_eq!(m["revision"], rev, "{m}");
+    assert!(m["parts"].get("fullGraph").is_none(), "{m}");
+    assert_eq!(pages(&mut s, "exportRows", json!({})), before);
+    ok(run(&mut s, patch));
+}
+
+/// A node and an edge removed and added again under the same ids, a kind only the delta has (read after a fold), and edges without a
+/// target: all as a flat session answers.
+#[test]
+fn readds_delta_only_kinds_and_open_edges_answer_as_a_flat_session() {
+    let g = graph(5, 30);
+    let mut flat = open(&g, 80, "flat");
+    let mut compact = open(&g, 80, "compact");
+    let leaf = "repo::module:pkg1/member1/member4/member13";
+    same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"removeEdges": ["e7"]})),
+    );
+    same(
+        &mut flat,
+        &mut compact,
+        defer(
+            json!({"edges": [{"id": "e7", "kind": "calls", "source": leaf, "target": "repo::module:pkg0"}]}),
+        ),
+    );
+    same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"removeNodes": [leaf]})),
+    );
+    same(
+        &mut flat,
+        &mut compact,
+        defer(
+            json!({"nodes": [{"id": leaf, "kind": "brandnew", "label": "again", "parentId": "repo::module:pkg1"}]}),
+        ),
+    );
+    same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"edges": [
+            {"id": "open1", "kind": "calls", "source": leaf, "target": null},
+            {"id": "open2", "kind": "calls", "source": leaf, "target": "nowhere"}]})),
+    );
+    same(
+        &mut flat,
+        &mut compact,
+        json!({"op": "patch", "patch": {"edges": [{"id": "open3", "kind": "calls", "source": leaf}]}}),
+    );
+    let reads = [
+        json!({"op": "find", "query": "again"}),
+        json!({"op": "details", "nodeId": leaf}),
+        json!({"op": "neighbourhood", "nodeId": leaf, "hops": 1}),
+    ];
+    for r in &reads {
+        same(&mut flat, &mut compact, r.clone());
+    }
+    assert_eq!(
+        pages(&mut flat, "exportRows", json!({})),
+        pages(&mut compact, "exportRows", json!({}))
+    );
+    ok(run(&mut compact, json!({"op": "fold"})));
+    for r in &reads {
+        same(&mut flat, &mut compact, r.clone());
+    }
+    assert_eq!(
+        base_of(&pages(&mut flat, "exportRows", json!({}))),
+        base_of(&pages(&mut compact, "exportRows", json!({})))
+    );
+    let (f, c): (Value, Value) = (
+        serde_json::from_str(&flat.run(&json!({"op": "export"}).to_string())).unwrap(),
+        serde_json::from_str(&compact.run(&json!({"op": "export"}).to_string())).unwrap(),
+    );
+    assert_eq!(f["graph"], c["graph"]);
+}
+
+/// A hold taken before a fold reads and diffs as it did; a walk of rows open across a write or a fold is refused as stale.
+#[test]
+fn holds_and_cursors_across_a_write_and_a_fold() {
+    let g = graph(6, 40);
+    let mut flat = open(&g, 100, "flat");
+    let mut compact = open(&g, 100, "compact");
+    for s in [&mut flat, &mut compact] {
+        ok(run(s, json!({"op": "holdBudget", "count": 4})));
+    }
+    let hf = ok(run(&mut flat, json!({"op": "hold"})))["hold"].clone();
+    let hc = ok(run(&mut compact, json!({"op": "hold"})))["hold"].clone();
+    same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"nodes": [{"id": "x1", "kind": "fn", "label": "x"}]})),
+    );
+    let page = |s: &mut EngineSession, cursor: Option<&Value>| {
+        let mut r = json!({"op": "exportRows", "limit": 5});
+        if let Some(c) = cursor {
+            r["cursor"] = c.clone();
+        }
+        run(s, r)
+    };
+    let (pf, pc) = (page(&mut flat, None), page(&mut compact, None));
+    assert_eq!(pf, pc);
+    let (cf, cc) = (pf["next"].clone(), pc["next"].clone());
+    same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"nodes": [{"id": "x2", "kind": "fn", "label": "x"}]})),
+    );
+    let (a, b) = (page(&mut flat, Some(&cf)), page(&mut compact, Some(&cc)));
+    assert_eq!(a, b);
+    assert_eq!(a["ok"], false, "{a}");
+    let pc = page(&mut compact, None);
+    let cc = pc["next"].clone();
+    ok(run(&mut compact, json!({"op": "fold"})));
+    let stale = page(&mut compact, Some(&cc));
+    assert_eq!(stale["ok"], false, "opened before the fold: {stale}");
+    for (f_request, c_request) in [
+        (
+            json!({"op": "exportRows", "limit": 9, "hold": hf}),
+            json!({"op": "exportRows", "limit": 9, "hold": hc}),
+        ),
+        (
+            json!({"op": "diffRows", "limit": 9, "base": {"hold": hf}}),
+            json!({"op": "diffRows", "limit": 9, "base": {"hold": hc}}),
+        ),
+    ] {
+        let f: Value = serde_json::from_str(&flat.run(&f_request.to_string())).unwrap();
+        let c: Value = serde_json::from_str(&compact.run(&c_request.to_string())).unwrap();
+        // The fold published the next revision: the rows are the same, the revision number is not.
+        assert_eq!(f["rows"], c["rows"], "{f_request}");
+        assert_eq!(f["ok"], true, "{f}");
+        assert_eq!(c["ok"], true, "{c}");
+    }
+}
+
+/// Caps and hold budgets count in the portable model: what readers made of a revision (its plain graph, its folded columns) is derived
+/// and does not move a decision.
+#[test]
+fn the_weight_of_a_held_compact_revision_does_not_depend_on_what_was_read() {
+    let g = graph(6, 40);
+    let weight = |read_first: bool| {
+        let mut s = open(&g, 100, "compact");
+        ok(run(&mut s, json!({"op": "holdBudget", "count": 4})));
+        ok(run(&mut s, json!({"op": "hold"})));
+        ok(run(
+            &mut s,
+            defer(
+                json!({"nodes": [{"id": "w1", "kind": "fn", "label": "w"}], "removeEdges": ["e3"]}),
+            ),
+        ));
+        if read_first {
+            run(&mut s, json!({"op": "exportRows", "limit": 3}));
+            run(&mut s, json!({"op": "find", "query": "member"}));
+            run(&mut s, json!({"op": "details", "nodeId": "w1"}));
+        }
+        let m = memory(&mut s);
+        (m["holdsBytes"].as_u64().unwrap(), m)
+    };
+    let (quiet, _) = weight(false);
+    let (read, m) = weight(true);
+    assert_eq!(quiet, read, "{m}");
+    assert!(part(&m, "flatForm") > 0, "the plain graph is held: {m}");
+}
+
+/// ADR 0054, S3: the patches of the clean shapes cost what they change (no plain graph of the revision is made), and answer as a flat
+/// session does: the same answers, the same rows, the same drawing once it is laid out. A shape the path does not take still answers
+/// as a flat session (it runs on the plain whole graph).
+#[test]
+fn a_small_write_by_key_answers_as_a_flat_session() {
+    let g = graph(8, 50);
+    let mut flat = open(&g, 120, "flat");
+    let mut compact = open(&g, 120, "compact");
+    let p = |t: usize, i: usize| format!("repo::module:pkg{t}/member{i}");
+    let patches = vec![
+        // new nodes under old and new nodes, edges between old and new
+        defer(json!({"nodes": [
+            {"id": "k1", "kind": "fn", "label": "k1", "parentId": "repo::module:pkg0"},
+            {"id": "k1/in", "kind": "type", "label": "in", "parentId": "k1"}],
+            "edges": [{"id": "ke1", "kind": "calls", "source": "k1/in", "target": p(3, 1)},
+                      {"id": "ke2", "kind": "uses", "source": p(2, 1), "target": "k1"}]})),
+        // properties of old and new nodes, kind and weight of old and new edges
+        defer(
+            json!({"changeNodes": [{"id": p(1, 1), "label": "renamed"}, {"id": "k1", "kind": "type"}],
+            "changeEdges": [{"id": "e5", "kind": "uses", "weight": 3}, {"id": "ke1", "weight": 2}]}),
+        ),
+        // remove an old and a new edge, add a new one
+        defer(
+            json!({"removeEdges": ["e9", "ke2"], "edges": [{"id": "ke3", "kind": "calls", "source": p(4, 1), "target": p(5, 1)}]}),
+        ),
+        // edges without a target are left out and counted
+        defer(json!({"edges": [{"id": "open", "kind": "calls", "source": "k1"}]})),
+        // refused: a parent that is not there, an id that exists, an edge removed twice
+        defer(json!({"nodes": [{"id": "z", "kind": "fn", "label": "z", "parentId": "nowhere"}]})),
+        defer(json!({"nodes": [{"id": "k1", "kind": "fn", "label": "again"}]})),
+        defer(json!({"removeEdges": ["e1", "e1"]})),
+        // shapes the path leaves to the plain graph: a move, a removal of a node, new ends
+        defer(json!({"changeNodes": [{"id": "k1/in", "parentId": p(1, 1)}]})),
+        defer(json!({"removeNodes": ["k1/in"]})),
+        defer(json!({"changeEdges": [{"id": "e6", "target": p(2, 2)}]})),
+        // and the clean shapes again, after those
+        defer(
+            json!({"nodes": [{"id": "k2", "kind": "fn", "label": "k2"}], "edges": [{"id": "ke9", "kind": "calls", "source": "k2", "target": p(6, 3)}]}),
+        ),
+        // a patch that lays out now
+        json!({"op": "patch", "patch": {"nodes": [{"id": "k3", "kind": "fn", "label": "k3", "parentId": "k2"}]}}),
+    ];
+    let clean = [0u64, 1, 2, 3, 10];
+    let mut revision = 0;
+    for (i, patch) in patches.into_iter().enumerate() {
+        let mut request = patch;
+        request["expectedRevision"] = json!(revision);
+        let a = same(&mut flat, &mut compact, request);
+        if a["ok"] == true {
+            revision = a["revision"].as_u64().unwrap();
+        }
+        for read in [
+            json!({"op": "find", "query": "k"}),
+            json!({"op": "details", "nodeId": "k1"}),
+            json!({"op": "neighbourhood", "nodeId": "k1", "hops": 2}),
+            json!({"op": "export", "layout": "pending"}),
+        ] {
+            same(&mut flat, &mut compact, read);
+        }
+        assert_eq!(
+            pages(&mut flat, "exportRows", json!({})),
+            pages(&mut compact, "exportRows", json!({})),
+            "patch {i}"
+        );
+        let expect = clean.iter().filter(|c| **c <= i as u64).count() as u64;
+        assert_eq!(
+            compact.compact_fast_writes(),
+            expect,
+            "patch {i}: the clean shapes take the path, the others do not"
+        );
+    }
+    // the whole drawing, laid out now
+    same(&mut flat, &mut compact, json!({"op": "export"}));
+    assert_eq!(memory(&mut compact)["graphForm"], "compact");
+}
