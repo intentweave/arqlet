@@ -159,6 +159,23 @@ the final positions are fixed, so that little is left to repair. It reuses `segm
 already tests, and the existing stress. If B's gates fail on crossings or bends, C is the next step, and B's reservation grid
 becomes the per-area structure of C. A is useful as a cheap pre-step for multi-component inputs and may be added later on its own.
 
+**Update 2026-12-19 (step 1 and 2 of the owner's order, branch `organic-pack-398`, record
+[organic-pack-bends-398-20261219.md](../../benchmarks/results/organic-pack-bends-398-20261219.md); one run per cell, instructions
+retired, same 76 requests the constants are fitted on).** (1) Components of an area are placed on their own and packed on
+shelves (tallest first). The three sparse imports with many components (161, 95 and 34 components) go from 17 to 24 times the
+area to 2.4, 4.9 and 5.8 per node box (default 2.8, 4.4, 7.8), with 0 issues and 0 hits where the default has 30 issues and 77 hits,
+1 hit, 121 hits. `auto` takes an area of at least 100 children with at least one component per 10 children as well; this
+threshold is fitted on the corpus, and one of the three (workplace) is worse than the default on crossings (38 against 3),
+bends (+9 %) and area (+11 %), because component count does not order the three inputs. (2) Wider channels (1.5 gaps) between the
+grid cells of a dense component: bends on the five dense inputs 26,266 to 24,794 (default 30,262), crossings 169,201 to 163,625,
+area 5.2 to 5.7 to 6.3 to 6.7. **The target (bends not worse than the default on every dense input) is not met**: works and d500
+are below the default, `all` +0.8 %, d1000 +8 %, d2000 +26 %. Totals over the 76 requests: 0 issues, 0 overlaps, 0 hits, 168,115
+crossings (default 348,447), 30,604 bends (default 36,220), 67e9 instructions (default 365e9). Port sides by grid direction (cells in
+the same or the next row use top and bottom faces, in the same or next column left and right) lowered bends by a further 10 %
+(23,686) and, with the channels, 14 % (22,520: d1000 below the default, d2000 +14 %); it is not built because a port context cannot tell
+D's grids from stress pictures, and needs a per-area marker in the snapshot (a design decision). Bend estimates in the
+straightening cost, and channels of 2 to 8 gaps, did not help or cost too much area (d2000 8,008 bends at 19.7 area).
+
 **Owner decisions 2026-12-19.**
 
 - Option B is dropped.
