@@ -176,17 +176,38 @@ impl CompactBuilder {
         e: &Edge,
         id_at: impl Fn(usize) -> &'a str,
     ) -> Result<(), CompactError> {
+        self.push_edge_parts(
+            &e.id,
+            &e.kind,
+            &e.source,
+            e.target.as_deref(),
+            e.weight,
+            id_at,
+        )
+    }
+
+    /// Provisional (#600): `push_edge` with the fields, for a reader that borrows them (a binary file's string table) and builds
+    /// no `Edge` per edge.
+    pub fn push_edge_parts<'a>(
+        &mut self,
+        id: &str,
+        kind: &str,
+        source: &str,
+        target: Option<&str>,
+        weight: Option<u32>,
+        id_at: impl Fn(usize) -> &'a str,
+    ) -> Result<(), CompactError> {
         let table = self.table.as_ref().expect("finish_nodes ran");
         let g = &mut self.g;
         if g.edge_source.len() >= MAX_IDS {
             return Err(CompactError::TooLarge);
         }
         let i = g.edge_source.len();
-        let source = match table.get(&e.source, &id_at) {
+        let source = match table.get(source, &id_at) {
             Some(at) => at as u32,
-            None => foreign_ref(g, &mut self.foreign_at, &e.source)?,
+            None => foreign_ref(g, &mut self.foreign_at, source)?,
         };
-        let target = match &e.target {
+        let target = match target {
             None => NONE,
             Some(t) => match table.get(t, &id_at) {
                 Some(at) => at as u32,
@@ -198,10 +219,10 @@ impl CompactBuilder {
         g.edge_kind.push(kind_index(
             &mut g.edge_kinds,
             &mut self.edge_kind_seen,
-            &e.kind,
+            kind,
         )?);
-        let split = e.id.find("::").map_or(0, |at| at + 2);
-        let (head, tail) = e.id.split_at(split);
+        let split = id.find("::").map_or(0, |at| at + 2);
+        let (head, tail) = id.split_at(split);
         let head_at = if head.is_empty() {
             Some(0)
         } else if let Some(&h) = self.head_seen.get(head) {
@@ -221,11 +242,11 @@ impl CompactBuilder {
             // More than 65,535 heads: this id is stored whole (head 0).
             None => {
                 g.edge_head.push(0);
-                g.edge_id_bytes.extend_from_slice(e.id.as_bytes());
+                g.edge_id_bytes.extend_from_slice(id.as_bytes());
             }
         }
         g.edge_id_off.push(offset(g.edge_id_bytes.len())?);
-        if let Some(w) = e.weight {
+        if let Some(w) = weight {
             g.weights.push((offset(i)?, w));
         }
         Ok(())

@@ -8,6 +8,8 @@ mod abstract_pipeline;
 mod aggregate_labels;
 #[path = "batch.rs"]
 mod batch;
+#[path = "binary_compact.rs"]
+mod binary_compact;
 #[path = "binary_graph.rs"]
 mod binary_graph;
 #[path = "binary_snapshot.rs"]

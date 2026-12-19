@@ -3163,6 +3163,44 @@ let graphFileDiffer = 0;
     again.close();
   }
 }
+// The binary graph read into the compact columns (#600, ADR 0059, provisional): `import` with `bytes: true`, `graphForm: "compact"`
+// and `layout: "defer"` on a graph file answers, holds (`memory`) and reads as the JSON import of the same graph does, in the WASM
+// engine (32-bit) and, with --node, in the native Node module; a cut file is refused with the same words as the typed path gives.
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const file = Buffer.from(run.openSession().runFramed({op: 'export', format: 'binary', graph: base}).bytes);
+  const head = {op: 'import', limit: 12, scene: false, layout: 'defer', graphForm: 'compact'};
+  const reads = [{op: 'memory'}, {op: 'find', query: 'a'}, {op: 'neighbourhood', nodeId: base.nodes[1].id, hops: 2}, {op: 'details', nodeId: base.nodes[1].id}, {op: 'scene'}, {op: 'export'}];
+  // The host's own heap counters of `memory` (the WASM allocator's) are not the session's: left out.
+  const text = a => { const v = JSON.parse(a); delete v.heapBytes; delete v.heapPeakBytes; delete v.linearMemoryBytes; return JSON.stringify(v); };
+  const reference = run.openSession();
+  const wanted = [JSON.stringify(reference.run({...head, graph: base})), ...reads.map(r => text(JSON.stringify(reference.run(r))))];
+  const wasmSession = run.openSession();
+  const got = [JSON.stringify(wasmSession.runFramed({...head, bytes: true}, file).answer), ...reads.map(r => text(JSON.stringify(wasmSession.run(r))))];
+  let verdict = got.every((a, i) => a === wanted[i]) ? '' : ' (WASM: the file import differs from the JSON import)';
+  if (!JSON.parse(wanted[0]).ok) verdict += ' (the JSON import was refused)';
+  const cut = JSON.stringify(wasmSession.runFramed({...head, bytes: true}, file.subarray(0, file.length - 9)).answer);
+  const typed = JSON.stringify(run.openSession().runFramed({op: 'import', limit: 12, scene: false, bytes: true}, file.subarray(0, file.length - 9)).answer);
+  if (JSON.parse(cut).ok !== false || cut !== typed) verdict += ' (WASM: a cut file is not refused as the typed path refuses it)';
+  if (node) {
+    // The native module's `memory` carries its own host counters: its reference is the JSON import in the native module.
+    const control = await node.openSession();
+    const nodeWanted = [JSON.stringify(await control.run({...head, graph: base})), ...(await Promise.all(reads.map(async r => text(JSON.stringify(await control.run(r))))))];
+    await control.close();
+    const session = await node.openSession();
+    const viaNode = [JSON.stringify((await session.framed({...head, bytes: true}, file)).answer)];
+    for (const r of reads) viaNode.push(text(JSON.stringify(await session.run(r))));
+    viaNode.forEach((a, i) => { if (a !== nodeWanted[i]) verdict += ` (native Node module differs from its JSON import: #${i})`; });
+    viaNode.forEach((a, i) => { if (i !== 1 && a !== wanted[i]) verdict += ` (native Node module differs from the WASM JSON import: #${i})`; });
+    const nodeCut = JSON.stringify((await session.framed({...head, bytes: true}, file.subarray(0, file.length - 9))).answer);
+    if (nodeCut !== cut) verdict += ' (native Node module refuses a cut file in other words)';
+    await session.close();
+  }
+  if (verdict) { graphFileDiffer++; console.error(`binary graph compact:${verdict}`); }
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} binary graph read into the compact columns (${reads.length + 1} answers)`);
+  reference.close();
+  wasmSession.close();
+}
 // Column batches of the build buffer (#913, provisional): the batches as JSON columns (the same answer texts in WASM, in the native
 // `layout-command --sessions` and, with --node, in the native Node module) and as binary frames (WASM and, with --node, the native
 // Node module) seal to what `import` of the same graph (sorted by id) answers and exports.

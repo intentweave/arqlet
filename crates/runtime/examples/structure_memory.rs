@@ -1016,6 +1016,54 @@ fn build_session(file: &str) {
     );
 }
 
+/// #600 (ADR 0059): `to-binary GRAPH.json OUT.arqb` writes the graph file (kind 1) of a graph given as JSON.
+fn to_binary(file: &str, out: &str) {
+    let graph: Graph = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let bytes = arqlet_model::binary::encode_graph(&graph).unwrap();
+    std::fs::write(out, &bytes).unwrap();
+    print(
+        json!({"measure": "binary", "path": out, "bytes": bytes.len(), "nodes": graph.nodes.len(), "edges": graph.edges.len()}),
+    );
+}
+
+/// #600 (ADR 0059): the live-heap peak of `import` with `bytes: true` on a graph file (`to-binary`), `layout: "defer"`, `limit` `LIMIT`
+/// (default 1000). `graphForm` is `compact` (the reader into the columns) unless `IMPORT_FLAT_PATH=1`, which adds `"options": {}`:
+/// the same request on the typed path (`decode_graph`, then the flat import, then the compaction). The file's bytes are held by the
+/// caller during the call, as a host holds a read file (a mapping would not count).
+fn file_import(file: &str) {
+    let rss0 = rss();
+    let zero = live();
+    let bytes = std::fs::read(file).unwrap();
+    let limit: usize = std::env::var("LIMIT").map_or(1000, |l| l.parse().unwrap());
+    let mut head = json!({"op": "import", "bytes": true, "limit": limit, "scene": false, "layout": "defer", "graphForm": "compact"});
+    if std::env::var_os("IMPORT_FLAT_PATH").is_some() {
+        head["options"] = json!({});
+    }
+    let head = head.to_string();
+    let mut session = arqlet_runtime::engine_session::EngineSession::new();
+    let held_input = live() - zero;
+    settle();
+    PEAK.store(live() as usize, Relaxed);
+    let (answer, _) = session.run_framed(&head, &bytes);
+    let peak = PEAK.load(Relaxed) as i64;
+    let ok = answer.contains("\"ok\":true");
+    let hash = answer.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    drop(answer);
+    settle();
+    let mem: Value = serde_json::from_str(&session.run("{\"op\":\"memory\"}")).unwrap();
+    settle();
+    print(
+        json!({"measure": "file-import", "file": file, "ok": ok, "fileBytes": bytes.len(), "limit": limit,
+        "path": if std::env::var_os("IMPORT_FLAT_PATH").is_some() { "typed" } else { "compact reader" },
+        "inputHeldBytes": held_input, "peakLiveBytes": peak - zero, "peakAboveInputBytes": peak - zero - held_input,
+        "heldAfterBytes": live() - zero - held_input, "memoryTotalBytes": mem["total"], "nodes": mem["nodes"],
+        "rssDeltaBytes": rss() - rss0, "maxRssBytes": max_rss(), "answerHash": format!("{hash:016x}"), "load": load(),
+        "build": if cfg!(debug_assertions) { "debug" } else { "release" }}),
+    );
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (cmd, x, y) = (a.get(1).map(String::as_str), a.get(2), a.get(3));
@@ -1036,6 +1084,8 @@ fn main() {
             std::fs::write(path, text).unwrap();
             print(json!({"measure": "generated", "shape": shape, "seed": seed(), "nodes": nodes.len(), "edges": edges.len(), "path": path}));
         }
+        (Some("to-binary"), Some(f), Some(out)) => to_binary(f, out),
+        (Some("file-import"), Some(f), _) => file_import(f),
         (Some("components"), Some(f), _) => components(f),
         (Some("compact-only"), Some(f), _) => compact_only(f),
         (Some("session"), Some(f), _) => session(f),
