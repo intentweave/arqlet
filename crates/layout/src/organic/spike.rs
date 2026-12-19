@@ -480,10 +480,11 @@ pub(super) fn constructive_cells(
 }
 
 /// Step 2 (fewer bends): from this many links per node (percent, distinct pairs) the channels between the cells of the grid
-/// are `DENSE_CHANNEL` times the gap. Fitted on the five dense inputs of the corpus: bends 26,266 to 24,790 and crossings
-/// 169,201 to 163,618 in total, at 5.4 to 5.7 against 6.3 to 6.7 area per node box (benchmarks/results/organic-pack-bends-398-20261219.md).
+/// are `DENSE_CHANNEL` times the gap. Fitted on the five dense inputs of the corpus together with the port sides that face
+/// along the grid (`ports::grid_sides`): 1.5 gave 23,116 bends at 6.3 to 6.7 area per node box, 2.0 gives 24,086 at 7.4 to
+/// 7.9 and brings one more input (d1000) below the default's bends (benchmarks/results/organic-pack-bends-398-20261219.md).
 const DENSE_CHANNEL_LINKS_PERCENT: usize = 150;
-const DENSE_CHANNEL: f64 = 1.5;
+const DENSE_CHANNEL: f64 = 2.0;
 
 /// One connected area placed as a whole (see `constructive_positions`).
 fn constructive_connected(
@@ -740,7 +741,7 @@ mod tests {
         let s = row_gap(&constructive_positions(&ids, &sparse, &extent), (180., 54.));
         let d = row_gap(&constructive_positions(&ids, &dense, &extent), (180., 54.));
         assert!((s - GAP).abs() < 1e-6, "{s}");
-        assert!((d - 1.5 * GAP).abs() < 1e-6, "{d}");
+        assert!((d - DENSE_CHANNEL * GAP).abs() < 1e-6, "{d}");
     }
 
     #[test]
