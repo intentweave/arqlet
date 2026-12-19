@@ -3373,6 +3373,14 @@ let graphFileDiffer = 0;
   const got = [JSON.stringify(wasmSession.runFramed({...head, bytes: true}, file).answer), ...reads.map(r => text(JSON.stringify(wasmSession.run(r))))];
   let verdict = got.every((a, i) => a === wanted[i]) ? '' : ' (WASM: the file import differs from the JSON import)';
   if (!JSON.parse(wanted[0]).ok) verdict += ' (the JSON import was refused)';
+  // The export half (#600): the compact session writes the graph file from its columns, the bytes a flat session writes.
+  const flatSession = run.openSession();
+  flatSession.run({...head, graphForm: undefined, graph: base});
+  const asked = {op: 'export', format: 'binary', graph: true};
+  const flatFile = Buffer.from(flatSession.runFramed(asked).bytes);
+  const compactFile = Buffer.from(wasmSession.runFramed(asked).bytes);
+  if (!flatFile.length || !flatFile.equals(compactFile)) verdict += ' (WASM: the compact session writes another file than the flat one)';
+  flatSession.close();
   const cut = JSON.stringify(wasmSession.runFramed({...head, bytes: true}, file.subarray(0, file.length - 9)).answer);
   const typed = JSON.stringify(run.openSession().runFramed({op: 'import', limit: 12, scene: false, bytes: true}, file.subarray(0, file.length - 9)).answer);
   if (JSON.parse(cut).ok !== false || cut !== typed) verdict += ' (WASM: a cut file is not refused as the typed path refuses it)';
@@ -3386,12 +3394,14 @@ let graphFileDiffer = 0;
     for (const r of reads) viaNode.push(text(JSON.stringify(await session.run(r))));
     viaNode.forEach((a, i) => { if (a !== nodeWanted[i]) verdict += ` (native Node module differs from its JSON import: #${i})`; });
     viaNode.forEach((a, i) => { if (i !== 1 && a !== wanted[i]) verdict += ` (native Node module differs from the WASM JSON import: #${i})`; });
+    const nodeFile = await session.framed(asked);
+    if (!nodeFile.bytes || !compactFile.equals(Buffer.from(nodeFile.bytes))) verdict += ' (native Node module writes another file from the compact columns than WASM)';
     const nodeCut = JSON.stringify((await session.framed({...head, bytes: true}, file.subarray(0, file.length - 9))).answer);
     if (nodeCut !== cut) verdict += ' (native Node module refuses a cut file in other words)';
     await session.close();
   }
   if (verdict) { graphFileDiffer++; console.error(`binary graph compact:${verdict}`); }
-  console.log(`${verdict ? 'DIFFERENT' : 'same     '} binary graph read into the compact columns (${reads.length + 1} answers)`);
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} binary graph read into the compact columns (${reads.length + 1} answers, and the file written back)`);
   reference.close();
   wasmSession.close();
 }
