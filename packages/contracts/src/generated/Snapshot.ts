@@ -16,6 +16,7 @@ import type { LayoutOptions } from "./LayoutOptions";
 import type { LayoutStrategy } from "./LayoutStrategy";
 import type { OptimizationReport } from "./OptimizationReport";
 import type { Orientation } from "./Orientation";
+import type { OverlayState } from "./OverlayState";
 import type { PartialScope } from "./PartialScope";
 import type { PlacedLabel } from "./PlacedLabel";
 import type { Rect } from "./Rect";
@@ -160,4 +161,8 @@ heldGroups?: Array<HeldGroup>,
  * Provisional (ADR 0022 M3b): which soft groups the layout does not hold and why, and what holding the others costs.
  * Omitted without `LayoutOptions::hold_memberships`.
  */
-holding?: HoldingReport | null, };
+holding?: HoldingReport | null,
+/**
+ * Provisional (#708): what the last overlay request did, and the drawing an add continued. Omitted without one.
+ */
+overlay?: OverlayState, };

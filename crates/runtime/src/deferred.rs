@@ -155,8 +155,8 @@ pub(crate) fn needs_layout(v: &Value) -> bool {
             "scene" | "columns" | "export" | "keep" | "trace" | "neighbourhood" | "details"
             | "find" | "peek" | "digest" | "compactBookmark" | "readBookmark" | "intent"
             | "direction" | "strategy" | "routing" | "move" | "add" | "toggle" | "reveal"
-            | "filter" | "configure" | "port" | "settle" | "pin" | "restore" | "shape" | "measure"
-            | "refine" | "refineProgressive",
+            | "filter" | "overlayAdd" | "closeGaps" | "configure" | "port" | "settle" | "pin"
+            | "restore" | "shape" | "measure" | "refine" | "refineProgressive",
         ) => true,
         Some("query") => v.get("view").and_then(Value::as_bool) == Some(true),
         _ => false,

@@ -246,7 +246,7 @@ fn refusal(op: &str) -> Option<&'static str> {
 }
 
 /// The operations that edit one view and are kept in its state to be replayed when the view is built again.
-const EDITS: [&str; 16] = [
+const EDITS: [&str; 18] = [
     "direction",
     "strategy",
     "routing",
@@ -254,6 +254,8 @@ const EDITS: [&str; 16] = [
     "toggle",
     "reveal",
     "filter",
+    "overlayAdd",
+    "closeGaps",
     "configure",
     "port",
     "settle",

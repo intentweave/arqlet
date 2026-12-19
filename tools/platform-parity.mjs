@@ -153,6 +153,22 @@ function denseOrganic(nodes, edges) {
   });
   return {nodes: ns, edges: es, defaultStrategy: 'organic'};
 }
+// An organic view of many small components (chains, a parallel link and a loop on some, isolated nodes), for the component packing.
+function manyComponents(chains, len, singles) {
+  const ns = [], es = [];
+  for (let c = 0; c < chains; c++) {
+    for (let k = 0; k < len; k++) {
+      ns.push({id: `c${c}-${k}`, kind: 'entity', label: `C${c} ${k}`});
+      if (k > 0) es.push({id: `e${c}-${k}`, kind: 'link', source: `c${c}-${k}`, target: `c${c}-${k - 1}`});
+    }
+    if (c % 7 === 0) {
+      es.push({id: `p${c}`, kind: 'link', source: `c${c}-1`, target: `c${c}-0`});
+      es.push({id: `l${c}`, kind: 'link', source: `c${c}-0`, target: `c${c}-0`});
+    }
+  }
+  for (let s = 0; s < singles; s++) ns.push({id: `s${s}`, kind: 'entity', label: `S${s}`});
+  return {nodes: ns, edges: es, defaultStrategy: 'organic'};
+}
 const requests = [
   ['import small (layered)', {op: 'import', graph: graph('examples/fixtures/small.json'), limit: 100}],
   ['import cloud-architecture', {op: 'import', graph: graph('benchmarks/datasets/cloud-architecture.json'), limit: 100}],
@@ -198,6 +214,9 @@ const requests = [
   ['import dense organic, organicMethod auto', {op: 'import', graph: denseOrganic(150, 450), limit: 200, options: {organicMethod: 'auto'}, threads: 1}],
   ['import dense organic, organicMethod auto, 4 threads', {op: 'import', graph: denseOrganic(150, 450), limit: 200, options: {organicMethod: 'auto'}, threads: 4}],
   ['import dense organic, organicMethod constructive', {op: 'import', graph: denseOrganic(60, 150), limit: 200, options: {organicMethod: 'constructive'}}],
+  ['import many components, organicMethod constructive', {op: 'import', graph: manyComponents(40, 3, 30), limit: 200, options: {organicMethod: 'constructive'}}],
+  ['import many components, organicMethod auto, 4 threads', {op: 'import', graph: manyComponents(40, 3, 30), limit: 200, options: {organicMethod: 'auto'}, threads: 4}],
+  ['import advisor (161 components), organicMethod auto', {op: 'import', graph: graph('examples/fixtures/organic-advisor-200.json'), limit: 200, options: {organicMethod: 'auto'}}],
   ['import organic-100, organicMethod auto (stress)', {op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200, options: {organicMethod: 'auto'}}],
   ['import organic-100, Leiden communities', {op: 'import', graph: graph('benchmarks/datasets/organic-100.json'), limit: 200, options: {communities: 8, communityAlgorithm: 'leiden'}}],
 ];
@@ -369,6 +388,34 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['filter drop orphans by node', hide({nodes: ['a0'], dropOrphans: true})],
     ['filter edge kind without drop orphans', hide({edgeKinds: ['award']})],
     ['filter drop orphans refused value', hide({edgeKinds: ['award'], dropOrphans: 'yes'})]);
+}
+// Overlays that add an aspect without moving the rest (#708, provisional): `overlayAdd` after a compacting filter (nodes, edges, an
+// edge kind alone), hiding again (the drawing before the add), `closeGaps` on a named gap, and the refusals (an unknown kind named,
+// a stale request, a node that joins a box on screen); natively and in WASM the same.
+{
+  const node = (id, kind, parentId) => ({id, kind, label: id, ...(parentId ? {parentId} : {})});
+  const edge = (id, kind, source, target) => ({id, kind, source, target});
+  const run = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const view = {nodes: [node('p0', 'person'), node('p1', 'person'), node('p2', 'person'), node('p3', 'person'), node('i0', 'institution'), node('i1', 'institution'), node('r0', 'room', 'i0')],
+    edges: [edge('k0', 'knows', 'p0', 'p1'), edge('k1', 'knows', 'p1', 'p2'), edge('k2', 'knows', 'p2', 'p3'), edge('k3', 'knows', 'p0', 'p0'),
+      edge('w0', 'worksAt', 'p0', 'i0'), edge('w1', 'worksAt', 'p1', 'i0'), edge('w2', 'worksAt', 'p2', 'i1'), edge('w3', 'worksAt', 'p1', 'i1')]};
+  const full = run({op: 'import', graph: view, limit: 100}).snapshot;
+  const at = (snapshot, op, key, names) => ({op, snapshot, [key]: names, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion});
+  const aspect = {edgeKinds: ['worksAt'], nodeKinds: ['institution']};
+  const hidden = run(at(full, 'filter', 'hide', {...aspect, compact: true})).snapshot;
+  const added = run(at(hidden, 'overlayAdd', 'show', aspect));
+  requests.push(['overlayAdd after a compacting filter', at(hidden, 'overlayAdd', 'show', aspect)],
+    ['overlayAdd unknown kind refused', at(hidden, 'overlayAdd', 'show', {nodeKinds: ['planet']})],
+    ['overlayAdd stale refused', {...at(hidden, 'overlayAdd', 'show', aspect), expectedLayoutVersion: hidden.layoutVersion + 3}],
+    ['overlayAdd names nothing refused', at(hidden, 'overlayAdd', 'show', {})]);
+  if (added.ok) requests.push(['overlay hide again', at(added.snapshot, 'filter', 'hide', {...aspect, compact: true})]);
+  const chain = {nodes: ['a', 'x', 'b', 'c'].map(id => node(id, id === 'x' ? 'tmp' : 'step')),
+    edges: [edge('ab', 'next', 'a', 'x'), edge('xb', 'next', 'x', 'b'), edge('bc', 'next', 'b', 'c')]};
+  const chained = run({op: 'import', graph: chain, limit: 100}).snapshot;
+  const kept = run(at(chained, 'filter', 'hide', {nodes: ['x']})).snapshot;
+  requests.push(['closeGaps a named gap', at(kept, 'closeGaps', 'gaps', {nodes: ['x']})],
+    ['closeGaps not hidden refused', at(kept, 'closeGaps', 'gaps', {nodes: ['a']})],
+    ['closeGaps edge kinds refused', at(kept, 'closeGaps', 'gaps', {edgeKinds: ['next']})]);
 }
 // Rows of a node the view does not show (#926, #927, provisional): accepted when the node is cut by the limit, hidden by a closed
 // container or filtered; refused by name, per reason, when the graph lacks the id; natively and in WASM the same.
