@@ -1,7 +1,8 @@
 # ADR 0056: Organic layout in one pass: plan the space before placing
 
 Date: 2026-12-16.
-Status: proposed. Nothing is built for the default; two prototypes behind `organicMethod` exist on branch `organic-spike-0056` (spike record 2026-12-17). Every option and option name is a sketch (provisional).
+Status: proposed. Nothing is the default. `organicMethod: constructive` (D) and `organicMethod: auto` (D for dense areas, the stress path for the rest) are on main behind the option (#940; spike and hybrid records 2026-12-17); option B was dropped (section 3); C is pursued as a growth of D. Every option and option name is a sketch (provisional).
+Owner decisions 2026-12-19: see the end of section 4.
 Issue [#398](https://github.com/intentweave/arqlet/issues/398) (organic import time on dense input).
 Relates to: [ADR 0016](0016-single-pass-default-gate.md) (the gate for a default; the layered single pass), #723 (warm start), #907 (settle bounded by the change).
 
@@ -109,7 +110,7 @@ No stress and no force step. A coarse picture by pivot MDS on hop distances (far
 and Koren 2002), communities by label propagation (Raghavan, Albert and Kumara 2007) split by position above `max(12, 2 sqrt n)`
 members, each group's boxes on grid cells at their coarse positions, the group rectangles packed by area (twice the rectangles'
 area for the centroids' bounding box, then separated), the existing routing, and a repair of 1,500 scans. Built as the
-provisional option `organicMethod: constructive` on branch `organic-spike-0056` (about 280 lines, `organic/spike.rs`).
+provisional option `organicMethod: constructive` (about 280 lines, `organic/spike.rs`; on main since #940, together with `organicMethod: auto`, the hybrid that takes D for dense areas, [organic-hybrid-0056-20261217.md](../../benchmarks/results/organic-hybrid-0056-20261217.md)).
 
 - Pros (measured, see section 4): on the eight import inputs 0 geometry issues, 0 overlaps and 0 line-node hits (default: 592
   issues, 46,718 hits), 24.6e9 instructions in total against 301.9e9 (d2000 172e9 to 2.3e9, a4 21e9 to 0.5e9); on d500, d1000
@@ -124,7 +125,7 @@ provisional option `organicMethod: constructive` on branch `organic-spike-0056` 
 - Expected cost to bring it to the gates: medium to large. Missing: a shelf or rank-space pack of components, a better
   within-group assignment (so that sparse groups keep their picture), nested areas, parallel groups, a WASM parity run.
 
-Option B was spiked too, in its cheapest form (`organicMethod: reserved`: sweeps of batch pushes off straight edges after the
+Option B was spiked too and is dropped (owner, 2026-12-19: the cheap B lost on crossings, bends and area). Its cheapest form (`organicMethod: reserved`: sweeps of batch pushes off straight edges after the
 default stress, repair of 20,000 scans; no occupancy grid inside the stress). Result: 0 geometry issues and 0 hits on the
 four dense 200-node inputs, but crossings 1.3 to 1.8 times and bends 2.3 to 2.5 times the default's on a8, d1000 and d2000,
 2 to 6.5 times the area, 62 hits left on d500 (default 33), and more instructions than the default on the clean and mid-size views
@@ -157,6 +158,15 @@ reaches through a large rewrite. B plans the space the repair now searches for: 
 the final positions are fixed, so that little is left to repair. It reuses `segment_push`, the straight-edge geometry the repair
 already tests, and the existing stress. If B's gates fail on crossings or bends, C is the next step, and B's reservation grid
 becomes the per-area structure of C. A is useful as a cheap pre-step for multi-component inputs and may be added later on its own.
+
+**Owner decisions 2026-12-19.**
+
+- Option B is dropped.
+- C is pursued as a growth of D (answer to question 9): D's groups are the coarse level, with the stress inside each group later.
+- One path per input is acceptable, via `organicMethod: auto` (answer to question 6).
+- The next steps, in this order: (1) component packing in D, (2) bend reduction in D, then a decision on `auto` as the default.
+- The area of D was earlier judged not to be a blocker.
+- The other questions stay open.
 
 ## 5. Migration
 
