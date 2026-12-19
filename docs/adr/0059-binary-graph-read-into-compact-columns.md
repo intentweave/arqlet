@@ -1,7 +1,7 @@
 # ADR 0059: The binary graph file read into the compact columns (the import half of #600)
 
 Date: 2026-12-18.
-Status: **proposed**. Names and limits are a sketch (provisional). Issues [#600](https://github.com/intentweave/arqlet/issues/600) (import half) and
+Status: **accepted** (2026-12-19; the owner approved building it in 0.20). Names and limits are a sketch (provisional). Issues [#600](https://github.com/intentweave/arqlet/issues/600) (import half) and
 [#971](https://github.com/intentweave/arqlet/issues/971) (chunked seal, built with this ADR's first commit; its record is
 `benchmarks/results/chunked-seal-971-20261218.md`).
 Relates to: [ADR 0046](0046-binary-graph-and-snapshot-format.md) (the format, accepted and built), [ADR 0045](0045-ingest-build-buffer.md)

@@ -27,6 +27,7 @@ Rendering helpers for Arqlet scenes. The engine computes all geometry; these mod
   `{rules: [{selector: 'edge[kind=import]', style: {stroke: '#e6a560', dash: '4 2'}}, {selector: 'leaf', style: {stroke: 'auto'}}]}`;
   pass it as `style` to `renderSvg`, the scene view or `toReactFlow`; theme colours may come from CSS custom properties
   (`--arqlet-leaf-fill`, `themeFromCss`);
+- `sketch.js` (provisional, #1000): the geometry of the `sketch` look (see below), pure and deterministic;
 - `measure.js`: label measurement (provisional, #772): `createMeasurer()` (canvas text metrics, else SVG `getBBox`, else a deterministic width table), `measureText`, and `measureLabels({edges, ports, nodes})`, which returns the `edgeLabels`, `portLabels` and `nodeText` options with measured sizes, so a host need not measure. `renderSvg` draws node text blocks (`kind: "node"`), multi-line labels, anchored edge labels with a leader line, and declared ports without an edge as hollow dots;
 - `overview.js`, `overview-gl.js`: the cluster overview of a whole graph (engine operation `overview`), drawn with WebGPU,
   WebGL 2 or WebGL 1, with picking and the excerpt for a drill-down; `renderer.pause()` and `renderer.resume()`
@@ -34,6 +35,42 @@ Rendering helpers for Arqlet scenes. The engine computes all geometry; these mod
 
 > **Status: prototype.** The API, the JSON protocol and the snapshot format are
 > provisional and may change in any release.
+
+## The sketch preset (provisional)
+
+`STYLE_PRESETS.sketch` draws boxes, discs and routes as if by hand: every outline and route is drawn twice, a little
+differently, in the SVG renderer and in the GPU far layer alike. It is a light sheet (paper background in the host).
+
+```js
+import {STYLE_PRESETS} from '@arqlet/viewer/style.js';
+import {renderSvg} from '@arqlet/viewer/svg.js';
+
+renderSvg(svg, scene, {style: STYLE_PRESETS.sketch});
+
+// Rougher, hatched leaves, a handwriting font with the host's font after it:
+renderSvg(svg, scene, {style: {
+  ...STYLE_PRESETS.sketch,
+  font: "'Caveat', system-ui, sans-serif",
+  rules: [...STYLE_PRESETS.sketch.rules, {selector: 'leaf[kind=draft]', style: {roughness: 2, hatch: true}}],
+}});
+```
+
+- The strokes are style fields, so rules can set them per kind: `strokeStyle: 'sketch'`, `roughness` (default 1, in
+  units) and, on nodes, `hatch` (`true`, or the spacing of the hatching in units). Without the preset nothing changes.
+- The element structure is the default's: same ids, `data-route-id` and attributes; a sketched box is one `path` (both
+  strokes) instead of a `rect`, a sketched route is the same `polyline` (it also holds both strokes). Selection, trace
+  and hover mark them as before.
+- Deterministic: the jitter is seeded from the element's id (32-bit FNV-1a, integer mixing), so a redraw, a hover or a
+  pan gives the same picture, and the same SVG byte for byte on every platform.
+- Readable: the ends of a route stay where they are (its arrowhead sits at the end), ports are drawn at the engine's
+  positions on the true outline, the last stretch into a route's end (and out of its start) runs along the true segment, so
+  an arrowhead points the way the route does, and no drawn point is farther than `sketchBand(roughness)` (3 times the
+  roughness plus 0.26 for sampled arcs and rounding: 3.26 units by default) from the true route or outline.
+  `roughness` is clamped to 0..10 (negative values and NaN: no wobble).
+- Not sketched: glyph nodes (dots, ticks, pills), bus bars and taps, hub stubs, open ends, hulls and lanes; the hover
+  outline of the GPU layer stays exact.
+- `font` (sheet field): a CSS font-family hint for every text, set on the SVG and used by the GPU layer's texts. No
+  font is shipped; without `font` the host's font is used, and a hint should end with the host's fallback.
 
 ## Properties on nodes (provisional)
 

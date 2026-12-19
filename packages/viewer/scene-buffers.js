@@ -9,6 +9,7 @@
 // - `sceneExcerpt`: the part of a scene in a rectangle, which the near layer hands to `renderSvg`.
 import {isSceneColumns, sceneOfColumns} from './scene-columns.js';
 import {createStyle, glyphOf, orientGlyphs, outlineOf, routeToGlyphs} from './style.js';
+import {shapeOutline, sketchHatch, sketchOf, sketchRoute, sketchShape} from './sketch.js';
 
 /** Floats per box instance: x, y, width, height, corner radius, kind (0 rect, 1 circle), stroke width, dash (0/1),
  * fill RGBA, stroke RGBA (premultiplied later in the shader). */
@@ -202,6 +203,29 @@ export function sceneBuffers(input, state = {}) {
     layer.ids.push(id);
   };
   const text = t => texts.push(t);
+  // Provisional (#1000): the hand-drawn look (sketch.js) as triangles (the fill, from the first stroke), segments (both
+  // strokes, drawn closed) and an empty box that carries the id, as the outline of a polygon is drawn.
+  // `idBox` is the empty box that carries the id: its rectangle, radius and kind as the plain drawing's box has them. The fill
+  // covers the true outline (a fan from its middle for a box or a disc, which are convex, ear clipping for a polygon), so
+  // that no wobble can drop a part of it; the strokes are the jittered outlines.
+  const sketchBox = (layer, id, sk, kind, geometry, idBox, strokeWidth, fill, stroke, dash) => {
+    const {line, echo} = sketchShape(kind, geometry, id, sk.roughness), outline = shapeOutline(kind, geometry);
+    if (kind === 'polygon') { for (const [a, b, c] of triangulate(outline)) for (const p of [outline[a], outline[b], outline[c]]) layer.triangles.push(p.x, p.y, 0, ...fill); }
+    else {
+      const m = kind === 'circle' ? {x: geometry.cx, y: geometry.cy} : {x: geometry.rect.x + geometry.rect.width / 2, y: geometry.rect.y + geometry.rect.height / 2};
+      for (let i = 0; i < outline.length; i++) { const p = outline[i], q = outline[(i + 1) % outline.length]; layer.triangles.push(m.x, m.y, 0, ...fill, p.x, p.y, 0, ...fill, q.x, q.y, 0, ...fill); }
+    }
+    for (const ring of [line, echo]) {
+      let along = 0;
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length];
+        layer.segments.push(a.x, a.y, b.x, b.y, strokeWidth, 0, dash ? 6 : 0, dash ? 4 : 0, along, ...stroke);
+        along += Math.hypot(b.x - a.x, b.y - a.y);
+      }
+    }
+    if (sk.hatch && kind !== 'polygon') for (const [x0, y0, x1, y1] of sketchHatch(kind === 'circle' ? geometry : geometry.rect, id, sk.roughness, sk.hatch)) layer.segments.push(x0, y0, x1, y1, 0.8, 0, 0, 0, 0, ...withAlpha(stroke, 0.45));
+    box(layer, id, idBox.rect, idBox.radius, idBox.kind, 0, NONE, NONE);
+  };
 
   // Hulls (ADR 0022): filled, dashed outline, the name at the topmost point; one hue per dimension.
   const hulls = scene.membershipHulls ?? [];
@@ -227,12 +251,15 @@ export function sceneBuffers(input, state = {}) {
     const stroke = withAlpha(lit ? COLOURS.trace : invalid(n.id) ? COLOURS.invalid : look.stroke ? hex(look.stroke) : COLOURS.frameStroke, a);
     const fill = withAlpha(look.fill ? hex(look.fill) : COLOURS.frame, a), width = lit ? 2.5 : look.strokeWidth ?? 1, dash = look.dash ? 1 : 0;
     const title = look.text ?? COLOURS.title;
+    const sk = sketchOf(look);
     if (round) {
       const rad = Math.min(r.width, r.height) / 2, mx = r.x + r.width / 2, my = r.y + r.height / 2;
-      box(containerLayer, n.id, {x: mx - rad, y: my - rad, width: 2 * rad, height: 2 * rad}, rad, 1, width, fill, stroke, dash);
+      if (sk) sketchBox(containerLayer, n.id, sk, 'circle', {cx: mx, cy: my, r: rad}, {rect: {x: mx - rad, y: my - rad, width: 2 * rad, height: 2 * rad}, radius: rad, kind: 1}, width, fill, stroke, dash);
+      else box(containerLayer, n.id, {x: mx - rad, y: my - rad, width: 2 * rad, height: 2 * rad}, rad, 1, width, fill, stroke, dash);
       text({x: mx, y: my - rad + Math.min(34, rad * 0.3), text: n.label.slice(0, 55), size: 14, colour: fadeCss(title, a), align: 'center', lod: {kind: 'container', box: {x: mx - rad * 0.7, y: my - rad * 0.7, width: rad * 1.4, height: rad * 1.4}}});
     } else {
-      box(containerLayer, n.id, r, radiusOf(look, r, 10), 0, width, fill, stroke, dash);
+      if (sk) sketchBox(containerLayer, n.id, sk, 'rect', {rect: r, radius: radiusOf(look, r, 10)}, {rect: r, radius: radiusOf(look, r, 10), kind: 0}, width, fill, stroke, dash);
+      else box(containerLayer, n.id, r, radiusOf(look, r, 10), 0, width, fill, stroke, dash);
       text({x: r.x + 12, y: r.y + 25, text: '▾ ' + n.label.slice(0, 55), size: 14, colour: fadeCss(title, a), lod: {kind: 'container', box: r}});
     }
     if (n.kind === 'entity') containerLayer.segments.push(r.x, r.y + 34, r.x + r.width, r.y + 34, 1, 0, 0, 0, 0, ...COLOURS.frameStroke);
@@ -253,7 +280,11 @@ export function sceneBuffers(input, state = {}) {
     const width = (look.width ?? (aggregated ? Math.min(7, 1 + 1.2 * Math.log2(total + 1)) : Math.min(4, 1.6 + 0.4 * (weight - 1)))) + (isActive ? 1.5 : 0);
     const opacity = dim ? 0.2 : isActive ? 1 : look.opacity ?? (aggregated ? 0.3 + 0.55 * Math.min(1, Math.log2(total + 1) / 6) : 0.75);
     const colour = route.invalid || conflictedRoutes.has(route.id) ? COLOURS.invalid : isActive ? COLOURS.activeRoute : look.stroke ? hex(look.stroke) : COLOURS.route;
-    lines.push({points: routeToGlyphs(route.points, glyphs.get(route.source), glyphs.get(route.target)), ...traced(route.id, colour, width, opacity), start: back > 0, arrow: look.arrow === 'none' || noArrow.has(route.id) ? null : look.arrow ? hex(look.arrow) : COLOURS.arrow, dash: dashOf(look.dash)});
+    const drawn = routeToGlyphs(route.points, glyphs.get(route.source), glyphs.get(route.target)), sk = sketchOf(look);
+    // A sketched route: the second stroke first (no arrowhead), then the first, which ends where the route ends.
+    const strokes = sk ? sketchRoute(drawn, route.id, sk.roughness) : null;
+    if (strokes?.echo && !look.dash) lines.push({points: strokes.echo, ...traced(route.id, colour, width, opacity), start: false, arrow: null, dash: [0, 0]});
+    lines.push({points: strokes ? strokes.line : drawn, ...traced(route.id, colour, width, opacity), start: back > 0, arrow: look.arrow === 'none' || noArrow.has(route.id) ? null : look.arrow ? hex(look.arrow) : COLOURS.arrow, dash: dashOf(look.dash)});
     if ((aggregated && total > 1) || weight > 1) {
       const mid = route.points[Math.floor(route.points.length / 2)];
       text({x: mid.x + 6, y: mid.y - 6, text: aggregated && back ? `${weight} ⇄ ${back}` : String(weight), size: 12, colour: COLOURS.text});
@@ -322,8 +353,9 @@ export function sceneBuffers(input, state = {}) {
       box(leafLayer, n.id, {x, y, width: Math.abs(glyph.x2 - glyph.cx), height: Math.abs(glyph.y2 - glyph.cy)}, 0, 0, 0, NONE, NONE);
     } else if (glyph) box(leafLayer, n.id, {x: glyph.cx - glyph.r, y: glyph.cy - glyph.r, width: 2 * glyph.r, height: 2 * glyph.r}, glyph.r, 1, strokeWidth, fill, stroke, dash);
     else if (!attribute) {
-      const outline = outlineOf(n);
-      if (outline) {
+      const outline = outlineOf(n), sk = sketchOf(look);
+      if (outline && sk) sketchBox(leafLayer, n.id, sk, 'polygon', {points: outline}, {rect: r, radius: 0, kind: 0}, strokeWidth, fill, stroke, dash);
+      else if (outline) {
         // Provisional (#771): a triangle or polygon as filled triangles (ear clipping), its outline as segments, and an empty
         // box over it that carries the node's id.
         for (const [a, b, c] of triangulate(outline)) leafLayer.triangles.push(...[outline[a], outline[b], outline[c]].flatMap(p => [p.x, p.y, 0, ...fill]));
@@ -332,7 +364,8 @@ export function sceneBuffers(input, state = {}) {
           leafLayer.segments.push(a.x, a.y, b.x, b.y, strokeWidth, 0, dash ? 6 : 0, dash ? 4 : 0, 0, ...stroke);
         }
         box(leafLayer, n.id, r, 0, 0, 0, NONE, NONE);
-      } else if (n.shape === 'circle') { const rad = Math.min(r.width, r.height) / 2; box(leafLayer, n.id, {x: cx - rad, y: cy - rad, width: 2 * rad, height: 2 * rad}, rad, 1, strokeWidth, fill, stroke, dash); }
+      } else if (sk) sketchBox(leafLayer, n.id, sk, n.shape === 'circle' ? 'circle' : 'rect', n.shape === 'circle' ? {cx, cy, r: Math.min(r.width, r.height) / 2} : {rect: r, radius: radiusOf(look, r, 7)}, n.shape === 'circle' ? {rect: {x: cx - Math.min(r.width, r.height) / 2, y: cy - Math.min(r.width, r.height) / 2, width: Math.min(r.width, r.height), height: Math.min(r.width, r.height)}, radius: Math.min(r.width, r.height) / 2, kind: 1} : {rect: r, radius: radiusOf(look, r, 7), kind: 0}, strokeWidth, fill, stroke, dash);
+      else if (n.shape === 'circle') { const rad = Math.min(r.width, r.height) / 2; box(leafLayer, n.id, {x: cx - rad, y: cy - rad, width: 2 * rad, height: 2 * rad}, rad, 1, strokeWidth, fill, stroke, dash); }
       else box(leafLayer, n.id, r, radiusOf(look, r, 7), 0, strokeWidth, fill, stroke, dash);
     }
     // A pinned leaf: renderSvg's dot (drawn there when the host has no pin control, which the far layer never has).

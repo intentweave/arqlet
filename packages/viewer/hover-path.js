@@ -155,7 +155,7 @@ export const HOVER_PATH_CSS = `
 .lw-hp-on polyline[data-route-id]:not(.route-hit):not(.lw-hp-route), .lw-hp-on polyline[data-route-ids]:not(.lw-hp-route) {stroke-opacity:.12}
 .lw-hp-on g[data-node-id]:not(.lw-hp-node) {opacity:.35}
 .lw-hp-on polyline.lw-hp-route {stroke:var(--lw-hp-colour,#ffc861);stroke-opacity:1}
-.lw-hp-on g.lw-hp-node > :not(.lw-hit):not(text):not(title):not(g) {stroke:var(--lw-hp-colour,#ffc861);stroke-width:2.5}
+.lw-hp-on g.lw-hp-node > :not(.lw-hit):not(.lw-sketch-hatch):not(text):not(title):not(g) {stroke:var(--lw-hp-colour,#ffc861);stroke-width:2.5}
 .lw-hp-on .lw-hp-glow {filter:drop-shadow(0 0 5px var(--lw-hp-colour,#ffc861)) drop-shadow(0 0 10px var(--lw-hp-colour,#ffc861))}
 .lw-hp-marker {fill:var(--lw-hp-colour,#ffc861);stroke:none;pointer-events:none}
 .lw-hp-ring {fill:none;stroke:var(--lw-hp-colour,#ffc861);stroke-width:1.5;stroke-dasharray:4 3;pointer-events:none}
