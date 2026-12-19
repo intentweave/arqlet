@@ -455,6 +455,12 @@ pub(super) fn constructive_positions(
     x
 }
 
+/// Step 2 (fewer bends): from this many links per node (percent, distinct pairs) the channels between the cells of the grid
+/// are `DENSE_CHANNEL` times the gap. Fitted on the five dense inputs of the corpus: bends 26,266 to 24,790 and crossings
+/// 169,201 to 163,618 in total, at 5.4 to 5.7 against 6.3 to 6.7 area per node box (benchmarks/results/organic-pack-bends-398-20261219.md).
+const DENSE_CHANNEL_LINKS_PERCENT: usize = 150;
+const DENSE_CHANNEL: f64 = 1.5;
+
 /// One connected area placed as a whole (see `constructive_positions`).
 fn constructive_connected(
     ids: &[String],
@@ -493,13 +499,25 @@ fn constructive_connected(
             gid[i] = gi;
         }
     }
+    // Channels between the grid cells: wider in a dense area, where the routes would else detour around the boxes (ADR 0056,
+    // step 2). The links are distinct pairs, as in `auto_dense`.
+    let pairs: usize = adjacent
+        .iter()
+        .map(|a| a.iter().collect::<BTreeSet<_>>().len())
+        .sum::<usize>()
+        / 2;
+    let channel = if pairs * 100 >= n * DENSE_CHANNEL_LINKS_PERCENT {
+        GAP * DENSE_CHANNEL
+    } else {
+        GAP
+    };
     // Each group on its own grid; positions relative to the group's centre.
     let mut local = vec![(0., 0.); n];
     let mut boxes: Vec<(f64, f64)> = Vec::with_capacity(groups.len());
     for (gi, group) in groups.iter().enumerate() {
         let m = group.len();
-        let cell_w = group.iter().map(|&i| extent[i].0).fold(0., f64::max) + GAP;
-        let cell_h = group.iter().map(|&i| extent[i].1).fold(0., f64::max) + GAP;
+        let cell_w = group.iter().map(|&i| extent[i].0).fold(0., f64::max) + channel;
+        let cell_h = group.iter().map(|&i| extent[i].1).fold(0., f64::max) + channel;
         let cols = (m as f64).sqrt().ceil() as usize;
         let rows = m.div_ceil(cols);
         let (fx, fy) = uniform_shares(
@@ -667,6 +685,36 @@ mod tests {
         let boxes: f64 = extent.iter().map(|e| e.0 * e.1).sum();
         let area = (hi.0 - lo.0) * (hi.1 - lo.1) / boxes;
         assert!(area < 4., "area per node box {area}");
+    }
+
+    #[test]
+    fn a_dense_component_has_wider_channels_than_a_sparse_one() {
+        // The least gap between two boxes that overlap in y (the same row of the grid).
+        let row_gap = |x: &[(f64, f64)], e: (f64, f64)| {
+            let mut least = f64::MAX;
+            for i in 0..x.len() {
+                for j in 0..x.len() {
+                    if i != j && (x[i].1 - x[j].1).abs() < 1. && x[j].0 > x[i].0 {
+                        least = least.min(x[j].0 - x[i].0 - e.0);
+                    }
+                }
+            }
+            least
+        };
+        let n = 30;
+        let ids: Vec<String> = (0..n).map(|i| format!("n{i:03}")).collect();
+        let extent = vec![(180., 54.); n];
+        let sparse = (0..n - 1)
+            .map(|i| (ids[i].clone(), ids[i + 1].clone()))
+            .collect();
+        let dense = (0..n)
+            .flat_map(|i| [1, 2, 5].map(|d| (i, (i + d) % n)))
+            .map(|(i, j)| (ids[i].clone(), ids[j].clone()))
+            .collect();
+        let s = row_gap(&constructive_positions(&ids, &sparse, &extent), (180., 54.));
+        let d = row_gap(&constructive_positions(&ids, &dense, &extent), (180., 54.));
+        assert!((s - GAP).abs() < 1e-6, "{s}");
+        assert!((d - 1.5 * GAP).abs() < 1e-6, "{d}");
     }
 
     #[test]
