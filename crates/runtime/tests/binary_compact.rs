@@ -434,3 +434,37 @@ fn seeded_mutations_never_panic_and_refuse_as_the_typed_path_does() {
         }
     }
 }
+
+/// The head of a request as the typed path reads it (a value: the last of a repeated key counts, escapes are decoded) and as the text
+/// reading of `import` reads it (the derived head: a repeated field is refused, `"import"` is looked for in the text) can differ: the
+/// file is then read the typed way, and the answer is the typed path's, never a refusal for a file that is fine.
+#[test]
+fn a_head_the_text_reading_does_not_take_is_answered_as_the_typed_path_answers() {
+    let g = graph(8, 40);
+    let bytes = file_of(&g);
+    let texts = [
+        // a repeated key (the value reading takes the last)
+        r#"{"op":"import","bytes":true,"limit":60,"scene":false,"layout":"now","layout":"defer","graphForm":"compact"}"#,
+        r#"{"op":"import","op":"import","bytes":true,"limit":60,"scene":false,"layout":"defer","graphForm":"compact"}"#,
+        r#"{"op":"import","bytes":true,"bytes":true,"limit":60,"scene":false,"layout":"defer","graphForm":"compact"}"#,
+        // an escaped name of the operation
+        r#"{"op":"import","bytes":true,"limit":60,"scene":false,"layout":"defer","graphForm":"compact"}"#,
+        // an escaped key
+        r#"{"op":"import","bytes":true,"limit":60,"scene":false,"layout":"defer","graphForm":"compact"}"#,
+        // the same head, plain
+        r#"{"op":"import","bytes":true,"limit":60,"scene":false,"layout":"defer","graphForm":"compact"}"#,
+    ];
+    for text in texts {
+        let value: Value = serde_json::from_str(text).unwrap();
+        let (mut typed, mut file) = (EngineSession::default(), EngineSession::default());
+        // The typed path's answer on the same value and the same bytes (no compact reader: a request it cannot take).
+        let mut reference = value.clone();
+        reference["unknownField"] = json!(1);
+        let want = framed(&mut typed, &reference, &bytes);
+        let got: Value = serde_json::from_str(&file.run_framed(text, &bytes).0).unwrap();
+        assert_eq!(got["ok"], true, "{text}: {got}");
+        assert_eq!(got, want, "{text}");
+        let memory = json!({"op": "memory"});
+        assert_eq!(typed.run_value(&memory), file.run_value(&memory), "{text}");
+    }
+}

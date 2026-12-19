@@ -1980,6 +1980,10 @@ pub struct GraphIds<'a> {
 
 impl<'a> GraphIds<'a> {
     /// The id of node `i`; every index was checked against the table when the file was read.
+    ///
+    /// # Panics
+    ///
+    /// When `i` is not a position of a node of the file (the caller walks the positions of the builder it filled).
     pub fn id(&self, i: usize) -> &'a str {
         self.pool
             .get(rd32(self.ids, i * 4))
