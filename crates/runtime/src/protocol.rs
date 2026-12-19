@@ -83,6 +83,18 @@ pub enum Request {
         on: Edit,
         hide: arqlet_model::Hidden,
     },
+    /// Provisional (#708): show what a filter hides without moving what is on screen (`show`: nodeKinds, nodes, edgeKinds).
+    OverlayAdd {
+        #[serde(flatten)]
+        on: Edit,
+        show: arqlet_model::Hidden,
+    },
+    /// Provisional (#708): close the room of the hidden nodes named (`gaps`), moving only the boxes behind them.
+    CloseGaps {
+        #[serde(flatten)]
+        on: Edit,
+        gaps: arqlet_model::Hidden,
+    },
     /// Change the source graph without a new import: add nodes and edges, remove nodes (with what they hold) and edges.
     Patch {
         #[serde(flatten)]
@@ -769,6 +781,8 @@ fn is_snapshot_edit(op: &str) -> bool {
             | "toggle"
             | "reveal"
             | "filter"
+            | "overlayAdd"
+            | "closeGaps"
             | "patch"
             | "configure"
             | "port"
@@ -863,6 +877,8 @@ impl Request {
             | Request::Move { on, .. }
             | Request::Toggle { on, .. }
             | Request::Filter { on, .. }
+            | Request::OverlayAdd { on, .. }
+            | Request::CloseGaps { on, .. }
             | Request::Patch { on, .. }
             | Request::Reveal { on, .. }
             | Request::Configure { on, .. }
@@ -1134,6 +1150,8 @@ impl Request {
                     | "toggle"
                     | "reveal"
                     | "filter"
+                    | "overlayAdd"
+                    | "closeGaps"
                     | "patch"
                     | "configure"
                     | "port"
@@ -1222,6 +1240,14 @@ impl Request {
                         )
                     })?
                 },
+            },
+            "overlayAdd" => Request::OverlayAdd {
+                on,
+                show: names_of(v, "show", "overlayAdd")?,
+            },
+            "closeGaps" => Request::CloseGaps {
+                on,
+                gaps: names_of(v, "gaps", "closeGaps")?,
             },
             "reveal" => {
                 let more: Option<RevealMore> = match v.get("more") {
@@ -1341,6 +1367,25 @@ pub fn handle(mut request: Request) -> Response {
     }
 }
 
+/// Provisional (#708): the names of an overlay request (`nodeKinds`, `nodes`, `edgeKinds`); another key is refused.
+fn names_of(v: &Value, key: &str, op: &str) -> Result<arqlet_model::Hidden, String> {
+    let Some(names) = v.get(key).filter(|n| !n.is_null()) else {
+        return Err(format!(
+            "{op}: {key} is required (nodeKinds, nodes, edgeKinds)"
+        ));
+    };
+    if let Some(bad) = names.as_object().and_then(|m| {
+        m.keys()
+            .find(|k| !["nodeKinds", "nodes", "edgeKinds"].contains(&k.as_str()))
+    }) {
+        return Err(format!(
+            "{op}: {key} has no key {bad:?} (nodeKinds, nodes, edgeKinds)"
+        ));
+    }
+    serde_json::from_value(names.clone())
+        .map_err(|e| format!("{op}: {key} must be {{nodeKinds?, nodes?, edgeKinds?}}: {e}"))
+}
+
 fn handle_request(request: Request) -> Response {
     handle_request_keeping(request, &mut None)
 }
@@ -1365,7 +1410,16 @@ pub(crate) fn handle_keeping(request: Request) -> (Response, Option<Box<Snapshot
 fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) -> Response {
     use crate::*;
     let snapshot = |r: Result<Snapshot, String>| match r {
-        Ok(s) => Response::Snapshot(Box::new(s)),
+        Ok(mut s) => {
+            // (#708) What an overlay request left on the snapshot (the earlier drawing, its report) is of that snapshot only.
+            if s.overlay
+                .as_ref()
+                .is_some_and(|o| o.revision != s.revision || o.layout_version != s.layout_version)
+            {
+                s.overlay = None;
+            }
+            Response::Snapshot(Box::new(s))
+        }
         Err(e) => Response::Error(e),
     };
     // An edit of the snapshot in the request: answered, and the snapshot is handed back (`handle_keeping`).
@@ -1492,6 +1546,24 @@ fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) ->
                 on.expected_revision,
                 on.expected_layout_version,
                 hide,
+            )
+        ),
+        Request::OverlayAdd { on, show } => edit!(
+            on,
+            crate::overlay_view::overlay_add(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                show,
+            )
+        ),
+        Request::CloseGaps { on, gaps } => edit!(
+            on,
+            crate::overlay_view::close_gaps(
+                &on.snapshot,
+                on.expected_revision,
+                on.expected_layout_version,
+                gaps,
             )
         ),
         Request::Reveal {

@@ -15,4 +15,10 @@ compact?: boolean,
  * Provisional (#709): a node that had an edge and lost its last visible one through what is hidden (an edge kind, or the
  * node at the other end) goes with it. Nodes that never had an edge stay; one pass, not repeated. Omitted when off.
  */
-dropOrphans?: boolean, };
+dropOrphans?: boolean,
+/**
+ * Provisional (#708, `closeGaps`): hidden nodes (each with everything below it) whose room was closed again; the view
+ * leaves them out of its layout like a compacting filter does, while the rest of what is hidden keeps its room. Written by
+ * the engine only (`filter` refuses the key). Omitted when empty.
+ */
+closed?: Array<string>, };

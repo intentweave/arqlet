@@ -263,6 +263,8 @@ mod organic_warm_start;
 mod orientation;
 #[path = "overlaps.rs"]
 mod overlaps;
+#[path = "overlay_add.rs"]
+mod overlay_add;
 #[path = "overlay_scene.rs"]
 mod overlay_scene;
 #[path = "overview.rs"]

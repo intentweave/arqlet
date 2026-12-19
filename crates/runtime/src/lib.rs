@@ -46,6 +46,7 @@ mod lens_state;
 pub(crate) mod lookup;
 pub mod memory;
 mod orientation;
+pub mod overlay_view;
 pub mod overview;
 pub mod patch;
 pub mod peek;
@@ -223,7 +224,7 @@ pub fn structured<'a>(
         // A compacting filter: the view without what it hides.
         return Ok(std::borrow::Cow::Owned(filter::without_hidden(
             source,
-            &options.hidden,
+            &options.hidden.removal(),
         )));
     }
     // Provisional (#262): each step hands the graph on as it is when it changes nothing (a copy of a million-node graph
@@ -279,7 +280,7 @@ pub fn structured<'a>(
         )?)
     };
     Ok(if compact {
-        Cow::Owned(filter::without_hidden(&view, &options.hidden))
+        Cow::Owned(filter::without_hidden(&view, &options.hidden.removal()))
     } else {
         view
     })
@@ -7907,6 +7908,7 @@ mod tests {
             layered_plans: Default::default(),
             held_groups: Vec::new(),
             holding: None,
+            overlay: None,
         }
     }
 
