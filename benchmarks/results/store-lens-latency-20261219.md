@@ -46,7 +46,7 @@ Instructions retired (`/usr/bin/time -l`) cover the whole process: start of Node
 
 - On this graph the store's part of the first lens is small: the adapter's CPU time is 3.8 ms for the 40-member neighbourhood (3 rounds), 12.4 ms for 401 members (2 rounds) and 64.8 ms for 2,373 members (6 rounds), against 15.8, 103.6 and 1,035 ms for the first lens. The layout (`firstScene`) is 36, 70 and 77 percent of it. The expansion's host CPU is 1.4 to 2.4 ms.
 - The engine's open time is given with its spread above; the load's noise is larger than any difference between hosts that these runs could show.
-- Not measured: a store whose pages are not cached (a cold file, a store on the network or a server database), scale (this graph has 10,000 nodes; the 176,000-node synthetic graph of the in-memory baseline was not loaded into SQLite), concurrent readers, the payload and the query paths against the store, and rendering. The numbers are for the SQLite adapter as the example has it (indexed SQL, `EXPLAIN QUERY PLAN` checked in `adapter.test.mjs`), not for a customer's store.
+- Not measured: a store whose pages are not cached (a cold file, a store on the network or a server database), scale (this graph has 10,000 nodes; the 176,000-node synthetic graph of the in-memory baseline was not loaded into SQLite), concurrent readers, the payload and the query paths against the store, and rendering. The numbers are for the SQLite adapter as the example has it (indexed SQL, `EXPLAIN QUERY PLAN` checked in `adapter.test.mjs`), not for a production store.
 
 ## Problems of the measurement, stated
 
