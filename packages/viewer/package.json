@@ -91,6 +91,10 @@
       "types": "./style.d.ts",
       "default": "./style.js"
     },
+    "./sketch.js": {
+      "types": "./sketch.d.ts",
+      "default": "./sketch.js"
+    },
     "./zoom-viewer.js": {
       "types": "./zoom-viewer.d.ts",
       "default": "./zoom-viewer.js"
@@ -135,6 +139,8 @@
     "zoom-handover.d.ts",
     "style.js",
     "style.d.ts",
+    "sketch.js",
+    "sketch.d.ts",
     "measure.js",
     "measure.d.ts",
     "README.md",

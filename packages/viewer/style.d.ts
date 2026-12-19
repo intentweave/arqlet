@@ -11,9 +11,14 @@ export interface StyleTheme {
 }
 /** What a rule sets on a node: colours may be CSS colours, a token (`$route`) or `auto` (categorical by kind). */
 /** `radius`: the corner radius, a number or `'pill'` (half the shorter side). */
-export interface NodeStyle { fill?: string; stroke?: string; strokeWidth?: number; text?: string; dash?: string; radius?: number | 'pill'; /** `'dot'`: a station dot of `glyphSize` (default 7) instead of the box, the name outside. Provisional `'tick'`: a stub of `glyphSize` (default 9) and `strokeWidth` (default 4) in `stroke`, across the station's line (`orientGlyphs`), the name beyond its tip. Provisional `'pill'`: a pill `glyphSize` thick (default 11) and 2.4 times as long, `fill` with a `strokeWidth` border (default 3), across the station's lines, the name beyond its end. */ glyph?: 'dot' | 'tick' | 'pill'; glyphSize?: number }
+export interface NodeStyle { fill?: string; stroke?: string; strokeWidth?: number; text?: string; dash?: string; radius?: number | 'pill'; /** `'dot'`: a station dot of `glyphSize` (default 7) instead of the box, the name outside. Provisional `'tick'`: a stub of `glyphSize` (default 9) and `strokeWidth` (default 4) in `stroke`, across the station's line (`orientGlyphs`), the name beyond its tip. Provisional `'pill'`: a pill `glyphSize` thick (default 11) and 2.4 times as long, `fill` with a `strokeWidth` border (default 3), across the station's lines, the name beyond its end. */ glyph?: 'dot' | 'tick' | 'pill'; glyphSize?: number;
+  /** Provisional (#1000): `'sketch'` draws the outline twice, a little differently, with a jitter seeded from the node's id (sketch.js; boxes, discs, triangles and polygons; not glyphs). */ strokeStyle?: 'sketch' | 'plain';
+  /** Provisional: the size of the jitter in units (default 1); a drawn point is at most `sketchBand(roughness)` = 3 times that from the true outline. */ roughness?: number;
+  /** Provisional: hatching inside a sketched box or disc: `true` (strokes 7 apart) or the spacing. */ hatch?: boolean | number }
 /** What a rule sets on an edge (route). `width` and `opacity` replace the weight-based defaults; `arrow: 'none'` draws no arrowhead. */
-export interface EdgeStyle { stroke?: string; arrow?: string; width?: number; opacity?: number; dash?: string }
+export interface EdgeStyle { stroke?: string; arrow?: string; width?: number; opacity?: number; dash?: string;
+  /** Provisional (#1000): `'sketch'` draws the route twice (once when dashed), its ends and arrowhead where the route's are. */ strokeStyle?: 'sketch' | 'plain';
+  /** Provisional: the size of the jitter in units (default 1); a drawn point stays within `sketchBand(roughness)` of the route. */ roughness?: number }
 /**
  * A rule: a selector over an element's data and its properties. Selectors: `node`, `container`, `leaf`, `edge` or `*`,
  * then any of `[key=value]` (for example `[kind=module]`, `[shape=circle]`), `[key]` (the field is set) and `#id`.
@@ -22,13 +27,16 @@ export interface EdgeStyle { stroke?: string; arrow?: string; width?: number; op
  */
 export interface StyleRule { selector: string; style: NodeStyle & EdgeStyle }
 /** A style sheet: tokens over the default theme, rules, and the colours of `auto`. All parts optional. */
-export interface StyleSheet { theme?: Partial<StyleTheme>; rules?: StyleRule[]; palette?: string[] }
+export interface StyleSheet { theme?: Partial<StyleTheme>; rules?: StyleRule[]; palette?: string[];
+  /** Provisional (#1000): a CSS font-family hint for every text (for example a handwriting font with the host's font after it, `"'Caveat', system-ui, sans-serif"`). Without it the host's font. No font is shipped. */ font?: string }
 /** A resolved style (from `createStyle`). */
 export interface ResolvedStyle {
   readonly resolved: true;
   readonly theme: StyleTheme;
   /** No rules and the default theme. */
   readonly isDefault: boolean;
+  /** The sheet's font-family hint. */
+  readonly font?: string;
   node(node: {id: string; kind?: string; shape?: string; container?: boolean; [key: string]: unknown}): NodeStyle;
   edge(route: {id: string; kind?: string; [key: string]: unknown}): EdgeStyle;
   /** `node` and `edge` for the elements of `scene`, with the fields it derives (bus, buses, interchange). */
@@ -44,8 +52,9 @@ export function createStyle(sheet?: StyleSheet | ResolvedStyle | null): Resolved
 /** The theme tokens set as CSS custom properties (`--arqlet-leaf-fill`, …) on or above `element`. */
 export function themeFromCss(element: Element, view?: Window): Partial<StyleTheme>;
 /** Built-in sheets: `default`, `byKind` (routes and leaf outlines by kind), `metro` (buses as metro lines, stations,
- * interchanges; light), `light` (needs a light background). */
-export const STYLE_PRESETS: Readonly<Record<'default' | 'byKind' | 'metro' | 'light', StyleSheet>>;
+ * interchanges; light), `light` (needs a light background), `sketch` (provisional, #1000: hand-drawn strokes, deterministic per
+ * element; light). */
+export const STYLE_PRESETS: Readonly<Record<'default' | 'byKind' | 'metro' | 'light' | 'sketch', StyleSheet>>;
 
 /** Provisional (#771): the outline of a `triangle` (by `apex`, default `right`) or `polygon` node (`points` in unit space over the
  * box) as absolute points; `null` for any other node. */

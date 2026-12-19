@@ -2,6 +2,7 @@
 // first choice; `scene-gl.js` with WebGL 2, the fallback) only uploads the buffers of `sceneBuffers` and draws them for a
 // view; the shell here holds the view, the state, the texts on the 2D canvas, picking and the frame scheduling.
 import {sceneBuffers, hoverBuffers, morphStarts, viewRect, parseColour} from './scene-buffers.js';
+import {createStyle} from './style.js';
 
 /**
  * The backend a browser offers for the far layer: WebGPU (with its device), else WebGL 2, else none (SVG alone).
@@ -131,7 +132,7 @@ function drawTexts(ctx, labels, texts, view, ratio, {minTextPixels, font, text})
 export function rendererShell(canvas, scene, options, backend, kind) {
   const labels = options.labels ?? null;
   const ctx = labels?.getContext('2d') ?? null;
-  const textOptions = {minTextPixels: options.minTextPixels ?? 6, font: options.fontFamily ?? 'system-ui, -apple-system, Segoe UI, sans-serif', text: options.text};
+  const textOptions = {minTextPixels: options.minTextPixels ?? 6, font: options.fontFamily ?? createStyle(options.style).font ?? 'system-ui, -apple-system, Segoe UI, sans-serif', text: options.text};
   // What the far layer draws besides the scene: the selection, pins, a trace and the style (`sceneBuffers`), and the
   // hover outline.
   let state = {selected: options.selected ?? null, selectedRoute: options.selectedRoute ?? null, pinned: options.pinned ?? null, trace: options.trace ?? null, style: options.style ?? null};

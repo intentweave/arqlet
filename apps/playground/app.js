@@ -344,7 +344,7 @@ const FAR_AUTO=1500;
 let viewStyle=null;
 function makeViewStyle(){
  const preset=STYLE_PRESETS[$('style-preset').value]??{};
- $('canvas').classList.toggle('light',$('style-preset').value==='light');
+ $('canvas').classList.toggle('light',$('style-preset').value==='light'||$('style-preset').value==='sketch');
  $('canvas').classList.toggle('metro',$('style-preset').value==='metro');
  viewStyle=createStyle({...preset,theme:{...(preset.theme??{}),...themeFromCss($('canvas'))}});
  return viewStyle;
