@@ -8,6 +8,8 @@ mod abstract_pipeline;
 mod aggregate_labels;
 #[path = "batch.rs"]
 mod batch;
+#[path = "binary_compact.rs"]
+mod binary_compact;
 #[path = "binary_graph.rs"]
 mod binary_graph;
 #[path = "binary_snapshot.rs"]
@@ -53,6 +55,8 @@ mod record_stream;
 mod box_details;
 #[path = "build_checkpoint.rs"]
 mod build_checkpoint;
+#[path = "chunked_seal.rs"]
+mod chunked_seal;
 #[path = "column_import.rs"]
 mod column_import;
 #[path = "community_algorithm.rs"]
