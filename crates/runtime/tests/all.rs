@@ -197,6 +197,8 @@ mod lens_query;
 mod lens_render;
 #[path = "lens_renderings.rs"]
 mod lens_renderings;
+#[path = "lens_scene.rs"]
+mod lens_scene;
 #[path = "lens_subgraph.rs"]
 mod lens_subgraph;
 #[path = "lens_union.rs"]
