@@ -333,8 +333,130 @@ fn straighten(
     }
 }
 
-/// The centres of the boxes `extent` of an area with the links `links`, placed without simulation.
+/// Component packing (ADR 0056, step 1): the rectangles of the connected components on shelves, `GAP` apart, the tallest
+/// first (rank space: every offset is fixed before any box is placed, and no box is moved afterwards). A row is as wide as
+/// about the square root of `PACK_SLACK` times the total area, and at least as wide as the widest rectangle. Returns the
+/// top-left corner of each rectangle.
+const PACK_SLACK: f64 = 1.4;
+
+fn pack_components(rect: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut order: Vec<usize> = (0..rect.len()).collect();
+    order.sort_by(|&a, &b| {
+        rect[b]
+            .1
+            .total_cmp(&rect[a].1)
+            .then(rect[b].0.total_cmp(&rect[a].0))
+            .then(a.cmp(&b))
+    });
+    let area: f64 = rect.iter().map(|r| (r.0 + GAP) * (r.1 + GAP)).sum();
+    let widest = rect.iter().map(|r| r.0).fold(0., f64::max);
+    let row_width = (PACK_SLACK * area).sqrt().max(widest);
+    let mut corner = vec![(0., 0.); rect.len()];
+    let (mut x, mut y, mut row_height) = (0., 0., 0f64);
+    for i in order {
+        if x > 0. && x + rect[i].0 > row_width {
+            x = 0.;
+            y += row_height + GAP;
+            row_height = 0.;
+        }
+        corner[i] = (x, y);
+        x += rect[i].0 + GAP;
+        row_height = row_height.max(rect[i].1);
+    }
+    corner
+}
+
+/// The centres of the boxes `extent` of an area with the links `links`, placed without simulation. An area of several
+/// connected components has each component placed on its own and the component rectangles packed (`pack_components`);
+/// one component is placed as a whole.
 pub(super) fn constructive_positions(
+    ids: &[String],
+    links: &BTreeSet<(String, String)>,
+    extent: &[(f64, f64)],
+) -> Vec<(f64, f64)> {
+    let n = ids.len();
+    let index: BTreeMap<&str, usize> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
+        .collect();
+    let mut adjacent = vec![Vec::new(); n];
+    for (a, b) in links {
+        let (i, j) = (index[a.as_str()], index[b.as_str()]);
+        if i != j {
+            adjacent[i].push(j);
+            adjacent[j].push(i);
+        }
+    }
+    // Components in order of their smallest member (breadth-first from the lowest unvisited index).
+    let mut comp = vec![usize::MAX; n];
+    let mut members: Vec<Vec<usize>> = Vec::new();
+    for start in 0..n {
+        if comp[start] != usize::MAX {
+            continue;
+        }
+        let c = members.len();
+        comp[start] = c;
+        let mut list = vec![start];
+        let mut at = 0;
+        while at < list.len() {
+            let i = list[at];
+            at += 1;
+            for &j in &adjacent[i] {
+                if comp[j] == usize::MAX {
+                    comp[j] = c;
+                    list.push(j);
+                }
+            }
+        }
+        list.sort_unstable();
+        members.push(list);
+    }
+    if members.len() <= 1 {
+        return constructive_connected(ids, links, extent);
+    }
+    let mut sub_links: Vec<BTreeSet<(String, String)>> = vec![BTreeSet::new(); members.len()];
+    for (a, b) in links {
+        let c = comp[index[a.as_str()]];
+        if comp[index[b.as_str()]] == c {
+            sub_links[c].insert((a.clone(), b.clone()));
+        }
+    }
+    let mut local: Vec<Vec<(f64, f64)>> = Vec::with_capacity(members.len());
+    let mut rect: Vec<(f64, f64)> = Vec::with_capacity(members.len());
+    let mut origin: Vec<(f64, f64)> = Vec::with_capacity(members.len());
+    for (c, list) in members.iter().enumerate() {
+        let sub_ids: Vec<String> = list.iter().map(|&i| ids[i].clone()).collect();
+        let sub_extent: Vec<(f64, f64)> = list.iter().map(|&i| extent[i]).collect();
+        let pos = if list.len() == 1 {
+            vec![(0., 0.)]
+        } else {
+            constructive_connected(&sub_ids, &sub_links[c], &sub_extent)
+        };
+        let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+        for (p, e) in pos.iter().zip(&sub_extent) {
+            lo = (lo.0.min(p.0 - e.0 / 2.), lo.1.min(p.1 - e.1 / 2.));
+            hi = (hi.0.max(p.0 + e.0 / 2.), hi.1.max(p.1 + e.1 / 2.));
+        }
+        rect.push((hi.0 - lo.0, hi.1 - lo.1));
+        origin.push(lo);
+        local.push(pos);
+    }
+    let corner = pack_components(&rect);
+    let mut x = vec![(0., 0.); n];
+    for (c, list) in members.iter().enumerate() {
+        for (k, &i) in list.iter().enumerate() {
+            x[i] = (
+                corner[c].0 + local[c][k].0 - origin[c].0,
+                corner[c].1 + local[c][k].1 - origin[c].1,
+            );
+        }
+    }
+    x
+}
+
+/// One connected area placed as a whole (see `constructive_positions`).
+fn constructive_connected(
     ids: &[String],
     links: &BTreeSet<(String, String)>,
     extent: &[(f64, f64)],
@@ -511,10 +633,60 @@ mod tests {
         assert!(super::super::auto_dense(100, &links(100, 150)));
         assert!(!super::super::auto_dense(100, &links(100, 149)));
         assert!(!super::super::auto_dense(99, &links(99, 400)));
-        let loops: BTreeSet<(String, String)> = (0..200)
-            .map(|i| (format!("a{i:04}"), format!("a{i:04}")))
+        // Loops are not links: a ring of 100 written in both directions has 100 distinct pairs and one component.
+        let (_, ring_links) = ring(100);
+        let both: BTreeSet<(String, String)> = ring_links
+            .iter()
+            .flat_map(|(a, b)| [(a.clone(), b.clone()), (b.clone(), a.clone())])
             .collect();
-        assert!(!super::super::auto_dense(100, &loops));
+        assert!(!super::super::auto_dense(100, &both));
+    }
+
+    #[test]
+    fn components_are_packed_apart_in_a_bounded_area() {
+        // 40 chains of 3 and 30 isolated nodes, boxes of two sizes; the same answer twice.
+        let n = 150;
+        let ids: Vec<String> = (0..n).map(|i| format!("n{i:03}")).collect();
+        let mut links = BTreeSet::new();
+        for c in 0..40 {
+            for k in 0..2 {
+                links.insert((ids[3 * c + k].clone(), ids[3 * c + k + 1].clone()));
+            }
+        }
+        let extent: Vec<(f64, f64)> = (0..n)
+            .map(|i| if i % 5 == 0 { (240., 72.) } else { (180., 54.) })
+            .collect();
+        let x = constructive_positions(&ids, &links, &extent);
+        assert_eq!(x, constructive_positions(&ids, &links, &extent));
+        no_overlap(&x, &extent, 0.);
+        let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+        for (p, e) in x.iter().zip(&extent) {
+            lo = (lo.0.min(p.0 - e.0 / 2.), lo.1.min(p.1 - e.1 / 2.));
+            hi = (hi.0.max(p.0 + e.0 / 2.), hi.1.max(p.1 + e.1 / 2.));
+        }
+        let boxes: f64 = extent.iter().map(|e| e.0 * e.1).sum();
+        let area = (hi.0 - lo.0) * (hi.1 - lo.1) / boxes;
+        assert!(area < 4., "area per node box {area}");
+    }
+
+    #[test]
+    fn auto_takes_areas_in_many_pieces() {
+        // `n` children in `k` chains of equal length: `k` components.
+        let chains = |n: usize, k: usize| -> BTreeSet<(String, String)> {
+            let len = n / k;
+            (0..n)
+                .filter(|i| (i + 1) % len != 0)
+                .map(|i| (format!("n{i:03}"), format!("n{:03}", i + 1)))
+                .collect()
+        };
+        assert!(super::super::auto_dense(100, &chains(100, 50)));
+        // The edge of the rule: one component per 10 children.
+        assert!(super::super::auto_dense(100, &chains(100, 10)));
+        assert!(!super::super::auto_dense(100, &chains(100, 5)));
+        assert!(!super::super::auto_dense(100, &chains(100, 1)));
+        // Isolated children are components too; fewer than 100 children are never taken.
+        assert!(super::super::auto_dense(100, &BTreeSet::new()));
+        assert!(!super::super::auto_dense(99, &BTreeSet::new()));
     }
 
     fn no_overlap(x: &[(f64, f64)], extent: &[(f64, f64)], grid: f64) {

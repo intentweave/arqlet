@@ -75,14 +75,20 @@ pub struct Stages {
 }
 
 /// `organicMethod: auto` (provisional, ADR 0056): the constructive placement for an area of at least `AUTO_MIN_NODES`
-/// children with at least `AUTO_LINKS_PER_NODE_PERCENT` links per 100 children (distinct pairs, loops not counted). Fitted on
-/// the 76 requests of `organic-stress-default-722-20261216/mkall.mjs`: the five dense inputs (1.9 to 10 links per child, 200
-/// and 500 children) are in; every other area of that corpus has 1.4 or fewer links per child at 100 or more children, or
-/// fewer than 100 children, and stays with the stress (benchmarks/results/organic-hybrid-0056-20261217.md).
+/// children that is dense (at least `AUTO_LINKS_PER_NODE_PERCENT` links per 100 children) or in many pieces (at least one
+/// connected component per `AUTO_NODES_PER_COMPONENT` children). Links are distinct pairs, loops not counted. Fitted on the 76
+/// requests of `organic-stress-default-722-20261216/mkall.mjs` and on nothing else: the five dense inputs (1.9 to 10 links per
+/// child) and the three sparse imports with many components (advisor 161, workplace 95 and awards 34 components in 200
+/// children) are in; every other area of that corpus has fewer than 100 children or one or two components and 1.4 or fewer
+/// links per child, and stays with the stress (benchmarks/results/organic-pack-bends-398-20261219.md).
 pub(crate) const AUTO_MIN_NODES: usize = 100;
 pub(crate) const AUTO_LINKS_PER_NODE_PERCENT: u64 = 150;
+pub(crate) const AUTO_NODES_PER_COMPONENT: usize = 10;
 
 pub(crate) fn auto_dense(n: usize, links: &BTreeSet<(String, String)>) -> bool {
+    if n < AUTO_MIN_NODES {
+        return false;
+    }
     // Distinct undirected pairs: a link and its reverse count once.
     let m = links
         .iter()
@@ -90,7 +96,40 @@ pub(crate) fn auto_dense(n: usize, links: &BTreeSet<(String, String)>) -> bool {
         .map(|(a, b)| if a < b { (a, b) } else { (b, a) })
         .collect::<BTreeSet<_>>()
         .len() as u64;
-    n >= AUTO_MIN_NODES && m * 100 >= n as u64 * AUTO_LINKS_PER_NODE_PERCENT
+    if m * 100 >= n as u64 * AUTO_LINKS_PER_NODE_PERCENT {
+        return true;
+    }
+    // The components: the nodes that appear in a link are joined by union-find; every other child is a component of its own.
+    let mut index: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut parent: Vec<usize> = Vec::new();
+    for (a, b) in links {
+        for id in [a.as_str(), b.as_str()] {
+            if !index.contains_key(id) {
+                index.insert(id, parent.len());
+                parent.push(parent.len());
+            }
+        }
+    }
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut merged = 0usize;
+    for (a, b) in links {
+        let (ra, rb) = (
+            find(&mut parent, index[a.as_str()]),
+            find(&mut parent, index[b.as_str()]),
+        );
+        if ra != rb {
+            parent[ra.max(rb)] = ra.min(rb);
+            merged += 1;
+        }
+    }
+    let components = n.saturating_sub(merged);
+    components * AUTO_NODES_PER_COMPONENT >= n
 }
 
 /// Refuses an organic area above the node bound (`SPARSE_MAX_NODES` under `sparse`). Areas placed otherwise are not checked here.
