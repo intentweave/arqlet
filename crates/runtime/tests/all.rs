@@ -12,6 +12,8 @@ mod batch;
 mod binary_compact;
 #[path = "binary_graph.rs"]
 mod binary_graph;
+#[path = "binary_load_compact.rs"]
+mod binary_load_compact;
 #[path = "binary_snapshot.rs"]
 mod binary_snapshot;
 #[path = "bookmark.rs"]

@@ -104,3 +104,17 @@ session owes is not made. The file equals what a flat session of the same import
 compact session (`graphForm`): the JSON export, the snapshot file, `graph` as an object. **Not built:** the snapshot file of a compact
 session and `load` of a snapshot into the compact base (a snapshot's whole graph is read as typed lists), the framed modes of
 `layout-command` and `server.py`, a buffer for the stateless `dispatch`. Measured: `benchmarks/results/binary-rest-600-20261219.md`.
+
+## Built: `load` of a snapshot into the compact base (#600, 2026-12-19)
+
+Provisional. `load` with `bytes: true` and `graphForm: "compact"` on a snapshot file whose first layout is pending (`pending_limit`; the
+file `export` writes with `layout: "pending"`) reads the `FULL` group (the whole graph) into `CompactBuilder` through the same column
+walk as the graph file (`read_compact`, shared with `decode_graph_compact`; `decode_snapshot_compact`), without `full_graph` as typed
+lists. The runtime then makes the state `reopen_pending` makes (`reopened_from`: revisions, omitted unresolved edges, open ends) from the
+columns (`import_stream::defer_load_file`, which shares its tail with `defer_import_file`). The rule is the one of the import: a plain
+request (no session cap, no `source`, `content`, `keep`, `sequence`, `nextMark`), a snapshot with no source graph or digest, no drawing, no
+scope and default options, a graph the columns carry, a bound the selection does not fill. Anything else, and every refusal, is read by
+`decode_snapshot` on the same bytes. The JSON `load` now honours `graphForm` too (`hold_graph_form` after the load), which is the
+reference: file and JSON answer byte for byte, as do `memory` and the reads. Tests `tests/binary_load_compact.rs`, the parity block
+"binary snapshot loaded into the compact columns". Not built here: the snapshot file (`export`) of a compact session, a snapshot whose
+layout is done (its whole graph beside a drawing stays typed).

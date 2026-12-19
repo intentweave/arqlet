@@ -1740,6 +1740,7 @@ impl<'a> Columns<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Pool<'a> {
     text: &'a str,
     offsets: &'a [u8],
@@ -2103,12 +2104,39 @@ pub fn decode_graph_compact<'a>(
     builder: &mut crate::compact::CompactBuilder,
 ) -> Result<Option<GraphIds<'a>>, BinaryError> {
     let (sections, pool) = open_graph(bytes, limits)?;
-    let find = |t: u32| sections.iter().find(|s| s.tag == t);
-    let (Some(n), Some(e)) = (find(NODE), find(EDGE)) else {
-        return Err(BinaryError::bad("no graph (NODE and EDGE)"));
+    read_compact(pool, &sections, 0, builder)?
+        .ok_or_else(|| BinaryError::bad("no graph (NODE and EDGE)"))
+}
+
+/// The graph of one group of a container (`0` the view's, `SOURCE`, `FULL`) read into `builder` as `decode_graph_compact` reads a
+/// graph file. `Ok(None)` outer-wise is "no such graph in the container" (the caller says so or ignores it); the inner `None` of
+/// the answer is "not provable equal, take the typed path".
+fn read_compact<'a>(
+    pool: Pool<'a>,
+    sections: &[Section<'a>],
+    group: u32,
+    builder: &mut crate::compact::CompactBuilder,
+) -> Result<Option<Option<GraphIds<'a>>>, BinaryError> {
+    let find = |t: u32| {
+        sections
+            .iter()
+            .find(|s| s.tag == t && s.sflags & GROUP_BITS == group)
     };
+    let (Some(n), Some(e)) = (find(NODE), find(EDGE)) else {
+        return Ok(None);
+    };
+    read_compact_columns(pool, find(MEMB), n, e, builder).map(Some)
+}
+
+fn read_compact_columns<'a>(
+    pool: Pool<'a>,
+    memb: Option<&Section<'a>>,
+    n: &Section<'a>,
+    e: &Section<'a>,
+    builder: &mut crate::compact::CompactBuilder,
+) -> Result<Option<GraphIds<'a>>, BinaryError> {
     // MEMB is the graph's other fields as JSON: the compact base carries none of them.
-    if let Some(m) = find(MEMB) {
+    if let Some(m) = memb {
         let rest: Graph = json(m)?;
         if !rest.nodes.is_empty() || !rest.edges.is_empty() {
             return Err(BinaryError::bad("MEMB carries nodes or edges").at(MEMB));
@@ -2280,6 +2308,30 @@ fn apply_meta(snapshot: &mut Snapshot, m: &MetaFields) {
 
 /// Reads a snapshot file. A refusal builds nothing the caller keeps.
 pub fn decode_snapshot(bytes: &[u8], limits: &DecodeLimits) -> Result<Decoded, BinaryError> {
+    decode_snapshot_in(bytes, limits, None).map(|d| d.expect("the typed read answers").0)
+}
+
+/// Provisional (#600, ADR 0059 note): reads a snapshot file whose first layout is pending (`pending_limit`) with its whole graph (the
+/// `FULL` group) straight into `builder`, without the typed lists: the strings are borrowed from the file's table. The file is checked
+/// as `decode_snapshot` checks it (a refusal is the same `BinaryError`). The `Decoded` has no `full_graph`.
+///
+/// `Ok(None)` for anything that the typed path decides: a snapshot that is not pending, one with a source graph, a drawing, a scope
+/// or options of its own, no whole graph, or a whole graph the compact columns do not carry (see `decode_graph_compact`). `builder`
+/// is then unusable and the caller runs `decode_snapshot` on the same bytes.
+pub fn decode_snapshot_compact<'a>(
+    bytes: &'a [u8],
+    limits: &DecodeLimits,
+    builder: &mut crate::compact::CompactBuilder,
+) -> Result<Option<(Decoded, GraphIds<'a>)>, BinaryError> {
+    Ok(decode_snapshot_in(bytes, limits, Some(builder))?
+        .and_then(|(decoded, ids)| ids.map(|ids| (decoded, ids))))
+}
+
+fn decode_snapshot_in<'a>(
+    bytes: &'a [u8],
+    limits: &DecodeLimits,
+    mut builder: Option<&mut crate::compact::CompactBuilder>,
+) -> Result<Option<(Decoded, Option<GraphIds<'a>>)>, BinaryError> {
     let sections = open(bytes, limits, KIND_SNAPSHOT)?;
     claim_of(&sections)?;
     let find = |t: u32| {
@@ -2299,10 +2351,28 @@ pub fn decode_snapshot(bytes: &[u8], limits: &DecodeLimits) -> Result<Decoded, B
     snapshot.graph = get_graph(&pool, &sections, 0)?
         .ok_or_else(|| BinaryError::bad("no graph (NODE and EDGE)"))?;
     snapshot.source_graph = get_graph(&pool, &sections, SOURCE)?.map(Arc::new);
-    snapshot.full_graph =
-        get_graph(&pool, &sections, FULL)?.map(|g| Arc::new(SourceGraph::from_graph(g)));
+    // The compact read of the whole graph: only for what the typed path would hand to a deferred import as it is.
+    let mut compact_ids = None;
+    if let Some(b) = builder.as_deref_mut() {
+        let eligible = snapshot.pending_limit.is_some()
+            && snapshot.source_graph.is_none()
+            && snapshot.source_digest.is_none()
+            && snapshot.graph.nodes.is_empty()
+            && snapshot.graph.edges.is_empty()
+            && find(SCOP).is_none();
+        match read_compact(pool, &sections, FULL, b)? {
+            Some(Some(ids)) if eligible => compact_ids = Some(ids),
+            _ => return Ok(None),
+        }
+    } else {
+        snapshot.full_graph =
+            get_graph(&pool, &sections, FULL)?.map(|g| Arc::new(SourceGraph::from_graph(g)));
+    }
     if let Some(o) = find(OPTS) {
         snapshot.options = json(o)?;
+        if builder.is_some() && snapshot.options != crate::LayoutOptions::default() {
+            return Ok(None);
+        }
     }
     if let Some(p) = find(SCOP) {
         snapshot.partial = Some(Arc::new(json::<PartialScope>(p)?));
@@ -2323,13 +2393,14 @@ pub fn decode_snapshot(bytes: &[u8], limits: &DecodeLimits) -> Result<Decoded, B
         Some(p) => Some(lookup::get_lookup(p)?),
         None => None,
     };
-    Ok(Decoded {
+    let decoded = Decoded {
         snapshot,
         content,
         lenses,
         overviews,
         lookup,
-    })
+    };
+    Ok(Some((decoded, compact_ids)))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------

@@ -1091,6 +1091,13 @@ pub fn take_streamed_seals() -> usize {
     import_stream::take_streamed_seals()
 }
 
+/// Provisional, for tests (#600): how many snapshot files on this thread were read into the compact columns
+/// (`import_stream::defer_load_file`), and back to 0. The answers of the two ways are byte-identical.
+#[doc(hidden)]
+pub fn take_streamed_loads() -> usize {
+    import_stream::take_streamed_loads()
+}
+
 /// Provisional, for tests (#460): the search over thresholds prepares every candidate and compares after preparing (the
 /// reference the faster search is tested against) while set, for this thread.
 #[doc(hidden)]
