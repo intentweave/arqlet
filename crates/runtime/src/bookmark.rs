@@ -860,6 +860,7 @@ fn apply(
             edge_kinds: h.e,
             compact: h.c,
             drop_orphans: h.d,
+            ..Hidden::default()
         };
     }
     Ok(())

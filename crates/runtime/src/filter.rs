@@ -46,6 +46,10 @@ pub fn filter_view(
     if snapshot.options.hidden == hidden {
         return Ok(snapshot.clone());
     }
+    // (#708) Hiding again what an overlay add showed gives the drawing before the add back.
+    if let Some(back) = crate::overlay_view::restored(snapshot, &hidden) {
+        return Ok(back);
+    }
     // Compacting (now or before): the view is laid out again without what is hidden; the rest closes up.
     if hidden.compacts() || snapshot.options.hidden.compacts() {
         let mut options = snapshot.options.clone();
