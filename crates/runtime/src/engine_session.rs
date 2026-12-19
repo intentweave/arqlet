@@ -4853,8 +4853,8 @@ impl EngineSession {
             }
             Some(
                 "direction" | "strategy" | "routing" | "move" | "add" | "toggle" | "reveal"
-                | "filter" | "configure" | "port" | "settle" | "pin" | "restore" | "shape"
-                | "measure" | "refine" | "refineProgressive",
+                | "filter" | "overlayAdd" | "closeGaps" | "configure" | "port" | "settle" | "pin"
+                | "restore" | "shape" | "measure" | "refine" | "refineProgressive",
             ) => self.edit(v, with_scene),
             // Everything that does not read the session's view.
             _ => serde_json::from_str(&crate::dispatch(&v.to_string())).map_err(|e| e.to_string()),

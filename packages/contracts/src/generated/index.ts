@@ -88,6 +88,8 @@ export * from './OrganicFallback';
 export * from './OrganicMethod';
 export * from './Orientation';
 export * from './OverBudget';
+export * from './OverlayReport';
+export * from './OverlayState';
 export * from './Overview';
 export * from './OverviewBusLine';
 export * from './OverviewColors';

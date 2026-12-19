@@ -7438,6 +7438,7 @@ fn placed_snapshot(
             .collect(),
         held_groups: Vec::new(),
         holding: None,
+        overlay: None,
         options: options.clone(),
         source_graph: None,
         collapsed_ids: vec![],

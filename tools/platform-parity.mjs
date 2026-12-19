@@ -390,6 +390,34 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['filter edge kind without drop orphans', hide({edgeKinds: ['award']})],
     ['filter drop orphans refused value', hide({edgeKinds: ['award'], dropOrphans: 'yes'})]);
 }
+// Overlays that add an aspect without moving the rest (#708, provisional): `overlayAdd` after a compacting filter (nodes, edges, an
+// edge kind alone), hiding again (the drawing before the add), `closeGaps` on a named gap, and the refusals (an unknown kind named,
+// a stale request, a node that joins a box on screen); natively and in WASM the same.
+{
+  const node = (id, kind, parentId) => ({id, kind, label: id, ...(parentId ? {parentId} : {})});
+  const edge = (id, kind, source, target) => ({id, kind, source, target});
+  const run = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const view = {nodes: [node('p0', 'person'), node('p1', 'person'), node('p2', 'person'), node('p3', 'person'), node('i0', 'institution'), node('i1', 'institution'), node('r0', 'room', 'i0')],
+    edges: [edge('k0', 'knows', 'p0', 'p1'), edge('k1', 'knows', 'p1', 'p2'), edge('k2', 'knows', 'p2', 'p3'), edge('k3', 'knows', 'p0', 'p0'),
+      edge('w0', 'worksAt', 'p0', 'i0'), edge('w1', 'worksAt', 'p1', 'i0'), edge('w2', 'worksAt', 'p2', 'i1'), edge('w3', 'worksAt', 'p1', 'i1')]};
+  const full = run({op: 'import', graph: view, limit: 100}).snapshot;
+  const at = (snapshot, op, key, names) => ({op, snapshot, [key]: names, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion});
+  const aspect = {edgeKinds: ['worksAt'], nodeKinds: ['institution']};
+  const hidden = run(at(full, 'filter', 'hide', {...aspect, compact: true})).snapshot;
+  const added = run(at(hidden, 'overlayAdd', 'show', aspect));
+  requests.push(['overlayAdd after a compacting filter', at(hidden, 'overlayAdd', 'show', aspect)],
+    ['overlayAdd unknown kind refused', at(hidden, 'overlayAdd', 'show', {nodeKinds: ['planet']})],
+    ['overlayAdd stale refused', {...at(hidden, 'overlayAdd', 'show', aspect), expectedLayoutVersion: hidden.layoutVersion + 3}],
+    ['overlayAdd names nothing refused', at(hidden, 'overlayAdd', 'show', {})]);
+  if (added.ok) requests.push(['overlay hide again', at(added.snapshot, 'filter', 'hide', {...aspect, compact: true})]);
+  const chain = {nodes: ['a', 'x', 'b', 'c'].map(id => node(id, id === 'x' ? 'tmp' : 'step')),
+    edges: [edge('ab', 'next', 'a', 'x'), edge('xb', 'next', 'x', 'b'), edge('bc', 'next', 'b', 'c')]};
+  const chained = run({op: 'import', graph: chain, limit: 100}).snapshot;
+  const kept = run(at(chained, 'filter', 'hide', {nodes: ['x']})).snapshot;
+  requests.push(['closeGaps a named gap', at(kept, 'closeGaps', 'gaps', {nodes: ['x']})],
+    ['closeGaps not hidden refused', at(kept, 'closeGaps', 'gaps', {nodes: ['a']})],
+    ['closeGaps edge kinds refused', at(kept, 'closeGaps', 'gaps', {edgeKinds: ['next']})]);
+}
 // Rows of a node the view does not show (#926, #927, provisional): accepted when the node is cut by the limit, hidden by a closed
 // container or filtered; refused by name, per reason, when the graph lacks the id; natively and in WASM the same.
 {

@@ -1191,6 +1191,10 @@ pub struct Snapshot {
     /// Omitted without `LayoutOptions::hold_memberships`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holding: Option<HoldingReport>,
+    /// Provisional (#708): what the last overlay request did, and the drawing an add continued. Omitted without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub overlay: Option<std::sync::Arc<OverlayState>>,
 }
 
 /// The prefix of the ids of the containers that hold a membership group during the layout (ADR 0022 M3b). No result has one.
@@ -3212,17 +3216,87 @@ pub struct Hidden {
     #[serde(skip_serializing_if = "is_false")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
     pub drop_orphans: bool,
+    /// Provisional (#708, `closeGaps`): hidden nodes (each with everything below it) whose room was closed again; the view
+    /// leaves them out of its layout like a compacting filter does, while the rest of what is hidden keeps its room. Written by
+    /// the engine only (`filter` refuses the key). Omitted when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
+    pub closed: Vec<String>,
 }
 
 impl Hidden {
     pub fn is_empty(&self) -> bool {
-        self.node_kinds.is_empty() && self.nodes.is_empty() && self.edge_kinds.is_empty()
+        self.node_kinds.is_empty()
+            && self.nodes.is_empty()
+            && self.edge_kinds.is_empty()
+            && self.closed.is_empty()
     }
 
-    /// Whether the view leaves the hidden out of its layout (`compact` with something hidden).
-    pub fn compacts(&self) -> bool {
-        self.compact && !self.is_empty()
+    /// Provisional (#708): the same hiding, whatever the order and repetition of the lists.
+    pub fn same_as(&self, other: &Hidden) -> bool {
+        fn set(v: &[String]) -> std::collections::BTreeSet<&str> {
+            v.iter().map(String::as_str).collect()
+        }
+        set(&self.node_kinds) == set(&other.node_kinds)
+            && set(&self.nodes) == set(&other.nodes)
+            && set(&self.edge_kinds) == set(&other.edge_kinds)
+            && set(&self.closed) == set(&other.closed)
+            && self.compact == other.compact
+            && self.drop_orphans == other.drop_orphans
     }
+
+    /// Whether the view leaves something hidden out of its layout (`compact` with something hidden, or gaps that were closed).
+    pub fn compacts(&self) -> bool {
+        (self.compact && !self.is_empty()) || !self.closed.is_empty()
+    }
+
+    /// What the view removes from its layout: everything hidden when it compacts, else only the nodes whose gap was closed.
+    pub fn removal(&self) -> std::borrow::Cow<'_, Hidden> {
+        if self.compact && !self.is_empty() {
+            std::borrow::Cow::Borrowed(self)
+        } else {
+            std::borrow::Cow::Owned(Hidden {
+                nodes: self.closed.clone(),
+                ..Hidden::default()
+            })
+        }
+    }
+}
+
+/// Provisional (#708): what an overlay request (`overlayAdd`, `closeGaps`) did, kept on the snapshot it made so that the answer
+/// lists it. Ids are sorted.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", default)]
+pub struct OverlayReport {
+    /// `"add"` or `"closeGaps"`.
+    pub op: String,
+    /// The nodes and edges the add put on screen (ids).
+    pub added_nodes: Vec<String>,
+    pub added_edges: Vec<String>,
+    /// The nodes whose room was closed (`closeGaps`).
+    pub closed: Vec<String>,
+    /// Boxes that were on screen (drawn by the scene) before and are still: `boxes` of them, `kept` at the same place and size,
+    /// `moved` not. The same in both operations; the boxes of what stays hidden are not counted.
+    pub boxes: usize,
+    pub kept: usize,
+    pub moved: usize,
+}
+
+/// Provisional (#708): the state of an overlay on a snapshot. `base` is the drawing the add continued, so that hiding what the
+/// add showed gives it back exactly; it is used only while the snapshot has the revision and layout version the add made.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayState {
+    pub report: OverlayReport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "unknown"))]
+    pub base: Option<Box<Snapshot>>,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub revision: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub layout_version: u64,
 }
 
 /// Provisional: the children that `communities` leaves out of Louvain, so that one hub does not pull a whole container

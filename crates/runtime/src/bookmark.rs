@@ -521,6 +521,10 @@ pub fn compact(
     defaults: Option<&Intent>,
     marks: &Marks,
 ) -> Result<String, String> {
+    // (#708) A closed gap is no part of the compact form: a bookmark that restored the room would be another drawing.
+    if !snapshot.options.hidden.closed.is_empty() {
+        return Err("compactBookmark: the view has closed gaps (closeGaps); the compact bookmark cannot hold them".into());
+    }
     let intent = crate::history::intent_of(snapshot);
     let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
     let (_, default_collapsed) = crate::default_view(snapshot)?;
@@ -860,6 +864,7 @@ fn apply(
             edge_kinds: h.e,
             compact: h.c,
             drop_orphans: h.d,
+            ..Hidden::default()
         };
     }
     Ok(())
