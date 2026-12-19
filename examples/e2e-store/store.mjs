@@ -43,15 +43,27 @@ CREATE TRIGGER relationships_delete AFTER DELETE ON relationships BEGIN UPDATE m
 export class GraphStore {
   /**
    * @param {string} [path] a file, or `:memory:` (default).
-   * @param {{timeout?: number}} [options] `timeout`: milliseconds a statement waits for another process's lock (SQLite's busy timeout; 0 refuses at once).
-   * An existing file keeps its tables: the schema is made only when the file has none (several processes open one file).
+   * @param {{timeout?: number}} [options] `timeout`: milliseconds a statement waits for another process's lock (SQLite's busy timeout). With the default 0 a
+   * statement that meets a lock throws SQLITE_BUSY at once, so give a timeout when several processes open or write one file.
+   * An existing file keeps its tables: the schema is made only when the file has none, under the write lock.
    */
   constructor(path = ':memory:', {timeout = 0} = {}) {
     this.db = new DatabaseSync(path, {timeout});
-    if (path !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL');
+    if (path !== ':memory:') {
+      // Switching to WAL needs a lock the busy timeout does not always wait for (another process opening the file first): retry until the timeout ends.
+      const deadline = Date.now() + timeout;
+      for (;;) {
+        try { this.db.exec('PRAGMA journal_mode = WAL'); break; } catch (error) {
+          if (!/locked|busy/i.test(String(error.message)) || Date.now() >= deadline) throw error;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        }
+      }
+    }
     this.db.exec('BEGIN IMMEDIATE');
-    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'meta'").get()) this.db.exec(SCHEMA);
-    this.db.exec('COMMIT');
+    try {
+      if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'meta'").get()) this.db.exec(SCHEMA);
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     this.statements = new Map();
   }
 

@@ -22,8 +22,13 @@ const own = Object.hasOwn;
 
 export function createWriter(store) {
   const {db} = store;
-  db.exec('CREATE TABLE IF NOT EXISTS commits (request_id TEXT PRIMARY KEY, revision INTEGER NOT NULL) WITHOUT ROWID');
-  db.exec('CREATE TABLE IF NOT EXISTS changes (revision INTEGER PRIMARY KEY, request_id TEXT NOT NULL, change TEXT NOT NULL)');
+  // The tables are made under the write lock, so that several processes opening one file cannot race on them.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec('CREATE TABLE IF NOT EXISTS commits (request_id TEXT PRIMARY KEY, revision INTEGER NOT NULL) WITHOUT ROWID');
+    db.exec('CREATE TABLE IF NOT EXISTS changes (revision INTEGER PRIMARY KEY, request_id TEXT NOT NULL, change TEXT NOT NULL)');
+    db.exec('COMMIT');
+  } catch (error) { db.exec('ROLLBACK'); throw error; }
   const q = sql => store.prepare(sql);
 
   const node = id => q('SELECT id, kind, label, parent, properties FROM entities WHERE id = ?').get(id);
@@ -40,10 +45,15 @@ export function createWriter(store) {
     const ends = id => { const row = edge(id); if (row) add(row.source, row.target); };
     for (const n of patch.nodes ?? []) add(n.id, n.parentId);
     for (const e of patch.edges ?? []) add(e.source, e.target);
-    for (const c of patch.changeNodes ?? []) add(c.id, c.parentId);
+    for (const c of patch.changeNodes ?? []) {
+      add(c.id, c.parentId);
+      // A move touches the node's current parent as well as the new one, and every node of the moved subtree.
+      if (c.parentId !== undefined && node(c.id)) { add(node(c.id).parent); for (const inside of subtree(c.id)) add(inside); }
+    }
     for (const c of patch.changeEdges ?? []) { ends(c.id); add(c.source, c.target); }
     for (const id of patch.removeEdges ?? []) ends(id);
     for (const id of patch.removeNodes ?? []) {
+      add(node(id)?.parent);
       for (const gone of subtree(id)) {
         add(gone);
         for (const r of q('SELECT source, target FROM relationships WHERE source = ? OR target = ?').all(gone, gone)) add(r.source, r.target);
@@ -54,7 +64,8 @@ export function createWriter(store) {
       for (const id of keys) { if (side === 'nodes') add(id); else ends(id); }
     }
     // A node the change creates is not an element of the part yet: only what it joins to is touched.
-    for (const n of patch.nodes ?? []) ids.delete(n.id);
+    // (Only an id that is no node now: a node removed and added again under its id is removed, and stays touched.)
+    for (const n of patch.nodes ?? []) if (!node(n.id)) ids.delete(n.id);
     return ids;
   }
 
@@ -151,10 +162,17 @@ export function createWriter(store) {
      * not hold every revision from `revision + 1` to the store's (or `revision` is ahead of the store): the host reads its scope again.
      */
     changesSince(revision, {limit = 100} = {}) {
-      const head = store.revision();
+      if (!Number.isInteger(limit) || limit < 1) throw new RangeError('changesSince: limit is an integer of at least 1');
+      // One read transaction (a snapshot in WAL mode): the head and the log are of the same revision, whatever other connections commit meanwhile.
+      db.exec('BEGIN');
+      let head, rows;
+      try {
+        head = store.revision();
+        rows = revision > head ? [] : q('SELECT revision, request_id, change FROM changes WHERE revision > ? ORDER BY revision LIMIT ?').all(revision, limit + 1);
+      } finally { db.exec('COMMIT'); }
       if (revision > head) return {revision: head, resync: true};
-      const rows = q('SELECT revision, request_id, change FROM changes WHERE revision > ? ORDER BY revision').all(revision);
-      if (rows.length !== head - revision || rows.some((r, i) => r.revision !== revision + i + 1)) return {revision: head, resync: true};
+      // The page must be whole from `revision + 1` (a later hole is found by the page that reaches it).
+      if (rows.length !== Math.min(limit + 1, head - revision) || rows.some((r, i) => r.revision !== revision + i + 1)) return {revision: head, resync: true};
       const page = rows.slice(0, limit);
       return {
         revision: page.length ? page[page.length - 1].revision : revision,

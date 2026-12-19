@@ -26,9 +26,11 @@ Engine ms is the call's time minus the adapter's time. Host CPU ms is `process.c
 | subtree small (401) | 2 | 12.4 | 12.6 / 12.4 | 72.7 | 103.6 | 11.8 | 2.4 | 23 / 15 / 14 |
 | subtree (2,373) | 6 | 160.7 | 63.4 / 64.8 | 800.2 | 1035 | 35.7 | 2.3 | 26 / 15 / 14 |
 
-The store file against a store in memory (`--db memory`): host CPU 3.8 vs 4.0 ms, 12.4 vs 12.6 ms, 64.8 vs 64.4 ms; first lens 15.8 vs 15.8, 103.6 vs 120.2, 1035 vs 1215 ms (the scene time moves with the load). The SQLite file in WAL mode does not cost more than the same tables in memory here; the database is small (page cache warm).
+The store file against a store in memory (`--db memory`), host CPU of the adapter calls only: 3.8 vs 4.0 ms, 12.4 vs 12.6 ms, 64.8 vs 64.4 ms. On this small, warm database the adapter's CPU time does not differ between the file and memory; the other phases (first lens 15.8 vs 15.8, 103.6 vs 120.2, 1035 vs 1215 ms) differ by amounts the load explains, so no statement is made about them. "First lens" is the median over the repetitions of each repetition's sum (open call including the host, plus the first scene), not the sum of the columns' medians, so the columns do not add up to it.
 
-The same cases with the `reference` host (engine ms only, same runs): open 7.3, 13.9, 129.4 ms; scene 5.9, 205.7, 809.7 ms. The engine's share does not depend on the host.
+The same cases with the `reference` host (engine ms only, same runs): open 7.3, 13.9, 129.4 ms; scene 5.9, 205.7, 809.7 ms.
+
+Spread of the engine's open time per repetition (min to max, ms; first repetition included): neighbourhood 4.0 to 59.4 (store file), 6.3 to 40.2 (memory), 5.1 to 11.8 (reference); small subtree 11.7 to 23.6, 14.3 to 41.9, 11.3 to 19.5; subtree 112 to 225, 140 to 185, 126 to 133. The medians of the three hosts are within these spreads and, under this load, I do not claim they are equal or different.
 
 ## Results (WASM engine, `store-lens-latency-20261219-wasm.jsonl`)
 
@@ -43,7 +45,7 @@ Instructions retired (`/usr/bin/time -l`) cover the whole process: start of Node
 ## What this says, and what it does not
 
 - On this graph the store's part of the first lens is small: the adapter's CPU time is 3.8 ms for the 40-member neighbourhood (3 rounds), 12.4 ms for 401 members (2 rounds) and 64.8 ms for 2,373 members (6 rounds), against 15.8, 103.6 and 1,035 ms for the first lens. The layout (`firstScene`) is 36, 70 and 77 percent of it. The expansion's host CPU is 1.4 to 2.4 ms.
-- The engine's open time is the same under every host (7 vs 6 ms, 14 vs 12 ms, 129 vs 161 ms in different runs, the spread being load).
+- The engine's open time is given with its spread above; the load's noise is larger than any difference between hosts that these runs could show.
 - Not measured: a store whose pages are not cached (a cold file, a store on the network or a server database), scale (this graph has 10,000 nodes; the 176,000-node synthetic graph of the in-memory baseline was not loaded into SQLite), concurrent readers, the payload and the query paths against the store, and rendering. The numbers are for the SQLite adapter as the example has it (indexed SQL, `EXPLAIN QUERY PLAN` checked in `adapter.test.mjs`), not for a customer's store.
 
 ## Problems of the measurement, stated

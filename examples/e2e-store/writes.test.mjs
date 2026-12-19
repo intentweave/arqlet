@@ -298,10 +298,11 @@ scenario('a change that touches an element outside the part is refused before it
     [{patch: {changeNodes: [{id: far, label: 'x'}]}}, [far]],
     [{patch: {nodes: [{id: 'n-new', kind: 'fn', label: 'n'}], edges: [{id: 'e-out', kind: 'calls', source: member, target: far}]}}, [far]],
     [{patch: {changeEdges: [{id: memberEdge, target: far}]}}, [far]],
-    [{patch: {changeNodes: [{id: member, parentId: far2}]}}, [far2]],
+    // A move touches the old parent too (read from the graph).
+    [{patch: {changeNodes: [{id: member, parentId: far2}]}}, [far2, world.graph.nodes.find(n => n.id === member).parentId].filter(id => id && !within.has(id)).sort()],
     [{payload: {set: {nodes: {[far]: {owner: 'x'}}}}}, [far]],
     // A removal touches the node, its subtree and the other end of every edge that goes with it (read here from the graph, not from the writer).
-    [{patch: {removeNodes: [far, far2]}}, [...new Set([far, far2, ...world.graph.edges.filter(e => [far, far2].includes(e.source) || [far, far2].includes(e.target)).flatMap(e => [e.source, e.target])])]
+    [{patch: {removeNodes: [far, far2]}}, [...new Set([far, far2, ...[far, far2].map(id => world.graph.nodes.find(n => n.id === id).parentId), ...world.graph.edges.filter(e => [far, far2].includes(e.source) || [far, far2].includes(e.target)).flatMap(e => [e.source, e.target])])]
       .filter(id => id !== null && !within.has(id) && world.graph.nodes.some(n => n.id === id)).sort()],
     // A valid part does not save a change with an outside part: all or nothing.
     [{patch: {changeNodes: [{id: member, label: 'ok'}, {id: far, label: 'x'}]}}, [far]],
@@ -389,4 +390,73 @@ scenario('the store feed: a replica that catches up through changesSince equals 
     assert.equal(host.writer.changesSince(held).resync, true);
     assert.deepEqual(host.writer.changesSince(world.revision() - 1).changes.map(c => c.origin), ['feed-after']);
   } finally { await replica.close(); }
+});
+
+// Review of #1014: what a change touches, stated by hand from the graph (never from the writer).
+const descendantsOf = (graph, id) => {
+  const out = [];
+  for (const n of graph.nodes.filter(n => n.parentId === id)) out.push(n.id, ...descendantsOf(graph, n.id));
+  return out;
+};
+const endsOfEdges = (graph, ids) => graph.edges.filter(e => ids.includes(e.source) || ids.includes(e.target)).flatMap(e => [e.source, e.target]).filter(id => id !== null);
+
+scenario('touched: a removal re-added in the same patch, old parents and moved subtrees are all touched', async (world, pair, host) => {
+  const g = world.graph;
+  const [a, b] = g.nodes.filter(n => n.parentId === 'mod00' && n.kind === 'fn').map(n => n.id);
+  const before = world.revision();
+  const rows = dump(world);
+  const refuse = (change, within, outside) => {
+    const result = host.writer.commit(change, {expectedRevision: before, requestId: `t-${Math.random()}`, within: new Set(within)});
+    assert.deepEqual(result, {ok: false, reason: 'outsideScope', outside: [...new Set(outside)].sort()}, JSON.stringify(change));
+    assert.equal(world.revision(), before);
+    assert.deepEqual(dump(world), rows);
+  };
+  // A node removed and added again under the same id is still removed: a node outside the part cannot be replaced.
+  const gone = [a, ...descendantsOf(g, a)];
+  refuse({patch: {removeNodes: [a], nodes: [{id: a, kind: 'fn', label: 'again'}]}}, [b], [...gone, 'mod00', ...endsOfEdges(g, gone)].filter(id => id !== b));
+  // A node moved from a parent outside the part touches the old parent as well as the new one.
+  refuse({patch: {changeNodes: [{id: a, parentId: b}]}}, [a, b], ['mod00']);
+  // A moved subtree touches every node in it.
+  const parentOf = id => g.nodes.find(n => n.id === id).parentId;
+  refuse({patch: {changeNodes: [{id: 'mod03', parentId: 'mod04'}]}}, ['mod03', 'mod04'], [parentOf('mod03'), ...descendantsOf(g, 'mod03')]);
+  // A removal touches the removed node's parent, and its whole subtree and their edges' ends.
+  refuse({patch: {removeNodes: [a]}}, [a], ['mod00', ...descendantsOf(g, a), ...endsOfEdges(g, gone)].filter(id => id !== a));
+  const tree = ['mod03', ...descendantsOf(g, 'mod03')];
+  refuse({patch: {removeNodes: ['mod03']}}, ['mod03'], [parentOf('mod03'), ...tree.slice(1), ...endsOfEdges(g, tree)].filter(id => id !== 'mod03'));
+});
+
+scenario('changesSince reads head and rows in one snapshot: a commit by another connection in between is not a false resync', async (world, pair, host) => {
+  const {GraphStore} = await import('./store.mjs');
+  const {mkdirSync, rmSync} = await import('node:fs');
+  const dir = new URL('../../target/e2e-store-snapshot/', import.meta.url).pathname;
+  mkdirSync(dir, {recursive: true});
+  const file = `${dir}s-${process.pid}.sqlite`;
+  const store = new GraphStore(file, {timeout: 5000}).load({nodes: [{id: 'a', kind: 'k', label: 'a'}], edges: []});
+  const other = new GraphStore(file, {timeout: 5000});
+  try {
+    const writer = createWriter(store), otherWriter = createWriter(other);
+    const start = store.revision();
+    assert.equal(writer.commit({patch: {nodes: [{id: 'b', kind: 'k', label: 'b'}]}}, {expectedRevision: start, requestId: 'one'}).ok, true);
+    // After the feed has read the store's revision and before it reads the log, another connection commits.
+    const prepare = store.prepare.bind(store);
+    let fired = false;
+    store.prepare = sql => {
+      if (!fired && sql.includes('FROM changes WHERE')) {
+        fired = true;
+        assert.equal(otherWriter.commit({patch: {nodes: [{id: 'c', kind: 'k', label: 'c'}]}}, {expectedRevision: start + 1, requestId: 'two'}).ok, true);
+      }
+      return prepare(sql);
+    };
+    const feed = writer.changesSince(start);
+    store.prepare = prepare;
+    assert.ok(fired, 'the other commit happened inside the call');
+    assert.deepEqual([feed.resync, feed.revision, feed.changes.map(c => c.origin)], [undefined, start + 1, ['one']], 'one snapshot: the feed is of the revision it read');
+    assert.deepEqual(writer.changesSince(start).changes.map(c => c.origin), ['one', 'two'], 'the next call sees the other commit');
+    // A page limit is an integer of at least one; a page is cut in SQL and `more` is true only when there is more.
+    assert.throws(() => writer.changesSince(start, {limit: 0}), RangeError);
+    assert.deepEqual([writer.changesSince(start, {limit: 2}).more, writer.changesSince(start, {limit: 1}).more], [undefined, true]);
+  } finally {
+    store.close(); other.close();
+    for (const suffix of ['', '-wal', '-shm']) rmSync(file + suffix, {force: true});
+  }
 });

@@ -14,13 +14,24 @@ const worker = join(import.meta.dirname, 'concurrent-worker.mjs');
 const tmp = join(import.meta.dirname, '../../target/e2e-store-concurrent');
 mkdirSync(tmp, {recursive: true});
 
-const run = (file, name, mode, arg, start = '') => new Promise((resolve, reject) => {
-  const child = spawn(process.execPath, [worker, file, name, mode, String(arg), String(start)], {stdio: ['ignore', 'pipe', 'inherit']});
+// The children alive: a failing test must not leave them running.
+const children = new Set();
+const kill = () => { for (const child of children) child.kill(); children.clear(); };
+
+// Starts a worker. With `barrier`, the worker says it is ready and waits for `go()`, so that several begin together.
+const start = (file, name, mode, arg, barrier = false) => {
+  const child = spawn(process.execPath, [worker, file, name, mode, String(arg), barrier ? 'ipc' : ''], {stdio: ['ignore', 'pipe', 'inherit', 'ipc']});
+  children.add(child);
   let out = '';
   child.stdout.on('data', d => { out += d; });
-  child.on('error', reject);
-  child.on('close', code => (code === 0 ? resolve(JSON.parse(out)) : reject(Error(`${name} exited with ${code}`))));
-});
+  const ready = barrier ? new Promise((resolve, reject) => { child.once('message', resolve); child.once('close', () => reject(Error(`${name} ended before it was ready`))); }) : Promise.resolve();
+  const done = new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', code => { children.delete(child); code === 0 ? resolve(JSON.parse(out)) : reject(Error(`${name} exited with ${code}`)); });
+  });
+  return {ready, done, go: () => child.send('go')};
+};
+const run = (file, name, mode, arg) => start(file, name, mode, arg).done;
 
 function fresh() {
   const dir = mkdtempSync(join(tmp, 'db-'));
@@ -32,7 +43,10 @@ function fresh() {
   return {dir, file, store};
 }
 
-test('two processes with the same expectedRevision: exactly one commits, the other is a conflict, and nothing is lost', async () => {
+const limit = {timeout: 120000};
+test.afterEach(kill);
+
+test('two processes with the same expectedRevision: exactly one commits, the other is a conflict, and nothing is lost', limit, async () => {
   const {dir, file, store} = fresh();
   try {
     const base = store.revision();
@@ -51,13 +65,16 @@ test('two processes with the same expectedRevision: exactly one commits, the oth
   } finally { store.close(); rmSync(dir, {recursive: true, force: true}); }
 });
 
-test('two processes race on a counter: every commit is one revision, none is lost, conflicts are retried', async () => {
+test('two processes race on a counter: every commit is one revision, none is lost, conflicts are retried', limit, async () => {
   const {dir, file, store} = fresh();
   try {
     const N = 100;
     const base = store.revision();
-    const start = Date.now() + 400;
-    const [a, b] = await Promise.all([run(file, 'a', 'race', N, start), run(file, 'b', 'race', N, start)]);
+    // Both processes are up and ready before either begins: then the parent lets them go.
+    const workers = ['a', 'b'].map(name => start(file, name, 'race', N, true));
+    await Promise.all(workers.map(w => w.ready));
+    workers.forEach(w => w.go());
+    const [a, b] = await Promise.all(workers.map(w => w.done));
     assert.deepEqual([a.committed, b.committed], [N, N]);
     // No lost update: each commit read the count at its revision and wrote count + 1, so the counter is the number of commits, whatever the interleaving.
     const props = JSON.parse(store.db.prepare("SELECT properties FROM entities WHERE id = 'ctr'").get().properties);
