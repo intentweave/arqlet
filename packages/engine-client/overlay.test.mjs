@@ -17,7 +17,7 @@ const overlay = {
   revision: 1,
   nodes: [['A', null, 0, 0, 100, 60], ['B', null, 200, 0, 50, 30], ['a1', 'A', 10, 10, 20, 10], ['a2', 'A', 50, 10, 20, 10]]
     .map(([id, parentId, x, y, width, height]) => ({id, ...(parentId ? {parentId} : {}), x, y, width, height})),
-  links: [{source: 'A', target: 'B', count: 1}],
+  links: [{source: 'A', target: 'B', count: 1}, {source: 'a1', target: 'a2', count: 1}],
 };
 
 test('the top level, then one group, each after a demand for it only', {skip}, async () => {

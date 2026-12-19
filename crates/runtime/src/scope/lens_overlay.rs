@@ -388,6 +388,34 @@ pub(super) fn run(v: &Value) -> Result<Value, Value> {
         }
     };
 
+    // Provisional (#836): the blocks carry real edges; the overlay's counts may not be below what they lift to (they may be above:
+    // the blocks hold only the edges of the shown nodes).
+    if loaded_counts.is_some() && tree.links.is_some() {
+        let mut given: BTreeMap<(usize, usize), u64> = BTreeMap::new();
+        for (s, t, c) in &links {
+            let k = given.entry((*s, *t)).or_default();
+            *k = k.saturating_add(*c);
+        }
+        let mut carried: BTreeMap<(usize, usize), u64> = BTreeMap::new();
+        for e in &edges {
+            if let (Some(s), Some(t)) = (
+                tree.index.get(&e.source),
+                e.target.as_ref().and_then(|t| tree.index.get(t)),
+            ) {
+                *carried.entry(tree.attach(*s, *t)).or_default() += 1;
+            }
+        }
+        for ((s, t), c) in carried {
+            if given.get(&(s, t)).copied().unwrap_or(0) < c {
+                return Err(bad(format!(
+                    "the overlay counts {} edges from {} to {}, the blocks carry {c} that lift to it",
+                    given.get(&(s, t)).copied().unwrap_or(0),
+                    tree.nodes[s].id,
+                    tree.nodes[t].id
+                )));
+            }
+        }
+    }
     // The scene: a link between visible nodes is an edge; inside one closed visible node it is counted there.
     // The visible node each node shows as, once for all: roots first, so the parent's is known.
     let mut shown = vec![0usize; tree.nodes.len()];

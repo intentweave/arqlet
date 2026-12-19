@@ -840,15 +840,17 @@ fn a_stale_answer_after_a_refresh_is_refused_and_nothing_is_applied() {
     let answer = s.run_value(&json!({"op": "openOverlay", "blocks": late["blocks"], "round": 1}));
     assert_eq!(answer["error"], "stale", "{answer}");
     assert_eq!(answer["storeRevision"], 8);
-    // A request for the old revision is stale too, and neither changed the session: the right blocks complete it.
+    // A request without `round` is answered from the held overlay (revision 7), which the refresh has not replaced yet; a request for
+    // revision 8 that does not continue the refresh is stale there. Neither changed the session: the right blocks complete it.
     let answer = s.run_value(&json!({"op": "openOverlay", "revision": 7}));
+    assert_eq!(answer["held"]["revision"], 7, "{answer}");
+    let answer = s.run_value(&json!({"op": "openOverlay", "revision": 8}));
     assert_eq!(answer["error"], "stale", "{answer}");
-    let (done, _) = drive(
-        &mut s,
-        json!({"op": "openOverlay", "revision": 8}),
-        &h,
-        8,
-        None,
+    let right = call(
+        json!({"op": "referenceBlocks", "graph": h, "revision": 8, "demands": first["demand"]["blocks"]}),
+    );
+    let done = s.run_value(
+        &json!({"op": "openOverlay", "revision": 8, "blocks": right["blocks"], "round": 1}),
     );
     assert_eq!(done["ok"], true, "{done}");
     assert_eq!(done["overlay"]["revision"], 8);
@@ -896,4 +898,293 @@ fn a_refresh_keeps_the_options_of_the_session() {
         .find(|n| n["id"] == "a11")
         .unwrap();
     assert_eq!(a11["payload"], payload["nodes"]["a11"]);
+}
+
+// Review findings of #1010 --------------------------------------------------------------------------------------------------
+
+/// A session that holds `o` (opened and completed).
+fn holding(g: &Value, o: &Value, revision: u64) -> EngineSession {
+    let mut s = EngineSession::default();
+    let (answer, _) = drive(
+        &mut s,
+        json!({"op": "openOverlay", "open": true, "overlay": o}),
+        g,
+        revision,
+        None,
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    s
+}
+
+fn held_revision(s: &mut EngineSession) -> Value {
+    s.run_value(&json!({"op": "openOverlay"}))["held"]["revision"].clone()
+}
+
+#[test]
+fn a_delivery_of_an_older_revision_never_installs_over_a_newer_overlay() {
+    let g = graph();
+    let h = newer(&g);
+    let total = items(&overlay(&g, 5, true)).len();
+    // Order 1: the delivery for 5 begins at 3; a refresh to 7 completes; the end of the delivery is stale and nothing is applied.
+    let mut s = holding(&g, &overlay(&g, 3, true), 3);
+    let o5 = overlay(&g, 5, true);
+    assert_eq!(s.run_value(&piece(&o5, 0, 4, 5, true))["ok"], true);
+    let (refreshed, _) = drive(
+        &mut s,
+        json!({"op": "refreshOverlay", "overlay": overlay(&h, 7, true)}),
+        &h,
+        7,
+        None,
+    );
+    assert_eq!(refreshed["ok"], true, "{refreshed}");
+    let end = s.run_value(&piece(&o5, 4, total, 5, true));
+    assert_eq!(end["error"], "stale", "{end}");
+    assert_eq!(end["storeRevision"], 7);
+    assert_eq!(held_revision(&mut s), 7);
+    // The refresh dropped the delivery: a piece that goes on with it is stale too, not a cursor error.
+    let mut s = holding(&g, &overlay(&g, 3, true), 3);
+    assert_eq!(s.run_value(&piece(&o5, 0, 4, 5, true))["ok"], true);
+    drive(
+        &mut s,
+        json!({"op": "refreshOverlay", "overlay": overlay(&h, 7, true)}),
+        &h,
+        7,
+        None,
+    );
+    let go_on = s.run_value(&piece(&o5, 4, 2, 5, true));
+    assert_eq!(go_on["error"], "stale", "{go_on}");
+    // A refresh that has only begun (its demand is out) also stands in the way of an older end.
+    let mut s = holding(&g, &overlay(&g, 3, true), 3);
+    assert_eq!(s.run_value(&piece(&o5, 0, 4, 5, true))["ok"], true);
+    let begun = s.run_value(&json!({"op": "refreshOverlay", "overlay": overlay(&h, 7, true)}));
+    assert_eq!(begun["error"], "demand", "{begun}");
+    assert_eq!(
+        s.run_value(&piece(&o5, 4, total, 5, true))["error"],
+        "stale"
+    );
+    // Order 2: the refresh first, then a piece of 5 begins: stale.
+    let first = s.run_value(&piece(&o5, 0, 3, 5, true));
+    assert_eq!(first["error"], "stale", "{first}");
+}
+
+#[test]
+fn a_refused_restart_changes_nothing() {
+    let g = graph();
+    let mut s = holding(&g, &overlay(&g, 7, true), 7);
+    let o8 = overlay(&g, 8, true);
+    assert_eq!(s.run_value(&piece(&o8, 0, 4, 8, true))["cursor"], 4);
+    // A restart of an older revision is refused and the delivery goes on from its cursor.
+    let mut restart = piece(&o8, 0, 2, 6, true);
+    restart["restart"] = json!(true);
+    assert_eq!(s.run_value(&restart)["error"], "stale");
+    let mut restart = piece(&o8, 3, 2, 8, true);
+    restart["restart"] = json!(true);
+    assert_eq!(s.run_value(&restart)["error"], "cursor");
+    let total = items(&o8).len();
+    let rest = s.run_value(&piece(&o8, 4, total, 8, true));
+    assert_eq!(rest["done"], true, "{rest}");
+}
+
+#[test]
+fn an_open_or_refresh_holds_the_old_state_until_the_new_one_completes() {
+    let g = graph();
+    let h = newer(&g);
+    let mut s = holding(&g, &overlay(&g, 7, true), 7);
+    // A refresh whose demand is abandoned: a request that is not its continuation (no `round`) is answered from the held overlay.
+    let begun = s.run_value(&json!({"op": "refreshOverlay", "overlay": overlay(&h, 8, true)}));
+    assert_eq!(begun["error"], "demand", "{begun}");
+    let still = s.run_value(&json!({"op": "openOverlay"}));
+    assert_eq!(still["held"]["revision"], 7, "{still}");
+    assert_eq!(
+        strip(still),
+        oracle(
+            &json!({"op": "openOverlay", "overlay": overlay(&g, 7, true), "revision": 7}),
+            &g
+        )
+    );
+    // The refusal of a continuation (a late block) changes neither state; the right blocks then complete the refresh.
+    let late = call(
+        json!({"op": "referenceBlocks", "graph": g, "revision": 7, "demands": begun["demand"]["blocks"]}),
+    );
+    let refused = s.run_value(&json!({"op": "openOverlay", "blocks": late["blocks"], "round": 1}));
+    assert_eq!(refused["error"], "stale", "{refused}");
+    assert_eq!(held_revision(&mut s), 7);
+    let right = call(
+        json!({"op": "referenceBlocks", "graph": h, "revision": 8, "demands": begun["demand"]["blocks"]}),
+    );
+    let done = s.run_value(&json!({"op": "openOverlay", "blocks": right["blocks"], "round": 1}));
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(done["held"]["revision"], 8);
+    // An open whose demand is abandoned, and one that is refused, leave the held overlay too.
+    let open9 =
+        s.run_value(&json!({"op": "openOverlay", "open": true, "overlay": overlay(&h, 9, true)}));
+    assert_eq!(open9["error"], "demand");
+    let refused = s.run_value(
+        &json!({"op": "openOverlay", "open": true, "overlay": overlay(&h, 9, true), "revision": 5}),
+    );
+    assert_eq!(refused["error"], "stale");
+    assert_eq!(held_revision(&mut s), 8);
+}
+
+#[test]
+fn the_refresh_note_belongs_to_the_refresh_alone() {
+    let g = graph();
+    let h = newer(&g);
+    // An unrelated open after an abandoned refresh does not say `refreshed`.
+    let mut s = holding(&g, &overlay(&g, 7, true), 7);
+    let begun = s.run_value(&json!({"op": "refreshOverlay", "overlay": overlay(&h, 8, true)}));
+    assert_eq!(begun["refreshed"], json!({"from": 7, "to": 8}));
+    let first =
+        s.run_value(&json!({"op": "openOverlay", "open": true, "overlay": overlay(&h, 9, true)}));
+    assert_eq!(first["error"], "demand", "{first}");
+    assert!(first.get("refreshed").is_none(), "{first}");
+    let (opened, _) = drive(
+        &mut s,
+        json!({"op": "openOverlay", "open": true, "overlay": overlay(&h, 9, true)}),
+        &h,
+        9,
+        None,
+    );
+    assert_eq!(opened["ok"], true, "{opened}");
+    assert!(opened.get("refreshed").is_none(), "{opened}");
+    // A refused refresh keeps the note a delivery left for the next answer.
+    let mut s = holding(&g, &overlay(&g, 7, true), 7);
+    let o8 = overlay(&h, 8, true);
+    let total = items(&o8).len();
+    assert_eq!(
+        s.run_value(&piece(&o8, 0, total, 8, true))["refreshed"],
+        json!({"from": 7, "to": 8})
+    );
+    assert_eq!(
+        s.run_value(&json!({"op": "refreshOverlay", "overlay": overlay(&g, 3, true)}))["error"],
+        "stale"
+    );
+    let (next, _) = drive(&mut s, json!({"op": "openOverlay"}), &h, 8, None);
+    assert_eq!(next["refreshed"], json!({"from": 7, "to": 8}), "{next}");
+}
+
+#[test]
+fn an_import_ends_the_overlay_the_session_held() {
+    let g = graph();
+    let mut s = holding(&g, &overlay(&g, 7, true), 7);
+    let o8 = overlay(&g, 8, true);
+    assert_eq!(s.run_value(&piece(&o8, 0, 3, 8, true))["ok"], true);
+    let small = json!({"nodes": [node("x", None)], "edges": []});
+    assert_eq!(
+        s.run_value(&json!({"op": "import", "graph": small, "limit": 10, "scene": false}))["ok"],
+        true
+    );
+    assert_eq!(
+        s.run_value(&json!({"op": "openOverlay"}))["error"],
+        "overlay"
+    );
+    // The delivery went with it: a piece that goes on is a cursor error from a session that has none.
+    assert_eq!(s.run_value(&piece(&o8, 3, 3, 8, true))["error"], "cursor");
+}
+
+#[test]
+fn a_session_with_a_cap_refuses_an_overlay_that_does_not_fit() {
+    let nodes: Vec<Value> = (0..400)
+        .map(|i| json!({"id": format!("node-{i}"), "x": i, "y": i, "width": 10, "height": 10}))
+        .collect();
+    let mut s = EngineSession::default();
+    s.set_max_bytes(Some(6_000));
+    let mut cursor = 0;
+    let mut refused = None;
+    while cursor < nodes.len() {
+        let answer = s.run_value(&json!({"op": "overlayPiece", "revision": 1, "cursor": cursor, "nodes": &nodes[cursor..cursor + 10]}));
+        if answer["ok"] != true {
+            refused = Some(answer);
+            break;
+        }
+        cursor = answer["cursor"].as_u64().unwrap() as usize;
+    }
+    let refused = refused.expect("the delivery fits in 6,000 bytes?");
+    assert_eq!(refused["error"], "tooLarge", "{refused}");
+    assert_eq!(refused["cap"], 6_000);
+    assert!(refused["bytes"].as_u64() > refused["cap"].as_u64());
+    // The delivery stays where it was.
+    let again =
+        s.run_value(&json!({"op": "overlayPiece", "revision": 1, "cursor": 0, "nodes": []}));
+    assert_eq!(again["expected"], cursor, "{again}");
+    // A whole overlay that does not fit is refused on open and holds nothing.
+    let mut s = EngineSession::default();
+    s.set_max_bytes(Some(6_000));
+    let big = json!({"revision": 1, "nodes": nodes, "links": []});
+    let answer = s.run_value(&json!({"op": "openOverlay", "open": true, "overlay": big}));
+    assert_eq!(answer["error"], "tooLarge", "{answer}");
+    assert_eq!(
+        s.run_value(&json!({"op": "openOverlay"}))["error"],
+        "overlay"
+    );
+}
+
+#[test]
+fn the_overlay_operations_run_beside_an_open_batch_and_a_scope_session() {
+    let g = graph();
+    let o = overlay(&g, 7, true);
+    // A batch that is open: the overlay reads no graph, so the allow-list names the operations and they run.
+    let mut s = EngineSession::default();
+    let small = json!({"nodes": [node("x", None)], "edges": []});
+    assert_eq!(
+        s.run_value(&json!({"op": "import", "graph": small, "limit": 10, "scene": false}))["ok"],
+        true
+    );
+    assert_eq!(
+        s.run_value(&json!({"op": "batch", "action": "begin"}))["ok"],
+        true
+    );
+    let (answer, _) = drive(
+        &mut s,
+        json!({"op": "openOverlay", "open": true, "overlay": o}),
+        &g,
+        7,
+        None,
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let total = items(&o).len();
+    assert_eq!(
+        s.run_value(&piece(&overlay(&g, 8, true), 0, total, 8, true))["done"],
+        true
+    );
+    // A scope session reads one store revision (`storeRevision`); the overlay's own `revision` is not that.
+    let (mut scoped, opened) =
+        super::scope_session::open_with(&g, &super::scope_session::scope("a11", 1), json!({}));
+    assert_eq!(opened["ok"], true, "{opened}");
+    let piece_answer = scoped.run_value(&piece(&o, 0, total, 99, true));
+    assert_eq!(piece_answer["done"], true, "{piece_answer}");
+    let (answer, _) = drive(
+        &mut scoped,
+        json!({"op": "openOverlay", "revision": 99}),
+        &g,
+        99,
+        None,
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+}
+
+#[test]
+fn links_that_count_fewer_edges_than_the_blocks_carry_are_refused() {
+    let g = graph();
+    let mut o = overlay(&g, 7, true);
+    let link = o["links"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|l| l["source"] == "A" && l["target"] == "B")
+        .unwrap();
+    link["count"] = json!(1);
+    let mut s = EngineSession::default();
+    let (answer, _) = drive(
+        &mut s,
+        json!({"op": "openOverlay", "open": true, "overlay": o, "expand": ["A1"]}),
+        &g,
+        7,
+        None,
+    );
+    assert_eq!(answer["error"], "overlay", "{answer}");
+    assert!(
+        answer["message"].as_str().unwrap().contains("A"),
+        "{answer}"
+    );
 }
