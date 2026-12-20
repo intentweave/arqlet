@@ -2,11 +2,12 @@
 //! as a whole: an id is found by a hash table over the base (`CompactIndex`, made once per base) and by the added ids of the delta,
 //! an element is read by key (`CompactDelta::node_at`), and the write is a handful of entries of the next delta
 //! (`CompactDelta::extended`). Only the clean shapes are planned (`plan`): new nodes (under a node that exists or an earlier new one),
-//! new edges between nodes that exist or are new, `changeNodes` of kind, label and shape, `changeEdges` of kind and weight, and
-//! `removeEdges`. Every doubt (a removal of nodes, a move, new ends, memberships, a graph with port bindings, buses or forwards, an id
-//! that exists or existed in the base) answers `None`: the caller then runs the patch on the plain whole graph, which says why or
+//! new edges between nodes that exist or are new, `changeNodes` of kind, label, shape and parent (a move), `changeEdges` of kind and
+//! weight, `removeEdges`, `removeNodes` (with the subtree and the edges at it: `removal`, over `Incidence` and the delta's entries),
+//! and ids that were removed (by an earlier write or by the same patch) added again. Every doubt (memberships, a graph with port
+//! bindings, buses or forwards together with a removal, new ends of an edge, a triangle or polygon, an id that exists, a change of a
+//! node or edge that the patch removes) answers `None`: the caller then runs the patch on the plain whole graph, which says why or
 //! gives the answer. Answers are the flat session's (the twin tests compare both).
-use crate::deferred::Pending;
 use arqlet_model::compact::CompactWhole;
 use arqlet_model::compact_delta::CompactDelta;
 use arqlet_model::{Edge, GraphPatch, Node};
@@ -20,6 +21,8 @@ pub(crate) struct CompactIndex {
     base: Weak<CompactWhole>,
     nodes: Vec<u32>,
     edges: Vec<u32>,
+    /// The edges at each node and the children of each, made by the first removal (O(N), once per base).
+    incidence: std::sync::OnceLock<Incidence>,
     /// A base too large to count the slots of its tables (a 32-bit build): no table, and none is tried again for this base.
     too_large: bool,
 }
@@ -76,6 +79,7 @@ impl CompactIndex {
                 nodes: Vec::new(),
                 edges: Vec::new(),
                 too_large: true,
+                incidence: Default::default(),
             };
         }
         let mut nodes = vec![0u32; slots(n)];
@@ -91,6 +95,7 @@ impl CompactIndex {
             nodes,
             edges,
             too_large: false,
+            incidence: Default::default(),
         }
     }
 
@@ -104,6 +109,11 @@ impl CompactIndex {
 
     pub(crate) fn heap_bytes(&self) -> usize {
         (self.nodes.len() + self.edges.len()) * 4
+            + self.incidence.get().map_or(0, Incidence::heap_bytes)
+    }
+
+    fn incidence(&self, base: &CompactWhole) -> &Incidence {
+        self.incidence.get_or_init(|| Incidence::build(base))
     }
 
     fn node(&self, base: &CompactWhole, id: &str) -> Option<usize> {
@@ -116,6 +126,85 @@ impl CompactIndex {
         find(&self.edges, id, |p, id| {
             base.lists().with_edge_id(p, |s| s == id)
         })
+    }
+}
+
+/// The base's edges at each node (as source or target, a self-loop once) and the children of each node, in compressed rows: made by one
+/// pass over the columns (the ends and parents there are positions), so a removal reads the rows of the nodes it takes.
+struct Incidence {
+    edge_off: Vec<u32>,
+    edge_list: Vec<u32>,
+    child_off: Vec<u32>,
+    child_list: Vec<u32>,
+}
+
+impl Incidence {
+    fn build(base: &CompactWhole) -> Incidence {
+        let lists = base.lists();
+        let (n, e) = (lists.node_count(), lists.edge_count());
+        let node = |r: u32| (r as usize) < n;
+        let mut edge_off = vec![0u32; n + 1];
+        for at in 0..e {
+            let (s, t) = lists.ends(at);
+            if node(s) {
+                edge_off[s as usize + 1] += 1;
+            }
+            if let Some(t) = t.filter(|t| node(*t) && *t != s) {
+                edge_off[t as usize + 1] += 1;
+            }
+        }
+        let mut child_off = vec![0u32; n + 1];
+        for at in 0..n {
+            if let Some(p) = lists.parent_of(at).filter(|p| node(*p)) {
+                child_off[p as usize + 1] += 1;
+            }
+        }
+        for i in 0..n {
+            edge_off[i + 1] += edge_off[i];
+            child_off[i + 1] += child_off[i];
+        }
+        let mut edge_list = vec![0u32; edge_off[n] as usize];
+        let mut at_edge = edge_off.clone();
+        for at in 0..e {
+            let (s, t) = lists.ends(at);
+            if node(s) {
+                edge_list[at_edge[s as usize] as usize] = at as u32;
+                at_edge[s as usize] += 1;
+            }
+            if let Some(t) = t.filter(|t| node(*t) && *t != s) {
+                edge_list[at_edge[t as usize] as usize] = at as u32;
+                at_edge[t as usize] += 1;
+            }
+        }
+        let mut child_list = vec![0u32; child_off[n] as usize];
+        let mut at_child = child_off.clone();
+        for at in 0..n {
+            if let Some(p) = lists.parent_of(at).filter(|p| node(*p)) {
+                child_list[at_child[p as usize] as usize] = at as u32;
+                at_child[p as usize] += 1;
+            }
+        }
+        Incidence {
+            edge_off,
+            edge_list,
+            child_off,
+            child_list,
+        }
+    }
+
+    fn edges(&self, node: u32) -> &[u32] {
+        &self.edge_list
+            [self.edge_off[node as usize] as usize..self.edge_off[node as usize + 1] as usize]
+    }
+
+    fn children(&self, node: u32) -> &[u32] {
+        &self.child_list
+            [self.child_off[node as usize] as usize..self.child_off[node as usize + 1] as usize]
+    }
+
+    fn heap_bytes(&self) -> usize {
+        (self.edge_off.len() + self.edge_list.len() + self.child_off.len() + self.child_list.len())
+            * 4
     }
 }
 
@@ -151,15 +240,6 @@ impl View<'_> {
         }
     }
 
-    /// Whether the id is, or ever was, a node (or edge) of this lineage of the base: such an id is not added again here.
-    fn node_ever(&self, id: &str) -> bool {
-        self.index.node(self.base, id).is_some() || self.delta.added_node_key(id).is_some()
-    }
-
-    fn edge_ever(&self, id: &str) -> bool {
-        self.index.edge(self.base, id).is_some() || self.delta.added_edge_key(id).is_some()
-    }
-
     pub(crate) fn node(&self, id: &str) -> Option<Node> {
         self.node_key(id)
             .and_then(|k| self.delta.node_at(self.base, k))
@@ -181,6 +261,12 @@ pub(crate) struct Edit {
     pub node_changes: Vec<(u32, Node)>,
     pub edge_changes: Vec<(u32, Edge)>,
     pub removed_edges: Vec<u32>,
+    /// The nodes the patch moves to another parent, and where each one goes.
+    pub moved: Vec<String>,
+    pub moves: HashMap<String, Option<String>>,
+    /// The nodes the patch removes (the named ones and everything below them), by key and by id.
+    pub removed_nodes: Vec<u32>,
+    pub removed_ids: std::collections::BTreeSet<String>,
     /// The edges the patch leaves out for want of a target.
     pub omitted_new: usize,
     pub edges_dropped: Vec<String>,
@@ -189,21 +275,31 @@ pub(crate) struct Edit {
 }
 
 /// The edit for `patch` on `view`, or `None` (nothing changed either way: a doubt, or a refusal the plain path words).
-pub(crate) fn plan(view: &View<'_>, pending: Option<&Pending>, patch: &GraphPatch) -> Option<Edit> {
+pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
     let rest = view.delta.rest();
     if patch.memberships.is_some()
         || !patch.remove_memberships.is_empty()
-        || !patch.remove_nodes.is_empty()
         || rest.ports.iter().any(|p| !p.forwards.is_empty())
     {
         return None;
     }
+    // A removal takes what hangs on the nodes (ports, edge ports, buses, memberships): a graph with those takes the plain path.
+    if !patch.remove_nodes.is_empty()
+        && (!rest.ports.is_empty()
+            || !rest.edge_ports.is_empty()
+            || !rest.buses.is_empty()
+            || !rest.memberships.is_empty())
+    {
+        return None;
+    }
+    let gone = removal(view, patch)?;
+    let is_gone = |id: &str| gone.ids.contains(id);
     // New nodes: an id that is new and not empty, a parent that exists or comes earlier in the patch.
     let mut fresh: HashSet<&str> = HashSet::with_capacity(patch.nodes.len());
     for node in &patch.nodes {
         if node.id.is_empty()
             || fresh.contains(node.id.as_str())
-            || view.node_ever(&node.id)
+            || (view.node_key(&node.id).is_some() && !is_gone(&node.id))
             || node.apex != arqlet_model::Apex::default()
             || node.points.is_some()
             || outlined(node.shape)
@@ -214,22 +310,19 @@ pub(crate) fn plan(view: &View<'_>, pending: Option<&Pending>, patch: &GraphPatc
         if let Some(parent) = node.parent_id.as_deref() {
             if !fresh.contains(parent) {
                 match view.node(parent) {
-                    Some(p) if !outlined(p.shape) => {}
+                    Some(p) if !outlined(p.shape) && !is_gone(parent) => {}
                     _ => return None,
                 }
             }
         }
         fresh.insert(node.id.as_str());
     }
-    let has_node = |id: &str| fresh.contains(id) || view.node_key(id).is_some();
+    let has_node = |id: &str| fresh.contains(id) || (view.node_key(id).is_some() && !is_gone(id));
     let mut new_ids: HashSet<&str> = HashSet::with_capacity(patch.edges.len());
     let mut edges = Vec::with_capacity(patch.edges.len());
     let mut omitted_new = 0;
     for edge in &patch.edges {
-        if !new_ids.insert(edge.id.as_str())
-            || view.edge_ever(&edge.id)
-            || pending.is_some_and(|p| p.edges.removed.contains(&edge.id))
-        {
+        if !new_ids.insert(edge.id.as_str()) || view.edge_key(&edge.id).is_some() {
             return None;
         }
         let Some(target) = edge.target.as_deref() else {
@@ -241,10 +334,11 @@ pub(crate) fn plan(view: &View<'_>, pending: Option<&Pending>, patch: &GraphPatc
         }
         edges.push(edge.clone());
     }
-    // Removed edges: the named ones exist, once each, and are not added again by this patch.
+    // Removed edges: the named ones exist, once each, and are not added again by this patch; with a removal, also the edges at
+    // the removed nodes (found by `removal`, which has the named ones too).
     let mut removed_edges = Vec::with_capacity(patch.remove_edges.len());
     let mut edges_dropped = Vec::with_capacity(patch.remove_edges.len());
-    if !patch.remove_edges.is_empty() {
+    if !patch.remove_edges.is_empty() || !gone.edge_keys.is_empty() {
         if !rest.edge_ports.is_empty() || !rest.buses.is_empty() {
             return None;
         }
@@ -253,16 +347,24 @@ pub(crate) fn plan(view: &View<'_>, pending: Option<&Pending>, patch: &GraphPatc
             if !seen.insert(id.as_str()) || new_ids.contains(id.as_str()) {
                 return None;
             }
-            removed_edges.push(view.edge_key(id)?);
-            edges_dropped.push(id.clone());
+        }
+        removed_edges = gone.edge_keys.clone();
+        edges_dropped = gone.edge_ids.clone();
+        if patch.remove_nodes.is_empty() {
+            for id in &patch.remove_edges {
+                removed_edges.push(view.edge_key(id)?);
+                edges_dropped.push(id.clone());
+            }
         }
     }
     // Changed nodes: those that exist, once each; kind, label and shape (a move takes the plain path).
     let mut node_changes: Vec<(u32, Node)> = Vec::with_capacity(patch.change_nodes.len());
     let mut nodes_changed = Vec::with_capacity(patch.change_nodes.len());
     let mut seen: HashSet<&str> = HashSet::new();
+    let mut moves: HashMap<&str, Option<&str>> = HashMap::new();
+    let mut moved: Vec<String> = Vec::new();
     for change in &patch.change_nodes {
-        if change.parent_id.is_some() || !seen.insert(change.id.as_str()) {
+        if !seen.insert(change.id.as_str()) || is_gone(&change.id) {
             return None;
         }
         let key = view.node_key(&change.id)?;
@@ -280,18 +382,57 @@ pub(crate) fn plan(view: &View<'_>, pending: Option<&Pending>, patch: &GraphPatc
         if let Some(shape) = change.shape {
             node.shape = shape;
         }
+        if let Some(parent) = &change.parent_id {
+            // A move: the new parent is a live node that can hold children, and the node is not above it (checked below, once
+            // every move of the patch is known).
+            if let Some(p) = parent.as_deref() {
+                // A new node of this patch can hold children (a triangle or polygon was left to the plain path above).
+                if !fresh.contains(p) {
+                    match view.node(p) {
+                        Some(n) if !outlined(n.shape) && !is_gone(p) => {}
+                        _ => return None,
+                    }
+                }
+            }
+            if node.parent_id != *parent {
+                moves.insert(change.id.as_str(), parent.as_deref());
+                moved.push(change.id.clone());
+            }
+            node.parent_id = parent.clone();
+        }
         node_changes.push((key, node));
         nodes_changed.push(change.id.clone());
+    }
+    // No node is moved into its own subtree: the walk up from each new parent, over the moves of this patch and the new nodes of it,
+    // does not meet the node (and ends: a longer walk than there are nodes is a cycle already).
+    if !moves.is_empty() {
+        let (live_nodes, _) = view.delta.live_counts();
+        let up = |id: &str| -> Option<Option<String>> {
+            if let Some(p) = moves.get(id) {
+                return Some(p.map(str::to_owned));
+            }
+            if let Some(n) = patch.nodes.iter().find(|n| n.id == id) {
+                return Some(n.parent_id.clone());
+            }
+            view.node(id).map(|n| n.parent_id)
+        };
+        for (id, parent) in &moves {
+            let mut at = parent.map(str::to_owned);
+            let mut steps = 0usize;
+            while let Some(x) = at {
+                steps += 1;
+                if x == *id || steps > live_nodes + patch.nodes.len() {
+                    return None;
+                }
+                at = up(&x)?;
+            }
+        }
     }
     // Changed edges: those that exist, once each, not removed by this patch; kind and weight (new ends take the plain path).
     let mut edge_changes: Vec<(u32, Edge)> = Vec::with_capacity(patch.change_edges.len());
     let mut edges_changed = Vec::with_capacity(patch.change_edges.len());
     let mut seen: HashSet<&str> = HashSet::new();
-    let dropped: HashMap<&str, ()> = patch
-        .remove_edges
-        .iter()
-        .map(|id| (id.as_str(), ()))
-        .collect();
+    let dropped: HashMap<&str, ()> = edges_dropped.iter().map(|id| (id.as_str(), ())).collect();
     for change in &patch.change_edges {
         if change.source.is_some()
             || change.target.is_some()
@@ -318,9 +459,107 @@ pub(crate) fn plan(view: &View<'_>, pending: Option<&Pending>, patch: &GraphPatc
         node_changes,
         edge_changes,
         removed_edges,
+        moved,
+        moves: moves
+            .into_iter()
+            .map(|(id, p)| (id.to_owned(), p.map(str::to_owned)))
+            .collect(),
+        removed_nodes: gone.node_keys,
+        removed_ids: gone.ids,
         omitted_new,
         edges_dropped,
         edges_changed,
         nodes_changed,
     })
+}
+
+/// What a patch removes: the named nodes and everything below them, and the edges at them (and the named edges).
+#[derive(Default)]
+struct Removal {
+    node_keys: Vec<u32>,
+    ids: std::collections::BTreeSet<String>,
+    edge_keys: Vec<u32>,
+    edge_ids: Vec<String>,
+}
+
+/// The removal of `patch`, found by the rows of the nodes it takes (`Incidence`) and by one pass over the delta's own entries. `None`
+/// for a name that is no live node or edge: the plain path words the refusal.
+fn removal(view: &View<'_>, patch: &GraphPatch) -> Option<Removal> {
+    let mut gone = Removal::default();
+    if patch.remove_nodes.is_empty() {
+        return Some(gone);
+    }
+    let (base_nodes, _) = view.delta.base_counts();
+    let incidence = view.index.incidence(view.base);
+    // The delta's nodes by parent (a node a slow write moved has its entry here, and its base row is skipped below).
+    let mut under: HashMap<&str, Vec<u32>> = HashMap::new();
+    for (key, node) in view.delta.node_entries() {
+        if let Some(parent) = node.parent_id.as_deref() {
+            under.entry(parent).or_default().push(key);
+        }
+    }
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut queue: Vec<u32> = Vec::new();
+    for id in &patch.remove_nodes {
+        let key = view.node_key(id)?;
+        if seen.insert(key) {
+            queue.push(key);
+        }
+    }
+    let mut at = 0;
+    while at < queue.len() {
+        let key = queue[at];
+        at += 1;
+        let node = view.delta.node_at(view.base, key)?;
+        if key < base_nodes {
+            for &child in incidence.children(key) {
+                if !view.delta.has_node_entry(child)
+                    && view.delta.node_at(view.base, child).is_some()
+                    && seen.insert(child)
+                {
+                    queue.push(child);
+                }
+            }
+        }
+        if let Some(children) = under.get(node.id.as_str()) {
+            for &child in children {
+                if seen.insert(child) {
+                    queue.push(child);
+                }
+            }
+        }
+        gone.ids.insert(node.id);
+    }
+    gone.node_keys = queue.clone();
+    // The edges at the removed nodes: the base's rows (an edge the delta holds an entry for is judged by its entry, below), the
+    // delta's entries that end at one, and the named edges.
+    let mut edges: HashSet<u32> = HashSet::new();
+    let mut take = |key: u32, gone: &mut Removal, view: &View<'_>| -> Option<()> {
+        if edges.insert(key) {
+            gone.edge_keys.push(key);
+            gone.edge_ids.push(view.delta.edge_at(view.base, key)?.id);
+        }
+        Some(())
+    };
+    for &key in &queue {
+        if key >= base_nodes {
+            continue;
+        }
+        for &edge in incidence.edges(key) {
+            if !view.delta.has_edge_entry(edge) && view.delta.edge_at(view.base, edge).is_some() {
+                take(edge, &mut gone, view)?;
+            }
+        }
+    }
+    for (key, edge) in view.delta.edge_entries() {
+        if gone.ids.contains(edge.source.as_str())
+            || edge.target.as_deref().is_some_and(|t| gone.ids.contains(t))
+        {
+            take(key, &mut gone, view)?;
+        }
+    }
+    for id in &patch.remove_edges {
+        take(view.edge_key(id)?, &mut gone, view)?;
+    }
+    Some(gone)
 }
