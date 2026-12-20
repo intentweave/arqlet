@@ -82,3 +82,52 @@ bends 2,265 against 2,195, area 149.8k against 138.0k, 4 geometry issues against
 - Places are centres; a snapshot's boxes give their centres.
 - Where the repair moves a held box, that is accepted (owner: no displacement gate).
 - `organicMethod: constructive` and `auto` use the default path for a warm start (ADR 0056).
+
+## Where the extra bends come from (2026-12-20, PR #1015 follow-up)
+
+Same machine and build (`--profile fast`), same 76 requests; the 38 organic views. Driver `organic-start-723-20261219/ablate.mjs`
+(env `WARM_OPTIONS`: options merged into the continued import only; `SELF=1`: the continuation starts from the fresh drawing of B
+itself). The baseline was rerun at the merge of `origin/main` and reproduces the table above (43,541 bends).
+
+**The gap sits in four views.** Split by view:
+
+| views | fresh bends | continued bends | fresh / continued crossings | fresh / continued hits | fresh / continued overlaps |
+|---|---:|---:|---:|---:|---:|
+| `imp-aspects-4-works`, `imp-aspects-8-all`, `imp-dense-200n-1000e`, `imp-dense-200n-2000e` | 15,292 | 24,880 (+63 %) | 286,202 / 314,661 | 46,486 / 27,536 | 162 / 63 |
+| the other 34 | 18,365 | 18,661 (+1.6 %) | 60,224 / 53,325 | 232 / 299 | 0 / 12 |
+
+On the other 34 views the continued drawing is already within 5 % in bends and has 11 % fewer crossings. The four are the views
+whose fresh import **stops with its repair budget used up**: it leaves 46,486 line-node hits (every edge of
+`imp-dense-200n-1000e` crosses about 12 nodes), which an orthogonal route draws with few bends. The continued import repairs
+the held drawing again, with a budget of its own, and resolves part of them; a route around a node has bends.
+
+Per cause (all 38 views; bends / crossings / line-node hits / overlaps):
+
+| run | bends | crossings | hits | overlaps |
+|---|---:|---:|---:|---:|
+| fresh B | 33,657 | 346,426 | 46,718 | 162 |
+| continued, as merged | 43,541 | 367,986 | 27,835 | 75 |
+| continued, repair off (`organicRepair: false`) | 36,205 | 323,570 | 35,512 | 328 |
+| continued, repair off, new nodes on the cell with the fewest lines through boxes | 37,448 | 319,474 | 34,403 | 250 |
+| continued, repair off, new nodes on a cell in line with a neighbour (straight run) | 40,942 | 348,968 | 27,243 | 142 |
+| continued, new nodes in line with a neighbour, repair on | 57,795 | 449,328 | 14,224 | 15 |
+
+- The repair of the held drawing accounts for 7,336 of the 9,884 extra bends (74 %) and removes 7,677 hits and 253 overlaps.
+  Held boxes and the new nodes without the repair: +7.6 % (2,548).
+- The same on the 8 `imp-*` views, continuing from the fresh drawing of B itself (no new node, `SELF=1`): 19,246 bends for the
+  four views against 15,292 fresh and 24,880 continued from A; hits 38,289. So about 4.0k of the 9.6k come from running the
+  repair again, the rest from the new nodes and from A's drawing being a different one.
+- Room for the router (held positions spread by 1.15 about the centroid; the four views): hits fall to 64, 174 and 705 in three of
+  them (10,986 in the fourth), and bends go **up** (`imp-dense-200n-1000e` 14,468 against 5,128). Bends and hits trade one for the other through the
+  router: placing the new nodes so that hits fall by 13,600 added 14,200 bends (last row). No change of the placement of new nodes
+  or of room lowered bends without raising hits.
+- Port sides by grid direction (#1009) and the constructive bend steps (#1005) do not apply: the continuation takes the default
+  path, and its routes in these views are the orthogonal router's.
+
+**Result: nothing was changed in the engine.** The three placements tried (cell with fewest lines through boxes, cell in line with a
+neighbour, spread held boxes) each lowered hits or overlaps and raised bends; by the objective order (hard terms, crossings, then
+bends) none is an improvement, and a drawing that leaves the hits of a fresh import in the four dense views cannot match its bends.
+The target of 5 % is met on 34 of 38 views as the code stands (+1.6 %); on the four where the fresh import is not repaired, the
+continued drawing has 41 % fewer hits and 61 % fewer overlaps at +63 % bends. Judging by the owner's order that is the better
+drawing, but it does not meet the bends target: that is the decision left to the owner (merge as it is, or limit the repair's scans in the
+continuation, which would leave hits as the fresh import does; not tried).
