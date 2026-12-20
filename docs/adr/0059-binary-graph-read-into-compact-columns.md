@@ -103,3 +103,30 @@ table holds borrowed or owned strings, so the bytes of every other file are unch
 session owes is not made. The file equals what a flat session of the same import writes. The rest of `export` (JSON, the snapshot file, `graph` as an object) is answered on the plain whole graph made from base and delta, as the flat session answers it (ADR 0054, S3); the column writer is taken first for the plain graph file when the session holds no delta (a write since the import makes the file come from the plain graph, which is the flat session's). **Not built:** the snapshot file of a compact
 session and `load` of a snapshot into the compact base (a snapshot's whole graph is read as typed lists), the framed modes of
 `layout-command` and `server.py`, a buffer for the stateless `dispatch`. Measured: `benchmarks/results/binary-rest-600-20261219.md`.
+
+## Built: `load` of a snapshot into the compact base (#600, 2026-12-19)
+
+Provisional. `load` with `bytes: true` and `graphForm: "compact"` on a snapshot file whose first layout is pending (`pending_limit`; the
+file `export` writes with `layout: "pending"`) reads the `FULL` group (the whole graph) into `CompactBuilder` through the same column
+walk as the graph file (`read_compact`, shared with `decode_graph_compact`; `decode_snapshot_compact`), without `full_graph` as typed
+lists. The runtime then makes the state `reopen_pending` makes (`reopened_from`: revisions, omitted unresolved edges, open ends) from the
+columns (`import_stream::defer_load_file`, which shares its tail with `defer_import_file`). The rule is the one of the import: a plain
+request (no session cap, no `source`, `content`, `keep`, `sequence`, `nextMark`), a snapshot with no source graph or digest, no drawing, no
+scope and default options, a graph the columns carry, a bound the selection does not fill. Anything else, and every refusal, is read by
+`decode_snapshot` on the same bytes. The JSON `load` now honours `graphForm` too (`hold_graph_form` after the load), which is the
+reference: file and JSON answer byte for byte, as do `memory` and the reads. Tests `tests/binary_load_compact.rs`, the parity block
+"binary snapshot loaded into the compact columns". Not built here: the snapshot file (`export`) of a compact session, a snapshot whose
+layout is done (its whole graph beside a drawing stays typed).
+
+## Built: the buffer of stateless `dispatch` and the framed modes of the hosts (#600, 2026-12-20)
+
+Provisional (ADR 0046 section 3.3). `dispatch_with(json, bytes) -> (answer, bytes)` takes a graph file beside an `import` with `bytes: true`
+(decoded by `decode_graph`, the graph put into the request, then `dispatch`, so the answer is the JSON import's byte for byte); a buffer
+beside any other request is `unexpectedBytes`, `bytes: true` without one is `badBinary` (import) or `badRequest`, and `graph` together with
+`bytes` is `badRequest`. A stateless call returns no bytes; a stateless snapshot or file export is not designed. WASM `lw_run_framed`, napi
+`dispatchFramed`, `run.framed` in the engine client. `SessionStore::handle_framed` and `layout-command --framed [--sessions]`
+(`--max-frame-bytes`, `--session-bytes`): each message is `u64` frame length (little endian, checked against the maximum before reading), then
+the frame; a bad prefix or a frame over the maximum is answered (`badFrame`, `tooLarge`) and the process ends. A message without bytes is the
+text protocol's answer. `server.py`: `POST /api/frame` and `/api/session-frame` (`application/vnd.arqlet.frame`), behind the checks of the JSON
+endpoints; a buffer beside open, close or a non-request is `unexpectedBytes`. Tests `tests/dispatch_framed.rs`, `tests/session_frames.rs`,
+`server_test.py`, parity block "stateless dispatch with a graph file".

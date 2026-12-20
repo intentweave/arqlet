@@ -3614,6 +3614,12 @@ pub struct LayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub pack_components: Option<PackComponents>,
+    /// Provisional marker (#726): the snapshot is a lens drawn as a scene by the strategy it names (`organic` or `pack`,
+    /// `render.as: "scene"`), not as a layered pipeline. Set by the lens operation only. Omitted when unset, so the default
+    /// output does not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub lens_scene: Option<String>,
     /// In a container across its parent's flow, the border nodes of edges that cross it share the first or last rank with
     /// the side nodes of edges that enter or leave on its sides, when that rank holds only side nodes, instead of opening a
     /// rank of their own (which left a rank of one long-edge dummy before the first child). On by default since 0.6.0;
@@ -4629,6 +4635,7 @@ impl Default for LayoutOptions {
             strict_clearance: false,
             component_packing: false,
             pack_components: None,
+            lens_scene: None,
             shared_border_ranks: true,
             align_stacked: true,
             isolated_grid: false,

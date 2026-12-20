@@ -115,6 +115,9 @@ struct Definition {
     labels: Option<Value>,
     /// `render.as: "bus"` (#829): each group of the one relation step is a bus line, its members the taps on it.
     group_buses: Option<GroupBuses>,
+    /// `render.as: "scene"` (#726, provisional) with the strategy organic or pack: the groups are containers of a scene with routes,
+    /// laid out as the layered rendering is, but with the strategy's own placement (`lay_out_with`).
+    scene: bool,
 }
 
 /// How a lens draws its groups as bus lines (#829, provisional).
@@ -175,9 +178,14 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
     let form = render.get("as").map_or(Ok("containers"), |a| {
         a.as_str().ok_or("The lens render.as must be text")
     })?;
-    if !["containers", "lanes", "bus"].contains(&form) {
+    if !["containers", "lanes", "bus", "scene"].contains(&form) {
         return Err(format!(
-            "The lens render.as {form} is not containers, lanes or bus"
+            "The lens render.as {form} is not containers, lanes, bus or scene"
+        ));
+    }
+    if form == "scene" && !["organic", "pack", "overview"].contains(&strategy) {
+        return Err(format!(
+            "The lens render has strategy {strategy} with as scene; a scene of the groups as containers is drawn by the organic and the pack strategy (the layered rendering draws containers or lanes)"
         ));
     }
     if form != "bus" && render.contains_key("members") {
@@ -418,6 +426,7 @@ fn parse(def: &Value, graph: &Graph) -> Result<Definition, String> {
         bus,
         labels,
         group_buses,
+        scene: form == "scene",
     })
 }
 
@@ -438,6 +447,8 @@ pub(crate) struct Resolved {
     pub labels: Option<Value>,
     /// Drawn as bus lines (`render.as: "bus"`).
     pub group_buses: bool,
+    /// Drawn as a scene by the organic or pack strategy (`render.as: "scene"`).
+    pub scene: bool,
     /// What the pack and organic renderings read: the members and their edges, and the places of each member as paths of the
     /// group steps (the overview's `groups`). The same places `with_group_references` makes the derived graph from.
     pub pack: Option<Pack>,
@@ -754,8 +765,10 @@ pub(crate) fn resolve_with(
         }
         base.buses = buses;
     }
-    let pack =
-        (definition.strategy != Strategy::Layered && definition.group_buses.is_none()).then(|| {
+    let pack = (definition.strategy != Strategy::Layered
+        && definition.group_buses.is_none()
+        && !definition.scene)
+        .then(|| {
             let step = |(id, label): &GroupStep| json!({"id": id, "label": label});
             let path = |p: &Vec<GroupStep>| Value::Array(p.iter().map(step).collect());
             let groups: Map<String, Value> = steps_of
@@ -823,6 +836,11 @@ pub(crate) fn resolve_with(
         Some(labels) => format!("{text}{labels}"),
         None => text,
     };
+    let text = if definition.scene {
+        format!("{text}scene")
+    } else {
+        text
+    };
     let text = match (definition.strategy, &definition.bus) {
         (Strategy::Layered, None) if definition.group_buses.is_none() => text,
         // The buses drawn (kept edges and taps) are part of what is drawn: a change of a bus alone is a changed lens.
@@ -845,6 +863,7 @@ pub(crate) fn resolve_with(
         bus: definition.bus,
         labels: definition.labels,
         group_buses: definition.group_buses.is_some(),
+        scene: definition.scene,
         pack,
         threads: 1,
         members: subgraph_members,
@@ -1098,6 +1117,9 @@ pub struct LensView {
     pub(crate) strategy: Strategy,
     /// Drawn as bus lines (`render.as: "bus"`, #829).
     pub(crate) group_buses: bool,
+    /// Drawn as a scene by the organic or pack strategy (`render.as: "scene"`, #726): `snapshot` is that drawing, which has no
+    /// layered toggle.
+    pub(crate) scene: bool,
     pub(crate) groups: Vec<Value>,
     pub(crate) dropped: Value,
     pub(crate) signature: u64,
@@ -1172,14 +1194,36 @@ fn lay_out_with(resolved: &Resolved, pins: Option<Map<String, Value>>) -> Result
         options["pins"] = Value::Object(pins);
         options["pinsInSinglePass"] = json!(true);
     }
+    let mut graph = resolved.derived.clone();
+    if resolved.scene {
+        scene_setup(&mut graph, &mut options, resolved.strategy);
+    }
     match handle(Request::Import {
-        graph: Box::new(resolved.derived.clone()),
+        graph: Box::new(graph),
         limit: limit.max(1),
         options: Some(options),
     }) {
         Response::Snapshot(s) => Ok(*s),
         Response::Error(e) => Err(e),
         _ => Err("The layout of the lens gave no snapshot".into()),
+    }
+}
+
+/// What a scene of the organic or pack strategy sets on the derived graph and the import (#726, provisional).
+/// Organic: every area is placed by the organic strategy, each fresh area by `organicMethod: constructive` (ADR 0056). `auto` would
+/// leave routes between groups through other groups on 300 persons (117 line-node hits against 0); see
+/// `benchmarks/results/lens-scene-726-20261219.md`. Pack: the layered areas pack their connected components in rank space
+/// (`packComponents`, the engine's component packing), so the groups and the members of a group stand close, not in one long row.
+fn scene_setup(graph: &mut Graph, options: &mut Value, strategy: Strategy) {
+    // The explicit marker of a scene snapshot: later requests over the snapshot read it, not the forced options.
+    options["lensScene"] = json!(strategy.name());
+    match strategy {
+        Strategy::Organic => {
+            graph.default_strategy =
+                arqlet_model::StrategyConstraint::Fixed(arqlet_model::LayoutStrategy::Organic);
+            options["organicMethod"] = json!("constructive");
+        }
+        _ => options["packComponents"] = json!({}),
     }
 }
 
@@ -1251,6 +1295,7 @@ pub(crate) fn view_of(
         overview,
         strategy,
         group_buses: resolved.group_buses,
+        scene: resolved.scene,
         groups: resolved.groups,
         dropped: resolved.dropped,
         signature: resolved.signature,
@@ -2019,7 +2064,7 @@ pub(crate) fn switch(
     if carry == Carry::Off {
         return Ok((view_of(resolved, lens_version, source_revision)?, None));
     }
-    if prev.overview.is_some() || resolved.pack.is_some() {
+    if prev.overview.is_some() || resolved.pack.is_some() || prev.scene || resolved.scene {
         return Err(format!(
             "start.carry is not built for the strategies pack and organic (a switch from {} to {}): places are kept across strategies by centres, #749; ask without it",
             prev.strategy.name(),
@@ -2062,6 +2107,7 @@ pub(crate) fn switch(
             overview: None,
             strategy: resolved.strategy,
             group_buses: resolved.group_buses,
+            scene: false,
             groups: resolved.groups,
             dropped: resolved.dropped,
             signature: resolved.signature,
@@ -2182,14 +2228,18 @@ pub(crate) fn view_answer(
     with_snapshot: bool,
 ) -> Result<Value, String> {
     let Some(overview) = &view.overview else {
-        return answer(
+        let mut out = answer(
             &view.snapshot,
             Some((&view.groups, &view.dropped)),
             revision,
             view.lens_version,
             report,
             with_snapshot,
-        );
+        )?;
+        if view.scene {
+            out["render"] = scene_render(view.strategy);
+        }
+        return Ok(out);
     };
     let ids: Vec<&str> = overview["ids"]
         .as_array()
@@ -2235,12 +2285,43 @@ pub(crate) fn view_answer(
     }))
 }
 
+/// The `render` of the answer for a lens drawn as a scene by the organic or pack strategy.
+fn scene_render(strategy: Strategy) -> Value {
+    let mut render = json!({"strategy": strategy.name(), "as": "scene", "form": "scene"});
+    if strategy == Strategy::Organic {
+        render["method"] = json!("constructive");
+        render["defaultStrategy"] = json!("organic");
+    } else {
+        render["packComponents"] = json!({});
+    }
+    render
+}
+
 /// The refusal of an operation a pack or organic lens view does not allow (ADR 0049 A2 decision 9).
 pub(crate) fn refuse_on(view: &LensView, operation: &str) -> String {
+    if view.scene {
+        return refuse_on_scene(view.strategy.name(), operation);
+    }
     format!(
         "The operation {operation} is not allowed on a lens view drawn with the strategy {} (form pack): it has no layered drawing; ask for the lens again, or draw it with strategy layered",
         view.strategy.name()
     )
+}
+
+/// The refusal of an operation that needs the layered drawing, on a lens drawn as a scene (`render.as: "scene"`).
+fn refuse_on_scene(strategy: &str, operation: &str) -> String {
+    format!(
+        "The operation {operation} is not allowed on a lens view drawn as a scene with the strategy {strategy}: it needs the layered drawing (a toggle opens or shuts a group of the layered pipeline, and start.carry keeps places across the same strategy only); ask for the lens again, or draw it with strategy layered"
+    )
+}
+
+/// The strategy of a lens snapshot drawn as a scene (`render.as: "scene"`), by the marker `scene_setup` sets in its options.
+fn scene_strategy_of(snapshot: &Snapshot) -> Option<Strategy> {
+    match snapshot.options.lens_scene.as_deref() {
+        Some("organic") => Some(Strategy::Organic),
+        Some(_) => Some(Strategy::Pack),
+        None => None,
+    }
 }
 
 fn named(v: &Value, key: &str) -> Option<u64> {
@@ -2347,9 +2428,18 @@ pub(crate) fn lens_response(v: &Value) -> Value {
                 );
             }
             let (carry, tolerance) = carry_of(v)?;
+            // A snapshot of a scene lens is a scene view: its toggles are refused and a switch from it cannot carry places.
+            let scene = scene_strategy_of(&snapshot);
+            if let (Some(strategy), true) = (scene, carry != Carry::Off) {
+                return Err(refuse_on_scene(strategy.name(), "start.carry"));
+            }
             // The snapshot of a pack or organic view is the placeholder (an empty drawing): it carries no places, and the strategy of
             // a stateless snapshot is not recorded, so a carry from an empty drawing is refused rather than taken for a layered one.
-            if carry != Carry::Off && asked.is_none() && snapshot.whole_graph().nodes.is_empty() {
+            if carry != Carry::Off
+                && asked.is_none()
+                && scene.is_none()
+                && snapshot.whole_graph().nodes.is_empty()
+            {
                 return Err(
                     "start.carry needs a layered lens snapshot with boxes: this snapshot has none (a pack or organic view keeps no drawing); ask without it"
                         .into(),
@@ -2357,8 +2447,9 @@ pub(crate) fn lens_response(v: &Value) -> Value {
             }
             let view = LensView {
                 overview: None,
-                strategy: Strategy::Layered,
+                strategy: scene.unwrap_or(Strategy::Layered),
                 group_buses: is_group_buses(&snapshot),
+                scene: scene.is_some(),
                 lens_version: 1,
                 source_revision: snapshot.revision,
                 members: None,
@@ -2368,6 +2459,9 @@ pub(crate) fn lens_response(v: &Value) -> Value {
                 snapshot,
             };
             if let Some(how) = asked {
+                if view.scene {
+                    return Err(refuse_on(&view, "toggle"));
+                }
                 let (after, report) = toggle(&view, &how, carry, tolerance)?;
                 return answer(&after, None, after.revision, 1, Some(report), true);
             }
@@ -2392,7 +2486,7 @@ pub(crate) fn lens_response(v: &Value) -> Value {
         let mut resolved = resolve_with(&graph, &def, content.as_ref())?;
         resolved.threads = threads_of(v);
         let view = view_of(resolved, 1, 1)?;
-        if collapse_of(v)?.is_some() && view.overview.is_some() {
+        if collapse_of(v)?.is_some() && (view.overview.is_some() || view.scene) {
             return Err(refuse_on(&view, "toggle"));
         }
         view_answer(&view, view.snapshot.revision, None, view.overview.is_none())

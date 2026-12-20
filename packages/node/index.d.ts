@@ -112,6 +112,15 @@ export type NativeRun = ((request: EngineRequest) => Promise<EngineResponse>) & 
    */
   bytes(request: Uint8Array): Promise<Uint8Array>;
   /**
+   * Provisional (#600, ADR 0046 section 3.3): a stateless request with bytes beside it and beside the answer. `{op: 'import', bytes: true,
+   * limit}` reads the graph file given as `bytes` (read in place on a pool thread: do not modify it until the promise settles) and answers
+   * as `run` answers the import of the same graph as JSON (the snapshot is in the answer, no bytes come back); `verifyCrc: false` and
+   * `maxFileBytes` as for a session. A buffer beside any other request is refused (`unexpectedBytes`); a refused file answers `badBinary`,
+   * `unsupportedFormat`, `engineMismatch` or `tooLarge`. With an engine build that has no framed requests the promise rejects with "this
+   * engine build has no framed requests".
+   */
+  framed(request: EngineRequest, bytes?: Uint8Array): Promise<{answer: EngineResponse; bytes?: Uint8Array}>;
+  /**
    * Opens a session. Provisional (ADR 0041, decision 5, addendum): `writes: 'inPlace'` is an opt-in for a session that nobody reads
    * while it is written: a write takes the published revision out and edits it in place when nobody else holds it (the cost of
    * 0.14.1), and a read that arrives during the write waits until it publishes. A write that finds the revision held copies instead,

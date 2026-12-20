@@ -1101,6 +1101,65 @@ fn export_graph(file: &str) {
     );
 }
 
+/// #600 (load into the compact base): `pending-snapshot GRAPH.arqb OUT.arqb` writes the snapshot file (kind 2) of a deferred, bounded
+/// import (`LIMIT`, default 1000) whose first layout is pending: what a host stores to resume later.
+fn pending_snapshot(file: &str, out: &str) {
+    let bytes = std::fs::read(file).unwrap();
+    let limit: usize = std::env::var("LIMIT").map_or(1000, |l| l.parse().unwrap());
+    let mut session = arqlet_runtime::engine_session::EngineSession::new();
+    let a = session.run(r#"{"op":"layoutMode","mode":"onDemand"}"#);
+    assert!(a.contains("\"ok\":true"), "{a}");
+    let head = json!({"op": "import", "bytes": true, "limit": limit, "scene": false}).to_string();
+    let (a, _) = session.run_framed(&head, &bytes);
+    assert!(a.contains("\"ok\":true"), "{a}");
+    let request = json!({"op": "export", "format": "binary", "layout": "pending"}).to_string();
+    let (a, snapshot) = session.run_framed(&request, &[]);
+    let snapshot = snapshot.unwrap_or_else(|| panic!("no file: {a}"));
+    std::fs::write(out, &snapshot).unwrap();
+    print(
+        json!({"measure": "pending-snapshot", "path": out, "bytes": snapshot.len(), "limit": limit}),
+    );
+}
+
+/// #600 (load into the compact base): the live-heap peak of `load` with `bytes: true` on a snapshot file (`pending-snapshot`) with
+/// `graphForm: "compact"` (the reader into the columns), or with `LOAD_TYPED=1` the same request on the typed path (`keep: false`:
+/// `decode_snapshot`, the flat reopen, then the compaction). The file's bytes are held by the caller, as a host holds a read file.
+fn file_load(file: &str) {
+    let rss0 = rss();
+    let zero = live();
+    let bytes = std::fs::read(file).unwrap();
+    let mut head = json!({"op": "load", "bytes": true, "scene": false, "graphForm": "compact"});
+    let typed = std::env::var_os("LOAD_TYPED").is_some();
+    if typed {
+        head["keep"] = json!(false);
+    }
+    let head = head.to_string();
+    let mut session = arqlet_runtime::engine_session::EngineSession::new();
+    let held_input = live() - zero;
+    settle();
+    PEAK.store(live() as usize, Relaxed);
+    let t = std::time::Instant::now();
+    let (answer, _) = session.run_framed(&head, &bytes);
+    let wall = t.elapsed();
+    let peak = PEAK.load(Relaxed) as i64;
+    let ok = answer.contains("\"ok\":true");
+    let hash = answer.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    drop(answer);
+    settle();
+    let mem: Value = serde_json::from_str(&session.run("{\"op\":\"memory\"}")).unwrap();
+    settle();
+    print(
+        json!({"measure": "file-load", "file": file, "ok": ok, "fileBytes": bytes.len(),
+        "path": if typed { "typed" } else { "compact reader" }, "graphForm": mem["graphForm"],
+        "inputHeldBytes": held_input, "peakLiveBytes": peak - zero, "peakAboveInputBytes": peak - zero - held_input,
+        "heldAfterBytes": live() - zero - held_input, "memoryTotalBytes": mem["total"], "nodes": mem["nodes"], "wallMs": wall.as_secs_f64() * 1e3,
+        "rssDeltaBytes": rss() - rss0, "maxRssBytes": max_rss(), "answerHash": format!("{hash:016x}"), "load": load(),
+        "build": if cfg!(debug_assertions) { "debug" } else { "release" }}),
+    );
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (cmd, x, y) = (a.get(1).map(String::as_str), a.get(2), a.get(3));
@@ -1124,6 +1183,8 @@ fn main() {
         (Some("to-binary"), Some(f), Some(out)) => to_binary(f, out),
         (Some("file-import"), Some(f), _) => file_import(f),
         (Some("export-graph"), Some(f), _) => export_graph(f),
+        (Some("pending-snapshot"), Some(f), Some(out)) => pending_snapshot(f, out),
+        (Some("file-load"), Some(f), _) => file_load(f),
         (Some("components"), Some(f), _) => components(f),
         (Some("compact-only"), Some(f), _) => compact_only(f),
         (Some("session"), Some(f), _) => session(f),

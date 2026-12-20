@@ -64,6 +64,39 @@ SWEEP_INTERVAL = 30
 # process drops the least recently used ones, which are then answered as unknown. ARQLET_SESSION_BYTES overrides it.
 SESSION_BYTES = int(os.environ.get("ARQLET_SESSION_BYTES", str(2 << 30)))
 SESSION_TIMEOUT = 15
+# Provisional (#600, ADR 0046 section 3.3): a frame carries JSON beside bytes: `u32 jsonLength` (little-endian), the JSON, zero padding
+# to a multiple of 8, then the bytes. The backend does not interpret the bytes: it passes them to the native process and back.
+FRAME_TYPE = "application/vnd.arqlet.frame"
+
+
+def frame_join(text, data=b""):
+    raw = text.encode()
+    end = 4 + len(raw)
+    at = -(-end // 8) * 8
+    return len(raw).to_bytes(4, "little") + raw + b"\0" * (at - end) + data
+
+
+def frame_split(frame):
+    """(JSON text, bytes) of a frame; ValueError when the buffer is not one."""
+    if len(frame) < 4:
+        raise ValueError("short frame")
+    end = 4 + int.from_bytes(frame[:4], "little")
+    if end > len(frame):
+        raise ValueError("short frame")
+    at = -(-end // 8) * 8
+    if any(frame[end:min(at, len(frame))]):
+        raise ValueError("frame padding")
+    return frame[4:end].decode(), (frame[at:] if at <= len(frame) else b"")
+
+
+def read_exactly(stream, n):
+    data = b""
+    while len(data) < n:
+        chunk = stream.read(n - len(data))
+        if not chunk:
+            return None
+        data += chunk
+    return data
 # Provisional (#837): the store sidecar, a Node process of the end-to-end example (needs Node 24 for `node:sqlite`).
 SIDECAR = ROOT.parent.parent / "examples" / "e2e-store" / "sidecar.mjs"
 NODE = os.environ.get("ARQLET_NODE", "node")
@@ -85,12 +118,24 @@ class SessionHost:
         self.view_keys = {}
 
     def _start(self):
-        self.process = subprocess.Popen([str(BINARY), "--sessions", "--session-bytes", str(SESSION_BYTES)],
+        # Every message is a frame (`layout-command --framed --sessions`): JSON-only messages carry no bytes and answer as the text
+        # protocol does, so the JSON paths of the page are unchanged.
+        self.process = subprocess.Popen([str(BINARY), "--framed", "--sessions", "--session-bytes", str(SESSION_BYTES)],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.DEVNULL, text=True)
+                                        stderr=subprocess.DEVNULL)
         self.answers = queue.Queue()
         stdout, answers = self.process.stdout, self.answers
-        threading.Thread(target=lambda: [answers.put(line) for line in stdout], daemon=True).start()
+
+        def read_frames():
+            while True:
+                prefix = read_exactly(stdout, 8)
+                if prefix is None:
+                    return
+                frame = read_exactly(stdout, int.from_bytes(prefix, "little"))
+                if frame is None:
+                    return
+                answers.put(frame)
+        threading.Thread(target=read_frames, daemon=True).start()
         self.keys = {}
         self.source_keys = {}
         self.view_keys = {}
@@ -104,22 +149,28 @@ class SessionHost:
         self.source_keys = {}
         self.view_keys = {}
 
-    def _ask(self, message):
+    def _ask_framed(self, message, data=b""):
+        """The process's answer to a message with bytes beside it: (answer, bytes)."""
         if self.process is None or self.process.poll() is not None:
             self._start()
-        self.process.stdin.write(json.dumps(message) + "\n")
+        frame = frame_join(json.dumps(message), data)
+        self.process.stdin.write(len(frame).to_bytes(8, "little") + frame)
         self.process.stdin.flush()
         try:
-            return json.loads(self.answers.get(timeout=SESSION_TIMEOUT))
+            text, out = frame_split(self.answers.get(timeout=SESSION_TIMEOUT))
+            return json.loads(text), out
         except queue.Empty:
             self._stop()
             raise TimeoutError
+
+    def _ask(self, message):
+        return self._ask_framed(message)[0]
 
     def handle_views(self, body):
         """Provisional (#396): one request on sources, views or the view cache: (status, body). Handles are mapped to keys;
         the lease time is the backend's clock."""
         op = body.get("op")
-        if op not in VIEW_OPERATIONS:
+        if not isinstance(op, str) or op not in VIEW_OPERATIONS:
             return 400, {"ok": False, "error": "Unsupported operation"}
         message = {k: v for k, v in body.items() if k not in ("source", "view", "now")}
         refused = self._refuse(op, body)
@@ -178,7 +229,7 @@ class SessionHost:
         """Why a request on sources, views or the cache is not passed on (None: it is). The engine refuses what a source or
         a view does not take; this is the backend's own allowlist, the one of /api/session."""
         def inner(request, allowed):
-            if not isinstance(request, dict) or request.get("op") not in allowed:
+            if not isinstance(request, dict) or not isinstance(request.get("op"), str) or request.get("op") not in allowed:
                 return "Unsupported operation"
         if op == "sourceRun":
             return inner(body.get("request"), {"patch", "payload", "change", "diff"})
@@ -233,47 +284,58 @@ class SessionHost:
 
     def handle(self, body):
         """Answers one session message: (status, body)."""
+        status, answer, _ = self.handle_with(body)
+        return status, answer
+
+    def handle_with(self, body, data=b""):
+        """Answers one session message with bytes beside it: (status, body, bytes). The bytes go to the engine with the request
+        (`{"op": "load", "bytes": true}`, `{"op": "import", "bytes": true}`) and its file comes back (`{"op": "export", "format":
+        "binary"}`); a message that is not a request takes none."""
         session = body.get("session")
         with self.lock:
             try:
                 if session == "open":
+                    if data:
+                        return 400, {"ok": False, "error": "unexpectedBytes", "reason": "only a request takes a buffer"}, b""
                     if len(self.keys) >= MAX_SESSIONS:
-                        return 503, {"ok": False, "error": "Too many sessions; close one"}
+                        return 503, {"ok": False, "error": "Too many sessions; close one"}, b""
                     message = {"session": "open"}
                     if body.get("maxBytes") is not None:
                         cap = body["maxBytes"]
                         if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
-                            return 400, {"ok": False, "error": "maxBytes must be a whole number of at least 1"}
+                            return 400, {"ok": False, "error": "maxBytes must be a whole number of at least 1"}, b""
                         message["maxBytes"] = cap
                     opened = self._ask(message)
                     key = secrets.token_hex(16)
                     self.keys[key] = opened["session"]
-                    return 200, {"ok": True, "session": key}
+                    return 200, {"ok": True, "session": key}, b""
                 native = self.keys.get(session) if isinstance(session, str) else None
                 if native is None:
-                    return 404, held_gone(body.get("request")) or {"ok": False, "error": "Unknown session"}
+                    return 404, held_gone(body.get("request")) or {"ok": False, "error": "Unknown session"}, b""
+                if data and (body.get("close") is True or not isinstance(body.get("request"), dict)):
+                    return 400, {"ok": False, "error": "unexpectedBytes", "reason": "only a request takes a buffer"}, b""
                 if body.get("close") is True:
                     self._ask({"session": native, "close": True})
                     del self.keys[session]
-                    return 200, {"ok": True}
+                    return 200, {"ok": True}, b""
                 request = body.get("request")
-                if not isinstance(request, dict) or request.get("op") not in OPERATIONS | SESSION_OPERATIONS:
-                    return 400, {"ok": False, "error": "Unsupported operation"}
-                answer = self._ask({"session": native, "request": request})
+                if not isinstance(request, dict) or not isinstance(request.get("op"), str) or request.get("op") not in OPERATIONS | SESSION_OPERATIONS:
+                    return 400, {"ok": False, "error": "Unsupported operation"}, b""
+                answer, out = self._ask_framed({"session": native, "request": request}, data)
                 if answer.get("error") == "Unknown session":
                     # The process dropped it for the byte limit: forget the key too.
                     del self.keys[session]
-                    return 404, held_gone(request) or answer
+                    return 404, held_gone(request) or answer, b""
                 if answer.get("evictedSessions"):
                     live = set(self._ask({"sessions": "list"}).get("sessions", []))
                     for key in [k for k, n in self.keys.items() if n not in live]:
                         del self.keys[key]
-                return (200 if answer.get("ok") else 400), answer
+                return (200 if answer.get("ok") else 400), answer, out
             except TimeoutError:
-                return 504, {"ok": False, "error": "Time budget exceeded; the backend's sessions were restarted"}
+                return 504, {"ok": False, "error": "Time budget exceeded; the backend's sessions were restarted"}, b""
             except (OSError, ValueError):
                 self._stop()
-                return 500, {"ok": False, "error": "Native binary missing or invalid result; rebuild demo"}
+                return 500, {"ok": False, "error": "Native binary missing or invalid result; rebuild demo"}, b""
 
 
 def held_gone(request):
@@ -343,7 +405,7 @@ class StoreSidecar:
     def handle(self, body):
         if not self.available():
             return 404, {"ok": False, "error": "No store"}
-        if body.get("op") not in self.OPERATIONS:
+        if not isinstance(body.get("op"), str) or body.get("op") not in self.OPERATIONS:
             return 400, {"ok": False, "error": "Unsupported store operation"}
         try:
             answer = self.ask(body)
@@ -400,15 +462,82 @@ class Handler(SimpleHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def do_POST(self):
-        if self.path not in ("/api/op", "/api/session", "/api/views", "/api/store"):
-            return self.reply(404, {"ok": False, "error": "Unknown endpoint"})
+    def foreign(self):
+        """The refusal of a request that does not come from this page (host and origin), or None."""
         host = f"127.0.0.1:{self.server.server_port}"
         if self.headers.get("Host") not in (host, f"localhost:{self.server.server_port}"):
-            return self.reply(403, {"ok": False, "error": "Invalid host"})
+            return 403, {"ok": False, "error": "Invalid host"}
         origin = self.headers.get("Origin")
         if origin and origin not in (f"http://{host}", f"http://localhost:{self.server.server_port}"):
-            return self.reply(403, {"ok": False, "error": "Cross-origin request rejected"})
+            return 403, {"ok": False, "error": "Cross-origin request rejected"}
+        return None
+
+    def reply_frame(self, status, answer, data=b""):
+        """An answer as a frame (the JSON text of `answer`, then the bytes beside it)."""
+        raw = frame_join(json.dumps(answer), data)
+        self.send_response(status)
+        self.send_header("Content-Type", FRAME_TYPE)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def post_frame(self):
+        """Provisional (#600, ADR 0046 section 3.3): `POST /api/session-frame` is `/api/session` and `POST /api/frame` is `/api/op`
+        with bytes beside the JSON: the body is a frame (`application/vnd.arqlet.frame`), and so is the answer. The backend does not
+        interpret the bytes. The same allowlist, body limit, host and origin checks, slots and time limits as the JSON endpoints; the
+        JSON endpoints are unchanged."""
+        refused = self.foreign()
+        if refused:
+            return self.reply(*refused)
+        if self.headers.get_content_type() not in (FRAME_TYPE, "application/octet-stream"):
+            return self.reply(415, {"ok": False, "error": "A frame is required"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= MAX_BODY:
+                return self.reply(413, {"ok": False, "error": "Request too large or empty"})
+            self.connection.settimeout(10)
+            text, data = frame_split(self.rfile.read(length))
+            request = json.loads(text)
+        except (ValueError, TimeoutError, UnicodeDecodeError):
+            return self.reply(400, {"ok": False, "error": "Invalid request"})
+        if not isinstance(request, dict):
+            return self.reply(400, {"ok": False, "error": "Invalid request"})
+        if self.path == "/api/session-frame":
+            status, answer, out = SESSIONS.handle_with(request, data)
+            return self.reply_frame(status, answer, out)
+        if not isinstance(request.get("op"), str) or request.get("op") not in OPERATIONS:
+            return self.reply_frame(400, {"ok": False, "error": "Unsupported operation"})
+        if not SLOTS.acquire(blocking=False):
+            return self.reply_frame(503, {"ok": False, "error": "Backend busy; retry later"})
+        try:
+            frame = frame_join(json.dumps(request), data)
+            result = subprocess.run([str(BINARY), "--framed", "--max-frame-bytes", str(MAX_BODY * 2)],
+                                    input=len(frame).to_bytes(8, "little") + frame, capture_output=True, timeout=15)
+            if result.returncode or len(result.stdout) < 8:
+                return self.reply_frame(500, {"ok": False, "error": "Native computation failed"})
+            size = int.from_bytes(result.stdout[:8], "little")
+            answer, out = frame_split(result.stdout[8:8 + size])
+            response = json.loads(answer)
+            self.reply_frame(200 if response.get("ok") else 400, response, out)
+        except subprocess.TimeoutExpired:
+            self.reply_frame(504, {"ok": False, "error": "Refinement time budget exceeded"})
+        except (OSError, ValueError):
+            self.reply_frame(500, {"ok": False, "error": "Native binary missing or invalid result; rebuild demo"})
+        finally:
+            SLOTS.release()
+
+    def do_POST(self):
+        if self.path in ("/api/frame", "/api/session-frame"):
+            return self.post_frame()
+        if self.path not in ("/api/op", "/api/session", "/api/views", "/api/store"):
+            return self.reply(404, {"ok": False, "error": "Unknown endpoint"})
+        refused = self.foreign()
+        if refused:
+            return self.reply(*refused)
         if self.headers.get_content_type() != "application/json":
             return self.reply(415, {"ok": False, "error": "JSON required"})
         try:
@@ -429,7 +558,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if not isinstance(request, dict):
                     return self.reply(400, {"ok": False, "error": "Invalid request"})
                 return self.reply(*SESSIONS.handle(request))
-            if not isinstance(request, dict) or request.get("op") not in OPERATIONS:
+            if not isinstance(request, dict) or not isinstance(request.get("op"), str) or request.get("op") not in OPERATIONS:
                 return self.reply(400, {"ok": False, "error": "Unsupported operation"})
         except (ValueError, TimeoutError):
             return self.reply(400, {"ok": False, "error": "Invalid request"})

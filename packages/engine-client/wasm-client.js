@@ -31,6 +31,30 @@ export async function createEngine(bytes,{onPublish}={}) {
     } finally {api.lw_free(ptr,encoded.length);if(out)api.lw_free(out,len);}
   };
   const run=input=>exchange(input,(ptr,len)=>api.lw_run(ptr,len));
+  // Provisional (#600, ADR 0046 section 3.3): `run` with bytes beside the request and the answer, outside any session, as one frame
+  // each way. `{op:'import',bytes:true}` reads a graph file from `bytes`; another request with bytes is refused (`unexpectedBytes`).
+  // Returns `{answer, bytes?}`; `bytes` is a copy.
+  if(api.lw_run_framed){
+    run.framed=(input,bytes)=>{
+      const json=new TextEncoder().encode(JSON.stringify(input));
+      const at=Math.ceil((4+json.length)/8)*8,total=at+(bytes?bytes.length:0);
+      const ptr=api.lw_alloc(total);
+      let out=0,len=0;
+      try {
+        const view=new Uint8Array(api.memory.buffer,ptr,total);
+        new DataView(api.memory.buffer,ptr,4).setUint32(0,json.length,true);
+        view.set(json,4);
+        if(bytes) view.set(bytes,at);
+        const result=api.lw_run_framed(ptr,total);
+        out=Number(result & 0xffffffffn);len=Number(result >> 32n);
+        const frame=new Uint8Array(api.memory.buffer,out,len);
+        const jsonLength=new DataView(api.memory.buffer,out,4).getUint32(0,true);
+        const answer=JSON.parse(decoder.decode(frame.subarray(4,4+jsonLength)));
+        const from=Math.ceil((4+jsonLength)/8)*8;
+        return len>from?{answer,bytes:frame.slice(from)}:{answer};
+      } finally {api.lw_free(ptr,total);if(out)api.lw_free(out,len);}
+    };
+  }
   // Provisional (ADR 0019, step 3): a session whose snapshot stays in the module; requests leave the snapshot out.
   if(api.lw_session_open){
     run.openSession=()=>{
