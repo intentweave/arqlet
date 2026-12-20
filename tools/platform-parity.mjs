@@ -694,7 +694,9 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
   requests.push(['organic start by snapshot', from({carry: true, snapshot: earlier.snapshot, expectedRevision: earlier.snapshot.revision})],
     ['organic start by places with an unknown id', from({nodes: {...centres, ghost: {x: 1, y: 1}}})],
     ['organic start stale', from({carry: true, snapshot: earlier.snapshot, expectedRevision: earlier.snapshot.revision + 1})],
-    ['organic start carry without places refused', from({carry: true})]);
+    ['organic start carry without places refused', from({carry: true})],
+    ['organic start coordinates beyond the cap refused', from({nodes: {n1: {x: 1e308, y: 0}}})],
+    ['organic start without an organic area refused', {...from({nodes: {n1: {x: 0, y: 0}}}), graph: {...larger, defaultStrategy: undefined}}]);
 }
 // #916: `start.carry` of a toggle and a reveal in a view with bus lines (a backbone and zones with a bus line of their own, a
 // cycle between units): the drawing is continued around the bus lines, and a pin is named as what blocks it.
@@ -1135,6 +1137,8 @@ if (node) {
   };
   const script = [
     {op: 'import', graph: mixed, limit: 200},
+    // #723: `start` on an import is not built for sessions: refused by name, the session unchanged.
+    refusal({op: 'import', graph: mixed, limit: 200, start: {nodes: {}}}),
     {op: 'direction', direction: 'lr'},
     {op: 'toggle', nodeId: mixed.nodes.find(n => mixed.nodes.some(m => m.parentId === n.id)).id},
     {op: 'scene'},

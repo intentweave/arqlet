@@ -15,8 +15,7 @@ answer): `{carry: true, snapshot, expectedRevision}` (boxes of an earlier snapsh
 both given, a difference is refused). Organic areas hold the boxes of nodes that have a place and put each other node next to
 its neighbours; only the repair may move a held box. Places of ids the graph does not have are ignored and listed in `removed`
 of the answer (`kept`, `moved`, `added`, `removed` as the other carry answers). The answer is an import: revision 0. Areas that are not
-organic get the places too (as boxes of no size) and are not meant for it (see below). Not built: sessions (`start` in an
-`EngineSession` import), `separateContainers` (refused).
+organic get the places too (as boxes of no size) and are not meant for it (see below). Not built, and refused by name: `start` in a session (`EngineSession` import, text and typed-value path), `separateContainers`, `omitSource`, `detailSecondGate: simplify`, a graph with no organic area (checked with `Graph::area_mode` over the root and every container of the request's graph), a `start.snapshot` with `pendingLimit` (`layoutPending`), coordinates of magnitude above 1e9. `removed` is the ids of `start` that are not nodes of the request's graph; `kept`, `moved` and `added` cover all boxes of the answer, containers included.
 
 ## Method
 

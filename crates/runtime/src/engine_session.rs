@@ -1750,6 +1750,16 @@ impl EngineSession {
     }
 
     fn run_plain(&mut self, input: &str) -> String {
+        // Provisional (#723): `start` on an import is not built for sessions; refused by name, never ignored.
+        if input.contains("\"start\"") {
+            let start = crate::protocol::peek_field(input, "start");
+            let op = crate::protocol::peek_op_early(input);
+            if let Some(refusal) =
+                crate::warm_import::refuse_in_session(op.as_deref(), start.as_ref())
+            {
+                return refusal.to_string();
+            }
+        }
         // Provisional (phase timings): a request with `timings: true` is run as if it had no such field, and its answer
         // gets the timings. Not through a JSON value of the request and its copy: with a graph in it (an import, an
         // overview) they would take several times its size (#247, #263).
@@ -2631,6 +2641,11 @@ impl EngineSession {
     }
 
     fn run_value_inner(&mut self, v: &Value) -> Value {
+        if let Some(refusal) =
+            crate::warm_import::refuse_in_session(v["op"].as_str(), v.get("start"))
+        {
+            return refusal;
+        }
         if let Some(refusal) = self.pre_refusal(v["op"].as_str(), Some(v)) {
             return refusal;
         }

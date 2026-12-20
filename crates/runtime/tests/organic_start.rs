@@ -273,3 +273,177 @@ fn an_import_without_start_is_unchanged() {
     request["start"] = Value::Null;
     assert_eq!(plain, dispatch(&request.to_string()));
 }
+
+// Review of #1015.
+
+fn refused(request: Value, words: &[&str]) {
+    let r = answer(request);
+    assert_eq!(r["ok"], false, "{r}");
+    let error = r["error"].as_str().unwrap_or_default();
+    for word in words {
+        assert!(error.contains(word), "{word} not in {error}");
+    }
+}
+
+#[test]
+fn a_session_refuses_start_by_name() {
+    let graph = ring(30);
+    let mut session = arqlet_runtime::engine_session::EngineSession::new();
+    let first: Value =
+        serde_json::from_str(&session.run(&import_request(&graph).to_string())).unwrap();
+    assert_eq!(first["ok"], true, "{first}");
+    let request = with_start(&graph, json!({"nodes": {"n1": {"x": 0, "y": 0}}}));
+    let r: Value = serde_json::from_str(&session.run(&request.to_string())).unwrap();
+    assert_eq!(r["ok"], false, "{r}");
+    let error = r["error"].as_str().unwrap();
+    assert!(
+        error.contains("start") && error.contains("session"),
+        "{error}"
+    );
+    // The typed-value path of a session says the same, and the session still holds its first import.
+    let v = session.run_value(&request);
+    assert_eq!(v["ok"], false, "{v}");
+    let again: Value =
+        serde_json::from_str(&session.run(&json!({"op": "scene"}).to_string())).unwrap();
+    assert_eq!(again["ok"], true, "{again}");
+    // A null `start` is no start.
+    let mut null = import_request(&graph);
+    null["start"] = Value::Null;
+    let r: Value = serde_json::from_str(&session.run(&null.to_string())).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+#[test]
+fn coordinates_beyond_the_cap_are_refused() {
+    let graph = ring(30);
+    for big in [1e308, -1e308, 2e9] {
+        refused(
+            with_start(&graph, json!({"nodes": {"n1": {"x": big, "y": 0}}})),
+            &["start", "1e9"],
+        );
+    }
+    let a = import(&graph);
+    for field in ["x", "y", "width", "height"] {
+        let mut s = serde_json::to_value(&a).unwrap();
+        s["boxes"]["n1"][field] = json!(1e308);
+        refused(
+            with_start(
+                &graph,
+                json!({"carry": true, "snapshot": s, "expectedRevision": 0}),
+            ),
+            &["start", "1e9"],
+        );
+    }
+    // Inside the cap: accepted.
+    let r = answer(with_start(
+        &graph,
+        json!({"nodes": {"n1": {"x": 5e8, "y": -5e8}}}),
+    ));
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+#[test]
+fn a_snapshot_with_its_layout_pending_is_refused_in_start() {
+    let graph = ring(30);
+    let a = import(&graph);
+    let mut s = serde_json::to_value(&a).unwrap();
+    s["pendingLimit"] = json!(10);
+    refused(
+        with_start(
+            &graph,
+            json!({"carry": true, "snapshot": s, "expectedRevision": 0}),
+        ),
+        &["layoutPending"],
+    );
+}
+
+#[test]
+fn the_second_gate_retry_is_refused_with_start() {
+    let graph = ring(30);
+    let mut request = with_start(&graph, json!({"nodes": {"n1": {"x": 0, "y": 0}}}));
+    request["options"] =
+        json!({"levelOfDetail": {"detail": "auto", "detailSecondGate": "simplify"}});
+    refused(request, &["detailSecondGate"]);
+}
+
+#[test]
+fn removed_is_only_what_the_graph_lacks_and_the_answer_is_a_partition() {
+    let big = with_aspect(ring(60));
+    let earlier = import(&big);
+    let ids = |v: &Value| -> std::collections::BTreeSet<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i.as_str().unwrap().to_string())
+            .collect()
+    };
+    // The new graph lacks the six award nodes; the view limit cuts it further, so nodes the graph has are not drawn.
+    let graph = ring(60);
+    let in_graph: std::collections::BTreeSet<String> = graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap().to_string())
+        .collect();
+    let mut request = with_start(&graph, from_snapshot(&earlier));
+    request["limit"] = json!(40);
+    let r = answer(request);
+    assert_eq!(r["ok"], true, "{r}");
+    let b: Snapshot = serde_json::from_value(r["snapshot"].clone()).unwrap();
+    assert!(
+        b.boxes.len() < 60 && b.boxes.len() >= 40,
+        "{} boxes",
+        b.boxes.len()
+    );
+    // The oracle: sets computed here, from the request and the answer's boxes only.
+    let start: std::collections::BTreeSet<String> = earlier.boxes.keys().cloned().collect();
+    let drawn: std::collections::BTreeSet<String> = b.boxes.keys().cloned().collect();
+    let expected_removed: std::collections::BTreeSet<String> = start
+        .iter()
+        .filter(|i| !in_graph.contains(*i))
+        .cloned()
+        .collect();
+    assert_eq!(ids(&r["removed"]), expected_removed);
+    assert_eq!(expected_removed.len(), 6);
+    let expected_added: std::collections::BTreeSet<String> =
+        drawn.difference(&start).cloned().collect();
+    assert_eq!(ids(&r["added"]), expected_added);
+    // kept and moved: the boxes of the answer that had a place; together they are exactly those, and are disjoint.
+    let kept = ids(&r["kept"]);
+    let moved: std::collections::BTreeSet<String> = r["moved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(kept.is_disjoint(&moved));
+    let both: std::collections::BTreeSet<String> = kept.union(&moved).cloned().collect();
+    assert_eq!(both, drawn.intersection(&start).cloned().collect());
+    // A start id the graph has but the view leaves out is in none of the four lists.
+    let left_out: Vec<&String> = in_graph.difference(&drawn).collect();
+    assert!(!left_out.is_empty());
+    for id in left_out {
+        assert!(
+            !r["removed"].to_string().contains(&format!("\"{id}\"")),
+            "{id} listed as removed"
+        );
+    }
+}
+
+#[test]
+fn an_import_that_asks_to_omit_its_source_is_refused_with_start() {
+    let graph = ring(30);
+    let mut request = with_start(&graph, json!({"nodes": {"n1": {"x": 0, "y": 0}}}));
+    request["omitSource"] = json!(true);
+    refused(request, &["omitSource"]);
+}
+
+#[test]
+fn start_without_an_organic_area_is_refused() {
+    let mut graph = ring(30);
+    graph.as_object_mut().unwrap().remove("defaultStrategy");
+    refused(
+        with_start(&graph, json!({"nodes": {"n1": {"x": 0, "y": 0}}})),
+        &["start", "organic"],
+    );
+}
