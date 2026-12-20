@@ -2263,10 +2263,13 @@ let compactDeltaDiffer = 0;
     changeNodes: [{id: ids[2], label: 'renamed'}]}};
   const patchB = {op: 'patch', layout: 'defer', patch: {removeNodes: [ids[3]], removeEdges: [base.edges[1].id],
     changeEdges: [{id: base.edges[2].id, kind: base.edges[0].kind}]}};
+  // #1013: a move to the top, and the id removed by `patchB` added again.
+  const patchC = {op: 'patch', layout: 'defer', patch: {changeNodes: [{id: ids[5], parentId: null}]}};
+  const patchD = {op: 'patch', layout: 'defer', patch: {nodes: [{id: ids[3], kind: base.nodes[0].kind, label: 'again', parentId: null}]}};
   const reads = [{op: 'exportRows', limit: 1000}, {op: 'query', query: 'MATCH (n) RETURN n.id, n.label ORDER BY n.id'}, {op: 'find', query: 'added'}, {op: 'export'}];
   const settled = [{op: 'query', query: 'MATCH (n) RETURN n.id, n.label ORDER BY n.id'}, {op: 'find', query: 'added'}];
-  const compactScript = [open('compact'), patchA, ...reads, patchB, ...reads, {op: 'fold'}, ...settled, {op: 'fold'}];
-  const flatScript = [open('flat'), patchA, ...reads, patchB, ...reads, ...settled];
+  const compactScript = [open('compact'), patchA, ...reads, patchB, ...reads, patchC, patchD, ...reads, {op: 'fold'}, ...settled, {op: 'fold'}];
+  const flatScript = [open('flat'), patchA, ...reads, patchB, ...reads, patchC, patchD, ...reads, ...settled];
   const handle = wasmText.open();
   const wasmAnswers = compactScript.map(r => wasmText.session(handle, JSON.stringify(r)));
   wasmText.close(handle);
@@ -2282,7 +2285,7 @@ let compactDeltaDiffer = 0;
   const flat = wasmText.open();
   const flatAnswers = flatScript.map(r => wasmText.session(flat, JSON.stringify(r)));
   wasmText.close(flat);
-  const folded = 1 + 1 + reads.length + 1 + reads.length;
+  const folded = 1 + 1 + reads.length + 1 + reads.length + 2 + reads.length;
   compactScript.forEach((r, i) => {
     if (i < folded && wasmAnswers[i] !== flatAnswers[i]) { compactDeltaDiffer++; console.error(`compact delta: ${r.op} #${i} on the compact session differs from the flat one`); }
     if (i > folded && i < folded + 1 + settled.length && wasmAnswers[i] !== flatAnswers[i - 1]) { compactDeltaDiffer++; console.error(`compact delta: ${r.op} #${i} after the fold differs from the flat one`); }
