@@ -399,7 +399,7 @@ default yet; see `benchmarks/results/quality-search-20261021T063000Z.json`.
 
 ## Port placement
 
-`portPlacement` (`symmetric` or `optimized`, default `symmetric`) decides where automatic ports sit along their
+`portPlacement` (`symmetric`, `optimized`, `angular` or `peers`, default `symmetric`) decides where automatic ports sit along their
 node side. `symmetric` spaces them evenly, in the order of their peers. `optimized` moves each port to its peer's
 position along the side, so the route can run straight, and keeps the minimum port spacing (`minPortSpacing`, at
 least 8). A side without room falls back to symmetric.
@@ -408,6 +408,15 @@ least 8). A side without room falls back to symmetric.
 source graph, then refined the same way) is a candidate, and the shared conflict key picks the result. So an optimized
 view is never published worse than the symmetric one under the priority order. The snapshot's `portPlacement` names the
 placement actually used. The default is unchanged: default snapshots are byte-identical to before this option.
+
+`peers` (provisional, #1021) acts on the single-pass default, where the layered plan fixes the order and the places of the
+ports of a side and the three values above change nothing. After the drawing is complete, it reads from the routes
+which port of a side each route should leave by (the routes that go to smaller places along the side first, the nearer
+their run to the node the earlier; the ones that go to larger places, the farther the run the earlier), hands out the same
+places again in that order, and completes the drawing again for each side where two routes cross (at most 8 sides). A
+side is kept only when the conflict key improves and the bends do not grow. Explicit ports and self-loops keep their
+places. The cost is one more completion per tried side. It removes few crossings today (see
+`benchmarks/results/ports-1021-20261220.md`).
 
 Measured on the frozen inputs (`benchmarks/results/ports-candidate-20261021T140000Z.json`; default options and Raster):
 the optimized view is better in 12 of 16 cases, equal in 4 (where the symmetric pipeline won), and worse in none.

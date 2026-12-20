@@ -5,6 +5,8 @@
  * `Optimized` moves each port to its peer's position along the side (so the route can run straight) and keeps the
  * minimum port spacing; a side without room for that falls back to symmetric. `Angular` orders the ports of a side by
  * the direction of their peers (slope from the node centre), so the port order around a node follows the drawn
- * direction of its neighbours; with a drawing that realises a rotation system, that is the rotation.
+ * direction of its neighbours; with a drawing that realises a rotation system, that is the rotation. Provisional
+ * (#1021): `Peers` acts on the single-pass default, where the layered plan fixes the order of a side's ports: it reads
+ * the order from the routes and completes the drawing again for the sides where two routes cross.
  */
-export type PortPlacement = "symmetric" | "optimized" | "angular";
+export type PortPlacement = "symmetric" | "optimized" | "angular" | "peers";

@@ -345,6 +345,8 @@ mod pin_search;
 mod pinned_overlap;
 #[path = "pins.rs"]
 mod pins;
+#[path = "port_order.rs"]
+mod port_order;
 #[path = "query.rs"]
 mod query;
 #[path = "query_continuation.rs"]

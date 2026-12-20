@@ -29,6 +29,7 @@ pub use make_room::{make_room, quality_items};
 pub fn set_local_toggle_budget_total(total: Option<u64>) {
     local_toggle::set_total_override(total);
 }
+mod port_order;
 mod ports;
 mod range_tree;
 pub mod ranking;
@@ -6779,11 +6780,52 @@ fn compute_once(
         ordering.release_caches();
         let started = stage_timer_start();
         use constructive::abstract_realization::{completion, planning};
-        let completed = completion::run_until(
+        let mut completed = completion::run_until(
             &input,
             &mut planning::Session::with_coordination_reuse(),
             run.stop,
         )?;
+        // Provisional (#1021, `portPlacement: peers`): the ports of a side where two routes cross take the order of the routes
+        // that leave them; the drawing is completed again from them and kept when its conflict key improves and its bends do not grow. One side at a
+        // time (a plan may not carry a new order of every side), at most `PORT_ORDER_TRIALS` sides.
+        let mut port_order_note = None;
+        if options.port_placement == PortPlacement::Peers {
+            let mut current = input.clone();
+            let mut key = published_evaluation(&completed.snapshot)?;
+            let changes = port_order::by_routes(&input.resolved_ports, &completed.snapshot.routes);
+            let (mut tried, mut kept) = (0usize, 0usize);
+            for change in changes.iter().take(PORT_ORDER_TRIALS) {
+                let mut again = current.clone();
+                for (i, place) in change {
+                    let port = &mut again.resolved_ports[*i];
+                    match port.side {
+                        PortSide::Left | PortSide::Right => port.position.y = *place,
+                        PortSide::Top | PortSide::Bottom => port.position.x = *place,
+                    }
+                }
+                tried += 1;
+                let second = completion::run_until(
+                    &again,
+                    &mut planning::Session::with_coordination_reuse(),
+                    run.stop,
+                )?;
+                let evaluation = published_evaluation(&second.snapshot)?;
+                // The key decides, and the bends do not grow: a crossing is not bought with a bend here.
+                if improves(&evaluation.0, &key.0) && evaluation.1.bends <= key.1.bends {
+                    completed = second;
+                    current = again;
+                    key = evaluation;
+                    kept += 1;
+                }
+            }
+            port_order_note = Some(format!(
+                "Port order by routes: {kept} of {tried} sides kept ({} sides crossing)",
+                changes.len()
+            ));
+        }
+        if let Some(note) = port_order_note {
+            completed.snapshot.layout_diagnostics.push(note);
+        }
         run.search.abstract_routing_passes += 1;
         run.search.abstract_completion.abstract_plan_nanos = run
             .search
@@ -11310,6 +11352,9 @@ pub fn seed_drawing(
     let routes = route_from_ports(graph, boxes, &ports, options.self_loop_clearance);
     (routes, ports)
 }
+
+/// The most sides `portPlacement: peers` completes the drawing again for (provisional, #1021).
+const PORT_ORDER_TRIALS: usize = 8;
 
 fn route_from_ports(
     graph: &Graph,

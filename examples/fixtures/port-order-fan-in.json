@@ -1,0 +1,140 @@
+{
+ "containerDirections": {
+  "dep-0-0": "tb",
+  "div-0": "lr",
+  "team-0-0-0": "lr",
+  "team-0-0-1": "lr",
+  "team-0-0-2": "lr"
+ },
+ "defaultDirection": "tb",
+ "edges": [
+  {
+   "id": "e5",
+   "kind": "reports to",
+   "source": "p-0-0-0-2",
+   "target": "lead-0-0"
+  },
+  {
+   "id": "e7",
+   "kind": "reports to",
+   "source": "p-0-0-1-1",
+   "target": "lead-0-0"
+  },
+  {
+   "id": "e8",
+   "kind": "reports to",
+   "source": "p-0-0-1-2",
+   "target": "lead-0-0"
+  },
+  {
+   "id": "e9",
+   "kind": "reports to",
+   "source": "p-0-0-1-3",
+   "target": "lead-0-0"
+  },
+  {
+   "id": "e12",
+   "kind": "reports to",
+   "source": "p-0-0-2-2",
+   "target": "lead-0-0"
+  },
+  {
+   "id": "e13",
+   "kind": "reports to",
+   "source": "p-0-0-2-3",
+   "target": "lead-0-0"
+  },
+  {
+   "id": "e72",
+   "kind": "dotted line",
+   "source": "p-0-0-2-1",
+   "target": "p-0-0-0-0"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "div-0",
+   "kind": "container",
+   "label": "div-0",
+   "parentId": null
+  },
+  {
+   "id": "dep-0-0",
+   "kind": "container",
+   "label": "dep-0-0",
+   "parentId": "div-0"
+  },
+  {
+   "id": "lead-0-0",
+   "kind": "person",
+   "label": "lead-0-0",
+   "parentId": "dep-0-0"
+  },
+  {
+   "id": "team-0-0-0",
+   "kind": "container",
+   "label": "team-0-0-0",
+   "parentId": "dep-0-0"
+  },
+  {
+   "id": "p-0-0-0-0",
+   "kind": "person",
+   "label": "p-0-0-0-0",
+   "parentId": "team-0-0-0"
+  },
+  {
+   "id": "p-0-0-0-2",
+   "kind": "person",
+   "label": "p-0-0-0-2",
+   "parentId": "team-0-0-0"
+  },
+  {
+   "id": "team-0-0-1",
+   "kind": "container",
+   "label": "team-0-0-1",
+   "parentId": "dep-0-0"
+  },
+  {
+   "id": "p-0-0-1-1",
+   "kind": "person",
+   "label": "p-0-0-1-1",
+   "parentId": "team-0-0-1"
+  },
+  {
+   "id": "p-0-0-1-2",
+   "kind": "person",
+   "label": "p-0-0-1-2",
+   "parentId": "team-0-0-1"
+  },
+  {
+   "id": "p-0-0-1-3",
+   "kind": "person",
+   "label": "p-0-0-1-3",
+   "parentId": "team-0-0-1"
+  },
+  {
+   "id": "team-0-0-2",
+   "kind": "container",
+   "label": "team-0-0-2",
+   "parentId": "dep-0-0"
+  },
+  {
+   "id": "p-0-0-2-1",
+   "kind": "person",
+   "label": "p-0-0-2-1",
+   "parentId": "team-0-0-2"
+  },
+  {
+   "id": "p-0-0-2-2",
+   "kind": "person",
+   "label": "p-0-0-2-2",
+   "parentId": "team-0-0-2"
+  },
+  {
+   "id": "p-0-0-2-3",
+   "kind": "person",
+   "label": "p-0-0-2-3",
+   "parentId": "team-0-0-2"
+  }
+ ]
+}
