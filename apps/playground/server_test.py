@@ -518,6 +518,33 @@ class BackendTest(unittest.TestCase):
         answer=self.session({"session":key,"request":{"op":"import","graph":graph,"limit":100}})[1]
         self.session({"session":key,"close":True})
         return answer
+    def test_a_backend_session_pages_rows_as_binary_files_and_ingests_them(self):
+        # #600, ADR 0046 stage 3 (provisional): `exportRows` and `diffRows` with `format: "binary"` answer a page file (kind 5), and
+        # `rowsToChange` with `bytes: true` reads the pages of a diff. The page is the JSON page, read back.
+        graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())
+        key=self.session({"session":"open"})[1]["session"]
+        self.assertEqual(self.session({"session":key,"request":{"op":"import","graph":graph,"limit":100}})[0],200)
+        path="/api/session-frame"
+        status,answer,page=self.frame(path,{"session":key,"request":{"op":"exportRows","limit":5,"format":"binary","contentKey":True}})
+        self.assertEqual((status,answer["ok"],answer["bytes"],answer["rowCount"]),(200,True,True,5))
+        self.assertEqual((page[:8],page[12]),(b"\x89ARQB\r\n\x1a",5))
+        want=self.session({"session":key,"request":{"op":"exportRows","limit":5}})[1]
+        self.assertEqual(answer["next"],want["next"])
+        self.assertNotIn("rows",answer)
+        # The pages of a diff against nothing are all adds; another session takes them as the rows of a change.
+        status,diff,pages=self.frame(path,{"session":key,"request":{"op":"diffRows","limit":1000,"base":{"hashVersion":1,"rows":[]},"format":"binary","contentKey":True}})
+        self.assertEqual((status,diff["ok"],diff["next"]),(200,True,None))
+        other=self.session({"session":"open"})[1]["session"]
+        self.assertEqual(self.session({"session":other,"request":{"op":"import","graph":{"nodes":[],"edges":[]},"limit":100}})[0],200)
+        status,change,_=self.frame(path,{"session":other,"request":{"op":"rowsToChange","bytes":True}},pages)
+        self.assertEqual((status,change["ok"]),(200,True))
+        self.assertEqual(len(change["change"]["patch"]["nodes"]),len(graph["nodes"]))
+        # A damaged page, and a page of an export where a diff is needed, are refused by name; nothing is stripped of its name.
+        status,bad,_=self.frame(path,{"session":other,"request":{"op":"rowsToChange","bytes":True}},pages[:-9])
+        self.assertEqual((status,bad["ok"],bad["error"]),(400,False,"badBinary"))
+        status,wrong,_=self.frame(path,{"session":other,"request":{"op":"rowsToChange","bytes":True}},page)
+        self.assertEqual((status,wrong["error"]),(400,"badBinary"))
+
     def test_frames_are_behind_the_same_checks_as_the_json_endpoints(self):
         for path in ("/api/frame","/api/session-frame"):
             with self.subTest(path=path):
