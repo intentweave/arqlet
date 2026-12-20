@@ -369,11 +369,24 @@ fn pack_components(rect: &[(f64, f64)]) -> Vec<(f64, f64)> {
 /// The centres of the boxes `extent` of an area with the links `links`, placed without simulation. An area of several
 /// connected components has each component placed on its own and the component rectangles packed (`pack_components`);
 /// one component is placed as a whole.
+#[cfg(test)]
 pub(super) fn constructive_positions(
     ids: &[String],
     links: &BTreeSet<(String, String)>,
     extent: &[(f64, f64)],
 ) -> Vec<(f64, f64)> {
+    constructive_cells(ids, links, extent).0
+}
+
+/// A cell of the grid of a group: the group (unique in the area), the row and the column in it.
+pub(super) type Cell = [u32; 3];
+
+/// As `constructive_positions`, and the cell of every box (ADR 0056, #398: the ports take the sides that face along the grid).
+pub(super) fn constructive_cells(
+    ids: &[String],
+    links: &BTreeSet<(String, String)>,
+    extent: &[(f64, f64)],
+) -> (Vec<(f64, f64)>, Vec<Cell>) {
     let n = ids.len();
     let index: BTreeMap<&str, usize> = ids
         .iter()
@@ -415,6 +428,8 @@ pub(super) fn constructive_positions(
     if members.len() <= 1 {
         return constructive_connected(ids, links, extent);
     }
+    let mut cells: Vec<Cell> = vec![[0; 3]; n];
+    let mut next_group = 0u32;
     let mut sub_links: Vec<BTreeSet<(String, String)>> = vec![BTreeSet::new(); members.len()];
     for (a, b) in links {
         let c = comp[index[a.as_str()]];
@@ -428,11 +443,20 @@ pub(super) fn constructive_positions(
     for (c, list) in members.iter().enumerate() {
         let sub_ids: Vec<String> = list.iter().map(|&i| ids[i].clone()).collect();
         let sub_extent: Vec<(f64, f64)> = list.iter().map(|&i| extent[i]).collect();
-        let pos = if list.len() == 1 {
-            vec![(0., 0.)]
+        let (pos, sub_cells) = if list.len() == 1 {
+            (vec![(0., 0.)], vec![[0; 3]])
         } else {
             constructive_connected(&sub_ids, &sub_links[c], &sub_extent)
         };
+        let groups_here = sub_cells.iter().map(|c| c[0]).max().map_or(0, |g| g + 1);
+        for (k, &i) in list.iter().enumerate() {
+            cells[i] = [
+                sub_cells[k][0] + next_group,
+                sub_cells[k][1],
+                sub_cells[k][2],
+            ];
+        }
+        next_group += groups_here;
         let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
         for (p, e) in pos.iter().zip(&sub_extent) {
             lo = (lo.0.min(p.0 - e.0 / 2.), lo.1.min(p.1 - e.1 / 2.));
@@ -452,24 +476,25 @@ pub(super) fn constructive_positions(
             );
         }
     }
-    x
+    (x, cells)
 }
 
 /// Step 2 (fewer bends): from this many links per node (percent, distinct pairs) the channels between the cells of the grid
-/// are `DENSE_CHANNEL` times the gap. Fitted on the five dense inputs of the corpus: bends 26,266 to 24,790 and crossings
-/// 169,201 to 163,618 in total, at 5.4 to 5.7 against 6.3 to 6.7 area per node box (benchmarks/results/organic-pack-bends-398-20261219.md).
+/// are `DENSE_CHANNEL` times the gap. Fitted on the five dense inputs of the corpus together with the port sides that face
+/// along the grid (`ports::grid_sides`): 1.5 gave 23,116 bends at 6.3 to 6.7 area per node box, 2.0 gives 24,086 at 7.4 to
+/// 7.9 and brings one more input (d1000) below the default's bends (benchmarks/results/organic-pack-bends-398-20261219.md).
 const DENSE_CHANNEL_LINKS_PERCENT: usize = 150;
-const DENSE_CHANNEL: f64 = 1.5;
+const DENSE_CHANNEL: f64 = 2.0;
 
 /// One connected area placed as a whole (see `constructive_positions`).
 fn constructive_connected(
     ids: &[String],
     links: &BTreeSet<(String, String)>,
     extent: &[(f64, f64)],
-) -> Vec<(f64, f64)> {
+) -> (Vec<(f64, f64)>, Vec<Cell>) {
     let n = ids.len();
     if n == 1 {
-        return vec![(0., 0.)];
+        return (vec![(0., 0.)], vec![[0; 3]]);
     }
     let index: BTreeMap<&str, usize> = ids
         .iter()
@@ -513,6 +538,7 @@ fn constructive_connected(
     };
     // Each group on its own grid; positions relative to the group's centre.
     let mut local = vec![(0., 0.); n];
+    let mut cells: Vec<Cell> = vec![[0; 3]; n];
     let mut boxes: Vec<(f64, f64)> = Vec::with_capacity(groups.len());
     for (gi, group) in groups.iter().enumerate() {
         let m = group.len();
@@ -559,6 +585,7 @@ fn constructive_connected(
             &mut cell_of,
         );
         for (k, &cell) in cell_of.iter().enumerate() {
+            cells[group[k]] = [gi as u32, (cell / cols) as u32, (cell % cols) as u32];
             local[group[k]] = (
                 ((cell % cols) as f64 + 0.5 - cols as f64 / 2.) * cell_w,
                 ((cell / cols) as f64 + 0.5 - rows as f64 / 2.) * cell_h,
@@ -610,7 +637,7 @@ fn constructive_connected(
             x[i] = (centre[gi].0 + local[i].0, centre[gi].1 + local[i].1);
         }
     }
-    x
+    (x, cells)
 }
 
 #[cfg(test)]
@@ -714,7 +741,24 @@ mod tests {
         let s = row_gap(&constructive_positions(&ids, &sparse, &extent), (180., 54.));
         let d = row_gap(&constructive_positions(&ids, &dense, &extent), (180., 54.));
         assert!((s - GAP).abs() < 1e-6, "{s}");
-        assert!((d - 1.5 * GAP).abs() < 1e-6, "{d}");
+        assert!((d - DENSE_CHANNEL * GAP).abs() < 1e-6, "{d}");
+    }
+
+    #[test]
+    fn a_very_wide_and_a_very_tall_component_are_packed_apart() {
+        let mut rect = vec![(3000., 60.), (60., 3000.)];
+        rect.extend(std::iter::repeat((180., 54.)).take(20));
+        let corner = pack_components(&rect);
+        for i in 0..rect.len() {
+            for j in i + 1..rect.len() {
+                let apart = corner[i].0 + rect[i].0 <= corner[j].0
+                    || corner[j].0 + rect[j].0 <= corner[i].0
+                    || corner[i].1 + rect[i].1 <= corner[j].1
+                    || corner[j].1 + rect[j].1 <= corner[i].1;
+                assert!(apart, "{i} and {j} overlap");
+            }
+        }
+        assert_eq!(corner, pack_components(&rect));
     }
 
     #[test]
