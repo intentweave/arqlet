@@ -117,3 +117,16 @@ scope and default options, a graph the columns carry, a bound the selection does
 reference: file and JSON answer byte for byte, as do `memory` and the reads. Tests `tests/binary_load_compact.rs`, the parity block
 "binary snapshot loaded into the compact columns". Not built here: the snapshot file (`export`) of a compact session, a snapshot whose
 layout is done (its whole graph beside a drawing stays typed).
+
+## Built: the buffer of stateless `dispatch` and the framed modes of the hosts (#600, 2026-12-20)
+
+Provisional (ADR 0046 section 3.3). `dispatch_with(json, bytes) -> (answer, bytes)` takes a graph file beside an `import` with `bytes: true`
+(decoded by `decode_graph`, the graph put into the request, then `dispatch`, so the answer is the JSON import's byte for byte); a buffer
+beside any other request is `unexpectedBytes`, `bytes: true` without one is `badBinary` (import) or `badRequest`, and `graph` together with
+`bytes` is `badRequest`. A stateless call returns no bytes; a stateless snapshot or file export is not designed. WASM `lw_run_framed`, napi
+`dispatchFramed`, `run.framed` in the engine client. `SessionStore::handle_framed` and `layout-command --framed [--sessions]`
+(`--max-frame-bytes`, `--session-bytes`): each message is `u64` frame length (little endian, checked against the maximum before reading), then
+the frame; a bad prefix or a frame over the maximum is answered (`badFrame`, `tooLarge`) and the process ends. A message without bytes is the
+text protocol's answer. `server.py`: `POST /api/frame` and `/api/session-frame` (`application/vnd.arqlet.frame`), behind the checks of the JSON
+endpoints; a buffer beside open, close or a non-request is `unexpectedBytes`. Tests `tests/dispatch_framed.rs`, `tests/session_frames.rs`,
+`server_test.py`, parity block "stateless dispatch with a graph file".

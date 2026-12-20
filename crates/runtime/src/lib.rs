@@ -7173,6 +7173,84 @@ pub fn dispatch(input: &str) -> String {
     dispatch_untimed(input, false)
 }
 
+/// Provisional (#600, ADR 0046 section 3.3): `dispatch` with bytes beside the request and the answer, outside any session (the
+/// framed call of `lw_run_framed`, `dispatchFramed` and `layout-command --framed`). One operation takes a buffer: `import` with
+/// `bytes: true`, whose graph is the graph file (`kind` 1) in `bytes` (`maxFileBytes` and `verifyCrc` as for a session's import);
+/// the answer is the one of `dispatch` for the same request with that graph as `graph` (the snapshot is in the answer's JSON), and
+/// there are no bytes beside it. A buffer beside any other request is refused (`unexpectedBytes`), `bytes: true` without a buffer
+/// or on an operation that needs a session (`load`, `export`) too; a refused file (`badBinary`, `unsupportedFormat`,
+/// `engineMismatch`, `tooLarge`) is the answer of the session's import of the same bytes. A request without a buffer is `dispatch`.
+pub fn dispatch_with(input: &str, bytes: &[u8]) -> (String, Option<Vec<u8>>) {
+    let wants = input.contains("\"bytes\"");
+    if !wants && bytes.is_empty() {
+        return (dispatch(input), None);
+    }
+    let refuse = |error: &str, reason: &str| {
+        (
+            serde_json::json!({"ok": false, "error": error, "reason": reason}).to_string(),
+            None,
+        )
+    };
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(input) else {
+        return (dispatch(input), None);
+    };
+    let takes = v["op"] == "import" && v["bytes"] == true;
+    if !takes {
+        if !bytes.is_empty() {
+            return refuse(
+                "unexpectedBytes",
+                "only {\"op\": \"import\", \"bytes\": true} takes a buffer outside a session",
+            );
+        }
+        if v["bytes"] == true {
+            return refuse(
+                "badRequest",
+                "bytes: true needs a session (load, export) or an import: this request takes no buffer without one",
+            );
+        }
+        return (dispatch(input), None);
+    }
+    if bytes.is_empty() {
+        return refuse("badBinary", "import with bytes: true needs the graph file");
+    }
+    if v.get("graph").is_some() {
+        return refuse(
+            "badRequest",
+            "import takes `graph` or `bytes: true`, not both",
+        );
+    }
+    let limits = match engine_session::EngineSession::decode_limits(&v) {
+        Ok(limits) => limits,
+        Err(refusal) => return (refusal.to_string(), None),
+    };
+    // A 32-bit build (WASM) refuses a file whose counts claim more than its memory can hold, as a session does.
+    if cfg!(target_pointer_width = "32") {
+        match arqlet_model::binary::claimed_graph(bytes, &limits) {
+            Ok(claim) => {
+                let bound = binary::claimed_model(&claim);
+                if bound > (1u64 << 31) {
+                    return (cap::refusal(bound, 1u64 << 31, 0).to_string(), None);
+                }
+            }
+            Err(e) => return (binary::refusal(&e).to_string(), None),
+        }
+    }
+    let graph = match arqlet_model::binary::decode_graph(bytes, &limits) {
+        Ok(graph) => graph,
+        Err(e) => return (binary::refusal(&e).to_string(), None),
+    };
+    let Ok(graph) = serde_json::to_value(&graph) else {
+        return refuse("badRequest", "the graph file does not make a graph");
+    };
+    if let Some(map) = v.as_object_mut() {
+        for key in ["bytes", "maxFileBytes", "verifyCrc"] {
+            map.remove(key);
+        }
+        map.insert("graph".into(), graph);
+    }
+    (dispatch(&v.to_string()), None)
+}
+
 /// Whether a request text has a top-level `timings` field that is `true` (read without building a value of the rest).
 pub(crate) fn asks_for_timings(input: &str) -> bool {
     input.contains("\"timings\"")

@@ -44,6 +44,8 @@ mod collapsed_host_ports;
 mod columnar_payload_bench;
 #[path = "deep_tree.rs"]
 mod deep_tree;
+#[path = "dispatch_framed.rs"]
+mod dispatch_framed;
 #[path = "import_order.rs"]
 mod import_order;
 #[path = "open_container.rs"]
@@ -52,6 +54,8 @@ mod open_container;
 mod port_forwards;
 #[path = "record_stream.rs"]
 mod record_stream;
+#[path = "session_frames.rs"]
+mod session_frames;
 
 #[path = "box_details.rs"]
 mod box_details;

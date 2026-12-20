@@ -1677,7 +1677,7 @@ impl EngineSession {
     }
 
     /// The limits a framed read takes from its request: `maxFileBytes` and `verifyCrc`.
-    fn decode_limits(head: &Value) -> Result<arqlet_model::binary::DecodeLimits, Value> {
+    pub(crate) fn decode_limits(head: &Value) -> Result<arqlet_model::binary::DecodeLimits, Value> {
         let mut limits = arqlet_model::binary::DecodeLimits::default();
         let bad = |reason: &str| json!({"ok": false, "error": "badRequest", "reason": reason});
         match head.get("maxFileBytes") {

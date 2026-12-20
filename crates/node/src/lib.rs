@@ -141,6 +141,19 @@ impl NativeEngine {
         })
     }
 
+    /// Provisional (#600, ADR 0046 section 3.3): `run` with bytes beside the request and beside the answer, outside any session.
+    /// `{"op": "import", "bytes": true}` reads the graph file in `bytes` (read in the pool's thread without a copy; the host must not
+    /// modify it until the promise settles) and answers as `run` answers the import of the same graph as JSON; another request with a
+    /// buffer is refused (`unexpectedBytes`).
+    #[napi(ts_return_type = "Promise<FramedAnswer>")]
+    pub fn dispatch_framed(
+        &self,
+        request: String,
+        bytes: Option<Buffer>,
+    ) -> AsyncTask<DispatchFramedTask> {
+        AsyncTask::new(DispatchFramedTask { request, bytes })
+    }
+
     /// Provisional (#614): `run` with the request as UTF-8 bytes and the answer as bytes, for texts above V8's string limit
     /// (about 512 MiB). The same answer, byte for byte.
     #[napi(ts_return_type = "Promise<Buffer>")]
@@ -1209,6 +1222,35 @@ impl Task for FramedTask {
             let (answer, out) = self.store.run_framed(self.id, &request, bytes);
             file = out;
             with_heap(&request, answer)
+        });
+        Ok((answer, file))
+    }
+
+    fn resolve(&mut self, _env: Env, (answer, file): Self::Output) -> napi::Result<FramedAnswer> {
+        Ok(FramedAnswer {
+            json: fit(answer),
+            bytes: file.map(Buffer::from),
+        })
+    }
+}
+
+pub struct DispatchFramedTask {
+    request: String,
+    bytes: Option<Buffer>,
+}
+
+impl Task for DispatchFramedTask {
+    type Output = (String, Option<Vec<u8>>);
+    type JsValue = FramedAnswer;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        let request = std::mem::take(&mut self.request);
+        let bytes: &[u8] = self.bytes.as_deref().unwrap_or_default();
+        let mut file = None;
+        let answer = arqlet_runtime::host::guarded(|| {
+            let (answer, out) = arqlet_runtime::dispatch_with(&request, bytes);
+            file = out;
+            answer
         });
         Ok((answer, file))
     }

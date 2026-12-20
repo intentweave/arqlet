@@ -159,6 +159,92 @@ impl SessionStore {
         }
     }
 
+    /// Provisional (#600, ADR 0046 section 3.3): `handle_line` for a framed message (`layout-command --framed --sessions`): the message
+    /// is the JSON of the frame, with the bytes of the frame beside it, and the answer is the JSON text and the bytes beside it (a
+    /// snapshot or graph file). `{"session": id, "request": {…}}` runs `EngineSession::run_framed` (a request that takes no buffer is
+    /// refused when it has one); `{"request": {…}}` without a session runs `dispatch_with`; a message that opens, closes or lists
+    /// takes no buffer. Another message is answered as `handle_line` answers it, and the limit of the store is kept as it is for a
+    /// line.
+    pub fn handle_framed(&mut self, message: &str, bytes: &[u8]) -> (String, Option<Vec<u8>>) {
+        /// The fields of a message that decide the route; the request stays text, as `handle_line` reads it.
+        #[derive(serde::Deserialize)]
+        struct Message<'a> {
+            #[serde(default)]
+            session: Value,
+            #[serde(default)]
+            close: Value,
+            #[serde(default, borrow)]
+            request: Option<&'a serde_json::value::RawValue>,
+        }
+        let unexpected = || {
+            (
+                json!({"ok": false, "error": "unexpectedBytes",
+                    "reason": "only a request (in a session or without one) takes a buffer"})
+                .to_string(),
+                None,
+            )
+        };
+        let typed = if crate::protocol::is_object_text(message) {
+            serde_json::from_str::<Message>(message).ok()
+        } else {
+            None
+        };
+        let request = typed
+            .as_ref()
+            .and_then(|m| m.request)
+            .map(|r| r.get())
+            .filter(|r| *r != "null");
+        // A request that uses no buffer in either direction is the line protocol's, byte for byte: the text of the request goes on
+        // as it came, and is read once. The words `bytes` and `binary` are what the framed operations carry.
+        let framed_request =
+            request.is_some_and(|r| r.contains("\"bytes\"") || r.contains("\"binary\""));
+        let (Some(m), Some(request)) = (typed, request) else {
+            return if bytes.is_empty() {
+                (self.handle_line(message), None)
+            } else {
+                unexpected()
+            };
+        };
+        match &m.session {
+            Value::Number(n) if m.close.as_bool() != Some(true) => {
+                if bytes.is_empty() && !framed_request {
+                    return (self.handle_line(message), None);
+                }
+                self.clock += 1;
+                let Some(id) = n.as_u64() else {
+                    return (
+                        json!({"ok": false, "error": "Invalid session"}).to_string(),
+                        None,
+                    );
+                };
+                let Some(kept) = self.open.get_mut(&id) else {
+                    return (
+                        crate::holds::gone_with_session(request).unwrap_or_else(|| {
+                            json!({"ok": false, "error": "Unknown session"}).to_string()
+                        }),
+                        None,
+                    );
+                };
+                let (answer, out) = kept.session.run_framed(request, bytes);
+                kept.bytes = kept.session.heap_estimate();
+                kept.used = self.clock;
+                let dropped = self.keep_within_limit(id);
+                if dropped == 0 {
+                    return (answer, out);
+                }
+                let mut answer: Value = serde_json::from_str(&answer).unwrap_or(Value::Null);
+                answer["evictedSessions"] = json!(dropped);
+                (answer.to_string(), out)
+            }
+            Value::Null if !bytes.is_empty() => {
+                self.clock += 1;
+                crate::dispatch_with(request, bytes)
+            }
+            _ if bytes.is_empty() => (self.handle_line(message), None),
+            _ => unexpected(),
+        }
+    }
+
     fn handle_parts(
         &mut self,
         session: &Value,

@@ -449,6 +449,93 @@ class BackendTest(unittest.TestCase):
         finally:
             module.SESSION_BYTES=saved
             host._stop()
+    def frame(self,path,payload,data=b"",content_type=None,origin=None):
+        """POST a frame (#600): (status, answer, bytes)."""
+        headers={"Content-Type":content_type or module.FRAME_TYPE}
+        if origin: headers["Origin"]=origin
+        request=urllib.request.Request(self.url.replace("/api/op",path),module.frame_join(json.dumps(payload),data),headers)
+        try:
+            with urllib.request.urlopen(request,timeout=30) as response:
+                text,out=module.frame_split(response.read())
+                self.assertEqual(response.headers.get_content_type(),module.FRAME_TYPE)
+                return response.status,json.loads(text),out
+        except urllib.error.HTTPError as error:
+            raw=error.read()
+            try:
+                text,out=module.frame_split(raw)
+                return error.code,json.loads(text),out
+            except ValueError:
+                return error.code,json.loads(raw),b""
+    def test_a_backend_session_exports_and_loads_a_snapshot_file_as_frames(self):
+        graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())
+        key=self.session({"session":"open"})[1]["session"]
+        self.assertEqual(self.session({"session":key,"request":{"op":"import","graph":graph,"limit":100}})[0],200)
+        status,answer,file=self.frame("/api/session-frame",{"session":key,"request":{"op":"export","format":"binary"}})
+        self.assertEqual((status,answer["ok"],answer["bytes"]),(200,True,True))
+        self.assertGreater(len(file),64);self.assertEqual(file[:4],b"\x89ARQ")
+        other=self.session({"session":"open"})[1]["session"]
+        status,loaded,out=self.frame("/api/session-frame",{"session":other,"request":{"op":"load","bytes":True,"scene":False}},file)
+        self.assertEqual((status,loaded["ok"],out),(200,True,b""))
+        # The JSON path and the frame path hand out the same snapshot.
+        want=self.session({"session":key,"request":{"op":"export"}})[1]
+        got=self.session({"session":other,"request":{"op":"export"}})[1]
+        self.assertEqual(got,want)
+        # A damaged file is refused by name and the session is as it was.
+        status,bad,_=self.frame("/api/session-frame",{"session":other,"request":{"op":"load","bytes":True,"scene":False}},file[:-9])
+        self.assertEqual((status,bad["ok"],bad["error"]),(400,False,"badBinary"))
+        self.assertEqual(self.session({"session":other,"request":{"op":"export"}})[1],want)
+        # A buffer beside a request that takes none, and beside open and close, is refused by name.
+        status,stray,_=self.frame("/api/session-frame",{"session":other,"request":{"op":"scene"}},file)
+        self.assertEqual((status,stray["error"]),(400,"unexpectedBytes"))
+        self.assertEqual(self.frame("/api/session-frame",{"session":"open"},file)[1]["error"],"unexpectedBytes")
+        self.assertEqual(self.frame("/api/session-frame",{"session":other,"close":True},file)[1]["error"],"unexpectedBytes")
+        # The allowlist and the keys are the JSON endpoint's.
+        self.assertEqual(self.frame("/api/session-frame",{"session":other,"request":{"op":"rm -rf"}})[0],400)
+        self.assertEqual(self.frame("/api/session-frame",{"session":"guessed","request":{"op":"export"}})[0],404)
+        for k in (key,other):self.assertEqual(self.session({"session":k,"close":True})[0],200)
+    def test_a_graph_file_imports_at_the_backend_as_the_json_import_does(self):
+        graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())
+        key=self.session({"session":"open"})[1]["session"]
+        status,answer,file=self.frame("/api/session-frame",{"session":key,"request":{"op":"export","format":"binary","graph":graph}})
+        self.assertEqual((status,answer["ok"]),(200,True))
+        self.session({"session":key,"close":True})
+        want=self.request_json({"op":"import","graph":graph,"limit":100})
+        status,got,out=self.frame("/api/frame",{"op":"import","bytes":True,"limit":100},file)
+        self.assertEqual((status,got,out),(200,want,b""))
+        status,cut,_=self.frame("/api/frame",{"op":"import","bytes":True,"limit":100},file[:-9])
+        self.assertEqual((status,cut["error"]),(400,"badBinary"))
+        status,stray,_=self.frame("/api/frame",{"op":"scene"},file)
+        self.assertEqual((status,stray["error"]),(400,"unexpectedBytes"))
+        self.assertEqual(self.frame("/api/frame",{"op":"shell"},file)[0],400)
+        # A session's import of the same bytes gives the same answer as the JSON import's.
+        key=self.session({"session":"open"})[1]["session"]
+        status,imported,_=self.frame("/api/session-frame",{"session":key,"request":{"op":"import","bytes":True,"limit":100}},file)
+        self.assertEqual(status,200)
+        self.assertEqual(imported,self.session_import_json(graph))
+        self.session({"session":key,"close":True})
+    def session_import_json(self,graph):
+        key=self.session({"session":"open"})[1]["session"]
+        answer=self.session({"session":key,"request":{"op":"import","graph":graph,"limit":100}})[1]
+        self.session({"session":key,"close":True})
+        return answer
+    def test_frames_are_behind_the_same_checks_as_the_json_endpoints(self):
+        for path in ("/api/frame","/api/session-frame"):
+            with self.subTest(path=path):
+                self.assertEqual(self.frame(path,{"op":"scene"},origin="https://example.org")[0],403)
+                self.assertEqual(self.frame(path,{"op":"scene"},content_type="application/json")[0],415)
+                # A body that is not a frame, an empty body and one over the limit.
+                request=urllib.request.Request(self.url.replace("/api/op",path),b"xx",{"Content-Type":module.FRAME_TYPE})
+                with self.assertRaises(urllib.error.HTTPError) as error:urllib.request.urlopen(request,timeout=10)
+                self.assertEqual(error.exception.code,400)
+                request=urllib.request.Request(self.url.replace("/api/op",path),b"",{"Content-Type":module.FRAME_TYPE})
+                with self.assertRaises(urllib.error.HTTPError) as error:urllib.request.urlopen(request,timeout=10)
+                self.assertEqual(error.exception.code,413)
+                saved=module.MAX_BODY;module.MAX_BODY=16
+                try:
+                    self.assertEqual(self.frame(path,{"op":"scene","padding":"x"*64})[0],413)
+                finally:
+                    module.MAX_BODY=saved
+        self.assertEqual(self.request_json({"op":"optionDefaults"})["ok"],True,"the JSON endpoint is unchanged")
     def test_cross_origin_is_rejected(self):
         with self.assertRaises(urllib.error.HTTPError) as error:self.request({"op":"refine"},"https://example.org")
         self.assertEqual(error.exception.code,403)
