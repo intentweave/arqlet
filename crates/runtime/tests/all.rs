@@ -67,6 +67,8 @@ mod community_algorithm;
 mod community_groups;
 #[path = "community_hubs.rs"]
 mod community_hubs;
+#[path = "compact_delta.rs"]
+mod compact_delta;
 #[path = "containers_straight.rs"]
 mod containers_straight;
 #[path = "content.rs"]

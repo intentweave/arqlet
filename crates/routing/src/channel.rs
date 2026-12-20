@@ -169,6 +169,11 @@ pub struct SearchCounters {
     /// Fresh organic areas that `organicMethod: auto` placed constructively, and the ones it left to the stress. Provisional.
     pub organic_auto_constructive: usize,
     pub organic_auto_stress: usize,
+    /// Provisional (#398): the grid cell (group, row, column) of every child placed on a grid, the cells of the last
+    /// arrangement, and what it did: 0 nothing, 1 a fresh area placed on a grid, 2 a fresh area placed by the stress, 3 an area held.
+    pub organic_grids: std::collections::BTreeMap<String, [u32; 3]>,
+    pub organic_cells: std::collections::BTreeMap<String, [u32; 3]>,
+    pub organic_last: u8,
     /// Whether the repair of a layout spent its whole scan budget (`organicFallback`). Provisional.
     pub repair_exhausted: bool,
     /// Provisional (#884): the scans the repairs of the layout made, and whether the `workBudget` cut them.

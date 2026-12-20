@@ -1,0 +1,46 @@
+{"uptimeBefore":"17:51  up 9 days, 22 hrs, 3 users, load averages: 40,90 20,71 16,28"}
+{"run":"neighbourhood store file","uptime":"40,90 20,71 16,28"}
+{"meta":{"case":"neighbourhood 2 hops, 40 members","host":"store","scope":{"kind":"neighbourhood","anchors":["f0/s11"],"hops":2},"db":"file","engine":"wasm","nodes":10000,"edges":15205,"reps":5,"storeLoadMs":550,"revision":25206}}
+{"rep":0,"openScope":{"ms":86.16,"hostMs":26.88,"hostCpuMs":6.92,"rounds":3},"firstScene":{"ms":223.5,"nodes":40,"routes":41},"firstLensMs":336.54,"expandScope":{"ms":49.76,"hostMs":1.82,"hostCpuMs":1.83,"rounds":2},"evictScope":{"ms":10.31,"ok":true}}
+{"rep":1,"openScope":{"ms":5.59,"hostMs":2.38,"hostCpuMs":3.04,"rounds":3},"firstScene":{"ms":43.45,"nodes":40,"routes":41},"firstLensMs":51.42,"expandScope":{"ms":20.22,"hostMs":11.67,"hostCpuMs":13.93,"rounds":2},"evictScope":{"ms":20.68,"ok":true}}
+{"rep":2,"openScope":{"ms":14.97,"hostMs":3.82,"hostCpuMs":11.02,"rounds":3},"firstScene":{"ms":17.74,"nodes":40,"routes":41},"firstLensMs":36.53,"expandScope":{"ms":30.53,"hostMs":1.41,"hostCpuMs":8.27,"rounds":2},"evictScope":{"ms":2,"ok":true}}
+{"rep":3,"openScope":{"ms":20.66,"hostMs":2.24,"hostCpuMs":2.24,"rounds":3},"firstScene":{"ms":40.47,"nodes":40,"routes":41},"firstLensMs":63.38,"expandScope":{"ms":20.24,"hostMs":0.85,"hostCpuMs":0.85,"rounds":2},"evictScope":{"ms":3.45,"ok":true}}
+{"rep":4,"openScope":{"ms":14.42,"hostMs":9.46,"hostCpuMs":14.17,"rounds":3},"firstScene":{"ms":17.97,"nodes":40,"routes":41},"firstLensMs":41.85,"expandScope":{"ms":35.99,"hostMs":0.82,"hostCpuMs":0.82,"rounds":2},"evictScope":{"ms":1.93,"ok":true}}
+{"timeLine":"neighbourhood store file","instructions":10826333846,"maxRssBytes":231768064}
+{"run":"neighbourhood reference file","uptime":"40,90 20,71 16,28"}
+{"meta":{"case":"neighbourhood 2 hops, 40 members","host":"reference","scope":{"kind":"neighbourhood","anchors":["f0/s11"],"hops":2},"db":"file","engine":"wasm","nodes":10000,"edges":15205,"reps":5,"storeLoadMs":503,"revision":25206}}
+{"rep":0,"openScope":{"ms":86.8,"hostMs":585.47,"hostCpuMs":289.6,"rounds":3},"firstScene":{"ms":224.06,"nodes":40,"routes":41},"firstLensMs":896.33,"expandScope":{"ms":60.07,"hostMs":341.25,"hostCpuMs":168.77,"rounds":2},"evictScope":{"ms":5.89,"ok":true}}
+{"rep":1,"openScope":{"ms":25.03,"hostMs":442.06,"hostCpuMs":212.07,"rounds":3},"firstScene":{"ms":7.78,"nodes":40,"routes":41},"firstLensMs":474.87,"expandScope":{"ms":5.88,"hostMs":306.97,"hostCpuMs":207.54,"rounds":2},"evictScope":{"ms":17.06,"ok":true}}
+{"rep":2,"openScope":{"ms":18.67,"hostMs":455.42,"hostCpuMs":273.98,"rounds":3},"firstScene":{"ms":13.8,"nodes":40,"routes":41},"firstLensMs":487.89,"expandScope":{"ms":17.28,"hostMs":296.63,"hostCpuMs":279.16,"rounds":2},"evictScope":{"ms":1.89,"ok":true}}
+{"rep":3,"openScope":{"ms":21.25,"hostMs":489.29,"hostCpuMs":220.8,"rounds":3},"firstScene":{"ms":6.72,"nodes":40,"routes":41},"firstLensMs":517.26,"expandScope":{"ms":4.13,"hostMs":337.11,"hostCpuMs":186.81,"rounds":2},"evictScope":{"ms":1.96,"ok":true}}
+{"rep":4,"openScope":{"ms":5.09,"hostMs":432.11,"hostCpuMs":207.36,"rounds":3},"firstScene":{"ms":9.62,"nodes":40,"routes":41},"firstLensMs":446.82,"expandScope":{"ms":9.62,"hostMs":288.85,"hostCpuMs":159.57,"rounds":2},"evictScope":{"ms":1.92,"ok":true}}
+{"timeLine":"neighbourhood reference file","instructions":32241068677,"maxRssBytes":278020096}
+{"run":"subtree-small store file","uptime":"40,82 21,03 16,42"}
+{"meta":{"case":"subtree-small, 401 members","host":"store","scope":{"kind":"subtree","root":"f420"},"db":"file","engine":"wasm","nodes":10000,"edges":15205,"reps":5,"storeLoadMs":404,"revision":25206}}
+{"rep":0,"openScope":{"ms":143.2,"hostMs":21.9,"hostCpuMs":47.45,"rounds":2},"firstScene":{"ms":700.16,"nodes":401,"routes":477},"firstLensMs":865.26,"expandScope":{"ms":49.37,"hostMs":2.32,"hostCpuMs":5.2,"rounds":2},"evictScope":{"ms":36.5,"ok":true}}
+{"rep":1,"openScope":{"ms":24.4,"hostMs":7.95,"hostCpuMs":12.6,"rounds":2},"firstScene":{"ms":232.99,"nodes":401,"routes":477},"firstLensMs":265.34,"expandScope":{"ms":73.36,"hostMs":1.27,"hostCpuMs":1.27,"rounds":2},"evictScope":{"ms":6.28,"ok":true}}
+{"rep":2,"openScope":{"ms":18.73,"hostMs":12.68,"hostCpuMs":7.83,"rounds":2},"firstScene":{"ms":215.73,"nodes":401,"routes":477},"firstLensMs":247.14,"expandScope":{"ms":10.52,"hostMs":11.22,"hostCpuMs":3.88,"rounds":2},"evictScope":{"ms":4.11,"ok":true}}
+{"rep":3,"openScope":{"ms":34.98,"hostMs":7.26,"hostCpuMs":7.26,"rounds":2},"firstScene":{"ms":237.83,"nodes":401,"routes":477},"firstLensMs":280.07,"expandScope":{"ms":7.67,"hostMs":1.25,"hostCpuMs":3.73,"rounds":2},"evictScope":{"ms":4.09,"ok":true}}
+{"rep":4,"openScope":{"ms":38.26,"hostMs":17.3,"hostCpuMs":20.32,"rounds":2},"firstScene":{"ms":201.03,"nodes":401,"routes":477},"firstLensMs":256.59,"expandScope":{"ms":17.02,"hostMs":6.33,"hostCpuMs":3.28,"rounds":2},"evictScope":{"ms":4.01,"ok":true}}
+{"timeLine":"subtree-small store file","instructions":26884705535,"maxRssBytes":261292032}
+{"run":"subtree-small reference file","uptime":"41,40 21,48 16,61"}
+{"meta":{"case":"subtree-small, 401 members","host":"reference","scope":{"kind":"subtree","root":"f420"},"db":"file","engine":"wasm","nodes":10000,"edges":15205,"reps":5,"storeLoadMs":200,"revision":25206}}
+{"rep":0,"openScope":{"ms":57.29,"hostMs":228.43,"hostCpuMs":311.27,"rounds":2},"firstScene":{"ms":834.91,"nodes":401,"routes":477},"firstLensMs":1120.63,"expandScope":{"ms":25.46,"hostMs":342.99,"hostCpuMs":211.67,"rounds":2},"evictScope":{"ms":27.92,"ok":true}}
+{"rep":1,"openScope":{"ms":22.17,"hostMs":350.82,"hostCpuMs":160.87,"rounds":2},"firstScene":{"ms":334.32,"nodes":401,"routes":477},"firstLensMs":707.31,"expandScope":{"ms":8.27,"hostMs":307.3,"hostCpuMs":146.54,"rounds":2},"evictScope":{"ms":26.17,"ok":true}}
+{"rep":2,"openScope":{"ms":38.59,"hostMs":337.66,"hostCpuMs":146.45,"rounds":2},"firstScene":{"ms":318.7,"nodes":401,"routes":477},"firstLensMs":694.95,"expandScope":{"ms":11.17,"hostMs":288.84,"hostCpuMs":139.45,"rounds":2},"evictScope":{"ms":4.2,"ok":true}}
+{"rep":3,"openScope":{"ms":31.45,"hostMs":338.52,"hostCpuMs":138.01,"rounds":2},"firstScene":{"ms":312.6,"nodes":401,"routes":477},"firstLensMs":682.57,"expandScope":{"ms":69.89,"hostMs":311.85,"hostCpuMs":152.19,"rounds":2},"evictScope":{"ms":17.39,"ok":true}}
+{"rep":4,"openScope":{"ms":46.8,"hostMs":353.03,"hostCpuMs":151.24,"rounds":2},"firstScene":{"ms":277.48,"nodes":401,"routes":477},"firstLensMs":677.31,"expandScope":{"ms":17.05,"hostMs":301.94,"hostCpuMs":141.59,"rounds":2},"evictScope":{"ms":21.31,"ok":true}}
+{"timeLine":"subtree-small reference file","instructions":44139034508,"maxRssBytes":289816576}
+{"run":"subtree store file","uptime":"41,53 21,84 16,76"}
+{"meta":{"case":"subtree, 2373 members","host":"store","scope":{"kind":"subtree","root":"d2"},"db":"file","engine":"wasm","nodes":10000,"edges":15205,"reps":3,"storeLoadMs":429,"revision":25206}}
+{"rep":0,"openScope":{"ms":472.37,"hostMs":223.2,"hostCpuMs":155.92,"rounds":6},"firstScene":{"ms":1642.4,"nodes":1500,"routes":1704},"firstLensMs":2337.97,"expandScope":{"ms":100.89,"hostMs":2.39,"hostCpuMs":2.39,"rounds":2},"evictScope":{"ms":85.02,"ok":true}}
+{"rep":1,"openScope":{"ms":331.34,"hostMs":187.12,"hostCpuMs":94.46,"rounds":6},"firstScene":{"ms":934.47,"nodes":1500,"routes":1704},"firstLensMs":1452.93,"expandScope":{"ms":63.29,"hostMs":1.27,"hostCpuMs":1.63,"rounds":2},"evictScope":{"ms":37.43,"ok":true}}
+{"rep":2,"openScope":{"ms":340.83,"hostMs":85.03,"hostCpuMs":65.87,"rounds":6},"firstScene":{"ms":891.15,"nodes":1500,"routes":1704},"firstLensMs":1317.02,"expandScope":{"ms":54.95,"hostMs":1.55,"hostCpuMs":1.55,"rounds":2},"evictScope":{"ms":36.28,"ok":true}}
+{"timeLine":"subtree store file","instructions":44582564780,"maxRssBytes":322863104}
+{"run":"subtree reference file","uptime":"39,22 21,99 16,87"}
+{"meta":{"case":"subtree, 2373 members","host":"reference","scope":{"kind":"subtree","root":"d2"},"db":"file","engine":"wasm","nodes":10000,"edges":15205,"reps":3,"storeLoadMs":372,"revision":25206}}
+{"rep":0,"openScope":{"ms":465.44,"hostMs":1101.35,"hostCpuMs":688.74,"rounds":6},"firstScene":{"ms":1460.63,"nodes":1500,"routes":1704},"firstLensMs":3027.42,"expandScope":{"ms":104.06,"hostMs":296.59,"hostCpuMs":225.52,"rounds":2},"evictScope":{"ms":48.81,"ok":true}}
+{"rep":1,"openScope":{"ms":285.32,"hostMs":832.11,"hostCpuMs":526.39,"rounds":6},"firstScene":{"ms":786.26,"nodes":1500,"routes":1704},"firstLensMs":1903.69,"expandScope":{"ms":30.59,"hostMs":206.71,"hostCpuMs":164.95,"rounds":2},"evictScope":{"ms":57.85,"ok":true}}
+{"rep":2,"openScope":{"ms":240.24,"hostMs":656.84,"hostCpuMs":513.18,"rounds":6},"firstScene":{"ms":672.57,"nodes":1500,"routes":1704},"firstLensMs":1569.66,"expandScope":{"ms":53.2,"hostMs":217,"hostCpuMs":162.96,"rounds":2},"evictScope":{"ms":25.36,"ok":true}}
+{"timeLine":"subtree reference file","instructions":65119135735,"maxRssBytes":315375616}
+{"uptimeAfter":"17:51  up 9 days, 22 hrs, 3 users, load averages: 38,41 22,11 16,94"}

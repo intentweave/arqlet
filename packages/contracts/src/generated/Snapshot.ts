@@ -31,6 +31,12 @@ export type Snapshot = { labels: Array<PlacedLabel>, routingIssues: Array<string
  */
 layoutDiagnostics?: Array<string>,
 /**
+ * Provisional (ADR 0056, #398): for every child that `organicMethod` placed on a grid, its cell: the group (unique in the
+ * area), the row and the column in it. The ports of an edge between two children of one group take the sides that face
+ * along the grid. Omitted when no child is, so a snapshot without the field loads and answers as before.
+ */
+organicGrids?: { [key in string]: [number, number, number] },
+/**
  * The corridors the layout widened for the routes that run through them, one entry per pair of neighbouring siblings.
  * A later edit that lays out only part of the drawing starts its areas with these widths instead of from nothing.
  * Omitted when no corridor was widened.

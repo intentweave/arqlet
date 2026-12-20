@@ -1,0 +1,137 @@
+== nodes=20000 ids=short form=flat writes=0
+S3 flat ids=short nodes=20000 import=77ms held_import=13315871B writes=0 small_patch_median=NaNms (min NaN, max NaN) held_after_writes=13315871B delta=0B base=0B
+        0,13 real         0,10 user         0,02 sys
+           151584768  maximum resident set size
+          1801939913  instructions retired
+           112230952  peak memory footprint
+== nodes=20000 ids=short form=flat writes=7
+S3 flat ids=short nodes=20000 import=76ms held_import=13315871B writes=7 small_patch_median=0.2ms (min 0.2, max 1.2) held_after_writes=14320391B delta=0B base=0B
+        0,13 real         0,10 user         0,01 sys
+           153567232  maximum resident set size
+          1819079779  instructions retired
+           112247336  peak memory footprint
+== nodes=20000 ids=short form=flat writes=7 extra
+S3 flat ids=short nodes=20000 import=75ms held_import=13315871B writes=7 small_patch_median=0.2ms (min 0.2, max 1.3) held_after_writes=14320391B delta=0B base=0B
+S3 flat ids=short nodes=20000 export_first_page=3ms
+          1926736542  instructions retired
+           112329256  peak memory footprint
+== nodes=20000 ids=short form=compact writes=0
+S3 compact ids=short nodes=20000 import=79ms held_import=2156588B writes=0 small_patch_median=NaNms (min NaN, max NaN) held_after_writes=2156588B delta=0B base=1416002B
+        0,12 real         0,10 user         0,01 sys
+           154189824  maximum resident set size
+          1851341467  instructions retired
+           112247336  peak memory footprint
+== nodes=20000 ids=short form=compact writes=7
+S3 compact ids=short nodes=20000 import=81ms held_import=2156588B writes=7 small_patch_median=44.4ms (min 43.1, max 50.8) held_after_writes=2180092B delta=2870B base=1416002B
+        0,44 real         0,41 user         0,02 sys
+           230359040  maximum resident set size
+          8043706724  instructions retired
+           143557208  peak memory footprint
+== nodes=20000 ids=short form=compact writes=7 extra
+S3 compact ids=short nodes=20000 import=89ms held_import=2156588B writes=7 small_patch_median=45.5ms (min 44.1, max 52.1) held_after_writes=2180092B delta=2870B base=1416002B
+S3 compact ids=short nodes=20000 export_first_page=22ms held_after_export=14603759B fold=29ms held_before_fold=2180092B held_after_fold=2177565B delta_after=0B base_before=1416002B base_after=1416345B
+          8894902382  instructions retired
+           152421048  peak memory footprint
+== nodes=20000 ids=long form=flat writes=0
+S3 flat ids=long nodes=20000 import=124ms held_import=22993559B writes=0 small_patch_median=NaNms (min NaN, max NaN) held_after_writes=22993559B delta=0B base=0B
+        0,19 real         0,15 user         0,02 sys
+           198131712  maximum resident set size
+          2058657963  instructions retired
+           141378136  peak memory footprint
+== nodes=20000 ids=long form=flat writes=7
+S3 flat ids=long nodes=20000 import=136ms held_import=22993559B writes=7 small_patch_median=0.4ms (min 0.2, max 4.8) held_after_writes=24002867B delta=0B base=0B
+        0,22 real         0,17 user         0,02 sys
+           200278016  maximum resident set size
+          2089601866  instructions retired
+           142557808  peak memory footprint
+== nodes=20000 ids=long form=flat writes=7 extra
+S3 flat ids=long nodes=20000 import=135ms held_import=22993559B writes=7 small_patch_median=0.2ms (min 0.2, max 1.5) held_after_writes=24002867B delta=0B base=0B
+S3 flat ids=long nodes=20000 export_first_page=4ms
+          2194619824  instructions retired
+           148718168  peak memory footprint
+== nodes=20000 ids=long form=compact writes=0
+S3 compact ids=long nodes=20000 import=151ms held_import=2744524B writes=0 small_patch_median=NaNms (min NaN, max NaN) held_after_writes=2744524B delta=0B base=1431202B
+        0,23 real         0,17 user         0,02 sys
+           198361088  maximum resident set size
+          2145858415  instructions retired
+           142459504  peak memory footprint
+== nodes=20000 ids=long form=compact writes=7
+S3 compact ids=long nodes=20000 import=158ms held_import=2744524B writes=7 small_patch_median=69.7ms (min 56.3, max 92.6) held_after_writes=2772816B delta=4998B base=1431202B
+        0,75 real         0,56 user         0,05 sys
+           302514176  maximum resident set size
+          7579648661  instructions retired
+           211108536  peak memory footprint
+== nodes=20000 ids=long form=compact writes=7 extra
+S3 compact ids=long nodes=20000 import=165ms held_import=2744524B writes=7 small_patch_median=154.2ms (min 76.0, max 185.8) held_after_writes=2772816B delta=4998B base=1431202B
+S3 compact ids=long nodes=20000 export_first_page=65ms held_after_export=24303563B fold=95ms held_before_fold=2772816B held_after_fold=2768161B delta_after=0B base_before=1431202B base_after=1431545B
+          8390878148  instructions retired
+           222036688  peak memory footprint
+== nodes=200000 ids=short form=flat writes=0
+S3 flat ids=short nodes=200000 import=2595ms held_import=126778793B writes=0 small_patch_median=NaNms (min NaN, max NaN) held_after_writes=126778793B delta=0B base=0B
+        4,13 real         2,40 user         0,44 sys
+          1428324352  maximum resident set size
+         18063322946  instructions retired
+          1426687512  peak memory footprint
+== nodes=200000 ids=short form=flat writes=7
+S3 flat ids=short nodes=200000 import=2502ms held_import=126778793B writes=7 small_patch_median=0.2ms (min 0.2, max 64.3) held_after_writes=134664593B delta=0B base=0B
+        3,56 real         2,10 user         0,41 sys
+          1359101952  maximum resident set size
+         18222472903  instructions retired
+          1144751664  peak memory footprint
+== nodes=200000 ids=short form=flat writes=7 extra
+S3 flat ids=short nodes=200000 import=2887ms held_import=126778793B writes=7 small_patch_median=0.2ms (min 0.2, max 49.1) held_after_writes=134664593B delta=0B base=0B
+S3 flat ids=short nodes=200000 export_first_page=122ms
+         19052843048  instructions retired
+          1105741024  peak memory footprint
+== nodes=200000 ids=short form=compact writes=0
+S3 compact ids=short nodes=200000 import=3834ms held_import=15306214B writes=0 small_patch_median=NaNms (min NaN, max NaN) held_after_writes=15306214B delta=0B base=14560802B
+        5,24 real         2,31 user         0,35 sys
+          1527021568  maximum resident set size
+         18701704838  instructions retired
+          1105528032  peak memory footprint
+== nodes=200000 ids=short form=compact writes=7
+S3 compact ids=short nodes=200000 import=2672ms held_import=15306214B writes=7 small_patch_median=1502.0ms (min 929.0, max 1995.2) held_after_writes=15329718B delta=2870B base=14560802B
+       14,55 real         8,02 user         0,65 sys
+          1951612928  maximum resident set size
+         80792494757  instructions retired
+          2088880624  peak memory footprint
+== nodes=200000 ids=short form=compact writes=7 extra
+S3 compact ids=short nodes=200000 import=4103ms held_import=15306214B writes=7 small_patch_median=2058.6ms (min 1998.3, max 2398.3) held_after_writes=15329718B delta=2870B base=14560802B
+S3 compact ids=short nodes=200000 export_first_page=943ms held_after_export=141136985B fold=1349ms held_before_fold=15329718B held_after_fold=15327191B delta_after=0B base_before=14560802B base_after=14561145B
+         89525426509  instructions retired
+          2247297664  peak memory footprint
+== nodes=200000 ids=long form=flat writes=0
+S3 flat ids=long nodes=200000 import=4920ms held_import=218398465B writes=0 small_patch_median=NaNms (min NaN, max NaN) held_after_writes=218398465B delta=0B base=0B
+        7,10 real         2,63 user         0,39 sys
+          1870299136  maximum resident set size
+         20743481781  instructions retired
+          1453721448  peak memory footprint
+== nodes=200000 ids=long form=flat writes=7
+S3 flat ids=long nodes=200000 import=5123ms held_import=218398465B writes=7 small_patch_median=0.5ms (min 0.3, max 51.6) held_after_writes=226289053B delta=0B base=0B
+        7,06 real         2,63 user         0,41 sys
+          1992212480  maximum resident set size
+         21009082903  instructions retired
+          1560119168  peak memory footprint
+== nodes=200000 ids=long form=flat writes=7 extra
+S3 flat ids=long nodes=200000 import=3865ms held_import=218398465B writes=7 small_patch_median=0.2ms (min 0.2, max 72.7) held_after_writes=226289053B delta=0B base=0B
+S3 flat ids=long nodes=200000 export_first_page=120ms
+         22211099093  instructions retired
+          1420560232  peak memory footprint
+== nodes=200000 ids=long form=compact writes=0
+S3 compact ids=long nodes=200000 import=3363ms held_import=16029734B writes=0 small_patch_median=NaNms (min NaN, max NaN) held_after_writes=16029734B delta=0B base=14712802B
+        4,65 real         2,92 user         0,56 sys
+          1579057152  maximum resident set size
+         22282113280  instructions retired
+          1900398464  peak memory footprint
+== nodes=200000 ids=long form=compact writes=7
+S3 compact ids=long nodes=200000 import=6707ms held_import=16029734B writes=7 small_patch_median=2460.2ms (min 2179.7, max 4819.3) held_after_writes=16058026B delta=4998B base=14712802B
+       28,97 real         8,38 user         1,64 sys
+          1818001408  maximum resident set size
+         78378426324  instructions retired
+          2495155128  peak memory footprint
+== nodes=200000 ids=long form=compact writes=7 extra
+S3 compact ids=long nodes=200000 import=7447ms held_import=16029734B writes=7 small_patch_median=4542.4ms (min 4100.9, max 5924.9) held_after_writes=16058026B delta=4998B base=14712802B
+S3 compact ids=long nodes=200000 export_first_page=1642ms held_after_export=232915573B fold=2491ms held_before_fold=16058026B held_after_fold=16053371B delta_after=0B base_before=14712802B base_after=14713145B
+         88968860394  instructions retired
+          2064681240  peak memory footprint
+finished

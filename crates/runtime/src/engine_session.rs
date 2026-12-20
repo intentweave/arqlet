@@ -160,6 +160,10 @@ pub struct EngineSession {
     /// Provisional (#778): what is at a node of the chunked source of an unbounded session while it holds tombstones, made by the
     /// first removal of a stretch of writes and kept up by each write after it; dropped when the chunks are made flat or compact.
     chunk_adj: Option<crate::patch::bounded::Adjacency>,
+    /// Provisional (ADR 0054, S3): the ids of the compact base, for the patches that cost what they change (`compact_patch_fast`).
+    compact_index: Option<std::sync::Arc<crate::patch::compact_plan::CompactIndex>>,
+    /// Provisional (ADR 0054, S3; tests and measurements): how many patches took the path that costs what they change.
+    compact_fast: u64,
     /// Provisional (#886): set by the first `changesSince` with `marks`. Only from then on does a write that removes nodes find what the
     /// removal takes along (one pass over the graph); before it the write costs what it did, and a marks range with such a write is refused.
     marks_armed: std::sync::atomic::AtomicBool,
@@ -2147,6 +2151,13 @@ impl EngineSession {
         self.hold_parts_beside(writer).total()
     }
 
+    /// Provisional (ADR 0054, S3; tests and measurements): how many patches of this session took the compact path that costs what
+    /// they change (not the plain whole graph).
+    #[doc(hidden)]
+    pub fn compact_fast_writes(&self) -> u64 {
+        self.compact_fast
+    }
+
     /// Provisional (ADR 0057, D3; tests and measurements): how many row hashes this held revision has computed so far.
     #[doc(hidden)]
     pub fn row_hashes_computed(&self) -> u64 {
@@ -2698,6 +2709,21 @@ impl EngineSession {
     fn run_value_inner(&mut self, v: &Value) -> Value {
         if let Some(refusal) = self.pre_refusal(v["op"].as_str(), Some(v)) {
             return refusal;
+        }
+        // Provisional (ADR 0054, S3): a compact session writes through a delta and reads the rows on the plain whole graph.
+        if self.holds_compact() {
+            match v["op"].as_str() {
+                // The graph file of a compact session is written from the columns first (#600): no layout, no whole graph made plain.
+                Some(op)
+                    if crate::graph_form::written_on_compact(op)
+                        && !self.writes_graph_file_of_compact(v) =>
+                {
+                    return self.run_on_compact(op, v);
+                }
+                // A hold keeps the revision with its delta in place, where the memos of the revision live.
+                Some("hold") => self.install_compact_delta(),
+                _ => {}
+            }
         }
         // Provisional (#513): a write, an import or a load moves the session's revision; the overview's kept results are of the
         // earlier one (the overview reads its own graph, so they would still be right, but nothing is served across a revision).
@@ -3853,6 +3879,377 @@ impl EngineSession {
             .is_some_and(|s| s.compact_whole.is_some())
     }
 
+    /// Provisional (ADR 0054, S3): the compact snapshot with a delta in place (an empty one when it had none): the memos of a revision
+    /// (its plain graph, its folded columns) live in its delta, never in the base that every revision shares.
+    fn install_compact_delta(&mut self) {
+        if let Some(with) = self
+            .snapshot
+            .as_ref()
+            .and_then(Snapshot::with_compact_delta)
+        {
+            if self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.compact_delta.is_none())
+            {
+                self.snapshot.set(with);
+            }
+        }
+    }
+
+    /// Provisional (ADR 0054, S3, #856): runs `op` (`crate::graph_form::written_on_compact`) on a session that holds the compact base.
+    /// The whole graph of the revision (base with delta applied) is made plain once (kept with the delta), the request runs as it does
+    /// on a flat session (so its answer is the flat session's), and the snapshot it leaves goes back to the compact form: the
+    /// same base and delta when the whole graph is untouched (a read), else the next delta over the same base (`between`). The base
+    /// is never written; the previous revision keeps its delta. The cost of a write is O(N) in this slice (the plain graph is made and
+    /// compared), not O(change): see `benchmarks/results/compact-delta-856-*.md`.
+    fn run_on_compact(&mut self, op: &str, v: &Value) -> Value {
+        if self.snapshot.as_ref().is_none() {
+            return json!({"ok": false, "error": "the session holds no snapshot"});
+        }
+        if op == "patch" {
+            // What is refused is refused before anything is made (no delta installed, no memo): a stale request first, as on a flat
+            // session, then what the compact form cannot hold.
+            if let Some(held) = self.snapshot.as_ref() {
+                for (key, now) in [
+                    ("expectedRevision", held.revision),
+                    ("expectedLayoutVersion", held.layout_version),
+                ] {
+                    if v.get(key)
+                        .filter(|x| !x.is_null())
+                        .is_some_and(|x| x.as_u64() != Some(now))
+                    {
+                        return json!({"ok": false, "error": "Stale edit revision"});
+                    }
+                }
+                if let (Some(base), Ok(patch)) = (
+                    held.compact_whole.as_ref(),
+                    serde_json::from_value::<arqlet_model::GraphPatch>(v["patch"].clone()),
+                ) {
+                    let probe;
+                    let delta = match held.compact_delta.as_ref() {
+                        Some(d) => d,
+                        None => {
+                            probe = std::sync::Arc::new(
+                                arqlet_model::compact_delta::CompactDelta::new(base),
+                            );
+                            &probe
+                        }
+                    };
+                    if let Err(why) = delta.admits(base, &patch) {
+                        return crate::graph_form::write_refusal(why);
+                    }
+                }
+            }
+        }
+        if op == "patch" {
+            if let Some(answer) = self.compact_patch_fast(v) {
+                return answer;
+            }
+        }
+        self.install_compact_delta();
+        let Some(held) = self.snapshot.as_ref().cloned() else {
+            return json!({"ok": false, "error": "the session holds no snapshot"});
+        };
+        let Some(whole) = self.inflate_compact(&held) else {
+            self.snapshot.set(held);
+            return json!({"ok": false, "error": "the compact session has no whole graph"});
+        };
+        // What a write changes beside the snapshot, to put back when it is refused after it ran (cheap: the groups and the sides are shared).
+        let before =
+            (op == "patch").then(|| (self.pending.clone(), self.log.clone(), self.content.clone()));
+        let answer = self.run_value_inner(v);
+        if !self.deflate_compact(&held, &whole) {
+            // The write left what the compact form cannot hold, which `admits` could not foresee: nothing is applied, the session
+            // is as it was (never a snapshot without its whole graph, never a silent change of form).
+            self.snapshot.set(held);
+            self.forget_flat_tables();
+            if let Some((pending, log, content)) = before {
+                (self.pending, self.log, self.content) = (pending, log, content);
+            }
+            self.columns = None;
+            return json!({"ok": false, "error": "graphForm", "op": op, "graphForm": "compact",
+                "message": "the compact form cannot hold the result; nothing was applied (a fold frees the keys of removed elements; else import with graphForm \"flat\")"});
+        }
+        // A one-shot read does not leave the plain graph behind, nor does the last page of a walk: while a next page can be asked for
+        // the plain graph stays, a write or a fold ends it too.
+        if matches!(op, "exportRows" | "diffRows" | "export")
+            && answer.get("next").is_none_or(Value::is_null)
+        {
+            if let Some(s) = self.snapshot.as_mut() {
+                if let Some(d) = s.compact_delta.as_ref().filter(|d| d.holds_flat()) {
+                    s.compact_delta = Some(std::sync::Arc::new(d.without_flat()));
+                }
+            }
+        }
+        answer
+    }
+
+    /// Provisional (ADR 0054, S3, #856): a deferred `patch` of the clean shapes (`patch::compact_plan`) on a compact session, applied
+    /// by key to the delta: it costs what it changes (the ids of the base are found by a table made once per base), no plain graph of
+    /// the revision is made. The session records what `patch_deferred` records of a bounded view (the pending patch, the selection of
+    /// the view, the revision, the change log). `None` (nothing changed) for any other request: it runs on the plain whole graph.
+    fn compact_patch_fast(&mut self, v: &Value) -> Option<Value> {
+        use crate::patch::compact_plan as plan;
+        if self.batch.is_some()
+            || self.build.is_some()
+            || self.partial.is_some()
+            || self.staging_in.is_some()
+            || self.staging_out.is_some()
+            || !matches!(self.wants_defer(v), Ok(true))
+        {
+            return None;
+        }
+        let patch: arqlet_model::GraphPatch = serde_json::from_value(v["patch"].clone()).ok()?;
+        // Nothing after the commit may fail: the log must have a number left for it (the plain path words that refusal).
+        if patch.is_empty() || patch.omitted_only() || !self.log.can_push() {
+            return None;
+        }
+        let snapshot = self.snapshot.as_ref()?;
+        let base = snapshot.compact_whole.as_ref()?.clone();
+        if !snapshot.open_edges.is_empty()
+            || snapshot.schema_version != 1
+            || snapshot.engine_version != arqlet_model::ENGINE_VERSION
+            || snapshot.revision.checked_add(1).is_none()
+        {
+            return None;
+        }
+        let delta = match snapshot.compact_delta.as_ref() {
+            Some(d) => d.clone(),
+            None => std::sync::Arc::new(arqlet_model::compact_delta::CompactDelta::new(&base)),
+        };
+        if !self
+            .compact_index
+            .as_ref()
+            .is_some_and(|i| i.describes(&base))
+        {
+            self.compact_index = Some(std::sync::Arc::new(plan::CompactIndex::build(&base)));
+        }
+        let index = self.compact_index.clone().filter(|i| i.usable())?;
+        let view = plan::View {
+            base: &base,
+            delta: &delta,
+            index: &index,
+        };
+        let edit = plan::plan(&view, self.pending.as_ref(), &patch)?;
+        let edges_before = delta.live_counts().1;
+        // The selection of the view after the patch (`bounded::select_added`, with the lookups of the base and the delta).
+        let limit = snapshot.view_limit.unwrap_or(crate::MAX_VIEW_LIMIT);
+        let mut selection = match self.pending.as_mut().and_then(|p| p.selection.take()) {
+            Some(selection) => selection,
+            None => snapshot
+                .source_graph
+                .as_deref()
+                .unwrap_or(&snapshot.graph)
+                .nodes
+                .iter()
+                .map(|n| n.id.clone())
+                .collect(),
+        };
+        let fresh: std::collections::HashMap<&str, Option<&str>> = patch
+            .nodes
+            .iter()
+            .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
+            .collect();
+        let (mut left_out, mut start) = (0, Vec::new());
+        for node in &patch.nodes {
+            if selection.contains(&node.id) {
+                continue;
+            }
+            if selection.len() < limit {
+                selection.insert(node.id.clone());
+                start.push(node.id.as_str());
+            } else {
+                left_out += 1;
+            }
+        }
+        for id in start {
+            let mut at = fresh.get(id).copied().flatten().map(str::to_owned);
+            while let Some(parent) = at {
+                if !selection.insert(parent.clone()) {
+                    break;
+                }
+                at = match fresh.get(parent.as_str()) {
+                    Some(p) => p.map(str::to_owned),
+                    None => view.node(&parent).and_then(|n| n.parent_id),
+                };
+            }
+        }
+        let staged = crate::patch::Staged {
+            source: std::sync::Arc::new(base.rest().shell()),
+            whole: None,
+            omitted: snapshot.omitted_unresolved_edges + edit.omitted_new,
+            removed: Default::default(),
+            structure: None,
+            edges_dropped: edit.edges_dropped.clone(),
+            edges_added: edit.edges.iter().map(|e| e.id.clone()).collect(),
+            nodes_added: patch.nodes.iter().map(|n| n.id.clone()).collect(),
+            nodes_changed: edit.nodes_changed.clone(),
+            nodes_moved: Vec::new(),
+            edges_re_ended: Vec::new(),
+            edges_changed: edit.edges_changed.clone(),
+            edges_before,
+            delta: None,
+        };
+        // Nothing can be refused from here on: the write is made.
+        let revision = snapshot.revision + 1;
+        let omitted = patch.omitted_unresolved_edges.unwrap_or(staged.omitted);
+        // Nothing else holds the delta now (the lookups are done): an unshared one is edited where it stands.
+        drop(view);
+        drop((index, delta));
+        self.overview.drop_results();
+        self.release_structure_unless_patchable(true);
+        let snapshot = self.snapshot.as_mut()?;
+        let current = snapshot.compact_delta.take().unwrap_or_else(|| {
+            std::sync::Arc::new(arqlet_model::compact_delta::CompactDelta::new(&base))
+        });
+        let next = arqlet_model::compact_delta::CompactDelta::extended(
+            current,
+            edit.node_changes,
+            edit.edge_changes,
+            edit.removed_edges,
+            edit.nodes,
+            edit.edges,
+        );
+        let pending = self
+            .pending
+            .get_or_insert_with(|| Pending::new(snapshot.revision, staged.edges_before));
+        if pending.initial.is_some() && pending.patches == 0 {
+            pending.layout_revision = snapshot.revision;
+            pending.edges_before = staged.edges_before;
+        }
+        pending.record(&staged);
+        // The view is made by `restrict` from the whole graph, as for a patch the plan did not read.
+        pending.unread = true;
+        pending.selection = Some(selection);
+        snapshot.omitted_unresolved_edges = omitted;
+        snapshot.compact_delta = Some(std::sync::Arc::new(next));
+        snapshot.revision = revision;
+        // The view is pending now, so the answer is the head and the pending fields: no scene, and nothing that can fail.
+        let head = Self::summary_head(snapshot);
+        self.columns = None;
+        self.forget_flat_tables();
+        let mut answer = self.with_pending(head);
+        if left_out > 0 {
+            answer["droppedFromView"] = json!(left_out);
+        }
+        self.compact_fast += 1;
+        self.structure_changed(&v["patch"]);
+        if let Ok(sequence) = self
+            .log
+            .push_with(json!({"patch": v["patch"].clone()}), Default::default())
+        {
+            answer["sequence"] = json!(sequence);
+        }
+        Some(answer)
+    }
+
+    /// Provisional (ADR 0054, S3): the session's snapshot becomes the inflated form of the compact `held` one (see `Snapshot::inflated`);
+    /// the chunked whole graph it was given is returned, to tell afterwards whether it was written.
+    fn inflate_compact(
+        &mut self,
+        held: &Snapshot,
+    ) -> Option<std::sync::Arc<arqlet_model::SourceGraph>> {
+        let inflated = held.inflated();
+        let whole = inflated.full_graph.clone()?;
+        self.snapshot.set(inflated);
+        self.forget_flat_tables();
+        Some(whole)
+    }
+
+    /// Provisional (ADR 0054, S3): the other way: the snapshot the session holds goes back to the compact form over the base of `held`.
+    fn deflate_compact(
+        &mut self,
+        held: &Snapshot,
+        whole: &std::sync::Arc<arqlet_model::SourceGraph>,
+    ) -> bool {
+        self.forget_flat_tables();
+        match self.snapshot.take() {
+            Some(post) => match post.deflated(held, whole) {
+                Ok(compact) => {
+                    self.snapshot.set(compact);
+                    true
+                }
+                Err((_, _)) => false,
+            },
+            None => false,
+        }
+    }
+
+    /// The tables kept over a plain whole graph (id tables, adjacency, the query store, columns) describe the graph that was swapped.
+    fn forget_flat_tables(&mut self) {
+        self.graph_ids = None;
+        self.chunk_adj = None;
+        self.fold_base = None;
+        self.index_base = None;
+        self.columns = None;
+        self.weight_rest.set(None);
+        self.query_cache.clear();
+    }
+
+    /// Provisional (ADR 0054, S3): `fold` on a compact session: the base and the delta become a new compact base, published as the next
+    /// revision with an empty delta. No answer of a read changes. A session without a delta is not folded (`emptyDelta`).
+    fn fold_compact(&mut self, v: &Value) -> Result<Value, String> {
+        let held = self.current()?.clone();
+        if v.get("expectedRevision")
+            .filter(|x| !x.is_null())
+            .is_some_and(|x| x.as_u64() != Some(held.revision))
+        {
+            return Err("Stale edit revision".into());
+        }
+        let Some(base) = held.compact_whole.as_ref() else {
+            return Err("The session holds no compact graph".into());
+        };
+        let empty;
+        let delta = match held.compact_delta.as_ref() {
+            Some(d) => d,
+            None => {
+                empty = std::sync::Arc::new(arqlet_model::compact_delta::CompactDelta::new(base));
+                &empty
+            }
+        };
+        let mut answer = self.summary(false)?;
+        answer["op"] = json!("fold");
+        if delta.is_empty() && delta.rest_is(base) {
+            answer["folded"] = json!(false);
+            answer["reason"] = json!("emptyDelta");
+            return Ok(answer);
+        }
+        let counts = delta.counts();
+        let (nodes, edges) = delta.live_counts();
+        // The folded columns, made by a reader of this revision or here (the same: `read_form`).
+        let Some(new_base) = delta.read_form(base).cloned() else {
+            return Ok(
+                json!({"ok": false, "error": "graphForm", "op": "fold", "graphForm": "compact",
+                "message": "the compact form cannot hold the graph after the delta; nothing was folded"}),
+            );
+        };
+        let Some(revision) = held.revision.checked_add(1) else {
+            return Err("Revision overflow".into());
+        };
+        if let Some(s) = self.snapshot.as_mut() {
+            s.compact_whole = Some(new_base.clone());
+            s.compact_delta = None;
+            s.revision = revision;
+        }
+        self.forget_flat_tables();
+        // The answer of the new revision; if it cannot be made, the session is as it was.
+        answer = match self.summary(false) {
+            Ok(a) => a,
+            Err(e) => {
+                self.snapshot.set(held);
+                self.forget_flat_tables();
+                return Err(e);
+            }
+        };
+        answer["op"] = json!("fold");
+        answer["folded"] = json!(true);
+        answer["fold"] = json!({"form": "compact", "nodes": nodes, "edges": edges,
+            "addedNodes": counts.added_nodes, "changedNodes": counts.changed_nodes, "removedNodes": counts.removed_nodes,
+            "addedEdges": counts.added_edges, "changedEdges": counts.changed_edges, "removedEdges": counts.removed_edges});
+        Ok(answer)
+    }
+
     /// Provisional (#605, PR 5): the refusal of `op` when the session holds the compact base and the operation is not one it serves.
     fn compact_refusal(&self, op: Option<&str>, v: Option<&Value>) -> Option<Value> {
         (self.holds_compact() && !crate::graph_form::served_on_compact(op, v))
@@ -4141,7 +4538,17 @@ impl EngineSession {
     /// The session as the rows are read from it; `expected` says whether the request's `expected...` fields are checked (not for the
     /// base of a diff, which is another revision).
     fn rows_ctx(&self, v: &Value, expected: bool) -> Result<crate::rows::Ctx<'_>, String> {
-        let snapshot = self.current()?;
+        self.rows_ctx_on(self.current()?, v, expected)
+    }
+
+    /// `rows_ctx` over `snapshot`, which is this session's own or, for a held compact revision, its inflated form (the rows are made
+    /// from the plain whole graph, `Snapshot::inflated`).
+    fn rows_ctx_on<'a>(
+        &'a self,
+        snapshot: &'a Snapshot,
+        v: &Value,
+        expected: bool,
+    ) -> Result<crate::rows::Ctx<'a>, String> {
         crate::rows::readable(snapshot, &self.content, self.partial.is_some())?;
         if expected {
             crate::diff::check_expected(
@@ -4175,13 +4582,30 @@ impl EngineSession {
             (Ok(head), Ok(base)) => (head, base),
             (Err(gone), _) | (_, Err(gone)) => return Ok(gone),
         };
-        let ctx = match &head {
-            Some(h) => h.rows_ctx(v, true)?,
-            None => self.rows_ctx(v, true)?,
+        // Provisional (ADR 0054, S3): a held compact revision gives its rows from the plain whole graph made from its base and delta.
+        let inflated = |s: &EngineSession| -> Result<Option<Snapshot>, String> {
+            s.holds_compact()
+                .then(|| s.current().map(Snapshot::inflated))
+                .transpose()
         };
-        let base = match &base {
-            Some(b) => Some(b.rows_ctx(v, false)?),
+        let head_flat = match &head {
+            Some(h) => inflated(h)?,
+            None => inflated(self)?,
+        };
+        let base_flat = match &base {
+            Some(b) => inflated(b)?,
             None => None,
+        };
+        let ctx = match (&head, &head_flat) {
+            (Some(h), Some(f)) => h.rows_ctx_on(f, v, true)?,
+            (Some(h), None) => h.rows_ctx(v, true)?,
+            (None, Some(f)) => self.rows_ctx_on(f, v, true)?,
+            (None, None) => self.rows_ctx(v, true)?,
+        };
+        let base = match (&base, &base_flat) {
+            (Some(b), Some(f)) => Some(b.rows_ctx_on(f, v, false)?),
+            (Some(b), None) => Some(b.rows_ctx(v, false)?),
+            (None, _) => None,
         };
         crate::rows::diff_rows(ctx, v, base)
     }
@@ -4203,6 +4627,11 @@ impl EngineSession {
         let mut plain = v.clone();
         plain.as_object_mut()?.remove("hold");
         let text = plain.to_string();
+        // Provisional (ADR 0054, S3): a held compact revision answers on a session of its own (the exclusive way, which it can run:
+        // the shared one declines a compact snapshot), made from the held snapshot, so it sees exactly that revision.
+        if self.holds_compact() {
+            return Some(self.read_revision().run(&text));
+        }
         self.run_shared(&text).or_else(|| {
             self.prepare_read_shared(&text)
                 .then(|| self.run_shared(&text))
@@ -4687,6 +5116,7 @@ impl EngineSession {
                 Ok(answer)
             }
             // Provisional (ADR 0054, S1): folds the chunked source into a new base; see `fold`.
+            Some("fold") if self.holds_compact() => self.fold_compact(v),
             Some("fold") => self.fold(v),
             // Provisional (#344, item 7): property indexes built ahead of the first query.
             Some("index") => self.index_config(v),
@@ -5053,6 +5483,7 @@ impl EngineSession {
             + self.kept_estimate()
             + self.graph_ids.as_ref().map_or(0, |i| i.heap_bytes())
             + self.chunk_adj.as_ref().map_or(0, |a| a.heap_bytes())
+            + self.compact_index.as_ref().map_or(0, |i| i.heap_bytes())
             + self.pending.as_ref().map_or(0, Pending::heap_estimate)
             + self.partial.as_ref().map_or(0, |p| memory::partial(p));
         if let Some(s) = self.snapshot.as_ref() {
@@ -5075,6 +5506,14 @@ impl EngineSession {
             }
             if let Some(compact) = &s.compact_whole {
                 total += memory::compact_whole_split(compact).total();
+            }
+            if let Some(b) = s.compact_bytes() {
+                total += (b.delta + b.read + b.flat) as usize;
+                // The graph's own fields the delta holds (constraints, ports, buses, memberships; a copy of the base's).
+                total += s
+                    .compact_delta
+                    .as_ref()
+                    .map_or(0, |d| memory::graph(d.rest()));
             }
             if let Some(structure) = &s.structure {
                 let shared = s
@@ -5134,6 +5573,24 @@ impl EngineSession {
                 let split = memory::compact_whole_split(compact);
                 by.add(split);
                 parts.insert("compactGraph".into(), json!(split.total()));
+            }
+            // Provisional (ADR 0054, S3): the writes since the base (`compactDelta`), and what readers made of base and delta: the
+            // folded columns (`compactRead`) and the plain graph (`flatForm`), each only while it is held. All are `records`.
+            if let Some(b) = s.compact_bytes() {
+                let rest =
+                    s.compact_delta
+                        .as_ref()
+                        .map_or(0, |d| crate::memory::graph(d.rest())) as u64;
+                for (name, bytes) in [
+                    ("compactDelta", b.delta + rest),
+                    ("compactRead", b.read),
+                    ("flatForm", b.flat),
+                ] {
+                    if bytes > 0 || name == "compactDelta" {
+                        by.records += bytes as usize;
+                        parts.insert(name.into(), json!(bytes));
+                    }
+                }
             }
             if s.source_graph.is_some() {
                 let split = memory::graph_split_beside(&s.graph, None);
@@ -5221,6 +5678,12 @@ impl EngineSession {
             adjacency += bytes;
             parts.insert("chunkIndex".into(), json!(bytes));
         }
+        // Provisional (ADR 0054, S3): the ids of the compact base (a derived table: the first patch after an import or a fold makes it).
+        if let Some(index) = &self.compact_index {
+            let bytes = index.heap_bytes();
+            adjacency += bytes;
+            parts.insert("compactIndex".into(), json!(bytes));
+        }
         let columns = self.columns.as_ref().map_or(0, memory::columns);
         let overview = self.overview.heap_estimate();
         layout_state += columns + overview;
@@ -5262,6 +5725,16 @@ impl EngineSession {
         // was asked for and the session holds the flat form, why.
         if self.holds_compact() {
             answer["graphForm"] = json!("compact");
+            if let Some(d) = self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.compact_delta.as_ref())
+            {
+                let c = d.counts();
+                answer["delta"] = json!({"addedNodes": c.added_nodes, "changedNodes": c.changed_nodes, "removedNodes": c.removed_nodes,
+                    "addedEdges": c.added_edges, "changedEdges": c.changed_edges, "removedEdges": c.removed_edges,
+                    "nextNodeKey": c.next_node_key, "nextEdgeKey": c.next_edge_key});
+            }
         } else if self.form_requested == crate::graph_form::GraphForm::Compact {
             answer["graphFormRequested"] = json!("compact");
             if let Some(why) = self.form_reason {
@@ -5376,6 +5849,38 @@ impl EngineSession {
     /// them changed (`patch::lay_out`, with the share limits of the incremental patch: above them the view is laid out from
     /// the start). The snapshot gets the next layout version and keeps its revision. Nothing changes when it fails.
     fn lay_out_pending(&mut self) -> Result<Option<(Snapshot, Pending)>, String> {
+        // Provisional (ADR 0054, S3): the layout reads the plain whole graph of a compact session, made for it; what it leaves goes back
+        // to the compact form, and so does the snapshot it hands back to undo it.
+        if self.pending.is_some() && self.holds_compact() {
+            self.install_compact_delta();
+            let held = self
+                .snapshot
+                .as_ref()
+                .cloned()
+                .ok_or("The session has no view yet")?;
+            let whole = self
+                .inflate_compact(&held)
+                .ok_or("the compact session has no whole graph")?;
+            let laid = self.lay_out_pending_plain();
+            if !self.deflate_compact(&held, &whole) {
+                self.snapshot.set(held);
+                self.forget_flat_tables();
+                return Err("the compact form cannot hold the result; nothing was applied".into());
+            }
+            return laid.map(|undo| {
+                undo.map(|(snapshot, pending)| {
+                    let back = snapshot
+                        .clone()
+                        .deflated(&held, &whole)
+                        .unwrap_or_else(|(_, flat)| flat);
+                    (back, pending)
+                })
+            });
+        }
+        self.lay_out_pending_plain()
+    }
+
+    fn lay_out_pending_plain(&mut self) -> Result<Option<(Snapshot, Pending)>, String> {
         if self.pending.is_none() {
             return Ok(None);
         }
@@ -7235,6 +7740,11 @@ impl EngineSession {
             && v["graph"].as_bool() == Some(true)
             && self.partial.is_none()
             && self.holds_compact()
+            // A delta (writes since the import) changes the graph: the columns of the base alone would write the old one.
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.compact_delta.is_none())
     }
 
     /// Whether the session's pending layout is the first one with nothing recorded since (what `export` with `layout: "pending"`
@@ -7290,6 +7800,7 @@ impl EngineSession {
             if let Some(compact) = self
                 .snapshot
                 .as_ref()
+                .filter(|s| s.compact_delta.is_none())
                 .and_then(|s| s.compact_whole.as_deref())
             {
                 return Ok(match arqlet_model::binary::encode_compact_graph(compact) {
@@ -7903,14 +8414,19 @@ impl EngineSession {
         answer
     }
 
-    fn summary(&self, with_scene: bool) -> Result<Value, String> {
-        let s = self.current()?;
-        let mut answer = json!({
+    /// The first fields of every write's answer.
+    fn summary_head(s: &Snapshot) -> Value {
+        json!({
             "ok": true,
             "revision": s.revision,
             "layoutVersion": s.layout_version,
             "collapsedIds": s.collapsed_ids,
-        });
+        })
+    }
+
+    fn summary(&self, with_scene: bool) -> Result<Value, String> {
+        let s = self.current()?;
+        let mut answer = Self::summary_head(s);
         // Provisional (#294): while the layout is pending the drawing is of an earlier revision, so no scene is given as the
         // answer's: a host asks for it (`scene`, `layout`) and gets the layout made.
         if self.pending.is_some() {
