@@ -21,8 +21,10 @@ pub(crate) struct CompactIndex {
     base: Weak<CompactWhole>,
     nodes: Vec<u32>,
     edges: Vec<u32>,
-    /// The edges at each node and the children of each, made by the first removal (O(N), once per base).
-    incidence: std::sync::OnceLock<Incidence>,
+    /// The edges at each node and the children of each, made by the first removal (O(N), once per base). It is counted in
+    /// `parts.compactIndex` after it exists, not by the byte cap of `admits` (as the id tables are not): the cap judges the delta.
+    /// `None` for a base whose rows do not fit `u32` offsets: a removal then takes the plain path.
+    incidence: std::sync::OnceLock<Option<Incidence>>,
     /// A base too large to count the slots of its tables (a 32-bit build): no table, and none is tried again for this base.
     too_large: bool,
 }
@@ -109,11 +111,17 @@ impl CompactIndex {
 
     pub(crate) fn heap_bytes(&self) -> usize {
         (self.nodes.len() + self.edges.len()) * 4
-            + self.incidence.get().map_or(0, Incidence::heap_bytes)
+            + self
+                .incidence
+                .get()
+                .and_then(Option::as_ref)
+                .map_or(0, Incidence::heap_bytes)
     }
 
-    fn incidence(&self, base: &CompactWhole) -> &Incidence {
-        self.incidence.get_or_init(|| Incidence::build(base))
+    fn incidence(&self, base: &CompactWhole) -> Option<&Incidence> {
+        self.incidence
+            .get_or_init(|| Incidence::build(base))
+            .as_ref()
     }
 
     fn node(&self, base: &CompactWhole, id: &str) -> Option<usize> {
@@ -139,9 +147,13 @@ struct Incidence {
 }
 
 impl Incidence {
-    fn build(base: &CompactWhole) -> Incidence {
+    fn build(base: &CompactWhole) -> Option<Incidence> {
         let lists = base.lists();
         let (n, e) = (lists.node_count(), lists.edge_count());
+        // Offsets are `u32`: two rows an edge at most, one a node. Longer: no table (the caller takes the plain path).
+        if n as u64 >= u32::MAX as u64 || (e as u64).saturating_mul(2) >= u32::MAX as u64 {
+            return None;
+        }
         let node = |r: u32| (r as usize) < n;
         let mut edge_off = vec![0u32; n + 1];
         for at in 0..e {
@@ -184,12 +196,12 @@ impl Incidence {
                 at_child[p as usize] += 1;
             }
         }
-        Incidence {
+        Some(Incidence {
             edge_off,
             edge_list,
             child_off,
             child_list,
-        }
+        })
     }
 
     fn edges(&self, node: u32) -> &[u32] {
@@ -356,6 +368,10 @@ pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
                 edges_dropped.push(id.clone());
             }
         }
+        // Graph order, as the plain path lists them (keys grow with the position of an edge in the graph).
+        let mut pairs: Vec<(u32, String)> = removed_edges.into_iter().zip(edges_dropped).collect();
+        pairs.sort_unstable_by_key(|(key, _)| *key);
+        (removed_edges, edges_dropped) = pairs.into_iter().unzip();
     }
     // Changed nodes: those that exist, once each; kind, label and shape (a move takes the plain path).
     let mut node_changes: Vec<(u32, Node)> = Vec::with_capacity(patch.change_nodes.len());
@@ -490,7 +506,7 @@ fn removal(view: &View<'_>, patch: &GraphPatch) -> Option<Removal> {
         return Some(gone);
     }
     let (base_nodes, _) = view.delta.base_counts();
-    let incidence = view.index.incidence(view.base);
+    let incidence = view.index.incidence(view.base)?;
     // The delta's nodes by parent (a node a slow write moved has its entry here, and its base row is skipped below).
     let mut under: HashMap<&str, Vec<u32>> = HashMap::new();
     for (key, node) in view.delta.node_entries() {

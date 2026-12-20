@@ -2263,8 +2263,9 @@ let compactDeltaDiffer = 0;
     changeNodes: [{id: ids[2], label: 'renamed'}]}};
   const patchB = {op: 'patch', layout: 'defer', patch: {removeNodes: [ids[3]], removeEdges: [base.edges[1].id],
     changeEdges: [{id: base.edges[2].id, kind: base.edges[0].kind}]}};
-  // #1013: a move to the top, and the id removed by `patchB` added again.
-  const patchC = {op: 'patch', layout: 'defer', patch: {changeNodes: [{id: ids[5], parentId: null}]}};
+  // #1013: a move (every node with a parent in this graph lies below `ids[3]`, which `patchB` removes, so a top-level node moves under
+  // another one), and the id removed by `patchB` added again.
+  const patchC = {op: 'patch', layout: 'defer', patch: {changeNodes: [{id: ids[1], parentId: ids[0]}]}};
   const patchD = {op: 'patch', layout: 'defer', patch: {nodes: [{id: ids[3], kind: base.nodes[0].kind, label: 'again', parentId: null}]}};
   const reads = [{op: 'exportRows', limit: 1000}, {op: 'query', query: 'MATCH (n) RETURN n.id, n.label ORDER BY n.id'}, {op: 'find', query: 'added'}, {op: 'export'}];
   const settled = [{op: 'query', query: 'MATCH (n) RETURN n.id, n.label ORDER BY n.id'}, {op: 'find', query: 'added'}];

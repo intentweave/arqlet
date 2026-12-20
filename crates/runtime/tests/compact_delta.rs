@@ -1435,3 +1435,125 @@ fn a_refused_removal_or_move_changes_nothing() {
         json!({"op": "export", "layout": "pending"}),
     );
 }
+
+/// Review of #1019: a removal while change marks are armed takes the plain path (the marks need the cascade) and answers as flat.
+#[test]
+fn a_removal_while_marks_are_armed_takes_the_plain_path() {
+    let g = graph(2, 10);
+    let n = |t, i| nid(&g, 10, t, i);
+    let mut flat = open(&g, 60, "flat");
+    let mut compact = open(&g, 60, "compact");
+    let armed = json!({"op": "changesSince", "sequence": 0, "marks": true});
+    same(&mut flat, &mut compact, armed);
+    let a = same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"removeNodes": [n(1, 3)]})),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    assert_eq!(compact.compact_fast_writes(), 0);
+    let a = same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"changeNodes": [{"id": n(0, 4), "parentId": n(0, 1)}]})),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    let marks = json!({"op": "changesSince", "sequence": 0, "marks": true});
+    same(&mut flat, &mut compact, marks);
+    assert_eq!(
+        pages(&mut flat, "exportRows", json!({})),
+        pages(&mut compact, "exportRows", json!({}))
+    );
+}
+
+/// Review of #1019: ports, edge ports, buses and memberships take the plain path for a removal and a move, with flat's answers.
+#[test]
+fn removals_and_moves_with_ports_buses_and_memberships_answer_as_flat() {
+    let base = graph(2, 10);
+    let n = |t, i| nid(&base, 10, t, i);
+    let (a, b) = (n(0, 1), n(0, 2));
+    let variants: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+        (
+            "ports",
+            Box::new(|g| {
+                g["ports"] = json!([{"id": "p.out", "nodeId": g["nodes"][0]["id"].clone(), "side": "right", "offset": 0.5}]);
+                g["edgePorts"] =
+                    json!([{"edgeId": "e0", "sourcePort": "p.out", "targetPort": null}]);
+            }),
+        ),
+        (
+            "buses",
+            Box::new(|g| g["buses"] = json!([{"id": "bus1", "edges": ["e1", "e2"]}])),
+        ),
+        (
+            "memberships",
+            Box::new(
+                move |g| g["memberships"] = json!({"dimensions": [{"id": "zone", "groups": [{"id": "z1", "members": [a.clone(), b.clone()]}]}]}),
+            ),
+        ),
+    ];
+    for (name, with) in variants {
+        let mut g = base.clone();
+        with(&mut g);
+        let (_flat, compact) = twin(
+            &g,
+            60,
+            vec![
+                (json!({"removeNodes": [n(1, 9)]}), false),
+                (
+                    json!({"changeNodes": [{"id": n(0, 8), "parentId": n(0, 1)}]}),
+                    false,
+                ),
+                (json!({"removeNodes": [n(0, 3)]}), false),
+            ],
+        );
+        assert_eq!(compact.compact_fast_writes(), 0, "{name}");
+    }
+}
+
+/// Review of #1019: a node moved out of a subtree that the same patch removes.
+#[test]
+fn a_move_out_of_a_subtree_the_same_patch_removes_answers_as_flat() {
+    let g = graph(2, 10);
+    let n = |t, i| nid(&g, 10, t, i);
+    twin(
+        &g,
+        60,
+        vec![
+            // node 10 of tree 1 is a child of node 3, which goes
+            (
+                json!({"removeNodes": [n(1, 3)], "changeNodes": [{"id": n(1, 7), "parentId": n(0, 1)}]}),
+                false,
+            ),
+            // and the other way round: moved under the removed node
+            (
+                json!({"removeNodes": [n(0, 3)], "changeNodes": [{"id": n(0, 8), "parentId": n(0, 3)}]}),
+                false,
+            ),
+        ],
+    );
+}
+
+/// Review of #1019: a write the by-key path does not take, `exportRows` after it, then a removal on the same base.
+#[test]
+fn a_slow_write_then_a_removal_answers_as_flat() {
+    let g = graph(2, 10);
+    let n = |t, i| nid(&g, 10, t, i);
+    twin(
+        &g,
+        60,
+        vec![
+            // new ends of an edge: the plain path (the whole graph is inflated)
+            (
+                json!({"changeEdges": [{"id": "e3", "target": n(0, 2)}]}),
+                false,
+            ),
+            // after a plain write the session holds the whole graph: removals and moves answer as flat there too
+            (json!({"removeNodes": [n(1, 3)]}), false),
+            (
+                json!({"changeNodes": [{"id": n(0, 8), "parentId": n(0, 1)}]}),
+                false,
+            ),
+        ],
+    );
+}
