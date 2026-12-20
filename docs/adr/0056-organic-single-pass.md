@@ -201,6 +201,7 @@ straightening cost, and channels of 2 to 8 gaps, did not help or cost too much a
 - Warm start (#723): with `previous` given, held boxes keep their place and their reservation; only new nodes are planned into free
   cells next to their linked held nodes (the existing golden-angle start, now checked against the occupancy grid). The grid is
   rebuilt from the held boxes in a fixed order, so it is not part of the snapshot.
+- Note (2026-12-19, #723): an `import` with `start` (`start.snapshot` with `expectedRevision`, or `start.nodes`) continues from earlier places by the same warm start, with `organicWarmStart` forced on for that layout (`runtime/src/warm_import.rs`). Where a held drawing has conflicts left, the repair moves boxes (2 of 60 in the acceptance case), by design. Measured on the 76-request corpus (`benchmarks/results/organic-start-723-20261219.md`): shared boxes stay (median displacement 0, order of pairs 0.99), but the continued drawing has more bends (+29 %), crossings (+6 %) and area (+27 %) than a fresh import of the same graph, and fewer overlaps and hits; the constructive path is not used for it (default path, as stated above).
 - Settle bounded by the change (#907): the sweeps and the repair look only at nodes in the changed set and the reserved cells they
   touch; their neighbours' corridors count as obstacles. The scan count of a settle is bounded by the size of that set, not of the
   area.

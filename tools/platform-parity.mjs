@@ -676,6 +676,26 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
     ['toggle set with carry', {...toggleOf(first.snapshot, 'p0'), nodeId: undefined, containers: {depth: 0}, to: 'expanded', start: {carry: true}}],
     ['toggle set all collapsed', {...toggleOf(opened.snapshot, 'p0'), nodeId: undefined, containers: 'all', to: 'collapsed'}]);
 }
+// #723: an organic `import` that continues from earlier places (`start`): a snapshot with its expected revision, places by id
+// (one of a node the graph does not have), and a stale start.
+{
+  const ring = (n, extra) => {
+    const nodes = Array.from({length: n}, (_, i) => ({id: `n${i}`, kind: 'node', label: `n${i}`}));
+    const edges = Array.from({length: n}, (_, i) => ({id: `r${i}`, kind: 'ring', source: `n${i}`, target: `n${(i + 1) % n}`}));
+    for (let i = 0; i < n; i++) edges.push({id: `c${i}`, kind: 'chord', source: `n${i}`, target: `n${(i * 7 + 3) % n}`});
+    for (let k = 0; k < extra; k++) { nodes.push({id: `a${k}`, kind: 'award', label: `a${k}`}); edges.push({id: `w${k}`, kind: 'won', source: `n${(k * 5 + 2) % n}`, target: `a${k}`}, {id: `v${k}`, kind: 'won', source: `n${(k * 11 + 1) % n}`, target: `a${k}`}); }
+    return {defaultStrategy: 'organic', nodes, edges: edges.filter(e => e.source !== e.target)};
+  };
+  const earlier = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: ring(30, 0), limit: 30, scene: false}), maxBuffer: 1 << 30}).toString());
+  if (!earlier.ok) { console.error(`organic start import: ${earlier.error}`); process.exit(1); }
+  const larger = ring(30, 4);
+  const from = start => ({op: 'import', graph: larger, limit: larger.nodes.length, scene: false, start});
+  const centres = Object.fromEntries(Object.entries(earlier.snapshot.boxes).map(([id, b]) => [id, {x: b.x + b.width / 2, y: b.y + b.height / 2}]));
+  requests.push(['organic start by snapshot', from({carry: true, snapshot: earlier.snapshot, expectedRevision: earlier.snapshot.revision})],
+    ['organic start by places with an unknown id', from({nodes: {...centres, ghost: {x: 1, y: 1}}})],
+    ['organic start stale', from({carry: true, snapshot: earlier.snapshot, expectedRevision: earlier.snapshot.revision + 1})],
+    ['organic start carry without places refused', from({carry: true})]);
+}
 // #916: `start.carry` of a toggle and a reveal in a view with bus lines (a backbone and zones with a bus line of their own, a
 // cycle between units): the drawing is continued around the bus lines, and a pin is named as what blocks it.
 {

@@ -257,6 +257,8 @@ mod organic_forces;
 mod organic_hybrid;
 #[path = "organic_repair.rs"]
 mod organic_repair;
+#[path = "organic_start.rs"]
+mod organic_start;
 #[path = "organic_warm_start.rs"]
 mod organic_warm_start;
 #[path = "orientation.rs"]
