@@ -344,6 +344,39 @@ pub(crate) fn defer_import_file(
     let ids = arqlet_model::binary::decode_graph_compact(bytes, limits, &mut b)
         .ok()
         .flatten()?;
+    defer_from_columns(b, ids, limit)
+}
+
+/// Provisional (#600): the deferred, bounded import of a snapshot file whose first layout is pending, read into the compact columns:
+/// the whole graph of its `FULL` group is what `reopen_pending` hands to `defer_import`. The `Decoded` (revisions, content, lens
+/// state, lookup) is the file's; its `full_graph` is none. `None` for any file the typed path decides, a refusal included.
+pub(crate) fn defer_load_file(
+    bytes: &[u8],
+    limits: &arqlet_model::binary::DecodeLimits,
+) -> Option<(
+    arqlet_model::binary::Decoded,
+    Snapshot,
+    crate::deferred::Initial,
+    (usize, usize, usize),
+)> {
+    let mut b = CompactBuilder::new();
+    let (decoded, ids) = arqlet_model::binary::decode_snapshot_compact(bytes, limits, &mut b)
+        .ok()
+        .flatten()?;
+    let limit = decoded.snapshot.pending_limit?;
+    if limit == 0 || limit > crate::MAX_VIEW_LIMIT {
+        return None;
+    }
+    let (snapshot, initial, whole) = defer_from_columns(b, ids, limit)?;
+    STREAMED_LOADS.with(|c| c.set(c.get() + 1));
+    Some((decoded, snapshot, initial, whole))
+}
+
+fn defer_from_columns(
+    b: CompactBuilder,
+    ids: arqlet_model::binary::GraphIds<'_>,
+    limit: usize,
+) -> Option<(Snapshot, crate::deferred::Initial, (usize, usize, usize))> {
     if b.repeated_node().is_some() {
         return None;
     }
@@ -375,6 +408,12 @@ pub(crate) fn defer_import_file(
 
 thread_local! {
     static STREAMED_SEALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static STREAMED_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Provisional, for tests (#600): how many snapshot files of this thread were read into the compact columns, and back to 0.
+pub(crate) fn take_streamed_loads() -> usize {
+    STREAMED_LOADS.with(|c| c.replace(0))
 }
 
 /// Provisional, for tests (#971): how many seals of this thread were read into the compact columns without the flat graph, and back

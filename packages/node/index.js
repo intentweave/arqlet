@@ -226,6 +226,14 @@ export function loadNativeEngine({path, sessionBytes} = {}) {
   // Provisional (#614): the request as UTF-8 bytes (a Buffer or Uint8Array, read in place) and the answer as a Buffer: the same
   // bytes as `text`, for requests and answers above V8's string limit.
   run.bytes = request => engine.runBytes(asBuffer(request));
+  // Provisional (#600, ADR 0046 section 3.3): a stateless request with bytes beside it and beside the answer: `{op: 'import', bytes:
+  // true}` reads a graph file from `bytes` (read in place on a pool thread; do not modify it until the promise settles). Resolves with
+  // `{answer, bytes?}`.
+  run.framed = async (request, bytes) => {
+    if (!engine.dispatchFramed) throw Error(noFramed);
+    const {json, bytes: file} = await engine.dispatchFramed(stringify(request), bytes === undefined ? undefined : asBuffer(bytes));
+    return file ? {answer: JSON.parse(json), bytes: file} : {answer: JSON.parse(json)};
+  };
   run.sessions = () => JSON.parse(engine.sessions());
   // Provisional (#491): how many reads took the engine's exclusive way so far (a measurement).
   run.exclusiveReads = () => engine.exclusiveReads();
@@ -445,6 +453,13 @@ export async function loadEngine({engine = process.env.ARQLET_ENGINE || 'auto', 
     }
   };
   run.bytes = viaString(request => run(request));
+  // Provisional (#600): the WASM engine's synchronous stateless framed call, as the promise of the native one.
+  if (run.framed) {
+    const framedSync = run.framed;
+    run.framed = async (request, bytes) => framedSync(request, bytes === undefined ? undefined : asBuffer(bytes));
+  } else {
+    run.framed = () => Promise.reject(Error(noFramed));
+  }
   if (run.openSession) {
     const open = run.openSession.bind(run);
     run.openSession = (...args) => {

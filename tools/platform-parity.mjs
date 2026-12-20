@@ -3405,6 +3405,81 @@ let graphFileDiffer = 0;
   reference.close();
   wasmSession.close();
 }
+// A snapshot file with its layout pending, loaded into the compact columns (#600, provisional): `load` with `bytes: true` and
+// `graphForm: "compact"` answers, holds and reads as the JSON `load` of the same snapshot does (WASM, 32-bit, and with --node the
+// native Node module); a cut file is refused as the typed path refuses it.
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const maker = run.openSession();
+  maker.run({op: 'layoutMode', mode: 'onDemand'});
+  maker.run({op: 'import', graph: base, limit: 12, scene: false});
+  const snapshot = maker.run({op: 'export', layout: 'pending'}).snapshot;
+  const file = Buffer.from(maker.runFramed({op: 'export', format: 'binary', layout: 'pending'}).bytes);
+  maker.close();
+  const head = {op: 'load', scene: false, graphForm: 'compact'};
+  const reads = [{op: 'memory'}, {op: 'find', query: 'a'}, {op: 'neighbourhood', nodeId: base.nodes[1].id, hops: 2}, {op: 'details', nodeId: base.nodes[1].id}, {op: 'export', format: 'binary', graph: true}];
+  const text = a => { const v = JSON.parse(a); delete v.heapBytes; delete v.heapPeakBytes; delete v.linearMemoryBytes; return JSON.stringify(v); };
+  const reference = run.openSession();
+  const wanted = [JSON.stringify(reference.run({...head, snapshot})), ...reads.slice(0, 4).map(r => text(JSON.stringify(reference.run(r))))];
+  const wasmSession = run.openSession();
+  const got = [JSON.stringify(wasmSession.runFramed({...head, bytes: true}, file).answer), ...reads.slice(0, 4).map(r => text(JSON.stringify(wasmSession.run(r))))];
+  let verdict = got.every((a, i) => a === wanted[i]) ? '' : ' (WASM: the file load differs from the JSON load)';
+  if (!JSON.parse(wanted[0]).ok) verdict += ' (the JSON load was refused)';
+  if (JSON.parse(JSON.stringify(wasmSession.run({op: 'memory'}))).graphForm !== 'compact') verdict += ' (WASM: the session is not compact)';
+  const cut = JSON.stringify(wasmSession.runFramed({...head, bytes: true}, file.subarray(0, file.length - 9)).answer);
+  const typed = JSON.stringify(run.openSession().runFramed({op: 'load', scene: false, bytes: true}, file.subarray(0, file.length - 9)).answer);
+  if (JSON.parse(cut).ok !== false || cut !== typed) verdict += ' (WASM: a cut file is not refused as the typed path refuses it)';
+  const wasmFile = Buffer.from(wasmSession.runFramed(reads[4]).bytes);
+  if (node) {
+    const control = await node.openSession();
+    const nodeWanted = [JSON.stringify(await control.run({...head, snapshot})), ...(await Promise.all(reads.slice(0, 4).map(async r => text(JSON.stringify(await control.run(r))))))];
+    await control.close();
+    const session = await node.openSession();
+    const viaNode = [JSON.stringify((await session.framed({...head, bytes: true}, file)).answer)];
+    for (const r of reads.slice(0, 4)) viaNode.push(text(JSON.stringify(await session.run(r))));
+    viaNode.forEach((a, i) => { if (a !== nodeWanted[i]) verdict += ` (native Node module differs from its JSON load: #${i})`; });
+    viaNode.forEach((a, i) => { if (i !== 1 && a !== wanted[i]) verdict += ` (native Node module differs from the WASM JSON load: #${i})`; });
+    const nodeFile = await session.framed(reads[4]);
+    if (!nodeFile.bytes || !wasmFile.equals(Buffer.from(nodeFile.bytes))) verdict += ' (native Node module writes another graph file than WASM after the load)';
+    const nodeCut = JSON.stringify((await session.framed({...head, bytes: true}, file.subarray(0, file.length - 9))).answer);
+    if (nodeCut !== cut) verdict += ' (native Node module refuses a cut file in other words)';
+    await session.close();
+  }
+  if (verdict) { graphFileDiffer++; console.error(`binary snapshot compact load:${verdict}`); }
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} binary snapshot loaded into the compact columns (${got.length} answers, and the graph file written back)`);
+  reference.close();
+  wasmSession.close();
+}
+// The stateless framed call (#600, ADR 0046 section 3.3, provisional): `import` with `bytes: true` outside any session reads the graph
+// file beside the request and answers as the import of the same graph as JSON does, in the WASM engine (`lw_run_framed`, 32-bit) and,
+// with --node, in the native Node module (`dispatchFramed`); a cut file is refused as a session refuses it, and a buffer beside any
+// other request is `unexpectedBytes`.
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const file = Buffer.from(run.openSession().runFramed({op: 'export', format: 'binary', graph: base}).bytes);
+  const head = {op: 'import', limit: 12, scene: false};
+  const wanted = JSON.stringify(run({...head, graph: base}));
+  const cutFile = file.subarray(0, file.length - 9);
+  const sessionCut = JSON.stringify(run.openSession().runFramed({...head, bytes: true}, cutFile).answer);
+  let verdict = '';
+  const wasm = run.framed({...head, bytes: true}, file);
+  if (JSON.stringify(wasm.answer) !== wanted || wasm.bytes) verdict += ' (WASM: the stateless file import differs from the JSON import)';
+  if (!JSON.parse(wanted).ok) verdict += ' (the JSON import was refused)';
+  const wasmCut = JSON.stringify(run.framed({...head, bytes: true}, cutFile).answer);
+  if (JSON.parse(wasmCut).ok !== false || wasmCut !== sessionCut) verdict += ' (WASM: a cut file is not refused as a session refuses it)';
+  const wasmStray = JSON.stringify(run.framed({op: 'scene'}, file).answer);
+  if (JSON.parse(wasmStray).error !== 'unexpectedBytes') verdict += ' (WASM: a buffer beside another request is not refused by name)';
+  if (node) {
+    const viaNode = await node.framed({...head, bytes: true}, file);
+    if (JSON.stringify(viaNode.answer) !== wanted || viaNode.bytes) verdict += ' (native Node module: the stateless file import differs from the JSON import)';
+    const nodeCut = JSON.stringify((await node.framed({...head, bytes: true}, cutFile)).answer);
+    if (nodeCut !== wasmCut) verdict += ' (native Node module refuses a cut file in other words)';
+    const nodeStray = JSON.stringify((await node.framed({op: 'scene'}, file)).answer);
+    if (nodeStray !== wasmStray) verdict += ' (native Node module refuses a stray buffer in other words)';
+  }
+  if (verdict) { graphFileDiffer++; console.error(`binary stateless dispatch:${verdict}`); }
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} stateless dispatch with a graph file (import, a cut file, a stray buffer)`);
+}
 // Column batches of the build buffer (#913, provisional): the batches as JSON columns (the same answer texts in WASM, in the native
 // `layout-command --sessions` and, with --node, in the native Node module) and as binary frames (WASM and, with --node, the native
 // Node module) seal to what `import` of the same graph (sorted by id) answers and exports.

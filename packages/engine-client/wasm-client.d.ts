@@ -26,6 +26,8 @@ export type Run = ((request: EngineRequest) => EngineResponse) & {
   cacheStats?: () => CacheStats;
   /** Provisional (#488): nothing to give back in WebAssembly (its linear memory only grows); always `false`, as the native engine's `trimMemory` on a platform without a trim. */
   trimMemory?: () => boolean;
+  /** Provisional (#600, ADR 0046 section 3.3): `run` with bytes beside the request and the answer, outside any session. `{op: 'import', bytes: true, limit}` reads the graph file in `bytes` and answers as the import of the same graph as JSON (the snapshot is in the answer); a buffer beside any other request is refused (`unexpectedBytes`). Only on a module that has `lw_run_framed`. */
+  framed?: (request: EngineRequest, bytes?: Uint8Array) => {answer: EngineResponse; bytes?: Uint8Array};
   openSession?: () => {
     /** Provisional (#353): a synchronous call cannot be interrupted, so `signal` is not read here; `createSession` discards an aborted call's answer. */
     run(request: EngineRequest, init?: {signal?: AbortSignal}): EngineResponse;

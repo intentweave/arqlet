@@ -296,6 +296,9 @@ struct Framed {
     /// Provisional (#600, ADR 0059): the same file read straight into the compact columns (`import_stream`), when the request is of the
     /// plain shape; then `graph` is empty and `import_text` takes this.
     streamed: Option<(Snapshot, crate::deferred::Initial, (usize, usize, usize))>,
+    /// Provisional (#600): a snapshot file with a pending layout read the same way (`load` with `bytes: true` and `graphForm:
+    /// "compact"`): the file's other parts, the session's view of the whole graph and its first layout. `decoded` is then empty.
+    streamed_load: Option<(Snapshot, crate::deferred::Initial, (usize, usize, usize))>,
     /// The checkpoint file a `build` `resume` with `bytes: true` reads (#838), already decoded.
     checkpoint: Option<arqlet_model::binary::Checkpoint>,
     /// The lookup index an `openIndex` with `bytes: true` reads (#838), already decoded.
@@ -467,13 +470,18 @@ fn reopen_pending(mut stored: Snapshot) -> Result<(Snapshot, crate::deferred::In
         }
     };
     let graph = std::sync::Arc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone());
-    let (mut snapshot, initial) = crate::defer_import(graph, limit, &stored.options)?;
+    let (snapshot, initial) = crate::defer_import(graph, limit, &stored.options)?;
+    Ok((reopened_from(stored, snapshot), initial))
+}
+
+/// What a reopened snapshot takes over from the stored one: its revisions, the unresolved edges it omitted and its open ends.
+fn reopened_from(stored: Snapshot, mut snapshot: Snapshot) -> Snapshot {
     snapshot.revision = stored.revision;
     snapshot.base_revision = stored.base_revision;
     snapshot.layout_version = stored.layout_version;
     snapshot.omitted_unresolved_edges = stored.omitted_unresolved_edges;
     snapshot.open_edges = stored.open_edges;
-    Ok((snapshot, initial))
+    snapshot
 }
 
 /// A snapshot with nothing in it, for a request to be read against before the session's own is handed to it (#248).
@@ -1525,12 +1533,19 @@ impl EngineSession {
                     json!({"ok": false, "error": "badBinary", "reason": "load with bytes: true needs the snapshot file"}),
                 );
             }
-            self.framed.decoded = Some(self.read_file(
-                head,
-                bytes,
-                arqlet_model::binary::claimed,
-                arqlet_model::binary::decode_snapshot,
-            )?);
+            // Provisional (#600): a pending snapshot read into the compact columns when the request asks for them and is plain;
+            // anything else, and any doubt (a refusal included), takes the typed read below, which gives its answers.
+            if let Some((decoded, streamed)) = self.stream_file_load(head, bytes) {
+                self.framed.decoded = Some(decoded);
+                self.framed.streamed_load = Some(streamed);
+            } else {
+                self.framed.decoded = Some(self.read_file(
+                    head,
+                    bytes,
+                    arqlet_model::binary::claimed,
+                    arqlet_model::binary::decode_snapshot,
+                )?);
+            }
         }
         self.framed.active = true;
         let answer = go(self);
@@ -1538,6 +1553,7 @@ impl EngineSession {
         self.framed.decoded = None;
         self.framed.graph = None;
         self.framed.streamed = None;
+        self.framed.streamed_load = None;
         self.framed.checkpoint = None;
         self.framed.index = None;
         Ok((answer, self.framed.out.take()))
@@ -1661,7 +1677,7 @@ impl EngineSession {
     }
 
     /// The limits a framed read takes from its request: `maxFileBytes` and `verifyCrc`.
-    fn decode_limits(head: &Value) -> Result<arqlet_model::binary::DecodeLimits, Value> {
+    pub(crate) fn decode_limits(head: &Value) -> Result<arqlet_model::binary::DecodeLimits, Value> {
         let mut limits = arqlet_model::binary::DecodeLimits::default();
         let bad = |reason: &str| json!({"ok": false, "error": "badRequest", "reason": reason});
         match head.get("maxFileBytes") {
@@ -1721,6 +1737,47 @@ impl EngineSession {
             }
         }
         crate::import_stream::defer_import_file(bytes, &limits, limit)
+    }
+
+    /// Provisional (#600): the load of a snapshot file with a pending layout into the compact columns, for the plain request
+    /// (`op`, `bytes`, `scene`, `graphForm: "compact"`, the two file limits; no cap of the session, no `source`, `content`,
+    /// `nextMark`, `sequence` or `keep`: the request's own fields stay with the typed path, which reads them). `None` for any other
+    /// request and any doubt: the typed path then reads the same bytes.
+    fn stream_file_load(
+        &self,
+        head: &Value,
+        bytes: &[u8],
+    ) -> Option<(
+        arqlet_model::binary::Decoded,
+        (Snapshot, crate::deferred::Initial, (usize, usize, usize)),
+    )> {
+        let fields = head.as_object()?;
+        const PLAIN: [&str; 6] = [
+            "op",
+            "bytes",
+            "scene",
+            "graphForm",
+            "maxFileBytes",
+            "verifyCrc",
+        ];
+        if self.max_bytes.is_some()
+            || fields.keys().any(|k| !PLAIN.contains(&k.as_str()))
+            || fields.get("graphForm") != Some(&json!("compact"))
+            || fields.get("scene").is_some_and(|s| !s.is_boolean())
+        {
+            return None;
+        }
+        let limits = Self::decode_limits(head).ok()?;
+        if cfg!(target_pointer_width = "32") {
+            let claim = arqlet_model::binary::claimed(bytes, &limits).ok()?;
+            let bound = crate::binary::claimed_model(&claim);
+            if bound > (1u64 << 31) && bound > self.model_total() {
+                return None;
+            }
+        }
+        let (decoded, snapshot, initial, whole) =
+            crate::import_stream::defer_load_file(bytes, &limits)?;
+        Some((decoded, (snapshot, initial, whole)))
     }
 
     /// The file of a framed `load` (a snapshot) or `import` (a graph), checked and decoded; `tooLarge` before the first column is
@@ -5082,6 +5139,11 @@ impl EngineSession {
                 Ok(self.content_answer(v.get("marks").and_then(Value::as_bool) == Some(true)))
             }
             Some("load") => {
+                // Provisional (#600): `graphForm: "compact"` holds a bounded, deferred snapshot's whole graph as the compact
+                // columns, as `import` does; checked first, so that a refusal changes nothing.
+                let form = crate::graph_form::GraphForm::of_request(v)?
+                    .unwrap_or_else(crate::graph_form::GraphForm::run_default);
+                let streamed = self.framed.streamed_load.take();
                 // Provisional (ADR 0046, stage 1): `bytes: true` loads the snapshot file that came beside the request
                 // (`run_framed`); the file's content (`PAYL`), when it has one, stands for the request's `content`.
                 let binary = v["bytes"].as_bool() == Some(true);
@@ -5127,7 +5189,13 @@ impl EngineSession {
                 attach_lean_source(&mut snapshot, source)?;
                 // Provisional (#827): a snapshot exported with its layout pending is made again as the import it was.
                 let mut first = None;
-                if snapshot.pending_limit.is_some() {
+                let mut whole = None;
+                if let Some((view, initial, counts)) = streamed {
+                    // The same state `reopen_pending` makes, from the columns the file was read into.
+                    snapshot = reopened_from(snapshot, view);
+                    first = Some(initial);
+                    whole = Some(counts);
+                } else if snapshot.pending_limit.is_some() {
                     let (reopened, initial) = reopen_pending(snapshot)?;
                     snapshot = reopened;
                     first = Some(initial);
@@ -5151,7 +5219,15 @@ impl EngineSession {
                 self.partial = snapshot.partial.take();
                 self.form_requested = Default::default();
                 self.form_reason = None;
+                let compacted = whole.is_some();
                 self.snapshot.set(snapshot);
+                if compacted {
+                    // The columns hold the graph already (the streamed read): what `hold_graph_form` leaves after the same load.
+                    self.form_requested = crate::graph_form::GraphForm::Compact;
+                    self.graph_ids = None;
+                    self.chunk_adj = None;
+                    self.weight_rest.set(None);
+                }
 
                 self.lens_view = None;
                 self.lens_views.clear();
@@ -5192,6 +5268,13 @@ impl EngineSession {
                         .set_own(crate::lookup::OWN, index, self.lookup_stamp());
                 }
                 let mut answer = self.with_stored_import(self.summary(with_scene)?);
+                if let (Some((_, nodes, _)), Some(map)) = (whole, answer.as_object_mut()) {
+                    // As the answer of the flat load, which counts the whole graph before it is compacted.
+                    map.insert("nodes".into(), json!(nodes));
+                }
+                if !compacted {
+                    self.hold_graph_form(form, reopened);
+                }
                 if self.record_lens.0.is_some() || !self.record_lens.1.is_empty() {
                     answer["lensState"] = crate::lens_state::summary(
                         self.record_lens.0.as_deref(),
