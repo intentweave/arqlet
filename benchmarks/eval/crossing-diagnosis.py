@@ -17,6 +17,8 @@ def seg_class(seg, axis):
     if i==0 or i==n-1: return 'port'
     if axis is None: return 'other'
     return 'along' if kind==axis else 'across'
+# Crossings of two routes that share an endpoint node (issue #1021) are their own class 'shared'; benchmarks/eval/shared-endpoint-classify.mjs
+# splits them further (same side, other side, away from the node, explicit ports).
 def crossings(snapshot, graph):
     parents={n['id']:n.get('parentId') for n in snapshot['graph']['nodes']}
     edges={e['id']:e for e in snapshot['graph']['edges']}
@@ -28,13 +30,13 @@ def crossings(snapshot, graph):
         for j in range(i+1,len(ids)):
             a,b=ids[i],ids[j]
             ea,eb=edges.get(a),edges.get(b)
-            if ea and eb and len({ea['source'],ea.get('target')} & {eb['source'],eb.get('target')})>0: continue
+            shared=bool(ea and eb and len({ea['source'],ea.get('target')} & {eb['source'],eb.get('target')})>0)
             for s in segs[a]:
                 for t in segs[b]:
                     if s[0]==t[0]: continue
                     h,v=(s,t) if s[0]=='h' else (t,s)
                     if v[1]>h[2]+EPS and v[1]<h[3]-EPS and h[1]>v[2]+EPS and h[1]<v[3]-EPS:
-                        out.append((a,b,seg_class(s,axis[a]),seg_class(t,axis[b])))
+                        out.append((a,b,'shared' if shared else seg_class(s,axis[a]),'shared' if shared else seg_class(t,axis[b])))
     return out
 total=collections.Counter()
 for name in sys.argv[1:]:
@@ -49,7 +51,7 @@ for name in sys.argv[1:]:
         kinds[''.join(sorted(ka+kb))]+=1
         segk[' + '.join(sorted((sa,sb)))]+=1
         new+= tuple(sorted((a,b))) not in pairs_off
-    print(f"== {name}: crossing points off {len(c_off)} on {len(c_on)}; on: new pairs' points {new}")
+    print(f"== {name}: crossing points off {len(c_off)} on {len(c_on)}; on: new pairs' points {new}; at a shared endpoint off {sum(1 for c in c_off if c[2]=='shared')} on {sum(1 for c in c_on if c[2]=='shared')}")
     print('   by route kinds (C constructed, G general):', dict(kinds))
     print('   by segment kinds:', dict(segk.most_common()))
     for k,v in kinds.items(): total['kind '+k]+=v

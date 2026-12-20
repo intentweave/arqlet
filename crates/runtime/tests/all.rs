@@ -52,6 +52,8 @@ mod import_order;
 mod open_container;
 #[path = "port_forwards.rs"]
 mod port_forwards;
+#[path = "port_order.rs"]
+mod port_order;
 #[path = "record_stream.rs"]
 mod record_stream;
 #[path = "session_frames.rs"]

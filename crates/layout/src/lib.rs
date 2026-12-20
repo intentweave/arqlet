@@ -2788,6 +2788,7 @@ fn lateral_sides(
     sides: &BTreeMap<String, String>,
     is_leaf: impl Fn(&str, &str) -> bool,
     (side, along_y): (f64, bool),
+    keep_order: bool,
 ) {
     let is_side = |id: &str| id.starts_with(SIDE_IN_PREFIX) || id.starts_with(SIDE_OUT_PREFIX);
     let rank_of: BTreeMap<id::Id, usize> = levels
@@ -2826,6 +2827,19 @@ fn lateral_sides(
     }
     if moves.is_empty() {
         return;
+    }
+    // Provisional (`borderOrderByPeers`, #1021): the moved side nodes keep the order they had in their rank, which the plan
+    // gave them by their peers outside. Each entering node is put in front and each leaving one behind, so the entering ones
+    // are moved last first. Without it they follow the edge ids, which turned the order of the peers outside around.
+    if keep_order {
+        let at = |node: &id::Id| {
+            levels
+                .get(&rank_of[node])
+                .and_then(|ids| ids.iter().position(|id| id == node))
+        };
+        moves.sort_by_key(|(node, _, leaving)| (*leaving, rank_of[node], at(node)));
+        let first_entering = moves.iter().position(|m| m.2).unwrap_or(moves.len());
+        moves[..first_entering].reverse();
     }
     for (node, child, leaving) in &moves {
         for ids in levels.values_mut() {
@@ -9480,6 +9494,7 @@ fn place_after(
                             })
                     },
                     (snap(options.track_spacing, options.placement_grid), along_y),
+                    options.border_order_by_peers,
                 );
             }
         }
