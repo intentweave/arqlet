@@ -569,6 +569,30 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['lens switch the grouping with carry', {op: 'lens', graph: people, lens: nested, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
     ['lens switch to lanes declined', {op: 'lens', graph: people, lens: lanes, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
     ['lens switch to lanes refused when carry is required', {op: 'lens', graph: people, lens: lanes, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: 'required'}}]);
+  // #749: a switch in a view above 60 nodes that neither the append nor the removal carries (awards in, knows out) is laid out whole
+  // from the order of the old drawing (`carriedBy: "order"`); required carry refuses it. A generated graph of 100 persons and 10 institutions.
+  {
+    let state = 1;
+    const next = () => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return state >>> 16; };
+    const nodes = [], edges = [];
+    for (let i = 0; i < 10; i++) nodes.push({id: `i${i}`, kind: 'institution', label: `Institution ${i}`});
+    for (let i = 0; i < 2; i++) nodes.push({id: `a${i}`, kind: 'award', label: `Award ${i}`});
+    for (let p = 0; p < 100; p++) {
+      nodes.push({id: `p${p}`, kind: 'person', label: `Person ${p}`});
+      edges.push({id: `w${p}`, kind: 'worksAt', source: `p${p}`, target: `i${next() % 10}`});
+      if (next() % 8 === 0) edges.push({id: `x${p}`, kind: 'award', source: `p${p}`, target: `a${next() % 2}`});
+      for (let k = 0; k < 2; k++) { const q = next() % 100; if (q !== p) edges.push({id: `k${p}_${k}`, kind: 'knows', source: `p${p}`, target: `p${q}`}); }
+    }
+    const big = {nodes, edges};
+    const byWork = {grouping: [{by: {relation: 'worksAt', container: 'target'}}], render: {strategy: 'layered', as: 'containers'}};
+    const from = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'lens', graph: big, lens: {...byWork, filter: {nodeKinds: ['award']}}}), maxBuffer: 1 << 30}).toString());
+    if (!from.ok) { console.error(`lens big: ${from.error}`); process.exit(1); }
+    const to = {...byWork, filter: {edgeKinds: ['knows']}};
+    const ask = carry => ({op: 'lens', graph: big, lens: to, snapshot: from.snapshot, revision: from.revision, layoutVersion: from.layoutVersion, start: {carry}});
+    requests.push(['lens switch order path with carry', ask({tolerance: 0})],
+      ['lens switch order path with carry required refused', ask('required')]);
+  }
+
 }
 // #605: a stateless import holds no graph, so a form is refused (the value is checked first).
 requests.push(['import graphForm compact refused', {op: 'import', graph: graph('benchmarks/datasets/cloud-architecture.json'), limit: 10, graphForm: 'compact'}],
@@ -682,6 +706,28 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
     ['toggle set expanded', {...toggleOf(first.snapshot, 'p0'), nodeId: undefined, containers: ['p0', 'p3'], to: 'expanded'}],
     ['toggle set with carry', {...toggleOf(first.snapshot, 'p0'), nodeId: undefined, containers: {depth: 0}, to: 'expanded', start: {carry: true}}],
     ['toggle set all collapsed', {...toggleOf(opened.snapshot, 'p0'), nodeId: undefined, containers: 'all', to: 'collapsed'}]);
+}
+// #723: an organic `import` that continues from earlier places (`start`): a snapshot with its expected revision, places by id
+// (one of a node the graph does not have), and a stale start.
+{
+  const ring = (n, extra) => {
+    const nodes = Array.from({length: n}, (_, i) => ({id: `n${i}`, kind: 'node', label: `n${i}`}));
+    const edges = Array.from({length: n}, (_, i) => ({id: `r${i}`, kind: 'ring', source: `n${i}`, target: `n${(i + 1) % n}`}));
+    for (let i = 0; i < n; i++) edges.push({id: `c${i}`, kind: 'chord', source: `n${i}`, target: `n${(i * 7 + 3) % n}`});
+    for (let k = 0; k < extra; k++) { nodes.push({id: `a${k}`, kind: 'award', label: `a${k}`}); edges.push({id: `w${k}`, kind: 'won', source: `n${(k * 5 + 2) % n}`, target: `a${k}`}, {id: `v${k}`, kind: 'won', source: `n${(k * 11 + 1) % n}`, target: `a${k}`}); }
+    return {defaultStrategy: 'organic', nodes, edges: edges.filter(e => e.source !== e.target)};
+  };
+  const earlier = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: ring(30, 0), limit: 30, scene: false}), maxBuffer: 1 << 30}).toString());
+  if (!earlier.ok) { console.error(`organic start import: ${earlier.error}`); process.exit(1); }
+  const larger = ring(30, 4);
+  const from = start => ({op: 'import', graph: larger, limit: larger.nodes.length, scene: false, start});
+  const centres = Object.fromEntries(Object.entries(earlier.snapshot.boxes).map(([id, b]) => [id, {x: b.x + b.width / 2, y: b.y + b.height / 2}]));
+  requests.push(['organic start by snapshot', from({carry: true, snapshot: earlier.snapshot, expectedRevision: earlier.snapshot.revision})],
+    ['organic start by places with an unknown id', from({nodes: {...centres, ghost: {x: 1, y: 1}}})],
+    ['organic start stale', from({carry: true, snapshot: earlier.snapshot, expectedRevision: earlier.snapshot.revision + 1})],
+    ['organic start carry without places refused', from({carry: true})],
+    ['organic start coordinates beyond the cap refused', from({nodes: {n1: {x: 1e308, y: 0}}})],
+    ['organic start without an organic area refused', {...from({nodes: {n1: {x: 0, y: 0}}}), graph: {...larger, defaultStrategy: undefined}}]);
 }
 // #916: `start.carry` of a toggle and a reveal in a view with bus lines (a backbone and zones with a bus line of their own, a
 // cycle between units): the drawing is continued around the bus lines, and a pin is named as what blocks it.
@@ -1122,6 +1168,8 @@ if (node) {
   };
   const script = [
     {op: 'import', graph: mixed, limit: 200},
+    // #723: `start` on an import is not built for sessions: refused by name, the session unchanged.
+    refusal({op: 'import', graph: mixed, limit: 200, start: {nodes: {}}}),
     {op: 'direction', direction: 'lr'},
     {op: 'toggle', nodeId: mixed.nodes.find(n => mixed.nodes.some(m => m.parentId === n.id)).id},
     {op: 'scene'},
@@ -2269,10 +2317,14 @@ let compactDeltaDiffer = 0;
     changeNodes: [{id: ids[2], label: 'renamed'}]}};
   const patchB = {op: 'patch', layout: 'defer', patch: {removeNodes: [ids[3]], removeEdges: [base.edges[1].id],
     changeEdges: [{id: base.edges[2].id, kind: base.edges[0].kind}]}};
+  // #1013: a move (every node with a parent in this graph lies below `ids[3]`, which `patchB` removes, so a top-level node moves under
+  // another one), and the id removed by `patchB` added again.
+  const patchC = {op: 'patch', layout: 'defer', patch: {changeNodes: [{id: ids[1], parentId: ids[0]}]}};
+  const patchD = {op: 'patch', layout: 'defer', patch: {nodes: [{id: ids[3], kind: base.nodes[0].kind, label: 'again', parentId: null}]}};
   const reads = [{op: 'exportRows', limit: 1000}, {op: 'query', query: 'MATCH (n) RETURN n.id, n.label ORDER BY n.id'}, {op: 'find', query: 'added'}, {op: 'export'}];
   const settled = [{op: 'query', query: 'MATCH (n) RETURN n.id, n.label ORDER BY n.id'}, {op: 'find', query: 'added'}];
-  const compactScript = [open('compact'), patchA, ...reads, patchB, ...reads, {op: 'fold'}, ...settled, {op: 'fold'}];
-  const flatScript = [open('flat'), patchA, ...reads, patchB, ...reads, ...settled];
+  const compactScript = [open('compact'), patchA, ...reads, patchB, ...reads, patchC, patchD, ...reads, {op: 'fold'}, ...settled, {op: 'fold'}];
+  const flatScript = [open('flat'), patchA, ...reads, patchB, ...reads, patchC, patchD, ...reads, ...settled];
   const handle = wasmText.open();
   const wasmAnswers = compactScript.map(r => wasmText.session(handle, JSON.stringify(r)));
   wasmText.close(handle);
@@ -2288,7 +2340,7 @@ let compactDeltaDiffer = 0;
   const flat = wasmText.open();
   const flatAnswers = flatScript.map(r => wasmText.session(flat, JSON.stringify(r)));
   wasmText.close(flat);
-  const folded = 1 + 1 + reads.length + 1 + reads.length;
+  const folded = 1 + 1 + reads.length + 1 + reads.length + 2 + reads.length;
   compactScript.forEach((r, i) => {
     if (i < folded && wasmAnswers[i] !== flatAnswers[i]) { compactDeltaDiffer++; console.error(`compact delta: ${r.op} #${i} on the compact session differs from the flat one`); }
     if (i > folded && i < folded + 1 + settled.length && wasmAnswers[i] !== flatAnswers[i - 1]) { compactDeltaDiffer++; console.error(`compact delta: ${r.op} #${i} after the fold differs from the flat one`); }

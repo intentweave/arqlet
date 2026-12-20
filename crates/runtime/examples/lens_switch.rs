@@ -2,6 +2,7 @@
 //! `start: {carry: true}`, against a fresh request of the same lens, on a seeded synthetic graph.
 //!
 //!     cargo run --release -p arqlet-runtime --example lens_switch -- [persons] [institutions] [seed]
+//!     REQ=fresh|plain|carry|none ONLY=<case> /usr/bin/time -l lens_switch ...   (instruction counts, see `REQ` below)
 //!
 //! Prints a markdown table (median of 5 runs of each request, milliseconds) and, per switch, how many boxes both drawings have and
 //! how many of them the switch kept (tolerance 1 px) against how many a fresh layout leaves where they were.
@@ -83,6 +84,17 @@ fn timed_triple(
     ([median(a), median(b), median(c)], last_bare, last_carry)
 }
 
+/// Line-node hits, shared line pairs, crossings and bends of an answer's snapshot (the published metric).
+fn quality(answer: &Value) -> String {
+    let snapshot: arqlet_model::Snapshot =
+        serde_json::from_value(answer["snapshot"].clone()).unwrap();
+    let m = arqlet_layout::published_metrics(&snapshot).unwrap();
+    format!(
+        "{} / {} / {} / {}",
+        m.line_node_hits, m.shared_line_pairs, m.crossings, m.bends
+    )
+}
+
 fn main() {
     let args: Vec<u64> = std::env::args()
         .skip(1)
@@ -104,6 +116,19 @@ fn main() {
                 "containers",
             ),
             lens(json!([by_work]), json!({}), "containers"),
+        ),
+        (
+            "containers: add the awards and drop the knows edges (filter)",
+            lens(
+                json!([by_work]),
+                json!({"nodeKinds": ["award"]}),
+                "containers",
+            ),
+            lens(
+                json!([by_work]),
+                json!({"edgeKinds": ["knows"]}),
+                "containers",
+            ),
         ),
         (
             "containers: drop the knows edges (filter)",
@@ -170,8 +195,8 @@ fn main() {
             lens(json!([{"by": "kind"}]), json!({}), "lanes"),
         ),
     ];
-    println!("| switch | boxes before | fresh ms | fresh with the snapshot ms | carry ms | shared | kept with carry | kept by a fresh layout | carried by | new containers | containers left |");
-    println!("|---|---|---|---|---|---|---|---|---|---|---|");
+    println!("| switch | boxes before | fresh ms | fresh with the snapshot ms | carry ms | shared | kept with carry | in rank and order | kept by a fresh layout | carried by | hits / shared / crossings / bends: fresh | same: carried | new containers | containers left |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     // `ONLY=text` keeps the cases whose name contains the text (the large views take long).
     let only = std::env::var("ONLY").unwrap_or_default();
     for (name, from, to) in cases {
@@ -185,6 +210,20 @@ fn main() {
             "start": {"carry": {"tolerance": 0.0}}});
         let mut plain_request = request.clone();
         plain_request.as_object_mut().unwrap().remove("start");
+        // `REQ=fresh|plain|carry`: only that request, five times, after the first layout, for a count of instructions
+        // (`/usr/bin/time -l`) that a loaded machine does not disturb; the count of `REQ=none` (the first layout alone) is taken off.
+        if let Ok(which) = std::env::var("REQ") {
+            for _ in 0..5 {
+                let a = match which.as_str() {
+                    "fresh" => call(json!({"op": "lens", "graph": graph, "lens": to})),
+                    "plain" => call(plain_request.clone()),
+                    "carry" => call(request.clone()),
+                    _ => first.clone(),
+                };
+                assert_eq!(a["ok"], json!(true), "{a}");
+            }
+            continue;
+        }
         let ([fresh_ms, plain_ms, carry_ms], fresh, carried) = timed_triple(
             || call(json!({"op": "lens", "graph": graph, "lens": to})),
             || call(plain_request.clone()),
@@ -220,10 +259,13 @@ fn main() {
             .count();
         let carried_kept = carried["kept"].as_array().unwrap().len();
         println!(
-            "| {name} | {} | {fresh_ms:.1} | {plain_ms:.1} | {carry_ms:.1} | {} | {carried_kept} | {fresh_kept} | {} | {} | {} |",
+            "| {name} | {} | {fresh_ms:.1} | {plain_ms:.1} | {carry_ms:.1} | {} | {carried_kept} | {} | {fresh_kept} | {} | {} | {} | {} | {} |",
             was.len(),
             shared.len(),
-            format!("{} {}", carried["carriedBy"].as_str().unwrap_or("-"), carried["appendDeclined"].as_str().unwrap_or("")),
+            carried["keptInOrder"],
+            format!("{} {}", carried["carriedBy"].as_str().unwrap_or("-"), carried["appendDeclined"].as_str().unwrap_or("").chars().take(60).collect::<String>()),
+            quality(&fresh),
+            quality(&carried),
             carried["containers"]["added"].as_array().map_or(0, Vec::len),
             carried["containers"]["removed"].as_array().map_or(0, Vec::len)
         );

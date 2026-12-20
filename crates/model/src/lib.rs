@@ -3606,6 +3606,11 @@ pub struct LayoutOptions {
     /// decides between them. Omitted when off, so the default output does not change.
     #[serde(default, skip_serializing_if = "is_false")]
     pub component_packing: bool,
+    /// Provisional (#1021): in single pass, the side nodes of a container of another axis keep, when they move into their leaf's
+    /// rank, the order the plan gave them by the places of their peers outside (not the order of the edge ids), so a fan-in
+    /// at a node inside the container does not cross at that node. Omitted when off, so the default output does not change.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub border_order_by_peers: bool,
     /// Experimental: the weakly connected components of a container's children (a lone child is one) keep their own
     /// arrangement and are packed as boxes in rows towards an aspect ratio (`aspect`, width over height, default 1),
     /// largest first, instead of all sharing the ranks of one long drawing. Orders the components in blocks as
@@ -4634,6 +4639,7 @@ impl Default for LayoutOptions {
             routing_clearance: 0.,
             strict_clearance: false,
             component_packing: false,
+            border_order_by_peers: false,
             pack_components: None,
             lens_scene: None,
             shared_border_ranks: true,

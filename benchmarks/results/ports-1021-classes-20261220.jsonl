@@ -1,0 +1,16 @@
+{"dataset":"activity-order","options":{},"crossings":69,"sharedEndpointCrossings":23,"sharedPairs":22,"counts":{"same-side":13,"away":9},"bends":79,"lineNodeHits":0}
+{"dataset":"network-vlan","options":{},"crossings":23,"sharedEndpointCrossings":20,"sharedPairs":20,"counts":{"same-side":16,"away":4},"bends":106,"lineNodeHits":0}
+{"dataset":"deployment-cluster","options":{},"crossings":95,"sharedEndpointCrossings":14,"sharedPairs":13,"counts":{"away":12,"same-side":1},"bends":227,"lineNodeHits":0}
+{"dataset":"org-chart","options":{},"crossings":37,"sharedEndpointCrossings":11,"sharedPairs":6,"counts":{"away":5,"same-side":1},"bends":335,"lineNodeHits":0}
+{"dataset":"cloud-architecture","options":{},"crossings":22,"sharedEndpointCrossings":9,"sharedPairs":9,"counts":{"away":9},"bends":108,"lineNodeHits":0}
+{"dataset":"arqlet-pipeline","options":{},"crossings":22,"sharedEndpointCrossings":3,"sharedPairs":3,"counts":{"same-side":2,"away":1},"bends":78,"lineNodeHits":0}
+{"dataset":"uml-class","options":{},"crossings":3,"sharedEndpointCrossings":3,"sharedPairs":3,"counts":{"same-side":3},"bends":49,"lineNodeHits":0}
+{"dataset":"bpmn-pools","options":{},"crossings":10,"sharedEndpointCrossings":2,"sharedPairs":2,"counts":{"away":2},"bends":59,"lineNodeHits":0}
+{"dataset":"fixed-ports","options":{},"crossings":0,"sharedEndpointCrossings":1,"sharedPairs":1,"counts":{"same-side":1},"bends":12,"lineNodeHits":0}
+{"dataset":"petri-net","options":{},"crossings":32,"sharedEndpointCrossings":0,"sharedPairs":0,"counts":{},"bends":84,"lineNodeHits":0}
+{"dataset":"layerweave-code","options":{},"crossings":81,"sharedEndpointCrossings":13,"sharedPairs":7,"counts":{"away":6,"same-side":1},"bends":672,"lineNodeHits":0}
+{"dataset":"state-tcp","options":{},"crossings":0,"sharedEndpointCrossings":0,"sharedPairs":0,"counts":{},"bends":26,"lineNodeHits":0}
+{"dataset":"er-diagram","options":{},"crossings":0,"sharedEndpointCrossings":0,"sharedPairs":0,"counts":{},"bends":23,"lineNodeHits":0}
+{"dataset":"can-bus","options":{},"crossings":0,"sharedEndpointCrossings":0,"sharedPairs":0,"counts":{},"bends":32,"lineNodeHits":0}
+{"dataset":"self-loops","options":{},"crossings":0,"sharedEndpointCrossings":0,"sharedPairs":0,"counts":{},"bends":30,"lineNodeHits":0}
+{"dataset":"state-order","options":{},"crossings":0,"sharedEndpointCrossings":0,"sharedPairs":0,"counts":{},"bends":19,"lineNodeHits":0}

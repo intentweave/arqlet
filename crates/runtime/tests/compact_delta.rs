@@ -823,7 +823,7 @@ fn a_small_write_by_key_answers_as_a_flat_session() {
         defer(json!({"nodes": [{"id": "z", "kind": "fn", "label": "z", "parentId": "nowhere"}]})),
         defer(json!({"nodes": [{"id": "k1", "kind": "fn", "label": "again"}]})),
         defer(json!({"removeEdges": ["e1", "e1"]})),
-        // shapes the path leaves to the plain graph: a move, a removal of a node, new ends
+        // a move and a removal of a node are by key too; new ends are left to the plain graph
         defer(json!({"changeNodes": [{"id": "k1/in", "parentId": p(1, 1)}]})),
         defer(json!({"removeNodes": ["k1/in"]})),
         defer(json!({"changeEdges": [{"id": "e6", "target": p(2, 2)}]})),
@@ -834,7 +834,7 @@ fn a_small_write_by_key_answers_as_a_flat_session() {
         // a patch that lays out now
         json!({"op": "patch", "patch": {"nodes": [{"id": "k3", "kind": "fn", "label": "k3", "parentId": "k2"}]}}),
     ];
-    let clean = [0u64, 1, 2, 3, 10];
+    let clean = [0u64, 1, 2, 3, 7, 8, 10];
     let mut revision = 0;
     for (i, patch) in patches.into_iter().enumerate() {
         let mut request = patch;
@@ -977,8 +977,13 @@ fn shape_rules_are_the_flat_sessions() {
         );
         // and the layout of what was written (a flat session checks the shapes there too)
         let laid = same(&mut flat, &mut compact, json!({"op": "export"}));
-        // the setup of a case is a write the path does not take either (a polygon), and the last patch is by key only if marked
-        assert_eq!(compact.compact_fast_writes(), u64::from(fast), "case {i}");
+        // the removal of the leaves is by key, the setup of a case is a write the path does not take (a triangle), and the last patch
+        // is by key only if marked
+        assert_eq!(
+            compact.compact_fast_writes(),
+            1 + u64::from(fast),
+            "case {i}"
+        );
     }
 }
 
@@ -1034,7 +1039,7 @@ fn weight_null_and_one_by_key() {
 }
 
 #[test]
-fn an_edge_removed_and_added_again_takes_the_plain_path() {
+fn an_edge_removed_and_added_again_is_by_key() {
     let g = graph(4, 20);
     let p = |t: usize, i: usize| format!("repo::module:pkg{t}/member{i}");
     let edge = |id: &str| json!({"id": id, "kind": "calls", "source": p(1, 1), "target": p(2, 1)});
@@ -1048,7 +1053,7 @@ fn an_edge_removed_and_added_again_takes_the_plain_path() {
             (json!({"edges": [edge("r1")]}), true),
             // a base edge removed, then added again
             (json!({"removeEdges": ["e3"]}), true),
-            (json!({"edges": [edge("e3")]}), false),
+            (json!({"edges": [edge("e3")]}), true),
             // two edges with one id in one patch
             (json!({"edges": [edge("d1"), edge("d1")]}), false),
             // and by key again
@@ -1174,4 +1179,381 @@ fn a_fold_after_by_key_writes_and_then_another_by_key_write() {
         "the index is made again for the new base"
     );
     assert_eq!(rows(&mut flat), rows(&mut compact));
+}
+
+// ---- #1013: the remaining shapes by key ----
+
+/// The id of node `i` of tree `t` of `graph(trees, per)`.
+fn nid(g: &Value, per: usize, t: usize, i: usize) -> String {
+    g["nodes"][t * per + i]["id"].as_str().unwrap().to_owned()
+}
+
+/// Step 1: `removeNodes` (with the subtree and the edges at it) by key, on base nodes, added nodes and nodes a slow write changed.
+#[test]
+fn removals_by_key_answer_as_a_flat_session() {
+    let g = graph(4, 20);
+    let n = |t, i| nid(&g, 20, t, i);
+    twin(
+        &g,
+        60,
+        vec![
+            // a leaf with edges at it, outside and inside the view
+            (json!({"removeNodes": [n(0, 19)]}), true),
+            (json!({"removeNodes": [n(3, 19)]}), true),
+            // a subtree (node 3 holds 10, 11, 12 and what is below them), the same id twice
+            (json!({"removeNodes": [n(1, 3), n(1, 3)]}), true),
+            // the node with the self-loop and the parallel edges at it, and a named edge that is at it too
+            (
+                json!({"removeNodes": [n(0, 5)], "removeEdges": ["loop", "e50"]}),
+                true,
+            ),
+            // an added node with a child and an edge, removed with them; then nodes added again
+            (
+                json!({"nodes": [{"id": "n1", "kind": "fn", "label": "n1", "parentId": n(2, 0)},
+                                 {"id": "n1/c", "kind": "fn", "label": "c", "parentId": "n1"}],
+                       "edges": [{"id": "x1", "kind": "calls", "source": "n1/c", "target": n(2, 4)},
+                                 {"id": "x2", "kind": "calls", "source": n(2, 5), "target": "n1"}]}),
+                true,
+            ),
+            (
+                json!({"changeEdges": [{"id": "e20", "kind": "uses"}]}),
+                true,
+            ),
+            (json!({"removeNodes": ["n1"]}), true),
+            (
+                json!({"nodes": [{"id": "n3", "kind": "fn", "label": "n3", "parentId": n(2, 0)}]}),
+                true,
+            ),
+            // refused: unknown node, a new node under a removed one, an edge to a removed one, a change of a removed one
+            (json!({"removeNodes": ["nowhere"]}), false),
+            (
+                json!({"removeNodes": [n(2, 6)], "nodes": [{"id": "z", "kind": "fn", "label": "z", "parentId": n(2, 6)}]}),
+                false,
+            ),
+            (
+                json!({"removeNodes": [n(2, 6)], "edges": [{"id": "z", "kind": "calls", "source": n(2, 7), "target": n(2, 6)}]}),
+                false,
+            ),
+            (
+                json!({"removeNodes": [n(2, 6)], "changeNodes": [{"id": n(2, 6), "label": "x"}]}),
+                false,
+            ),
+            // a node that a write moved under another, then the other removed (the child goes with it)
+            (
+                json!({"changeNodes": [{"id": n(3, 8), "parentId": n(3, 2)}]}),
+                true,
+            ),
+            (json!({"removeNodes": [n(3, 2)]}), true),
+            // and the clean shapes after the removals
+            (
+                json!({"nodes": [{"id": "n4", "kind": "fn", "label": "n4"}],
+                    "edges": [{"id": "x4", "kind": "calls", "source": "n4", "target": n(1, 0)}]}),
+                true,
+            ),
+        ],
+    );
+}
+
+/// Step 2: parent moves by key.
+#[test]
+fn moves_by_key_answer_as_a_flat_session() {
+    let g = graph(4, 20);
+    let n = |t, i| nid(&g, 20, t, i);
+    twin(
+        &g,
+        60,
+        vec![
+            // a leaf to another tree, a node to the top, a subtree under a node of another tree (outside the view)
+            (
+                json!({"changeNodes": [{"id": n(0, 19), "parentId": n(1, 2)}]}),
+                true,
+            ),
+            (
+                json!({"changeNodes": [{"id": n(0, 18), "parentId": null}]}),
+                true,
+            ),
+            (
+                json!({"changeNodes": [{"id": n(1, 3), "parentId": n(3, 5)}]}),
+                true,
+            ),
+            // a move that changes nothing, and a move with a change of the same node
+            (
+                json!({"changeNodes": [{"id": n(0, 17), "parentId": n(0, 5)}]}),
+                true,
+            ),
+            (
+                json!({"changeNodes": [{"id": n(2, 7), "parentId": n(2, 1), "label": "moved"}]}),
+                true,
+            ),
+            // under a new node, and a new node moved under an old one
+            (
+                json!({"nodes": [{"id": "m1", "kind": "fn", "label": "m1"}, {"id": "m2", "kind": "fn", "label": "m2"}],
+                       "changeNodes": [{"id": n(2, 8), "parentId": "m1"}]}),
+                true,
+            ),
+            (
+                json!({"changeNodes": [{"id": "m2", "parentId": n(2, 2)}, {"id": "m1", "parentId": n(2, 3)}]}),
+                true,
+            ),
+            // refused: a cycle, a move under a descendant, two moves that make a cycle, an unknown parent, an unknown node
+            (
+                json!({"changeNodes": [{"id": n(2, 3), "parentId": "m1"}]}),
+                false,
+            ),
+            (
+                json!({"changeNodes": [{"id": n(2, 1), "parentId": n(2, 4)}]}),
+                false,
+            ),
+            (
+                json!({"changeNodes": [{"id": "m1", "parentId": "m2"}, {"id": "m2", "parentId": "m1"}]}),
+                false,
+            ),
+            (
+                json!({"changeNodes": [{"id": "m1", "parentId": "nowhere"}]}),
+                false,
+            ),
+            (
+                json!({"changeNodes": [{"id": "nowhere", "parentId": "m1"}]}),
+                false,
+            ),
+            // removals of what was moved, and of the new parent
+            (json!({"removeNodes": [n(2, 1)]}), true),
+            (json!({"removeNodes": ["m1"]}), true),
+        ],
+    );
+}
+
+/// Step 4: an id removed earlier (or by the same patch) is added again by key; a change of a base element.
+#[test]
+fn ids_reused_after_a_removal_by_key() {
+    let g = graph(4, 20);
+    let n = |t, i| nid(&g, 20, t, i);
+    let node = |id: &str| json!({"id": id, "kind": "fn", "label": "again", "parentId": n(1, 0)});
+    let edge = |id: &str| json!({"id": id, "kind": "calls", "source": n(1, 5), "target": n(2, 5)});
+    twin(
+        &g,
+        60,
+        vec![
+            // removed and added again by one patch
+            (
+                json!({"removeNodes": [n(0, 19)], "nodes": [node(&n(0, 19))]}),
+                true,
+            ),
+            // removed, then added again by a later one, with an edge the removal took
+            (json!({"removeNodes": [n(0, 18)]}), true),
+            (
+                json!({"nodes": [node(&n(0, 18))], "edges": [edge("e18")]}),
+                true,
+            ),
+            // a base edge removed and added again
+            (json!({"removeEdges": ["e3"]}), true),
+            (json!({"edges": [edge("e3")]}), true),
+            // the same again, and the changes of the new elements
+            (
+                json!({"removeEdges": ["e3"], "removeNodes": [n(0, 18)]}),
+                true,
+            ),
+            (
+                json!({"nodes": [node(&n(0, 18))], "edges": [edge("e3")]}),
+                true,
+            ),
+            (
+                json!({"changeNodes": [{"id": n(0, 18), "label": "x"}], "changeEdges": [{"id": "e3", "weight": 2}]}),
+                true,
+            ),
+            // an id that exists is still refused
+            (json!({"nodes": [node(&n(0, 18))]}), false),
+            (json!({"edges": [edge("e3")]}), false),
+        ],
+    );
+}
+
+/// Step 3: edges whose ends are new in the same patch (before or after the edges in the list), at new and old nodes, with a self-loop.
+#[test]
+fn edges_between_new_ends_by_key() {
+    let g = graph(4, 20);
+    let n = |t, i| nid(&g, 20, t, i);
+    twin(
+        &g,
+        60,
+        vec![
+            (
+                json!({"edges": [
+                    {"id": "a1", "kind": "calls", "source": "b1", "target": "b2"},
+                    {"id": "a2", "kind": "calls", "source": "b2", "target": n(1, 1)},
+                    {"id": "a3", "kind": "calls", "source": "b1", "target": "b1"},
+                    {"id": "a4", "kind": "calls", "source": n(2, 2), "target": "b2"}],
+                    "nodes": [{"id": "b1", "kind": "fn", "label": "b1"}, {"id": "b2", "kind": "fn", "label": "b2", "parentId": "b1"}]}),
+                true,
+            ),
+            // an end that is no node is refused, and one that is removed by the patch
+            (
+                json!({"edges": [{"id": "a5", "kind": "calls", "source": "b1", "target": "nowhere"}]}),
+                false,
+            ),
+            (
+                json!({"removeNodes": ["b2"], "edges": [{"id": "a6", "kind": "calls", "source": "b1", "target": "b2"}]}),
+                false,
+            ),
+        ],
+    );
+}
+
+/// A refused removal or move leaves the delta, the revision and what `memory` counts as they were.
+#[test]
+fn a_refused_removal_or_move_changes_nothing() {
+    let g = graph(4, 20);
+    let n = |t, i| nid(&g, 20, t, i);
+    let mut compact = open(&g, 60, "compact");
+    let mut flat = open(&g, 60, "flat");
+    same(
+        &mut flat,
+        &mut compact,
+        defer(
+            json!({"removeNodes": [n(0, 19)], "changeNodes": [{"id": n(1, 19), "parentId": n(2, 1)}]}),
+        ),
+    );
+    let before = memory(&mut compact);
+    for patch in [
+        json!({"removeNodes": [n(1, 3), "nowhere"]}),
+        json!({"changeNodes": [{"id": n(1, 1), "parentId": n(1, 4)}]}),
+        json!({"changeNodes": [{"id": n(1, 4), "parentId": "nowhere"}]}),
+    ] {
+        let a = same(&mut flat, &mut compact, defer(patch));
+        assert_eq!(a["ok"], false, "{a}");
+    }
+    let after = memory(&mut compact);
+    assert_eq!(before["delta"], after["delta"]);
+    assert_eq!(
+        before["parts"]["compactDelta"],
+        after["parts"]["compactDelta"]
+    );
+    assert_eq!(compact.compact_fast_writes(), 1);
+    same(
+        &mut flat,
+        &mut compact,
+        json!({"op": "export", "layout": "pending"}),
+    );
+}
+
+/// Review of #1019: a removal while change marks are armed takes the plain path (the marks need the cascade) and answers as flat.
+#[test]
+fn a_removal_while_marks_are_armed_takes_the_plain_path() {
+    let g = graph(2, 10);
+    let n = |t, i| nid(&g, 10, t, i);
+    let mut flat = open(&g, 60, "flat");
+    let mut compact = open(&g, 60, "compact");
+    let armed = json!({"op": "changesSince", "sequence": 0, "marks": true});
+    same(&mut flat, &mut compact, armed);
+    let a = same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"removeNodes": [n(1, 3)]})),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    assert_eq!(compact.compact_fast_writes(), 0);
+    let a = same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"changeNodes": [{"id": n(0, 4), "parentId": n(0, 1)}]})),
+    );
+    assert_eq!(a["ok"], true, "{a}");
+    let marks = json!({"op": "changesSince", "sequence": 0, "marks": true});
+    same(&mut flat, &mut compact, marks);
+    assert_eq!(
+        pages(&mut flat, "exportRows", json!({})),
+        pages(&mut compact, "exportRows", json!({}))
+    );
+}
+
+/// Review of #1019: ports, edge ports, buses and memberships take the plain path for a removal and a move, with flat's answers.
+#[test]
+fn removals_and_moves_with_ports_buses_and_memberships_answer_as_flat() {
+    let base = graph(2, 10);
+    let n = |t, i| nid(&base, 10, t, i);
+    let (a, b) = (n(0, 1), n(0, 2));
+    let variants: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+        (
+            "ports",
+            Box::new(|g| {
+                g["ports"] = json!([{"id": "p.out", "nodeId": g["nodes"][0]["id"].clone(), "side": "right", "offset": 0.5}]);
+                g["edgePorts"] =
+                    json!([{"edgeId": "e0", "sourcePort": "p.out", "targetPort": null}]);
+            }),
+        ),
+        (
+            "buses",
+            Box::new(|g| g["buses"] = json!([{"id": "bus1", "edges": ["e1", "e2"]}])),
+        ),
+        (
+            "memberships",
+            Box::new(
+                move |g| g["memberships"] = json!({"dimensions": [{"id": "zone", "groups": [{"id": "z1", "members": [a.clone(), b.clone()]}]}]}),
+            ),
+        ),
+    ];
+    for (name, with) in variants {
+        let mut g = base.clone();
+        with(&mut g);
+        let (_flat, compact) = twin(
+            &g,
+            60,
+            vec![
+                (json!({"removeNodes": [n(1, 9)]}), false),
+                (
+                    json!({"changeNodes": [{"id": n(0, 8), "parentId": n(0, 1)}]}),
+                    false,
+                ),
+                (json!({"removeNodes": [n(0, 3)]}), false),
+            ],
+        );
+        assert_eq!(compact.compact_fast_writes(), 0, "{name}");
+    }
+}
+
+/// Review of #1019: a node moved out of a subtree that the same patch removes.
+#[test]
+fn a_move_out_of_a_subtree_the_same_patch_removes_answers_as_flat() {
+    let g = graph(2, 10);
+    let n = |t, i| nid(&g, 10, t, i);
+    twin(
+        &g,
+        60,
+        vec![
+            // node 10 of tree 1 is a child of node 3, which goes
+            (
+                json!({"removeNodes": [n(1, 3)], "changeNodes": [{"id": n(1, 7), "parentId": n(0, 1)}]}),
+                false,
+            ),
+            // and the other way round: moved under the removed node
+            (
+                json!({"removeNodes": [n(0, 3)], "changeNodes": [{"id": n(0, 8), "parentId": n(0, 3)}]}),
+                false,
+            ),
+        ],
+    );
+}
+
+/// Review of #1019: a write the by-key path does not take, `exportRows` after it, then a removal on the same base.
+#[test]
+fn a_slow_write_then_a_removal_answers_as_flat() {
+    let g = graph(2, 10);
+    let n = |t, i| nid(&g, 10, t, i);
+    twin(
+        &g,
+        60,
+        vec![
+            // new ends of an edge: the plain path (the whole graph is inflated)
+            (
+                json!({"changeEdges": [{"id": "e3", "target": n(0, 2)}]}),
+                false,
+            ),
+            // after a plain write the session holds the whole graph: removals and moves answer as flat there too
+            (json!({"removeNodes": [n(1, 3)]}), false),
+            (
+                json!({"changeNodes": [{"id": n(0, 8), "parentId": n(0, 1)}]}),
+                false,
+            ),
+        ],
+    );
 }

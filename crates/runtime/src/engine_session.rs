@@ -1836,6 +1836,16 @@ impl EngineSession {
     }
 
     fn run_plain(&mut self, input: &str) -> String {
+        // Provisional (#723): `start` on an import is not built for sessions; refused by name, never ignored.
+        if input.contains("\"start\"") {
+            let start = crate::protocol::peek_field(input, "start");
+            let op = crate::protocol::peek_op_early(input);
+            if let Some(refusal) =
+                crate::warm_import::refuse_in_session(op.as_deref(), start.as_ref())
+            {
+                return refusal.to_string();
+            }
+        }
         // Provisional (phase timings): a request with `timings: true` is run as if it had no such field, and its answer
         // gets the timings. Not through a JSON value of the request and its copy: with a graph in it (an import, an
         // overview) they would take several times its size (#247, #263).
@@ -2740,6 +2750,11 @@ impl EngineSession {
     }
 
     fn run_value_inner(&mut self, v: &Value) -> Value {
+        if let Some(refusal) =
+            crate::warm_import::refuse_in_session(v["op"].as_str(), v.get("start"))
+        {
+            return refusal;
+        }
         if let Some(refusal) = self.pre_refusal(v["op"].as_str(), Some(v)) {
             return refusal;
         }
@@ -4038,6 +4053,12 @@ impl EngineSession {
         if patch.is_empty() || patch.omitted_only() || !self.log.can_push() {
             return None;
         }
+        // The marks of a removal (what it takes along) are found by the plain path when they were asked for.
+        if !patch.remove_nodes.is_empty()
+            && self.marks_armed.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return None;
+        }
         let snapshot = self.snapshot.as_ref()?;
         let base = snapshot.compact_whole.as_ref()?.clone();
         if !snapshot.open_edges.is_empty()
@@ -4064,7 +4085,7 @@ impl EngineSession {
             delta: &delta,
             index: &index,
         };
-        let edit = plan::plan(&view, self.pending.as_ref(), &patch)?;
+        let edit = plan::plan(&view, &patch)?;
         let edges_before = delta.live_counts().1;
         // The selection of the view after the patch (`bounded::select_added`, with the lookups of the base and the delta).
         let limit = snapshot.view_limit.unwrap_or(crate::MAX_VIEW_LIMIT);
@@ -4079,6 +4100,9 @@ impl EngineSession {
                 .map(|n| n.id.clone())
                 .collect(),
         };
+        for id in &edit.removed_ids {
+            selection.remove(id);
+        }
         let fresh: std::collections::HashMap<&str, Option<&str>> = patch
             .nodes
             .iter()
@@ -4096,29 +4120,41 @@ impl EngineSession {
                 left_out += 1;
             }
         }
+        // The nodes moved into the view's selection start the walk up as well, from their new parents.
+        for id in &edit.moved {
+            if selection.contains(id) {
+                start.push(id.as_str());
+            }
+        }
+        let parent_after = |id: &str| -> Option<String> {
+            match fresh.get(id) {
+                Some(p) => p.map(str::to_owned),
+                None => match edit.moves.get(id) {
+                    Some(p) => p.clone(),
+                    None => view.node(id).and_then(|n| n.parent_id),
+                },
+            }
+        };
         for id in start {
-            let mut at = fresh.get(id).copied().flatten().map(str::to_owned);
+            let mut at = parent_after(id);
             while let Some(parent) = at {
                 if !selection.insert(parent.clone()) {
                     break;
                 }
-                at = match fresh.get(parent.as_str()) {
-                    Some(p) => p.map(str::to_owned),
-                    None => view.node(&parent).and_then(|n| n.parent_id),
-                };
+                at = parent_after(&parent);
             }
         }
         let staged = crate::patch::Staged {
             source: std::sync::Arc::new(base.rest().shell()),
             whole: None,
             omitted: snapshot.omitted_unresolved_edges + edit.omitted_new,
-            removed: Default::default(),
+            removed: edit.removed_ids.clone(),
             structure: None,
             edges_dropped: edit.edges_dropped.clone(),
             edges_added: edit.edges.iter().map(|e| e.id.clone()).collect(),
             nodes_added: patch.nodes.iter().map(|n| n.id.clone()).collect(),
             nodes_changed: edit.nodes_changed.clone(),
-            nodes_moved: Vec::new(),
+            nodes_moved: edit.moved.clone(),
             edges_re_ended: Vec::new(),
             edges_changed: edit.edges_changed.clone(),
             edges_before,
@@ -4141,6 +4177,7 @@ impl EngineSession {
             edit.node_changes,
             edit.edge_changes,
             edit.removed_edges,
+            edit.removed_nodes,
             edit.nodes,
             edit.edges,
         );
@@ -4168,9 +4205,14 @@ impl EngineSession {
         }
         self.compact_fast += 1;
         self.structure_changed(&v["patch"]);
+        // Not asked for (`marks_armed` is off, or the write removes nothing): the cascade is what the plain path gives.
+        let cascade = crate::change_marks::Cascade::of(
+            &v["patch"],
+            Err(crate::change_marks::Unknown::NotArmed),
+        );
         if let Ok(sequence) = self
             .log
-            .push_with(json!({"patch": v["patch"].clone()}), Default::default())
+            .push_with(json!({"patch": v["patch"].clone()}), cascade)
         {
             answer["sequence"] = json!(sequence);
         }
