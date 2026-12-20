@@ -170,7 +170,7 @@ class SessionHost:
         """Provisional (#396): one request on sources, views or the view cache: (status, body). Handles are mapped to keys;
         the lease time is the backend's clock."""
         op = body.get("op")
-        if op not in VIEW_OPERATIONS:
+        if not isinstance(op, str) or op not in VIEW_OPERATIONS:
             return 400, {"ok": False, "error": "Unsupported operation"}
         message = {k: v for k, v in body.items() if k not in ("source", "view", "now")}
         refused = self._refuse(op, body)
@@ -229,7 +229,7 @@ class SessionHost:
         """Why a request on sources, views or the cache is not passed on (None: it is). The engine refuses what a source or
         a view does not take; this is the backend's own allowlist, the one of /api/session."""
         def inner(request, allowed):
-            if not isinstance(request, dict) or request.get("op") not in allowed:
+            if not isinstance(request, dict) or not isinstance(request.get("op"), str) or request.get("op") not in allowed:
                 return "Unsupported operation"
         if op == "sourceRun":
             return inner(body.get("request"), {"patch", "payload", "change", "diff"})
@@ -319,7 +319,7 @@ class SessionHost:
                     del self.keys[session]
                     return 200, {"ok": True}, b""
                 request = body.get("request")
-                if not isinstance(request, dict) or request.get("op") not in OPERATIONS | SESSION_OPERATIONS:
+                if not isinstance(request, dict) or not isinstance(request.get("op"), str) or request.get("op") not in OPERATIONS | SESSION_OPERATIONS:
                     return 400, {"ok": False, "error": "Unsupported operation"}, b""
                 answer, out = self._ask_framed({"session": native, "request": request}, data)
                 if answer.get("error") == "Unknown session":
@@ -405,7 +405,7 @@ class StoreSidecar:
     def handle(self, body):
         if not self.available():
             return 404, {"ok": False, "error": "No store"}
-        if body.get("op") not in self.OPERATIONS:
+        if not isinstance(body.get("op"), str) or body.get("op") not in self.OPERATIONS:
             return 400, {"ok": False, "error": "Unsupported store operation"}
         try:
             answer = self.ask(body)
@@ -558,7 +558,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if not isinstance(request, dict):
                     return self.reply(400, {"ok": False, "error": "Invalid request"})
                 return self.reply(*SESSIONS.handle(request))
-            if not isinstance(request, dict) or request.get("op") not in OPERATIONS:
+            if not isinstance(request, dict) or not isinstance(request.get("op"), str) or request.get("op") not in OPERATIONS:
                 return self.reply(400, {"ok": False, "error": "Unsupported operation"})
         except (ValueError, TimeoutError):
             return self.reply(400, {"ok": False, "error": "Invalid request"})
