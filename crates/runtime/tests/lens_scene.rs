@@ -376,3 +376,200 @@ fn without_as_scene_pack_and_organic_stay_the_overview() {
         assert_eq!(answer["render"]["form"], json!("pack"));
     }
 }
+
+fn snapshot_of(answer: &Value) -> Value {
+    answer["snapshot"].clone()
+}
+
+#[test]
+fn a_scene_snapshot_carries_an_explicit_marker_and_the_answer_reports_the_forced_options() {
+    for strategy in SCENE {
+        let answer = open("byInstitution", scene_render(strategy));
+        // The marker is serialized on the snapshot's options; the answer's `render` names what was forced.
+        assert_eq!(answer["snapshot"]["options"]["lensScene"], json!(strategy));
+        if strategy == "organic" {
+            assert_eq!(answer["render"]["method"], json!("constructive"));
+            assert_eq!(answer["render"]["defaultStrategy"], json!("organic"));
+        } else {
+            assert_eq!(answer["render"]["packComponents"], json!({}));
+        }
+    }
+    // Defaults stay byte for byte: no marker on a layered snapshot, nor on an overview answer.
+    let layered = open(
+        "byInstitution",
+        json!({"strategy": "layered", "as": "containers"}),
+    );
+    assert!(layered["snapshot"]["options"].get("lensScene").is_none());
+    assert!(layered["render"].get("packComponents").is_none());
+}
+
+#[test]
+fn start_carry_from_a_stateless_scene_snapshot_is_refused_and_never_relabels_it_layered() {
+    for strategy in SCENE {
+        let opened = open("byInstitution", scene_render(strategy));
+        let lens = expected("byInstitution")["lens"].clone();
+        for render in [
+            json!({"strategy": "layered", "as": "containers"}),
+            scene_render(strategy),
+        ] {
+            let mut next = lens.clone();
+            next["render"] = render;
+            let e = refusal(json!({"op": "lens", "graph": people(), "lens": next,
+                "snapshot": snapshot_of(&opened), "start": {"carry": true}}));
+            assert!(e.contains("start.carry") && e.contains(strategy), "{e}");
+        }
+        // Without carry the switch is a fresh drawing of the requested lens.
+        let mut next = lens.clone();
+        next["render"] = json!({"strategy": "layered", "as": "containers"});
+        let fresh = call(json!({"op": "lens", "graph": people(), "lens": next,
+            "snapshot": snapshot_of(&opened)}));
+        assert_eq!(fresh["ok"], json!(true), "{fresh}");
+        assert!(fresh["snapshot"]["options"].get("lensScene").is_none());
+    }
+}
+
+#[test]
+fn the_generic_operations_on_a_scene_snapshot_keep_it_a_scene_or_are_refused() {
+    for strategy in SCENE {
+        let opened = open("byInstitution", scene_render(strategy));
+        let snapshot = snapshot_of(&opened);
+        // A generic toggle and configure re-lay the drawing out with the snapshot's own options and graph, which hold the
+        // strategy that was forced: the result is still that scene, with the marker, and has no geometry issue.
+        for request in [
+            json!({"op": "toggle", "snapshot": snapshot.clone(), "nodeId": "i1", "expectedRevision": snapshot["revision"], "expectedLayoutVersion": snapshot["layoutVersion"]}),
+            json!({"op": "configure", "snapshot": snapshot.clone(), "options": {"nodeSpacing": 30}, "expectedRevision": snapshot["revision"], "expectedLayoutVersion": snapshot["layoutVersion"]}),
+            json!({"op": "refine", "snapshot": snapshot.clone(), "expectedRevision": snapshot["revision"], "expectedLayoutVersion": snapshot["layoutVersion"]}),
+            json!({"op": "settle", "snapshot": snapshot.clone(), "expectedRevision": snapshot["revision"], "expectedLayoutVersion": snapshot["layoutVersion"]}),
+            json!({"op": "pin", "snapshot": snapshot.clone(), "nodeId": "p1", "expectedRevision": snapshot["revision"], "expectedLayoutVersion": snapshot["layoutVersion"]}),
+            json!({"op": "routing", "snapshot": snapshot.clone(), "routing": "orthogonal", "expectedRevision": snapshot["revision"], "expectedLayoutVersion": snapshot["layoutVersion"]}),
+        ] {
+            let answer = call(request.clone());
+            if answer["ok"] == json!(true) {
+                let after = answer.get("snapshot").unwrap_or(&answer);
+                assert_eq!(after["options"]["lensScene"], json!(strategy), "{request}");
+                if strategy == "organic" {
+                    assert_eq!(after["graph"]["defaultStrategy"], json!("organic"));
+                } else {
+                    assert!(after["options"]["packComponents"].is_object());
+                }
+                assert_eq!(after["geometryIssues"].as_array().map_or(0, Vec::len), 0);
+            } else {
+                assert!(
+                    answer["error"].as_str().unwrap().contains("scene"),
+                    "{answer}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn every_edge_keeps_its_logical_direction_with_loops_parallel_and_opposite_edges() {
+    // Direction checked on its own: each directed pair of the oracle (with its count) is a route in that direction, and a route
+    // of one edge runs from the edge's source box to its target box, never reversed.
+    for strategy in SCENE {
+        let answer = open("byInstitutionAll", scene_render(strategy));
+        let want = expected("byInstitutionAll");
+        let mut drawn: BTreeMap<(String, String), u64> = BTreeMap::new();
+        for r in answer["scene"]["routes"].as_array().unwrap() {
+            let (s, t) = (
+                r["source"].as_str().unwrap().to_string(),
+                r["target"].as_str().unwrap().to_string(),
+            );
+            *drawn.entry((s.clone(), t.clone())).or_default() += r["weight"].as_u64().unwrap_or(1);
+            if let Some(back) = r["backWeight"].as_u64().filter(|b| *b > 0) {
+                *drawn.entry((t, s)).or_default() += back;
+            }
+        }
+        let oracle: BTreeMap<(String, String), u64> = want["open"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    (
+                        e["source"].as_str().unwrap().into(),
+                        e["target"].as_str().unwrap().into(),
+                    ),
+                    e["weight"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(drawn, oracle, "{strategy}: directed pairs and counts");
+        // The loops p3 -> p3 and p4 -> p4, the parallel p1 -> p2 (two edges) and its opposite p2 -> p1 are all there.
+        for pair in [("p3", "p3"), ("p4", "p4"), ("p1", "p2"), ("p2", "p1")] {
+            assert!(
+                drawn.contains_key(&(pair.0.into(), pair.1.into())),
+                "{strategy}: {pair:?}"
+            );
+        }
+        assert_eq!(drawn[&("p1".into(), "p2".into())], 2);
+        // A route that stands for one edge carries that edge's id and ends at that edge's own ends.
+        let graph = people();
+        // (an edge without a target is unresolved and drawn by no rendering)
+        let edges: BTreeMap<&str, (&str, &str)> = graph["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| {
+                Some((
+                    e["id"].as_str()?,
+                    (e["source"].as_str()?, e["target"].as_str()?),
+                ))
+            })
+            .collect();
+        for r in answer["scene"]["routes"].as_array().unwrap() {
+            if let Some(&(s, t)) = edges.get(r["id"].as_str().unwrap()) {
+                if r["weight"].as_u64().unwrap_or(1) == 1 && r["backWeight"].is_null() {
+                    assert_eq!(
+                        (r["source"].as_str().unwrap(), r["target"].as_str().unwrap()),
+                        (s, t),
+                        "{}",
+                        r["id"]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refusal_leaves_the_stored_session_view_as_it_was() {
+    for strategy in SCENE {
+        let mut session = EngineSession::new();
+        let first = run(
+            &mut session,
+            json!({"op": "import", "graph": people(), "limit": 100, "layout": "defer"}),
+        );
+        assert_eq!(first["ok"], json!(true), "{first}");
+        let mut lens = expected("byInstitution")["lens"].clone();
+        lens["render"] = scene_render(strategy);
+        let opened = run(&mut session, json!({"op": "lens", "lens": lens.clone()}));
+        assert_eq!(opened["ok"], json!(true), "{opened}");
+        let memory = run(&mut session, json!({"op": "memory"}));
+        let refusals = [
+            json!({"op": "lens", "toggle": "i1"}),
+            json!({"op": "lens", "containers": "all", "to": "collapsed"}),
+            json!({"op": "lens", "start": {"carry": "required"}, "lens": {
+                "grouping": lens["grouping"].clone(), "filter": lens["filter"].clone(),
+                "render": {"strategy": "layered", "as": "containers"}}}),
+            json!({"op": "lens", "lens": {"grouping": lens["grouping"].clone(),
+                "render": {"strategy": "layered", "as": "scene"}}}),
+        ];
+        for request in refusals {
+            let e = run(&mut session, request.clone());
+            assert_eq!(e["ok"], json!(false), "{request}: {e}");
+            // The view, its versions and its drawing are as they were.
+            let again = run(&mut session, json!({"op": "lens", "lens": lens.clone()}));
+            assert_eq!(again["ok"], json!(true), "{again}");
+            assert_eq!(again["scene"], opened["scene"], "{request}");
+            assert_eq!(again["lensVersion"], opened["lensVersion"], "{request}");
+            assert_eq!(again["layoutVersion"], opened["layoutVersion"], "{request}");
+            assert_eq!(again["render"], opened["render"], "{request}");
+        }
+        assert_eq!(
+            run(&mut session, json!({"op": "memory"}))["parts"]["lensViews"],
+            memory["parts"]["lensViews"]
+        );
+    }
+}

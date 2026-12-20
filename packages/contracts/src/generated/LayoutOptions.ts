@@ -146,6 +146,12 @@ componentPacking?: boolean,
  */
 packComponents?: PackComponents,
 /**
+ * Provisional marker (#726): the snapshot is a lens drawn as a scene by the strategy it names (`organic` or `pack`,
+ * `render.as: "scene"`), not as a layered pipeline. Set by the lens operation only. Omitted when unset, so the default
+ * output does not change.
+ */
+lensScene?: string,
+/**
  * In a container across its parent's flow, the border nodes of edges that cross it share the first or last rank with
  * the side nodes of edges that enter or leave on its sides, when that rank holds only side nodes, instead of opening a
  * rank of their own (which left a rank of one long-edge dummy before the first child). On by default since 0.6.0;

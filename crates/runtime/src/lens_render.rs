@@ -1215,6 +1215,8 @@ fn lay_out_with(resolved: &Resolved, pins: Option<Map<String, Value>>) -> Result
 /// `benchmarks/results/lens-scene-726-20261219.md`. Pack: the layered areas pack their connected components in rank space
 /// (`packComponents`, the engine's component packing), so the groups and the members of a group stand close, not in one long row.
 fn scene_setup(graph: &mut Graph, options: &mut Value, strategy: Strategy) {
+    // The explicit marker of a scene snapshot: later requests over the snapshot read it, not the forced options.
+    options["lensScene"] = json!(strategy.name());
     match strategy {
         Strategy::Organic => {
             graph.default_strategy =
@@ -2164,6 +2166,9 @@ fn scene_render(strategy: Strategy) -> Value {
     let mut render = json!({"strategy": strategy.name(), "as": "scene", "form": "scene"});
     if strategy == Strategy::Organic {
         render["method"] = json!("constructive");
+        render["defaultStrategy"] = json!("organic");
+    } else {
+        render["packComponents"] = json!({});
     }
     render
 }
@@ -2186,15 +2191,12 @@ fn refuse_on_scene(strategy: &str, operation: &str) -> String {
     )
 }
 
-/// Whether a lens snapshot is a scene of the organic or pack strategy, by the options `scene_setup` sets; the name of the strategy.
-fn scene_strategy_of(snapshot: &Snapshot) -> Option<&'static str> {
-    let organic = snapshot.options.organic_method != arqlet_model::OrganicMethod::None
-        && snapshot.whole_graph().default_strategy
-            == arqlet_model::StrategyConstraint::Fixed(arqlet_model::LayoutStrategy::Organic);
-    if organic {
-        Some("organic")
-    } else {
-        snapshot.options.pack_components.is_some().then_some("pack")
+/// The strategy of a lens snapshot drawn as a scene (`render.as: "scene"`), by the marker `scene_setup` sets in its options.
+fn scene_strategy_of(snapshot: &Snapshot) -> Option<Strategy> {
+    match snapshot.options.lens_scene.as_deref() {
+        Some("organic") => Some(Strategy::Organic),
+        Some(_) => Some(Strategy::Pack),
+        None => None,
     }
 }
 
@@ -2302,14 +2304,13 @@ pub(crate) fn lens_response(v: &Value) -> Value {
                 );
             }
             let (carry, tolerance) = carry_of(v)?;
-            if let (Some(_), Some(strategy)) = (asked.as_ref(), scene_strategy_of(&snapshot)) {
-                return Err(refuse_on_scene(strategy, "toggle"));
-            }
+            // A snapshot of a scene lens is a scene view: its toggles are refused and a switch from it cannot carry places.
+            let scene = scene_strategy_of(&snapshot);
             let view = LensView {
                 overview: None,
-                strategy: Strategy::Layered,
+                strategy: scene.unwrap_or(Strategy::Layered),
                 group_buses: is_group_buses(&snapshot),
-                scene: false,
+                scene: scene.is_some(),
                 lens_version: 1,
                 source_revision: snapshot.revision,
                 members: None,
@@ -2319,6 +2320,9 @@ pub(crate) fn lens_response(v: &Value) -> Value {
                 snapshot,
             };
             if let Some(how) = asked {
+                if view.scene {
+                    return Err(refuse_on(&view, "toggle"));
+                }
                 let (after, report) = toggle(&view, &how, carry, tolerance)?;
                 return answer(&after, None, after.revision, 1, Some(report), true);
             }
