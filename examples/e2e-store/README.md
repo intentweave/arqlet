@@ -12,6 +12,8 @@ node --test examples/e2e-store/scenarios.test.mjs          # only the acceptance
 node --test examples/e2e-store/payload.test.mjs            # only the payload scenarios (display fields, queries with rows)
 node --test examples/e2e-store/writes.test.mjs             # only the write scenarios (commit protocol, refresh)
 node --test examples/e2e-store/ingest.test.mjs             # only the ingest and delta scenarios (build buffer, row export and diff)
+node --test examples/e2e-store/concurrent.test.mjs         # two processes writing one database file
+node examples/e2e-store/lens-latency.mjs GRAPH.json CASE   # lens latency against the store (a measurement, not a test; see below)
 E2E_REQUIRE_VIEW_LIMIT=1 node examples/e2e-store/run.mjs   # the viewLimit scenario must run and fail without the capability
 ```
 
@@ -118,9 +120,33 @@ the store and brings the session to the new revision with `refreshScope`.
 The scenarios (`writes.test.mjs`, run by `run.mjs`) take the expected state from outside the writer: the same patch given to a session over the whole graph (the store's rows must equal
 its graph), the oracle's walk over that graph for the scope, and facts stated by hand. They cover: a mixed patch equal to the engine's, in one revision; commit, then
 `refreshScope` equals the oracle (and the stale refusal in between); a commit outside the scope (`changed: false`); two writers (conflict, then success after reading
-again); rejections (all or nothing); a lost answer and the retry; an empty change; a property change loaded as a display field after a refresh. Not covered: a
-change stream from the store (`changesSince`), concurrent processes on one file, the writes of `queryWrite` (a Cypher write gives the same change; it needs the cargo feature `query`),
-and a check that a change touches only members and stubs (ADR 0043: "refused before commit"; the example's writer accepts any change the store's constraints accept).
+again); rejections (all or nothing); a lost answer and the retry; an empty change; a property change loaded as a display field after a refresh. Added by #837: `within` (ADR 0043, writes through a partial session): a change whose touched elements (the parents of nodes it adds, the nodes it changes and removes with their subtrees, the ends of every edge it adds,
+changes or removes, and of the edges that go with a removed node, the elements it sets properties of) are not all members or stubs of the part is `{ok: false, reason: 'outsideScope', outside}` before it is applied,
+nothing written, no request recorded (the allowed set in the scenario is the oracle's members and stubs, the expected `outside` lists are stated by hand or from the graph). Every commit is also logged by revision, and
+`changesSince(revision, {limit})` is the feed of ADR 0042 section 5 (`{revision, changes: [{revision, origin, change}], more}`, `resync: true` when a write bypassed `commit` or the revision is ahead of the store); the scenario
+applies the feed page by page to a replica session (`change` at its own sequence) and compares it with the store's rows, then reads the gap cases. Not covered: the writes of `queryWrite`
+(a Cypher write gives the same change; it needs the cargo feature `query`), and a feed restricted to a part (the host refreshes its scope after the feed; a refresh that finds nothing in the scope is `changed: false`).
+
+## Two processes, one file (`concurrent.test.mjs`, `concurrent-worker.mjs`; provisional)
+
+The store opens a file in WAL mode with a busy timeout (`new GraphStore(file, {timeout})`; the schema is made only when the file has none), and `commit` takes `BEGIN IMMEDIATE`, so commits of several
+processes serialize on SQLite's write lock. Two scenarios start real Node processes on one database file: both commit at the same `expectedRevision` (exactly one wins, the other is `conflict` with `current`, nothing of its change is written, and it
+succeeds after reading again); and both run 100 read-modify-write commits each on a counter node at the revision they read, retrying on `conflict`, started at the same instant with a short pause between read and commit. The expected answers are
+not the writer's: the counter must be 200 (a lost update would leave it short), the revision moves by exactly 200, the rows are the 200 nodes and edges the processes made (listed by hand), and the feed holds every commit once, in revision order, each
+process's request ids in its own order, with the counter values 1 to 200 in revision order. The test fails when no conflict happened (the processes did not overlap). Not covered: crashes in the middle of a commit, a store other than SQLite.
+
+## The store behind the playground backend (`sidecar.mjs`; provisional)
+
+`python3 apps/playground/server.py --store GRAPH.json` (or `ARQLET_STORE_GRAPH`; opt-in, needs Node 24 on the path, `ARQLET_NODE` names another) starts `sidecar.mjs`: the adapter over an in-memory SQLite store loaded from the file, one JSON line in and one out
+(`{op: 'info'}` and `{op: 'blocks', demands, revision}`; nothing else is forwarded). The backend serves it at `POST /api/store` behind the checks of its other endpoints (host, origin, JSON, body size, one message at a time, a time limit that restarts the sidecar);
+without the flag the endpoint is 404. The page (`apps/playground/app.js`), in the split and the backend-only mode, asks `info` when it opens a scope; if the store holds the graph it shows (the same number of nodes, and of edges or of resolved edges) it reads the scope's blocks
+from the store at the store's revision instead of answering from the whole graph. Scenarios: `StoreSidecarTest` in `server_test.py` (the blocks of the store equal `referenceBlocks` demand by demand, the same scopes open the same, a stale revision is refused, no flag is 404; skipped with the reason when Node or the sidecar is missing) and `storeScopeFlow` in
+`ui-regression.mjs` (split and backend mode: the same scope from the store and from the graph; the store may know open ends of edges the engine's graph excludes, and nothing else differs). Not covered: writes through the backend, browser-only mode (it has no backend), a store other than the in-memory SQLite.
+
+## Lens latency against the store (`lens-latency.mjs`; a measurement, provisional)
+
+Not a test: it runs the phases of the in-memory lens baseline (open with `layout: 'defer'`, first scene, expand, evict) with the rounds answered by the adapter, and prints raw lines. The measurement, its machine, load and caveats are in
+`benchmarks/results/store-lens-latency-20261219.md`; it needs a graph file outside the repository (`benchmarks/datasets`).
 
 ## Ingest and delta writes (`ingest.mjs`, `ingest.test.mjs`; provisional)
 
@@ -138,7 +164,7 @@ Not covered: sources above the view limit, scale or timing (no performance is cl
 
 - **Refresh by diff** (#585) is covered by scenarios (see below): after store writes `Pair.refresh` brings both sessions to the new revision, and the oracle and a scope opened afresh are the expected state.
 - **Queries with demand** (#582, ADR 0044): a query on a scope session that loads its frontier from the store (`test.todo`): it needs an engine built with the cargo feature `query`, which the harness and its CI do not build.
-- Binary file sets (ADR 0046). Writes and ingest are above (tabular `patch` and `payload`; the build buffer and the row delta); lens latencies against the store are not measured yet.
+- Binary file sets (ADR 0046). Writes and ingest are above (tabular `patch` and `payload`; the build buffer and the row delta); lens latencies against the store: see the last section.
 
 ## Findings the harness works around
 

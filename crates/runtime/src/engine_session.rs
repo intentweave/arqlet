@@ -2192,7 +2192,15 @@ impl EngineSession {
         // makes first are made here too (`pre_refusal`, the one function of both routes).
         if self.holds_compact() || self.build.is_some() {
             let op = crate::protocol::peek_field(input, "op");
-            let view = crate::protocol::peek_field(input, "view").map(|view| json!({"view": view}));
+            let mut view =
+                crate::protocol::peek_field(input, "view").map(|view| json!({"view": view}));
+            // Provisional (#600): the graph file of a compact session is the one `export` it serves.
+            if op.as_ref().and_then(Value::as_str) == Some("export") {
+                view = Some(json!({
+                    "format": crate::protocol::peek_field(input, "format"),
+                    "graph": crate::protocol::peek_field(input, "graph"),
+                }));
+            }
             if let Some(refusal) =
                 self.pre_refusal(op.as_ref().and_then(Value::as_str), view.as_ref())
             {
@@ -2648,7 +2656,11 @@ impl EngineSession {
         // Provisional (ADR 0054, S3): a compact session writes through a delta and reads the rows on the plain whole graph.
         if self.holds_compact() {
             match v["op"].as_str() {
-                Some(op) if crate::graph_form::written_on_compact(op) => {
+                // The graph file of a compact session is written from the columns first (#600): no layout, no whole graph made plain.
+                Some(op)
+                    if crate::graph_form::written_on_compact(op)
+                        && !self.writes_graph_file_of_compact(v) =>
+                {
                     return self.run_on_compact(op, v);
                 }
                 // A hold keeps the revision with its delta in place, where the memos of the revision live.
@@ -4850,7 +4862,12 @@ impl EngineSession {
                 answer
             });
         }
-        if self.pending.is_some() && needs_layout(v) {
+        // The graph file of a compact session needs no layout, but its expectations are checked as for any request that would have
+        // made one (`Stale edit revision`).
+        if self.pending.is_some() && needs_layout(v) && self.writes_graph_file_of_compact(v) {
+            self.check_expected(v)?;
+        }
+        if self.pending.is_some() && needs_layout(v) && !self.writes_graph_file_of_compact(v) {
             self.check_expected(v)?;
             let undo = self.lay_out_pending()?;
             let mut later = v.clone();
@@ -7659,6 +7676,21 @@ impl EngineSession {
         answer
     }
 
+    /// Provisional (#600): whether `v` is the `export` of the graph file of a compact session: written from the columns, so the
+    /// layout the session may still owe is not made for it.
+    fn writes_graph_file_of_compact(&self, v: &Value) -> bool {
+        v["op"].as_str() == Some("export")
+            && v["format"].as_str() == Some("binary")
+            && v["graph"].as_bool() == Some(true)
+            && self.partial.is_none()
+            && self.holds_compact()
+            // A delta (writes since the import) changes the graph: the columns of the base alone would write the old one.
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.compact_delta.is_none())
+    }
+
     /// Whether the session's pending layout is the first one with nothing recorded since (what `export` with `layout: "pending"`
     /// can leave pending).
     fn keeps_first_layout_pending(&self) -> bool {
@@ -7705,6 +7737,24 @@ impl EngineSession {
         }
         if !binary && v.get("format").is_some_and(|f| f.as_str() != Some("json")) {
             return Err("export format must be \"json\" or \"binary\"".into());
+        }
+        // Provisional (#600): the graph file of a compact session is written from the columns, without the layout the session
+        // may still owe (the first view is not made for it).
+        if v["graph"].as_bool() == Some(true) && self.partial.is_none() {
+            if let Some(compact) = self
+                .snapshot
+                .as_ref()
+                .filter(|s| s.compact_delta.is_none())
+                .and_then(|s| s.compact_whole.as_deref())
+            {
+                return Ok(match arqlet_model::binary::encode_compact_graph(compact) {
+                    Ok(bytes) => (
+                        json!({"ok": true, "bytes": true}),
+                        Some(Record::Bytes(bytes)),
+                    ),
+                    Err(e) => (crate::binary::refusal(&e), None),
+                });
+            }
         }
         // A scoped session hands its scope out inside the snapshot, so that a replica restored from it knows it is partial.
         let stamped;

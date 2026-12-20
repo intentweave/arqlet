@@ -281,3 +281,182 @@ scenario('a property change commits as JSON; the scope session loads it after a 
     assert.equal(scene.routes.find(r => r.id === edge.id).fields.values.since, 1999);
   } finally { await session.close(); }
 }, {properties: true});
+
+// ADR 0043 "writes through a partial session": every element a change touches must be a member or a stub of the part, or the change is
+// refused before `commit` and nothing is written. The allowed set is the oracle's (members and far ends of the cut), the touched ids are stated by hand.
+scenario('a change that touches an element outside the part is refused before it is applied; inside it commits', async (world, pair, host) => {
+  const {anchor, scope} = start(world);
+  const expected = expectedScope(world.graph, scope);
+  const within = new Set([...expected.members, ...expected.stubs]);
+  const inside = new Set(world.graph.nodes.map(n => n.id).filter(id => !within.has(id)));
+  const [far, far2] = [...inside].filter(id => world.graph.nodes.find(n => n.id === id).kind === 'fn');
+  const member = expected.members.find(id => id !== anchor);
+  const memberEdge = expected.edges[0];
+  const rows = dump(world);
+  const before = world.revision();
+  const refused = [
+    [{patch: {changeNodes: [{id: far, label: 'x'}]}}, [far]],
+    [{patch: {nodes: [{id: 'n-new', kind: 'fn', label: 'n'}], edges: [{id: 'e-out', kind: 'calls', source: member, target: far}]}}, [far]],
+    [{patch: {changeEdges: [{id: memberEdge, target: far}]}}, [far]],
+    // A move touches the old parent too (read from the graph).
+    [{patch: {changeNodes: [{id: member, parentId: far2}]}}, [far2, world.graph.nodes.find(n => n.id === member).parentId].filter(id => id && !within.has(id)).sort()],
+    [{payload: {set: {nodes: {[far]: {owner: 'x'}}}}}, [far]],
+    // A removal touches the node, its subtree and the other end of every edge that goes with it (read here from the graph, not from the writer).
+    [{patch: {removeNodes: [far, far2]}}, [...new Set([far, far2, ...[far, far2].map(id => world.graph.nodes.find(n => n.id === id).parentId), ...world.graph.edges.filter(e => [far, far2].includes(e.source) || [far, far2].includes(e.target)).flatMap(e => [e.source, e.target])])]
+      .filter(id => id !== null && !within.has(id) && world.graph.nodes.some(n => n.id === id)).sort()],
+    // A valid part does not save a change with an outside part: all or nothing.
+    [{patch: {changeNodes: [{id: member, label: 'ok'}, {id: far, label: 'x'}]}}, [far]],
+  ];
+  for (const [change, outside] of refused) {
+    const result = host.writer.commit(change, {expectedRevision: before, requestId: `r-${outside.join('')}`, within});
+    assert.deepEqual(result, {ok: false, reason: 'outsideScope', outside}, JSON.stringify(change));
+    assert.equal(world.revision(), before, 'refused before commit: no revision moves');
+    assert.deepEqual(dump(world), rows, 'nothing written');
+  }
+  assert.deepEqual(host.writer.changesSince(before), {revision: before, changes: []}, 'a refusal leaves no entry in the feed');
+  assert.equal(host.writer.commitStatus('r-' + far).known, false, 'a refused request is not recorded');
+  // The same change without the check is applied: the refusal is the part's, not the store's.
+  assert.equal(host.writer.commit({patch: {changeNodes: [{id: far, label: 'x'}]}}, {expectedRevision: before, requestId: 'free'}).ok, true);
+
+  // Inside the part: members and stubs (an edge from a member to a stub, a removal of the anchor's edge, a property of a stub).
+  const stub = expected.stubs[0];
+  const now = world.revision();
+  const ok = host.writer.commit({
+    patch: {edges: [{id: 'e-in', kind: 'calls', source: member, target: stub}], removeEdges: [memberEdge]},
+    payload: {set: {nodes: {[stub]: {owner: 'in'}}}},
+  }, {expectedRevision: now, requestId: 'in', within});
+  assert.deepEqual(ok, {ok: true, revision: now + 1});
+  // The touched set is what ADR 0043 says, by hand: both ends of the new edge and the removed one, and the stub.
+  assert.deepEqual([...host.writer.touched({patch: {edges: [{id: 'e-x', kind: 'k', source: member, target: stub}]}})].sort(), [member, stub].sort());
+}, {properties: true});
+
+// `changesSince` over the store (ADR 0042 section 5): the feed is the log of the commits, and a replica that applies it equals the store's rows.
+scenario('the store feed: a replica that catches up through changesSince equals the store, in pages and with resync', async (world, pair, host) => {
+  const {anchor, scope} = start(world);
+  const held = world.revision();
+  // The replica: a session over the rows the store held at `held` (the engine imports resolved edges only).
+  const replica = createSession(engine);
+  const ids = new Set(world.graph.nodes.map(n => n.id));
+  const base = {nodes: structuredClone(world.graph.nodes), edges: world.graph.edges.filter(e => e.target != null && ids.has(e.target) && ids.has(e.source)).map(e => ({...e}))};
+  assert.equal((await replica.import(base)).ok, true);
+  const catchUp = async (from, limit) => {
+    let revision = from, pages = 0;
+    for (;;) {
+      const feed = host.writer.changesSince(revision, {limit});
+      if (feed.resync) return {resync: true, revision: feed.revision, pages};
+      pages++;
+      for (const {revision: at, change} of feed.changes) {
+        const applied = await replica.change({...change, expectedSequence: (await replica.content()).sequence});
+        assert.equal(applied.ok, true, `revision ${at}: ${JSON.stringify(applied).slice(0, 200)}`);
+      }
+      revision = feed.revision;
+      if (!feed.more) return {resync: false, revision, pages};
+    }
+  };
+  try {
+    const {anchor: a} = start(world);
+    const changes = [
+      {patch: {nodes: [{id: 'n-f1', kind: 'fn', label: 'one'}], edges: [{id: 'e-f1', kind: 'calls', source: a, target: 'n-f1'}]}},
+      {patch: {changeNodes: [{id: 'mod03', label: 'far away'}]}},
+      {patch: {removeNodes: ['mod02']}},
+      {patch: {nodes: [{id: 'n-f2', kind: 'fn', label: 'two'}], edges: [{id: 'e-f2', kind: 'calls', source: 'n-f2', target: 'n-f2'}]}},
+    ];
+    for (const [i, change] of changes.entries()) assert.equal((await host.commit(change, {requestId: `feed-${i}`})).ok, true);
+    // The feed by hand: one entry per commit, contiguous revisions, the writer's request ids, the changes as given.
+    const feed = host.writer.changesSince(held);
+    assert.deepEqual(feed.changes.map(c => [c.revision, c.origin]), changes.map((_, i) => [held + i + 1, `feed-${i}`]));
+    assert.deepEqual(feed.changes.map(c => c.change), changes);
+    assert.equal(feed.revision, world.revision());
+    assert.equal(feed.more, undefined);
+    assert.deepEqual(host.writer.changesSince(world.revision()), {revision: world.revision(), changes: []}, 'nothing new: an empty feed');
+    // Pages of one: four pages, `more` on all but the last.
+    const paged = host.writer.changesSince(held, {limit: 1});
+    assert.deepEqual([paged.more, paged.revision, paged.changes.length], [true, held + 1, 1]);
+
+    const caught = await catchUp(held, 1);
+    assert.deepEqual(caught, {resync: false, revision: world.revision(), pages: 4});
+    // The replica equals the store's rows (the independent side), and the scope session refreshed after the feed equals the oracle.
+    const exported = (await replica.exportSnapshot()).sourceGraph;
+    assert.deepEqual(normal(exported), dump(world));
+    const {store: opened} = await pair.open(scope, openEnds);
+    await assertOracle(world, pair, scope, opened, 'at the head');
+
+    // History the log does not hold: a write that bypassed `commit` leaves a gap, a revision of the future is ahead of the store: `resync`.
+    world.store.setLabel('mod04', 'direct write');
+    assert.deepEqual(host.writer.changesSince(held), {revision: world.revision(), resync: true});
+    assert.equal(host.writer.changesSince(world.revision() + 5).resync, true);
+    // A commit after the gap is logged, but the history from before the gap is still not whole; from the gap on it is.
+    assert.equal((await host.commit({patch: {changeNodes: [{id: 'mod05', label: 'after the gap'}]}}, {requestId: 'feed-after'})).ok, true);
+    assert.equal(host.writer.changesSince(held).resync, true);
+    assert.deepEqual(host.writer.changesSince(world.revision() - 1).changes.map(c => c.origin), ['feed-after']);
+  } finally { await replica.close(); }
+});
+
+// Review of #1014: what a change touches, stated by hand from the graph (never from the writer).
+const descendantsOf = (graph, id) => {
+  const out = [];
+  for (const n of graph.nodes.filter(n => n.parentId === id)) out.push(n.id, ...descendantsOf(graph, n.id));
+  return out;
+};
+const endsOfEdges = (graph, ids) => graph.edges.filter(e => ids.includes(e.source) || ids.includes(e.target)).flatMap(e => [e.source, e.target]).filter(id => id !== null);
+
+scenario('touched: a removal re-added in the same patch, old parents and moved subtrees are all touched', async (world, pair, host) => {
+  const g = world.graph;
+  const [a, b] = g.nodes.filter(n => n.parentId === 'mod00' && n.kind === 'fn').map(n => n.id);
+  const before = world.revision();
+  const rows = dump(world);
+  const refuse = (change, within, outside) => {
+    const result = host.writer.commit(change, {expectedRevision: before, requestId: `t-${Math.random()}`, within: new Set(within)});
+    assert.deepEqual(result, {ok: false, reason: 'outsideScope', outside: [...new Set(outside)].sort()}, JSON.stringify(change));
+    assert.equal(world.revision(), before);
+    assert.deepEqual(dump(world), rows);
+  };
+  // A node removed and added again under the same id is still removed: a node outside the part cannot be replaced.
+  const gone = [a, ...descendantsOf(g, a)];
+  refuse({patch: {removeNodes: [a], nodes: [{id: a, kind: 'fn', label: 'again'}]}}, [b], [...gone, 'mod00', ...endsOfEdges(g, gone)].filter(id => id !== b));
+  // A node moved from a parent outside the part touches the old parent as well as the new one.
+  refuse({patch: {changeNodes: [{id: a, parentId: b}]}}, [a, b], ['mod00']);
+  // A moved subtree touches every node in it.
+  const parentOf = id => g.nodes.find(n => n.id === id).parentId;
+  refuse({patch: {changeNodes: [{id: 'mod03', parentId: 'mod04'}]}}, ['mod03', 'mod04'], [parentOf('mod03'), ...descendantsOf(g, 'mod03')]);
+  // A removal touches the removed node's parent, and its whole subtree and their edges' ends.
+  refuse({patch: {removeNodes: [a]}}, [a], ['mod00', ...descendantsOf(g, a), ...endsOfEdges(g, gone)].filter(id => id !== a));
+  const tree = ['mod03', ...descendantsOf(g, 'mod03')];
+  refuse({patch: {removeNodes: ['mod03']}}, ['mod03'], [parentOf('mod03'), ...tree.slice(1), ...endsOfEdges(g, tree)].filter(id => id !== 'mod03'));
+});
+
+scenario('changesSince reads head and rows in one snapshot: a commit by another connection in between is not a false resync', async (world, pair, host) => {
+  const {GraphStore} = await import('./store.mjs');
+  const {mkdirSync, rmSync} = await import('node:fs');
+  const dir = new URL('../../target/e2e-store-snapshot/', import.meta.url).pathname;
+  mkdirSync(dir, {recursive: true});
+  const file = `${dir}s-${process.pid}.sqlite`;
+  const store = new GraphStore(file, {timeout: 5000}).load({nodes: [{id: 'a', kind: 'k', label: 'a'}], edges: []});
+  const other = new GraphStore(file, {timeout: 5000});
+  try {
+    const writer = createWriter(store), otherWriter = createWriter(other);
+    const start = store.revision();
+    assert.equal(writer.commit({patch: {nodes: [{id: 'b', kind: 'k', label: 'b'}]}}, {expectedRevision: start, requestId: 'one'}).ok, true);
+    // After the feed has read the store's revision and before it reads the log, another connection commits.
+    const prepare = store.prepare.bind(store);
+    let fired = false;
+    store.prepare = sql => {
+      if (!fired && sql.includes('FROM changes WHERE')) {
+        fired = true;
+        assert.equal(otherWriter.commit({patch: {nodes: [{id: 'c', kind: 'k', label: 'c'}]}}, {expectedRevision: start + 1, requestId: 'two'}).ok, true);
+      }
+      return prepare(sql);
+    };
+    const feed = writer.changesSince(start);
+    store.prepare = prepare;
+    assert.ok(fired, 'the other commit happened inside the call');
+    assert.deepEqual([feed.resync, feed.revision, feed.changes.map(c => c.origin)], [undefined, start + 1, ['one']], 'one snapshot: the feed is of the revision it read');
+    assert.deepEqual(writer.changesSince(start).changes.map(c => c.origin), ['one', 'two'], 'the next call sees the other commit');
+    // A page limit is an integer of at least one; a page is cut in SQL and `more` is true only when there is more.
+    assert.throws(() => writer.changesSince(start, {limit: 0}), RangeError);
+    assert.deepEqual([writer.changesSince(start, {limit: 2}).more, writer.changesSince(start, {limit: 1}).more], [undefined, true]);
+  } finally {
+    store.close(); other.close();
+    for (const suffix of ['', '-wal', '-shm']) rmSync(file + suffix, {force: true});
+  }
+});

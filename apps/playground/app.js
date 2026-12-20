@@ -190,8 +190,24 @@ const layoutSession=createLayoutSession(request=>execute('edit',request),{reside
 // WASM engine) in split and browser-only mode, in the backend (`/api/session`) in backend-only mode. After every step its snapshot
 // (`partial`: stubs, boundary) becomes the page's view, so the drawing, the badge and the open ends all come from the engine.
 const STORE_REVISION=1;
-let scopeStore=null,scopeSession=null;
-const loadScopeBlocks=demand=>execute('edit',{op:'referenceBlocks',graph:scopeStore,revision:STORE_REVISION,demands:demand.blocks});
+let scopeStore=null,scopeSession=null,scopeRevision=STORE_REVISION,scopeFromStore=false;
+// Provisional (#837): a backend started with `--store GRAPH.json` has the reference storage adapter (a SQLite store, `examples/e2e-store`) as a
+// sidecar. If it holds the graph the page shows (the same count of nodes, and of edges or of resolved edges) and a backend is in use (split or backend-only), the scope's blocks
+// are read from it, at its revision, through `/api/store`; otherwise the page answers from the whole graph as before.
+async function storeOffer(){
+ if(mode()==='browser'||!scopeStore)return null;
+ try{
+  const response=await fetch('/api/store',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'info'})});
+  if(!response.ok)return null;
+  const info=await response.json();
+  return info.ok&&info.nodes===scopeStore.nodes.length&&[info.edges,info.resolvedEdges].includes(scopeStore.edges.length)?info:null;
+ }catch{return null;}
+}
+const loadScopeBlocks=async(demand,{revision}={})=>{
+ if(!scopeFromStore)return execute('edit',{op:'referenceBlocks',graph:scopeStore,revision:scopeRevision,demands:demand.blocks});
+ const response=await fetch('/api/store',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'blocks',demands:demand.blocks,revision:revision??scopeRevision})});
+ return response.json();
+};
 function scopeRun(){return mode()==='backend'?httpRun('/api',{fetchImpl:(url,init)=>fetch(url,init)}):sceneRun;}
 // The badge: what the engine says of the scope's completeness (`snapshot.partial`), as the sum of the open ends.
 function syncScope(){
@@ -236,9 +252,12 @@ async function openScope(){
  const {mine,current}=scopeGuard();
  pending=mine;syncScope();
  try{
-  const answer=await session.openScopeWith({kind:'neighbourhood',anchors:[selected],hops},loadScopeBlocks,{revision:STORE_REVISION,options});
+  const offer=await storeOffer();
   if(!current())return;
-  await showScope(answer,`Scope of ${hops} hop${hops===1?'':'s'} around ${selected}: ${answer.ok?answer.completeness.stubs:0} nodes outside`,current);
+  scopeFromStore=offer!==null;scopeRevision=offer?offer.revision:STORE_REVISION;
+  const answer=await session.openScopeWith({kind:'neighbourhood',anchors:[selected],hops},loadScopeBlocks,{revision:scopeRevision,options});
+  if(!current())return;
+  await showScope(answer,`Scope of ${hops} hop${hops===1?'':'s'} around ${selected}${scopeFromStore?' (blocks from the store)':''}: ${answer.ok?answer.completeness.stubs:0} nodes outside`,current);
  }catch(e){if(current())status(`Scope: ${e.message}`);}
  finally{if(pending===mine){pending=null;syncScope();}if(scopeSession!==session)session.close().catch(()=>{});}
 }
@@ -250,7 +269,7 @@ async function expandScope(end){
  const {mine,current}=scopeGuard();
  pending=mine;syncScope();
  try{
-  const answer=await session.expandScopeWith(request,loadScopeBlocks,{revision:STORE_REVISION});
+  const answer=await session.expandScopeWith(request,loadScopeBlocks,{revision:scopeRevision});
   if(!current()||scopeSession!==session)return;
   if(answer.ok&&answer.expanded===false)status('Nothing more to reach there.');
   else await showScope(answer,`Scope expanded: ${answer.ok?answer.added.nodes:0} nodes, ${answer.ok?answer.added.edges:0} edges added`,current);

@@ -7,6 +7,7 @@ from urllib.parse import unquote, urlsplit
 import queue
 import os
 import secrets
+import shutil
 import subprocess
 import threading
 import time
@@ -63,6 +64,10 @@ SWEEP_INTERVAL = 30
 # process drops the least recently used ones, which are then answered as unknown. ARQLET_SESSION_BYTES overrides it.
 SESSION_BYTES = int(os.environ.get("ARQLET_SESSION_BYTES", str(2 << 30)))
 SESSION_TIMEOUT = 15
+# Provisional (#837): the store sidecar, a Node process of the end-to-end example (needs Node 24 for `node:sqlite`).
+SIDECAR = ROOT.parent.parent / "examples" / "e2e-store" / "sidecar.mjs"
+NODE = os.environ.get("ARQLET_NODE", "node")
+STORE_TIMEOUT = 15
 
 
 class SessionHost:
@@ -289,6 +294,70 @@ def held_gone(request):
 
 SESSIONS = SessionHost()
 
+
+class StoreSidecar:
+    """Provisional (#837, ADR 0042): the reference storage adapter of `examples/e2e-store` as a Node process (`sidecar.mjs`), opt-in
+    (`--store GRAPH.json` or `ARQLET_STORE_GRAPH`). The page asks it for the blocks a scope session demands, so that in the split and
+    the backend-only mode they come from SQL. Only `info` and `blocks` are forwarded; one message at a time, a message that takes
+    longer than STORE_TIMEOUT restarts the process. Without a graph the sidecar does not exist and `/api/store` is 404."""
+    OPERATIONS = {"info", "blocks"}
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.graph = None
+        self.process = None
+        self.answers = None
+
+    def enable(self, graph):
+        self.graph = Path(graph).resolve()
+
+    @property
+    def enabled(self):
+        return self.graph is not None
+
+    def available(self):
+        return self.enabled and SIDECAR.exists() and shutil.which(NODE) is not None
+
+    def stop(self):
+        if self.process:
+            self.process.kill()
+            self.process.wait()
+        self.process = None
+
+    def ask(self, message):
+        with self.lock:
+            if self.process is None or self.process.poll() is not None:
+                self.process = subprocess.Popen([shutil.which(NODE), str(SIDECAR), str(self.graph)], stdin=subprocess.PIPE,
+                                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                self.answers = queue.Queue()
+                stdout, answers = self.process.stdout, self.answers
+                threading.Thread(target=lambda: [answers.put(line) for line in stdout], daemon=True).start()
+            self.process.stdin.write(json.dumps(message) + "\n")
+            self.process.stdin.flush()
+            try:
+                return json.loads(self.answers.get(timeout=STORE_TIMEOUT))
+            except queue.Empty:
+                self.stop()
+                raise TimeoutError
+
+    def handle(self, body):
+        if not self.available():
+            return 404, {"ok": False, "error": "No store"}
+        if body.get("op") not in self.OPERATIONS:
+            return 400, {"ok": False, "error": "Unsupported store operation"}
+        try:
+            answer = self.ask(body)
+        except TimeoutError:
+            return 504, {"ok": False, "error": "Store time budget exceeded"}
+        except (OSError, ValueError):
+            self.stop()
+            return 500, {"ok": False, "error": "Store failed"}
+        # A refusal of the adapter (`stale`) is an answer, as for the engine's operations; the page decides what to do.
+        return (200 if answer.get("ok") else 400), answer
+
+
+STORE = StoreSidecar()
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
@@ -332,7 +401,7 @@ class Handler(SimpleHTTPRequestHandler):
             pass
 
     def do_POST(self):
-        if self.path not in ("/api/op", "/api/session", "/api/views"):
+        if self.path not in ("/api/op", "/api/session", "/api/views", "/api/store"):
             return self.reply(404, {"ok": False, "error": "Unknown endpoint"})
         host = f"127.0.0.1:{self.server.server_port}"
         if self.headers.get("Host") not in (host, f"localhost:{self.server.server_port}"):
@@ -352,6 +421,10 @@ class Handler(SimpleHTTPRequestHandler):
                 if not isinstance(request, dict):
                     return self.reply(400, {"ok": False, "error": "Invalid request"})
                 return self.reply(*SESSIONS.handle_views(request))
+            if self.path == "/api/store":
+                if not isinstance(request, dict):
+                    return self.reply(400, {"ok": False, "error": "Invalid request"})
+                return self.reply(*STORE.handle(request))
             if self.path == "/api/session":
                 if not isinstance(request, dict):
                     return self.reply(400, {"ok": False, "error": "Invalid request"})
@@ -380,7 +453,12 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--local-examples", type=Path, default=None,
                         help="folder of local examples (outside the repository), served at /local/")
+    parser.add_argument("--store", type=Path, default=Path(os.environ["ARQLET_STORE_GRAPH"]) if os.environ.get("ARQLET_STORE_GRAPH") else None,
+                        help="graph file served by the store sidecar (examples/e2e-store, needs Node 24): scope sessions then read their blocks from it")
     args = parser.parse_args()
+    if args.store is not None:
+        STORE.enable(args.store)
+        print(f"Store sidecar: {args.store}" + ("" if STORE.available() else " (Node or sidecar.mjs missing: /api/store answers 404)"), flush=True)
     if args.local_examples is not None:
         LOCAL["root"] = args.local_examples.resolve()
         LOCAL["index"] = local_index(LOCAL["root"])

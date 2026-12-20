@@ -468,3 +468,212 @@ fn a_head_the_text_reading_does_not_take_is_answered_as_the_typed_path_answers()
         assert_eq!(typed.run_value(&memory), file.run_value(&memory), "{text}");
     }
 }
+
+// ---- The export half (#600, provisional): the graph file of a compact session, written from the columns. ----
+
+/// The graph file a session writes for `export` with `format: "binary"` and `graph: true`, or its refusal.
+fn exported(s: &mut EngineSession) -> (Value, Option<Vec<u8>>) {
+    let (answer, bytes) = s.run_framed(
+        &json!({"op": "export", "format": "binary", "graph": true}).to_string(),
+        &[],
+    );
+    (serde_json::from_str(&answer).unwrap(), bytes)
+}
+
+/// A compact session and a flat session of the same graph write the same file; the file is the graph's own file; importing it again
+/// answers as the JSON import does, and it reads back to the JSON of the graph it was made from.
+#[test]
+fn a_compact_session_writes_the_file_a_flat_session_writes() {
+    for (trees, per, limit) in [(40, 100, 7), (12, 50, 200), (3, 5, 2), (4, 4, 3)] {
+        let g = graph(trees, per);
+        let (mut compact, mut flat) = (EngineSession::new(), EngineSession::new());
+        assert_eq!(compact.run_value(&json_request(&g, limit))["ok"], true);
+        let mut open = json_request(&g, limit);
+        open.as_object_mut().unwrap().remove("graphForm");
+        assert_eq!(flat.run_value(&open)["ok"], true);
+        // The first `memory` may make what it reports on (a kept structure); the second is the session's steady state.
+        compact.run_value(&json!({"op": "memory"}));
+        let before = compact.run_value(&json!({"op": "memory"}))["total"].clone();
+        let (answer, from_columns) = exported(&mut compact);
+        assert_eq!(
+            (&answer["ok"], &answer["bytes"]),
+            (&json!(true), &json!(true))
+        );
+        let from_columns = from_columns.expect("the file");
+        let (_, from_flat) = exported(&mut flat);
+        assert_eq!(Some(&from_columns), from_flat.as_ref(), "{trees} {per}");
+        assert_eq!(from_columns, file_of(&g), "the graph's own file");
+        // The session is as it was.
+        let after = compact.run_value(&json!({"op": "memory"}));
+        assert_eq!(after["total"], before, "{trees} {per}: {after} {answer}");
+        // Binary to JSON: the file reads back to the graph.
+        let read = arqlet_model::binary::decode_graph(&from_columns, &Default::default()).unwrap();
+        let parsed: Graph = serde_json::from_value(g.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            serde_json::to_value(&parsed).unwrap()
+        );
+        // And the file imports as the JSON import does.
+        let mut again = EngineSession::new();
+        let a = framed(&mut again, &file_request(limit), &from_columns);
+        let mut json_session = EngineSession::new();
+        assert_eq!(a, json_session.run_value(&json_request(&g, limit)));
+    }
+}
+
+/// The rest of `export` on a compact session (ADR 0054, S3) is answered on the plain whole graph, as the flat session answers it (the
+/// oracle); only the graph file of the columns (`format: "binary"`, `graph: true`) is written from them. After a write the file is the
+/// flat session's too (the columns of the base alone would be the old graph).
+#[test]
+fn the_rest_of_export_is_the_flat_sessions_answer_on_a_compact_session() {
+    let g = graph(8, 40);
+    let mut s = EngineSession::new();
+    assert_eq!(s.run_value(&json_request(&g, 10))["ok"], true);
+    let mut flat = EngineSession::new();
+    let mut open = json_request(&g, 10);
+    open.as_object_mut().unwrap().remove("graphForm");
+    assert_eq!(flat.run_value(&open)["ok"], true);
+    for request in [
+        json!({"op": "export"}),
+        json!({"op": "export", "graph": true}),
+        json!({"op": "export", "format": "binary"}),
+        json!({"op": "export", "format": "binary", "graph": false}),
+        json!({"op": "export", "format": "binary", "graph": {"nodes": [], "edges": []}}),
+        json!({"op": "export", "format": "binary", "graph": true}),
+    ] {
+        let want = flat.run_framed(&request.to_string(), &[]);
+        let got = s.run_framed(&request.to_string(), &[]);
+        assert_eq!(got.0, want.0, "{request}");
+        assert_eq!(got.1, want.1, "{request}");
+        assert_eq!(s.run_value(&request), flat.run_value(&request), "{request}");
+    }
+    // A request with bytes beside it is refused as on any export.
+    let request = json!({"op": "export", "format": "binary", "graph": true});
+    let (answer, _) = s.run_framed(&request.to_string(), &[1, 2, 3]);
+    assert!(answer.contains("unexpectedBytes"), "{answer}");
+    // After a write the graph file is the flat session's, not the base's.
+    let patch =
+        json!({"op": "patch", "patch": {"addNodes": [{"id": "new", "kind": "k", "label": ""}]}});
+    assert_eq!(s.run_value(&patch), flat.run_value(&patch));
+    let (a, b) = (
+        s.run_framed(&request.to_string(), &[]),
+        flat.run_framed(&request.to_string(), &[]),
+    );
+    assert_eq!(a, b);
+    assert_ne!(a.1, None);
+}
+
+/// A file written from the columns, cut or flipped, is refused with a named error, never a panic, and the session that reads it is
+/// as it was.
+#[test]
+fn a_damaged_file_from_the_columns_is_refused() {
+    let g = graph(3, 12);
+    let mut s = EngineSession::new();
+    assert_eq!(s.run_value(&json_request(&g, 6))["ok"], true);
+    let bytes = exported(&mut s).1.unwrap();
+    let (mut reader, _) = target();
+    for cut in (0..bytes.len()).step_by(7) {
+        refused(&mut reader, &bytes[..cut], &format!("cut {cut}"));
+    }
+    for at in (0..bytes.len()).step_by(5) {
+        let mut bad = bytes.clone();
+        bad[at] ^= 1 << (at % 8);
+        refused(&mut reader, &bad, &format!("flip at {at}"));
+    }
+}
+
+/// What the graph file is for graphs the compact base may or may not carry: a compact request and a flat session write the same
+/// file, and it is `encode_graph` of the graph as the import keeps it (without its unresolved edges); where the import is refused
+/// both refuse alike.
+#[test]
+fn the_file_of_a_compact_request_is_the_flat_sessions_file_for_every_shape() {
+    let base = graph(6, 20);
+    let with = |f: &dyn Fn(&mut Value)| {
+        let mut g = base.clone();
+        f(&mut g);
+        g
+    };
+    let prefix = "m\u{e4}\u{1F600}/\u{4e2d}\u{6587}/";
+    let multibyte = json!({
+        "nodes": (0..60).map(|i| {
+            let mut n = json!({"id": format!("{prefix}{i}"), "kind": "k", "label": format!("\u{4e2d} {i}")});
+            if i > 0 { n["parentId"] = json!(format!("{prefix}{}", i / 3)); }
+            n
+        }).collect::<Vec<_>>(),
+        "edges": (0..60).map(|i| json!({"id": format!("{prefix}e{i}"), "kind": "c",
+            "source": format!("{prefix}{i}"), "target": format!("{prefix}{}", (i * 7 + 1) % 60)})).collect::<Vec<_>>(),
+    });
+    let cases: Vec<(&str, Value)> = vec![
+        ("plain", base.clone()),
+        ("multibyte prefixes", multibyte),
+        ("weight 1", with(&|g| g["edges"][2]["weight"] = json!(1))),
+        ("weight 0", with(&|g| g["edges"][2]["weight"] = json!(0))),
+        (
+            "dangling parent",
+            with(&|g| g["nodes"][5]["parentId"] = json!("no such parent")),
+        ),
+        (
+            "unresolved edge",
+            with(&|g| g["edges"][2]["target"] = Value::Null),
+        ),
+        (
+            "ports, bindings, buses, memberships",
+            with(&|g| {
+                let (a, b) = (g["nodes"][1]["id"].clone(), g["nodes"][2]["id"].clone());
+                g["ports"] = json!([{"id": "p.out", "nodeId": a, "side": "right", "offset": 0.5}]);
+                g["edgePorts"] =
+                    json!([{"edgeId": "e0", "sourcePort": "p.out", "targetPort": null}]);
+                g["buses"] = json!([{"id": "bus1", "edges": ["e1", "e2"]}]);
+                g["memberships"] = json!({"dimensions": [{"id": "zone", "groups": [{"id": "z1", "members": [a, b]}]}]});
+            }),
+        ),
+    ];
+    for (name, g) in cases {
+        let (mut compact, mut flat) = (EngineSession::new(), EngineSession::new());
+        let c = compact.run_value(&json_request(&g, 7));
+        let mut open = json_request(&g, 7);
+        open.as_object_mut().unwrap().remove("graphForm");
+        let f = flat.run_value(&open);
+        assert_eq!(f["ok"], c["ok"], "{name}");
+        if f["ok"] != true {
+            assert_eq!(f["error"], c["error"], "{name}");
+            continue;
+        }
+        let (_, from_compact) = exported(&mut compact);
+        let (_, from_flat) = exported(&mut flat);
+        assert_eq!(from_compact, from_flat, "{name}");
+        // The graph as the import keeps it: the edges without a target are left out (`omittedUnresolvedEdges`).
+        let mut kept = g.clone();
+        kept["edges"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|e| !e["target"].is_null());
+        assert_eq!(from_compact.unwrap(), file_of(&kept), "{name}");
+    }
+}
+
+/// The guards of the other requests hold for the file too: an `expectedRevision` or `expectedLayoutVersion` that is not the
+/// session's is stale, as on a flat session, and nothing is written; the right one is served.
+#[test]
+fn a_stale_expectation_is_refused_for_the_file_of_a_compact_session() {
+    let g = graph(6, 20);
+    let (mut compact, mut flat) = (EngineSession::new(), EngineSession::new());
+    assert_eq!(compact.run_value(&json_request(&g, 7))["ok"], true);
+    let mut open = json_request(&g, 7);
+    open.as_object_mut().unwrap().remove("graphForm");
+    assert_eq!(flat.run_value(&open)["ok"], true);
+    for key in ["expectedRevision", "expectedLayoutVersion"] {
+        let request = json!({"op": "export", "format": "binary", "graph": true, key: 99});
+        for (s, form) in [(&mut compact, "compact"), (&mut flat, "flat")] {
+            let (answer, bytes) = s.run_framed(&request.to_string(), &[]);
+            assert!(
+                answer.contains("Stale edit revision"),
+                "{form} {key}: {answer}"
+            );
+            assert!(bytes.is_none(), "{form} {key}");
+        }
+    }
+    let request = json!({"op": "export", "format": "binary", "graph": true, "expectedRevision": 0, "expectedLayoutVersion": 0});
+    let (answer, bytes) = compact.run_framed(&request.to_string(), &[]);
+    assert!(bytes.is_some(), "{answer}");
+}
