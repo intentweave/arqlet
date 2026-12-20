@@ -67,6 +67,7 @@ mod subgraph;
 mod toggle_carry;
 pub mod trace;
 pub mod views;
+mod warm_import;
 
 use execution::{
     ArchiveEntry, CandidateId, CandidateOutcome, CandidateRecord, Exclusion, InputIdentity,
@@ -1758,6 +1759,58 @@ pub(crate) fn take_open_edges(
     open
 }
 
+/// Provisional (#723): an import that continues from `places` (the centres of earlier boxes by node id; `start` of the request).
+/// The organic areas hold the boxes of the nodes that have a place and put the others next to their neighbours
+/// (`organicWarmStart`, forced on for this layout; the snapshot records the option as it was given). The answer is that of an
+/// import: revision 0, no base revision. Places of ids the graph does not have are not read.
+pub(crate) fn import_graph_continuing(
+    mut graph: Graph,
+    limit: usize,
+    options: &LayoutOptions,
+    places: &BTreeMap<String, (f64, f64)>,
+) -> Result<Snapshot, String> {
+    if options.separate_containers {
+        return Err("start is not built for separateContainers".into());
+    }
+    let open = take_open_edges(&mut graph, options);
+    let mut focused;
+    let options = if options.focus_set.is_empty() {
+        options
+    } else {
+        focused = options.clone();
+        focus::apply(&graph, None, None, &mut focused)?;
+        &focused
+    };
+    let mut prepared = prepare_import_timed(graph, limit, options)?;
+    prepared.layout_options_mut().organic_warm_start = true;
+    // The places as boxes of no size: an organic area reads the centre of an earlier box.
+    let earlier = Snapshot {
+        boxes: places
+            .iter()
+            .map(|(id, &(x, y))| {
+                (
+                    id.clone(),
+                    arqlet_model::Rect {
+                        x,
+                        y,
+                        width: 0.,
+                        height: 0.,
+                    },
+                )
+            })
+            .collect(),
+        ..engine_session::empty_snapshot()
+    };
+    let (mut snapshot, _) = lay_out_prepared_from(prepared, Some(&earlier)).map_err(|(e, _)| e)?;
+    focus::check_held(&snapshot)?;
+    snapshot.open_edges = open;
+    snapshot.options.organic_warm_start = options.organic_warm_start;
+    snapshot.revision = 0;
+    snapshot.layout_version = 0;
+    snapshot.base_revision = None;
+    Ok(snapshot)
+}
+
 /// Provisional (#350): the import up to its layout, for a session that makes the layout later: the placeholder snapshot
 /// (`PreparedImport::placeholder`) and what the layout needs besides it.
 pub(crate) fn defer_import(
@@ -2720,6 +2773,22 @@ fn restore_gate(snapshot: &mut Snapshot, given: &LayoutOptions) {
 fn lay_out_prepared(
     prepared: PreparedImport,
 ) -> Result<(Snapshot, arqlet_layout::SearchCounters), (String, PreparedImport)> {
+    lay_out_prepared_from(prepared, None)
+}
+
+/// `lay_out_prepared`, continuing from the places of `earlier` when it is given (provisional, #723: `start` of an import). The
+/// layout sees a patch that places every node, so a node with an earlier box is held by an organic area (`organicWarmStart`).
+fn lay_out_prepared_from(
+    prepared: PreparedImport,
+    earlier: Option<&Snapshot>,
+) -> Result<(Snapshot, arqlet_layout::SearchCounters), (String, PreparedImport)> {
+    let all_dirty = |g: &Graph| -> BTreeSet<String> {
+        if earlier.is_some() {
+            g.nodes.iter().map(|n| n.id.clone()).collect()
+        } else {
+            BTreeSet::new()
+        }
+    };
     // Provisional (ADR 0038, `separateContainers`): the containers of a level are laid out concurrently; what the option does
     // not support goes the usual way below, which says so in the diagnostics.
     let separate = match &prepared {
@@ -2731,7 +2800,7 @@ fn lay_out_prepared(
         }
         _ => None,
     };
-    if let Some((graph, options)) = separate {
+    if let Some((graph, options)) = separate.filter(|_| earlier.is_none()) {
         if let Ok(snapshot) = layout_separate(graph, options, import_threads()) {
             return Ok(finish_layout(
                 prepared,
@@ -2745,14 +2814,14 @@ fn lay_out_prepared(
     let laid = match &prepared {
         PreparedImport::Projected {
             projected, options, ..
-        } => arqlet_layout::compute_counted(projected, None, &BTreeSet::new(), options),
+        } => arqlet_layout::compute_counted(projected, earlier, &all_dirty(projected), options),
         PreparedImport::Plain { graph, options, .. } if !options.node_orientation.is_empty() => {
             let mut turned = graph.clone();
             orientation::turn_ports(&mut turned, options);
-            arqlet_layout::compute_counted(&turned, None, &BTreeSet::new(), options)
+            arqlet_layout::compute_counted(&turned, earlier, &all_dirty(&turned), options)
         }
         PreparedImport::Plain { graph, options, .. } => {
-            arqlet_layout::compute_counted(graph, None, &BTreeSet::new(), options)
+            arqlet_layout::compute_counted(graph, earlier, &all_dirty(graph), options)
         }
     };
     match laid {
@@ -7341,6 +7410,21 @@ fn dispatch_untimed(input: &str, strip_timings: bool) -> String {
                 return focus::response(&v).to_string();
             }
         }
+    }
+    // Provisional (#723): an `import` that continues from earlier places (`start`).
+    if input.contains("\"start\"")
+        && protocol::peek_op_early(input).as_deref() == Some("import")
+        && protocol::peek_field(input, "start").is_some_and(|s| !s.is_null())
+    {
+        if let Err(error) = protocol::refuse_deferred_import(input)
+            .and_then(|()| protocol::refuse_graph_form(input))
+        {
+            return protocol::Response::Error(error).to_json();
+        }
+        return match serde_json::from_str::<serde_json::Value>(input) {
+            Ok(v) => warm_import::response(&v).to_string(),
+            Err(e) => serde_json::json!({"ok": false, "error": e.to_string()}).to_string(),
+        };
     }
     // Provisional (#727): a `toggle` that keeps the places (`start`) or sets many containers (`containers`).
     if (input.contains("\"start\"") || input.contains("\"containers\""))

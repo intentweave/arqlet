@@ -1,0 +1,89 @@
+view  nodes | kept share fresh/warm | median disp fresh/warm | max warm | order fresh/warm | instr warm/fresh
+ds-activity-order 31 | 0.28/0.00 | 0.0662/0.1169 | 0.4168 | 0.8534/0.718 | 1.48
+ds-arqlet-pipeline 32 | 0.33/0.10 | 0.0405/0.0894 | 0.3545 | 0.7931/0.7529 | 1.18
+ds-bpmn-pools 26 | 0.29/0.00 | 0.1412/0.195 | 0.7404 | 0.75/0.6196 | 1.22
+ds-cloud-architecture 34 | 0.03/0.09 | 0.1177/0.0832 | 1.1613 | 0.7692/0.8327 | 1.20
+ds-deployment-cluster 33 | 0.16/0.32 | 0.0242/0.0044 | 0.302 | 0.8925/0.9462 | 1.19
+ds-er-diagram 44 | 0.66/0.66 | 0/0 | 0.0761 | 0.9805/0.9805 | 1.14
+ds-mixed-large 96 | 0.46/0.46 | 0.0104/0.0208 | 0.7814 | 0.9099/0.9298 | 1.14
+ds-nested-tree-radial 160 | 0.68/0.68 | 0/0 | 0.1068 | 0.909/0.909 | 1.48
+ds-network-vlan 37 | 0.06/0.35 | 0.088/0.044 | 0.6423 | 0.6979/0.8102 | 1.24
+ds-org-chart 104 | 0.66/0.40 | 0/0.0064 | 0.3848 | 0.9712/0.8979 | 1.12
+ds-organic-100 100 | 0.00/0.94 | 0.9956/0 | 0.0326 | 0.567/0.9985 | 5.56
+ds-organic-200 200 | 0.00/0.96 | 0.7204/0 | 0.2097 | 0.4403/0.9966 | 11.86
+ds-organic-25 25 | 0.00/1.00 | 0.6677/0 | 0 | 0.5968/1 | 1.21
+ds-organic-300 300 | 0.00/0.00 | 1.0904/0.0156 | 0.0156 | 0.5099/1 | 2.18
+ds-organic-50 50 | 0.00/0.87 | 0.1782/0 | 0.1528 | 0.7646/0.9889 | 8.32
+ds-petri-net-shapes 24 | 0.00/0.73 | 0.5935/0 | 1.0922 | 0.3485/0.9545 | 2.85
+ds-petri-net 24 | 0.00/0.00 | 0.1096/0.1096 | 0.5856 | 0.7771/0.7771 | 1.04
+ds-tree-100 100 | 0.11/0.11 | 0.1136/0.1136 | 0.439 | 0.8486/0.8486 | 1.30
+ds-tree-25 25 | 0.43/0.43 | 0.0909/0.0909 | 0.4201 | 0.9289/0.9289 | 1.22
+ds-tree-50 50 | 0.49/0.49 | 0.0909/0.0909 | 0.4297 | 0.8813/0.8813 | 1.27
+ds-uml-class 43 | 0.68/0.37 | 0/0.0335 | 0.1952 | 0.9323/0.828 | 1.22
+ds-vehicle-buses-organic 22 | 0.00/0.00 | 0.2391/0.0106 | 0.2114 | 0.7292/0.9792 | 2.63
+ds-vehicle-buses 22 | 0.06/0.06 | 0.1303/0.1303 | 0.1303 | 1/1 | 1.11
+ds-vehicle-metro 25 | 0.00/0.00 | 0.6061/0.6061 | 1.2289 | 0.3142/0.3142 | 1.17
+ds-workflow-dag 72 | 0.00/0.00 | 0.0311/0.0462 | 0.1242 | 0.741/0.7291 | 0.99
+imp-aspects-1-advisor 200 | 0.00/0.00 | 0.2643/0.0496 | 0.4202 | 0.6482/0.9953 | 0.39
+imp-aspects-2-workplace 200 | 0.00/0.00 | 0.3207/0.0018 | 0.0328 | 0.6315/0.9992 | 0.96
+imp-aspects-3-awards 200 | 0.00/0.98 | 0.2063/0 | 0.062 | 0.5547/0.9993 | 1.09
+imp-aspects-4-works 200 | 0.00/0.97 | 0.1864/0 | 0.2587 | 0.7224/0.9907 | 0.37
+imp-aspects-8-all 200 | 0.00/0.90 | 0.3421/0 | 0.2529 | 0.5438/0.986 | 0.81
+imp-dense-200n-1000e 200 | 0.00/0.98 | 0.2557/0 | 0.4794 | 0.6421/0.986 | 1.01
+imp-dense-200n-2000e 200 | 0.00/0.96 | 0.2988/0 | 0.3038 | 0.5838/0.9853 | 1.02
+imp-dense-500n-1500e 500 | 0.00/1.00 | 0.4357/0 | 0.0148 | 0.6273/1 | 0.69
+org-activity-order 31 | 0.69/0.83 | 0/0 | 0.177 | 0.9507/0.9544 | 1.05
+org-arqlet-pipeline 32 | 0.17/0.57 | 0.1052/0 | 0.3449 | 0.7678/0.9379 | 1.44
+org-bpmn-pools 26 | 0.33/0.33 | 0.1358/0.1358 | 0.9743 | 0.7355/0.7391 | 2.67
+org-cloud-architecture 34 | 0.50/0.50 | 0.0073/0.0073 | 0.8872 | 0.878/0.8679 | 1.71
+org-deployment-cluster 33 | 0.10/0.32 | 0.0316/0.0042 | 0.6447 | 0.9043/0.9591 | 1.40
+org-er-diagram 44 | 0.59/0.98 | 0/0 | 0.0166 | 0.9287/1 | 0.86
+org-mixed-large 96 | 0.46/0.46 | 0.0104/0.0208 | 0.7814 | 0.9099/0.9298 | 1.14
+org-nested-tree-radial 160 | 0.68/0.68 | 0/0 | 0.1068 | 0.909/0.909 | 1.41
+org-network-vlan 37 | 0.03/0.03 | 0.1559/0.1538 | 0.9547 | 0.7638/0.7602 | 1.82
+org-org-chart 104 | 0.69/0.69 | 0/0 | 0.3658 | 0.9671/0.967 | 1.52
+org-organic-100 100 | 0.00/0.94 | 0.9956/0 | 0.0326 | 0.567/0.9985 | 5.56
+org-organic-200 200 | 0.00/0.96 | 0.7204/0 | 0.2097 | 0.4403/0.9966 | 11.86
+org-organic-25 25 | 0.00/1.00 | 0.6677/0 | 0 | 0.5968/1 | 1.21
+org-organic-300 300 | 0.00/0.00 | 1.0904/0.0156 | 0.0156 | 0.5099/1 | 2.18
+org-organic-50 50 | 0.00/0.87 | 0.1782/0 | 0.1528 | 0.7646/0.9889 | 8.31
+org-petri-net-shapes 24 | 0.00/0.73 | 0.5935/0 | 1.0922 | 0.3485/0.9545 | 2.85
+org-petri-net 24 | 0.00/0.95 | 0.6685/0 | 0.5256 | 0.2792/0.9675 | 40.16
+org-tree-100 100 | 0.00/0.96 | 0.5501/0 | 0.0434 | 0.3391/0.9983 | 2.66
+org-tree-25 25 | 0.00/1.00 | 0.5835/0 | 0 | 0.583/1 | 0.73
+org-tree-50 50 | 0.00/0.98 | 0.5785/0 | 0.0875 | 0.5081/0.996 | 2.42
+org-uml-class 43 | 0.93/0.61 | 0/0 | 0.1792 | 0.9982/0.9171 | 0.99
+org-vehicle-buses-organic 22 | 0.00/0.00 | 0.2391/0.0106 | 0.2114 | 0.7292/0.9792 | 2.64
+org-vehicle-buses 22 | 0.00/0.00 | 0.2391/0.0106 | 0.2114 | 0.7292/0.9792 | 2.65
+org-vehicle-metro 25 | 0.00/0.96 | 0.2563/0 | 0.217 | 0.5988/0.9901 | 0.64
+org-workflow-dag 72 | 0.48/0.48 | 0.0528/0.0264 | 0.0528 | 0.9597/0.9676 | 2.12
+
+views: 58 measured, 0 errors 
+
+== organic views (imp-*, org-*, ds-organic-*): 38 views
+median kept share (within 1 unit): fresh 0.000, warm 0.867
+views with at least 90 % kept: fresh 1, warm 18
+median displacement (share of extent): fresh 0.2563, warm 0; median of max warm 0.2097
+median order kept: fresh 0.6421, warm 0.9889
+median instructions warm/fresh 1.52; total warm 432.1e9, fresh 362.7e9; views warm cheaper 9
+total overlaps: fresh 162, warm 75; views warm worse: 3, better: 4
+total hits: fresh 46718, warm 27835; views warm worse: 6, better: 6
+total crossings: fresh 346426, warm 367986; views warm worse: 26, better: 7
+total bends: fresh 33657, warm 43541; views warm worse: 14, better: 8
+total area: fresh 347930, warm 442248; views warm worse: 26, better: 10
+total geom: fresh 592, warm 289; views warm worse: 5, better: 5
+incomplete drawings (drawn != edges): fresh 0, warm 0
+
+== other datasets as they are (layered, tree, bus areas; start is not meant for them): 20 views
+median kept share (within 1 unit): fresh 0.276, warm 0.323
+views with at least 90 % kept: fresh 0, warm 0
+median displacement (share of extent): fresh 0.0909, warm 0.0832; median of max warm 0.4201
+median order kept: fresh 0.8534, warm 0.8813
+median instructions warm/fresh 1.22; total warm 18.6e9, fresh 14.4e9; views warm cheaper 1
+total overlaps: fresh 0, warm 0; views warm worse: 0, better: 0
+total hits: fresh 0, warm 0; views warm worse: 0, better: 0
+total crossings: fresh 2007, warm 2556; views warm worse: 9, better: 2
+total bends: fresh 2195, warm 2265; views warm worse: 6, better: 4
+total area: fresh 137980, warm 149845; views warm worse: 8, better: 4
+total geom: fresh 0, warm 4; views warm worse: 1, better: 0
+incomplete drawings (drawn != edges): fresh 0, warm 0
