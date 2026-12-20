@@ -563,6 +563,30 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['lens switch the grouping with carry', {op: 'lens', graph: people, lens: nested, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
     ['lens switch to lanes declined', {op: 'lens', graph: people, lens: lanes, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: true}}],
     ['lens switch to lanes refused when carry is required', {op: 'lens', graph: people, lens: lanes, snapshot: opened.snapshot, revision: opened.revision, layoutVersion: opened.layoutVersion, start: {carry: 'required'}}]);
+  // #749: a switch in a view above 60 nodes that neither the append nor the removal carries (awards in, knows out) is laid out whole
+  // from the order of the old drawing (`carriedBy: "order"`); required carry refuses it. A generated graph of 100 persons and 10 institutions.
+  {
+    let state = 1;
+    const next = () => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return state >>> 16; };
+    const nodes = [], edges = [];
+    for (let i = 0; i < 10; i++) nodes.push({id: `i${i}`, kind: 'institution', label: `Institution ${i}`});
+    for (let i = 0; i < 2; i++) nodes.push({id: `a${i}`, kind: 'award', label: `Award ${i}`});
+    for (let p = 0; p < 100; p++) {
+      nodes.push({id: `p${p}`, kind: 'person', label: `Person ${p}`});
+      edges.push({id: `w${p}`, kind: 'worksAt', source: `p${p}`, target: `i${next() % 10}`});
+      if (next() % 8 === 0) edges.push({id: `x${p}`, kind: 'award', source: `p${p}`, target: `a${next() % 2}`});
+      for (let k = 0; k < 2; k++) { const q = next() % 100; if (q !== p) edges.push({id: `k${p}_${k}`, kind: 'knows', source: `p${p}`, target: `p${q}`}); }
+    }
+    const big = {nodes, edges};
+    const byWork = {grouping: [{by: {relation: 'worksAt', container: 'target'}}], render: {strategy: 'layered', as: 'containers'}};
+    const from = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'lens', graph: big, lens: {...byWork, filter: {nodeKinds: ['award']}}}), maxBuffer: 1 << 30}).toString());
+    if (!from.ok) { console.error(`lens big: ${from.error}`); process.exit(1); }
+    const to = {...byWork, filter: {edgeKinds: ['knows']}};
+    const ask = carry => ({op: 'lens', graph: big, lens: to, snapshot: from.snapshot, revision: from.revision, layoutVersion: from.layoutVersion, start: {carry}});
+    requests.push(['lens switch order path with carry', ask({tolerance: 0})],
+      ['lens switch order path with carry required refused', ask('required')]);
+  }
+
 }
 // #605: a stateless import holds no graph, so a form is refused (the value is checked first).
 requests.push(['import graphForm compact refused', {op: 'import', graph: graph('benchmarks/datasets/cloud-architecture.json'), limit: 10, graphForm: 'compact'}],

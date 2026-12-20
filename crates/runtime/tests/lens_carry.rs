@@ -394,20 +394,37 @@ fn rank_places(
     out
 }
 
+/// The parent of every node of an answer's snapshot.
+fn parents(answer: &Value) -> BTreeMap<String, Option<String>> {
+    answer["snapshot"]["graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            (
+                n["id"].as_str().unwrap().to_string(),
+                n["parentId"].as_str().map(String::from),
+            )
+        })
+        .collect()
+}
+
 /// One switch, from `from` to `to`: the carried answer, and the boxes that must keep rank and order. Those are the boxes that
 /// have the same rank and order in the old drawing and in a fresh layout of the target lens (computed apart from the carry).
 ///
-/// `strict`: the boxes of that set keep rank and order but for one in twenty (and one), which the order sweep of the continued
-/// layout may reorder where it wins a few crossings (the margin of `stableOrder`, 2 %). A switch that also removes edges changes
-/// the structure of the root area so that the carried drawing does not keep them (measured: 29 of 39 at 100 persons, see
-/// `benchmarks/results/lens-carry-order-20261219.md`); it is only checked for what the answer counts.
+/// `max_lost`: how many of that set the carried drawing may change (an explicit bound, not a share):
+/// - add the awards at 300 persons: 1 (measured: one institution swaps with a neighbour, the order sweep of the continued layout
+///   wins more than the 2 % margin of `stableOrder`);
+/// - awards in and knows out at 100 persons: 10 (measured: all ten institutions; open, `benchmarks/results/lens-carry-order-20261219.md`);
+/// - a regrouping: 0, and the set is empty: the groups differ, so no box has the same parent and rank in the old and the fresh
+///   drawing and there is nothing to keep (the assertion records that, it does not test a carry).
 fn assert_order(
     persons: u64,
     institutions: u64,
     from: Value,
     to: Value,
     name: &str,
-    strict: bool,
+    max_lost: usize,
 ) -> Value {
     let g = graph(persons, institutions, 1);
     let before = open(&g, from);
@@ -427,36 +444,30 @@ fn assert_order(
         .iter()
         .filter(|id| old_places.get(*id).is_some() && old_places.get(*id) == fresh_places.get(*id))
         .collect();
-    // Criterion 2: every one of them keeps its rank and order in the carried drawing, and the answer counts them.
+    // Criterion 2: the carried drawing keeps rank and order of the expected set, but for `max_lost`.
     let carried_places = rank_places(&after, &shared);
     let lost: Vec<&&String> = expected
         .iter()
         .filter(|id| carried_places.get(**id) != old_places.get(**id))
         .collect();
     assert!(
-        !strict || lost.len() <= expected.len() / 20 + 1,
-        "{name}: {} of {} boxes that a fresh layout leaves in rank and order changed them: {lost:?}",
+        lost.len() <= max_lost,
+        "{name}: {} of {} boxes that a fresh layout leaves in rank and order changed them (at most {max_lost}): {lost:?}",
         lost.len(),
         expected.len()
     );
-    let all_kept = shared
+    // The answer counts the boxes that keep rank and order: by the plans, and those that did not move, in the same parent.
+    let (was_parent, now_parent) = (parents(&before), parents(&after));
+    let counted: std::collections::BTreeSet<&String> = shared
         .iter()
-        .filter(|id| carried_places.get(*id) == old_places.get(*id))
-        .count();
-    let in_kept: Vec<&String> = shared
-        .iter()
-        .filter(|id| was.get(*id) == now.get(*id))
-        .collect();
-    assert!(all_kept + in_kept.len() >= expected.len(), "{name}");
-    // Counted by plans, and every box that did not move besides.
-    let by_plans: std::collections::BTreeSet<&String> = shared
-        .iter()
-        .filter(|id| carried_places.get(*id) == old_places.get(*id))
-        .chain(in_kept.iter().copied())
+        .filter(|id| {
+            carried_places.get(*id) == old_places.get(*id)
+                || (was.get(*id) == now.get(*id) && was_parent.get(*id) == now_parent.get(*id))
+        })
         .collect();
     assert_eq!(
         after["keptInOrder"],
-        json!(by_plans.len()),
+        json!(counted.len()),
         "{name}: {after}"
     );
     // The drawing is the lens's, complete and in the logical direction.
@@ -481,7 +492,7 @@ fn an_addition_beyond_the_append_keeps_the_ranks_and_order_of_the_boxes_a_fresh_
         no_awards(),
         lens(json!({})),
         "300 persons, awards added",
-        true,
+        1,
     );
     assert_eq!(after["carriedBy"], json!("order"), "{after}");
     // Nearly every shared box keeps rank and order (not only those a fresh layout would).
@@ -498,7 +509,7 @@ fn an_addition_with_a_removal_keeps_the_ranks_and_order_of_the_boxes_a_fresh_lay
         no_awards(),
         lens(json!({"edgeKinds": ["knows"]})),
         "100 persons, awards in, knows out",
-        false,
+        10,
     );
     assert_eq!(after["carriedBy"], json!("order"), "{after}");
 }
@@ -512,6 +523,74 @@ fn a_regrouping_keeps_the_ranks_and_order_of_the_boxes_a_fresh_layout_would_keep
         lens(json!({})),
         kind,
         "100 persons, workplace to kind",
-        false,
+        0,
     );
+}
+
+#[test]
+fn required_carry_is_refused_on_the_order_path_naming_why() {
+    let g = graph(100, 10, 1);
+    let before = open(&g, no_awards());
+    let ask = |carry: Value| {
+        call(
+            json!({"op": "lens", "graph": g, "lens": lens(json!({"edgeKinds": ["knows"]})),
+                   "snapshot": before["snapshot"], "revision": before["revision"],
+                   "layoutVersion": before["layoutVersion"], "start": {"carry": carry}}),
+        )
+    };
+    assert_eq!(ask(json!(true))["carriedBy"], json!("order"));
+    let refused = ask(json!("required"));
+    assert_eq!(refused["ok"], json!(false), "{refused}");
+    let why = refused["error"].as_str().unwrap();
+    assert!(
+        why.contains("carry was required") && why.contains("removal"),
+        "{why}"
+    );
+}
+
+#[test]
+fn the_order_path_leaves_no_stable_order_in_the_options_of_the_snapshot() {
+    let g = graph(100, 10, 1);
+    let before = open(&g, no_awards());
+    let after = switch(&g, &before, lens(json!({"edgeKinds": ["knows"]})));
+    assert_eq!(after["carriedBy"], json!("order"), "{after}");
+    assert!(after["snapshot"]["options"].get("stableOrder").is_none());
+    assert_eq!(
+        after["snapshot"]["options"],
+        open(&g, lens(json!({"edgeKinds": ["knows"]})))["snapshot"]["options"]
+    );
+}
+
+#[test]
+fn the_order_path_answers_the_same_for_any_thread_count() {
+    let g = graph(100, 10, 1);
+    let before = open(&g, no_awards());
+    let with = |threads: u64| {
+        call(
+            json!({"op": "lens", "graph": g, "lens": lens(json!({"edgeKinds": ["knows"]})),
+                   "snapshot": before["snapshot"], "revision": before["revision"],
+                   "layoutVersion": before["layoutVersion"], "threads": threads,
+                   "start": {"carry": {"tolerance": 0.0}}}),
+        )
+    };
+    let (one, four) = (with(1), with(4));
+    assert_eq!(one["carriedBy"], json!("order"), "{one}");
+    assert_eq!(one, four);
+}
+
+#[test]
+fn a_carry_from_an_empty_snapshot_is_refused_not_taken_for_a_layered_drawing() {
+    let g = graph(30, 4, 1);
+    let empty = call(json!({"op": "lens", "graph": {"nodes": [], "edges": []}, "lens": by_kind()}));
+    assert_eq!(empty["ok"], json!(true), "{empty}");
+    let refused = switch(&g, &empty, lens(json!({})));
+    assert_eq!(refused["ok"], json!(false), "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("start.carry"),
+        "{refused}"
+    );
+}
+
+fn by_kind() -> Value {
+    json!({"grouping": [{"by": "kind"}], "render": {"strategy": "layered", "as": "containers"}})
 }

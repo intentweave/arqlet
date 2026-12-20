@@ -1315,8 +1315,12 @@ pub(crate) struct Report {
 /// area, the ranks of its plan are read with the boxes both drawings have only (others and the dummies are left out, ranks that
 /// have none are not counted); a box counts when its rank number and its place in the rank are the same in both. Read from the
 /// stored plans; an area without a plan in either drawing counts none of its boxes (a box that did not move keeps both, whatever
-/// the plans say: the caller adds those).
-pub(crate) fn ranks_kept(before: &Snapshot, after: &Snapshot) -> BTreeSet<String> {
+/// the plans say: `unmoved` lists them, and those with the same parent in both drawings are added).
+pub(crate) fn ranks_kept(
+    before: &Snapshot,
+    after: &Snapshot,
+    unmoved: &[String],
+) -> BTreeSet<String> {
     let parents = |s: &Snapshot| -> BTreeMap<String, Option<String>> {
         s.whole_graph()
             .nodes
@@ -1350,17 +1354,24 @@ pub(crate) fn ranks_kept(before: &Snapshot, after: &Snapshot) -> BTreeSet<String
         }
         out
     };
-    before
-        .layered_plans
-        .keys()
-        .filter(|a| after.layered_plans.contains_key(*a))
-        .flat_map(|area| {
-            let (a, b) = (places(before, area), places(after, area));
-            a.into_iter()
-                .filter(|(id, p)| b.get(id) == Some(p))
-                .map(|(id, _)| id)
-                .collect::<Vec<_>>()
-        })
+    let same_parent = unmoved
+        .iter()
+        .filter(|id| matches!((was.get(*id), now.get(*id)), (Some(a), Some(b)) if a == b))
+        .cloned();
+    same_parent
+        .chain(
+            before
+                .layered_plans
+                .keys()
+                .filter(|a| after.layered_plans.contains_key(*a))
+                .flat_map(|area| {
+                    let (a, b) = (places(before, area), places(after, area));
+                    a.into_iter()
+                        .filter(|(id, p)| b.get(id) == Some(p))
+                        .map(|(id, _)| id)
+                        .collect::<Vec<_>>()
+                }),
+        )
         .collect()
 }
 
@@ -2033,9 +2044,6 @@ pub(crate) fn switch(
     };
     let mut report = report_of(&prev.snapshot, &snapshot, tolerance, declined)?;
     report.by = by;
-    let mut in_order = ranks_kept(&prev.snapshot, &snapshot);
-    in_order.extend(report.kept.iter().cloned());
-    report.in_order = Some(in_order.len());
     report.containers = Some(containers_changed(&prev.snapshot, &snapshot));
     // A group that was collapsed is open now, a different box whatever its corner: it moved, it was not kept.
     for id in &prev.snapshot.collapsed_ids {
@@ -2046,6 +2054,8 @@ pub(crate) fn switch(
                 .push(json!({"id": id, "dx": 0.0, "dy": 0.0, "opened": true, "cause": "a collapsed group is open now"}));
         }
     }
+    // After the fix-up: a box that went to `moved` is not counted.
+    report.in_order = Some(ranks_kept(&prev.snapshot, &snapshot, &report.kept).len());
     Ok((
         LensView {
             snapshot,
@@ -2337,6 +2347,14 @@ pub(crate) fn lens_response(v: &Value) -> Value {
                 );
             }
             let (carry, tolerance) = carry_of(v)?;
+            // The snapshot of a pack or organic view is the placeholder (an empty drawing): it carries no places, and the strategy of
+            // a stateless snapshot is not recorded, so a carry from an empty drawing is refused rather than taken for a layered one.
+            if carry != Carry::Off && asked.is_none() && snapshot.whole_graph().nodes.is_empty() {
+                return Err(
+                    "start.carry needs a layered lens snapshot with boxes: this snapshot has none (a pack or organic view keeps no drawing); ask without it"
+                        .into(),
+                );
+            }
             let view = LensView {
                 overview: None,
                 strategy: Strategy::Layered,
