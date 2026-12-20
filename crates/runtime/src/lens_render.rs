@@ -1306,6 +1306,62 @@ pub(crate) struct Report {
     pub(crate) by: Option<(&'static str, Option<String>)>,
     /// Provisional (ADR 0055 L2): the containers of a switch that are new or left (`containers_changed`); a toggle has none.
     pub(crate) containers: Option<Value>,
+    /// Provisional (#749): the boxes both drawings have, in the same parent, whose rank and order among those are the same in both
+    /// (`ranks_kept`); set by a switch.
+    pub(crate) in_order: Option<usize>,
+}
+
+/// Provisional (#749 criterion 2): the boxes both drawings have (in the same parent) that keep their rank and their order. Per
+/// area, the ranks of its plan are read with the boxes both drawings have only (others and the dummies are left out, ranks that
+/// have none are not counted); a box counts when its rank number and its place in the rank are the same in both. Read from the
+/// stored plans; an area without a plan in either drawing counts none of its boxes (a box that did not move keeps both, whatever
+/// the plans say: the caller adds those).
+pub(crate) fn ranks_kept(before: &Snapshot, after: &Snapshot) -> BTreeSet<String> {
+    let parents = |s: &Snapshot| -> BTreeMap<String, Option<String>> {
+        s.whole_graph()
+            .nodes
+            .iter()
+            .map(|n| (n.id.clone(), n.parent_id.clone()))
+            .collect()
+    };
+    let (was, now) = (parents(before), parents(after));
+    let shared = |id: &String, parent: &str| {
+        was.get(id)
+            .is_some_and(|p| p.as_deref().unwrap_or("<root>") == parent)
+            && now
+                .get(id)
+                .is_some_and(|p| p.as_deref().unwrap_or("<root>") == parent)
+    };
+    let places = |s: &Snapshot, area: &str| -> BTreeMap<String, (usize, usize)> {
+        let mut out = BTreeMap::new();
+        let Some(plan) = s.layered_plans.get(area) else {
+            return out;
+        };
+        let mut rank = 0;
+        for r in &plan.ranks {
+            let ids: Vec<&String> = r.iter().filter(|id| shared(id, area)).collect();
+            if ids.is_empty() {
+                continue;
+            }
+            for (at, id) in ids.into_iter().enumerate() {
+                out.insert(id.clone(), (rank, at));
+            }
+            rank += 1;
+        }
+        out
+    };
+    before
+        .layered_plans
+        .keys()
+        .filter(|a| after.layered_plans.contains_key(*a))
+        .flat_map(|area| {
+            let (a, b) = (places(before, area), places(after, area));
+            a.into_iter()
+                .filter(|(id, p)| b.get(id) == Some(p))
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// ADR 0055 L2 (provisional): the containers (groups) the second drawing has and the first has not, and the other way round. A new
@@ -1586,6 +1642,7 @@ pub(crate) fn report_of(
         declined,
         by: None,
         containers: None,
+        in_order: None,
     };
     for (key, (x, y)) in &now {
         let Some((px, py)) = was.get(key) else {
@@ -1709,6 +1766,17 @@ fn carried(
     let why = match removed(view, resolved) {
         Ok(snapshot) => return Ok((snapshot, ("removal", None))),
         Err(removal) => format!("{why}; removal: {removal}"),
+    };
+    // Provisional (#749): else, in a view above `PINS_FIRST_NODES`, the new lens is laid out from the order of the old drawing
+    // (`stableOrder`). Below it the pins hold every place (measured: 12 of 12 in a view of 12 boxes), which is better than moving by
+    // the room the layout needs; above it the pins keep a few (20 of 376 at 300 persons).
+    let why = if resolved.derived.nodes.len() > PINS_FIRST_NODES {
+        match ordered(view, resolved) {
+            Ok(snapshot) => return Ok((snapshot, ("order", Some(why)))),
+            Err(order) => format!("{why}; order: {order}"),
+        }
+    } else {
+        why
     };
     let at = places(prev)?;
     let old: BTreeMap<&str, &Node> = prev
@@ -1884,6 +1952,46 @@ fn removed(view: &LensView, resolved: &Resolved) -> Result<Snapshot, String> {
     Ok(snapshot)
 }
 
+/// Provisional (#749): the size of a derived graph (nodes) up to which a switch that the append and the removal do not carry is
+/// held by pins, as before: they keep every place in a small view. Calibrated by hand between the 12 boxes of the tests of
+/// `lens_render` (pins keep all) and the 127 of 100 persons (pins keep 0 to 20 of them), not derived.
+const PINS_FIRST_NODES: usize = 60;
+
+/// Provisional (#749, ADR 0049 A5): the new drawing of a lens laid out whole, from the ranks and order of the old drawing
+/// (`stableOrder`): every box of the old drawing that keeps its rank and order keeps them, and moves only by what the new drawing
+/// needs in room (the channels widen). The routes are those of a complete layout, so there is no routing of new routes beside full
+/// channels. `Err` says why not (another rendering, lanes, buses, a collapsed group, an option the drawing was not made with).
+fn ordered(view: &LensView, resolved: &Resolved) -> Result<Snapshot, String> {
+    let prev = &view.snapshot;
+    if view.strategy != resolved.strategy || view.group_buses != resolved.group_buses {
+        return Err("the rendering (strategy or bus lines) changes".into());
+    }
+    if resolved.lanes || resolved.bus.is_some() || !prev.whole_graph().buses.is_empty() {
+        return Err("order is built for containers without buses".into());
+    }
+    if !prev.collapsed_ids.is_empty() {
+        return Err("a group of the drawing is collapsed".into());
+    }
+    let new = &resolved.derived;
+    let options =
+        crate::options_from_patch(&import_options(false, None, resolved.labels.as_ref()))?;
+    let limit = new.nodes.len().max(1);
+    let (shown, _) = crate::defer_import(new.clone(), limit, &options)?;
+    let (mut was, mut now) = (prev.options.clone(), shown.options.clone());
+    (was.aggregate_weights, now.aggregate_weights) = Default::default();
+    if was != now {
+        return Err(
+            "the options of the lens differ from those of the drawing (labels, buses)".into(),
+        );
+    }
+    let dirty: BTreeSet<String> = shown.graph.nodes.iter().map(|n| n.id.clone()).collect();
+    let mut with = shown.options.clone();
+    with.stable_order = true;
+    let mut snapshot = arqlet_layout::compute(&shown.graph, Some(prev), &dirty, &with)?;
+    beside_the_import(&mut snapshot, &shown);
+    Ok(snapshot)
+}
+
 /// Switches a lens view to another resolved lens (ADR 0049 A5, criterion 7). Without `start.carry` it is a new layout. With it the
 /// difference between the two drawings is patched into the view, so that the boxes both drawings have keep their places where
 /// the engine's incremental layout can keep them; the report says which did (within `tolerance`) and which moved. Where the
@@ -1909,7 +2017,7 @@ pub(crate) fn switch(
     }
     let (snapshot, declined, by) = match carried(prev, &resolved) {
         // Pins keep a place only where the layout leaves it (a few boxes): "required" asks for the boxes to stay.
-        Ok((_, ("pins", why))) if carry == Carry::Required => {
+        Ok((_, ("pins" | "order", why))) if carry == Carry::Required => {
             return Err(format!(
                 "carry was required and the switch did not keep the places: {}",
                 why.unwrap_or_default()
@@ -1925,6 +2033,9 @@ pub(crate) fn switch(
     };
     let mut report = report_of(&prev.snapshot, &snapshot, tolerance, declined)?;
     report.by = by;
+    let mut in_order = ranks_kept(&prev.snapshot, &snapshot);
+    in_order.extend(report.kept.iter().cloned());
+    report.in_order = Some(in_order.len());
     report.containers = Some(containers_changed(&prev.snapshot, &snapshot));
     // A group that was collapsed is open now, a different box whatever its corner: it moved, it was not kept.
     for id in &prev.snapshot.collapsed_ids {
@@ -2023,6 +2134,9 @@ pub(crate) fn answer(
         out.insert("added".into(), json!(r.added));
         out.insert("removed".into(), json!(r.removed));
         out.insert("keptCount".into(), json!(r.kept.len()));
+        if let Some(n) = r.in_order {
+            out.insert("keptInOrder".into(), json!(n));
+        }
         if let Some(c) = r.containers {
             out.insert("containers".into(), c);
         }
