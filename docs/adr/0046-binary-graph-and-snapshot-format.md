@@ -1042,15 +1042,24 @@ What is built, and where it differs from the sketch above:
   columns of a graph file, for the rows that carry a body, in row order), `OPEN` (the columns of `EDGE`, for unresolved edges, left out
   when there is none) and `PROP` (one JSON array, per row null or its properties, left out when no row has properties). A membership
   row has no body (its id, the dimension, group and node joined with NUL, is the row); a removed row has none. Unknown sections that are
-  not required are skipped; the node `apex` and `points` are refused as in the graph file.
+  not required are skipped. `NODX` (required, written only when a node needs it) carries what the node columns cannot: per node body
+  with a non-default `apex`, `points` or the shape `polygon`, one entry (`i` the index among the node bodies, `shape`, `apex`,
+  `points` as the bits of the `f64`, so they read back exactly), sorted by `i`; the node's column says `rect` for a polygon. The
+  graph file (kind 1) still refuses such nodes; the page does not, so binary rows equal JSON rows for them, and the geometry is in the
+  row hash as in JSON. A part of a membership that holds NUL makes four parts or more: the runtime refuses such rows by name on both
+  paths, and the codec refuses a row id that is not three parts.
 - **The content key** is the first 128 bits of SHA-256 over, per row, rank, op, the id (a `u64` length and the bytes), the hash and
   the from-hash, after `hashVersion` and the diff flag. It is over the rows, not over the file's bytes and not over the cursor or the
   revisions, so the same rows give the same key in any paging. A reader that finds the key flag recomputes the key and, for every row
   with a body, the row's hash from the body (`node_hash`, `edge_hash`, ...); a page whose rows were changed and whose key was made
-  again is still refused by the hash of the row. Without the flag a page is read as it is (the hash is the store's to check).
+  again is still refused by the hash of the row. Without the flag a page is read as it is by `decode_page` (the hash is the store's to
+  check); `rowsToChange` with `bytes: true` always recomputes the hash of every body, keyed or not (`Page::check_hashes`), and refuses
+  a mismatch as `badBinary`. The key covers rank, op, id, hash and from-hash; it does not cover the revision, `contentRevision` or the
+  cursor, which are the page's own header.
 - **Limits:** at most `PAGE_MAX_ROWS` (1,048,576) rows claimed by `ROWS`, refused as `tooLarge` from the section table before a column
   is read; every other count is checked against the bytes of its section (`badBinary`); the request's `maxFileBytes` applies to each
-  file (`tooLarge`).
+  file (`tooLarge`). `rowsToChange` with `bytes: true` also limits the rows of all pages of the buffer together to `PAGE_MAX_ROWS`
+  (`tooLarge`), before any row is made JSON.
 - **Interface.** `exportRows` and `diffRows` with `format: "binary"` in a framed call (`run_framed`, `lw_run_framed`,
   `layout-command --framed`, `/api/session-frame`) answer the same fields as JSON without `rows`, with `bytes: true`, `rowCount`,
   `contentKey` and `next`, and the page file beside the answer; `contentKey: true` asks for the key. Outside a framed call the request

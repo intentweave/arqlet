@@ -6,8 +6,12 @@
 //! `contentRevision`, the cursor as a string index), `STRS`, `ROWS` (columns `rank u8`, `op u8`, `id u32`), `HASH` (the 128-bit
 //! content hash of each row, then the hash it changed from, zero unless the op is a change), `NODE` and `EDGE` (the columns of a
 //! graph file, for the node rows and edge rows that carry a body), `OPEN` (the columns of `EDGE`, for the unresolved edges) and
-//! `PROP` (one JSON array, per row null or the properties; written only when a row has some). A membership row has no body: its
-//! id is the dimension, the group and the node joined with NUL. A removed row has no body.
+//! `PROP` (one JSON array, per row null or the properties; written only when a row has some). `NODX` carries what the node columns
+//! have no place for, one JSON entry per node body that has it, by the node's index among the bodies, in that order: the shape
+//! (a polygon is a rectangle in the column), the `apex` and the polygon `points` (as the bits of their `f64`, so they read back
+//! exactly). A membership row has no body: its id is the dimension, the group and the node joined with NUL (a part that holds NUL
+//! makes four parts or more, and the row is refused by name, as `exportRows` and `diffRows` refuse such ids in JSON). A removed row
+//! has no body.
 //!
 //! The content key (flag bit 0 of the header, the 16 bytes of the trailer) is the first 128 bits of SHA-256 over the rows' rank, op,
 //! id, hash and from-hash (not over the file's bytes, nor over the cursor and revisions). A reader that finds it checks it, and
@@ -28,6 +32,7 @@ const ROWS: u32 = tag(b"ROWS");
 const HASH: u32 = tag(b"HASH");
 const OPEN: u32 = tag(b"OPEN");
 const PROP: u32 = tag(b"PROP");
+const NODX: u32 = tag(b"NODX");
 
 /// What happened to a row: `Row` in a paged export, the others in a diff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +77,12 @@ pub struct Page {
     pub rows: Vec<PageRow>,
 }
 
+fn member_parts(id: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = id.split('\0');
+    let pair = (parts.next()?, parts.next()?, parts.next()?);
+    parts.next().is_none().then_some(pair)
+}
+
 fn kind_name(rank: u8) -> &'static str {
     match rank {
         0 => "node",
@@ -79,12 +90,6 @@ fn kind_name(rank: u8) -> &'static str {
         2 => "membership",
         _ => "unresolvedEdge",
     }
-}
-
-fn member_parts(id: &str) -> Option<(&str, &str, &str)> {
-    let mut parts = id.split('\0');
-    let pair = (parts.next()?, parts.next()?, parts.next()?);
-    parts.next().is_none().then_some(pair)
 }
 
 impl PageRow {
@@ -126,6 +131,7 @@ impl PageRow {
         Value::Object(out)
     }
 
+    /// The hash of the row's content, when it has a body.
     fn computed_hash(&self) -> Option<String> {
         let p = self.properties.as_ref();
         match &self.body {
@@ -139,6 +145,88 @@ impl PageRow {
             }
         }
     }
+}
+
+impl Page {
+    /// Recomputes the hash of every row that has a body and compares it with the row's: what ties an unkeyed page's bodies to their
+    /// hashes (a keyed page's reader does this in `decode_page`).
+    pub fn check_hashes(&self) -> Result<(), BinaryError> {
+        for r in &self.rows {
+            if let Some(h) = r.computed_hash() {
+                if h != hash_to_hex(&r.hash) {
+                    return Err(BinaryError::bad(format!(
+                        "the hash of row {} is not the hash of its content",
+                        r.id
+                    ))
+                    .at(HASH));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What a node's columns cannot say, as the entry of `NODX` for the node at `at`, and the node as the columns say it.
+fn node_geometry(at: usize, node: &Node) -> Option<(Value, Node)> {
+    if node.apex == crate::Apex::default()
+        && node.points.is_none()
+        && node.shape != crate::NodeShape::Polygon
+    {
+        return None;
+    }
+    let bits = |q: &[f64; 2]| json!([q[0].to_bits(), q[1].to_bits()]);
+    let entry = json!({
+        "i": at,
+        "shape": node.shape,
+        "apex": node.apex,
+        "points": node.points.as_ref().map(|p| p.iter().map(bits).collect::<Vec<_>>()),
+    });
+    let mut plain = node.clone();
+    plain.apex = Default::default();
+    plain.points = None;
+    if plain.shape == crate::NodeShape::Polygon {
+        plain.shape = Default::default();
+    }
+    Some((entry, plain))
+}
+
+/// Puts the entries of `NODX` back on the nodes they name.
+fn apply_geometry(nodes: &mut [Node], list: &Value) -> Result<(), BinaryError> {
+    let bad = || BinaryError::bad("a NODX entry does not fit its node").at(NODX);
+    let Value::Array(list) = list else {
+        return Err(bad());
+    };
+    let mut last: Option<u64> = None;
+    for e in list {
+        let o = e.as_object().ok_or_else(bad)?;
+        let i = o.get("i").and_then(Value::as_u64).ok_or_else(bad)?;
+        if o.len() != 4 || last.is_some_and(|l| i <= l) || i >= nodes.len() as u64 {
+            return Err(bad());
+        }
+        last = Some(i);
+        let field = |k: &str| o.get(k).cloned().ok_or_else(bad);
+        let shape = serde_json::from_value(field("shape")?).map_err(|_| bad())?;
+        let apex = serde_json::from_value(field("apex")?).map_err(|_| bad())?;
+        let points = match field("points")? {
+            Value::Null => None,
+            Value::Array(list) => Some(Box::new(
+                list.iter()
+                    .map(|q| {
+                        let q = q.as_array().filter(|q| q.len() == 2)?;
+                        Some([
+                            f64::from_bits(q[0].as_u64()?),
+                            f64::from_bits(q[1].as_u64()?),
+                        ])
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(bad)?,
+            )),
+            _ => return Err(bad()),
+        };
+        let n = &mut nodes[i as usize];
+        (n.shape, n.apex, n.points) = (shape, apex, points);
+    }
+    Ok(())
 }
 
 /// The content key of rows: SHA-256 truncated to 128 bits over, per row, rank, op, the id as a `u64` length and bytes, the hash, and
@@ -191,6 +279,7 @@ pub fn encode_page(page: &Page, key: bool) -> Result<Vec<u8>, BinaryError> {
     let mut props: Vec<Value> = Vec::new();
     let mut any_props = false;
     let (mut nodes, mut edges, mut opens) = (vec![], vec![], vec![]);
+    let mut geometry: Vec<Value> = vec![];
     for (i, r) in page.rows.iter().enumerate() {
         let diff_op = r.op != PageOp::Row;
         if diff_op != page.diff || (r.op == PageOp::Change) != r.from.is_some() {
@@ -210,7 +299,13 @@ pub fn encode_page(page: &Page, key: bool) -> Result<Vec<u8>, BinaryError> {
             from[i * 16..i * 16 + 16].copy_from_slice(f);
         }
         match (&r.body, r.rank) {
-            (PageBody::Node(x), 0) => nodes.push(Cow::Borrowed(x)),
+            (PageBody::Node(x), 0) => match node_geometry(nodes.len(), x) {
+                None => nodes.push(Cow::Borrowed(x)),
+                Some((entry, plain)) => {
+                    geometry.push(entry);
+                    nodes.push(Cow::Owned(plain));
+                }
+            },
             (PageBody::Edge(x), 1) => edges.push(Cow::Borrowed(x)),
             (PageBody::Open(x), 4) => opens.push(Cow::Borrowed(x)),
             (PageBody::Member, 2) if member_parts(&r.id).is_some() => {}
@@ -283,6 +378,11 @@ pub fn encode_page(page: &Page, key: bool) -> Result<Vec<u8>, BinaryError> {
             sections.push(s);
         }
     }
+    if !geometry.is_empty() {
+        let text = serde_json::to_vec(&Value::Array(geometry))
+            .map_err(|e| BinaryError::bad(e.to_string()).at(NODX))?;
+        sections.push(blob(NODX, 0, text));
+    }
     if any_props {
         let text = serde_json::to_vec(&Value::Array(props))
             .map_err(|e| BinaryError::bad(e.to_string()).at(PROP))?;
@@ -352,7 +452,10 @@ pub fn split_pages(bytes: &[u8]) -> Result<Vec<&[u8]>, BinaryError> {
 pub fn decode_page(bytes: &[u8], limits: &DecodeLimits) -> Result<Page, BinaryError> {
     let sections = open(bytes, limits, KIND_PAGE)?;
     for s in &sections {
-        if !matches!(s.tag, META | STRS | ROWS | HASH | NODE | EDGE | OPEN | PROP) {
+        if !matches!(
+            s.tag,
+            META | STRS | ROWS | HASH | NODE | EDGE | OPEN | PROP | NODX
+        ) {
             if s.sflags & REQUIRED != 0 {
                 return Err(BinaryError::new(
                     ErrorKind::UnsupportedFormat,
@@ -432,8 +535,12 @@ pub fn decode_page(bytes: &[u8], limits: &DecodeLimits) -> Result<Page, BinaryEr
         None => empty(as_tag),
     };
     let (node_s, edge_s) = (pick(NODE, NODE), pick(EDGE, EDGE));
-    let graph = get_graph(&pool, &[node_s, edge_s], 0)?
+    let mut graph = get_graph(&pool, &[node_s, edge_s], 0)?
         .ok_or_else(|| BinaryError::bad("no NODE and EDGE"))?;
+    if let Some(s) = find(NODX) {
+        apply_geometry(&mut graph.nodes, &json::<Value>(s)?)?;
+    }
+
     let open_graph = get_graph(&pool, &[empty(NODE), pick(OPEN, EDGE)], 0)?
         .ok_or_else(|| BinaryError::bad("no OPEN"))?;
     let props: Vec<Value> = match find(PROP) {
@@ -518,25 +625,18 @@ pub fn decode_page(bytes: &[u8], limits: &DecodeLimits) -> Result<Page, BinaryEr
                 BinaryError::bad("the content key does not match the rows").offset(at as u64)
             );
         }
-        for r in &rows {
-            if let Some(h) = r.computed_hash() {
-                if h != hash_to_hex(&r.hash) {
-                    return Err(BinaryError::bad(format!(
-                        "the hash of row {} is not the hash of its content",
-                        r.id
-                    ))
-                    .at(HASH));
-                }
-            }
-        }
     }
-    Ok(Page {
+    let page = Page {
         diff,
         revision: rd64(meta.data, 8),
         content_revision: rd64(meta.data, 16),
         next,
         rows,
-    })
+    };
+    if bytes[16] & 1 != 0 {
+        page.check_hashes()?;
+    }
+    Ok(page)
 }
 
 #[cfg(test)]
@@ -728,6 +828,45 @@ mod tests {
         let mut bad = page();
         bad.rows[1].from = None;
         assert!(encode_page(&bad, false).is_err());
+    }
+
+    #[test]
+    fn an_apex_and_polygon_points_round_trip_exactly_and_are_covered_by_the_hash() {
+        let mut tri = node("t");
+        tri.shape = crate::NodeShape::Triangle;
+        tri.apex = crate::Apex::Up;
+        let mut poly = node("p");
+        poly.shape = crate::NodeShape::Polygon;
+        poly.points = Some(Box::new(vec![[0.1, 0.2], [1.0 / 3.0, 1.0], [0.0, 0.7]]));
+        let mut page = page();
+        for n in [tri, poly, node("plain")] {
+            page.rows.push(PageRow {
+                op: PageOp::Add,
+                rank: 0,
+                id: n.id.clone(),
+                hash: hex_to_hash(&node_hash(&n, None)).unwrap(),
+                from: None,
+                body: PageBody::Node(n),
+                properties: None,
+            });
+        }
+        for key in [false, true] {
+            let file = encode_page(&page, key).unwrap();
+            let read = decode_page(&file, &DecodeLimits::default()).unwrap();
+            assert_eq!(read, page);
+            assert!(read.check_hashes().is_ok());
+        }
+        // A point moved after the hash was made: found by `check_hashes`, and by the keyed read.
+        if let PageBody::Node(n) = &mut page.rows[6].body {
+            n.points.as_mut().unwrap()[0][0] = 0.11;
+        }
+        assert!(page.check_hashes().is_err());
+        let file = encode_page(&page, false).unwrap();
+        assert!(decode_page(&file, &DecodeLimits::default())
+            .unwrap()
+            .check_hashes()
+            .is_err());
+        assert!(decode_page(&encode_page(&page, true).unwrap(), &DecodeLimits::default()).is_err());
     }
 
     /// The bytes of a page are the same on every platform: the CRC-32C and the SHA-256 of the file are pinned, and CI runs this on

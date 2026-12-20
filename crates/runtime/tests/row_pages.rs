@@ -472,3 +472,237 @@ fn a_page_is_the_same_bytes_every_time_and_a_binary_request_outside_a_frame_is_r
     assert!(plain["rows"].is_array());
     assert!(plain.get("bytes").is_none());
 }
+
+/// Revision A with a triangle that points up, a polygon, .
+fn revision_shapes() -> Value {
+    let mut a = revision_a();
+    let nodes = a["graph"]["nodes"].as_array_mut().unwrap();
+    nodes.push(
+        json!({"id": "tri", "kind": "fn", "label": "tri", "shape": "triangle", "apex": "up"}),
+    );
+    nodes.push(
+        json!({"id": "poly", "kind": "fn", "label": "poly", "shape": "polygon",
+        "points": [[0.0, 0.0], [1.0, 0.25], [0.5, 1.0]]}),
+    );
+    a
+}
+
+#[test]
+fn nodes_with_an_apex_or_polygon_points_are_in_binary_pages_as_in_json() {
+    let mut s = session(&revision_shapes());
+    let expected = json_rows(&mut s, "exportRows", 1000, &json!({}));
+    assert!(expected
+        .iter()
+        .any(|r| r["row"]["apex"] == "up" && r["row"]["shape"] == "triangle"));
+    assert!(expected.iter().any(|r| r["row"]["points"].is_array()));
+    for key in [false, true] {
+        let files = binary_pages(&mut s, "exportRows", 4, &json!({}), key);
+        assert_eq!(json_of(&rows_of(&files)), expected, "key {key}");
+    }
+    // The same through a diff against a session that has none of them.
+    let mut a = session(&revision_a());
+    let extra = json!({"base": base_of(&mut a, &ALL)});
+    let expected = json_rows(&mut s, "diffRows", 1000, &extra);
+    assert!(expected.iter().any(|r| r["row"]["points"].is_array()));
+    let files = binary_pages(&mut s, "diffRows", 3, &extra, true);
+    assert_eq!(json_of(&rows_of(&files)), expected);
+    // The geometry is in the hash: a page whose polygon was edited after the hash was made is refused with the key.
+    let mut page = decode_page(&files[0], &limits()).unwrap();
+    for f in &files {
+        page = decode_page(f, &limits()).unwrap();
+        if page.rows.iter().any(
+            |r| matches!(&r.body, arqlet_model::binary::PageBody::Node(n) if n.points.is_some()),
+        ) {
+            break;
+        }
+    }
+    for r in &mut page.rows {
+        if let arqlet_model::binary::PageBody::Node(n) = &mut r.body {
+            if let Some(p) = n.points.as_mut() {
+                p[0] = [0.1, 0.1];
+            }
+        }
+    }
+    let file = arqlet_model::binary::encode_page(&page, true).unwrap();
+    assert!(decode_page(&file, &limits())
+        .unwrap_err()
+        .reason
+        .contains("hash of row"));
+}
+
+#[test]
+fn a_membership_id_with_nul_is_refused_by_name_in_binary_as_in_json() {
+    let mut revision = revision_a();
+    revision["graph"]["memberships"]["dimensions"][1]["groups"]
+        .as_array_mut()
+        .unwrap()
+        .push(group("t\0x", &["a"]));
+    let mut s = session(&revision);
+    let json = s.run_value(&json!({"op": "exportRows", "kinds": ALL}));
+    assert_eq!(json["ok"], false, "{json}");
+    let (binary, out) = framed(
+        &mut s,
+        &json!({"op": "exportRows", "kinds": ALL, "format": "binary"}),
+        &[],
+    );
+    assert_eq!(binary, json);
+    assert!(out.is_none());
+    // The codec itself: a row id with four parts is not a membership row, and is not written.
+    let mut page = Page {
+        diff: false,
+        revision: 1,
+        content_revision: 0,
+        next: None,
+        rows: vec![PageRow {
+            op: arqlet_model::binary::PageOp::Row,
+            rank: 2,
+            id: "d\0g\0n\0x".into(),
+            hash: [0; 16],
+            from: None,
+            body: arqlet_model::binary::PageBody::Member,
+            properties: None,
+        }],
+    };
+    assert!(arqlet_model::binary::encode_page(&page, false).is_err());
+    page.rows[0].id = "d\0g\0n".into();
+    assert!(arqlet_model::binary::encode_page(&page, false).is_ok());
+}
+
+fn ingest(s: &mut EngineSession, request: Value, bytes: &[u8]) -> Value {
+    framed(s, &request, bytes).0
+}
+
+#[test]
+fn an_unkeyed_page_is_checked_by_its_hashes_when_it_becomes_a_change() {
+    let (mut a, mut b) = (session(&revision_a()), session(&revision_b()));
+    let base = base_of(&mut a, &["node", "edge"]);
+    let extra = json!({"base": base, "kinds": ["node", "edge"]});
+    let files = binary_pages(&mut b, "diffRows", 1000, &extra, false);
+    let mut page = decode_page(&files[0], &limits()).unwrap();
+    assert_eq!(files[0][16] & 1, 0);
+    let forged = page
+        .rows
+        .iter_mut()
+        .find_map(|r| match &mut r.body {
+            arqlet_model::binary::PageBody::Node(n)
+                if r.op != arqlet_model::binary::PageOp::Remove =>
+            {
+                Some(n)
+            }
+            _ => None,
+        })
+        .unwrap();
+    forged.label = "forged".into();
+    let file = arqlet_model::binary::encode_page(&page, false).unwrap();
+    let answer = ingest(&mut a, json!({"op": "rowsToChange", "bytes": true}), &file);
+    assert_eq!(answer["error"], "badBinary", "{answer}");
+    assert!(
+        answer["reason"].as_str().unwrap().contains("hash of row"),
+        "{answer}"
+    );
+    // The page as it was made is accepted.
+    let answer = ingest(
+        &mut a,
+        json!({"op": "rowsToChange", "bytes": true}),
+        &files[0],
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+}
+
+#[test]
+fn the_rows_of_all_pages_of_a_buffer_are_limited_together() {
+    use arqlet_model::binary::{encode_page, PageBody, PageOp, PageRow, PAGE_MAX_ROWS};
+    let rows = |from: u64, n: u64| -> Vec<PageRow> {
+        (from..from + n)
+            .map(|i| PageRow {
+                op: PageOp::Remove,
+                rank: 0,
+                id: format!("n{i}"),
+                hash: [0; 16],
+                from: None,
+                body: PageBody::None,
+                properties: None,
+            })
+            .collect()
+    };
+    let half = PAGE_MAX_ROWS / 2 + 1;
+    let page = |from| Page {
+        diff: true,
+        revision: 1,
+        content_revision: 0,
+        next: None,
+        rows: rows(from, half),
+    };
+    let mut buffer = encode_page(&page(0), false).unwrap();
+    buffer.extend(encode_page(&page(half), false).unwrap());
+    let mut s = session(&revision_a());
+    let answer = ingest(
+        &mut s,
+        json!({"op": "rowsToChange", "bytes": true}),
+        &buffer,
+    );
+    assert_eq!(answer["error"], "tooLarge", "{answer}");
+}
+
+#[test]
+fn a_binary_diff_against_a_held_revision_is_the_json_diff() {
+    let mut s = session(&revision_a());
+    ok(s.run_value(&json!({"op": "holdBudget", "count": 4})));
+    let first = ok(s.run_value(&json!({"op": "hold", "nowMs": 1})))["hold"].clone();
+    ok(s.run_value(&json!({"op": "change", "layout": "defer",
+        "patch": {"nodes": [node("later", None)], "changeNodes": [{"id": "a", "label": "moved"}]}})));
+    let second = ok(s.run_value(&json!({"op": "hold", "nowMs": 2})))["hold"].clone();
+    ok(s.run_value(
+        &json!({"op": "change", "layout": "defer", "patch": {"nodes": [node("later2", None)]}}),
+    ));
+    // `base: {hold}` against the head, and a top-level `hold` (the head) against a base of hashes.
+    let by_base = json!({"base": {"hold": first}, "nowMs": 3});
+    let expected = json_rows(&mut s, "diffRows", 1000, &by_base);
+    assert!(expected.iter().any(|r| r["id"] == "later"));
+    let files = binary_pages(&mut s, "diffRows", 3, &by_base, true);
+    assert_eq!(json_of(&rows_of(&files)), expected);
+    let mut a = session(&revision_a());
+    let by_head = json!({"hold": second, "base": base_of(&mut a, &ALL), "nowMs": 3});
+    let expected = json_rows(&mut s, "diffRows", 1000, &by_head);
+    assert!(expected.iter().any(|r| r["id"] == "later"));
+    assert!(!expected.iter().any(|r| r["id"] == "later2"));
+    let files = binary_pages(&mut s, "diffRows", 3, &by_head, true);
+    assert_eq!(json_of(&rows_of(&files)), expected);
+}
+
+#[test]
+fn rows_with_bytes_and_bytes_outside_a_frame_are_refused_and_leave_nothing_behind() {
+    let (mut a, mut b) = (session(&revision_a()), session(&revision_b()));
+    let base = base_of(&mut a, &["node", "edge"]);
+    let extra = json!({"base": base, "kinds": ["node", "edge"]});
+    let files = binary_pages(&mut b, "diffRows", 1000, &extra, true);
+    let before = json_rows(&mut a, "exportRows", 100, &json!({}));
+    // `rows` and `bytes: true` together: refused by name.
+    let both = json!({"op": "rowsToChange", "bytes": true, "rows": []});
+    let answer = ingest(&mut a, both, &files[0]);
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(
+        answer["error"].as_str().unwrap().contains("not both"),
+        "{answer}"
+    );
+    // `bytes: true` outside a framed call.
+    let answer = a.run_value(&json!({"op": "rowsToChange", "bytes": true}));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(
+        answer["error"].as_str().unwrap().contains("framed"),
+        "{answer}"
+    );
+    // The rows of the refused call are not used by the next one: it has no buffer, so it is refused too.
+    let answer = a.run_value(&json!({"op": "rowsToChange", "bytes": true}));
+    assert_eq!(answer["ok"], false, "{answer}");
+    let (answer, _) = framed(&mut a, &json!({"op": "rowsToChange", "bytes": true}), &[]);
+    assert_eq!(answer["error"], "badBinary", "{answer}");
+    assert_eq!(json_rows(&mut a, "exportRows", 100, &json!({})), before);
+    // And the good call after them still works.
+    let answer = ingest(
+        &mut a,
+        json!({"op": "rowsToChange", "bytes": true}),
+        &files[0],
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+}

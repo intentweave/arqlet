@@ -1458,7 +1458,9 @@ impl EngineSession {
                     "reason": "rowsToChange with bytes: true needs the page files (kind 5 of a diffRows)"}));
             }
             let limits = Self::decode_limits(head)?;
-            let mut rows = Vec::new();
+            // The pages are read and checked first, and the rows of all of them together are limited before any is made JSON.
+            let mut pages = Vec::new();
+            let mut total = 0u64;
             for file in
                 arqlet_model::binary::split_pages(bytes).map_err(|e| crate::binary::refusal(&e))?
             {
@@ -1468,9 +1470,22 @@ impl EngineSession {
                     return Err(json!({"ok": false, "error": "badBinary",
                         "reason": "rowsToChange takes the pages of a diffRows (with ops), not of an exportRows"}));
                 }
-                rows.extend(page.rows.iter().map(arqlet_model::binary::PageRow::to_json));
+                // The key, when there is one, does not cover the bodies' hashes; they are checked here, keyed or not.
+                page.check_hashes()
+                    .map_err(|e| crate::binary::refusal(&e))?;
+                total += page.rows.len() as u64;
+                if total > arqlet_model::binary::PAGE_MAX_ROWS {
+                    return Err(json!({"ok": false, "error": "tooLarge",
+                        "reason": format!("the pages hold more than {} rows together", arqlet_model::binary::PAGE_MAX_ROWS)}));
+                }
+                pages.push(page);
             }
-            self.framed.rows = Some(rows);
+            self.framed.rows = Some(
+                pages
+                    .iter()
+                    .flat_map(|p| p.rows.iter().map(arqlet_model::binary::PageRow::to_json))
+                    .collect(),
+            );
         }
         if resumes {
             if bytes.is_empty() {
