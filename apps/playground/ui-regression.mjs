@@ -25,6 +25,8 @@ const graph=JSON.parse(readFileSync(new URL('./generated/graph.json',import.meta
 const exampleIndex=JSON.parse(readFileSync(new URL('./generated/examples/index.json',import.meta.url)));
 // The page has no preset selector; a config set is applied through the options JSON (as `configure` takes it).
 const lesbarConfigSet=JSON.parse(readFileSync(new URL('../../benchmarks/presets/lesbar.json',import.meta.url))).configSet;
+import {GraphStore} from '../../examples/e2e-store/store.mjs';
+import {createAdapter} from '../../examples/e2e-store/adapter.mjs';
 const engine=await createEngine(readFileSync(new URL('./generated/arqlet.wasm',import.meta.url)));
 class Element{
  constructor(){this.children=[];this.value='';this.checked=false;this.disabled=false;this.clientWidth=1200;this.clientHeight=800;this.textContent='';this.dataset={};this.style={};this.tabIndex=0;}
@@ -90,6 +92,9 @@ const autoSinglePass=async mode=>{
  console.log(`Automatic single pass passed in ${mode} mode.`);
 };
 get('auto').checked=true;get('name').value='Test node';get('mode').value='split';get('example').value='default';
+let storeServing=false;const storeCalls=[];
+const store=new GraphStore().load({nodes:graph.nodes.map(({id,kind,label,parentId=null})=>({id,kind,label:label??id,parentId})),edges:graph.edges.map(({id,kind,source,target})=>({id,kind,source,target:target??null}))});
+const storeAdapter=createAdapter(store);
 const timers=new Map();let tid=0,backendCalls=0,latest=null;const backendOps=[];
 const backendSessions=new Map(),sessionOps=[];let sessionKey=0,closedSessions=0;
 // The requests that change something (the view controller also reads the scene and the remembered decisions).
@@ -118,6 +123,13 @@ const context={createStyle,themeFromCss,STYLE_PRESETS,openSceneView:fakeSceneVie
      if(body.close){closedSessions++;open?.close?.();backendSessions.delete(body.session);return {ok:true,json:async()=>({ok:true})};}
      sessionOps.push(body.request.op);
      return {ok:true,json:async()=>open.run(body.request)};
+   }
+   if(url==='/api/store'){
+     // The backend's store sidecar (`server.py --store`): the reference adapter over SQLite, as `sidecar.mjs` serves it. Off: 404, as a backend without the flag.
+     if(!storeServing)return {ok:false,status:404,json:async()=>({ok:false,error:'No store'})};
+     const body=JSON.parse(options.body);storeCalls.push(body.op);
+     const answer=body.op==='info'?{ok:true,revision:store.revision(),nodes:graph.nodes.length,edges:graph.edges.length,resolvedEdges:graph.edges.filter(e=>e.target).length}:storeAdapter.answer(body.demands,{revision:body.revision});
+     return {ok:answer.ok,status:answer.ok?200:400,json:async()=>answer};
    }
    if(url==='/api/op'){const request=JSON.parse(options.body);backendOps.push(request.op);if(request.op==='refine')backendCalls++;const result=engine(request);if(result.ok&&result.snapshot)latest=result.snapshot;return {ok:result.ok,json:async()=>result};}
    if(url==='./generated/examples/index.json')return {ok:true,json:async()=>structuredClone(exampleIndex)};
@@ -336,6 +348,41 @@ const scopeFlow=async mode=>{
  console.log(`Scope passed in ${mode} mode: ${members} members and ${ends} open ends opened, expanded to ${grown}, whole graph again, stale scope dropped.`);
 };
 
+// #837 (ADR 0042, provisional): a backend with a store sidecar serves the blocks of a scope in the split and the backend-only mode. The same scope,
+// opened once with the store and once without it (the page answers from the whole graph), must have the same members, boundary and stubs; with the store
+// the blocks come through `/api/store` and the engine's `referenceBlocks` is not asked.
+const storeScopeFlow=async mode=>{
+ const read=source=>runInNewContext(source,context);
+ const until=async(what,test)=>{for(let i=0;i<400;i++){if(test())return;await new Promise(resolve=>setImmediate(resolve));}assert.fail(`${mode}: timed out waiting for ${what}`);};
+ const anchor=read("(()=>{const edge=(snapshot.sourceGraph??snapshot.graph).edges.find(e=>e.target&&e.source!==e.target&&!e.parallel);return edge.source;})()");
+ const open=async serving=>{
+  storeServing=serving;storeCalls.length=0;const opsBefore=backendOps.length;
+  read(`selectNode(${JSON.stringify(anchor)})`);await until('the scope control',()=>!get('scope-open').disabled);
+  get('scope-hops').value='1';get('scope-open-ends').checked=true;get('scope-open').click();
+  await until('the scope',()=>read('snapshot.partial?1:0')===1&&read('pending')===null);
+  const seen=JSON.parse(read("JSON.stringify({nodes:snapshot.graph.nodes.map(n=>n.id).sort(),edges:snapshot.graph.edges.map(e=>e.id).sort(),boundary:snapshot.partial.boundary.map(b=>JSON.stringify(b)).sort(),stubs:snapshot.partial.stubs.map(s=>s.id).sort()})"));
+  const status=get('status').textContent,calls=[...storeCalls],asked=backendOps.slice(opsBefore).includes('referenceBlocks');
+  get('scope-close').click();await flush();
+  return {seen,status,calls,asked};
+ };
+ const withStore=await open(true),without=await open(false);
+ storeServing=false;
+ assert.ok(withStore.calls.includes('info')&&withStore.calls.includes('blocks'),`${mode}: the page asked the store for its blocks`);
+ assert.match(withStore.status,/from the store/,`${mode}: the status says where the blocks came from`);
+ assert.equal(withStore.asked,false,`${mode}: the engine's referenceBlocks was not used with the store`);
+ assert.deepEqual(without.calls,[],`${mode}: a backend without the store is not asked for blocks`);
+ assert.doesNotMatch(without.status,/from the store/);
+ assert.ok(withStore.seen.nodes.length>0&&withStore.seen.boundary.length>0,`${mode}: the scope has members and a boundary`);
+ // The store holds the whole file; the page's graph is the engine's, which excludes unresolved edges and edges with no target. The store's scope may
+ // therefore have open ends the page's does not know, and nothing else differs: every other entry is the same.
+ const known=new Set(graph.edges.filter(e=>e.target&&graph.nodes.some(n=>n.id===e.target)).map(e=>e.id));
+ const extra=withStore.seen.boundary.map(b=>JSON.parse(b)).filter(b=>!known.has(b.edge));
+ assert.ok(extra.length>0&&extra.every(b=>b.end==='noTarget'||b.end==='unresolved'),`${mode}: the only extra boundary entries are open ends of edges the page's graph excludes`);
+ assert.deepEqual({...withStore.seen,boundary:withStore.seen.boundary.filter(b=>known.has(JSON.parse(b).edge))},without.seen,`${mode}: the scope from the store is the scope from the whole graph`);
+ console.log(`Store scope passed in ${mode} mode: ${withStore.seen.nodes.length} members, ${withStore.seen.boundary.length} boundary entries, the same from the store and from the graph.`);
+};
+await storeScopeFlow('split');
+
 // Browser-only: import, edits and refinement stay in the WASM workers; the backend is never called.
 const splitOps=backendOps.length,splitRefines=backendCalls;
 get('mode').value='browser';get('mode').onchange();await flush();
@@ -382,6 +429,8 @@ await autoSinglePass('backend');
 await hoverFlow('backend');
 console.log('Backend-only mode passed: edits and refinement run through /api/op.');
 await scopeFlow('backend');
+await storeScopeFlow('backend');
+storeServing=true;await scopeFlow('backend');storeServing=false;
 
 // Examples: any demo graph loads through the mode's import lane; the default graph stays native in split mode.
 assert.ok(exampleIndex.some(e=>e.name==='state-tcp'),'state-tcp example must be offered');

@@ -13,6 +13,7 @@
 
 use crate::{Edge, Graph, Node, NodeShape, PartialScope, Snapshot, SourceGraph, ENGINE_VERSION};
 use serde::ser::{Impossible, Serialize, SerializeStruct, Serializer};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -267,9 +268,31 @@ fn slot(group: u32, edge: bool, field: u64, index: u64) -> Slot {
     (g << 62) | (u64::from(edge) << 61) | (field << 48) | index
 }
 
+/// The key of `Strings::index` is a hash already: it is used as it is.
+#[derive(Default)]
+struct KeyIsHash(u64);
+
+impl std::hash::Hasher for KeyIsHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 << 8) | u64::from(*b);
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = v;
+    }
+}
+
 struct Strings<'a> {
-    index: HashMap<&'a str, u32>,
-    list: Vec<&'a str>,
+    /// The hash of a string to the first index with that hash; `chain` links the rest (same hash, later index, `NONE` ends).
+    index: HashMap<u64, u32, std::hash::BuildHasherDefault<KeyIsHash>>,
+    chain: Vec<u32>,
+    hasher: std::collections::hash_map::RandomState,
+    /// Borrowed from the graph, or owned when the writer decodes a string per access (a compact graph).
+    list: Vec<Cow<'a, str>>,
     /// The slot of the first use of each string, in the order of `list`.
     slots: Vec<Slot>,
     bytes: u64,
@@ -278,15 +301,23 @@ struct Strings<'a> {
 impl<'a> Strings<'a> {
     fn new() -> Self {
         Strings {
-            index: HashMap::new(),
+            index: HashMap::default(),
+            chain: Vec::new(),
+            hasher: Default::default(),
             list: Vec::new(),
             slots: Vec::new(),
             bytes: 0,
         }
     }
-    fn intern(&mut self, s: &'a str, at: Slot) -> Result<u32, BinaryError> {
-        if let Some(i) = self.index.get(s) {
-            return Ok(*i);
+    fn intern(&mut self, s: impl Into<Cow<'a, str>>, at: Slot) -> Result<u32, BinaryError> {
+        let s: Cow<'a, str> = s.into();
+        let h = std::hash::BuildHasher::hash_one(&self.hasher, s.as_ref());
+        let mut at_i = self.index.get(&h).copied();
+        while let Some(i) = at_i {
+            if self.list[i as usize] == s {
+                return Ok(i);
+            }
+            at_i = Some(self.chain[i as usize]).filter(|n| *n != NONE);
         }
         let i = u32::try_from(self.list.len())
             .ok()
@@ -299,12 +330,13 @@ impl<'a> Strings<'a> {
                 "the strings pass the size limit of a file",
             ));
         }
-        self.index.insert(s, i);
+        // The new string is the head of its hash's chain.
+        self.chain.push(self.index.insert(h, i).unwrap_or(NONE));
         self.list.push(s);
         self.slots.push(at);
         Ok(i)
     }
-    fn opt(&mut self, s: Option<&'a str>, at: Slot) -> Result<u32, BinaryError> {
+    fn opt(&mut self, s: Option<impl Into<Cow<'a, str>>>, at: Slot) -> Result<u32, BinaryError> {
         s.map_or(Ok(NONE), |s| self.intern(s, at))
     }
 }
@@ -322,8 +354,8 @@ fn put_graph<'a>(
     sections: &mut Vec<SectionOut>,
     group: u32,
     rest: &Graph,
-    nodes: impl Iterator<Item = &'a Node>,
-    edges: impl Iterator<Item = &'a Edge>,
+    nodes: impl Iterator<Item = Cow<'a, Node>>,
+    edges: impl Iterator<Item = Cow<'a, Edge>>,
 ) -> Result<(), BinaryError> {
     let (mut id, mut kind, mut label, mut parent, mut shape) =
         (vec![], vec![], vec![], vec![], vec![]);
@@ -337,11 +369,31 @@ fn put_graph<'a>(
             ))
             .at(NODE));
         }
-        put32(&mut id, strings.intern(&node.id, at(0))?);
-        put32(&mut kind, strings.intern(&node.kind, at(1))?);
-        put32(&mut label, strings.intern(&node.label, at(2))?);
-        put32(&mut parent, strings.opt(node.parent_id.as_deref(), at(3))?);
         shape.push(node.shape.number());
+        // A borrowed node lends its strings; an owned one gives them up.
+        let (nid, nkind, nlabel, nparent): (
+            Cow<'a, str>,
+            Cow<'a, str>,
+            Cow<'a, str>,
+            Option<Cow<'a, str>>,
+        ) = match node {
+            Cow::Borrowed(n) => (
+                n.id.as_str().into(),
+                n.kind.as_str().into(),
+                n.label.as_str().into(),
+                n.parent_id.as_deref().map(Cow::Borrowed),
+            ),
+            Cow::Owned(n) => (
+                n.id.into(),
+                n.kind.into(),
+                n.label.into(),
+                n.parent_id.map(Cow::Owned),
+            ),
+        };
+        put32(&mut id, strings.intern(nid, at(0))?);
+        put32(&mut kind, strings.intern(nkind, at(1))?);
+        put32(&mut label, strings.intern(nlabel, at(2))?);
+        put32(&mut parent, strings.opt(nparent, at(3))?);
         n += 1;
     }
     let mut data = Vec::with_capacity(id.len() * 4 + 16);
@@ -362,15 +414,35 @@ fn put_graph<'a>(
     let mut m = 0u64;
     for edge in edges {
         let at = |field| slot(group, true, field, m);
-        put32(&mut id, strings.intern(&edge.id, at(0))?);
-        put32(&mut kind, strings.intern(&edge.kind, at(1))?);
-        put32(&mut source, strings.intern(&edge.source, at(2))?);
-        put32(&mut target, strings.opt(edge.target.as_deref(), at(3))?);
+        let has_weight = edge.weight.is_some();
         put32(&mut weight, edge.weight.unwrap_or(0));
+        let (eid, ekind, esource, etarget): (
+            Cow<'a, str>,
+            Cow<'a, str>,
+            Cow<'a, str>,
+            Option<Cow<'a, str>>,
+        ) = match edge {
+            Cow::Borrowed(e) => (
+                e.id.as_str().into(),
+                e.kind.as_str().into(),
+                e.source.as_str().into(),
+                e.target.as_deref().map(Cow::Borrowed),
+            ),
+            Cow::Owned(e) => (
+                e.id.into(),
+                e.kind.into(),
+                e.source.into(),
+                e.target.map(Cow::Owned),
+            ),
+        };
+        put32(&mut id, strings.intern(eid, at(0))?);
+        put32(&mut kind, strings.intern(ekind, at(1))?);
+        put32(&mut source, strings.intern(esource, at(2))?);
+        put32(&mut target, strings.opt(etarget, at(3))?);
         if m % 8 == 0 {
             valid.push(0);
         }
-        if edge.weight.is_some() {
+        if has_weight {
             *valid.last_mut().expect("pushed") |= 1 << (m % 8);
         }
         m += 1;
@@ -598,8 +670,8 @@ fn snapshot_sections<'a>(
         &mut sections,
         0,
         &snapshot.graph,
-        snapshot.graph.nodes.iter(),
-        snapshot.graph.edges.iter(),
+        snapshot.graph.nodes.iter().map(Cow::Borrowed),
+        snapshot.graph.edges.iter().map(Cow::Borrowed),
     )?;
     if let Some(source) = snapshot.source_graph.as_deref() {
         put_graph(
@@ -607,8 +679,8 @@ fn snapshot_sections<'a>(
             &mut sections,
             SOURCE,
             source,
-            source.nodes.iter(),
-            source.edges.iter(),
+            source.nodes.iter().map(Cow::Borrowed),
+            source.edges.iter().map(Cow::Borrowed),
         )?;
     }
     if let Some(full) = snapshot.full_graph.as_deref() {
@@ -617,8 +689,8 @@ fn snapshot_sections<'a>(
             &mut sections,
             FULL,
             full.rest(),
-            full.nodes().iter(),
-            full.edges().iter(),
+            full.nodes().iter().map(Cow::Borrowed),
+            full.edges().iter().map(Cow::Borrowed),
         )?;
     }
     if !snapshot.options.is_default() {
@@ -744,18 +816,37 @@ pub fn encode_snapshot_with(
 /// Writes a graph as an `ARQB` file (kind 1, ADR 0046 stage 2, provisional): `META` (the schema version only: a graph is data,
 /// not engine state), `STRS`, `NODE`, `EDGE` and `MEMB`. The bytes are the same on every platform.
 pub fn encode_graph(graph: &Graph) -> Result<Vec<u8>, BinaryError> {
-    encode_graph_parts(graph, graph.nodes.iter(), graph.edges.iter())
+    encode_graph_parts(
+        graph,
+        graph.nodes.iter().map(Cow::Borrowed),
+        graph.edges.iter().map(Cow::Borrowed),
+    )
+}
+
+/// Provisional (#600, ADR 0059): `encode_graph` of a compact whole graph, without its flat form: one node and one edge are
+/// decoded at a time. The bytes are those of `encode_graph(&whole.thaw())`.
+pub fn encode_compact_graph(whole: &crate::compact::CompactWhole) -> Result<Vec<u8>, BinaryError> {
+    let lists = whole.lists();
+    encode_graph_parts(
+        whole.rest(),
+        (0..lists.node_count()).map(|i| Cow::Owned(lists.node(i))),
+        (0..lists.edge_count()).map(|i| Cow::Owned(lists.edge(i))),
+    )
 }
 
 /// `encode_graph` of a chunked source graph, without making its flat form.
 pub fn encode_source_graph(graph: &SourceGraph) -> Result<Vec<u8>, BinaryError> {
-    encode_graph_parts(graph.rest(), graph.nodes().iter(), graph.edges().iter())
+    encode_graph_parts(
+        graph.rest(),
+        graph.nodes().iter().map(Cow::Borrowed),
+        graph.edges().iter().map(Cow::Borrowed),
+    )
 }
 
 fn encode_graph_parts<'a>(
     rest: &Graph,
-    nodes: impl Iterator<Item = &'a Node>,
-    edges: impl Iterator<Item = &'a Edge>,
+    nodes: impl Iterator<Item = Cow<'a, Node>>,
+    edges: impl Iterator<Item = Cow<'a, Edge>>,
 ) -> Result<Vec<u8>, BinaryError> {
     let mut strings = Strings::new();
     let mut m = Vec::with_capacity(64);
@@ -810,7 +901,14 @@ pub fn encode_checkpoint<'a>(
             data: Vec::new(),
         },
     ];
-    put_graph(&mut strings, &mut sections, 0, rest, nodes, edges)?;
+    put_graph(
+        &mut strings,
+        &mut sections,
+        0,
+        rest,
+        nodes.map(Cow::Borrowed),
+        edges.map(Cow::Borrowed),
+    )?;
     sections[1] = strings_section(&strings);
     if let Some(payload) = payload {
         sections.push(blob(PAYL, 0, payload));
@@ -2635,6 +2733,64 @@ mod tests {
             "omittedUnresolvedEdges":0,"sourceBounded":0,"viewLimit":5}"#,
         )
         .unwrap()
+    }
+
+    /// `encode_compact_graph` writes the bytes `encode_graph` writes for the same graph, whatever the rest of the graph holds.
+    #[test]
+    fn the_compact_writer_writes_the_bytes_of_the_typed_writer() {
+        let prefix = "m\u{e4}\u{1F600}/\u{4e2d}\u{6587}/";
+        let multibyte: Vec<serde_json::Value> = (0..40)
+            .map(|i| {
+                let mut n = serde_json::json!({"id": format!("{prefix}{i}"), "kind": "k\u{e9}", "label": format!("\u{4e2d} {i}")});
+                if i > 0 {
+                    n["parentId"] = serde_json::json!(format!("{prefix}{}", i / 2));
+                }
+                n
+            })
+            .collect();
+        let multibyte_edges: Vec<serde_json::Value> = (0..40)
+            .map(|i| serde_json::json!({"id": format!("{prefix}e{i}"), "kind": "c", "source": format!("{prefix}{i}"), "target": format!("{prefix}{}", (i * 7 + 1) % 40)}))
+            .collect();
+        let fixtures = vec![
+            // ports, port bindings, buses, memberships, directions: the rest of the graph (`MEMB`)
+            serde_json::json!({"defaultDirection": "tb", "containerDirections": {"p": "lr"},
+                "nodes": [{"id": "p", "kind": "k", "label": "P"}, {"id": "a", "kind": "k", "label": "A", "parentId": "p"},
+                          {"id": "b", "kind": "k", "label": "B", "parentId": "p"}, {"id": "c", "kind": "k", "label": "C"}],
+                "edges": [{"id": "ab", "kind": "c", "source": "a", "target": "b"}, {"id": "bc1", "kind": "c", "source": "b", "target": "c"},
+                          {"id": "bc2", "kind": "c", "source": "b", "target": "c"}],
+                "ports": [{"id": "a.out", "nodeId": "a", "side": "right", "offset": 0.5}],
+                "edgePorts": [{"edgeId": "ab", "sourcePort": "a.out", "targetPort": null}],
+                "buses": [{"id": "bus1", "edges": ["bc1", "bc2"]}],
+                "memberships": {"dimensions": [{"id": "zone", "label": "Zone", "groups": [{"id": "z1", "members": ["a", "c"]},
+                                {"id": "z2", "parent": "z1", "members": ["b"]}]}]}}),
+            // a dangling parent, an unresolved edge (no target), an edge whose end is no node
+            serde_json::json!({"nodes": [{"id": "a", "kind": "k", "label": "", "parentId": "gone"}, {"id": "b", "kind": "k", "label": "b"}],
+                "edges": [{"id": "open", "kind": "c", "source": "a", "target": null},
+                          {"id": "loose", "kind": "c", "source": "a", "target": "nowhere"},
+                          {"id": "ok", "kind": "c", "source": "a", "target": "b"}]}),
+            // weights 0 and 1, a self-loop, parallel edges
+            serde_json::json!({"nodes": [{"id": "a", "kind": "k", "label": ""}, {"id": "b", "kind": "k", "label": ""}],
+                "edges": [{"id": "z", "kind": "c", "source": "a", "target": "b", "weight": 0},
+                          {"id": "o", "kind": "c", "source": "a", "target": "b", "weight": 1},
+                          {"id": "l", "kind": "c", "source": "b", "target": "b", "weight": 1}, {"id": "n", "kind": "c", "source": "a", "target": "b"}]}),
+            // non-ASCII ids with shared multi-byte prefixes
+            serde_json::json!({"nodes": multibyte, "edges": multibyte_edges}),
+            serde_json::json!({"nodes": [], "edges": []}),
+        ];
+        for (k, fixture) in fixtures.into_iter().enumerate() {
+            let graph: Graph = serde_json::from_value(fixture).unwrap();
+            let lists =
+                crate::compact::CompactGraph::build(&graph.nodes, &graph.edges).expect("compact");
+            // The rest of the graph as the compact base keeps it: everything but the two lists (`shell` drops the ports too).
+            let mut rest = graph.clone();
+            rest.nodes = Vec::new().into();
+            rest.edges = Vec::new().into();
+            let whole = crate::compact::CompactWhole::from_parts(rest, lists);
+            assert!(
+                encode_compact_graph(&whole).unwrap() == encode_graph(&graph).unwrap(),
+                "fixture {k}"
+            );
+        }
     }
 
     #[test]

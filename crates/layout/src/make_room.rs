@@ -457,6 +457,7 @@ fn make_room_on(
     base.structure = None;
     base.separate_cache = None;
     base.compact_whole = None;
+    base.compact_delta = None;
     base.source_digest = None;
     base.area_orientations = area_orientations;
     base.area_strategies = area_strategies;
@@ -512,7 +513,8 @@ fn make_room_on(
     };
     let port_context = ports::PortContext::new(graph)
         .with_flow_sides(options.layered_construction)
-        .with_loop_space(options.loop_space);
+        .with_loop_space(options.loop_space)
+        .with_grid_cells(&base.organic_grids);
     let resolve = |b: &BTreeMap<String, Rect>| -> BTreeMap<(String, String), Point> {
         port_context
             .resolve_with(

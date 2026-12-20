@@ -939,7 +939,7 @@ impl QueryCache {
     /// the cache holds none for it. `None` for a snapshot without a compact base.
     #[cfg_attr(not(feature = "query"), allow(dead_code))]
     pub(crate) fn compact_kept(&mut self, snapshot: &Snapshot) -> Option<&mut CompactKept> {
-        let base = snapshot.compact_whole.as_ref()?;
+        let base = snapshot.compact_read_arc()?;
         let stale = self.compact.as_ref().is_none_or(|k| {
             !std::sync::Arc::ptr_eq(&k.base, base) || k.snapshot_revision != snapshot.revision
         });
@@ -2136,7 +2136,7 @@ fn answer_on(
     // Provisional (#605, PR 6): a session that holds its whole graph as the compact base reads it in place, by position: the store is
     // built for this request over the columns and dropped with it (no kept index, no flat copy, nothing thawed). The shared and kept
     // ways need the flat or chunked form and are not taken (the session's shared read declines a compact session).
-    let outcome = if let Some(compact) = snapshot.compact_whole.as_deref() {
+    let outcome = if let Some(compact) = snapshot.compact_read() {
         let graph = compact.lists();
         match cache {
             None => {

@@ -100,12 +100,10 @@ fn a_compact_session_refuses_what_it_does_not_serve_and_stays_as_it_is() {
     let before = memory(&mut s);
     for request in [
         json!({"op": "scene"}),
-        json!({"op": "export"}),
         // `query` is served, but not with `view: true`, which maps the answer onto the view with the flat whole graph.
         json!({"op": "query", "query": "MATCH (n) RETURN n.id", "view": true}),
         json!({"op": "queryWrite", "query": "MATCH (n) RETURN n.id"}),
         json!({"op": "trace", "from": "repo::module:pkg0", "to": "repo::module:pkg1"}),
-        json!({"op": "patch", "patch": {"nodes": {"remove": ["repo::module:pkg0"]}}, "expectedRevision": 0, "expectedLayoutVersion": 0}),
         json!({"op": "expandScope", "moreHops": 1}),
         json!({"op": "nonsense"}),
     ] {
