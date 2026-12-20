@@ -77,7 +77,8 @@ export interface FoldStats {
  */
 export interface LensRenderKey {
   strategy: 'layered' | 'pack' | 'overview' | 'organic';
-  as?: 'containers' | 'lanes' | 'bus';
+  /** `'scene'` (#726, ADR 0055 section 8): `organic` and `pack` only; the groups are containers with routes, as the layered rendering draws them. */
+  as?: 'containers' | 'lanes' | 'bus' | 'scene';
   [option: string]: unknown;
 }
 

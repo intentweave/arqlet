@@ -8165,7 +8165,7 @@ impl EngineSession {
                     view.source_revision
                 ));
             }
-            if view.overview.is_some() {
+            if view.overview.is_some() || view.scene {
                 return Err(crate::lens_render::refuse_on(view, "toggle"));
             }
             let (carry, tolerance) = crate::lens_render::carry_of(v)?;
