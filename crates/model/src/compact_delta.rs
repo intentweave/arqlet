@@ -485,6 +485,25 @@ impl CompactDelta {
         }
     }
 
+    /// The entries of the delta that replace or add nodes, by key (ascending).
+    pub fn node_entries(&self) -> impl Iterator<Item = (u32, &Node)> {
+        self.nodes.iter().map(|(k, n)| (*k, n))
+    }
+
+    /// The entries that replace or add edges, by key (ascending).
+    pub fn edge_entries(&self) -> impl Iterator<Item = (u32, &Edge)> {
+        self.edges.iter().map(|(k, e)| (*k, e))
+    }
+
+    /// Whether the delta holds an entry for the node (edge) under `key`.
+    pub fn has_node_entry(&self, key: u32) -> bool {
+        self.nodes.contains_key(&key)
+    }
+
+    pub fn has_edge_entry(&self, key: u32) -> bool {
+        self.edges.contains_key(&key)
+    }
+
     /// The key of the node added under `id` (the base's nodes are found by the base's own index).
     pub fn added_node_key(&self, id: &str) -> Option<u32> {
         self.added_node_ids.get(id).copied()
@@ -509,6 +528,7 @@ impl CompactDelta {
         node_changes: Vec<(u32, Node)>,
         edge_changes: Vec<(u32, Edge)>,
         removed_edges: Vec<u32>,
+        removed_nodes: Vec<u32>,
         nodes: Vec<Node>,
         edges: Vec<Edge>,
     ) -> CompactDelta {
@@ -536,6 +556,14 @@ impl CompactDelta {
                 d.edges.remove(&key);
             } else if let Some(e) = d.edges.remove(&key) {
                 d.added_edge_ids.remove(&e.id);
+            }
+        }
+        for key in removed_nodes {
+            if key < d.base_nodes {
+                d.removed_nodes.insert(key);
+                d.nodes.remove(&key);
+            } else if let Some(n) = d.nodes.remove(&key) {
+                d.added_node_ids.remove(&n.id);
             }
         }
         for n in nodes {

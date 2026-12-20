@@ -4,7 +4,7 @@
 //! or `long`, long ids share a long prefix). Sizes: `ARQLET_S3_NODES` (default 20,000). `ARQLET_S3_FORM=flat|compact` runs one form
 //! (default both), `ARQLET_S3_WRITES` is the number of small patches (default 7; 0 gives the baseline of the process, whose CPU time
 //! and instructions retired, from `/usr/bin/time -l`, are subtracted to get the figure of the writes alone), `ARQLET_S3_EXTRA=1` adds
-//! the first page of `exportRows` and, on a compact session, the fold.
+//! the first page of `exportRows` and, on a compact session, the fold. `ARQLET_S3_SHAPE=add|remove|move|reuse` picks the write (#1013).
 use arqlet_runtime::engine_session::EngineSession;
 use serde_json::{json, Value};
 
@@ -83,10 +83,24 @@ fn measure_a_small_patch_against_the_flat_path() {
         assert_eq!(a["ok"], true, "{a}");
         let import = t.elapsed();
         let (held, _) = total(&mut s);
-        let patch = |k: usize| {
-            json!({"op": "patch", "layout": "defer", "patch": {
+        // `ARQLET_S3_SHAPE`: `add` (default), `remove` (a leaf and the edges at it), `move` (a leaf under the first node), `reuse` (a leaf
+        // removed and added again by one patch). The leaves are those of the trees (index 40 and up of each 100), one per write.
+        let shape = std::env::var("ARQLET_S3_SHAPE").unwrap_or_else(|_| "add".into());
+        let trees = nodes / per;
+        let leaf = |k: usize| g["nodes"][(k / 60 % trees) * per + 40 + k % 60].clone();
+        let patch = |k: usize| match shape.as_str() {
+            "remove" => {
+                json!({"op": "patch", "layout": "defer", "patch": {"removeNodes": [leaf(k)["id"]]}})
+            }
+            "move" => {
+                json!({"op": "patch", "layout": "defer", "patch": {"changeNodes": [{"id": leaf(k)["id"], "parentId": first}]}})
+            }
+            "reuse" => {
+                json!({"op": "patch", "layout": "defer", "patch": {"removeNodes": [leaf(k)["id"]], "nodes": [leaf(k)]}})
+            }
+            _ => json!({"op": "patch", "layout": "defer", "patch": {
                 "nodes": [{"id": format!("{first}/bench{k}"), "kind": "fn", "label": "b", "parentId": first}],
-                "edges": [{"id": format!("bench-e{k}"), "kind": "calls", "source": format!("{first}/bench{k}"), "target": second}]}})
+                "edges": [{"id": format!("bench-e{k}"), "kind": "calls", "source": format!("{first}/bench{k}"), "target": second}]}}),
         };
         let mut times = Vec::new();
         for k in 0..writes {
