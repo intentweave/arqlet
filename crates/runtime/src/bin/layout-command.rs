@@ -12,8 +12,10 @@
 //! bytes); each answer is a frame with the same prefix. Alone (`--framed`) it reads one message (a request, as without the flag) and
 //! writes one answer, with `dispatch_with`; with `--sessions` it keeps sessions, each message the object of the line protocol
 //! (`SessionStore::handle_framed`). `--max-frame-bytes N` (default 4 GiB minus 1) is checked against the length prefix before a byte
-//! of the frame is read. A bad prefix or frame is answered (`badFrame`, `tooLarge`) and the process ends: a framed stream cannot
-//! resynchronise, so the host restarts it (the sessions are lost). The text modes are unchanged.
+//! of the frame is read. A prefix that cannot be read, a frame over the limit or a short read is answered (`badFrame`, `tooLarge`)
+//! and the process ends: the stream cannot resynchronise, so the host restarts it (the sessions are lost). A frame whose inner
+//! layout is bad (`frame::split`) is answered as `badFrame` and the process goes on, since its `u64` prefix still delimits the
+//! stream. A `--max-frame-bytes` that is not a whole number ends the process at start. The text modes are unchanged.
 //!
 //! The host serializes the messages, bounds their time and the number of sessions, and restarts the process if it has
 //! to (the sessions are lost then). With `--session-bytes N` the process drops the least recently used sessions while the
@@ -114,8 +116,15 @@ fn framed(with_sessions: bool) {
     let max = args
         .iter()
         .position(|a| a == "--max-frame-bytes")
-        .and_then(|i| args.get(i + 1))
-        .and_then(|n| n.parse::<u64>().ok())
+        .map(
+            |i| match args.get(i + 1).and_then(|n| n.parse::<u64>().ok()) {
+                Some(n) => n,
+                None => {
+                    eprintln!("--max-frame-bytes needs a whole number of bytes");
+                    std::process::exit(2);
+                }
+            },
+        )
         .unwrap_or(u64::from(u32::MAX));
     let limit = args
         .iter()

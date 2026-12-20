@@ -509,7 +509,7 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == "/api/session-frame":
             status, answer, out = SESSIONS.handle_with(request, data)
             return self.reply_frame(status, answer, out)
-        if request.get("op") not in OPERATIONS:
+        if not isinstance(request.get("op"), str) or request.get("op") not in OPERATIONS:
             return self.reply_frame(400, {"ok": False, "error": "Unsupported operation"})
         if not SLOTS.acquire(blocking=False):
             return self.reply_frame(503, {"ok": False, "error": "Backend busy; retry later"})

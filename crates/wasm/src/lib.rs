@@ -84,16 +84,28 @@ pub unsafe extern "C" fn lw_run_framed(ptr: *const u8, len: usize) -> u64 {
             return hand_over(arqlet_runtime::frame::join(&answer, &[]).unwrap_or_default());
         }
     };
+    // A request that neither sends nor asks for bytes runs as in `lw_run` (the module's source and view store, published
+    // progress), in a frame.
+    if bytes.is_empty() && !json.contains("\"bytes\"") {
+        let answer = VIEWS
+            .with(|v| v.dispatch(json))
+            .unwrap_or_else(|| arqlet_runtime::dispatch_streaming(json, &mut publish_to_host));
+        return hand_over(framed_answer(&answer, &[]));
+    }
     let (answer, out) = arqlet_runtime::dispatch_with(json, bytes);
-    let frame = arqlet_runtime::frame::join(&answer, out.as_deref().unwrap_or_default())
+    hand_over(framed_answer(&answer, out.as_deref().unwrap_or_default()))
+}
+
+/// The answer as a frame, or a `tooLarge` refusal when it does not fit one.
+fn framed_answer(answer: &str, out: &[u8]) -> Vec<u8> {
+    arqlet_runtime::frame::join(answer, out)
         .or_else(|| {
             arqlet_runtime::frame::join(
                 "{\"ok\":false,\"error\":\"tooLarge\",\"reason\":\"the answer does not fit a frame (4 GiB minus 1)\"}",
                 &[],
             )
         })
-        .unwrap_or_default();
-    hand_over(frame)
+        .unwrap_or_default()
 }
 
 // Provisional (ADR 0019, step 3): sessions whose snapshot stays in this module. The host opens one, sends requests without
