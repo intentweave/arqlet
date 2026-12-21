@@ -6439,6 +6439,36 @@ fn compute_once(
             }
         }
     }
+    // Provisional (`borderOrderByPeers`, #1022): the side nodes of an area follow the order of the peers outside in the plan of
+    // the area above, which the placement above reorders (the dummies of long edges) after the side nodes were fixed. One more
+    // placement, from the final plans, orders them by the final order outside.
+    if options.border_order_by_peers
+        && options.layered_construction
+        && options.hierarchical_ordering
+        && run.plans.values().any(|p| !p.sides.is_empty())
+    {
+        boxes = BTreeMap::new();
+        changed.clear();
+        run.search.next_placement_pass_reason = Some("border_order_by_peers".into());
+        place(
+            None,
+            graph,
+            &index,
+            &mut boxes,
+            true,
+            dirty,
+            &mut changed,
+            &mut orientations,
+            optimize,
+            options,
+            minimum,
+            &gaps,
+            &mut run.search,
+            &mut run.plans,
+            &mut ordering,
+            &mut run.capacity_seeds,
+        );
+    }
     if options.single_pass && options.abstract_routing {
         // Each area was placed on its own; a border node now takes the lane of its edge outside or inside, where the edge
         // changed lane on both sides of the border (`border_alignment`).
