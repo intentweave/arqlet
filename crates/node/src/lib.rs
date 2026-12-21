@@ -1331,15 +1331,60 @@ fn bytes_of(column: &arqlet_runtime::columns::Column<'_>) -> Vec<u8> {
 /// Provisional (ADR 0023, R7): the heap bytes this module has allocated and not freed, counted by a wrapper around the
 /// system allocator (one atomic addition per allocation; it changes no result). Answered as `heapBytes` with `memory` and
 /// `release`, as the WASM adapter does; there is no linear memory natively, so `linearMemoryBytes` is absent.
+///
+/// The count is sharded (#977): one counter per cache line, a thread adds to its own (threads are dealt the shards in turn), and the
+/// live heap is the sum of them (exact: a block freed by another thread than the one that allocated it makes one shard negative).
+/// One shared counter, with an exchange of its peak on every allocation, made eight reads at once cost 7.6 times the CPU time of the
+/// same reads one after the other: the cache lines moved between the cores (benchmarks/results/parallel-reads-977-20261221.md).
 struct Counting;
-static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-/// The highest `LIVE` since the last `memory` or `release` answer (reported as `heapPeakBytes`, then reset to the live heap).
+const SHARDS: usize = 64;
+#[repr(align(128))]
+struct Shard(std::sync::atomic::AtomicIsize);
+static LIVE: [Shard; SHARDS] = [const { Shard(std::sync::atomic::AtomicIsize::new(0)) }; SHARDS];
+static NEXT_SHARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The highest live heap seen since the last `memory` or `release` answer (reported as `heapPeakBytes`, then reset to the live
+/// heap). Seen: the sum is taken after each `PEAK_EVERY` bytes a thread allocated, so the peak is exact up to that many bytes
+/// per thread, and never below the live heap at the answer.
 static PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const PEAK_EVERY: usize = 1 << 20;
+
+thread_local! {
+    static MINE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    static SINCE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn shard() -> &'static std::sync::atomic::AtomicIsize {
+    let mut at = MINE.with(|m| m.get());
+    if at == usize::MAX {
+        at = NEXT_SHARD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % SHARDS;
+        MINE.with(|m| m.set(at));
+    }
+    &LIVE[at].0
+}
+
+fn live() -> usize {
+    let sum: isize = LIVE
+        .iter()
+        .map(|s| s.0.load(std::sync::atomic::Ordering::Relaxed))
+        .sum();
+    sum.max(0) as usize
+}
 
 fn grew(by: usize) {
     use std::sync::atomic::Ordering::Relaxed;
-    let now = LIVE.fetch_add(by, Relaxed) + by;
-    PEAK.fetch_max(now, Relaxed);
+    shard().fetch_add(by as isize, Relaxed);
+    let since = SINCE.with(|s| {
+        s.set(s.get() + by);
+        s.get()
+    });
+    if since >= PEAK_EVERY {
+        SINCE.with(|s| s.set(0));
+        PEAK.fetch_max(live(), Relaxed);
+    }
+}
+
+fn shrank(by: usize) {
+    shard().fetch_sub(by as isize, std::sync::atomic::Ordering::Relaxed);
 }
 
 unsafe impl std::alloc::GlobalAlloc for Counting {
@@ -1360,7 +1405,7 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
     }
     unsafe fn dealloc(&self, p: *mut u8, layout: std::alloc::Layout) {
         std::alloc::System.dealloc(p, layout);
-        LIVE.fetch_sub(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        shrank(layout.size());
     }
     unsafe fn realloc(&self, p: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
         let q = std::alloc::System.realloc(p, layout, size);
@@ -1368,7 +1413,7 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
             if size >= layout.size() {
                 grew(size - layout.size());
             } else {
-                LIVE.fetch_sub(layout.size() - size, std::sync::atomic::Ordering::Relaxed);
+                shrank(layout.size() - size);
             }
         }
         q
@@ -1379,10 +1424,10 @@ unsafe impl std::alloc::GlobalAlloc for Counting {
 static ALLOCATOR: Counting = Counting;
 
 fn with_heap(request: &str, answer: String) -> String {
-    let live = LIVE.load(std::sync::atomic::Ordering::Relaxed);
     if !arqlet_runtime::memory::is_memory_answer(request, &answer) {
         return answer;
     }
+    let live = live();
     let peak = PEAK
         .swap(live, std::sync::atomic::Ordering::Relaxed)
         .max(live);

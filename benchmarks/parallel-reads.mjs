@@ -15,6 +15,9 @@ const nodes = Number(option('--nodes', 180000));
 const edgeCount = Number(option('--edges', Math.round(nodes * 2.22)));
 const reads = Number(option('--reads', 8));
 const reps = Number(option('--reps', 5));
+// One setting per process (--mode serial|parallel) makes instructions retired of `/usr/bin/time -l` per setting; --kinds picks the reads.
+const only = option('--mode', null);
+const picked = option('--kinds', null)?.split(',');
 
 function graph(n, m) {
   let s = 7;
@@ -43,6 +46,7 @@ const kinds = {
 const cpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
 
 for (const [kind, make] of Object.entries(kinds)) {
+  if (picked && !picked.includes(kind)) continue;
   const texts = Array.from({length: reads}, (_, i) => JSON.stringify(make(i)));
   // Warm: the structures the reads build once.
   for (const t of texts.slice(0, 2)) await session.text(t);
@@ -50,7 +54,7 @@ for (const [kind, make] of Object.entries(kinds)) {
   for (const t of texts) expected.push(await session.text(t));
   for (let rep = 0; rep < reps; rep++) {
     const row = {nodes, edges: edgeCount, kind, reads, rep};
-    for (const mode of rep % 2 ? ['parallel', 'serial'] : ['serial', 'parallel']) {
+    for (const mode of (rep % 2 ? ['parallel', 'serial'] : ['serial', 'parallel']).filter(m => !only || m === only)) {
       const c0 = cpu();
       const w0 = performance.now();
       let got;
