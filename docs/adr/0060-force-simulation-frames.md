@@ -8,7 +8,7 @@ Relates to: [ADR 0056](0056-organic-single-pass.md) (organic in one pass; `organ
 (sessions, typed operations), [ADR 0047](0047-public-demo-page.md) section 9 (the scrolling demo page, the first host), #722 and #398 (organic import time on
 dense input), #723 (warm start), #924 (progressive organic: publishes the stages of building one layout, not a physical simulation).
 
-**Decided (owner, 2026-12-21).** The eight recommendations of section 13 are accepted: (1) one worker first, measure the delay; (2) binary
+**Decided (owner, 2026-12-21).** All sixteen recommendations of section 13 are accepted, among them: (1) one worker first, measure the delay; (2) binary
 columns in the client, JSON for the backend and tests; (3) size bound sketched at 500, set by measurement, refuse above, never subsample;
 (4) simulation state in the session only; (5) containers refused in slice 1; (6) `rest` is not published on its own; (7) defaults from
 organic, the schedule from measurement; (8) `session.drag` stays beside the simulation's inputs until the latter is measured. The owner
@@ -366,7 +366,7 @@ until its slice is taken up. Nothing in the protocol has to change when it is.
 8. **Whether `session.drag` moves to the simulation's inputs.** Keep both until the simulation's drag is measured smoother and no worse
    at rest.
 
-**Open (new, from the comparison and the dimensions), each with a recommendation:**
+**Decided (owner, 2026-12-21), as recommended (from the comparison and the dimensions):**
 
 9. **Default of the per-axis pull and its target.** Recommend: target the centre of the start bounding box, a small strength from the
    measurement (acceptance 10 records the factor), `0` allowed; no centroid shift in the simulation.
