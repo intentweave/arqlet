@@ -620,6 +620,28 @@ fn chunk_after() -> u32 {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static IN_PLACE_DEFER_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: deferred writes do not take the in-place path (the copying path runs: the twin the tests compare with).
+#[cfg(test)]
+pub(crate) fn disable_in_place_defer_for_tests(off: bool) {
+    IN_PLACE_DEFER_OFF.with(|c| c.set(off));
+}
+
+fn in_place_defer_disabled() -> bool {
+    #[cfg(test)]
+    {
+        IN_PLACE_DEFER_OFF.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
 fn chunks_disabled() -> bool {
     #[cfg(test)]
     {
@@ -6369,6 +6391,21 @@ impl EngineSession {
         }
     }
 
+    /// Provisional (#528): whether a deferred write may edit the source graph and structure of the session where they stand: an
+    /// unbounded session with communities (without them the chunked state serves deferred writes), no view that follows a source, no
+    /// scope, no first layout pending, and a snapshot that nothing but the session holds.
+    fn in_place_deferred_applies(&self) -> bool {
+        !in_place_defer_disabled()
+            && self.staging_in.is_none()
+            && self.staging_out.is_none()
+            && self.partial.is_none()
+            && self.pending.as_ref().is_none_or(|p| p.initial.is_none())
+            && self.snapshot.is_unique()
+            && self.snapshot.as_ref().is_some_and(|s| {
+                s.full_graph.is_none() && s.source_bounded.is_none() && s.options.communities > 0
+            })
+    }
+
     /// Provisional (ADR 0053, slice 4): a deferred write to an unbounded session whose source graph is flat starts the chunked
     /// state: the whole graph becomes a `SourceGraph` beside the drawing (`source_graph`, `structure` and `graph` stay the drawing's),
     /// so that this write and the ones that follow cost the chunks they touch (`bounded_apply`). O(N) once (the chunks are a copy of
@@ -6877,9 +6914,18 @@ impl EngineSession {
             return self.summary(with_scene).map(Some);
         }
         self.release_structure_unless_patchable(true);
+        // #528: a deferred write to an unbounded session with communities (the chunks do not apply to it) that nothing else holds
+        // edits the source graph and the structure where they stand.
+        let taken = if defer && self.in_place_deferred_applies() {
+            self.snapshot
+                .as_mut()
+                .and_then(|s| crate::patch::stage_in_place(s, &patch))
+        } else {
+            None
+        };
         // ADR 0053, slice 4: a deferred write to an unbounded session edits the whole graph in chunks (the first one makes them).
         let counted = self.flat_deferred;
-        let entered = defer && self.enter_chunks(&patch);
+        let entered = taken.is_none() && defer && self.enter_chunks(&patch);
         let chunked = self
             .snapshot
             .as_ref()
@@ -6892,14 +6938,19 @@ impl EngineSession {
         // ADR 0041 step e: a clean write to a bounded view edits the whole graph where it stands.
         let mut undo = None;
         let mut reads_view = false;
-        let in_place = crate::patch::phases::time("stage.bounded", || self.bounded_apply(&patch));
-        let staged = match in_place {
-            Some(applied) => {
+        let in_place = if taken.is_some() {
+            None
+        } else {
+            crate::patch::phases::time("stage.bounded", || self.bounded_apply(&patch))
+        };
+        let staged = match (taken, in_place) {
+            (Some(staged), _) => staged,
+            (None, Some(applied)) => {
                 undo = Some(applied.undo);
                 reads_view = applied.reads_view;
                 applied.staged
             }
-            None => {
+            (None, None) => {
                 let given = self.staging_in.take();
                 let current = self.current()?;
                 let edges = match &current.full_graph {
@@ -7805,12 +7856,14 @@ impl EngineSession {
                 serde_json::from_value::<arqlet_model::GraphPatch>(v["patch"].clone())
                     .is_ok_and(|p| self.pending.is_some() || !crate::patch::needs_no_layout(s, &p))
             });
+        // #528: the same holds for a deferred patch that edits the source graph and structure of an unbounded session in place
+        // (`in_place_deferred_applies`): a stash would hold them and keep it off that path, and a refused patch leaves the session
+        // as it was (the copying path judges before it changes anything).
         let bounded_bare = has_patch
             && self.log.sequence < u64::MAX
-            && self
-                .snapshot
-                .as_ref()
-                .is_some_and(|s| s.full_graph.is_some())
+            && self.snapshot.as_ref().is_some_and(|s| {
+                s.full_graph.is_some() || (defer && self.in_place_deferred_applies())
+            })
             && (!with_scene || stages_deferred)
             && (!has_payload || self.content.refusal(&v["payload"]).is_ok());
         let light = !bounded_bare
