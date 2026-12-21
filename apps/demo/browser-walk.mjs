@@ -145,6 +145,14 @@ try {
               const s = await evaluate(`document.getElementById('summary').textContent`);
               if (s.startsWith('The engine refused') || (await drawn()) < 3) fail(`${label}, step ${name}, lens ${k}: ${s}`);
             }
+            if (step.view.subgraph) {
+              // A lens from a query (follow-up of #608): the last lens clicked is the bounded one; its summary names the limit, and the seed query is listed.
+              const s = await evaluate(`document.getElementById('summary').textContent`);
+              const t = await evaluate(`document.getElementById('text').textContent`);
+              if (!/lens expression selected \d+ of [\d,]+ nodes/.test(s) || !/stopped at its limit of 30/.test(s)) fail(`${label}, step ${name}: the lens summary is "${s}"`);
+              else if (!/Seed query: MATCH/.test(t)) fail(`${label}, step ${name}: the seed query is not shown`);
+              else pass(`${label}, step ${name}: lens from a query, bounded at 30`);
+            }
             if (step.view.expandable) {
               const before = await evaluate(`document.querySelectorAll('#canvas circle').length`);
               await evaluate(`document.querySelector('#text ul button')?.click()`);
