@@ -4182,7 +4182,8 @@ impl EngineSession {
         let index = self.compact_index_for(&base)?;
         let snapshot = self.snapshot.as_ref()?;
         // A patch the plain path answers at once, whatever the session defers (memberships that move nothing), is its to answer.
-        if self.pending.is_none() && crate::patch::needs_no_layout(snapshot, &patch) {
+        // (Not a property-only patch: it goes by key.)
+        if self.pending.is_none() && crate::patch::memberships_move_nothing(snapshot, &patch) {
             return None;
         }
         if !snapshot.open_edges.is_empty()

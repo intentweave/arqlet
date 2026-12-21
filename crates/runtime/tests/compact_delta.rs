@@ -39,6 +39,10 @@ fn open(g: &Value, limit: usize, form: &str) -> EngineSession {
     let mut s = EngineSession::default();
     let a = s.run_value(&json!({"op": "import", "graph": g, "limit": limit, "scene": false, "layout": "defer", "graphForm": form}));
     assert_eq!(a["ok"], true, "{a}");
+    if form == "compact" {
+        // A graph the limit holds whole takes the flat form silently: such a test would never run compact.
+        assert_eq!(memory(&mut s)["graphForm"], "compact", "limit {limit}");
+    }
     s
 }
 
@@ -1492,8 +1496,8 @@ fn writes_while_change_marks_are_armed_are_by_key() {
 /// Review of #1019: ports, edge ports, buses and memberships take the plain path for a removal and a move, with flat's answers.
 #[test]
 fn removals_and_moves_with_ports_buses_and_memberships_answer_as_flat() {
-    let base = graph(2, 10);
-    let n = |t, i| nid(&base, 10, t, i);
+    let base = graph(4, 20);
+    let n = |t, i| nid(&base, 20, t, i);
     let (a, b) = (n(0, 1), n(0, 2));
     let variants: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
         (
@@ -1523,22 +1527,23 @@ fn removals_and_moves_with_ports_buses_and_memberships_answer_as_flat() {
             60,
             vec![
                 (json!({"removeNodes": [n(1, 9)]}), false),
+                // a move takes nothing with it: by key, as a flat session answers
                 (
                     json!({"changeNodes": [{"id": n(0, 8), "parentId": n(0, 1)}]}),
-                    false,
+                    true,
                 ),
                 (json!({"removeNodes": [n(0, 3)]}), false),
             ],
         );
-        assert_eq!(compact.compact_fast_writes(), 0, "{name}");
+        assert_eq!(compact.compact_fast_writes(), 1, "{name}");
     }
 }
 
 /// Review of #1019: a node moved out of a subtree that the same patch removes.
 #[test]
 fn a_move_out_of_a_subtree_the_same_patch_removes_answers_as_flat() {
-    let g = graph(2, 10);
-    let n = |t, i| nid(&g, 10, t, i);
+    let g = graph(4, 20);
+    let n = |t, i| nid(&g, 20, t, i);
     twin(
         &g,
         60,
@@ -1546,7 +1551,7 @@ fn a_move_out_of_a_subtree_the_same_patch_removes_answers_as_flat() {
             // node 10 of tree 1 is a child of node 3, which goes
             (
                 json!({"removeNodes": [n(1, 3)], "changeNodes": [{"id": n(1, 7), "parentId": n(0, 1)}]}),
-                false,
+                true,
             ),
             // and the other way round: moved under the removed node
             (
@@ -1560,8 +1565,8 @@ fn a_move_out_of_a_subtree_the_same_patch_removes_answers_as_flat() {
 /// Review of #1019: a write the by-key path does not take, `exportRows` after it, then a removal on the same base.
 #[test]
 fn a_slow_write_then_a_removal_answers_as_flat() {
-    let g = graph(2, 10);
-    let n = |t, i| nid(&g, 10, t, i);
+    let g = graph(4, 20);
+    let n = |t, i| nid(&g, 20, t, i);
     twin(
         &g,
         60,
@@ -1571,11 +1576,11 @@ fn a_slow_write_then_a_removal_answers_as_flat() {
                 json!({"changeEdges": [{"id": "e3", "target": n(0, 2)}]}),
                 false,
             ),
-            // after a plain write the session holds the whole graph: removals and moves answer as flat there too
-            (json!({"removeNodes": [n(1, 3)]}), false),
+            // the compact base is still there after it: removals and moves go by key and answer as flat
+            (json!({"removeNodes": [n(1, 3)]}), true),
             (
                 json!({"changeNodes": [{"id": n(0, 8), "parentId": n(0, 1)}]}),
-                false,
+                true,
             ),
         ],
     );
@@ -1731,4 +1736,204 @@ fn memberships_by_key_answer_as_a_flat_session() {
         pages(&mut flat, "exportRows", json!({})),
         pages(&mut compact, "exportRows", json!({}))
     );
+}
+
+/// Review of #1034: a patch that only changes labels or kinds, with `localPatch` on and no layout pending, goes by key as before
+/// (it does not inflate the session), and answers as a flat session.
+#[test]
+fn label_and_kind_patches_with_local_patch_go_by_key() {
+    let g = graph(4, 20);
+    let n = |t, i| nid(&g, 20, t, i);
+    let open_local = |form: &str| {
+        let mut s = EngineSession::default();
+        let a = s.run_value(&json!({"op": "import", "graph": g, "limit": 60, "scene": false, "layout": "defer", "graphForm": form, "options": {"localPatch": true}}));
+        assert_eq!(a["ok"], true, "{a}");
+        s
+    };
+    let (mut flat, mut compact) = (open_local("flat"), open_local("compact"));
+    assert_eq!(memory(&mut compact)["graphForm"], "compact");
+    // the first layout of the import is done, so none is pending
+    same(
+        &mut flat,
+        &mut compact,
+        json!({"op": "export", "layout": "pending"}),
+    );
+    for (i, patch) in [
+        json!({"changeNodes": [{"id": n(0, 3), "label": "renamed"}]}),
+        json!({"changeNodes": [{"id": n(1, 2), "kind": "type"}]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        same(&mut flat, &mut compact, defer(patch));
+        assert_eq!(compact.compact_fast_writes(), i as u64 + 1, "patch {i}");
+        assert_eq!(part(&memory(&mut compact), "flatForm"), 0, "patch {i}");
+        same(
+            &mut flat,
+            &mut compact,
+            json!({"op": "export", "layout": "pending"}),
+        );
+    }
+}
+
+/// Review of #1034: the fast read path against a flat session, in the corners of paging. One row a page and the last page's `next`
+/// (null); a read after a fold; a cursor taken before a fold or a write is stale on both.
+#[test]
+fn fast_reads_in_the_corners_of_paging_answer_as_flat() {
+    let g = graph(4, 20);
+    let n = |t, i| nid(&g, 20, t, i);
+    let (mut flat, mut compact) = (open(&g, 60, "flat"), open(&g, 60, "compact"));
+    let one = json!({"limit": 1});
+    let (f, c) = (
+        pages(&mut flat, "exportRows", one.clone()),
+        pages(&mut compact, "exportRows", one),
+    );
+    assert_eq!(f, c);
+    assert_eq!(compact.compact_fast_reads(), c.len() as u64);
+    let last: Value = serde_json::from_str(c.last().unwrap()).unwrap();
+    assert!(last["next"].is_null(), "{last}");
+    let mut reads = compact.compact_fast_reads();
+    // a cursor taken now, then a write, and then a fold: stale each time
+    let cursor = ok(run(&mut compact, json!({"op": "exportRows", "limit": 5})))["next"].clone();
+    same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"changeNodes": [{"id": n(1, 2), "label": "w"}]})),
+    );
+    let stale = same(
+        &mut flat,
+        &mut compact,
+        json!({"op": "exportRows", "limit": 5, "cursor": cursor}),
+    );
+    assert_eq!(stale["ok"], false, "{stale}");
+    let cursor = ok(run(&mut compact, json!({"op": "exportRows", "limit": 5})))["next"].clone();
+    // (a flat session has nothing to fold, and the fold makes a revision: only the compact one folds, and its pages differ from
+    // the flat ones in the revision alone)
+    assert_eq!(ok(run(&mut compact, json!({"op": "fold"})))["folded"], true);
+    let stale = run(
+        &mut compact,
+        json!({"op": "exportRows", "limit": 5, "cursor": cursor}),
+    );
+    assert_eq!(stale["ok"], false, "{stale}");
+    assert!(
+        stale["error"].as_str().unwrap().contains("Stale"),
+        "{stale}"
+    );
+    reads = compact.compact_fast_reads();
+    for limit in [1, 97] {
+        let extra = json!({"limit": limit});
+        let rows = |p: Vec<String>| -> Vec<Value> {
+            p.iter()
+                .flat_map(|t| {
+                    let a: Value = serde_json::from_str(t).unwrap();
+                    a["rows"].as_array().unwrap().clone()
+                })
+                .collect()
+        };
+        let c = pages(&mut compact, "exportRows", extra.clone());
+        let n = c.len() as u64;
+        assert_eq!(
+            rows(pages(&mut flat, "exportRows", extra)),
+            rows(c),
+            "limit {limit}"
+        );
+        assert_eq!(compact.compact_fast_reads(), reads + n);
+        reads += n;
+    }
+}
+
+/// Review of #1034: edges whose ends are not in the graph (left out of the view, as the import does) and `diffRows` against an older
+/// base and a held one answer as a flat session.
+#[test]
+fn fast_reads_with_unresolved_edges_and_diffs_against_older_bases() {
+    let mut g = graph(4, 20);
+    let (a, b, c) = (nid(&g, 20, 0, 1), nid(&g, 20, 2, 3), nid(&g, 20, 1, 5));
+    g["edges"].as_array_mut().unwrap().extend([
+        json!({"id": "u-out", "kind": "calls", "source": a, "target": null}),
+        json!({"id": "u-out2", "kind": "uses", "source": b, "target": null}),
+    ]);
+    let (mut flat, mut compact) = (open(&g, 60, "flat"), open(&g, 60, "compact"));
+    for op in ["exportRows", "diffRows"] {
+        let extra = json!({"base": null});
+        let extra = if op == "diffRows" { extra } else { json!({}) };
+        assert_eq!(
+            pages(&mut flat, op, extra.clone()),
+            pages(&mut compact, op, extra),
+            "{op}"
+        );
+    }
+    assert!(compact.compact_fast_reads() > 0);
+    // an older base (the hashes of the rows before a write) and a held one
+    let older = base_of(&pages(&mut flat, "exportRows", json!({})));
+    for s in [&mut flat, &mut compact] {
+        ok(run(s, json!({"op": "holdBudget", "count": 4})));
+    }
+    let hold_f = ok(run(&mut flat, json!({"op": "hold"})));
+    let hold_c = ok(run(&mut compact, json!({"op": "hold"})));
+    same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"changeNodes": [{"id": c, "label": "w"}], "removeEdges": ["e7"]})),
+    );
+    assert_eq!(
+        pages(&mut flat, "diffRows", json!({"base": older})),
+        pages(&mut compact, "diffRows", json!({"base": older}))
+    );
+    let (f, c) = (
+        pages(
+            &mut flat,
+            "diffRows",
+            json!({"base": {"hold": hold_f["hold"]}}),
+        ),
+        pages(
+            &mut compact,
+            "diffRows",
+            json!({"base": {"hold": hold_c["hold"]}}),
+        ),
+    );
+    assert_eq!(f, c);
+}
+
+/// Review of #1034: memberships of a dimension that owns nodes under `groupingPriority` shape the view's tree; the flat session
+/// re-projects, and the compact one answers its rows the same.
+#[test]
+fn memberships_of_an_owning_dimension_read_as_flat() {
+    let mut g = graph(4, 20);
+    let (a, b) = (nid(&g, 20, 0, 1), nid(&g, 20, 1, 2));
+    g["memberships"] = json!({"dimensions": [{"id": "zone", "label": "Zone", "groups": [{"id": "z1", "members": [a.clone()]}]}]});
+    let open_owning = |form: &str| {
+        let mut s = EngineSession::default();
+        let r = s.run_value(&json!({"op": "import", "graph": g, "limit": 60, "scene": false, "layout": "defer", "graphForm": form,
+            "options": {"groupingPriority": [{"by": "zone"}, {"by": "parent"}]}}));
+        assert_eq!(r["ok"], true, "{r}");
+        s
+    };
+    let (mut flat, mut compact) = (open_owning("flat"), open_owning("compact"));
+    assert_eq!(memory(&mut compact)["graphForm"], "compact");
+    let all = json!({"kinds": ["node", "edge", "membership"]});
+    assert_eq!(
+        pages(&mut flat, "exportRows", all.clone()),
+        pages(&mut compact, "exportRows", all.clone())
+    );
+    for patch in [
+        json!({"memberships": {"dimensions": [{"id": "zone", "groups": [{"id": "z2", "members": [b.clone(), a.clone()]}]}]}}),
+        json!({"removeMemberships": [{"dimension": "zone", "group": "z1"}]}),
+        json!({"nodes": [{"id": "k1", "kind": "fn", "label": "k"}],
+               "memberships": {"dimensions": [{"id": "zone", "groups": [{"id": "z3", "members": ["k1"]}]}]}}),
+    ] {
+        same(&mut flat, &mut compact, defer(patch));
+        same(
+            &mut flat,
+            &mut compact,
+            json!({"op": "export", "layout": "pending"}),
+        );
+        assert_eq!(
+            pages(&mut flat, "exportRows", all.clone()),
+            pages(&mut compact, "exportRows", all.clone())
+        );
+        assert_eq!(
+            pages(&mut flat, "exportRows", json!({})),
+            pages(&mut compact, "exportRows", json!({}))
+        );
+    }
 }

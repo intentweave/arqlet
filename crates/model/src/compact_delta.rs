@@ -629,10 +629,6 @@ impl CompactDelta {
     }
 }
 
-/// One list of `between`: `before` is the previous live list (with the `keys` of its entries), `new` the next. Entries that stay keep
-/// their key and are written to `entries` when they differ; a `before` entry that `new` does not have next is removed; what is left of
-/// `new` is added under the next free keys.
-#[allow(clippy::too_many_arguments)]
 fn added_after<'a>(
     ids: &'a BTreeMap<String, u32>,
     after: Option<&str>,
@@ -645,6 +641,10 @@ fn added_after<'a>(
     )
 }
 
+/// One list of `between`: `before` is the previous live list (with the `keys` of its entries), `new` the next. Entries that stay keep
+/// their key and are written to `entries` when they differ; a `before` entry that `new` does not have next is removed; what is left of
+/// `new` is added under the next free keys.
+#[allow(clippy::too_many_arguments)]
 fn walk<T: PartialEq + Clone>(
     keys: &[u32],
     before: &[T],
