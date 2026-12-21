@@ -100,4 +100,25 @@ const unit = /\b\d[\d.,]*\s?(?:ms|s|MB|KB|kB|GB|nodes|edges)\b/g;
 const allowed = new Set(figures.allow.map(a => a.text));
 for (const m of text.matchAll(unit)) assert.ok(allowed.has(m[0].trim()), `a figure in the page text is not on the allowlist: "${m[0]}"`);
 
+// 6. The try-it page (#986): its files are built, it makes no figure and no claim of speed, its links resolve, and every example is laid
+// out by the shipped module in every strategy, twice with the same drawing.
+{
+  for (const f of ['tryit.html', 'tryit.js', 'tryit.css', 'flowchart.js', 'live.js', 'share.js', 'examples.js']) assert.ok(existsSync(join(dist, f)), `${f} is missing from the built folder`);
+  const page = read('tryit.html');
+  assert.ok(!page.match(unit), 'the try-it page states a figure with a unit');
+  assert.ok(!/\b(fast|faster|fastest|instant|instantly|scales?|real-time|milliseconds?)\b/i.test(page.replace(/<[^>]+>/g, ' ')), 'the try-it page makes a claim of speed');
+  for (const m of page.matchAll(/(?:href|src)="(?!https?:|data:|#|mailto:)([^"]+)"/g)) assert.ok(existsSync(join(dist, m[1].split('#')[0])), `tryit.html: the link ${m[1]} does not resolve`);
+  const {parseFlowchart} = await import(pathToFileURL(join(dist, 'flowchart.js')));
+  const {createLiveView} = await import(pathToFileURL(join(dist, 'live.js')));
+  const {EXAMPLES} = await import(pathToFileURL(join(dist, 'examples.js')));
+  for (const example of EXAMPLES) for (const strategy of ['layered', 'organic', 'octilinear']) {
+    const input = parseFlowchart(example.text);
+    const a = await createLiveView(run).update(input, {strategy});
+    const b = await createLiveView(run).update(input, {strategy});
+    assert.equal(a.ok, true, `${example.id} as ${strategy}: ${a.error}`);
+    assert.equal(JSON.stringify(a.scene), JSON.stringify(b.scene), `${example.id} as ${strategy}: the same text must give the same drawing`);
+  }
+  console.log(`try-it page: ${EXAMPLES.length} examples in 3 strategies, identical on a second run`);
+}
+
 console.log('demo smoke test passed');

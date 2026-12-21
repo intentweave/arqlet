@@ -4,12 +4,14 @@
 // static server (`python3 -m http.server`), in both themes, and walks every tour step. It fails on any console error or warning,
 // uncaught exception, CSP violation, failed or 4xx/5xx request, on a step whose result area says it failed or whose drawing is
 // empty, and when a step's controls (lens buttons, drill-down) do not work. Screenshots go to $OUT when it is set.
+// The try-it page is walked by tryit-walk.mjs, once per server.
 // usage: node apps/demo/browser-walk.mjs      (CHROME=path to the browser when it is not found)
 import {spawn} from 'node:child_process';
 import {existsSync, mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {connect} from '../playground/browser-checks/cdp.mjs';
+import {walkTryIt} from './tryit-walk.mjs';
 
 const here = import.meta.dirname;
 const dist = join(here, 'generated');
@@ -169,6 +171,18 @@ try {
       await shot(`walk-${server.name.split(' ')[0].replace('.mjs', '')}-${theme}-final`);
       const unique = [...new Set(problems)];
       if (unique.length) unique.forEach(p => fail(`${label}: ${p}`)); else pass(`${label}: no console error, failed request or CSP violation`);
+    }
+  }
+  // The try-it page (#986), once per server.
+  for (const server of servers) {
+    await send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
+    const label = `${server.name}, try-it`;
+    const tag = server.name.split(' ')[0].replace('.mjs', '');
+    try {
+      await walkTryIt({base: `http://127.0.0.1:${server.port}`, send, evaluate, until, fail, pass, label, shot: name => shot(`walk-${tag}-${name}`),
+        takeProblems: () => { const taken = problems; problems = []; return taken; }});
+    } catch (error) {
+      fail(`${label}: ${error.message}`);
     }
   }
   page.close();
