@@ -121,7 +121,9 @@ pub(crate) fn draw_buses(
                 if !from_source {
                     p.reverse();
                 }
-                p
+                // Without points in the middle of a straight run: the corner and lane below are read from the route's
+                // third point (#1026: a route with such a point gave a diagonal shared way).
+                tidy(p)
             })
             .collect();
         // The members that leave the node along the same axis and to the same side as most do: the trunk's.
@@ -335,6 +337,8 @@ pub(crate) fn draw_buses(
             ));
             continue;
         }
+        // The shared ways before the lane rides (#1026): a net is kept in the form that adds no bend or crossing.
+        let without_rides = kept.clone();
         if let Some(track) = merge {
             // Partial bundling (#1018): where several members branch off the trunk onto lanes on one side of the port, a
             // member whose run along its lane turns before the run of a member on a lane farther out ends rides that lane
@@ -427,6 +431,51 @@ pub(crate) fn draw_buses(
                     if !rides {
                         roots.push((lane, reach));
                     }
+                }
+            }
+        }
+        // Guard (#1026): a net the option infers (not an explicit bus) is drawn only in a form that adds no bend and no
+        // crossing to its members' routes: with the rides, else without them, else not at all. The members are measured
+        // against the edges outside the net, before and after (the members' crossings with each other are not
+        // counted: the metrics let the edges of one net share lines and cross there).
+        if (bus.id.starts_with("net:") || bus.id.starts_with("netin:"))
+            && !graph.buses.iter().any(|b| b.id == bus.id)
+        {
+            let cost = |form: &[(usize, usize, Vec<Point>)]| -> (usize, usize) {
+                let drawn: Vec<&[Point]> = members
+                    .iter()
+                    .map(|&i| {
+                        form.iter()
+                            .find(|k| k.1 == i)
+                            .map_or(routes[i].points.as_slice(), |k| k.2.as_slice())
+                    })
+                    .collect();
+                let bends = drawn
+                    .iter()
+                    .map(|p| tidy(p.to_vec()).len().saturating_sub(2))
+                    .sum();
+                let mut crossed = 0;
+                for p in &drawn {
+                    let span = extent(p);
+                    crossed += outside
+                        .iter()
+                        .filter(|(_, b)| touches(&span, b))
+                        .map(|(o, _)| crossings(p, &o.points))
+                        .sum::<usize>();
+                }
+                (bends, crossed)
+            };
+            let before = cost(&[]);
+            let fits = |c: (usize, usize)| c.0 <= before.0 && c.1 <= before.1;
+            if !fits(cost(&kept)) {
+                if fits(cost(&without_rides)) {
+                    kept = without_rides;
+                } else {
+                    diagnostics.push(format!(
+                        "Bus {}: drawn apart (the shared way would add a bend or a crossing)",
+                        bus.id
+                    ));
+                    continue;
                 }
             }
         }
