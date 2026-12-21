@@ -114,6 +114,32 @@
       ]
     },
     {
+      "id": "lens-expression",
+      "title": "A lens from a query",
+      "dataset": "code-index-3000",
+      "provisional": true,
+      "session": true,
+      "caption": "A session in the engine holds the graph. A lens expression then selects a subgraph: a Cypher query names the seed (here one symbol), and an expansion rule adds what is around it. The first lens takes the symbols one call away; the second goes two calls out, busiest first, and stops after 30 are added. The second request carries no graph: the session already holds it.",
+      "limits": "A seed given by a query needs a session that holds the graph, so this step runs in one. The lens shows the members and the edges among them only. Expressions and rules are provisional and opt-in.",
+      "doc": "docs/adr/0050-lens-expression.md",
+      "requests": [
+        {"op": "overview", "graph": {"$ref": "graph"}, "options": {"containment": true}, "nodeBudget": 150, "lenses": {"around": {"subgraph": {"seeds": {"query": "MATCH (n) WHERE n.id = 'f0/s0' RETURN n"}, "expand": {"hops": 1}}}, "busy": {"subgraph": {"seeds": {"query": "MATCH (n) WHERE n.id = 'f0/s0' RETURN n"}, "expand": {"hops": 2, "order": {"by": "degree", "dir": "desc"}, "limit": 30}}}}, "lens": "around"},
+        {"op": "overview", "options": {"containment": true}, "nodeBudget": 150, "lenses": {"around": {"subgraph": {"seeds": {"query": "MATCH (n) WHERE n.id = 'f0/s0' RETURN n"}, "expand": {"hops": 1}}}, "busy": {"subgraph": {"seeds": {"query": "MATCH (n) WHERE n.id = 'f0/s0' RETURN n"}, "expand": {"hops": 2, "order": {"by": "degree", "dir": "desc"}, "limit": 30}}}}, "lens": "busy"}
+      ],
+      "view": {"type": "overview", "alternatives": [
+        {"label": "Symbols one call away", "request": 0},
+        {"label": "Two calls out, busiest first, 30 added", "request": 1}
+      ], "subgraph": true},
+      "checks": [
+        {"at": "0.ok", "equals": true},
+        {"at": "0.overview.subgraph.members", "min": 2},
+        {"at": "0.overview.stats.nodes", "equals": 19},
+        {"at": "1.ok", "equals": true},
+        {"at": "1.overview.subgraph.bound.reached", "equals": true},
+        {"at": "1.overview.stats.nodes", "equals": 31}
+      ]
+    },
+    {
       "id": "partial",
       "title": "A partial graph",
       "dataset": "state-tcp",

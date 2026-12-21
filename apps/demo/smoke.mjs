@@ -21,8 +21,10 @@ const figures = readJson('figures.json');
 
 // The engine the page ships, loaded as the page loads it (`loadEngine({query: true})` beside its loader).
 const {loadEngine} = await import(pathToFileURL(join(dist, 'vendor', 'engine-client', 'engine.js')));
-const {runRequests, checkStep, scopeModel} = await import(pathToFileURL(join(dist, 'tour.js')));
+const {runStep, checkStep, scopeModel} = await import(pathToFileURL(join(dist, 'tour.js')));
 const run = await loadEngine({query: true});
+// The engine as the tour runner takes it: plain requests, and sessions that hold a graph between requests.
+const engine = {run, openSession: () => { const s = run.openSession(); return {run: r => s.run(r), close: () => s.close()}; }};
 
 // 1. Every step: its requests through the module, its checks, and the same output twice.
 assert.ok(tour.steps.length >= 1);
@@ -32,7 +34,7 @@ for (const step of tour.steps) {
   const bytes = readFileSync(join(dist, 'data', record.file));
   assert.equal(createHash('sha256').update(bytes).digest('hex'), record.sha256, `${step.id}: dataset hash`);
   const graph = JSON.parse(bytes);
-  const first = await runRequests(run, step, graph);
+  const first = await runStep(engine, step, graph);
   assert.deepEqual(checkStep(step, first), [], `${step.id}: checks`);
   if (step.id === 'edit') {
     // The boxes the edit did not touch keep their place: every box that is not an ancestor of the node the edit hung the new one on.
@@ -62,8 +64,34 @@ for (const step of tour.steps) {
     }
     for (const e of m.inner) assert.ok(m.members.includes(e.source) && m.members.includes(e.target), `${e.id}: an inner edge leaves the members`);
   }
-  const second = await runRequests(run, step, graph);
-  assert.equal(JSON.stringify(second), JSON.stringify(first), `${step.id}: the same requests must give identical output`);
+  if (step.id === 'lens-expression') {
+    // The step runs in a session that holds the graph: the first request gives it, no later one does.
+    assert.equal(step.session, true);
+    assert.ok(step.requests[0].graph && step.requests.slice(1).every(r => !('graph' in r)), 'only the first request of a session step carries the graph');
+    // The seed is a query; the expected members come from a breadth-first walk over the dataset itself (not the engine's code).
+    const seed = 'f0/s0';
+    assert.match(step.requests[0].lenses.around.subgraph.seeds.query, /f0\/s0/);
+    const near = new Map(graph.nodes.map(n => [n.id, new Set()]));
+    for (const e of graph.edges) if (near.has(e.source) && near.has(e.target)) { near.get(e.source).add(e.target); near.get(e.target).add(e.source); }
+    const within = hops => { let level = new Set([seed]); const seen = new Set(level); for (let h = 0; h < hops; h++) { const next = new Set(); for (const id of level) for (const o of near.get(id)) if (!seen.has(o)) { seen.add(o); next.add(o); } level = next; } return seen; };
+    const induced = ids => graph.edges.filter(e => ids.has(e.source) && ids.has(e.target)).length;
+    const [one, two] = first.map(a => a.overview);
+    assert.deepEqual([...one.ids].sort(), [...within(1)].sort(), 'lens one hop: members differ from the walk over the dataset');
+    assert.equal(one.subgraph.edges, induced(within(1)), 'lens one hop: edges differ from the induced edges');
+    const members = new Set(two.ids);
+    assert.ok(members.has(seed) && [...members].every(id => within(2).has(id)), 'lens two hops: a member is more than two calls from the seed');
+    assert.equal(members.size, 1 + 30, 'lens two hops: the seed and the 30 added');
+    assert.equal(two.subgraph.edges, induced(members), 'lens two hops: edges differ from the induced edges');
+    // The same two lenses on a stateless engine (the graph in each request) give the same members: the session changes nothing but where the graph lives.
+    for (const [k, a] of first.entries()) {
+      const alone = await run({...step.requests[k], graph});
+      assert.deepEqual(alone.overview.ids, a.overview.ids, 'a session and a stateless request must give the same members');
+    }
+  }
+  const second = await runStep(engine, step, graph);
+  // A session's overview carries `version.epoch`, a counter of the module's sessions (it differs between two runs in one process, by design); nothing else may.
+  const same = value => JSON.stringify(value, (key, v) => step.session && key === 'version' && v && 'epoch' in v ? {...v, epoch: 0} : v);
+  assert.equal(same(second), same(first), `${step.id}: the same requests must give identical output`);
   console.log(`step ${step.id}: ${step.requests.length} requests, ${step.checks.length} checks passed, output identical on a second run`);
 }
 
