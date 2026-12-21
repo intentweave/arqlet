@@ -3,6 +3,7 @@
 //! `REQUIRED` (an older engine of the same format major ignores them); `OVWP` has a string block of its own, so the section can be
 //! made and read whole, without the string table of the record (the streaming writer and reader treat it as any other section).
 use super::*;
+use crate::StableSort;
 
 /// The optional sections of the lens state. A file without them is the file of `encode_snapshot`, byte for byte.
 #[derive(Clone, Debug, Default)]
@@ -139,7 +140,7 @@ impl OverviewSet {
     /// The set of these places (checked), in the order of the lens names, which must be different.
     pub fn from_places(places: &[OverviewPlaces]) -> Result<OverviewSet, String> {
         let mut order: Vec<&OverviewPlaces> = places.iter().collect();
-        order.sort_by(|a, b| a.lens.cmp(&b.lens));
+        order.stable_sort_by(|a, b| a.lens.cmp(&b.lens));
         let mut set = OverviewSet::default();
         let mut index: HashMap<&str, u32> = HashMap::new();
         for (i, o) in order.iter().enumerate() {

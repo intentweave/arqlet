@@ -7,6 +7,7 @@
 //! An area's plan holds its ranks in flow order, each in its order across the flow, with the area's children and the
 //! long-edge dummies; the chain of dummies of every link; the links the cycle break reversed; and the place of every dummy.
 
+use arqlet_model::StableSort;
 use arqlet_model::{Rect, StoredAreaPlan, StoredChain, StoredLink, STORED_PLAN_FORMAT};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -336,7 +337,8 @@ pub fn follow_order<S: OrderId, P: OrderId>(
                     (group(id.borrow()), last, i, id)
                 })
                 .collect();
-            keyed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+            keyed
+                .stable_sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
             keyed.into_iter().map(|k| k.3.clone()).collect()
         })
         .collect()
@@ -446,7 +448,7 @@ pub fn improve_order_around<S: OrderId>(
                     (groups[id as usize], key, current, id)
                 })
                 .collect();
-            keyed.sort_by(|a, b| {
+            keyed.stable_sort_by(|a, b| {
                 a.0.cmp(&b.0)
                     .then_with(|| a.1.total_cmp(&b.1))
                     .then_with(|| a.2.cmp(&b.2))
@@ -571,7 +573,7 @@ pub fn hierarchical_order(
     };
     let sort_all = |ranks: &mut [Vec<String>], keys: &HierarchyKeys| {
         for ids in ranks.iter_mut() {
-            ids.sort_by(|a, b| keys.compare(path, a, b));
+            ids.stable_sort_by(|a, b| keys.compare(path, a, b));
         }
     };
     // The start: the given keys (an order found before, such as the one per area), where they name an element or a block,
@@ -625,7 +627,7 @@ pub fn hierarchical_order(
             }
             keys.blocks = block_keys(&keys.elements);
             let mut rank = std::mem::take(&mut ranks[r]);
-            rank.sort_by(|a, b| keys.compare(path, a, b));
+            rank.stable_sort_by(|a, b| keys.compare(path, a, b));
             ranks[r] = rank;
         }
         // The blocks' keys changed with every rank: every rank is sorted again, so that each block keeps one place.
@@ -1223,7 +1225,7 @@ mod tests {
         // Every rank follows the one order of the keys, so blocks that share ranks keep one order in all of them.
         for rank in &ranks {
             let mut sorted = rank.clone();
-            sorted.sort_by(|a, b| keys.compare(&path, a, b));
+            sorted.stable_sort_by(|a, b| keys.compare(&path, a, b));
             assert_eq!(&sorted, rank);
         }
         assert!(keys.blocks.contains_key("C") && keys.blocks.contains_key("D"));
@@ -1309,7 +1311,7 @@ mod tests {
         for rank in &ranks {
             let groups: Vec<usize> = rank.iter().map(|id| group(id)).collect();
             let mut sorted = groups.clone();
-            sorted.sort();
+            sorted.stable_sort();
             assert_eq!(groups, sorted);
         }
     }

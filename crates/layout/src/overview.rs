@@ -11,6 +11,7 @@
 //! order in which the jobs of one level run.
 use crate::organic::QuadTree;
 use arqlet_model::math::PortableMath;
+use arqlet_model::StableSort;
 use arqlet_model::{Edge, Graph};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -996,7 +997,7 @@ pub fn cluster_labels_with(
     };
     // Outer clusters first, so that an inner one knows the members its enclosing communities are named after.
     let mut order: Vec<usize> = (h.real..h.ids.len()).collect();
-    order.sort_by_key(|&c| (depth(c), c));
+    order.stable_sort_by_key(|&c| (depth(c), c));
     let mut namesake: BTreeMap<usize, usize> = BTreeMap::new();
     let mut out = vec![String::new(); h.ids.len() - h.real];
     for c in order {
@@ -1011,7 +1012,7 @@ pub fn cluster_labels_with(
                 }
             }
         }
-        members.sort_by(|&x, &y| outward[y].total_cmp(&outward[x]).then(x.cmp(&y)));
+        members.stable_sort_by(|&x, &y| outward[y].total_cmp(&outward[x]).then(x.cmp(&y)));
         // Hubs go behind the others (a stable partition keeps the order by connection), unless every member is one.
         if let naming::NamingRule::HubsExcluded { hub } = rule {
             if !satellites(c) && members.iter().any(|&m| !hub[m]) {
@@ -1107,7 +1108,7 @@ pub fn container_clusters(
         // The share `top` of the linked children with the most links (ties by their order here).
         if let Some(share) = hubs.top.filter(|s| *s > 0.) {
             let mut linked: Vec<usize> = (0..count).filter(|&k| strength[k] > 0.).collect();
-            linked.sort_by(|&a, &b| strength[b].total_cmp(&strength[a]).then(a.cmp(&b)));
+            linked.stable_sort_by(|&a, &b| strength[b].total_cmp(&strength[a]).then(a.cmp(&b)));
             let take = ((linked.len() as f64 * share.min(1.)).ceil() as usize)
                 .max(1)
                 .min(linked.len());
@@ -1554,7 +1555,7 @@ pub fn levels(h: &Hierarchy) -> Vec<Vec<Container>> {
             d
         })
         .collect();
-    order.sort_by(|a, b| depth[*b].cmp(&depth[*a]).then(a.cmp(b)));
+    order.stable_sort_by(|a, b| depth[*b].cmp(&depth[*a]).then(a.cmp(b)));
     for &i in &order {
         if !h.children[i].is_empty() {
             height[i] = 1 + h.children[i].iter().map(|&c| height[c]).max().unwrap_or(0);
@@ -1630,7 +1631,7 @@ fn in_rows(
         let syy: f64 = row.iter().map(|&j| (x[j].1 - cy) * (x[j].1 - cy)).sum();
         let across = sxx >= syy;
         let mut order = row.clone();
-        order.sort_by(|&a, &b| {
+        order.stable_sort_by(|&a, &b| {
             let (pa, pb) = if across {
                 (x[a].0, x[b].0)
             } else {
@@ -2279,7 +2280,7 @@ fn walk_order(k: usize, links: &[(usize, usize, f64)]) -> Vec<usize> {
         weight[b] += w;
     }
     let mut seeds: Vec<usize> = (0..k).collect();
-    seeds.sort_by(|a, b| weight[*b].total_cmp(&weight[*a]).then(a.cmp(b)));
+    seeds.stable_sort_by(|a, b| weight[*b].total_cmp(&weight[*a]).then(a.cmp(b)));
     let mut order = Vec::with_capacity(k);
     let mut seen = vec![false; k];
     for seed in seeds {
@@ -2386,7 +2387,7 @@ fn collide(
     let k = x.len();
     let p: Vec<(f64, f64)> = (0..k).map(|i| (x[i].0 + v[i].0, x[i].1 + v[i].1)).collect();
     let mut order: Vec<usize> = (0..k).collect();
-    order.sort_by(|a, b| {
+    order.stable_sort_by(|a, b| {
         (p[*a].0 - r[*a])
             .total_cmp(&(p[*b].0 - r[*b]))
             .then(a.cmp(b))
@@ -3336,7 +3337,7 @@ mod tests {
         let cluster = 5;
         assert_eq!(h.ids[cluster], "community:#:sat.0");
         let mut held = h.children[cluster].clone();
-        held.sort();
+        held.stable_sort();
         assert_eq!(held, vec![0, 1, 2]);
         assert_eq!(h.parent[3], None);
         assert_eq!(

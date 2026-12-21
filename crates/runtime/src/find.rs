@@ -4,6 +4,7 @@
 use crate::guard::{ReadBudget, Steps};
 use crate::reads::Reads;
 use crate::trace::{answered, kept_reads, navigable, reads_apply, CacheRef, ViewMap};
+use arqlet_model::StableSort;
 use arqlet_model::{FindAnswer, FindMatch, Graph, GraphRead, Snapshot};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -263,7 +264,7 @@ pub fn find_answer_on_with(
             Some((best, label, n))
         })
         .collect();
-    found.sort_by(|a, b| (a.0, &a.1, &a.2.id).cmp(&(b.0, &b.1, &b.2.id)));
+    found.stable_sort_by(|a, b| (a.0, &a.1, &a.2.id).cmp(&(b.0, &b.1, &b.2.id)));
     let total = found.len();
     found.truncate(limit);
     let parent_of: BTreeMap<&str, &str> = canonical
@@ -468,7 +469,7 @@ fn find_answer_kept(
             found.truncate(limit);
         }
     }
-    found.sort_by(by);
+    found.stable_sort_by(by);
     let map = ViewMap::kept(snapshot, reads)?;
     let matches = found
         .into_iter()

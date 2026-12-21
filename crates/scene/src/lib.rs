@@ -1,4 +1,5 @@
 //! Geometry constraints independent of layout and rendering.
+use arqlet_model::StableSort;
 use arqlet_model::*;
 use std::collections::{BTreeMap, BTreeSet};
 pub mod geom;
@@ -254,7 +255,7 @@ fn unrelated_near_pairs(
     lists.extend(children.iter().map(|c| c.as_slice()));
     for list in lists {
         let mut sorted: Vec<usize> = list.to_vec();
-        sorted.sort_by(|&p, &q| subtree[p][0].total_cmp(&subtree[q][0]));
+        sorted.stable_sort_by(|&p, &q| subtree[p][0].total_cmp(&subtree[q][0]));
         for (k, &p) in sorted.iter().enumerate() {
             for &q in &sorted[k + 1..] {
                 *work += 1;

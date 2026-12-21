@@ -1,6 +1,7 @@
 //! Bounded orthogonal lane search. This is a heuristic, not a complete path finder.
 #[cfg(test)]
 use arqlet_model::math::PortableMath;
+use arqlet_model::StableSort;
 pub mod channel;
 pub mod fixed_tracks;
 
@@ -366,7 +367,7 @@ impl<'a> PreparedRoutes<'a> {
                     }
                 }
             }
-            lines.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            lines.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             lines.dedup();
             for (at, &(line, i)) in lines.iter().enumerate() {
                 for &(other, j) in &lines[at + 1..] {
@@ -2039,7 +2040,7 @@ pub fn spread_tracks(
                 .sum()
         };
         let mut ordered = members.clone();
-        ordered.sort_by_key(|i| (-score(*i), segments[*i].0, segments[*i].1));
+        ordered.stable_sort_by_key(|i| (-score(*i), segments[*i].0, segments[*i].1));
         // Tracks in that order. Layered: a segment lies above every overlapping segment before it, so the order holds
         // for every overlapping pair. Coloured: the lowest track no overlapping earlier segment holds; it needs fewer
         // tracks but may swap a pair. The layered tracks are used when they fit the corridor.
@@ -2238,7 +2239,7 @@ impl<'a> PassObstacles<'a> {
             cache.body.push(body);
         }
         for list in cache.tracks.iter_mut().chain(cache.bounds.iter_mut()) {
-            list.sort_by(|x, y| x.0.total_cmp(&y.0));
+            list.stable_sort_by(|x, y| x.0.total_cmp(&y.0));
         }
         cache
     }
@@ -2320,7 +2321,7 @@ fn best_route(
                 }
             }
         }
-        small.sort_by(|x, y| x.total_cmp(y));
+        small.stable_sort_by(|x, y| x.total_cmp(y));
         let mut values = merge_without(&cache.tracks[axis], &gone, &small);
         values.dedup_by(|x, y| (*x - *y).abs() < EPS);
         // Corridor centres: the middle of each free gap between obstacle boundaries, so a route can
@@ -2330,7 +2331,7 @@ fn best_route(
                 .iter()
                 .flat_map(|&i| obstacle_boundaries(&cache.body[i], vertical))
                 .collect();
-            own_bounds.sort_by(|x, y| x.total_cmp(y));
+            own_bounds.stable_sort_by(|x, y| x.total_cmp(y));
             let mut boundaries = merge_without(&cache.bounds[axis], &gone, &own_bounds);
             boundaries.dedup_by(|x, y| (*x - *y).abs() < EPS);
             for pair in boundaries.windows(2) {
@@ -2338,7 +2339,7 @@ fn best_route(
                     values.push((pair[0] + pair[1]) / 2.);
                 }
             }
-            values.sort_by(|x, y| x.total_cmp(y));
+            values.stable_sort_by(|x, y| x.total_cmp(y));
             values.dedup_by(|x, y| (*x - *y).abs() < EPS);
         }
         // The 48 nearest to the ends. The order is total (the values are distinct), so selecting the 48 before sorting them
@@ -2353,7 +2354,7 @@ fn best_route(
             values.select_nth_unstable_by(47, order);
             values.truncate(48);
         }
-        values.sort_by(order);
+        values.stable_sort_by(order);
         values
     };
     let xs = rails(true);
@@ -3236,7 +3237,7 @@ fn sparse_lines(
             ]);
         }
     }
-    sides.sort_by(|a, b| a.0.total_cmp(&b.0));
+    sides.stable_sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut edges: Vec<Edges> = Vec::new();
     for (at, starts, clearance) in sides {
         if edges.last().is_none_or(|e| at - e.first >= EPS) {
@@ -3904,12 +3905,12 @@ mod tests {
                     }
                 })
                 .collect();
-            edges.sort_by(f64::total_cmp);
+            edges.stable_sort_by(f64::total_cmp);
             edges.dedup();
             let mut lines = ends.to_vec();
             lines.extend([edges[0] - 6., edges[edges.len() - 1] + 6.]);
             lines.extend(edges.windows(2).map(|w| (w[0] + w[1]) / 2.));
-            lines.sort_by(f64::total_cmp);
+            lines.stable_sort_by(f64::total_cmp);
             lines.dedup();
             lines
         };

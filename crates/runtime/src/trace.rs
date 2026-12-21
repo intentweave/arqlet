@@ -3,6 +3,7 @@
 //! the collapsed container it is in), the routes that carry the path's edges, and how far every visible node is from the
 //! path, so that a renderer can highlight the path and fade the rest. Read only: the snapshot is not changed.
 use crate::structured;
+use arqlet_model::StableSort;
 use arqlet_model::{GraphRead, NeighbourhoodAnswer, Snapshot, TraceAnswer, VisibleParts};
 use arqlet_view::{
     neighbourhood, neighbourhood_bounded, trace_along, trace_along_bounded, trace_set_bounded,
@@ -682,7 +683,7 @@ impl<'a> ViewMap<'a> {
         let forth = self.pairs.get(&(a.clone(), b.clone())).unwrap_or(&none);
         let back = self.pairs.get(&(b, a)).unwrap_or(&none);
         let mut between: Vec<&String> = forth.iter().chain(back.iter()).collect();
-        between.sort();
+        between.stable_sort();
         let followed = |id: &str| {
             kinds.as_ref().is_none_or(|k| {
                 self.drawn_kind
@@ -717,7 +718,7 @@ pub(crate) fn on_view_with(
     kinds: &Option<BTreeSet<String>>,
 ) -> OnView {
     let mut nodes: Vec<String> = path_nodes.iter().filter_map(|n| map.owner(n)).collect();
-    nodes.sort();
+    nodes.stable_sort();
     nodes.dedup();
     let routes: BTreeSet<String> = path_edges
         .iter()

@@ -9,6 +9,7 @@
 //! Beside a graph whose nodes have a `parentId`, the rows replace it in that lens: a node without a row is at the top of the lens,
 //! whatever its `parentId` (the groups are built detached from it, `with_detached_group_references`); the source graph and the
 //! other lenses are unchanged. `groups` still nests inside the graph's containers.
+use arqlet_model::StableSort;
 use arqlet_model::{Graph, LensParents, LensParentsDelta};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -18,8 +19,8 @@ const SHAPE: &str =
 
 /// The rows sorted by id, without the node rows of no parent; `None` when a node or a container is given twice.
 pub(crate) fn normalized(mut rows: LensParents) -> Option<LensParents> {
-    rows.nodes.sort();
-    rows.containers.sort();
+    rows.nodes.stable_sort();
+    rows.containers.stable_sort();
     if rows.nodes.windows(2).any(|w| w[0].0 == w[1].0)
         || rows.containers.windows(2).any(|w| w[0].0 == w[1].0)
     {
@@ -133,12 +134,12 @@ pub(crate) fn clash<'a>(
 /// full definition is.
 pub(crate) fn merged(old: &LensParents, delta: &LensParentsDelta) -> Result<LensParents, String> {
     let mut nodes = delta.nodes.clone();
-    nodes.sort();
+    nodes.stable_sort();
     if let Some(w) = nodes.windows(2).find(|w| w[0].0 == w[1].0) {
         return Err(format!("The node {} has two parent rows", w[0].0));
     }
     let mut containers = delta.containers.clone();
-    containers.sort();
+    containers.stable_sort();
     if let Some(w) = containers.windows(2).find(|w| w[0].0 == w[1].0) {
         return Err(format!("The container {} has two rows", w[0].0));
     }

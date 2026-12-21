@@ -5,6 +5,7 @@
 //! neither the placement nor the routing of other edges. A member whose new way would enter a node or share a line with an
 //! edge outside the bus keeps its own route, and that is reported. Membership is never inferred.
 
+use arqlet_model::StableSort;
 use arqlet_model::{Bus, Graph, Point, Rect, Route};
 use std::collections::BTreeMap;
 
@@ -197,7 +198,7 @@ pub(crate) fn draw_buses(
         } else {
             straight
         };
-        ports.sort_by(f64::total_cmp);
+        ports.stable_sort_by(f64::total_cmp);
         let port = ports[(ports.len() - 1) / 2];
         let start = along(&paths[in_trunk[0]][0]);
         let member_ids: std::collections::BTreeSet<&str> =
@@ -271,7 +272,7 @@ pub(crate) fn draw_buses(
         if candidates.is_empty() {
             candidates.push(side + s * margin);
         }
-        candidates.sort_by(|a, b| (s * a).total_cmp(&(s * b)));
+        candidates.stable_sort_by(|a, b| (s * a).total_cmp(&(s * b)));
         candidates.dedup_by(|a, b| (*a - *b).abs() < EPS);
         let score = |drawn: &[(usize, Vec<Point>, Option<&'static str>)]| {
             let on_bus: Vec<&Vec<Point>> = drawn
@@ -387,7 +388,7 @@ pub(crate) fn draw_buses(
                 let mut order: Vec<usize> = (0..kept.len())
                     .filter(|&n| side * (lane_of(kept[n].0) - port) > EPS)
                     .collect();
-                order.sort_by(|&x, &y| {
+                order.stable_sort_by(|&x, &y| {
                     (side * lane_of(kept[y].0))
                         .total_cmp(&(side * lane_of(kept[x].0)))
                         .then(x.cmp(&y))
@@ -787,7 +788,7 @@ fn backbone(
                 .copied()
                 .filter(|&i| own(i) == Some(common))
                 .collect();
-            sorted.sort_by(|&a, &b| {
+            sorted.stable_sort_by(|&a, &b| {
                 place(a)
                     .partial_cmp(&place(b))
                     .unwrap_or(std::cmp::Ordering::Equal)
@@ -910,7 +911,7 @@ fn backbone(
             )
         };
         let mut order: Vec<usize> = (0..members.len()).collect();
-        order.sort_by(|&a, &b| {
+        order.stable_sort_by(|&a, &b| {
             span(members[a])
                 .1
                 .total_cmp(&span(members[b]).1)
@@ -970,7 +971,7 @@ fn backbone(
     if let Some(t) = trunk.filter(|t| s * t > first_free + EPS && s * t < last_free - EPS) {
         candidates = vec![t];
     }
-    candidates.sort_by(f64::total_cmp);
+    candidates.stable_sort_by(f64::total_cmp);
     candidates.dedup_by(|a, b| (*a - *b).abs() < EPS);
     let ids: Vec<&str> = members.iter().map(|&i| routes[i].id.as_str()).collect();
     let outside: Vec<Route> = routes
@@ -997,7 +998,7 @@ fn backbone(
     let shared_port: BTreeMap<(&str, bool), f64> = at_node
         .into_iter()
         .map(|(key, mut list)| {
-            list.sort_by(f64::total_cmp);
+            list.stable_sort_by(f64::total_cmp);
             (key, list[(list.len() - 1) / 2])
         })
         .collect();

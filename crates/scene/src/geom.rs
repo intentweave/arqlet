@@ -1,6 +1,7 @@
 //! Pure segment and rectangle geometry shared by the metrics (and, later, the layout and routing).
 //! Tolerances are absolute; every function is deterministic and free of host dependencies.
 use arqlet_model::math::PortableMath;
+use arqlet_model::StableSort;
 use arqlet_model::{Point, PortSide};
 
 pub const EPS: f64 = 1e-6;
@@ -160,7 +161,7 @@ pub fn border_crossings(points: &[Point], r: &Rect) -> Vec<(PortSide, Point)> {
                 }
             }
         }
-        here.sort_by(|p, q| p.0.total_cmp(&q.0));
+        here.stable_sort_by(|p, q| p.0.total_cmp(&q.0));
         found.extend(here);
     }
     found.into_iter().map(|(_, side, p)| (side, p)).collect()

@@ -2,6 +2,7 @@
 use crate::id::Id;
 use crate::layered_plan::{self, AreaPlan};
 use arqlet_model::OrderHint;
+use arqlet_model::StableSort;
 use std::collections::{BTreeMap, BTreeSet};
 
 type Levels = BTreeMap<usize, Vec<Id>>;
@@ -155,7 +156,7 @@ pub(crate) fn compute(
                     if ns.is_empty() {
                         positions[id]
                     } else if optimize >= 3 {
-                        ns.sort_by(f64::total_cmp);
+                        ns.stable_sort_by(f64::total_cmp);
                         (ns[(ns.len() - 1) / 2] + ns[ns.len() / 2]) / 2.
                     } else {
                         ns.iter().sum::<f64>() / ns.len() as f64
@@ -172,7 +173,7 @@ pub(crate) fn compute(
                     })
                     .collect();
                 let mut sorted: Vec<usize> = (0..ids.len()).collect();
-                sorted.sort_by(|&a, &b| {
+                sorted.stable_sort_by(|&a, &b| {
                     keys[a]
                         .0
                         .cmp(&keys[b].0)

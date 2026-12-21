@@ -4,6 +4,7 @@
 //! shorter routes) is kept. The boxes never change, so no node moves.
 
 use arqlet_model::math::PortableMath;
+use arqlet_model::StableSort;
 use arqlet_model::{EdgePorts, Graph, Port, PortSide, RoutingEngine, Snapshot};
 use std::collections::BTreeSet;
 
@@ -481,7 +482,7 @@ fn with_ports(
             })
             .collect();
         if group.len() > 1 {
-            group.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            group.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             let rank = group.iter().position(|(_, j)| *j == i).unwrap_or(0);
             let rank = group.len() - 1 - rank;
             offsets[i] = (rank + 1) as f64 / (group.len() + 1) as f64;

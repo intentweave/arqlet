@@ -1,3 +1,4 @@
+use arqlet_model::StableSort;
 use std::collections::BTreeSet;
 
 const SEPARATION_EPSILON: f64 = 1e-7;
@@ -66,7 +67,7 @@ pub(crate) fn scanline_pairs(
     }
 
     let mut order: Vec<usize> = (0..positions.len()).collect();
-    order.sort_by(|&a, &b| {
+    order.stable_sort_by(|&a, &b| {
         let left_a = positions[a].0 - extents[a].0 / 2.;
         let left_b = positions[b].0 - extents[b].0 / 2.;
         left_a.total_cmp(&left_b).then_with(|| a.cmp(&b))

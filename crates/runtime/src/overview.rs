@@ -5,6 +5,7 @@ use arqlet_layout::overview::{
     self, Arrangement, Budget, Container, Fallback, Filled, Meter, OverviewHints, OverviewOptions,
     Previous,
 };
+use arqlet_model::StableSort;
 use arqlet_model::{
     validate, ConfigSet, DetailsAnswer, EdgeDetails, FindAnswer, FindMatch, Graph, NodeDetails,
     OverBudget, Overview, OverviewConfig, OverviewContainerStats, OverviewContinuation,
@@ -608,7 +609,7 @@ fn movement_of(
             Some((x[i] - p.x).hypot(y[i] - p.y))
         })
         .collect();
-    moves.sort_by(f64::total_cmp);
+    moves.stable_sort_by(f64::total_cmp);
     let median = if moves.is_empty() {
         0.
     } else if moves.len() % 2 == 1 {
@@ -1431,8 +1432,8 @@ fn canonical_order_of(v: &Value) -> bool {
 /// does not depend on the order a session's history left the lists in.
 fn in_id_order(graph: &Graph) -> Graph {
     let mut sorted = graph.clone();
-    sorted.nodes.sort_by(|a, b| a.id.cmp(&b.id));
-    sorted.edges.sort_by(|a, b| a.id.cmp(&b.id));
+    sorted.nodes.stable_sort_by(|a, b| a.id.cmp(&b.id));
+    sorted.edges.stable_sort_by(|a, b| a.id.cmp(&b.id));
     sorted
 }
 

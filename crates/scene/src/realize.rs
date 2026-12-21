@@ -3,6 +3,7 @@
 use crate::geom::{self, Rect};
 use arqlet_model::math::PortableMath;
 use arqlet_model::Point;
+use arqlet_model::StableSort;
 
 /// The largest radius of a rounded corner (layout units).
 pub const CORNER_RADIUS: f64 = 12.;
@@ -153,7 +154,7 @@ pub fn add_bridges(routes: &mut [Vec<Point>], radius: f64, skip: &dyn Fn(usize, 
     let mut by_route: std::collections::BTreeMap<usize, Vec<(usize, Vec<f64>)>> =
         std::collections::BTreeMap::new();
     for ((route, index), mut ts) in hops {
-        ts.sort_by(|a, b| a.total_cmp(b));
+        ts.stable_sort_by(|a, b| a.total_cmp(b));
         by_route.entry(route).or_default().push((index, ts));
     }
     for (route, segments) in by_route {

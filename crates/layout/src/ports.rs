@@ -1,5 +1,6 @@
 use super::{absolute_all, absolute_with};
 use arqlet_model::math::PortableMath;
+use arqlet_model::StableSort;
 use arqlet_model::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -143,7 +144,7 @@ impl<'g> PortContext<'g> {
             .map(|n| (n.id.as_str(), n.parent_id.as_deref()))
             .collect();
         let mut edges: Vec<_> = graph.edges.iter().filter(|e| e.target.is_some()).collect();
-        edges.sort_by(|a, b| a.id.cmp(&b.id));
+        edges.stable_sort_by(|a, b| a.id.cmp(&b.id));
         let node_shape: Vec<NodeShape> = node_ids
             .iter()
             .map(|id| shapes.get(id).copied().unwrap_or_default())
@@ -179,7 +180,7 @@ impl<'g> PortContext<'g> {
             }
         }
         let mut by_id: Vec<usize> = (0..node_ids.len()).collect();
-        by_id.sort_by(|&a, &b| node_ids[a].cmp(node_ids[b]));
+        by_id.stable_sort_by(|&a, &b| node_ids[a].cmp(node_ids[b]));
         let parent_index: Vec<Option<usize>> = graph
             .nodes
             .iter()
@@ -988,7 +989,7 @@ impl<'g> PortContext<'g> {
             if row_order == arqlet_model::RowPortOrder::Middle {
                 break;
             }
-            ports.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            ports.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
             let bounds = node_rows
                 .get(&node)
                 .and_then(|rows| {
@@ -1085,7 +1086,7 @@ impl<'g> PortContext<'g> {
         for indices in groups.values_mut() {
             // The order of the layered plan, when it gives every port of the side a key.
             if !order.is_empty() && indices.iter().all(|&i| order[i].is_some()) {
-                indices.sort_by(|a, b| {
+                indices.stable_sort_by(|a, b| {
                     order[*a]
                         .unwrap()
                         .total_cmp(&order[*b].unwrap())
@@ -1093,7 +1094,7 @@ impl<'g> PortContext<'g> {
                 });
                 continue;
             }
-            indices.sort_by(|a, b| {
+            indices.stable_sort_by(|a, b| {
                 keys[*a]
                     .total_cmp(&keys[*b])
                     .then_with(|| result[*a].edge_id.cmp(&result[*b].edge_id))
@@ -1677,7 +1678,7 @@ pub fn boundaries(
         .filter(|n| parent_ids.contains(n.id.as_str()))
         .map(|n| (n, &rects[n.id.as_str()]))
         .collect();
-    containers.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+    containers.stable_sort_by(|a, b| a.0.id.cmp(&b.0.id));
     let mut result = Vec::new();
     for route in routes {
         let reach = route_reach(route);
@@ -1784,7 +1785,7 @@ fn container_crossings(
             }
         }
     }
-    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.stable_sort_by(|a, b| a.0.total_cmp(&b.0));
     found
 }
 #[cfg(test)]

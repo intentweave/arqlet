@@ -38,6 +38,7 @@
 //! Not built: canonical encoding of the buffer, a deadline, memberships and buses (ports and edge ports are rows of a batch, #913), and unresolved edges kept in the revision (the lookup index is `crate::lookup`, #838).
 use crate::scope::evict::{edge_bytes, node_bytes, text_len};
 use arqlet_model::chunked::{ChunkedVec, EDGE_CHUNK, NODE_CHUNK};
+use arqlet_model::StableSort;
 use arqlet_model::{Edge, EdgePorts, Graph, GraphColumns, Node, NodeShape, Port};
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -356,9 +357,9 @@ impl Build {
             },
         );
         self.ports
-            .sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+            .stable_sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
         self.edge_ports
-            .sort_by(|a, b| a.edge_id.as_bytes().cmp(b.edge_id.as_bytes()));
+            .stable_sort_by(|a, b| a.edge_id.as_bytes().cmp(b.edge_id.as_bytes()));
         let mut graph: Graph =
             serde_json::from_value(json!({"nodes": [], "edges": []})).map_err(|e| e.to_string())?;
         graph.nodes = nodes.into();
@@ -378,17 +379,17 @@ impl Build {
     /// cost beyond the file is one word per entity (the sorted order).
     pub(crate) fn checkpoint(&self, meta: Option<&str>) -> Result<Vec<u8>, String> {
         let mut nodes: Vec<&Node> = self.nodes.iter().collect();
-        nodes.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+        nodes.stable_sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
         let mut edges: Vec<&Edge> = self.edges.iter().collect();
-        edges.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+        edges.stable_sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
         let mut rest: Graph =
             serde_json::from_value(json!({"nodes": [], "edges": []})).map_err(|e| e.to_string())?;
         rest.ports = self.ports.clone();
         rest.ports
-            .sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+            .stable_sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
         rest.edge_ports = self.edge_ports.clone();
         rest.edge_ports
-            .sort_by(|a, b| a.edge_id.as_bytes().cmp(b.edge_id.as_bytes()));
+            .stable_sort_by(|a, b| a.edge_id.as_bytes().cmp(b.edge_id.as_bytes()));
         let payload = self
             .payload_preview()
             .map(|p| serde_json::to_vec(&p).map_err(|e| e.to_string()))
@@ -591,7 +592,7 @@ fn drain_sorted<T: Clone, const K: usize>(
     blank: impl Fn() -> T,
 ) -> Vec<T> {
     let mut order: Vec<u32> = (0..list.len() as u32).collect();
-    order.sort_by(|&a, &b| key(&list[a as usize]).cmp(key(&list[b as usize])));
+    order.stable_sort_by(|&a, &b| key(&list[a as usize]).cmp(key(&list[b as usize])));
     let mut out = Vec::with_capacity(order.len());
     for at in order {
         let slot = list.get_mut(at as usize).expect("a position of the list");

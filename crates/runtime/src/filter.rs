@@ -2,6 +2,7 @@
 //! hides (`LayoutOptions::hidden`), and the scene leaves it out. The layout keeps the room of what is hidden, so what
 //! stays keeps its place: no new import, no lost mental map. An edge that stands for collapsed content counts only the
 //! edges still shown, and goes when none is left.
+use arqlet_model::StableSort;
 use arqlet_model::{Hidden, OpenEnds, PartialScope, Snapshot};
 use arqlet_scene::open_ends::{BoundaryEnd, OpenEndDirection, OpenEndKind};
 use arqlet_scene::Scene;
@@ -122,7 +123,7 @@ fn scene_without_previews(
                 .filter(|id| drawn.contains(id))
                 .map(str::to_string)
                 .collect();
-            stubs.sort();
+            stubs.stable_sort();
             stubs.dedup();
             scene.stubs = stubs;
             arqlet_scene::open_ends::attach(&mut scene, &with_stubs, &ends);

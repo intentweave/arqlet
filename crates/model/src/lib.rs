@@ -19,6 +19,8 @@ pub mod lookup;
 pub mod math;
 pub mod outline;
 pub mod rowhash;
+pub mod stable_sort;
+pub use stable_sort::StableSort;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -4856,7 +4858,7 @@ impl LayoutOptions {
             .and_then(|c| memberships.dimension(&c.by));
         self.collapsed_lanes
             .retain(|l| dimension.is_some_and(|d| d.groups.iter().any(|g| g.id == *l)));
-        self.collapsed_lanes.sort();
+        self.collapsed_lanes.stable_sort();
         self.collapsed_lanes.dedup();
     }
 

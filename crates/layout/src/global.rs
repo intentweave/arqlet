@@ -4,6 +4,7 @@
 //! siblings in all of them (`layered_plan::hierarchical_order`), so that it is drawn as one rectangle.
 
 use super::{direction_for, GraphIndex, Mode};
+use arqlet_model::StableSort;
 use arqlet_model::{Graph, LayoutOptions, Node, Rect};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -220,7 +221,7 @@ pub(crate) fn skyline(
             .map(|x| (order(x, true), x, true))
             .chain(b.elements.iter().map(|x| (order(x, false), x, false)))
             .collect();
-        items.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
+        items.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
         for (_, id, is_block) in items {
             if is_block {
                 let inner = &tree[id.as_str()];
@@ -367,7 +368,7 @@ pub(crate) fn frames(
     (header, padding): (f64, f64),
 ) {
     let mut order: Vec<&String> = flattening.children.keys().collect();
-    order.sort_by_key(|c| std::cmp::Reverse(flattening.depth(c)));
+    order.stable_sort_by_key(|c| std::cmp::Reverse(flattening.depth(c)));
     let mut absolute: BTreeMap<String, Rect> = BTreeMap::new();
     for c in order {
         let rects: Vec<Rect> = flattening.children[c]

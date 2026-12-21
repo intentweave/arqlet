@@ -8,6 +8,7 @@
 //!
 //! This module is pure: it reads the session's scope and graph and the request, and answers the new scope and what to merge.
 use super::*;
+use arqlet_model::StableSort;
 
 /// What an accepted expansion adds, for the session to merge.
 pub(crate) struct Expanded {
@@ -790,7 +791,7 @@ pub(crate) fn expand<G: arqlet_model::GraphRead>(
             // Step 6b (#584): the first hop is paged and/or capped. The candidates are the edges of `at` that lead to a node that
             // is no member (and is not in `at`), taken by edge id, so the pages do not depend on the order of the blocks.
             let mut cands = first_hop(&frontier, &depth);
-            cands.sort();
+            cands.stable_sort();
             cands.dedup();
             if let Some(after) = &req.page.after {
                 cands.retain(|c| c.0.as_str() > after.as_str());
@@ -1043,7 +1044,7 @@ pub(crate) fn expand<G: arqlet_model::GraphRead>(
             }
         }
     }
-    reparent.sort();
+    reparent.stable_sort();
 
     // The edges. An old boundary entry whose far end became a member is an ordinary edge now, carried in full by that member's
     // block; every other entry stays.

@@ -4,6 +4,7 @@
 //! is exactly what is drawn; each route stays as it is, and a net adds how the routes share their lines.
 
 use crate::scene::SceneRoute;
+use arqlet_model::StableSort;
 use arqlet_model::{Bus, Graph, Point};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -189,7 +190,7 @@ fn tree(
                         .then_some((t, *k))
                     })
                     .collect();
-                inside.sort_by(|x, y| x.0.total_cmp(&y.0));
+                inside.stable_sort_by(|x, y| x.0.total_cmp(&y.0));
                 path.extend(inside.into_iter().map(|(_, k)| k));
                 path.push(key(b));
             }
@@ -275,7 +276,7 @@ fn tree(
         .filter(|k| junction(k))
         .map(|k| at[k].clone())
         .collect();
-    junctions.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    junctions.stable_sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     Some(SceneNet {
         id,
         source,

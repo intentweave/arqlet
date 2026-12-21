@@ -14,6 +14,7 @@
 //! members of one added container (`REST_ID`), which the next request opens by naming it in `expand`.
 
 use super::Hierarchy;
+use arqlet_model::StableSort;
 use std::collections::BTreeMap;
 
 /// The id of the container that holds the roots a budget left out (`wrap_roots`).
@@ -79,7 +80,7 @@ pub fn cut(h: &Hierarchy, budget: usize, forced: &[usize]) -> Cut {
             .copied()
             .filter(|&i| !open[i] && !h.children[i].is_empty())
             .collect();
-        candidates.sort_by(|&a, &b| below[b].cmp(&below[a]).then(a.cmp(&b)));
+        candidates.stable_sort_by(|&a, &b| below[b].cmp(&below[a]).then(a.cmp(&b)));
         for i in candidates {
             let cost = h.children[i].len();
             if shown_count.saturating_add(cost) <= budget {
@@ -118,7 +119,7 @@ pub fn wrap_roots(h: &Hierarchy, keep: usize) -> Option<Hierarchy> {
     let old_n = h.ids.len();
     let below = below(h);
     let mut ranked: Vec<usize> = h.roots.clone();
-    ranked.sort_by(|&a, &b| below[b].cmp(&below[a]).then(a.cmp(&b)));
+    ranked.stable_sort_by(|&a, &b| below[b].cmp(&below[a]).then(a.cmp(&b)));
     let mut kept = vec![false; old_n];
     for &r in ranked.iter().take(keep) {
         kept[r] = true;

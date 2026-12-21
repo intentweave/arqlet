@@ -9,6 +9,7 @@
 //! either side) are combined by the average of the two median places of every element, when that keeps every rank's
 //! order and gaps; otherwise the narrowest variant is used.
 
+use arqlet_model::StableSort;
 use std::collections::BTreeSet;
 
 /// A segment between elements of adjacent ranks (in either order), each with its port's offset from its start. Others
@@ -77,7 +78,7 @@ pub(crate) fn place(input: &Input<'_>) -> Vec<Option<f64>> {
             variants[2][v],
             variants[3][v],
         ];
-        values.sort_by(f64::total_cmp);
+        values.stable_sort_by(f64::total_cmp);
         balanced[v] = (values[1] + values[2]) / 2.;
     }
     let mut chosen = if keeps_order(input, &balanced) {
@@ -237,7 +238,7 @@ fn variant(input: &Input<'_>, rank_of: &[usize], downwards: bool, leftwards: boo
         }
     }
     for list in &mut previous {
-        list.sort_by(|a, b| pos[a.0].cmp(&pos[b.0]).then(a.2.total_cmp(&b.2)));
+        list.stable_sort_by(|a, b| pos[a.0].cmp(&pos[b.0]).then(a.2.total_cmp(&b.2)));
     }
     let inner = |a: usize, b: usize| {
         input.dummy[a] && input.dummy[b] || first.contains(&(a, b)) || first.contains(&(b, a))

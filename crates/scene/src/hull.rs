@@ -8,6 +8,7 @@
 //! areas; that is a measured refinement of this step, and until then the drawing shows diagonal edges against orthogonal
 //! geometry. The geometry here is comparisons, additions and multiplications only — no trigonometry, so no
 //! `PortableMath` call and no cross-platform risk (`CLAUDE.md`).
+use arqlet_model::StableSort;
 use arqlet_model::{Point, Rect};
 
 /// Orders two points by x, then y, with IEEE 754's total order (`total_cmp`). Scene coordinates are finite; a NaN would
@@ -26,7 +27,7 @@ fn cross(o: &Point, a: &Point, b: &Point) -> f64 {
 /// draw.
 pub fn convex_hull(points: &[Point]) -> Vec<Point> {
     let mut sorted: Vec<Point> = points.to_vec();
-    sorted.sort_by(by_xy);
+    sorted.stable_sort_by(by_xy);
     sorted.dedup_by(|a, b| a.x == b.x && a.y == b.y);
     if sorted.len() < 3 {
         return sorted;
@@ -211,7 +212,7 @@ fn split_by_distance(
                 pairs.push((d, i, j));
             }
         }
-        pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        pairs.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
         let joined = pairs.into_iter().find_map(|(_, i, j)| {
             let mut joint = parts[i].clone();
             joint.extend(parts[j].iter().copied());

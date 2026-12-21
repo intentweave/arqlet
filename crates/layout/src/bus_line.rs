@@ -10,6 +10,7 @@
 //! with one bend. Edges keep their logical direction.
 
 use crate::box_grid::BoxGrid;
+use arqlet_model::StableSort;
 use arqlet_model::{Bus, BusLine, BusTap, Edge, Graph, Node, NodeShape, Point, Rect, Snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -191,7 +192,7 @@ pub(crate) fn draw(
     }
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for mut side in by_side.into_values() {
-        side.sort_by(|&a, &b| {
+        side.stable_sort_by(|&a, &b| {
             plans[a]
                 .across
                 .total_cmp(&plans[b].across)
@@ -208,7 +209,7 @@ pub(crate) fn draw(
     }
     let mut offset = vec![0f64; plans.len()];
     for members in groups.iter_mut() {
-        members.sort_by(|&a, &b| {
+        members.stable_sort_by(|&a, &b| {
             plans[a]
                 .lo
                 .total_cmp(&plans[b].lo)
@@ -598,7 +599,7 @@ fn tap_around(
             ]);
         }
     }
-    candidates.sort_by(|a, b| length(a).total_cmp(&length(b)));
+    candidates.stable_sort_by(|a, b| length(a).total_cmp(&length(b)));
     candidates.into_iter().find(|pts| clear(pts))
 }
 
@@ -648,9 +649,9 @@ fn tap_routed(
         .into_iter()
         .filter(|c| *c >= rc0 && *c <= rc1)
         .collect();
-    a_lines.sort_by(f64::total_cmp);
+    a_lines.stable_sort_by(f64::total_cmp);
     a_lines.dedup_by(|x, y| (*x - *y).abs() < 0.5);
-    c_lines.sort_by(f64::total_cmp);
+    c_lines.stable_sort_by(f64::total_cmp);
     c_lines.dedup_by(|x, y| (*x - *y).abs() < 0.5);
     if a_lines.len() * c_lines.len() > 40_000 {
         return None;
@@ -933,7 +934,7 @@ fn bfs<'a>(
     while let Some(at) = queue.pop_front() {
         last = at;
         let mut next: Vec<&str> = adjacent[at].iter().copied().collect();
-        next.sort_by_key(|id| order[id]);
+        next.stable_sort_by_key(|id| order[id]);
         for n in next {
             if !level.contains_key(n) {
                 level.insert(n, level[at] + 1);
@@ -1015,7 +1016,7 @@ pub(crate) fn orient(graph: &Graph, kept: &[String]) -> Option<Oriented> {
     }
     // Breadth-first levels from one root per network (`root_of`).
     let mut starts: Vec<&str> = adjacent.keys().copied().collect();
-    starts.sort_by_key(|id| order[id]);
+    starts.stable_sort_by_key(|id| order[id]);
     let mut level: BTreeMap<&str, usize> = BTreeMap::new();
     let mut roots = Vec::new();
     for start in starts {

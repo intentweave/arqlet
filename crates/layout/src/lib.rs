@@ -1,6 +1,7 @@
 //! Deterministic prototype: nested layered placement and simple orthogonal routes.
 //! Bounded ordering and routing heuristics with configurable endpoint ports.
 use arqlet_model::math::PortableMath;
+use arqlet_model::StableSort;
 pub mod abstract_routing;
 mod block_placement;
 mod border_alignment;
@@ -269,7 +270,7 @@ struct GraphIndex<'a> {
 impl<'a> GraphIndex<'a> {
     fn new(graph: &'a Graph) -> Self {
         let mut nodes: Vec<_> = graph.nodes.iter().collect();
-        nodes.sort_by(|a, b| a.id.cmp(&b.id));
+        nodes.stable_sort_by(|a, b| a.id.cmp(&b.id));
         let by_id: BTreeMap<&str, usize> = nodes
             .iter()
             .enumerate()
@@ -2467,7 +2468,7 @@ fn push_grown(
 /// Whether two of the boxes overlap (a shared edge does not count). Sorted along x; deterministic.
 fn any_overlap(rects: &BTreeMap<String, Rect>) -> bool {
     let mut by_x: Vec<&Rect> = rects.values().collect();
-    by_x.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    by_x.stable_sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     for (i, a) in by_x.iter().enumerate() {
         for b in &by_x[i + 1..] {
             if b.x >= a.x + a.width - 1e-9 {
@@ -2644,7 +2645,7 @@ fn widen_channels(
             .filter(|(a, b)| (a - b).abs() > 0.5)
             .collect();
         let mut order: Vec<usize> = (0..spans.len()).collect();
-        order.sort_by(|&i, &j| {
+        order.stable_sort_by(|&i, &j| {
             (spans[i].0 + spans[i].1)
                 .total_cmp(&(spans[j].0 + spans[j].1))
                 .then(i.cmp(&j))
@@ -2838,7 +2839,7 @@ fn lateral_sides(
                 .get(&rank_of[node])
                 .and_then(|ids| ids.iter().position(|id| id == node))
         };
-        moves.sort_by_key(|(node, _, leaving)| (*leaving, rank_of[node], at(node)));
+        moves.stable_sort_by_key(|(node, _, leaving)| (*leaving, rank_of[node], at(node)));
         let first_entering = moves.iter().position(|m| m.2).unwrap_or(moves.len());
         moves[..first_entering].reverse();
     }
@@ -3008,7 +3009,7 @@ fn plan_port_offsets(
     for ((node, _), mut list) in sides {
         let Some(r) = placed.get(&node) else { continue };
         let length = if vertical { r.width } else { r.height };
-        list.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        list.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         // The ports of a side lie a track apart, centred on the side, so that the edges of one chain enter its dummies
         // (whose lanes are a track apart) on the lanes they leave by.
         let n = list.len() as f64;
@@ -3161,7 +3162,7 @@ fn channel_tracks_by_edges(
             continue;
         };
         let mut edges: Vec<&id::Id> = edges.iter().collect();
-        edges.sort_by(|x, y| {
+        edges.stable_sort_by(|x, y| {
             let key = |e: &str| border_lanes.get(&(a.as_str(), e)).copied();
             key(x)
                 .partial_cmp(&key(y))
@@ -3425,7 +3426,7 @@ fn chain_slots(
                 .map(|(k, e)| (k as f64 * track, e))
                 .collect()
         };
-        order.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(y.1)));
+        order.stable_sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(y.1)));
         let first = order.first().map_or(0., |o| o.0);
         let width = order.last().map_or(0., |o| o.0) - first + track;
         for d in dummies {
@@ -3648,7 +3649,7 @@ fn align_lanes(
             continue;
         };
         let mut edges: Vec<&id::Id> = edges.iter().collect();
-        edges.sort_by(|x, y| {
+        edges.stable_sort_by(|x, y| {
             let key = |e: &str| lanes.get(&(a.as_str(), e)).copied();
             key(x)
                 .partial_cmp(&key(y))
@@ -3787,7 +3788,7 @@ fn align_lanes(
         if targets.is_empty() {
             return None;
         }
-        targets.sort_by(f64::total_cmp);
+        targets.stable_sort_by(f64::total_cmp);
         Some(targets[targets.len() / 2])
     };
     // Eight sweeps along the flow and against it, then one that places only the ranks of border nodes on the lanes their
@@ -3814,7 +3815,7 @@ fn align_lanes(
                         (target_of(&start, id).unwrap_or(f64::MAX), i, id)
                     })
                     .collect();
-                keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                keyed.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
                 for (&place, (_, _, id)) in places.iter().zip(keyed) {
                     ranks[r][place] = id;
                 }
@@ -5411,8 +5412,8 @@ fn axis_segments(routes: &[Route]) -> (Vec<AxisSegment>, Vec<AxisSegment>) {
             }
         }
     }
-    horizontal.sort_by(|a, b| a.across.total_cmp(&b.across));
-    vertical.sort_by(|a, b| a.across.total_cmp(&b.across));
+    horizontal.stable_sort_by(|a, b| a.across.total_cmp(&b.across));
+    vertical.stable_sort_by(|a, b| a.across.total_cmp(&b.across));
     (horizontal, vertical)
 }
 
@@ -8415,7 +8416,7 @@ fn pack_ranks(
             (first, last - first + 1, breadth, m)
         })
         .collect();
-    parts.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.3[0].cmp(&b.3[0])));
+    parts.stable_sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.3[0].cmp(&b.3[0])));
     // In units of one neighbour across the flow: a rank is 1 / pitch long; one free unit and one free rank between parts.
     let pitch = if pitch.is_finite() && pitch > 0. {
         pitch
@@ -9270,7 +9271,7 @@ fn place_after(
             || in_lanes
         {
             for ids in levels.values_mut() {
-                ids.sort_by_key(|id| component_of.get(id).copied().unwrap_or(0));
+                ids.stable_sort_by_key(|id| component_of.get(id).copied().unwrap_or(0));
             }
         }
         // Shared ids from here on: the plan is kept by the memo and copied for every pass, and each node, dummy and link
@@ -9494,7 +9495,7 @@ fn place_after(
                     .collect();
                 // Side nodes of one child: by their edges' places outside, the farthest across first, since the first of a
                 // block takes the deepest port (`prepare_leg`); then the legs of one child do not cross outside.
-                keyed.sort_by(|a, b| {
+                keyed.stable_sort_by(|a, b| {
                     a.0.cmp(&b.0)
                         .then(a.1.cmp(&b.1))
                         .then(b.2.total_cmp(&a.2))
@@ -10004,7 +10005,7 @@ fn place_after(
                                         }
                                     }
                                 }
-                                keyed.sort();
+                                keyed.stable_sort();
                                 let m = keyed.len() as f64;
                                 for (i, (_, _, edge)) in keyed.into_iter().enumerate() {
                                     lanes.insert(
@@ -11034,7 +11035,7 @@ fn fit_disc_about_centre(
     use arqlet_model::outline::Outline;
     let rules = arqlet_scene::GeometryRules::default();
     let median = |mut v: Vec<f64>| {
-        v.sort_by(f64::total_cmp);
+        v.stable_sort_by(f64::total_cmp);
         v.get(v.len() / 2).copied().unwrap_or(0.)
     };
     let (dx, dy) = (
@@ -11256,7 +11257,7 @@ pub fn sibling_overlaps(snapshot: &Snapshot) -> usize {
     }
     let mut pairs = 0;
     for rects in by_parent.values_mut() {
-        rects.sort_by(|a, b| a.x.total_cmp(&b.x));
+        rects.stable_sort_by(|a, b| a.x.total_cmp(&b.x));
         for (i, a) in rects.iter().enumerate() {
             for b in &rects[i + 1..] {
                 if b.x >= a.x + a.width - 1e-6 {
@@ -11571,7 +11572,7 @@ fn projected_crossing_count<F: Fn(&str) -> (f64, f64)>(
             }
         })
         .collect();
-    lines.sort_by(|x, y| x.min_x.total_cmp(&y.min_x));
+    lines.stable_sort_by(|x, y| x.min_x.total_cmp(&y.min_x));
     let mut count = 0;
     for (i, l) in lines.iter().enumerate() {
         for r in &lines[i + 1..] {
@@ -11937,7 +11938,7 @@ fn bundle_complete(graph: &Graph, mut routes: Vec<Route>) -> Vec<Route> {
     }
     for indices in groups.values().filter(|indices| indices.len() > 1) {
         let mut ordered = indices.clone();
-        ordered.sort_by(|a, b| routes[*a].id.cmp(&routes[*b].id));
+        ordered.stable_sort_by(|a, b| routes[*a].id.cmp(&routes[*b].id));
         let leader = ordered[0];
         let leader_id = routes[leader].id.clone();
         let points = routes[leader].points.clone();
@@ -12520,7 +12521,7 @@ pub fn search_placement_counted(
                 .iter()
                 .flat_map(|(cx, cy)| [(cx - own.width / 2., own.y), (own.x, cy - own.height / 2.)])
                 .collect();
-            targets.sort_by(|a, b| {
+            targets.stable_sort_by(|a, b| {
                 ((a.0 - own.x).abs() + (a.1 - own.y).abs())
                     .total_cmp(&((b.0 - own.x).abs() + (b.1 - own.y).abs()))
                     .then_with(|| a.0.total_cmp(&b.0))
@@ -12539,7 +12540,7 @@ pub fn search_placement_counted(
                         && !snapshot.options.pins.contains_key(*other)
                 })
                 .collect();
-            siblings.sort_by(|a, b| {
+            siblings.stable_sort_by(|a, b| {
                 let da = (absolute[*a].x - own.x).abs() + (absolute[*a].y - own.y).abs();
                 let db = (absolute[*b].x - own.x).abs() + (absolute[*b].y - own.y).abs();
                 da.total_cmp(&db).then_with(|| a.cmp(b))
@@ -13723,7 +13724,7 @@ fn port_rotation_ok(
                 (rank, along, peer)
             })
             .collect();
-        ports.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        ports.stable_sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         // Parallel edges share a neighbour and sit next to each other; the skeleton keeps one of them.
         let mut seq: Vec<usize> = Vec::new();
         for peer in ports.iter().map(|p| p.2) {
@@ -14253,7 +14254,7 @@ mod structure_fixture_tests {
                 .push((rect.y, component(id)));
         }
         for (x, mut row) in levels {
-            row.sort_by(|a, b| a.0.total_cmp(&b.0));
+            row.stable_sort_by(|a, b| a.0.total_cmp(&b.0));
             assert!(
                 row.windows(2).all(|w| w[0].1 <= w[1].1),
                 "level at x={x}: components interleave {row:?}"

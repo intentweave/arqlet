@@ -10,6 +10,7 @@
 //! session's structure (`ViewStructure`: the snapshot's own, or the one the cache keeps for a snapshot that has none), with a tree
 //! of its nodes kept beside it. The twin tests (`tests/reads.rs`) compare both paths.
 use arqlet_model::compact::CompactGraph;
+use arqlet_model::StableSort;
 use arqlet_model::{Edge, Graph, GraphRead, GraphRef, LayoutOptions, Node, Snapshot};
 use arqlet_view::{Bound, Cut, Neighbourhood, Reach, Trace, TraceMode};
 use std::borrow::Cow;
@@ -651,7 +652,7 @@ impl<'a> Reads<'a> {
             TraceMode::All => reached(a) && reached(b),
         };
         let mut nodes: Vec<u32> = from_start.keys().copied().filter(|&v| on_node(v)).collect();
-        nodes.sort_by_key(|&v| (from_start[&v], v));
+        nodes.stable_sort_by_key(|&v| (from_start[&v], v));
         // (hops of the edge's start, the edge's position, forward copy before the reversed one)
         let mut on_path: Vec<(usize, u32, bool)> = Vec::new();
         for &v in &nodes {
