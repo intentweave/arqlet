@@ -1072,6 +1072,10 @@ requests.push(
   // #464: a node in two groups, its edges drawn at the reference with the deepest common group.
   ['overview with attributed reference edges', {op: 'overview', graph: large, options: {communities: 0, referenceEdges: 'attributed',
     groups: Object.fromEntries(Object.entries(identified).map(([id, path], i) => [id, i % 3 === 0 ? [path, ['shared']] : path]))}, shownBy: true}],
+  // #1042: routes around the discs, also for the references.
+  ['overview with edge routes', {op: 'overview', graph: large, options: {communities: 0, groups: identified, edgeRoutes: 'detour'}, edgeIds: true}],
+  ['overview with edge routes, attributed references, 4 threads', {op: 'overview', graph: large, options: {communities: 0, referenceEdges: 'attributed', edgeRoutes: 'detour',
+    groups: Object.fromEntries(Object.entries(identified).map(([id, path], i) => [id, i % 3 === 0 ? [path, ['shared']] : path]))}, threads: 4}],
   ['overview in the containment mode', {op: 'overview', graph: large, options: {containment: {split: 40}}, nodeBudget: 40}],
 );
 // Lens parent rows (#908): host containers that are not nodes of the graph.

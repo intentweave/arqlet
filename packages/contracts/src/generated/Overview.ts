@@ -14,6 +14,7 @@ import type { OverviewPorts } from "./OverviewPorts";
 import type { OverviewPurity } from "./OverviewPurity";
 import type { OverviewReferences } from "./OverviewReferences";
 import type { OverviewRepresentation } from "./OverviewRepresentation";
+import type { OverviewRoutes } from "./OverviewRoutes";
 import type { OverviewRows } from "./OverviewRows";
 import type { OverviewStats } from "./OverviewStats";
 import type { OverviewSubgraph } from "./OverviewSubgraph";
@@ -209,4 +210,9 @@ labelsDropped?: Array<OverviewLabelDropped>,
  * Provisional (ADR 0050, step 1, #657), when the request's lens has a `subgraph`: what its evaluation selected. The overview
  * holds the members and the edges among them only.
  */
-subgraph?: OverviewSubgraph, };
+subgraph?: OverviewSubgraph,
+/**
+ * Provisional (#1042, ADR 0034 section 15), for a request with `options.edgeRoutes: "detour"`: a route for each drawn edge
+ * (and each reference), as polylines that keep clear of the discs and boxes of other nodes. Omitted without the option.
+ */
+routes?: OverviewRoutes, };
