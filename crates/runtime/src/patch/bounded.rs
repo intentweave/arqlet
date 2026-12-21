@@ -17,8 +17,8 @@
 //! - **`apply`** (#521, step d1): builds the next revision of the whole graph, a `SourceGraph` of chunks, beside the one the snapshot
 //!   has: a clone of it shares every chunk, and a chunk is copied only where the patch touches it and another revision (a reader, the
 //!   request's stash) holds it. Nothing needs to be unshared or taken out, and a refused request is put back by dropping the new
-//!   revision (the stash holds the previous one; only the id tables are made again from `Undo`). Removals renumber the entries
-//!   behind them (`ChunkedVec::take_sorted`, O(N) at the worst). The new revision is a new `Arc` (what is keyed by the address of the
+//!   revision (the stash holds the previous one; only the id tables are made again from `Undo`). Removals mark the entries dead
+//!   (tombstones, `ChunkedVec::kill`: no renumbering, #965). The new revision is a new `Arc` (what is keyed by the address of the
 //!   graph, the id tables, sees another graph).
 //! - **`refresh_view`**: the view of the selection after the writes since the drawing, made from the view the drawing has and
 //!   what changed (no scan of the whole graph). Valid only for the writes `Plan::reads_view` says it reads (memberships are
@@ -733,14 +733,13 @@ pub(crate) struct Applied {
 /// The whole graph of `snapshot` after the patch, as `plan` found for it (#521, step d1): the next revision of the chunked source,
 /// built beside the one the snapshot has (the snapshot is not changed). A chunk the patch touches is copied when another revision
 /// holds it (a reader, the stash of the request) and edited where it stands when none does; every other chunk is shared. The patch
-/// is checked by `plan` (what it touches, through the id tables), so nothing validates the whole graph (decision E). A removal
-/// renumbers the entries behind it (`ChunkedVec::take_sorted`: O(N) at the worst, decision C); additions and changes cost the chunks
-/// they touch. `ids` describe the graph before; they are consumed and made again for the next revision.
+/// is checked by `plan` (what it touches, through the id tables), so nothing validates the whole graph (decision E). Additions and
+/// changes cost the chunks they touch. `ids` describe the graph before; they are consumed and made again for the next revision.
 ///
-/// Tombstones (#778): the graph of an unbounded session in chunks (`Snapshot::chunked_pending`) does not renumber for a removal: the
-/// removed entries are marked dead in their chunks (`ChunkedVec::kill`), their ids stay in the tables and are passed by (`get_live`),
-/// and `adj` (the index of what is at a node, kept by the session) learns what the write added. A removal then costs the entries
-/// removed and the chunks they sit in.
+/// Tombstones (#778, and #965 for a bounded view): a removal does not renumber the entries behind it: the removed entries are marked
+/// dead in their chunks (`ChunkedVec::kill`), their ids stay in the tables and are passed by (`get_live`), and `adj` (the index of
+/// what is at a node, kept by the session of an unbounded view) learns what the write added. A removal then costs the entries removed
+/// and the chunks they sit in. Any request but a write compacts them first (`EngineSession::compact_chunks`).
 pub(crate) fn apply(
     snapshot: &Snapshot,
     ids: GraphIds,
@@ -766,7 +765,6 @@ pub(crate) fn apply(
         });
     }
     let reads_view = plan.reads_view();
-    let tombstones = snapshot.chunked_pending() || before.has_tombstones();
     // The positions (tombstones included) and the live counts: the pending layout counts the edges there are.
     let (nodes_before, edges_before) = (before.nodes().len(), before.edges().live_len());
     let edge_positions_before = before.edges().len();
@@ -822,30 +820,13 @@ pub(crate) fn apply(
             edge.target = Some(target.clone());
         }
     }
-    let dropped: Vec<String> = if plan.removed.is_empty() {
-        Vec::new()
-    } else if tombstones {
-        let dropped = plan
-            .removed
-            .iter()
-            .map(|&p| edges.raw(p).id.clone())
-            .collect();
-        edges.kill(&plan.removed);
-        dropped
-    } else {
-        edges
-            .take_sorted(&plan.removed)
-            .into_iter()
-            .map(|(_, e)| e.id)
-            .collect()
-    };
-    if !plan.removed_nodes.is_empty() {
-        if tombstones {
-            nodes.kill(&plan.removed_nodes);
-        } else {
-            nodes.take_sorted(&plan.removed_nodes);
-        }
-    }
+    let dropped: Vec<String> = plan
+        .removed
+        .iter()
+        .map(|&p| edges.raw(p).id.clone())
+        .collect();
+    edges.kill(&plan.removed);
+    nodes.kill(&plan.removed_nodes);
     for node in plan.new_nodes {
         nodes.push(node.clone());
     }
@@ -859,67 +840,25 @@ pub(crate) fn apply(
     // The slots of a table keep their place (a slot depends on the id only): the removed ids are marked gone and the positions
     // behind them move down, with no id hashed but the new ones.
     let source = Arc::new(next);
-    let nodes = if tombstones {
-        if n_nodes == nodes_before {
-            node_table
-        } else {
-            node_table.extended_live(
-                n_nodes,
-                nodes_before,
-                |i| source.nodes().raw(i).id.as_str(),
-                |i| !source.nodes().is_dead(i),
-            )
-        }
-    } else if !plan.removed_nodes.is_empty() {
-        let kept = n_nodes - plan.new_nodes.len();
-        node_table.renumbered(
-            n_nodes,
-            kept,
-            |p| {
-                let below = plan.removed_nodes.partition_point(|&r| r < p);
-                if plan.removed_nodes.get(below) == Some(&p) {
-                    None
-                } else {
-                    Some(p - below)
-                }
-            },
-            |i| source.nodes()[i].id.as_str(),
-        )
-    } else if n_nodes == nodes_before {
+    let nodes = if n_nodes == nodes_before {
         node_table
     } else {
-        node_table.extended(n_nodes, nodes_before, |i| source.nodes()[i].id.as_str())
-    };
-    let edges = if tombstones {
-        if n_edges == edge_positions_before {
-            edge_table
-        } else {
-            edge_table.extended_live(
-                n_edges,
-                edge_positions_before,
-                |i| source.edges().raw(i).id.as_str(),
-                |i| !source.edges().is_dead(i),
-            )
-        }
-    } else if !plan.removed.is_empty() {
-        let kept = n_edges - plan.new_edges.len();
-        edge_table.renumbered(
-            n_edges,
-            kept,
-            |p| {
-                let below = plan.removed.partition_point(|&r| r < p);
-                if plan.removed.get(below) == Some(&p) {
-                    None
-                } else {
-                    Some(p - below)
-                }
-            },
-            |i| source.edges()[i].id.as_str(),
+        node_table.extended_live(
+            n_nodes,
+            nodes_before,
+            |i| source.nodes().raw(i).id.as_str(),
+            |i| !source.nodes().is_dead(i),
         )
-    } else if n_edges == edges_before {
+    };
+    let edges = if n_edges == edge_positions_before {
         edge_table
     } else {
-        edge_table.extended(n_edges, edges_before, |i| source.edges()[i].id.as_str())
+        edge_table.extended_live(
+            n_edges,
+            edge_positions_before,
+            |i| source.edges().raw(i).id.as_str(),
+            |i| !source.edges().is_dead(i),
+        )
     };
     let ids = GraphIds::from_source_tables(&source, nodes, edges);
     if let Some(adj) = adj {
