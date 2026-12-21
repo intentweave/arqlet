@@ -632,6 +632,28 @@ fn chunks_disabled() -> bool {
 /// How many snapshots `keep` holds unless the request names a limit.
 const KEEP_LIMIT: usize = 32;
 
+/// The answer of an `export` of a graph file: the bytes beside `{ok: true, bytes: true}`, with the id index `LKUP` when the request
+/// has `lookup: true` (provisional, #600); a refused write is the refusal of the codec.
+fn graph_file_answer(
+    v: &Value,
+    written: Result<Vec<u8>, arqlet_model::binary::BinaryError>,
+) -> (Value, Option<Record>) {
+    let with_index = written.and_then(|bytes| {
+        if v["lookup"] == true {
+            arqlet_model::binary::add_lookup(&bytes, &arqlet_model::binary::DecodeLimits::default())
+        } else {
+            Ok(bytes)
+        }
+    });
+    match with_index {
+        Ok(bytes) => (
+            json!({"ok": true, "bytes": true}),
+            Some(Record::Bytes(bytes)),
+        ),
+        Err(e) => (crate::binary::refusal(&e), None),
+    }
+}
+
 impl EngineSession {
     /// An empty session; `import` or `load` starts it.
     pub fn new() -> Self {
@@ -7915,18 +7937,25 @@ impl EngineSession {
         if !binary && graph_file {
             return Err("export with `graph` writes the graph file: it needs format binary".into());
         }
+        match v.get("lookup") {
+            None => {}
+            Some(Value::Bool(_)) if graph_file => {}
+            Some(Value::Bool(_)) => {
+                return Err(
+                    "export `lookup` adds the id index to a graph file: it needs `graph`".into(),
+                )
+            }
+            Some(_) => return Err("export `lookup` must be true or false".into()),
+        }
         if let (true, Some(given)) = (graph_file, v["graph"].as_object()) {
             // Provisional (ADR 0046, stage 2): `graph` as an object is a graph to write as it is (what an adapter or a host tool
             // converts from JSON, unresolved edges included); the session is not read.
             let graph: arqlet_model::Graph =
                 serde_json::from_value(Value::Object(given.clone())).map_err(|e| e.to_string())?;
-            return Ok(match arqlet_model::binary::encode_graph(&graph) {
-                Ok(bytes) => (
-                    json!({"ok": true, "bytes": true}),
-                    Some(Record::Bytes(bytes)),
-                ),
-                Err(e) => (crate::binary::refusal(&e), None),
-            });
+            return Ok(graph_file_answer(
+                v,
+                arqlet_model::binary::encode_graph(&graph),
+            ));
         }
         if !binary && v.get("format").is_some_and(|f| f.as_str() != Some("json")) {
             return Err("export format must be \"json\" or \"binary\"".into());
@@ -7940,13 +7969,10 @@ impl EngineSession {
                 .filter(|s| s.compact_delta.is_none())
                 .and_then(|s| s.compact_whole.as_deref())
             {
-                return Ok(match arqlet_model::binary::encode_compact_graph(compact) {
-                    Ok(bytes) => (
-                        json!({"ok": true, "bytes": true}),
-                        Some(Record::Bytes(bytes)),
-                    ),
-                    Err(e) => (crate::binary::refusal(&e), None),
-                });
+                return Ok(graph_file_answer(
+                    v,
+                    arqlet_model::binary::encode_compact_graph(compact),
+                ));
             }
         }
         // A scoped session hands its scope out inside the snapshot, so that a replica restored from it knows it is partial.
@@ -7993,13 +8019,7 @@ impl EngineSession {
                 arqlet_model::GraphRef::Flat(g) => arqlet_model::binary::encode_graph(g),
                 arqlet_model::GraphRef::Chunked(g) => arqlet_model::binary::encode_source_graph(g),
             };
-            return Ok(match written {
-                Ok(bytes) => (
-                    json!({"ok": true, "bytes": true}),
-                    Some(Record::Bytes(bytes)),
-                ),
-                Err(e) => (crate::binary::refusal(&e), None),
-            });
+            return Ok(graph_file_answer(v, written));
         }
         // What the answer says besides the snapshot: `lean` and the digest of the source graph (`omitSource`, provisional, #250).
         // Without `haveDigest` the host is trusted to hold the graph, with it the snapshot is lean only if the digest matches. A

@@ -46,6 +46,8 @@ mod columnar_payload_bench;
 mod deep_tree;
 #[path = "dispatch_framed.rs"]
 mod dispatch_framed;
+#[path = "graph_view_query.rs"]
+mod graph_view_query;
 #[path = "import_order.rs"]
 mod import_order;
 #[path = "open_container.rs"]
