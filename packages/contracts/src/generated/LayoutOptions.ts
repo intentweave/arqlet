@@ -138,9 +138,10 @@ strictClearance?: boolean,
  */
 componentPacking?: boolean,
 /**
- * Provisional (#1021): in single pass, the side nodes of a container of another axis keep, when they move into their leaf's
- * rank, the order the plan gave them by the places of their peers outside (not the order of the edge ids), so a fan-in
- * at a node inside the container does not cross at that node. Omitted when off, so the default output does not change.
+ * Provisional (#1021, #1022): in single pass, the side nodes of a container of another axis keep, when they move into their
+ * leaf's rank, the order the plan gave them by the places of their peers outside (not the order of the edge ids), so a
+ * fan-in at a node inside the container does not cross at that node; one more placement runs from the final plans. On by
+ * default since 0.20 (a snapshot without the field means on); written as `false` when turned off.
  */
 borderOrderByPeers?: boolean,
 /**

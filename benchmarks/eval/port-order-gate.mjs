@@ -15,7 +15,7 @@ const LIMIT = Number(option('--limit', 100));
 const OUT = option('--out', null);
 const SET = ['cloud-architecture', 'activity-order', 'deployment-cluster', 'state-order', 'state-tcp', 'workflow-dag', 'arqlet-pipeline', 'org-chart', 'uml-class', 'er-diagram', 'bpmn-pools', 'network-vlan', 'petri-net', 'layerweave-code', 'synthetic-2k'];
 const selected = args.length ? args : SET;
-const ARMS = [['off', {}], ['border', {borderOrderByPeers: true}]];
+const ARMS = [['off', {borderOrderByPeers: false}], ['border', {}]]; // on is the default since 0.20
 
 const rows = [];
 for (const name of selected) {

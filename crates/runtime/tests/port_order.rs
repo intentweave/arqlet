@@ -1,7 +1,7 @@
-//! Provisional (#1021): the order of the ports at a node inside a container of another axis than its parent, with the option
+//! Provisional (#1021, on by default since 0.20): the order of the ports at a node inside a container of another axis than its parent, with the option
 //! `borderOrderByPeers`. Requests and answers through `dispatch`. The peers outside lie in one rank, their ids in another
 //! order than their places; the edges that enter the container at one node must not cross at that node. The default is
-//! unchanged and writes no option.
+//! on and writes no option; `false` is written.
 use arqlet_model::Snapshot;
 use arqlet_runtime::dispatch;
 use serde_json::{json, Value};
@@ -55,8 +55,9 @@ fn quality(graph: &Value, options: Value) -> (usize, usize, usize, usize, usize)
     )
 }
 
-fn on() -> Value {
-    json!({"borderOrderByPeers": true})
+/// The option off (the default drawing before 0.20); `json!({})` is the default, which is on.
+fn off() -> Value {
+    json!({"borderOrderByPeers": false})
 }
 
 /// Peers in one rank, the ids not in the order of their places: no crossing at `sw` with the option, and nothing else worse.
@@ -64,8 +65,8 @@ fn on() -> Value {
 fn a_fan_in_from_peers_in_mixed_order_does_not_cross_at_the_node_inside() {
     for (parent, inner) in [("tb", "lr"), ("lr", "tb")] {
         let graph = fan_in(&["zz", "mm", "aa", "qq"], parent, inner, &[]);
-        let (_, crossings_off, bends_off, _, _) = quality(&graph, json!({}));
-        let (shared, crossings, bends, hits, issues) = quality(&graph, on());
+        let (_, crossings_off, bends_off, _, _) = quality(&graph, off());
+        let (shared, crossings, bends, hits, issues) = quality(&graph, json!({}));
         assert_eq!(shared, 0, "{parent}/{inner}");
         assert!(crossings <= crossings_off, "{parent}/{inner}");
         assert!(bends <= bends_off, "{parent}/{inner}");
@@ -77,7 +78,7 @@ fn a_fan_in_from_peers_in_mixed_order_does_not_cross_at_the_node_inside() {
 #[test]
 fn two_peers_above_a_container_do_not_cross_at_its_switch() {
     let graph = fan_in(&["core-a", "core-b"], "tb", "lr", &[]);
-    let (shared, _, _, hits, issues) = quality(&graph, on());
+    let (shared, _, _, hits, issues) = quality(&graph, json!({}));
     assert_eq!((shared, hits, issues), (0, 0, 0));
 }
 
@@ -93,8 +94,8 @@ fn the_network_vlan_shrink_has_fewer_crossings_at_the_switch() {
             .unwrap()
             .push(json!({"id": format!("up-{a}"), "kind": "k", "source": a, "target": b}));
     }
-    let (shared_off, _, bends_off, _, _) = quality(&graph, json!({}));
-    let (shared, _, bends, hits, issues) = quality(&graph, on());
+    let (shared_off, _, bends_off, _, _) = quality(&graph, off());
+    let (shared, _, bends, hits, issues) = quality(&graph, json!({}));
     assert!(shared < shared_off, "{shared} against {shared_off}");
     assert_eq!(shared, 0);
     assert!(bends <= bends_off);
@@ -105,7 +106,7 @@ fn the_network_vlan_shrink_has_fewer_crossings_at_the_switch() {
 #[test]
 fn a_container_of_the_parents_axis_is_unchanged_by_the_option() {
     let graph = fan_in(&["zz", "mm", "aa", "qq"], "tb", "tb", &[]);
-    let (a, b) = (import(&graph, json!({})), import(&graph, on()));
+    let (a, b) = (import(&graph, off()), import(&graph, json!({})));
     assert_eq!(
         serde_json::to_value(&a.routes).unwrap(),
         serde_json::to_value(&b.routes).unwrap()
@@ -113,14 +114,19 @@ fn a_container_of_the_parents_axis_is_unchanged_by_the_option() {
 }
 
 #[test]
-fn the_default_writes_no_option_and_stays_as_it_is() {
+fn the_default_is_on_and_writes_no_option_and_false_is_written() {
     let graph = fan_in(&["zz", "mm"], "tb", "lr", &[]);
     let s = import(&graph, json!({}));
+    assert!(s.options.border_order_by_peers);
     assert!(!serde_json::to_string(&s.options)
         .unwrap()
         .contains("borderOrderByPeers"));
-    let s = import(&graph, on());
+    let s = import(&graph, off());
+    assert!(!s.options.border_order_by_peers);
     assert!(serde_json::to_string(&s.options)
         .unwrap()
-        .contains("\"borderOrderByPeers\":true"));
+        .contains("\"borderOrderByPeers\":false"));
+    // A snapshot written before 0.20 has no field: it means on.
+    let old: arqlet_model::LayoutOptions = serde_json::from_str("{}").unwrap();
+    assert!(old.border_order_by_peers);
 }
