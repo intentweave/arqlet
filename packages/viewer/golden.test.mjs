@@ -76,3 +76,18 @@ test('golden: state-tcp in a candidate colour sheet, highlight with the sheet\'s
   renderSvg(svg, scene, {document, style: CANDIDATE_SHEETS.tide, highlight: ['CLOSED', 'LISTEN', 'SYN_SENT']});
   check('state-tcp.tide-highlight.svg', normalize(markup(svg)));
 });
+
+// Provisional (#1071): the multicolour sheets, normal and bold, with four leaves and with every node highlighted.
+{
+  const pools = JSON.parse(readFileSync(new URL('fixtures/bpmn-pools.scene.json', here), 'utf8'));
+  const four = ['s-msg', 's-validate', 's-split', 'f-pick'], every = pools.nodes.map(n => n.id);
+  for (const [name, sheet] of [['volt', CANDIDATE_SHEETS.volt], ['volt-bold', CANDIDATE_SHEETS.voltBold], ['signal', CANDIDATE_SHEETS.signal], ['signal-bold', CANDIDATE_SHEETS.signalBold]]) {
+    for (const [what, highlight] of [['four', four], ['all', every]]) {
+      test(`golden: bpmn-pools in ${name}, highlight of ${what} nodes`, () => {
+        const svg = new Element('svg');
+        renderSvg(svg, pools, {document, style: sheet, highlight});
+        check(`bpmn-pools.${name}-${what}.svg`, normalize(markup(svg)));
+      });
+    }
+  }
+}

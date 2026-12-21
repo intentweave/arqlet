@@ -323,7 +323,10 @@ const pair = (g, name) => {
  * `highlight` (stroke of highlighted nodes and routes), optionally `hair` (frame strokes), `invalid` (default the accent), `gradient`
  * `{from, to}` (the highlight's, across the scene) and `surfaceGradient` `{from, to}` (the background of a file, top to bottom).
  * Colours are `#rgb`, `#rrggbb` or `rgb()`; every token of the theme is set (surfaces for fills, ink for text, shades between for
- * the strokes). The result is a sheet with the tokens kept as `page`; the contrast of text is the page's to keep (the tests check the
+ * the strokes). Multicolour (#1071): `groups` (a list of colours: each container takes the next one and its leaves follow it, in
+ * order of appearance; frames and highlighted nodes are drawn in it, the ports in the ink), `edge` (the colour of highlighted routes and
+ * of arrowheads), `strokes` `{frame, node, route}` (widths of frames, highlighted nodes and highlighted routes), `glow` (a soft glow on
+ * highlighted nodes and routes) and `labelWeight` (a font weight for labels). The result is a sheet with the tokens kept as `page`; the contrast of text is the page's to keep (the tests check the
  * built-in sheets).
  */
 export function themeSheet(page) {
@@ -331,15 +334,19 @@ export function themeSheet(page) {
   const shade = k => mix(surface, ink, k), soft = mix(ink, surface, 0.2);
   const hair = page.hair === undefined ? shade(0.4) : normal(page.hair), invalid = page.invalid === undefined ? accent : normal(page.invalid);
   const gradient = pair(page.gradient, 'gradient'), surfaceGradient = pair(page.surfaceGradient, 'surfaceGradient');
+  if (page.groups !== undefined && !(Array.isArray(page.groups) && page.groups.length)) throw Error('groups is a list of colours, at least one');
+  const groups = page.groups?.map(normal), edge = page.edge === undefined ? undefined : normal(page.edge);
+  const strokes = page.strokes ? Object.fromEntries(['frame', 'node', 'route'].filter(k => page.strokes[k] !== undefined).map(k => [k, page.strokes[k]])) : undefined;
   const route = shade(0.65);
   return {
-    page: {surface, ink, accent, highlight, hair, invalid, ...(gradient ? {gradient} : {}), ...(surfaceGradient ? {surfaceGradient} : {})},
+    page: {surface, ink, accent, highlight, hair, invalid, ...(gradient ? {gradient} : {}), ...(surfaceGradient ? {surfaceGradient} : {}),
+      ...(groups ? {groups} : {}), ...(edge ? {edge} : {}), ...(strokes ? {strokes} : {}), ...(page.glow ? {glow: true} : {}), ...(page.labelWeight ? {labelWeight: page.labelWeight} : {})},
     theme: {
       frameFill: shade(0.05), frameStroke: hair, title: ink, leafFill: surface, leafStroke: shade(0.65), text: ink, row: soft,
       selectedFill: shade(0.14), selectedStroke: accent, invalid,
-      route, activeRoute: highlight, arrow: route,
+      route, activeRoute: highlight, arrow: edge ?? route,
       bus: shade(0.5), busText: soft, hubFill: surface, hubStroke: hair,
-      portSource: shade(0.8), portTarget: shade(0.6), crossing: accent, labelFill: surface, labelText: ink,
+      portSource: groups ? ink : shade(0.8), portTarget: groups ? ink : shade(0.6), crossing: accent, labelFill: surface, labelText: ink,
       junctionFill: route, junctionStroke: surface,
       pin: accent, control: shade(0.6), controlIcon: ink, hover: highlight, trace: accent,
     },
@@ -350,17 +357,33 @@ const freeze = sheet => Object.freeze({...sheet, page: Object.freeze(sheet.page)
 export const MONO_LIGHT = freeze(themeSheet({surface: '#fafafa', ink: '#111111', accent: '#444444', highlight: '#000000'}));
 export const MONO_DARK = freeze(themeSheet({surface: '#0a0a0a', ink: '#f2f2f2', accent: '#bbbbbb', highlight: '#ffffff'}));
 
+const BOLD = {frame: 4, node: 4, route: 3.5};
+const bold = sheet => freeze(themeSheet({...sheet.page, strokes: BOLD}));
+const volt = freeze(themeSheet({surface: '#0b0f1f', ink: '#eef0ff', accent: '#8a6bff', highlight: '#c4ff3a',
+  gradient: {from: '#7d5cff', to: '#c4ff3a'}, surfaceGradient: {from: '#0b0f1f', to: '#16123a'},
+  groups: ['#3ad6ff', '#5cf2a8', '#ff5fa2', '#ffb21f', '#a58cff'], edge: '#c4ff3a', strokes: {frame: 2, node: 2.6, route: 2.6}, glow: true, labelWeight: 600}));
+const signal = freeze(themeSheet({surface: '#fbf8f2', ink: '#14121a', accent: '#2f4cff', highlight: '#2f4cff',
+  gradient: {from: '#2f4cff', to: '#ff4a1c'}, surfaceGradient: {from: '#fbf8f2', to: '#f0e9ff'},
+  groups: ['#ff4a1c', '#b8860b', '#2f4cff', '#00a18a', '#d6237a'], edge: '#2b2838', strokes: {frame: 2, node: 2.6, route: 2.6}, labelWeight: 600}));
+/**
+ * Provisional (#1071): the multicolour sheets (the owner's choice from a preview), each with a `Bold` variant (frames 4, nodes 4, routes
+ * 3.5). Added to `CANDIDATE_SHEETS` below: `volt` (dark, violet to lime, with glow) and `signal` (light, cobalt to vermilion).
+ */
+const MULTICOLOUR = {volt, voltBold: bold(volt), signal, signalBold: bold(signal)};
+
 /**
  * Provisional (#1065): two candidate colour sheets of our own, for the owner to choose from on the built page (ADR 0047 section 9.8:
  * the palette is chosen there). Neither imitates a known brand's gradient. `tide`: a dark sea-green on deep teal slate; `clay`: a light
  * warm paper with a clay red running to ochre.
  */
 export const CANDIDATE_SHEETS = Object.freeze({
+  ...MULTICOLOUR,
   tide: freeze(themeSheet({surface: '#0d1b20', ink: '#e9f4f2', accent: '#5fd0b8', highlight: '#8ee6d0', invalid: '#ff9a8a',
     gradient: {from: '#5fd0b8', to: '#6aa9e6'}, surfaceGradient: {from: '#0d1b20', to: '#12283a'}})),
   clay: freeze(themeSheet({surface: '#f7f2e8', ink: '#1f1b16', accent: '#a24a1c', highlight: '#b4501a', invalid: '#b3261e',
     gradient: {from: '#b4501a', to: '#b8780f'}, surfaceGradient: {from: '#f7f2e8', to: '#eadfc8'}})),
 });
+
 
 /**
  * Provisional (#1065): a sheet from the CSS custom properties of `element` (or inherited): `--arqlet-surface`, `--arqlet-ink`,

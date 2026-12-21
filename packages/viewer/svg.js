@@ -79,7 +79,17 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  const routeFactor=rt=>((lit?!routeLit(rt):dimOn&&(nodes.get(rt.source)?.faded===true||nodes.get(rt.target)?.faded===true))?dimTo:1)*own1(rt.opacity);
  const minSize=labels?.minSize??0,textAt=(size,container)=>!labels||size*scale>=(container?labels.containerMinSize??minSize*.6:minSize);
  let hl=null;
- if(lit&&style.page?.highlight){hl=style.page.highlight;const g=style.page.gradient;if(g){const gid=`${markerId}-gradient`,grad=element('linearGradient',{id:gid,gradientUnits:'userSpaceOnUse',x1:r.x,y1:r.y,x2:r.x+r.width,y2:r.y+r.height});grad.append(element('stop',{offset:0,'stop-color':g.from}),element('stop',{offset:1,'stop-color':g.to}));defs.append(grad);hl=`url(#${gid})`;}}
+ if(lit&&style.page?.highlight){hl=style.page.highlight;const g=style.page.gradient;if(g&&!style.page.groups){const gid=`${markerId}-gradient`,grad=element('linearGradient',{id:gid,gradientUnits:'userSpaceOnUse',x1:r.x,y1:r.y,x2:r.x+r.width,y2:r.y+r.height});grad.append(element('stop',{offset:0,'stop-color':g.from}),element('stop',{offset:1,'stop-color':g.to}));defs.append(grad);hl=`url(#${gid})`;}}
+ // Provisional (#1071), the multicolour sheets (`page.groups`, `edge`, `strokes`, `glow`, `labelWeight`): a container takes a colour of its own, a
+ // leaf the colour of its container, colours given out in order of first appearance; frames are drawn in it, highlighted nodes too; highlighted routes
+ // take the edge colour; the widths and the glow apply to what is highlighted (frames: always). Off without `groups`.
+ const pg=style.page,groupColours=pg?.groups,strokes=pg?.strokes??{},lw=pg?.labelWeight?{'font-weight':pg.labelWeight}:{};
+ const rootOf=n=>n.container||!n.parentId||!nodes.has(n.parentId)?n.id:n.parentId,roots=new Map();
+ if(groupColours)for(const n of scene.nodes){const id=rootOf(n);if(!roots.has(id))roots.set(id,roots.size);}
+ const groupOf=n=>groupColours?groupColours[roots.get(rootOf(n))%groupColours.length]:null;
+ const glowId=lit&&pg?.glow?`${markerId}-glow`:null;
+ if(glowId){const f=element('filter',{id:glowId,x:'-50%',y:'-50%',width:'200%',height:'200%'});f.append(element('feGaussianBlur',{in:'SourceGraphic',stdDeviation:3,result:'blur'}));const m=element('feMerge');m.append(element('feMergeNode',{in:'blur'}),element('feMergeNode',{in:'SourceGraphic'}));f.append(m);defs.append(f);}
+ const routeInk=pg?.edge&&hl?pg.edge:hl,glow=el=>{if(glowId)el.setAttribute('filter',`url(#${glowId})`);return el;};
  const hairline=el=>{el.setAttribute('stroke-width',1);el.setAttribute('vector-effect','non-scaling-stroke');};
  // Property lines are view-only content (#338). Clip to the existing outline: painting must never resize a node.
  let propertyClip=0;
@@ -181,7 +191,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  for(const n of [...nodes.values()].filter(n=>parents.has(n.id)).sort((a,b)=>depth(a)-depth(b))){const r=absolute.get(n.id);
   // A circle container is a disc inscribed in its square box, like a circle leaf; its controls sit on the disc.
   const round=n.shape==='circle',mx=r.x+r.width/2,my=r.y+r.height/2,rad=Math.min(r.width,r.height)/2,on45=rad*.62,look=looks.node(n);
-  const frameStroke=invalid.has(n.id)?T.invalid:look.stroke??(hl&&lit.has(n.id)?hl:T.frameStroke),extra={...(look.strokeWidth!==undefined?{'stroke-width':look.strokeWidth}:{}),...(look.dash?{'stroke-dasharray':look.dash}:{})};
+  const frameStroke=invalid.has(n.id)?T.invalid:look.stroke??(groupColours?groupOf(n):hl&&lit.has(n.id)?hl:T.frameStroke),extra={...(look.strokeWidth??strokes.frame!==undefined?{'stroke-width':look.strokeWidth??strokes.frame}:{}),...(look.dash?{'stroke-dasharray':look.dash}:{})};
   const skF=sketchOf(look),frame=skF?sketched(skF,round?'circle':'rect',round?{cx:mx,cy:my,r:rad}:{rect:r,radius:radiusOf(look,r,10)},n.id,{fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})}):round?element('circle',{cx:mx,cy:my,r:rad,fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})})
    :element('rect',{...r,rx:radiusOf(look,r,10),fill:look.fill??T.frameFill,stroke:frameStroke,...extra,'data-container-id':n.id,...(onNodeDragStart?{'pointer-events':'none'}:{})});if(stubs.has(n.id)){frame.setAttribute('stroke-dasharray','6 4');frame.setAttribute('opacity','.45');frame.setAttribute('data-stub','true');}if(lineMode){frame.setAttribute('fill','none');hairline(frame);}{const f=nodeFactor(n);if(f<1)frame.setAttribute('opacity',round4(f*(stubs.has(n.id)?.45:1)));}if(pinned.has(n.id))frame.setAttribute('data-pinned-id',n.id);{const why=hint(n.id);if(why)frame.append(why);}svg.append(frame);{const h=skF&&hatched(skF,round?{cx:mx,cy:my,r:rad}:r,n.id,frameStroke);if(h)svg.append(h);}if(n.kind==='entity')svg.append(element('line',{x1:r.x,y1:r.y+34,x2:r.x+r.width,y2:r.y+34,stroke:T.frameStroke,'pointer-events':'none'}));
   const size=controlSize(Math.min(24,r.width/4));
@@ -201,7 +211,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
     rings.push(zone);
    }
   }
-  const title=element('text',round?{x:mx,y:my-rad+Math.min(34,rad*.3),'text-anchor':'middle',fill:look.text??T.title,'font-size':14,tabindex:0,role:'button',style:'cursor:pointer','data-container-id':n.id}:{x:onToggle?r.x+10+size:r.x+12,y:r.y+25,fill:look.text??T.title,'font-size':14,tabindex:0,role:'button',style:'cursor:pointer','data-container-id':n.id},(onToggle||round?'':'▾ ')+n.label.slice(0,55));title.onclick=e=>choose(n,e);
+  const title=element('text',round?{x:mx,y:my-rad+Math.min(34,rad*.3),'text-anchor':'middle',fill:look.text??T.title,'font-size':14,...lw,tabindex:0,role:'button',style:'cursor:pointer','data-container-id':n.id}:{x:onToggle?r.x+10+size:r.x+12,y:r.y+25,fill:look.text??T.title,'font-size':14,...lw,tabindex:0,role:'button',style:'cursor:pointer','data-container-id':n.id},(onToggle||round?'':'▾ ')+n.label.slice(0,55));title.onclick=e=>choose(n,e);
   // The header is the handle of a container: dragging it moves the container with its children (ADR 0009, section 4).
   if(onNodeDragStart)title.onpointerdown=e=>onNodeDragStart(n,e);title.onkeydown=e=>{if(e.key==='Enter')choose(n,e);};{const f=nodeFactor(n);if(f<1)title.setAttribute('opacity',round4(f));}if(textAt(14,true))top.push(title);
   if(onToggle)top.push(round?toggleControl(n,mx-on45-size/2,my-on45-size/2,size):toggleControl(n,r.x+6,r.y+6,size));
@@ -270,8 +280,8 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   const opacity=look.opacity??(aggregated?0.3+0.55*Math.min(1,Math.log2(total+1)/6):.75);
   const arrow=look.arrow==='none'?null:markerFor(look.arrow);
   const skR=sketchOf(look);
-  const line=element('polyline',{'data-route-id':route.id,points:skR?sketchPoints(drawn,route.id,skR.roughness,!!look.dash):points,fill:'none',stroke:route.invalid||conflictedRoutes.has(route.id)?T.invalid:isActive?T.activeRoute:look.stroke??(hl&&routeLit(route)?hl:T.route),'stroke-width':lineMode?1:width+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow?{'marker-end':`url(#${arrow})`,...(back>0?{'marker-start':`url(#${arrow})`}:{})}:{}),'pointer-events':'none',...(skR?{...SKETCH_ATTRS,class:'lw-sketch'}:{})});
-  if(lineMode)line.setAttribute('vector-effect','non-scaling-stroke');{const f=routeFactor(route);if(f<1)line.setAttribute('opacity',round4(f));}
+  const line=element('polyline',{'data-route-id':route.id,points:skR?sketchPoints(drawn,route.id,skR.roughness,!!look.dash):points,fill:'none',stroke:route.invalid||conflictedRoutes.has(route.id)?T.invalid:isActive?T.activeRoute:look.stroke??(hl&&routeLit(route)?routeInk:T.route),'stroke-width':lineMode?1:(look.width===undefined&&hl&&routeLit(route)&&strokes.route!==undefined?strokes.route:width)+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow?{'marker-end':`url(#${arrow})`,...(back>0?{'marker-start':`url(#${arrow})`}:{})}:{}),'pointer-events':'none',...(skR?{...SKETCH_ATTRS,class:'lw-sketch'}:groupColours?SKETCH_ATTRS:{})});
+  if(hl&&routeLit(route))glow(line);if(lineMode)line.setAttribute('vector-effect','non-scaling-stroke');{const f=routeFactor(route);if(f<1)line.setAttribute('opacity',round4(f));}
   if(aggregated&&total>1){line.append(element('title',{},`${weight} edge${weight===1?'':'s'} ${route.source} → ${route.target}${back?`, ${back} back`:''}`));const mid=route.points[Math.floor(route.points.length/2)];svg.append(element('text',{x:mid.x+6,y:mid.y-6,fill:T.text,'font-size':12,'pointer-events':'none'},back?`${weight} ⇄ ${back}`:String(weight)));}
   else if(weight>1){line.append(element('title',{},`${weight} bundled edges${route.members?.length?': '+route.members.join(', '):''}`));const mid=route.points[Math.floor(route.points.length/2)];svg.append(element('text',{x:mid.x+6,y:mid.y-6,fill:T.text,'font-size':12,'pointer-events':'none'},String(weight)));}
   svg.append(line);
@@ -283,7 +293,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
    // The branch each edge ends on (the trunk, -1, for an edge that ends where the trunk does) carries the arrow.
    const ends=new Set(net.edges.map(m=>m.branches.length?m.branches[m.branches.length-1]:-1));
    const part=(index,points,edges)=>{if(points.length<2)return;const isActive=!!active&&edges.includes(active.id),bad=edges.some(id=>{const r=byRoute.get(id);return r.invalid||conflictedRoutes.has(id);});
-    const line=element('polyline',{'data-net':net.id,'data-net-part':index<0?'trunk':String(index),'data-route-ids':edges.join(' '),...(edges.length===1?{'data-route-id':edges[0]}:{}),points:skN?sketchPoints(points,`${net.id}:${index}`,skN.roughness,!!look.dash):points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:bad?T.invalid:isActive?T.activeRoute:look.stroke??(hl&&edges.some(id=>routeLit(byRoute.get(id)))?hl:T.route),'stroke-width':lineMode?1:width+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow&&ends.has(index)?{'marker-end':`url(#${arrow})`}:{}),'pointer-events':'none','stroke-linejoin':'round',...(skN?{'stroke-linecap':'round',class:'lw-sketch'}:{})});
+    const line=element('polyline',{'data-net':net.id,'data-net-part':index<0?'trunk':String(index),'data-route-ids':edges.join(' '),...(edges.length===1?{'data-route-id':edges[0]}:{}),points:skN?sketchPoints(points,`${net.id}:${index}`,skN.roughness,!!look.dash):points.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',stroke:bad?T.invalid:isActive?T.activeRoute:look.stroke??(hl&&edges.some(id=>routeLit(byRoute.get(id)))?routeInk:T.route),'stroke-width':lineMode?1:(look.width===undefined&&hl&&edges.some(id=>routeLit(byRoute.get(id)))&&strokes.route!==undefined?strokes.route:width)+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow&&ends.has(index)?{'marker-end':`url(#${arrow})`}:{}),'pointer-events':'none','stroke-linejoin':'round',...(skN?{'stroke-linecap':'round',class:'lw-sketch'}:{})});
     if(lineMode)line.setAttribute('vector-effect','non-scaling-stroke');{const f=Math.max(...edges.map(id=>routeFactor(byRoute.get(id))));if(f<1)line.setAttribute('opacity',round4(f));}
     svg.append(line);};
    part(-1,net.trunk,[...ids]);
@@ -345,7 +355,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  {const why=hint(n.id);if(why)g.append(why);}
  // The outline is the engine's: a circle is the disc inscribed in its box, a rectangle is its box.
  const own=looks.node(n);
- const look={fill:n.id===selected?T.selectedFill:own.fill??T.leafFill,stroke:invalid.has(n.id)?T.invalid:n.id===selected?T.selectedStroke:own.stroke??(hl&&lit.has(n.id)?hl:T.leafStroke),...(own.strokeWidth!==undefined?{'stroke-width':own.strokeWidth}:{}),...(own.dash?{'stroke-dasharray':own.dash}:{})};
+ const look={fill:n.id===selected?T.selectedFill:own.fill??T.leafFill,stroke:invalid.has(n.id)?T.invalid:n.id===selected?T.selectedStroke:own.stroke??(hl&&lit.has(n.id)?groupOf(n)??hl:T.leafStroke),...(own.strokeWidth??(hl&&lit.has(n.id)?strokes.node:undefined)!==undefined?{'stroke-width':own.strokeWidth??strokes.node}:{}),...(own.dash?{'stroke-dasharray':own.dash}:{})};
  // The hit area is at least 18 screen pixels, so a small node is as easy to press as a container's ring (ADR 0009).
  const hitW=Math.max(r.width,18/scale),hitH=Math.max(r.height,18/scale),cx=r.x+r.width/2,cy=r.y+r.height/2;
  // A circle node: its label is centred in the disc, and the pin control sits on the disc's upper right, not in the box corner.
@@ -362,7 +372,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   :glyph?.kind==='tick'?element('line',{x1:glyph.cx,y1:glyph.cy,x2:glyph.x2,y2:glyph.y2,stroke:look.stroke,'stroke-width':glyph.width,'stroke-linecap':'butt'})
   :glyph?element('circle',{cx:glyph.cx,cy:glyph.cy,r:glyph.r,...look})
   :n.shape==='circle'?element('circle',{cx,cy,r:Math.min(r.width,r.height)/2,...look}):outline?element('polygon',{points:outline.map(p=>`${p.x},${p.y}`).join(' '),...look}):element('rect',{...r,rx:radiusOf(own,r,7),...look});
- g.append(shape);
+ g.append(shape);if(hl&&lit.has(n.id)&&!glyph&&!attribute)glow(shape);
  if(lineMode&&!attribute&&glyph?.kind!=='tick'){shape.setAttribute('fill','none');if(!glyph)hairline(shape);}
  // Provisional (partly shown containers): a rest (`rest:<container>`, kind `rest`) holds the children a container does not show; its outline is dashed, so that it reads as "more here".
  if(n.kind==='rest'&&!outline&&glyph?.kind!=='tick')shape.setAttribute('stroke-dasharray','6 4');
@@ -377,7 +387,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  else if(!n.rows?.length&&textAt(13)){
   // The label is cut by the room the box leaves (6 to 10 units of padding each side, a toggle's width), measured with the caller's metric.
   const full=(collapsed.has(n.id)&&!onToggle?'▸ ':'')+n.label,room=(round?2*rad:r.width)-16-(toggled&&!round?size-2:0),shown=fitLabel(full,room,13,labelWidth);
-  const lt=element('text',round?{x:cx,y:n.propertyLines?.length?cy-Math.min(r.height,50+n.propertyLines.length*16)/2+26:cy+5,'text-anchor':'middle',fill:own.text??T.text,'font-size':13,'pointer-events':'none'}:{x:toggled?r.x+8+size:r.x+10,y:n.kind==='attribute'?r.y+r.height/2+5:r.y+(n.propertyLines?.length?26:32),fill:own.text??T.text,'font-size':13},shown);
+  const lt=element('text',round?{x:cx,y:n.propertyLines?.length?cy-Math.min(r.height,50+n.propertyLines.length*16)/2+26:cy+5,'text-anchor':'middle',fill:own.text??T.text,'font-size':13,...lw,'pointer-events':'none'}:{x:toggled?r.x+8+size:r.x+10,y:n.kind==='attribute'?r.y+r.height/2+5:r.y+(n.propertyLines?.length?26:32),fill:own.text??T.text,'font-size':13,...lw},shown);
   if(shown!==full)lt.append(element('title',{},full));
   g.append(lt);
  }

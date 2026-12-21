@@ -34,8 +34,9 @@ export interface StyleSheet { theme?: Partial<StyleTheme>; rules?: StyleRule[]; 
   /** Provisional (#1000): a CSS font-family hint for every text (for example a handwriting font with the host's font after it, `"'Caveat', system-ui, sans-serif"`). Without it the host's font. No font is shipped. */ font?: string }
 /** Provisional (#1065): colours are `#rgb`, `#rrggbb` or `rgb()` in the input and `#rrggbb` in a sheet's `page`. */
 export interface GradientTokens { from: string; to: string }
-/** Provisional (#1065): what a page has: `surface`, `ink`, `accent` (a shade in a monochrome sheet), `highlight` (stroke of highlighted nodes and routes), `hair` (frame strokes, default a shade), `invalid` (default the accent), `gradient` (the highlight's, across the scene), `surfaceGradient` (the background of a file, top to bottom). */
-export interface PageTokens { surface: string; ink: string; accent: string; highlight: string; hair?: string; invalid?: string; gradient?: GradientTokens; surfaceGradient?: GradientTokens }
+/** Provisional (#1065): what a page has: `surface`, `ink`, `accent` (a shade in a monochrome sheet), `highlight` (stroke of highlighted nodes and routes), `hair` (frame strokes, default a shade), `invalid` (default the accent), `gradient` (the highlight's, across the scene), `surfaceGradient` (the background of a file, top to bottom). Multicolour (#1071, provisional): `groups` (each container takes the next colour and its leaves follow it, in order of appearance; frames and highlighted nodes are drawn in it, ports in the ink), `edge` (highlighted routes and arrowheads), `strokes` (widths of frames, highlighted nodes, highlighted routes; unset: as before), `glow` (a soft glow filter on highlighted nodes and routes), `labelWeight` (font weight of labels). */
+export interface PageTokens { surface: string; ink: string; accent: string; highlight: string; hair?: string; invalid?: string; gradient?: GradientTokens; surfaceGradient?: GradientTokens;
+  groups?: string[]; edge?: string; strokes?: {frame?: number; node?: number; route?: number}; glow?: boolean; labelWeight?: number }
 /** A resolved style (from `createStyle`). */
 export interface ResolvedStyle {
   readonly resolved: true;
@@ -93,7 +94,7 @@ export function themeSheet(page: PageTokens): StyleSheet & {page: PageTokens; th
 /** Provisional (#1065): the monochrome light and dark pair (greys only; the highlight is the ink). Frozen. Switch on `lineDrawing` with `{...MONO_DARK, lineDrawing: true}`. */
 export const MONO_LIGHT: Readonly<StyleSheet & {page: PageTokens; theme: StyleTheme}>;
 export const MONO_DARK: Readonly<StyleSheet & {page: PageTokens; theme: StyleTheme}>;
-/** Provisional (#1065): two candidate colour sheets of our own for the owner to choose from on the built page: `tide` (dark: sea green on deep teal slate) and `clay` (light: clay red to ochre on warm paper). */
-export const CANDIDATE_SHEETS: Readonly<Record<'tide' | 'clay', Readonly<StyleSheet & {page: PageTokens; theme: StyleTheme}>>>;
+/** Provisional (#1065): two candidate colour sheets of our own for the owner to choose from on the built page: `tide` (dark: sea green on deep teal slate) and `clay` (light: clay red to ochre on warm paper); multicolour (#1071): `volt` (dark, violet to lime, with glow) and `signal` (light, cobalt to vermilion), each also as `voltBold` and `signalBold` (frames 4, nodes 4, routes 3.5). */
+export const CANDIDATE_SHEETS: Readonly<Record<'tide' | 'clay' | 'volt' | 'voltBold' | 'signal' | 'signalBold', Readonly<StyleSheet & {page: PageTokens; theme: StyleTheme}>>>;
 /** Provisional (#1065): a sheet from the CSS custom properties `--arqlet-surface`, `-ink`, `-accent`, `-highlight`, `-hair`, `-invalid`, `-gradient-from`/`-to`, `-surface-gradient-from`/`-to` and every theme token (`themeFromCss`, which wins) on or above `element`; what is missing comes from the monochrome sheet of `mode` (default `'dark'`). `lineDrawing` and `dimOpacity` are options, not CSS. */
 export function sheetFromCss(element: Element, options?: {mode?: 'dark' | 'light'; lineDrawing?: boolean; dimOpacity?: number}, view?: Window): StyleSheet;
