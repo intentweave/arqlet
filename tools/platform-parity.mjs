@@ -205,6 +205,11 @@ const requests = [
   ['overview edgeLabels', {op: 'overview', graph: labelled, options: {communities: 0, gap: 80, edgeLabels: labelledSpecs}}],
   ['elkLayout', {op: 'elkLayout', graph: elk}],
   ['elkLayout refined', {op: 'elkLayout', graph: elk, refine: true}],
+  // #988 (provisional): Cypher CREATE patterns as a graph literal, an answer and refusals with their places.
+  ['cypherGraph', {op: 'cypherGraph', text: 'CREATE (a:Service {id: "a", name: "Orders", n: 1.5, t: [1, "x"]})-[:CALLS {label: "sync", w: -2}]->(b:Service {id: "b"}), (a)-[:CALLS]->(b), (c)-[:LOOP]->(c), (g:Group {id: "g", name: "Backend"})-[:CONTAINS]->(a), (g)-[:CONTAINS]->(b), ()'}],
+  ['cypherGraph containment', {op: 'cypherGraph', text: 'CREATE (g)-[:HAS]->(a), (h)-[:CONTAINS]->(g)', containment: 'HAS'}],
+  ['cypherGraph refused MERGE', {op: 'cypherGraph', text: 'CREATE (a)\nMERGE (b)'}],
+  ['cypherGraph refused cycle', {op: 'cypherGraph', text: 'CREATE (a)-[:CONTAINS]->(b), (b)-[:CONTAINS]->(a)'}],
   ['overview 10 000', {op: 'overview', graph: graph('benchmarks/datasets/overview-10000.json')}],
   // Leiden beside Louvain (#237): the overview and the layout's communities, at the default and another resolution.
   ['overview 10 000, Leiden', {op: 'overview', graph: graph('benchmarks/datasets/overview-10000.json'), options: {communityAlgorithm: 'leiden'}}],
@@ -1067,6 +1072,10 @@ requests.push(
   // #464: a node in two groups, its edges drawn at the reference with the deepest common group.
   ['overview with attributed reference edges', {op: 'overview', graph: large, options: {communities: 0, referenceEdges: 'attributed',
     groups: Object.fromEntries(Object.entries(identified).map(([id, path], i) => [id, i % 3 === 0 ? [path, ['shared']] : path]))}, shownBy: true}],
+  // #1042: routes around the discs, also for the references.
+  ['overview with edge routes', {op: 'overview', graph: large, options: {communities: 0, groups: identified, edgeRoutes: 'detour'}, edgeIds: true}],
+  ['overview with edge routes, attributed references, 4 threads', {op: 'overview', graph: large, options: {communities: 0, referenceEdges: 'attributed', edgeRoutes: 'detour',
+    groups: Object.fromEntries(Object.entries(identified).map(([id, path], i) => [id, i % 3 === 0 ? [path, ['shared']] : path]))}, threads: 4}],
   ['overview in the containment mode', {op: 'overview', graph: large, options: {containment: {split: 40}}, nodeBudget: 40}],
 );
 // Lens parent rows (#908): host containers that are not nodes of the graph.

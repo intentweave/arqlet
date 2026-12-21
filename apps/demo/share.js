@@ -4,12 +4,14 @@ import {STRATEGIES} from './live.js';
 
 const DIRECTIONS = ['tb', 'bt', 'lr', 'rl'];
 const PREFIX = 'v1=';
+const MODE_CODE = {text: 't', json: 'j', cypher: 'c'};
+const CODE_MODE = {t: 'text', j: 'json', c: 'cypher'};
 
 const fromBase64Url = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 
-/** The fragment (without `#`) for a state: `{mode: 'text' | 'json', source, strategy, direction, collapsed}`. */
+/** The fragment (without `#`) for a state: `{mode: 'text' | 'json' | 'cypher', source, strategy, direction, collapsed}`. */
 export function encodeState(state) {
-  const body = {m: state.mode === 'json' ? 'j' : 't', x: state.source};
+  const body = {m: MODE_CODE[state.mode] ?? 't', x: state.source};
   if (state.strategy && state.strategy !== 'layered') body.s = state.strategy;
   if (state.direction) body.d = state.direction;
   if (state.collapsed?.length) body.c = state.collapsed;
@@ -27,12 +29,12 @@ export function decodeState(fragment) {
   if (!text.startsWith(PREFIX)) return {error: 'the link is not one this page made'};
   try {
     const body = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(fromBase64Url(text.slice(PREFIX.length))));
-    if (!body || typeof body !== 'object' || typeof body.x !== 'string' || (body.m !== 't' && body.m !== 'j')) throw Error('shape');
+    if (!body || typeof body !== 'object' || typeof body.x !== 'string' || !(body.m in CODE_MODE)) throw Error('shape');
     const strategy = body.s === undefined ? 'layered' : body.s;
     if (!STRATEGIES.includes(strategy)) throw Error('strategy');
     if (body.d !== undefined && !DIRECTIONS.includes(body.d)) throw Error('direction');
     if (body.c !== undefined && !(Array.isArray(body.c) && body.c.every(id => typeof id === 'string'))) throw Error('collapsed');
-    return {mode: body.m === 'j' ? 'json' : 'text', source: body.x, strategy, direction: body.d ?? null, collapsed: body.c ?? []};
+    return {mode: CODE_MODE[body.m], source: body.x, strategy, direction: body.d ?? null, collapsed: body.c ?? []};
   } catch {
     return {error: 'the link is damaged or from another version of this page, and was not read'};
   }

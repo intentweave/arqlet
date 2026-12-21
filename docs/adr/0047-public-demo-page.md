@@ -428,6 +428,209 @@ lens sections use them once they land; the others keep their fallbacks.
 8. **Hero.** Recommend a build-time metro drawing from the new extract (section 0) rather than dropping it: it is the page's one picture
    before any request runs.
 
+### 9.8 Visual language and transitions (accepted 2026-12-21)
+
+Issue #1058; owner direction of 2026-12-21; not accepted. It changes how 9.2 is drawn, not what it fires. The direction: a
+large-format product page on which **one object persists and transforms through the whole scroll**: large surfaces, very large type,
+little text per screen, monochrome with sections alternating light and dark, hairline grid lines with small "+" markers at the
+crossings, the object first whole, then zoomed and cropped, then as a thin white line drawing on black, then variants side by side in
+cards. Everything below is provisional, in the page and in `packages/viewer`; no figure is a measurement, and the engine changes only
+where marked.
+
+**1. The continuous object and the hand-over.**
+
+- **The object is one new hand-authored graph, `arqlet-object`**, about 50 nodes and 70 edges, three levels of containers (four to
+  six top-level groups), kinds in three or four values, one feedback cycle through two groups, one self-loop, one pair of parallel
+  edges, labels of at most 18 characters. It stays inside the 150-node bound of 9.3 with room, and `renderSvg` draws it with plain
+  elements. Its record is the repository's licence, source `hand-authored (apps/demo/data/arqlet-object.json)`, SHA-256 and import
+  options in `datasets.json`, node and edge counts of the file; no third-party data. Hand-authored, so there is no generator and no
+  seed; the section 3 labels apply ("hand-authored"). Reusing `cloud-architecture` (34/32, nested, but no cycle) is the fallback
+  (question 1).
+- **Sections on the object:** `top`, `import`, a new `strategies`, `edit`, `drill-down` (b0 and b1), `query`. The layered answer is
+  imported once and kept; the other drawings are answers to `strategy` requests on the same graph (9.2's rule: all through `dispatch`).
+- **Sections that keep another dataset:** `lenses`, `lens-expression` and the third beat of `drill-down` (code-index-3000: 3000 nodes
+  cannot be drawn as one SVG), `partial` (state-tcp, which the scope operations are shown on) and `explorer` (Wikidata extract). The
+  object is not needed there; what is needed is a **hand-over that says so**. At the end of the object's last section the drawing
+  collapses to its group discs (a collapse the engine already answers) and the caption says that the next graph is larger; the stage
+  cuts, with no morph between unrelated graphs (a morph between datasets would suggest a correspondence that does not exist), to the
+  disc overview of the next dataset, which is drawn in the same style tokens so the surface does not change. The visitor therefore
+  sees the same visual language, not the same nodes.
+- **`top`:** the object drawn whole at build time (`sceneToSvg`, as `hero.mjs` does today with the extract), replacing the metro map of
+  the extract as the first picture. The Wikidata metro drawing becomes the poster of `explorer` (9.5, last row). Question 2.
+
+**2. Per section: transition, what is seen, scrolling back.** A transition is from one scene (an answer already cached) to another.
+"Camera" is the viewBox of 9.3. All transitions are functions of the scroll progress inside the beat (below, 3): scrolling back
+plays them in reverse, and no engine call happens on the way back (the cache of 9.3 holds both ends).
+
+| Section | Theme | From scene to scene | The visitor sees | Back |
+|---|---|---|---|---|
+| `top` | light | none; whole object, then the camera crops to one group | the whole drawing on white, one very large line of type, grid with "+" markers; the group fills the stage | camera only |
+| `import` | dark | layered object to the same scene in line-drawing style | the fills fade, strokes thin to hairlines, white on black; the camera moves to the cycle and then to one back edge with its arrowhead | style and camera only |
+| `strategies` (new, 1b) | light | layered, organic, octilinear (three `strategy` answers of the same graph) | nodes glide to their places in the next drawing, edges are straight lines while they move and become routes when they arrive; at the end three small cards show the three drawings side by side with their names | the reverse glide |
+| `edit` | dark | scene at revision 0, scene at revision 1 (`add`) | one box grows in at its place and every other box stays where it is (the page counts them, as in 9.2); the refused second `add` is text | cached scene at b0, no undo request |
+| `drill-down` b0-b1 | light | collapsed containers, one container expanded (`expand`) | the children grow out of the container's box, the siblings keep their places; collapsing folds the children back into the box | the same, reversed |
+| `drill-down` b2 and `lenses` | dark | object collapsed to group discs, then the overview of code-index-3000 | the hand-over (1): a cut at the end of the beat, then the discs of the larger graph; the lens answer cross-fades as in 9.2 | cut back at the same progress |
+| `query` | dark | full drawing to line drawing where only the hits stay bright | the whole object is dimmed to a faint hairline, the rows' nodes and the edges between them are bright; the camera fits them | style only |
+| `lens-expression`, `partial`, `explorer` | light, dark, light | as 9.2 (code-index-3000, state-tcp, Wikidata extract) | the same tokens and grid; no morph; the explorer is a tool, not a story | as 9.2 |
+
+Themes alternate down the page (light, dark, light, dark, ...), so a section boundary is a change of surface; the stage of a section
+is one theme from its first to its last beat, and a transition inside a section never changes the theme.
+
+The three strategy answers of `strategies` are three `strategy` requests on the session, fired once as a chain when the section is
+one screen away (prefetch rule of 9.3); the engine does **not** keep places across strategies (#749), so the glide is the viewer's
+interpolation of two independent layouts (see 4), not an engine guarantee, and the caption says "same graph, three drawings", not
+"the layout moves".
+
+**3. The scene transition in the viewer** (new module `packages/viewer/scene-transition.js` with a hand-written `.d.ts`; provisional).
+
+```
+sceneTransition(from: Scene, to: Scene, options?: TransitionOptions): SceneTransition
+SceneTransition.at(t: number): Scene        // a pure function of t in [0, 1]; t = 0 is `from`, t = 1 is `to` (deep-equal)
+renderSvg(host, transition.at(t), options)  // the existing drawing; an intermediate scene is an ordinary Scene
+```
+
+The intermediate `Scene` is what `renderSvg` already draws, so there is **one renderer** and the transition adds no second drawing
+path. With `keyed: true` (existing) only elements whose markup changed are replaced, which is what a drag uses today.
+
+- **Matching by id.** Nodes (leaves and containers) by `id`; routes by route `id`; an element only in `from` is *leaving*, only in `to`
+  *entering*. The match is on ids of the two scenes as the engine answered them; no heuristic matching by label or position.
+- **Bounds.** A matched node's `bounds` (x, y, width, height) interpolate linearly after the alignment of 4, with the easing below.
+  Container bounds interpolate like leaves, so a container that grows pushes its frame out while its children enter.
+- **Entering and leaving children.** An entering node has no `from` bounds: its start bounds are a box of its own size, centred in the
+  box of its **nearest visible ancestor in `from`** (the nearest ancestor by `parentId` that exists in `from`, which for an expand is
+  the container that was collapsed: the ancestor's own `bounds` in `from`, scaled to zero area at its centre when the node has no
+  visible ancestor, which is a fade-in in place). It grows to its `to` bounds. A leaving node ends in the same way in the box of its
+  nearest visible ancestor in `to`, which for a collapse is the box it folds into. Opacity runs with the growth, so a child is not
+  drawn at full size outside its ancestor. Grow and fold are the same function mirrored, so scrolling back is exact.
+- **Collapsed containers and aggregated edges.** A collapsed container (`collapsed: true`) and its expanded form share an `id`, so
+  they match and the box resizes. An aggregate route (`aggregate`, `members`) that exists on only one side is entering or leaving as
+  any route; when its endpoint nodes both match, its ends follow the endpoints. Aggregates are not split into their members during
+  the transition (that would need member geometry the collapsed scene does not hold): they fade as the children enter.
+- **Edges in motion and at rest.** The idea of ADR 0060 (proposed: straight lines in motion, routes at rest) applies without any
+  engine change: for `0 < t < 1` a matched route is drawn as a **straight segment between the (clipped) borders of its interpolated
+  endpoints**, or, where both ends have the same number of route points (a same-strategy move such as an edit), as the polyline of
+  linearly interpolated points; at `t = 0` and `t = 1` it is exactly the engine's route, so the drawing at rest is the engine's, byte
+  for byte. The straight segment is drawn with the route's style, thin, and logical direction is kept (the arrowhead is on the
+  target end of the logical edge, as in every output); self-loops keep their loop, scaled with the node. Routes with more than a
+  few points are not resampled in version 2 (a straight line in motion is cheap and honest; resampling is a later refinement,
+  question 5).
+- **Timing is a pure function of scroll progress.** The page maps the progress `p` of a beat (9.3) to `t = ease(clamp((p - a) / (b -
+  a)))` with `a` and `b` the transition's window inside the beat (for example the middle of the beat, so the beat starts and ends at
+  rest: a caption is read over a complete drawing, never a half-moved one) and `ease` a smoothstep. There is no time, no
+  `requestAnimationFrame` loop of the transition's own and no state: the same `p` gives the same scene, which makes the walk (9.6)
+  deterministic and scrolling back exact. The window and the easing are parameters, not measured values.
+- **Reduced motion: cut.** With `prefers-reduced-motion: reduce` the page does not call `at` with an intermediate `t`: the drawing
+  is `from` before the beat's switch and `to` after it (9.3: the jump). The API has no motion of its own to switch off.
+- **Provisional.** The module name, `TransitionOptions` (`ease`, `routes: "straight" | "interpolate"`, `align`, see 4), the grow and
+  fold rule and the straight line in motion. Non-goals: morphs between unrelated graphs, labels flying between boxes (labels of
+  matched nodes stay at the box centre; the label of an entering node fades), animation of the GPU viewers, any call into the engine.
+  The scene contract (`packages/contracts`) is unchanged; a scene built by the transition is not a contract value (no `revision`; it
+  is a drawing, never stored or sent), which the `.d.ts` says.
+
+**4. Aligning two layouts so the camera does not jump.** Two answers for the same graph have independent origins and sizes. The
+viewer aligns `to` onto `from` before interpolating, in this order of preference, chosen by `options.align`:
+
+1. `{anchor: nodeId}`: translate `to` so that the node's box centre is the same in both. Used where one node is the subject (the
+   edit section: the new node is entering, the anchor is a node the caption names, normally the edited one's neighbour). Same
+   strategy and an engine that keeps places (edit, expand): the offset is zero and the alignment changes nothing.
+2. `"shared"` (default): a translation and a uniform scale that fit the shared nodes' centres of `to` onto those of `from` by least
+   squares over the matched leaves (closed form for a translation and one scale; no rotation, so the drawing is never turned). With
+   fewer than two shared leaves it falls back to the centroid of all matched boxes.
+3. `"none"`: no alignment (the explicit case, and the default for a transition inside one answer).
+
+The **camera** is not interpolated in scene space by the viewer; the page's camera (9.3) is a viewBox keyed to the beats. It computes
+the box of the node set a beat names in the *aligned* scene `to`, so a beat that follows a transition looks at the same nodes the
+previous beat showed. A pure function of the two scenes and the options, tested on fixtures (5, table). The alignment is not a layout
+claim: shared nodes may move relative to each other (strategies differ), which is the point of the glide.
+
+**5. Style tokens and themes for `renderSvg`.** The viewer already has `style.js` (`StyleSheet`: `theme` tokens over `DEFAULT_THEME`,
+`rules`, `palette`, `font`). The proposal adds, in the same module and without a change to the default:
+
+- **Theme sheets `MONO_LIGHT` and `MONO_DARK`** (exports of `style.js`): `StyleSheet` values that set every token of `StyleTheme` to a
+  neutral scale (background and surface shades, one ink, one accent that is a shade, not a hue); the fills of `leafFill`, `frameFill`
+  and `selectedFill` are the surface, the strokes are the ink. The highlight is a stroke weight and ink, not a colour, so the
+  monochrome holds for the whole page.
+- **A line-drawing mode `lineDrawing: true`** (an option of the style sheet): no fills (fill `none` for leaves and containers, the
+  page surface shows through), hairline strokes (a `strokeWidth` in scene units that stays 1 px at the page's scale through
+  `vector-effect: non-scaling-stroke`), no shadows, labels in the ink. Arrowheads stay filled (a hollow arrowhead is unreadable).
+- **Highlight and dim:** the existing `faded` of `SceneNode` (focus set, #843) dims a node; the rule is extended so the sheet can
+  say how much (`dimOpacity`, default as today), and a style rule on `[faded]` and a `highlight` set in the options (ids) apply the
+  bright and the dim states by id, so the `query` section sets the highlight from the answer's `shown.nodes`. Routes follow their
+  endpoints (bright between two highlighted nodes, dim otherwise).
+- **Label visibility by scale** (9.5's "labels and detail by scale", M, not a blocker): `labels: {minSize}` hides a label whose drawn
+  height (font size times the page's scale) is below `minSize`, and a container's title stays longer than a leaf's. With the camera
+  of a beat on a group, labels appear as the camera arrives, which is also what keeps the whole-object picture quiet.
+- **Typography scale:** the viewer's text sizes are scene units (font size in the style), so the page sets only the family
+  (`font`, existing) and the size classes in CSS for the page's type; the drawing's type scales with the scene, not with the
+  page's headline sizes. The scale of the page (below, 6) is therefore independent of the drawing's.
+- **How the page sets them: both, by role.** Colours come from **CSS custom properties** on the section (`--ink`, `--surface`,
+  `--hair`, `--accent`), read once per theme change (`getComputedStyle`) into the sheet and passed as options: the SVG has the
+  colours as attributes today and a property indirection in the drawing would make `sceneToSvg` and the export depend on the page's
+  CSS. Mode switches (`lineDrawing`, `highlight`, label threshold) are **options**, since they are not styling that a stylesheet
+  can express (a set of ids; a scale threshold). `themechange` (existing, `theme.js`) re-draws the visible stages.
+- **The default stays the same:** with no sheet or `style: undefined`, `renderSvg` draws as today (`isDefault`); the golden
+  files (`golden.test.mjs`) and `svg-export` do not change; the new sheets are opt-in values, tested next to the golden tests.
+
+**6. The page's visual system: plain CSS** (`apps/demo/demo.css`, no framework, no external font, no image of its own).
+
+- **Grid.** A page-wide hairline grid made of CSS `background` gradients or a few absolutely placed rules (1 px, the `--hair` colour
+  at low contrast), a small "+" at selected crossings (a pseudo-element with a CSS-drawn cross), purely decorative
+  (`aria-hidden`, no text). The grid is the layout: sections are rows of the grid; captions sit in fixed columns.
+- **Type.** One system font stack (no download, CSP of section 4 unchanged); a scale of a few sizes by `clamp()` in CSS from a small
+  size for captions to a very large size for the section line (one short line per section, at most about eight words, the rest in
+  the beats). Weights: two. Line lengths bounded by a column width.
+- **Light and dark sections** by `data-tone="light|dark"` on each section, setting the custom properties; the sticky stage reads the
+  tone of its section. The page's own light/dark toggle of `theme.js` is kept for the **default**: tone alternation is a property of
+  the sections, and the toggle swaps which tone the *first* section has (the alternation stays), question 4.
+- **Accessibility.** Contrast of body text and of the drawing's ink against its surface at least 4.5:1 and of hairlines and the
+  "+" markers decorative only (they carry no information); the drawing's dim state keeps the dimmed ink at least 3:1 where the
+  dimmed nodes still carry labels the visitor may need (a check on the computed colours in the walk). A visible focus ring (a 2 px
+  outline in the ink, offset, never removed) on links, beat buttons and the graphic. `prefers-reduced-motion: reduce`: no
+  transition (3), no pinned stage, grid unchanged. `forced-colors`: the drawing uses system colours through the existing
+  `currentColor` fallbacks of the sheet, checked in the walk's emulation if available. The text list and the `aria-live` summary of 9.3
+  stay: the drawing's transitions are not announced.
+
+**7. New work items.** Layer: engine, viewer, page. Size as in 9.5. "Engine change": none is proposed; the one place one could
+help (keeping places across strategies, #749) is not required.
+
+| Item | Layer | Size | Depends on | Acceptance check |
+|---|---|---|---|---|
+| Scene transition: match by id, grow and fold, aggregates, straight routes in motion, `at(t)` | viewer | M | none | `packages/viewer/scene-transition.test.mjs`: `at(0)` and `at(1)` deep-equal `from` and `to` on fixtures (expand, collapse, edit, strategy change); every id of `from` or `to` is in `at(0.5)`; an entering child's bounds at `t` near 0 lie inside its ancestor's `from` box; routes at `t` in (0,1) keep source and target ids and direction; same inputs give the same output |
+| Layout alignment (anchor, shared fit, centroid fallback) | viewer | S | scene transition | same test file: two layouts of one graph with a known offset and scale are aligned back; fewer than two shared leaves falls back; no rotation |
+| Style sheets `MONO_LIGHT`, `MONO_DARK`, `lineDrawing`, `highlight`, `dimOpacity`, label threshold | viewer | M | none (label threshold: 9.5's M item) | `style.test.mjs` and `golden.test.mjs`: default output unchanged byte for byte; the new sheets give no fill in line mode, the highlighted ids bright and the others dim; `svg-export.test.mjs` keeps the same elements; contrast of the sheets' ink and surface computed in the test |
+| Reduced-motion and progress mapping `t(p)` (pure function with window and easing) | page | S | scene transition | a unit test on the function (monotone, 0 at the beat's start, 1 at its end, clamp); `browser-walk.mjs`: with reduced motion `data-camera` takes only keyframe values and no intermediate scene is drawn |
+| Page visual system: grid, "+" markers, type scale, tones, focus ring | page | S-M | none | `smoke.mjs`: every section has `data-tone`, tones alternate; `browser-walk.mjs`: focus ring visible on Tab stops, contrast of text against surface at least 4.5:1 in both tones, no external request, CSP clean |
+| Dataset `arqlet-object` (hand-authored, record) | page | S | none | `smoke.mjs`: record present with SHA-256 matching the file; imports with cycle, self-loop, parallel edges, at least two container levels; `strategy` answers for layered, organic and octilinear have the same node ids |
+| Section `strategies` and its `tour.json` beats; hand-over beats at the end of `drill-down` | page | M | scene transition, dataset, style sheets | `smoke.mjs`: the three answers' ids are equal; `browser-walk.mjs`: the sections' stage scene at b2 equals the third answer; no engine request during the glide |
+| Posters (9.5) for the new look: build-time SVG of beat 0 in each tone | page | S | style sheets | the poster of `top` exists with no script; link and size checks |
+| (Later) resampled polylines in motion; places kept across strategies (#749) | viewer, engine | M, L | scene transition | not needed for version 2; no acceptance until chosen |
+
+**Decided (owner, 2026-12-21):** all eight recommendations below are accepted. One change to the palette: the page need not be
+black and white. The theme sheets are token sets, so besides the monochrome pair the page may use a colour gradient of its own
+(for the surfaces, the highlight or the sections' tones); it must not imitate a well-known brand's gradient. The palette is chosen
+on the built page with the owner; the tests check contrast whatever the palette.
+
+**8. Open questions for the owner, each with a recommendation.**
+
+1. **The object: a new hand-authored graph or `cloud-architecture`?** Recommend the new `arqlet-object`, built to show cycles,
+   self-loops, parallel edges, nesting and three kinds in one drawing, so one object carries every message. `cloud-architecture` is
+   the fallback and costs less, but it has no cycle, so `import` would need another graph.
+2. **`top` shows the object, not the Wikidata metro map.** Recommend yes: the object is the page's subject, and the metro map
+   moves to the explorer as its poster (and as `octilinear` in `strategies`).
+3. **Is `strategies` a new section (1b) or a beat of `import`?** Recommend a section: it is the place where the visitor sees the one
+   object change drawing, and it needs its own cards. It adds one to the nine sections of 9.2 and changes 9.7's length estimate.
+4. **Does the visitor's light/dark toggle stay?** Recommend yes, as the choice of which tone the first section has (alternation is
+   fixed), so both sets of colours are tested and an owner's choice of surface is kept.
+5. **Straight lines in motion, or resampled polylines?** Recommend straight lines in version 2 (cheap, honest, and the same idea as
+   ADR 0060), resampled polylines only if the walk shows the jump at the end of the glide to be distracting.
+6. **Hand-over to the larger graphs: a cut or a zoom-out through the discs?** Recommend the cut after the collapse to discs: the
+   object collapsed to its group discs and then the larger graph's discs are visually the same form, and no morph claims a
+   correspondence that does not exist.
+7. **Very large type: how many words per screen?** Recommend one line of at most about eight words per section plus the beats'
+   captions of at most two short sentences; the text list of 9.3 carries the rest. The figures allowlist (rule 7) runs over all of it.
+8. **Does 9.8 replace 9.2's dataset column, or sit beside it?** Recommend that, once accepted, 9.2's table is updated in the same
+   change (sections `top`, `import`, `edit`, `query` and the start of `drill-down` on `arqlet-object`); until then 9.2 stands.
+
 ## Consequences
 
 A new directory `apps/demo/` with its own build and tests; some shared playground code moves into packages; datasets get recorded sources

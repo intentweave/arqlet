@@ -133,6 +133,12 @@ export const SHAPE_STRIDE = 11;
 /** The outlines a disc can be drawn with, inscribed in its circle so that the packing stays free of overlaps. */
 export const OUTLINES = ['circle', 'square', 'octagon', 'diamond'];
 export const LINE_STRIDE = 6;
+
+/** The points (`x, y, x, y, ...`) of route `k` of a route set (`overview.routes.edges`), or null without one or with fewer than two points. */
+function routeOf(set, k) {
+  if (!set || set.starts[k + 1] - set.starts[k] < 2) return null;
+  return set.points.slice(2 * set.starts[k], 2 * set.starts[k + 1]);
+}
 const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]];
 
 function pushShape(out, cx, cy, hx, hy, [red, green, blue], alpha, kind) {
@@ -428,7 +434,13 @@ export function overviewBuffers(model, expanded = new Map(), collapsed = new Set
     // Provisional (#532): a merged edge (`edgeWeight` above 1) is a band, wider with the square root of what it stands for.
     const weight = o.edgeWeight?.[k] ?? 1;
     if (weight > 1 && !leg) bands.push({from, to, half: Math.min(3, 0.3 * Math.sqrt(weight)), rgb: [er, eg, eb], alpha: Math.min(0.8, alpha * 3)});
-    else edges.push(...from, er, eg, eb, alpha, ...to, er, eg, eb, alpha);
+    else {
+      // Provisional (#1042): an edge with a route (`options.edgeRoutes`, `overview.routes`) between two shapes that are drawn as they are
+      // follows it, piece by piece; every other edge is the line between the two ends.
+      const route = !leg && ra === a && rb === b && owner[a] < 0 && owner[b] < 0 ? routeOf(o.routes?.edges, k) : null;
+      if (route) for (let p = 0; p + 3 < route.length; p += 2) edges.push(route[p], route[p + 1], er, eg, eb, alpha, route[p + 2], route[p + 3], er, eg, eb, alpha);
+      else edges.push(...from, er, eg, eb, alpha, ...to, er, eg, eb, alpha);
+    }
     if (leg && owner[a] >= 0 && expanded.has(owner[a]) && !(owner[b] >= 0 && expanded.has(owner[b]))) {
       const target = owner[b] >= 0 ? owner[b] : b;
       const l = Math.hypot(to[0] - from[0], to[1] - from[1]);

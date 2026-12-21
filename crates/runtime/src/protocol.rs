@@ -225,6 +225,12 @@ pub enum Request {
         #[serde(flatten)]
         body: Map<String, Value>,
     },
+    /// Provisional (#988): Cypher `CREATE` patterns read as a graph literal (`graph`, `edgeLabels`, `content`); nothing runs
+    /// and no session is needed; cargo feature `query`.
+    CypherGraph {
+        #[serde(flatten)]
+        body: Map<String, Value>,
+    },
     /// Provisional (#930): what a resident session holds, part by part (`memory`); only `EngineSession::handle` runs it.
     Memory {
         #[serde(flatten)]
@@ -1081,6 +1087,7 @@ impl Request {
             Some("peek") => return Ok(Request::Peek { body: body() }),
             Some("query") => return Ok(Request::Query { body: body() }),
             Some("queryWrite") => return Ok(Request::QueryWrite { body: body() }),
+            Some("cypherGraph") => return Ok(Request::CypherGraph { body: body() }),
             Some("diff") => {
                 refuse_deferral(v, "diff")?;
                 return Ok(Request::Diff { body: body() });
@@ -1754,6 +1761,9 @@ fn handle_request_keeping(request: Request, kept: &mut Option<Box<Snapshot>>) ->
         }
         Request::QueryWrite { body } => Response::Encoded(
             crate::query::write_response(&with_op("queryWrite", body)).to_string(),
+        ),
+        Request::CypherGraph { body } => Response::Encoded(
+            crate::query::cypher_graph_response(&with_op("cypherGraph", body)).to_string(),
         ),
         Request::Memory { .. } => Response::Error(
             "memory needs a resident session (the content and the change log are kept by the session)"

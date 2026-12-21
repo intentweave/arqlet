@@ -99,6 +99,24 @@ export async function walkTryIt({base, send, evaluate, until, fail, pass, shot, 
   await evaluate(`(() => { const t = document.getElementById('json'); t.value = ${JSON.stringify(JSON.stringify(doc))}; t.dispatchEvent(new Event('input', {bubbles: true})); })()`);
   await until(() => evaluate(`document.getElementById('error').hidden`), `${label}: the JSON error goes`, 10000);
 
+  // The Cypher tab (#988): CREATE patterns read by the engine in this page; a refusal has its place; the JSON tab then holds the graph.
+  await evaluate(`document.getElementById('tab-cypher').click()`);
+  await until(() => evaluate(`!!document.querySelector('#canvas g[data-node-id="web"]') && document.getElementById('view').getAttribute('aria-busy') === 'false'`), `${label}: the Cypher example is drawn`, 30000);
+  const cypherIds = await ids();
+  check(['web', 'api', 'jobs', 'store'].every(id => cypherIds.includes(id)) && (await evaluate(`document.getElementById('error').hidden`)), `the Cypher tab draws its starting text (${cypherIds.length} boxes)`);
+  await evaluate(`(() => { const t = document.getElementById('cypher'); t.value += 'MATCH (x) RETURN x'; t.dispatchEvent(new Event('input', {bubbles: true})); })()`);
+  await until(() => evaluate(`!document.getElementById('error').hidden && /^Cypher/.test(document.getElementById('error').textContent)`), `${label}: a Cypher error is shown`, 10000);
+  const cypherError = await evaluate(`document.getElementById('error').textContent`);
+  check(/MATCH/.test(cypherError) && /line 8, column 1/.test(cypherError), `a Cypher clause that is not CREATE is refused with its place: "${cypherError.slice(0, 80)}"`);
+  await evaluate(`(() => { const t = document.getElementById('cypher'); t.value = t.value.replace('MATCH (x) RETURN x', ''); t.dispatchEvent(new Event('input', {bubbles: true})); })()`);
+  await until(() => evaluate(`document.getElementById('error').hidden`), `${label}: the Cypher error goes`, 10000);
+  await evaluate(`document.getElementById('tab-json').click()`);
+  const cypherDoc = JSON.parse(await evaluate(`document.getElementById('json').value`));
+  check(cypherDoc.graph.nodes.some(n => n.id === 'api' && n.parentId === 'back') && cypherDoc.edgeLabels['web>api'] === 'sync', 'the JSON tab holds the graph the Cypher text made');
+  await shot('tryit-cypher');
+  await evaluate(`document.getElementById('tab-cypher').click()`);
+  await until(() => evaluate(`document.getElementById('error').hidden && document.getElementById('view').getAttribute('aria-busy') === 'false'`), `${label}: back on the Cypher tab`, 10000);
+
   // Export: the viewer's own SVG export of the scene, from this page.
   await evaluate(`document.getElementById('export').click()`);
   const exported = Number(await evaluate(`document.getElementById('export').dataset.exported ?? 0`));

@@ -1629,6 +1629,17 @@ pub fn write_cached(
     answer_on(snapshot, content, Some(cache), None, v, true, ids, None)
 }
 
+/// Provisional (#988): the operation `cypherGraph`, Cypher `CREATE` patterns as a graph literal (see `arqlet_query_json::cypher_graph`).
+pub fn cypher_graph_response(v: &Value) -> Value {
+    #[cfg(feature = "query")]
+    return arqlet_query_json::cypher_graph(v);
+    #[cfg(not(feature = "query"))]
+    {
+        let _ = v;
+        json!({"ok": false, "error": "cypherGraph is not built into this engine (cargo feature `query` of arqlet-runtime)"})
+    }
+}
+
 /// Provisional (ADR 0039, step 1): a stateless request that carries its snapshot (and content): the change, never applied.
 pub fn write_response(v: &Value) -> Value {
     let result = serde_json::from_value::<Snapshot>(v["snapshot"].clone())

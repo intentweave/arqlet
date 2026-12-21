@@ -8,7 +8,7 @@ import {STYLE_PRESETS} from './vendor/viewer/style.js';
 import {parseFlowchart, ParseError} from './flowchart.js';
 import {createLiveView} from './live.js';
 import {encodeState, decodeState} from './share.js';
-import {EXAMPLES} from './examples.js';
+import {EXAMPLES, CYPHER_EXAMPLE} from './examples.js';
 
 const $ = id => document.getElementById(id);
 const isDark = () => document.documentElement.dataset.theme === 'dark';
@@ -67,11 +67,19 @@ function compileJson(text) {
   if (typeof edgeLabels !== 'object' || Array.isArray(edgeLabels) || Object.values(edgeLabels).some(v => typeof v !== 'string')) fail('"edgeLabels" maps edge ids to text');
   return {graph, edgeLabels};
 }
+// The engine reads the CREATE patterns (cypherGraph, #988); a refusal comes with its line and column.
+async function compileCypher(text) {
+  const answer = await run({op: 'cypherGraph', text});
+  if (!answer.ok) throw new ParseError(String(answer.error).replace(/^cypherGraph: /, ''), answer.line ?? 1, answer.column ?? 1);
+  return {graph: answer.graph, edgeLabels: answer.edgeLabels ?? {}};
+}
 const jsonOf = input => JSON.stringify({graph: input.graph, edgeLabels: input.edgeLabels}, null, 2);
 
+const LABELS = {text: 'Text', json: 'JSON', cypher: 'Cypher'};
+const BOXES = {text: 'source', json: 'json', cypher: 'cypher'};
 function showError(error, textarea) {
   const box = $('error');
-  box.replaceChildren(document.createTextNode(`${state.mode === 'json' ? 'JSON' : 'Text'}: ${error.detail ?? error.message}`));
+  box.replaceChildren(document.createTextNode(`${LABELS[state.mode]}: ${error.detail ?? error.message}`));
   if (error instanceof ParseError) {
     box.append(document.createTextNode(` (line ${error.line}, column ${error.column})`));
     const go = document.createElement('button');
@@ -92,6 +100,7 @@ function clearError() {
   $('error').hidden = true;
   $('source').removeAttribute('aria-invalid');
   $('json').removeAttribute('aria-invalid');
+  $('cypher').removeAttribute('aria-invalid');
   $('view').dataset.stale = 'false';
 }
 
@@ -134,28 +143,34 @@ function request() {
 }
 
 // --- The state and the link -------------------------------------------------------------------------------------------------
-const sourceBox = () => $(state.mode === 'json' ? 'json' : 'source');
+const sourceBox = () => $(BOXES[state.mode]);
 const currentState = () => ({mode: state.mode, source: sourceBox().value, strategy: state.strategy, direction: state.direction || null, collapsed: live.collapsed});
 const linkText = () => `${location.href.split('#')[0]}#${encodeState(currentState())}`;
 function rememberLink() { history.replaceState(null, '', `#${encodeState(currentState())}`); }
 
+let compiled = 0; // the newest compile: an answer of the engine's Cypher reader that a later edit overtook is dropped
 function edited() {
-  const box = sourceBox();
-  try {
-    lastInput = state.mode === 'json' ? compileJson(box.value) : parseFlowchart(box.value);
-  } catch (error) {
+  const box = sourceBox(), mine = ++compiled;
+  const done = input => {
+    if (mine !== compiled) return;
+    lastInput = input;
+    clearError();
+    if (state.mode !== 'json') $('json').value = jsonOf(input);
+    request();
+  };
+  const failed = error => {
     if (!(error instanceof ParseError)) throw error;
-    showError(error, box);
-    return;
-  }
-  clearError();
-  if (state.mode === 'text') $('json').value = jsonOf(lastInput);
-  request();
+    if (mine === compiled) showError(error, box);
+  };
+  if (state.mode === 'cypher') { compileCypher(box.value).then(done, failed); return; }
+  let input;
+  try { input = state.mode === 'json' ? compileJson(box.value) : parseFlowchart(box.value); } catch (error) { failed(error); return; }
+  done(input);
 }
 
 function setMode(mode) {
   state.mode = mode;
-  for (const [name, tab, panel] of [['text', 'tab-text', 'panel-text'], ['json', 'tab-json', 'panel-json']]) {
+  for (const [name, tab, panel] of [['text', 'tab-text', 'panel-text'], ['json', 'tab-json', 'panel-json'], ['cypher', 'tab-cypher', 'panel-cypher']]) {
     $(tab).setAttribute('aria-selected', String(name === mode));
     $(tab).tabIndex = name === mode ? 0 : -1;
     $(panel).hidden = name !== mode;
@@ -170,7 +185,8 @@ function load(next, {fresh} = {}) {
   $('direction').value = state.direction;
   $('direction').disabled = state.strategy !== 'layered';
   if (fresh) live = createLiveView(run, {collapsed: next.collapsed});
-  if (next.mode === 'json') { $('json').value = next.source; setMode('json'); } else { $('source').value = next.source; setMode('text'); }
+  $(BOXES[next.mode]).value = next.source;
+  setMode(next.mode);
   edited();
 }
 
@@ -182,13 +198,21 @@ $('example').addEventListener('change', () => {
 });
 $('source').addEventListener('input', () => { state.mode = 'text'; setMode('text'); $('example').value = ''; edited(); });
 $('json').addEventListener('input', () => { state.mode = 'json'; $('example').value = ''; edited(); });
+$('cypher').addEventListener('input', () => { state.mode = 'cypher'; $('example').value = ''; edited(); });
 $('strategy').addEventListener('change', () => { state.strategy = $('strategy').value; $('direction').disabled = state.strategy !== 'layered'; request(); });
 $('direction').addEventListener('change', () => { state.direction = $('direction').value; request(); });
-for (const [tab, mode] of [['tab-text', 'text'], ['tab-json', 'json']]) {
-  $(tab).addEventListener('click', () => { setMode(mode); if (mode === 'json' && lastInput && !$('json').value) $('json').value = jsonOf(lastInput); clearError(); edited(); });
+const TABS = [['tab-text', 'text'], ['tab-json', 'json'], ['tab-cypher', 'cypher']];
+for (const [i, [tab, mode]] of TABS.entries()) {
+  $(tab).addEventListener('click', () => {
+    setMode(mode);
+    if (mode === 'json' && lastInput && !$('json').value) $('json').value = jsonOf(lastInput);
+    if (mode === 'cypher' && !$('cypher').value) $('cypher').value = CYPHER_EXAMPLE;
+    clearError();
+    edited();
+  });
   $(tab).addEventListener('keydown', event => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    const other = mode === 'text' ? 'tab-json' : 'tab-text';
+    const other = TABS[(i + (event.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length][0];
     $(other).focus(); $(other).click();
   });
 }

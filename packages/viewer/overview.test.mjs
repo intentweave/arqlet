@@ -52,6 +52,16 @@ test('buffers hold one quad per disc, containers first, and one line per edge in
   assert.equal(b.count.front + b.count.back + b.count.routes, 0);
 });
 
+test('an edge with a route (#1042) is drawn along it, in its direction; the others stay straight', () => {
+  // a → b runs through a detour point; the other two edges have no route (an empty one for the third).
+  const routes = {routing: 'detour', margin: 1, blocked: 0, edges: {starts: [0, 3, 3, 3], points: [-24, 0, -20, 6, -16, 0]}};
+  const b = overviewBuffers(overviewModel({...overview, routes}));
+  assert.equal(b.count.edges, 2 * 2 + 4);
+  assert.deepEqual([b.edges[0], b.edges[1], b.edges[LINE_STRIDE], b.edges[LINE_STRIDE + 1]], [-24, 0, -20, 6]);
+  assert.deepEqual([b.edges[3 * LINE_STRIDE], b.edges[3 * LINE_STRIDE + 1]], [-16, 0]);
+  assert.deepEqual([b.edges[2 * LINE_STRIDE], b.edges[2 * LINE_STRIDE + 1]], [-20, 6]);
+});
+
 // A scene of cluster c laid out structured: a and b as boxes, a route a → b and one b → a.
 const scene = {
   bounds: {x: 0, y: 0, width: 100, height: 40},

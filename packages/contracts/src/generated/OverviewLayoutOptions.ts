@@ -3,6 +3,7 @@ import type { CommunityAlgorithm } from "./CommunityAlgorithm";
 import type { CommunityHubs } from "./CommunityHubs";
 import type { GroupPaths } from "./GroupPaths";
 import type { OverviewContainment } from "./OverviewContainment";
+import type { OverviewEdgeRoutes } from "./OverviewEdgeRoutes";
 import type { OverviewReferenceEdges } from "./OverviewReferenceEdges";
 
 /**
@@ -94,4 +95,9 @@ boxHeight?: number,
  * Provisional (#464, ADR 0034 section 15): `"attributed"` draws an edge at the references with the deepest common group,
  * once; needs a list of paths in `groups`. `"none"` (the default, omitted) draws every edge at the primary place.
  */
-referenceEdges?: OverviewReferenceEdges, };
+referenceEdges?: OverviewReferenceEdges,
+/**
+ * Provisional (#1042): `"detour"` adds `routes` to the answer (a route per edge and reference around the discs and boxes in the
+ * way). `"none"` (the default, omitted) leaves it out.
+ */
+edgeRoutes?: OverviewEdgeRoutes, };
