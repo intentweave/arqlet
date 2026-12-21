@@ -1966,6 +1966,8 @@ pub struct Claimed {
     pub edges: u64,
     /// The bytes of the string pool, over the table: what the strings take at least.
     pub string_bytes: u64,
+    /// The number of strings of the table.
+    pub strings: u64,
     pub json_bytes: u64,
 }
 
@@ -2042,7 +2044,10 @@ fn claim_from(
         match tag {
             NODE => claim.nodes += count,
             EDGE => claim.edges += count,
-            STRS => claim.string_bytes += len.saturating_sub((count + 1) * 4),
+            STRS => {
+                claim.string_bytes += len.saturating_sub((count + 1) * 4);
+                claim.strings += count;
+            }
             MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP | LIDX => claim.json_bytes += len,
             _ => {}
         }

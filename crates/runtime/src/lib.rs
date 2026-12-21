@@ -7344,10 +7344,20 @@ fn query_graph_file(v: &serde_json::Value, bytes: &[u8]) -> String {
         Ok(limits) => limits,
         Err(refusal) => return refusal.to_string(),
     };
+    // A 32-bit build (WASM) refuses a file whose counts claim more than its memory can hold, as `import` does.
+    if cfg!(target_pointer_width = "32") {
+        if let Some(refusal) = binary::view_cap_refusal(bytes, &limits, 1u64 << 31) {
+            return refusal.to_string();
+        }
+    }
     let view = match arqlet_model::binary::GraphView::open(bytes, &limits) {
         Ok(view) => view,
         Err(e) => return binary::refusal(&e).to_string(),
     };
+    // The file is served only if `import` would take it, with the words of `import`'s refusal.
+    if let Err(error) = view.validate() {
+        return serde_json::json!({"ok": false, "error": error}).to_string();
+    }
     let mut request = v.clone();
     if let Some(map) = request.as_object_mut() {
         for key in ["bytes", "maxFileBytes", "verifyCrc"] {

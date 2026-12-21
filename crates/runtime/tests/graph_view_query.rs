@@ -171,6 +171,12 @@ fn export_writes_the_index_on_request_and_the_same_bytes_as_the_model() {
         refused.contains("\"ok\":false") && refused.contains("lookup"),
         "{refused}"
     );
+    // `lookup: false` is "no index" for any export.
+    let (kept, _) = s.run_framed(
+        &json!({"op": "export", "format": "binary", "lookup": false}).to_string(),
+        &[],
+    );
+    assert!(kept.contains("\"ok\":true"), "{kept}");
     let (refused, _) = s.run_framed(
         &json!({"op": "export", "format": "binary", "graph": true, "lookup": "yes"}).to_string(),
         &[],
@@ -280,5 +286,152 @@ fn a_wrong_lookup_order_and_an_out_of_range_number_are_refused_by_name() {
         let mut checked = request.clone();
         checked["verifyCrc"] = json!(true);
         assert_eq!(refusal(&checked, &bad).0, "badBinary");
+    }
+}
+
+/// What `import` refuses in a graph, a query over the same file refuses in the same words (code and message), with and without
+/// `LKUP` (ADR 0046 "Decided for step 5": a query on a file answers if and only if `import` would accept it).
+#[test]
+fn a_query_refuses_what_import_refuses_in_the_same_words() {
+    let node = |id: &str, parent: Option<&str>, shape: &str| {
+        let mut n = json!({"id": id, "kind": "k", "label": id, "shape": shape});
+        if let Some(p) = parent {
+            n["parentId"] = json!(p);
+        }
+        n
+    };
+    let plain = |id: &str, parent: Option<&str>| node(id, parent, "rect");
+    let edge =
+        |id: &str, s: &str, t: &str| json!({"id": id, "kind": "k", "source": s, "target": t});
+    let g = |nodes: Vec<Value>, edges: Vec<Value>| json!({"nodes": nodes, "edges": edges});
+    let mut heavy = edge("e", "a", "b");
+    heavy["weight"] = json!(0);
+    let mut first_heavy = edge("e", "a", "b");
+    first_heavy["weight"] = json!(0);
+    let mut with_ports = g(vec![plain("a", None), plain("b", None)], vec![]);
+    let mut cases: Vec<(&str, Value)> = vec![
+        (
+            "empty node id",
+            g(vec![plain("a", None), plain("", None)], vec![]),
+        ),
+        (
+            "duplicate node id",
+            g(
+                vec![plain("a", None), plain("b", None), plain("a", None)],
+                vec![],
+            ),
+        ),
+        ("dangling parent", g(vec![plain("a", Some("nope"))], vec![])),
+        (
+            "parent cycle",
+            g(vec![plain("a", Some("b")), plain("b", Some("a"))], vec![]),
+        ),
+        ("self parent", g(vec![plain("a", Some("a"))], vec![])),
+        (
+            "triangle parent",
+            g(
+                vec![node("t", None, "triangle"), plain("c", Some("t"))],
+                vec![],
+            ),
+        ),
+        (
+            "triangle parent beside a repeated id",
+            g(
+                vec![
+                    node("t", None, "triangle"),
+                    plain("c", Some("t")),
+                    plain("c", None),
+                ],
+                vec![],
+            ),
+        ),
+        (
+            "a repeated id of which the second is a triangle",
+            g(
+                vec![
+                    plain("t", None),
+                    node("t", None, "triangle"),
+                    plain("c", Some("t")),
+                ],
+                vec![],
+            ),
+        ),
+        (
+            "dangling parent before a repeated edge",
+            g(
+                vec![plain("a", Some("nope")), plain("b", None)],
+                vec![edge("e", "a", "b"), edge("e", "a", "b")],
+            ),
+        ),
+        (
+            "repeated edge id",
+            g(
+                vec![plain("a", None), plain("b", None)],
+                vec![edge("e", "a", "b"), edge("e", "b", "a")],
+            ),
+        ),
+        (
+            "weight zero",
+            g(vec![plain("a", None), plain("b", None)], vec![heavy]),
+        ),
+        (
+            "weight zero before a repeated edge",
+            g(
+                vec![plain("a", None), plain("b", None)],
+                vec![first_heavy, edge("e", "a", "b")],
+            ),
+        ),
+        (
+            "missing source",
+            g(vec![plain("a", None)], vec![edge("e", "nowhere", "a")]),
+        ),
+        (
+            "missing target",
+            g(vec![plain("a", None)], vec![edge("e", "a", "nowhere")]),
+        ),
+    ];
+    with_ports["ports"] = json!([{"id": "p", "nodeId": "nope", "side": "left", "offset": 0.5}]);
+    cases.push(("invalid port", with_ports));
+    let mut bound = g(
+        vec![plain("a", None), plain("b", None)],
+        vec![edge("e", "a", "b")],
+    );
+    bound["edgePorts"] = json!([{"edgeId": "zz"}]);
+    cases.push(("binding of an unknown edge", bound));
+    let mut forwards = g(vec![plain("a", None), plain("b", None)], vec![]);
+    forwards["ports"] = json!([
+        {"id": "p", "nodeId": "a", "side": "left", "offset": 0.5, "forwards": [{"node": "b", "port": "q"}]},
+        {"id": "q", "nodeId": "b", "side": "left", "offset": 0.5}
+    ]);
+    cases.push(("forward outside", forwards));
+    let query = json!({"op": "query", "bytes": true, "query": "MATCH (n) RETURN count(n)"});
+    let import = json!({"op": "import", "bytes": true, "limit": 100, "scene": false});
+    for (name, graph) in cases {
+        for lookup in [true, false] {
+            let file = file_of(&graph, lookup);
+            let want = framed(&import, &file);
+            assert_eq!(want["ok"], false, "{name}: import accepts: {want}");
+            assert_eq!(framed(&query, &file), want, "{name}, lookup {lookup}");
+        }
+    }
+}
+
+/// A file has no content: a property that is not one of the model's own keys is null, as in a session that imported the graph
+/// and holds no content; the model's own keys (`id`, `kind`, `label`, `parentId`, `weight`) read from the columns.
+#[test]
+fn a_property_over_a_file_is_the_sessions_answer_without_content() {
+    let g = graph();
+    for query in [
+        "MATCH (n) RETURN n.id, n.nosuch, n.label ORDER BY n.id",
+        "MATCH (n) WHERE n.nosuch IS NULL AND n.kind = 'type' RETURN count(n)",
+        "MATCH (a)-[r]->(b) RETURN r.id, r.nosuch, r.weight ORDER BY r.id",
+        "MATCH (n) WHERE n.nosuch = 'x' RETURN n.id",
+    ] {
+        let want = reference(&g, &json!({"op": "query", "query": query}));
+        assert_eq!(want["ok"], true, "{query}: {want}");
+        let request = json!({"op": "query", "bytes": true, "query": query});
+        for lookup in [true, false] {
+            assert_eq!(framed(&request, &file_of(&g, lookup)), want, "{query}");
+        }
     }
 }

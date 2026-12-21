@@ -7,12 +7,39 @@
 //!
 //! `LKUP` (optional, not `REQUIRED`, count = nodes + edges): the node numbers, then the edge numbers, as `u32` columns (each 8-aligned,
 //! zero padded), each list sorted by the bytes of the id and then by number, so that a repeated id finds the first. A file without
-//! it is read the same way: the view sorts the two lists once, on the first id lookup (4 bytes an entity, a sort), and answers
-//! as it would with the section.
+//! it is read the same way: the view sorts the two lists once, on the first id lookup (8 bytes an entity while it sorts, then 4,
+//! and 8 bytes a string it names), and answers as it would with the section.
+//!
+//! `open` checks the file; `validate` checks the graph as `import` does (same words, same order), so a query over a file answers
+//! if and only if `import` of the file would. No step compares the bytes of one table string with another more than once for the
+//! pair of strings, however many rows name them.
 use super::*;
 use crate::read::{GraphRead, FOREIGN_REF};
 use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
+
+/// What the sorted lists say of repeats: the first node (an empty id counts) and the first edge, in graph order, whose id repeats
+/// an earlier one.
+type Repeats = [Option<usize>; 2];
+
+/// The two lists of `LKUP`, as the file has them, and the repeats found while they were checked.
+struct Lookup<'a> {
+    nodes: &'a [u8],
+    edges: &'a [u8],
+    repeats: Repeats,
+}
+
+/// The same two lists made from the ids, for a file without `LKUP`.
+struct Built {
+    nodes: Vec<u32>,
+    edges: Vec<u32>,
+    repeats: Repeats,
+}
+
+/// A node number in `by_index` for a string that is no node's id; `NONE` there is a string not looked at yet.
+const LOST: u32 = NONE - 1;
 
 /// A node of a graph file, borrowed from its bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,30 +77,45 @@ pub struct GraphView<'a> {
     e_target: &'a [u8],
     e_weight: &'a [u8],
     e_valid: &'a [u8],
-    /// The two lists of `LKUP` (node numbers, edge numbers), when the file has the section.
-    lookup: Option<(&'a [u8], &'a [u8])>,
-    /// The same two lists made from the ids, for a file without `LKUP`.
-    built: OnceLock<(Vec<u32>, Vec<u32>)>,
-    /// The first node of each string of the table that is a node's id (`NONE` for the others), for the ends of an edge and the parent
-    /// of a node without a search by bytes; `None` when the file writes one text under two indexes among its node ids (then the
-    /// search answers). Built on the first use.
-    by_index: OnceLock<Option<Vec<u32>>>,
+    lookup: Option<Lookup<'a>>,
+    built: OnceLock<Built>,
+    /// The first node with the text of each string of the table that an id, a parent or an end of an edge names (`LOST` when there
+    /// is none), so that no end or parent is searched by bytes more than once for a string. Built on the first use.
+    by_index: OnceLock<Vec<u32>>,
+    /// `MEMB` (constraints, ports, memberships), parsed; the nodes and edges of the file are not in it.
+    memb: Option<Box<Graph>>,
 }
 
 impl<'a> GraphView<'a> {
     /// Checks the container and the columns of a graph file once and gives the view. Nothing is allocated from a count before it
     /// is checked against the bytes; a refusal is the `BinaryError` that `decode_graph` gives for the same file, or one of `LKUP`.
     ///
-    /// `MEMB` (constraints, ports, buses, memberships) is not read: a view serves nodes and edges.
+    /// `MEMB` (constraints, ports, buses, memberships) is read for `validate` only: a view serves nodes and edges. The graph itself
+    /// is checked by `validate`, not here.
     pub fn open(bytes: &'a [u8], limits: &DecodeLimits) -> Result<GraphView<'a>, BinaryError> {
         let (sections, pool) = open_graph(bytes, limits)?;
         let find = |t: u32| sections.iter().find(|s| s.tag == t);
         let (Some(n), Some(e)) = (find(NODE), find(EDGE)) else {
-            return Err(BinaryError::bad("no graph (NODE and EDGE)"));
+            // As `decode_graph` says it.
+            return Err(BinaryError::bad(
+                if find(NODE).is_some() || find(EDGE).is_some() || find(MEMB).is_some() {
+                    "a graph needs NODE and EDGE together"
+                } else {
+                    "no graph (NODE and EDGE)"
+                },
+            ));
         };
-        if let Some(m) = find(MEMB) {
-            bytes_of(m)?;
-        }
+        // `MEMB` is read before the columns, as `decode_graph` reads it: it holds the graph's other fields, never nodes or edges.
+        let memb = match find(MEMB) {
+            Some(m) => {
+                let rest: Graph = json(m)?;
+                if !rest.nodes.is_empty() || !rest.edges.is_empty() {
+                    return Err(BinaryError::bad("MEMB carries nodes or edges").at(MEMB));
+                }
+                Some(Box::new(rest))
+            }
+            None => None,
+        };
         let mut c = Columns {
             tag: NODE,
             data: n.data,
@@ -150,6 +192,7 @@ impl<'a> GraphView<'a> {
             lookup: None,
             built: OnceLock::new(),
             by_index: OnceLock::new(),
+            memb,
         };
         if let Some(l) = find(LKUP) {
             view.lookup = Some(view.check_lookup(l)?);
@@ -158,8 +201,8 @@ impl<'a> GraphView<'a> {
     }
 
     /// The two lists of an `LKUP` section, checked: the counts, every number in range, and the order (strictly ascending by the
-    /// id's bytes and then the number, which also makes each list a permutation).
-    fn check_lookup(&self, l: &Section<'a>) -> Result<(&'a [u8], &'a [u8]), BinaryError> {
+    /// id's bytes and then the number, which also makes each list a permutation), and where an id repeats.
+    fn check_lookup(&self, l: &Section<'a>) -> Result<Lookup<'a>, BinaryError> {
         let bad = |why: &str| BinaryError::bad(why.to_string()).at(LKUP);
         if l.sflags != 0 {
             return Err(bad("LKUP is optional and of the graph itself"));
@@ -175,18 +218,43 @@ impl<'a> GraphView<'a> {
         let nodes = c.column(self.nodes as u64, 4)?;
         let edges = c.column(self.edges as u64, 4)?;
         c.done()?;
-        for (is_node, list) in [(true, nodes), (false, edges)] {
+        let mut texts = Texts::new(self);
+        let mut repeats: Repeats = [None, None];
+        for (which, list) in [nodes, edges].into_iter().enumerate() {
             let len = list.len() / 4;
             let number = |k: usize| rd32(list, k * 4);
             if (0..len).any(|k| number(k) as usize >= len) {
                 return Err(bad("a number is out of range"));
             }
-            let key = |k: usize| (self.id_at(is_node, number(k) as usize), number(k));
-            if (1..len).any(|k| key(k - 1) >= key(k)) {
-                return Err(bad("the ids are not strictly ascending"));
+            for k in 1..len {
+                let (a, b) = (number(k - 1), number(k));
+                let index = |at: u32| {
+                    rd32(
+                        if which == 0 { self.n_id } else { self.e_id },
+                        at as usize * 4,
+                    )
+                };
+                let order = texts.cmp(index(a), index(b));
+                if order.then(a.cmp(&b)) != Ordering::Less {
+                    return Err(bad("the ids are not strictly ascending"));
+                }
+                // Equal texts are next to each other, the lower number first: `b` repeats an earlier id.
+                if order == Ordering::Equal {
+                    repeats[which] = Some(repeats[which].map_or(b as usize, |r| r.min(b as usize)));
+                }
             }
         }
-        Ok((nodes, edges))
+        repeats[0] = self.first_empty().into_iter().chain(repeats[0]).min();
+        Ok(Lookup {
+            nodes,
+            edges,
+            repeats,
+        })
+    }
+
+    /// The first node whose id is empty.
+    fn first_empty(&self) -> Option<usize> {
+        (0..self.nodes).find(|at| self.id_at(true, *at).is_empty())
     }
 
     fn s(&self, index: u32) -> &'a str {
@@ -256,26 +324,59 @@ impl<'a> GraphView<'a> {
 
     /// The number at rank `k` of the sorted list of the nodes or of the edges.
     fn ranked(&self, node: bool, k: usize) -> usize {
-        match self.lookup {
-            Some((n, e)) => rd32(if node { n } else { e }, k * 4) as usize,
+        match &self.lookup {
+            Some(l) => rd32(if node { l.nodes } else { l.edges }, k * 4) as usize,
             None => {
-                let (n, e) = self.built.get_or_init(|| self.sorted());
-                (if node { n } else { e })[k] as usize
+                let b = self.built.get_or_init(|| self.sorted());
+                (if node { &b.nodes } else { &b.edges })[k] as usize
             }
         }
     }
 
-    fn sorted(&self) -> (Vec<u32>, Vec<u32>) {
-        let list = |node: bool, len: usize| {
-            let mut v: Vec<u32> = (0..len as u32).collect();
-            v.sort_unstable_by(|a, b| {
-                self.id_at(node, *a as usize)
-                    .cmp(self.id_at(node, *b as usize))
-                    .then(a.cmp(b))
-            });
-            v
+    /// The lists sorted by (id bytes, number). The distinct texts of the ids are sorted once and given a rank (equal texts, under
+    /// one index or two, the same rank), so that the rows are sorted by two integers: a row costs no byte comparison, however
+    /// many rows name one long text. Transient: 8 bytes a row, 8 bytes a string of the table.
+    fn sorted(&self) -> Built {
+        let count = self.pool.count as usize;
+        let mut used = vec![false; count];
+        for (column, len) in [(self.n_id, self.nodes), (self.e_id, self.edges)] {
+            for at in 0..len {
+                used[rd32(column, at * 4) as usize] = true;
+            }
+        }
+        let mut texts: Vec<u32> = (0..count as u32).filter(|i| used[*i as usize]).collect();
+        drop(used);
+        texts.sort_unstable_by(|a, b| self.s(*a).cmp(self.s(*b)).then(a.cmp(b)));
+        let mut rank = vec![0u32; count];
+        let mut next = 0u32;
+        for (k, i) in texts.iter().enumerate() {
+            if k > 0 && self.s(texts[k - 1]) != self.s(*i) {
+                next += 1;
+            }
+            rank[*i as usize] = next;
+        }
+        let list = |column: &[u8], len: usize| {
+            let mut rows: Vec<(u32, u32)> = (0..len)
+                .map(|at| (rank[rd32(column, at * 4) as usize], at as u32))
+                .collect();
+            rows.sort_unstable();
+            let repeat = rows
+                .windows(2)
+                .filter(|w| w[0].0 == w[1].0)
+                .map(|w| w[1].1 as usize)
+                .min();
+            (
+                rows.into_iter().map(|(_, at)| at).collect::<Vec<u32>>(),
+                repeat,
+            )
         };
-        (list(true, self.nodes), list(false, self.edges))
+        let (nodes, twice) = list(self.n_id, self.nodes);
+        let (edges, repeated) = list(self.e_id, self.edges);
+        Built {
+            nodes,
+            edges,
+            repeats: [self.first_empty().into_iter().chain(twice).min(), repeated],
+        }
     }
 
     fn find(&self, node: bool, id: &str) -> Option<usize> {
@@ -306,60 +407,278 @@ impl<'a> GraphView<'a> {
 
     /// The number of the first node (in graph order) whose id is empty or repeats an earlier id, `None` when the ids are unique.
     pub fn repeated_node_id(&self) -> Option<usize> {
-        self.repeated(true)
+        self.repeats()[0]
     }
 
     /// The number of the first edge (in graph order) whose id repeats an earlier id.
     pub fn repeated_edge_id(&self) -> Option<usize> {
-        self.repeated(false)
+        self.repeats()[1]
     }
 
-    fn repeated(&self, node: bool) -> Option<usize> {
-        let len = if node { self.nodes } else { self.edges };
-        // In the sorted list a repeat is next to the id it repeats, with the lower number first.
-        let twice = (1..len)
-            .map(|k| (self.ranked(node, k - 1), self.ranked(node, k)))
-            .filter(|(a, b)| self.id_at(node, *a) == self.id_at(node, *b))
-            .map(|(_, b)| b)
-            .min();
-        let empty = (0..len).find(|at| node && self.id_at(true, *at).is_empty());
-        twice.into_iter().chain(empty).min()
+    fn repeats(&self) -> Repeats {
+        match &self.lookup {
+            Some(l) => l.repeats,
+            None => self.built.get_or_init(|| self.sorted()).repeats,
+        }
     }
 
-    /// The number of the first node whose id is the string at `index` of the table: from the table's own index when the node ids
-    /// have one index a text (what the writer makes), else, and for a string no node has by index, by the bytes.
+    /// The number of the first node whose id is the string at `index` of the table (`None`: no node has that text). Every string a
+    /// parent or an end of an edge names is looked at once, when the map is built; the rest, by bytes.
     fn node_of_string(&self, index: u32) -> Option<usize> {
         let map = self.by_index.get_or_init(|| {
-            let nodes: Vec<u32> = (0..self.nodes)
-                .map(|k| self.ranked(true, k) as u32)
-                .collect();
-            // In the order of the ids a text twice is next to itself: its two indexes must be one.
-            let twice = nodes.windows(2).any(|w| {
-                let (a, b) = (
-                    rd32(self.n_id, w[0] as usize * 4),
-                    rd32(self.n_id, w[1] as usize * 4),
-                );
-                a != b && self.s(a) == self.s(b)
-            });
-            (!twice).then(|| {
-                let mut map = vec![NONE; self.pool.count as usize];
+            let mut map = vec![NONE; self.pool.count as usize];
+            let unique = self.repeated_node_id().is_none();
+            if unique {
+                // One index a text: the table's own index finds the node.
                 for at in (0..self.nodes).rev() {
                     map[rd32(self.n_id, at * 4) as usize] = at as u32;
                 }
-                map
-            })
-        });
-        if let Some(map) = map {
-            if let Some(at) = map.get(index as usize).filter(|at| **at != NONE) {
-                return Some(*at as usize);
             }
+            let mut look = |index: u32| {
+                if index != NONE && map[index as usize] == NONE {
+                    map[index as usize] = self.node_by_id(self.s(index)).map_or(LOST, |n| n as u32);
+                }
+            };
+            if !unique {
+                for at in 0..self.nodes {
+                    look(rd32(self.n_id, at * 4));
+                }
+            }
+            for at in 0..self.nodes {
+                look(rd32(self.n_parent, at * 4));
+            }
+            for at in 0..self.edges {
+                look(rd32(self.e_source, at * 4));
+                look(rd32(self.e_target, at * 4));
+            }
+            map
+        });
+        match map[index as usize] {
+            LOST => None,
+            NONE => self.node_by_id(self.s(index)),
+            at => Some(at as usize),
         }
-        self.node_by_id(self.s(index))
     }
 
     fn parent_number(&self, at: usize) -> Option<u32> {
         let p = rd32(self.n_parent, at * 4);
         (p != NONE).then(|| self.node_of_string(p).map_or(FOREIGN_REF, |i| i as u32))
+    }
+
+    /// What `import` refuses in a graph (`validate`), checked over the columns, in the same order and with the same words: the
+    /// counts, an empty id, a triangle as a parent, a repeated node id, a parent that is no node or a cycle of parents, the
+    /// memberships, then each edge in turn (a repeated id, a weight of 0, a source or target that is no node), then the ports and
+    /// the edge ports of `MEMB`. So a query over a file answers if and only if `import` of the file would. Linear in the nodes and
+    /// edges (9 bytes a node while it runs, one byte more a node when a triangle is there).
+    pub fn validate(&self) -> Result<(), String> {
+        if self.nodes > crate::ids::MAX_IDS || self.edges > crate::ids::MAX_IDS {
+            return Err("Too many nodes or edges".into());
+        }
+        let twice = || "Empty or duplicate node ID".to_string();
+        if (0..self.nodes).any(|at| self.id_at(true, at).is_empty()) {
+            return Err(twice());
+        }
+        let triangle = NodeShape::Triangle.number();
+        if self.n_shape[..self.nodes].contains(&triangle) {
+            // A text that is a triangle's id is one, whichever node of that text the parent finds first.
+            let mut shaped = vec![false; self.nodes];
+            for at in (0..self.nodes).filter(|at| self.n_shape[*at] == triangle) {
+                if let Some(first) = self.node_of_string(rd32(self.n_id, at * 4)) {
+                    shaped[first] = true;
+                }
+            }
+            for at in 0..self.nodes {
+                let parent = rd32(self.n_parent, at * 4);
+                if parent != NONE && self.node_of_string(parent).is_some_and(|p| shaped[p]) {
+                    return Err(crate::triangle_parent_error(
+                        self.id_at(true, at),
+                        self.s(parent),
+                    ));
+                }
+            }
+        }
+        if self.repeated_node_id().is_some() {
+            return Err(twice());
+        }
+        self.check_parents()?;
+        if let Some(rest) = &self.memb {
+            rest.memberships.validate()?;
+        }
+        let repeated = self.repeated_edge_id();
+        for at in 0..self.edges {
+            let id = self.id_at(false, at);
+            if repeated == Some(at) {
+                return Err(format!("Duplicate edge: {id}"));
+            }
+            if self.e_valid[at / 8] >> (at % 8) & 1 == 1 && rd32(self.e_weight, at * 4) == 0 {
+                return Err(format!("Edge weight must be at least 1: {id}"));
+            }
+            if self.node_of_string(rd32(self.e_source, at * 4)).is_none() {
+                return Err(format!("Missing source: {id}"));
+            }
+            let target = rd32(self.e_target, at * 4);
+            if target != NONE && self.node_of_string(target).is_none() {
+                return Err(format!("Missing target: {id}"));
+            }
+        }
+        match &self.memb {
+            Some(rest) => self.check_ports(rest),
+            None => Ok(()),
+        }
+    }
+
+    /// The parent of node `at` as a node, `None` for no parent or one that is no node.
+    fn parent_node(&self, at: usize) -> Option<usize> {
+        let p = rd32(self.n_parent, at * 4);
+        (p != NONE).then(|| self.node_of_string(p)).flatten()
+    }
+
+    /// Every node's walk to the top ends: no parent that is no node, no cycle. A walk stops at a node whose own walk ended well, so
+    /// the whole check is linear; the first node (in order) whose walk fails gives the error, as in `validate`.
+    fn check_parents(&self) -> Result<(), String> {
+        let mut good = vec![false; self.nodes];
+        let mut walked = vec![usize::MAX; self.nodes];
+        let mut chain: Vec<usize> = Vec::new();
+        for start in 0..self.nodes {
+            chain.clear();
+            chain.push(start);
+            walked[start] = start;
+            let mut parent = rd32(self.n_parent, start * 4);
+            while parent != NONE {
+                let Some(at) = self.node_of_string(parent) else {
+                    return Err(format!("Missing parent: {}", self.s(parent)));
+                };
+                if good[at] {
+                    break;
+                }
+                if walked[at] == start {
+                    return Err(format!("Containment cycle: {}", self.s(parent)));
+                }
+                walked[at] = start;
+                chain.push(at);
+                parent = rd32(self.n_parent, at * 4);
+            }
+            for &at in &chain {
+                good[at] = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// The checks of `validate` that read the ports and the edge ports of `MEMB` (the ids of nodes and edges are unique here).
+    fn check_ports(&self, rest: &Graph) -> Result<(), String> {
+        let mut ports = BTreeMap::new();
+        for port in &rest.ports {
+            if port.id.is_empty() || ports.insert(port.id.as_str(), port).is_some() {
+                return Err("Duplicate or empty port ID".into());
+            }
+            if self.node_by_id(&port.node_id).is_none()
+                || !port.offset.is_finite()
+                || !(0.0..=1.0).contains(&port.offset)
+            {
+                return Err(format!("Invalid port: {}", port.id));
+            }
+        }
+        for port in rest.ports.iter().filter(|p| !p.forwards.is_empty()) {
+            let owner = self.node_by_id(&port.node_id).expect("checked above");
+            for f in &port.forwards {
+                let Some(mut at) = self.node_by_id(&f.node) else {
+                    return Err(format!(
+                        "Port {} forwards to an unknown node: {}",
+                        port.id, f.node
+                    ));
+                };
+                let mut inside = false;
+                while let Some(p) = self.parent_node(at) {
+                    if p == owner {
+                        inside = true;
+                        break;
+                    }
+                    at = p;
+                }
+                if !inside {
+                    return Err(format!(
+                        "Port {} forwards to a node outside {}: {}",
+                        port.id, port.node_id, f.node
+                    ));
+                }
+                if ports
+                    .get(f.port.as_str())
+                    .is_none_or(|q| q.node_id != f.node)
+                {
+                    return Err(format!(
+                        "Port {} forwards to an undeclared port: {} at {}",
+                        port.id, f.port, f.node
+                    ));
+                }
+            }
+        }
+        let mut bindings = BTreeSet::new();
+        for binding in &rest.edge_ports {
+            if !bindings.insert(&binding.edge_id) {
+                return Err("Duplicate edge port binding".into());
+            }
+            let at = self
+                .edge_by_id(&binding.edge_id)
+                .ok_or("Port binding references unknown edge")?;
+            let edge = self.edge(at).expect("a position of the file");
+            for (id, node) in [
+                (binding.source_port.as_ref(), Some(edge.source)),
+                (binding.target_port.as_ref(), edge.target),
+            ] {
+                if let Some(id) = id {
+                    let port = ports.get(id.as_str()).ok_or("Unknown endpoint port")?;
+                    if Some(port.node_id.as_str()) != node {
+                        return Err("Port belongs to another node".into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Compares the texts of table strings for the check of `LKUP`. It remembers which indexes held one text, so that rows that name
+/// one long text under many indexes are compared once for each index and not once for each row.
+struct Texts<'v, 'a> {
+    view: &'v GraphView<'a>,
+    /// Union-find over the table's indexes, allocated at the first two indexes found to hold one text.
+    parent: Vec<u32>,
+}
+
+impl<'v, 'a> Texts<'v, 'a> {
+    fn new(view: &'v GraphView<'a>) -> Self {
+        Texts {
+            view,
+            parent: Vec::new(),
+        }
+    }
+
+    fn root(&mut self, mut i: u32) -> u32 {
+        while self.parent[i as usize] != i {
+            let up = self.parent[self.parent[i as usize] as usize];
+            self.parent[i as usize] = up;
+            i = up;
+        }
+        i
+    }
+
+    fn cmp(&mut self, a: u32, b: u32) -> Ordering {
+        if a == b {
+            return Ordering::Equal;
+        }
+        if !self.parent.is_empty() && self.root(a) == self.root(b) {
+            return Ordering::Equal;
+        }
+        let order = self.view.s(a).cmp(self.view.s(b));
+        if order == Ordering::Equal {
+            if self.parent.is_empty() {
+                self.parent = (0..self.view.pool.count).collect();
+            }
+            let (ra, rb) = (self.root(a), self.root(b));
+            self.parent[ra as usize] = rb;
+        }
+        order
     }
 }
 
@@ -479,21 +798,27 @@ impl GraphRead for GraphView<'_> {
 }
 
 /// Provisional (#600): a graph file with the section `LKUP` added (the same file again if it has one). The file is checked as
-/// `GraphView::open` checks it, and the bytes of every other section are kept as they are. The same bytes on every platform.
+/// `GraphView::open` checks it, always with its checksums (a damaged file is never signed again), and the bytes of every other
+/// section are kept as they are. The graph is not validated: any file the writer makes gets its index. The same bytes on every
+/// platform.
 pub fn add_lookup(bytes: &[u8], limits: &DecodeLimits) -> Result<Vec<u8>, BinaryError> {
-    let view = GraphView::open(bytes, limits)?;
+    let limits = DecodeLimits {
+        verify_crc: true,
+        ..*limits
+    };
+    let view = GraphView::open(bytes, &limits)?;
     if view.has_lookup() {
         return Ok(bytes.to_vec());
     }
-    let (nodes, edges) = view.built.get_or_init(|| view.sorted());
-    let mut data = Vec::with_capacity((nodes.len() + edges.len()) * 4 + 16);
-    for list in [nodes, edges] {
+    let built = view.built.get_or_init(|| view.sorted());
+    let mut data = Vec::with_capacity((built.nodes.len() + built.edges.len()) * 4 + 16);
+    for list in [&built.nodes, &built.edges] {
         for number in list {
             put32(&mut data, *number);
         }
         pad8(&mut data);
     }
-    let mut sections: Vec<SectionOut> = open(bytes, limits, KIND_GRAPH)?
+    let mut sections: Vec<SectionOut> = open(bytes, &limits, KIND_GRAPH)?
         .into_iter()
         .map(|s| SectionOut {
             tag: s.tag,
@@ -505,7 +830,7 @@ pub fn add_lookup(bytes: &[u8], limits: &DecodeLimits) -> Result<Vec<u8>, Binary
     sections.push(SectionOut {
         tag: LKUP,
         sflags: 0,
-        count: (nodes.len() + edges.len()) as u64,
+        count: (built.nodes.len() + built.edges.len()) as u64,
         data,
     });
     if sections.len() as u64 > u64::from(MAX_SECTIONS) {
@@ -692,5 +1017,249 @@ mod tests {
         // Not a graph file.
         assert!(GraphView::open(b"", &limits(true)).is_err());
         assert!(GraphView::open(&[0u8; 200], &limits(true)).is_err());
+    }
+
+    /// A graph file written by hand, without the writer's interning: `strings` is the table, a node row is (id, kind, label,
+    /// parent) as indexes (`NONE` for no parent), an edge row (id, kind, source, target).
+    fn hand_file(
+        strings: &[&str],
+        nodes: &[[u32; 4]],
+        edges: &[[u32; 4]],
+        memb: Option<&str>,
+    ) -> Vec<u8> {
+        let mut meta = Vec::new();
+        put32(&mut meta, 1);
+        meta.resize(64, 0);
+        let mut table = Vec::new();
+        let mut at = 0u32;
+        put32(&mut table, 0);
+        for s in strings {
+            at += s.len() as u32;
+            put32(&mut table, at);
+        }
+        for s in strings {
+            table.extend_from_slice(s.as_bytes());
+        }
+        pad8(&mut table);
+        let mut node_data = Vec::new();
+        for field in 0..4 {
+            for row in nodes {
+                put32(&mut node_data, row[field]);
+            }
+            pad8(&mut node_data);
+        }
+        node_data.resize(node_data.len() + nodes.len(), 0);
+        pad8(&mut node_data);
+        let mut edge_data = Vec::new();
+        for field in 0..4 {
+            for row in edges {
+                put32(&mut edge_data, row[field]);
+            }
+            pad8(&mut edge_data);
+        }
+        for _ in edges {
+            put32(&mut edge_data, 1);
+        }
+        pad8(&mut edge_data);
+        // Every edge has its weight (1): all validity bits set, none past the count.
+        for k in 0..edges.len().div_ceil(8) {
+            let bits = (edges.len() - k * 8).min(8);
+            edge_data.push((((1u16 << bits) - 1) & 0xFF) as u8);
+        }
+        pad8(&mut edge_data);
+        let mut sections = vec![
+            SectionOut {
+                tag: META,
+                sflags: REQUIRED,
+                count: 1,
+                data: meta,
+            },
+            SectionOut {
+                tag: STRS,
+                sflags: REQUIRED,
+                count: strings.len() as u64,
+                data: table,
+            },
+            SectionOut {
+                tag: NODE,
+                sflags: REQUIRED,
+                count: nodes.len() as u64,
+                data: node_data,
+            },
+            SectionOut {
+                tag: EDGE,
+                sflags: REQUIRED,
+                count: edges.len() as u64,
+                data: edge_data,
+            },
+        ];
+        if let Some(text) = memb {
+            sections.push(blob(MEMB, 0, text.as_bytes().to_vec()));
+        }
+        assemble(KIND_GRAPH, &sections).unwrap()
+    }
+
+    /// Index 0 is "a", 1 is "b", 2 is "a" again: a node id and an end of an edge that name one text under two indexes.
+    #[test]
+    fn one_text_under_two_indexes_is_one_id() {
+        let strings = ["a", "b", "a", "k"];
+        let n = |id: u32, parent: u32| [id, 3, 3, parent];
+        // Node 0 is "a" by index 2, node 1 is "b" with the parent "a" by index 0; the edge has the source "a" by index 0.
+        let file = hand_file(&strings, &[n(2, NONE), n(1, 0)], &[[3, 3, 0, 1]], None);
+        for bytes in [file.clone(), add_lookup(&file, &limits(true)).unwrap()] {
+            let v = GraphView::open(&bytes, &limits(true)).unwrap();
+            assert_eq!(v.node_by_id("a"), Some(0));
+            assert_eq!(v.repeated_node_id(), None);
+            assert_eq!(GraphRead::ends(&v, 0), (0, Some(1)));
+            assert_eq!(GraphRead::parent_of(&v, 1), Some(0));
+            assert_eq!(v.validate(), Ok(()));
+        }
+        // Two nodes with that text, under the two indexes: the second repeats, the first is found.
+        let file = hand_file(&strings, &[n(0, NONE), n(2, NONE)], &[], None);
+        for bytes in [file.clone(), add_lookup(&file, &limits(true)).unwrap()] {
+            let v = GraphView::open(&bytes, &limits(true)).unwrap();
+            assert_eq!(v.node_by_id("a"), Some(0));
+            assert_eq!(v.repeated_node_id(), Some(1));
+            assert_eq!(v.validate(), Err("Empty or duplicate node ID".into()));
+        }
+    }
+
+    /// Many rows that name one long text (under one index, or under many) are refused or answered in bounded time: no step
+    /// compares the bytes of that text once for each row.
+    #[test]
+    fn rows_that_share_one_long_text_cost_nothing_each() {
+        let long = "x".repeat(2 << 20);
+        let rows = 40_000u32;
+        let started = std::time::Instant::now();
+        // The same index in every node id.
+        let strings = [long.as_str(), "k"];
+        let same: Vec<[u32; 4]> = (0..rows).map(|_| [0, 1, 1, NONE]).collect();
+        // The text under four indexes, in turn.
+        let strings4 = [
+            long.as_str(),
+            long.as_str(),
+            long.as_str(),
+            long.as_str(),
+            "k",
+        ];
+        let turns: Vec<[u32; 4]> = (0..rows).map(|i| [i % 4, 4, 4, NONE]).collect();
+        for (strings, nodes) in [(&strings[..], &same), (&strings4[..], &turns)] {
+            let file = hand_file(strings, nodes, &[], None);
+            for bytes in [file.clone(), add_lookup(&file, &limits(true)).unwrap()] {
+                let v = GraphView::open(&bytes, &limits(true)).unwrap();
+                assert_eq!(v.repeated_node_id(), Some(1));
+                assert_eq!(v.validate(), Err("Empty or duplicate node ID".into()));
+            }
+        }
+        // Edges that name the long id of a node by a copy of it, and a parent that is no node, many times each: answered.
+        let mut names: Vec<String> =
+            vec![long.clone(), long.clone(), "k".into(), format!("{long}!")];
+        names.extend((0..rows).map(|i| format!("e{i:06}")));
+        let strings: Vec<&str> = names.iter().map(String::as_str).collect();
+        let edges: Vec<[u32; 4]> = (0..rows).map(|i| [4 + i, 2, 1, 0]).collect();
+        let nodes = [[0, 2, 2, NONE], [2, 2, 2, NONE]];
+        let file = hand_file(&strings, &nodes, &edges, None);
+        for bytes in [file.clone(), add_lookup(&file, &limits(true)).unwrap()] {
+            let v = GraphView::open(&bytes, &limits(true)).unwrap();
+            assert_eq!(v.validate(), Ok(()));
+            assert_eq!(GraphRead::ends(&v, 7), (0, Some(0)));
+        }
+        let lost: Vec<[u32; 4]> = (0..rows).map(|i| [4 + i, 2, 3, 0]).collect();
+        let file = hand_file(&strings, &nodes, &lost, None);
+        let v = GraphView::open(&file, &limits(true)).unwrap();
+        assert!(v
+            .validate()
+            .unwrap_err()
+            .starts_with("Missing source: e000000"));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_file_with_memb_content_has_its_ports_checked() {
+        let strings = ["a", "b", "k", "e"];
+        let nodes = [[0, 2, 2, NONE], [1, 2, 2, NONE]];
+        let edges = [[3, 2, 0, 1]];
+        let ports = r#"{"nodes":[],"edges":[],"ports":[{"id":"p","nodeId":"a","side":"left","offset":0.5}]}"#;
+        let file = hand_file(&strings, &nodes, &edges, Some(ports));
+        assert_eq!(
+            GraphView::open(&file, &limits(true)).unwrap().validate(),
+            Ok(())
+        );
+        let bad = ports.replace(r#""nodeId":"a""#, r#""nodeId":"zz""#);
+        let file = hand_file(&strings, &nodes, &edges, Some(&bad));
+        assert_eq!(
+            GraphView::open(&file, &limits(true)).unwrap().validate(),
+            Err("Invalid port: p".into())
+        );
+        // As `decode_graph` reads `MEMB`: not JSON, and nodes in it, are refused by the section.
+        for (memb, why) in [
+            ("not json", "JSON value"),
+            (
+                r#"{"nodes":[{"id":"x","kind":"k","label":""}],"edges":[]}"#,
+                "MEMB carries nodes or edges",
+            ),
+        ] {
+            let file = hand_file(&strings, &nodes, &edges, Some(memb));
+            let got = GraphView::open(&file, &limits(true)).err().unwrap();
+            assert_eq!(Some(got.clone()), decode_graph(&file, &limits(true)).err());
+            assert!(got.reason.starts_with(why), "{got}");
+            assert_eq!(got.section.as_deref(), Some("MEMB"));
+        }
+    }
+
+    /// Strings and numbers the file got wrong, with the checksums off: refused as `decode_graph` refuses them, never a panic.
+    #[test]
+    fn an_index_out_of_range_is_refused_as_decode_graph_refuses_it() {
+        let strings = ["a", "k"];
+        for (nodes, edges) in [
+            (vec![[7, 1, 1, NONE]], vec![]),
+            (vec![[0, 7, 1, NONE]], vec![]),
+            (vec![[0, 1, 7, NONE]], vec![]),
+            (vec![[0, 1, 1, 7]], vec![]),
+            (vec![[0, 1, 1, NONE]], vec![[7, 1, 0, 0]]),
+            (vec![[0, 1, 1, NONE]], vec![[0, 1, 7, 0]]),
+            (vec![[0, 1, 1, NONE]], vec![[0, 1, 0, 7]]),
+        ] {
+            let file = hand_file(&strings, &nodes, &edges, None);
+            for check in [true, false] {
+                let got = GraphView::open(&file, &limits(check)).err().unwrap();
+                assert_eq!(got.kind, ErrorKind::BadBinary);
+                assert!(got.reason.contains("out of range"), "{got}");
+                assert_eq!(Some(got), decode_graph(&file, &limits(check)).err());
+            }
+        }
+    }
+
+    /// `add_lookup` changes nothing but the section: every other section is the same bytes, the section count is one more, the
+    /// result opens with the checksums on, and a damaged file is never signed again.
+    #[test]
+    fn add_lookup_keeps_every_other_section_and_never_signs_a_damaged_file() {
+        let plain = crate::binary::encode_graph(&graph()).unwrap();
+        let with = add_lookup(&plain, &limits(false)).unwrap();
+        let (a, b) = (
+            open(&plain, &limits(true), KIND_GRAPH).unwrap(),
+            open(&with, &limits(true), KIND_GRAPH).unwrap(),
+        );
+        assert_eq!(b.len(), a.len() + 1);
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(
+                (x.tag, x.sflags, x.count, x.data),
+                (y.tag, y.sflags, y.count, y.data)
+            );
+        }
+        assert_eq!(b.last().map(|s| s.tag), Some(LKUP));
+        assert!(GraphView::open(&with, &limits(true)).unwrap().has_lookup());
+        // A label's byte changed behind the checksums: the view opens without them, `add_lookup` refuses.
+        let mut bad = plain.clone();
+        let at = bad.windows(4).position(|w| w == b"main").unwrap();
+        bad[at] = b'n';
+        assert!(GraphView::open(&bad, &limits(true)).is_err());
+        assert!(GraphView::open(&bad, &limits(false)).is_ok());
+        assert!(add_lookup(&bad, &limits(false)).is_err());
+        assert!(add_lookup(&bad, &limits(true)).is_err());
     }
 }

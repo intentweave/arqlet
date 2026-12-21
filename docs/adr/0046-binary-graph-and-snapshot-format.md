@@ -1089,9 +1089,21 @@ What is built, and where it differs from the sketch above:
   against the lengths before anything is sized from them, every string index, every shape number, the validity bits, `LKUP`), and
   refuses with the `BinaryError` that `decode_graph` gives for the same file. After that a string, a node or an edge by number is a few
   reads and allocates nothing, and an id is found by binary search over `LKUP`. **Without `LKUP`** the view sorts the two number lists
-  once, on the first id lookup (4 bytes an entity, one sort), and answers as it would with the section; so a file with and a
-  file without it give the same answers, and the first lookup alone differs in cost. `MEMB` (constraints, ports, buses, memberships) is
-  checked as a section but not read: a view serves nodes and edges. It implements `GraphRead` (`indexed()` is true: the query layer
+  once, on the first id lookup, and answers as it would with the section; so a file with and a file without it give the same
+  answers, and the first lookup alone differs in cost. The sort ranks the distinct texts of the ids once and sorts the rows by two
+  integers (8 bytes an entity and 8 bytes a string while it runs, then 4 bytes an entity kept), so that rows that name one long text
+  cost no byte comparison each; the check of `LKUP` remembers which table indexes held one text for the same reason. `MEMB` is read
+  as `decode_graph` reads it (it must be JSON and carry no nodes or edges, else `badBinary` with the section `MEMB`), and its
+  ports, edge ports and memberships are checked by `validate`; a view serves nodes and edges.
+- **The view refuses what `import` refuses.** `GraphView::validate` runs after `open` and checks the graph over the columns in the
+  order and with the words of `arqlet_model::validate`: more than `MAX_IDS` nodes or edges, an empty node id, a triangle as a parent,
+  a repeated node id, a parent that is no node, a cycle of parents, the memberships, then each edge in turn (a repeated id, a weight
+  of 0, a source or target that is no node), then the ports, their forwards and the edge ports of `MEMB`. A query over a file
+  answers if and only if `import` of the file would, and a refusal is `import`'s answer (`{"ok": false, "error": <message>}`;
+  test `a_query_refuses_what_import_refuses_in_the_same_words` in `crates/runtime/tests/graph_view_query.rs`, with and without `LKUP`, 17 cases). The check is linear and
+  allocates 9 bytes a node while it runs (one more when a triangle is in the file); a text is never compared with the bytes of
+  another more than once. No case differs from `import`'s words. `add_lookup` does not validate (any file the writer makes gets
+  its index) but always verifies the checksums of the file it reads, so it never signs a damaged file again. It implements `GraphRead` (`indexed()` is true: the query layer
   builds its index from the columns, and a node or an edge is decoded one at a time when something asks for it). `ends` and
   `parent_of` use a map from the table's string index to the first node with that text (4 bytes a string, built on first use; used
   only when no text of the node ids is written under two indexes, and a string it does not hold is searched by its bytes), which
@@ -1101,9 +1113,13 @@ What is built, and where it differs from the sketch above:
   answer of `query` on the graph the file holds, built without that graph (no import, no session). `maxFileBytes` and `verifyCrc` are
   the file limits of `import`; a refused file is refused as `import` refuses it (`badBinary`, `unsupportedFormat`, `tooLarge`); a
   missing buffer is `badBinary`; `snapshot` or `graph` beside `bytes` is `badRequest`. A file has no content and no view, so `content`,
-  `loaded` and `view: true` are refused by name (use a snapshot). The JSON and the existing binary paths are unchanged; on a 32-bit
-  build the byte cap's claim check of `import` is not applied here (the view allocates only the query's own index, 19 MiB at 200,000
-  nodes against 115 MiB for decoding first).
+  `loaded` and `view: true` are refused by name (use a snapshot). The JSON and the existing binary paths are unchanged. A 32-bit
+  build (WASM) applies the claim check of `import` (`tooLarge`, cap 2 GiB), scaled to what a view allocates: 40 bytes an entity
+  (the sort's 8 and the query index's 32, as the byte cap counts an index entry) and 8 bytes a string of the table, not the 112 and 96
+  bytes of a decoded node and edge (the view allocates only the query's own index, 19 MiB at 200,000 nodes against 115 MiB for
+  decoding first); the rule is `claimed_view` and `view_cap_refusal` in `crates/runtime/src/binary.rs`, tested there with a
+  small cap, because the platform's cap applies on 32-bit builds only. `lookup: false` on `export` is accepted everywhere as "no
+  index"; `lookup: true` needs `graph`.
 - **Measurement:** `benchmarks/results/graph-view-600-20261221.md`: at 200,000 nodes and 400,000 edges the in-place query has a peak
   of 19 to 22 MiB (the query layer's index), against 115 MiB after `decode_graph` and 134 MiB for the session's import; the time to the
   first answer was lower in place than after decoding in the last run, which ran at a load average of 87 to 92, so no factor is

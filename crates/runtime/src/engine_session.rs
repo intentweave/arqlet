@@ -7939,6 +7939,7 @@ impl EngineSession {
         }
         match v.get("lookup") {
             None => {}
+            Some(Value::Bool(false)) => {}
             Some(Value::Bool(_)) if graph_file => {}
             Some(Value::Bool(_)) => {
                 return Err(
