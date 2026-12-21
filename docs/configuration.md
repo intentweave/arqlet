@@ -331,6 +331,24 @@ the same text: that text labels the bundle as before. Members of collapsed or le
 those routes always get the count. A count label without a place is named in `labelsOmitted` like the others. The `lens` operation
 takes the same map as `render.edgeLabels` (layered rendering; organic and pack are refused by name). Without the key nothing changes.
 
+### One label per bundle, labels switched on in place
+
+Provisional (#1040): `options.bundleLabels: true` (default `false`, omitted from serialized options) gives one label per bundle of
+parallel edges instead of one per edge. A bundle is the drawn edges that have an entry in `edgeLabels` and share source, target
+and kind: `A -> B` and `B -> A` are two bundles (the logical direction is kept), as are two kinds between the same ends; a
+self-loop pair is one. The first member (the leader of a merged route when `bundling` merged them, else the earlier edge)
+gives the text and size and its id is the label's `id`; the label's `edges` lists all members in graph order (their count is its
+length). Labels of single edges have no `edges`. A group that has a route with a count label (`aggregate:count`) is left to that
+label. `labelsOmitted` names a bundle by its leader.
+
+`configure` with `options: {keepBoxes: true, edgeLabels?, bundleLabels?}` switches labels on, off or changes them for the drawing
+as it is: the labels are placed in the free space, clear of boxes, routes and each other, and every box, port and route keeps its
+place and size (the layout version advances). Room is not made, so a label that fits no gap goes outside it, as far as needed; a
+later change that lays the view out again reserves room for the labels and may move boxes, as `edgeLabels` in the options of an
+import does. `keepBoxes` takes `edgeLabels` and `bundleLabels` only, and `true` only; any other key, invalid label sizes, a
+stale revision or layout version, or a view that is not whole in memory is refused with the reason. Without `keepBoxes`, `configure` with `edgeLabels`
+lays the view out again as before.
+
 ### Block diagrams: node text, anchors, declared ports
 
 Provisional (#772). Three opt-in additions for diagrams whose boxes carry parameters and whose ports matter even without an edge.

@@ -11,4 +11,9 @@ kind: string, text: string, bounds: Rect,
  * Provisional (#772): for an edge label that asked for it (`LabelSpec::anchor`), the point of the route nearest to the
  * label's box. Omitted otherwise.
  */
-anchor?: Point, };
+anchor?: Point,
+/**
+ * Provisional (#1040), for the label of a bundle (`LayoutOptions::bundle_labels`): the ids of the edges it stands for (at
+ * least two, in the order of the graph); its `id` is the first of them. Omitted for every other label.
+ */
+edges?: Array<string>, };

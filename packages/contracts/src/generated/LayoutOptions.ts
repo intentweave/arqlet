@@ -39,7 +39,14 @@ export type LayoutOptions = {
  * Identity of the config set that produced these options (`<presetId>@<version>`). Absent for custom
  * options. Every option change that does not come from a config set clears it (see runtime).
  */
-configId?: string | null, appearance: AppearanceConfig, edgeLabels: { [key in string]: LabelSpec }, portLabels: { [key in string]: LabelSpec },
+configId?: string | null, appearance: AppearanceConfig, edgeLabels: { [key in string]: LabelSpec },
+/**
+ * Provisional (#1040): one label per bundle of parallel edges instead of one per edge. A bundle is the edges that have an entry
+ * in `edge_labels`, are drawn, and share source, target and kind (`A -> B` and `B -> A` are two bundles: the logical direction
+ * is kept). The first of them (the leader of a merged route, else the earlier edge) gives text and size; the label's
+ * `PlacedLabel::edges` names every member. Off by default (omitted), so every drawing is unchanged.
+ */
+bundleLabels: boolean, portLabels: { [key in string]: LabelSpec },
 /**
  * Ordering strategies to evaluate, by mode number 1..=4 (see layout::CANDIDATES).
  */
