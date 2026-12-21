@@ -28,10 +28,20 @@ export interface EdgeStyle { stroke?: string; arrow?: string; width?: number; op
 export interface StyleRule { selector: string; style: NodeStyle & EdgeStyle }
 /** A style sheet: tokens over the default theme, rules, and the colours of `auto`. All parts optional. */
 export interface StyleSheet { theme?: Partial<StyleTheme>; rules?: StyleRule[]; palette?: string[];
+  /** Provisional (#1065): no fills (leaves and containers), hairlines that keep one pixel at any scale (`vector-effect: non-scaling-stroke`); arrowheads stay filled. In `renderSvg` and `sceneToSvg`; the GPU layers do not read it. */ lineDrawing?: boolean;
+  /** Provisional (#1065): the opacity of dimmed elements: those outside `highlight` and, when set, `faded` nodes (the default of a highlight without it is 0.25; without it `faded` does not dim in `renderSvg`). */ dimOpacity?: number;
+  /** Provisional (#1065): the page tokens of a theme sheet (`themeSheet`): the highlight colour and gradient `renderSvg` uses, the surface `sceneToSvg` draws as background. */ page?: PageTokens;
   /** Provisional (#1000): a CSS font-family hint for every text (for example a handwriting font with the host's font after it, `"'Caveat', system-ui, sans-serif"`). Without it the host's font. No font is shipped. */ font?: string }
+/** Provisional (#1065): colours are `#rgb`, `#rrggbb` or `rgb()` in the input and `#rrggbb` in a sheet's `page`. */
+export interface GradientTokens { from: string; to: string }
+/** Provisional (#1065): what a page has: `surface`, `ink`, `accent` (a shade in a monochrome sheet), `highlight` (stroke of highlighted nodes and routes), `hair` (frame strokes, default a shade), `invalid` (default the accent), `gradient` (the highlight's, across the scene), `surfaceGradient` (the background of a file, top to bottom). */
+export interface PageTokens { surface: string; ink: string; accent: string; highlight: string; hair?: string; invalid?: string; gradient?: GradientTokens; surfaceGradient?: GradientTokens }
 /** A resolved style (from `createStyle`). */
 export interface ResolvedStyle {
   readonly resolved: true;
+  readonly lineDrawing: boolean;
+  readonly dimOpacity: number | undefined;
+  readonly page: PageTokens | undefined;
   readonly theme: StyleTheme;
   /** No rules and the default theme. */
   readonly isDefault: boolean;
@@ -75,3 +85,15 @@ export function glyphOf(look: NodeStyle | null | undefined, bounds: {x: number; 
 export function orientGlyphs(glyphs: Map<string, Glyph>, scene: {routes?: {id: string; source: string; target: string; points: {x: number; y: number}[]}[]; buses?: string[][]}): Map<string, Glyph>;
 /** The points a route is drawn with when an end is a glyph (to the dot's middle). */
 export function routeToGlyphs(points: {x: number; y: number}[], sourceGlyph: {cx: number; cy: number} | null | undefined, targetGlyph: {cx: number; cy: number} | null | undefined): {x: number; y: number}[];
+
+/** Provisional (#1065): the WCAG contrast ratio of two colours (1 to 21); text needs at least 4.5. */
+export function contrastRatio(a: string, b: string): number;
+/** Provisional (#1065): a sheet from page tokens: every theme token set (surfaces for the fills, ink for the text, shades between for the strokes), the tokens kept as `page`. Throws on a colour it cannot read. */
+export function themeSheet(page: PageTokens): StyleSheet & {page: PageTokens; theme: StyleTheme};
+/** Provisional (#1065): the monochrome light and dark pair (greys only; the highlight is the ink). Frozen. Switch on `lineDrawing` with `{...MONO_DARK, lineDrawing: true}`. */
+export const MONO_LIGHT: Readonly<StyleSheet & {page: PageTokens; theme: StyleTheme}>;
+export const MONO_DARK: Readonly<StyleSheet & {page: PageTokens; theme: StyleTheme}>;
+/** Provisional (#1065): two candidate colour sheets of our own for the owner to choose from on the built page: `tide` (dark: sea green on deep teal slate) and `clay` (light: clay red to ochre on warm paper). */
+export const CANDIDATE_SHEETS: Readonly<Record<'tide' | 'clay', Readonly<StyleSheet & {page: PageTokens; theme: StyleTheme}>>>;
+/** Provisional (#1065): a sheet from the CSS custom properties `--arqlet-surface`, `-ink`, `-accent`, `-highlight`, `-hair`, `-invalid`, `-gradient-from`/`-to`, `-surface-gradient-from`/`-to` and every theme token (`themeFromCss`, which wins) on or above `element`; what is missing comes from the monochrome sheet of `mode` (default `'dark'`). `lineDrawing` and `dimOpacity` are options, not CSS. */
+export function sheetFromCss(element: Element, options?: {mode?: 'dark' | 'light'; lineDrawing?: boolean; dimOpacity?: number}, view?: Window): StyleSheet;

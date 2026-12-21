@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {readFileSync, writeFileSync, existsSync, mkdirSync} from 'node:fs';
 import {renderSvg} from './svg.js';
 import {toReactFlow} from './react-flow.js';
+import {MONO_DARK, CANDIDATE_SHEETS} from './style.js';
 
 const here = new URL('.', import.meta.url);
 const UPDATE = process.env.UPDATE_GOLDEN === '1';
@@ -61,3 +62,17 @@ for (const name of ['state-tcp', 'bpmn-pools']) {
     assert.equal(mapped.nodes.length, scene.nodes.length);
   });
 }
+
+// Provisional (#1065): the opt-in looks are reviewed diffs too; the default goldens above stay as they are.
+test('golden: state-tcp in the monochrome dark sheet as a line drawing, with a highlight', () => {
+  const scene = JSON.parse(readFileSync(new URL('fixtures/state-tcp.scene.json', here), 'utf8'));
+  const svg = new Element('svg');
+  renderSvg(svg, scene, {document, style: {...MONO_DARK, lineDrawing: true}, highlight: ['CLOSED', 'LISTEN', 'SYN_SENT'], labels: {minSize: 6}});
+  check('state-tcp.mono-dark-lines.svg', normalize(markup(svg)));
+});
+test('golden: state-tcp in a candidate colour sheet, highlight with the sheet\'s gradient', () => {
+  const scene = JSON.parse(readFileSync(new URL('fixtures/state-tcp.scene.json', here), 'utf8'));
+  const svg = new Element('svg');
+  renderSvg(svg, scene, {document, style: CANDIDATE_SHEETS.tide, highlight: ['CLOSED', 'LISTEN', 'SYN_SENT']});
+  check('state-tcp.tide-highlight.svg', normalize(markup(svg)));
+});
