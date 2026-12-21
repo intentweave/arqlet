@@ -850,6 +850,8 @@ mod tests {
             hub_refs: Vec::new(),
             open_ends: Vec::new(),
             stubs: Vec::new(),
+            previews: Vec::new(),
+            previews_omitted: 0,
             membership_hulls: Vec::new(),
             membership_lanes: Vec::new(),
             membership_report: Vec::new(),

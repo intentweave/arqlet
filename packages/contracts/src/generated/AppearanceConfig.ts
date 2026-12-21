@@ -20,4 +20,10 @@ bridges?: boolean,
  * Provisional (#447, ADR 0032 addendum A1): which open ends the scene draws. `hidden` (the default, omitted) is the scene
  * of any graph: edges with an end the graph does not know are not drawn.
  */
-openEnds?: OpenEnds, };
+openEnds?: OpenEnds,
+/**
+ * Provisional (#968): a preview inside every collapsed container of the scene (`Scene::previews`): the container's contents as
+ * `peek` lays them out, fitted into its box. The number is how many direct children a preview shows (1 to 500, as `peek`'s
+ * `limit`). A drawing option only; omitted (off) by default, so every scene without it is unchanged.
+ */
+containerPreview?: number, };

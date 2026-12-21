@@ -80,6 +80,24 @@ pub fn scene_of(snapshot: &Snapshot) -> Result<Scene, String> {
 /// stubs of the scope the snapshot was read from (`partial`: a session's own, or the snapshot's when it carries one) as nodes.
 /// Without the option the scene is the one of any snapshot.
 pub fn scene_with(snapshot: &Snapshot, partial: Option<&PartialScope>) -> Result<Scene, String> {
+    let mut scene = scene_without_previews(snapshot, partial)?;
+    crate::peek::add_previews(snapshot, &mut scene)?;
+    Ok(scene)
+}
+
+/// The scene as `scene_with` builds it, without the previews of `appearance.containerPreview` (#968): for the columnar form, which
+/// does not carry them, so that they are not built for nothing.
+pub fn scene_without_previews_with(
+    snapshot: &Snapshot,
+    partial: Option<&PartialScope>,
+) -> Result<Scene, String> {
+    scene_without_previews(snapshot, partial)
+}
+
+fn scene_without_previews(
+    snapshot: &Snapshot,
+    partial: Option<&PartialScope>,
+) -> Result<Scene, String> {
     let level = snapshot.options.appearance.open_ends;
     if level == OpenEnds::Hidden {
         return base_scene(snapshot);

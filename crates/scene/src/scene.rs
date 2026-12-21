@@ -61,6 +61,14 @@ pub struct Scene {
     /// exist in the store and are not loaded (greyed; a host loads them with `expandScope` at their id). Sorted; omitted when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stubs: Vec<String>,
+    /// Provisional (#968, `appearance.containerPreview`): for a collapsed container, its contents as `peek` lays them out, fitted
+    /// into the container's box (every point inside `bounds`). Built from the view the scene is of, so it has the scene's revision.
+    /// Omitted without the option or when no container is collapsed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previews: Vec<ScenePreview>,
+    /// Provisional (#968): how many collapsed containers got no preview (over the bound of previews per scene, or a box too small).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub previews_omitted: usize,
     /// Provisional (ADR 0022, the soft criteria of `groupingPriority`): a hull per membership group, to be drawn behind the
     /// nodes. In the declared order of the dimensions and of their groups. Omitted when there is none, so every drawing
     /// without the option is unchanged.
@@ -317,6 +325,47 @@ pub struct SceneNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub fields: Option<SceneFields>,
+}
+
+/// Provisional (#968): the preview of one collapsed container, in scene coordinates, scaled by `scale` into `bounds`.
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ScenePreview {
+    pub node_id: String,
+    /// The scene's revision the preview was built from.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub revision: u64,
+    /// The area of the container's box the preview is fitted into (the box inset by a margin and below its label).
+    pub bounds: Rect,
+    pub scale: f64,
+    /// As `peek`: the direct children the container has, how many the preview shows, how many it leaves out.
+    pub children: usize,
+    pub shown: usize,
+    pub omitted: usize,
+    pub nodes: Vec<ScenePreviewNode>,
+    pub routes: Vec<ScenePreviewRoute>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ScenePreviewNode {
+    pub id: String,
+    pub label: String,
+    pub bounds: Rect,
+    pub container: bool,
+    pub collapsed: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ScenePreviewRoute {
+    pub id: String,
+    pub source: String,
+    pub target: String,
+    pub points: Vec<Point>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -876,6 +925,8 @@ fn build_scene_with(snapshot: &Snapshot, arcs: bool) -> Result<Scene, String> {
         hub_refs,
         open_ends: Vec::new(),
         stubs: Vec::new(),
+        previews: Vec::new(),
+        previews_omitted: 0,
         membership_hulls,
         membership_report,
         membership_marks,
