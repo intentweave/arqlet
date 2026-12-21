@@ -12218,6 +12218,11 @@ fn draw_buses_timed(snapshot: &mut Snapshot, routes: &mut [Route]) {
         &buses,
         routing_margin(&snapshot.options),
         &trunks,
+        snapshot
+            .options
+            .trunks
+            .merges()
+            .then_some(snapshot.options.track_spacing),
     );
     // The fans of the `bus` style (the buses after the explicit ones) are asked for by area, not one by one: their
     // findings become one summary line. Ids may hold colons (node ids do), so findings are matched by the fans' ids.

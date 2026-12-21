@@ -6,5 +6,12 @@
  * port as a net: the edges of one source that name the same explicit source port, and the edges of a source that name none
  * (the node's one implicit output), each group from two edges up. Edges in an explicit bus, self-loops and edges without a
  * target stay out. Omitted when `off`.
+ *
+ * Provisional (#1018, partial edge bundling): `targetPort` draws the edges that enter one target port the same way, from the
+ * target outward (the edges that enter a target that name the same explicit target port, and those that name none), and
+ * `ports` does both ends. With these two the edges of a net also share their line after the trunk, for as long as their
+ * routes run side by side: an edge rides the lane of a neighbour that runs on past its own turn (`bus::draw_buses`, a
+ * shared stretch over several ranks), where that adds no crossing, bend or node hit and no line shared with an edge outside
+ * the net. `sourcePort` is as before.
  */
-export type Trunks = "off" | "sourcePort";
+export type Trunks = "off" | "sourcePort" | "targetPort" | "ports";

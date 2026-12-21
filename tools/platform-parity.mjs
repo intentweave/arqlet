@@ -256,6 +256,14 @@ for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100
   const netted = JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString()).snapshot;
   requests.push([`scene of ${name}, nets`, {op: 'scene', snapshot: netted}]);
 }
+// Partial edge bundling (#1018, `trunks: "ports"`): nets at the source and the target port, the edges of a net sharing their line
+// past the trunk while their routes run side by side; the drawing and the scene's nets (with fan-in nets) must be the same.
+for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100], ['workflow-dag', 'benchmarks/datasets/workflow-dag.json', 100], ['network-vlan', 'benchmarks/datasets/network-vlan.json', 100]]) {
+  const request = {op: 'import', graph: graph(file), limit, options: {trunks: 'ports'}};
+  requests.push([`import ${name}, port bundles`, request]);
+  const bundled = JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push([`scene of ${name}, port bundles`, {op: 'scene', snapshot: bundled}]);
+}
 // Node shapes (#771): triangles of every apex, a polygon and a circle with ports on their outlines (explicit and automatic),
 // and the routes that end there, drawn and read as a scene, must be the same natively and in WASM (the outlines use portable math).
 for (const [apex, direction, routing] of [['right', 'lr', 'orthogonal'], ['up', 'tb', 'orthogonal'], ['left', 'tb', 'straight'], ['down', 'lr', 'straight']]) {

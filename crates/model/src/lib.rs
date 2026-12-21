@@ -217,6 +217,13 @@ impl RowPortOrder {
 /// port as a net: the edges of one source that name the same explicit source port, and the edges of a source that name none
 /// (the node's one implicit output), each group from two edges up. Edges in an explicit bus, self-loops and edges without a
 /// target stay out. Omitted when `off`.
+///
+/// Provisional (#1018, partial edge bundling): `targetPort` draws the edges that enter one target port the same way, from the
+/// target outward (the edges that enter a target that name the same explicit target port, and those that name none), and
+/// `ports` does both ends. With these two the edges of a net also share their line after the trunk, for as long as their
+/// routes run side by side: an edge rides the lane of a neighbour that runs on past its own turn (`bus::draw_buses`, a
+/// shared stretch over several ranks), where that adds no crossing, bend or node hit and no line shared with an edge outside
+/// the net. `sourcePort` is as before.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -224,11 +231,28 @@ pub enum Trunks {
     #[default]
     Off,
     SourcePort,
+    TargetPort,
+    Ports,
 }
 
 impl Trunks {
     pub fn is_default(&self) -> bool {
         *self == Trunks::Off
+    }
+
+    /// Whether the edges of one source port form nets (`sourcePort`, `ports`).
+    pub fn at_source(&self) -> bool {
+        matches!(self, Trunks::SourcePort | Trunks::Ports)
+    }
+
+    /// Whether the edges of one target port form nets (`targetPort`, `ports`).
+    pub fn at_target(&self) -> bool {
+        matches!(self, Trunks::TargetPort | Trunks::Ports)
+    }
+
+    /// Whether the edges of a net share their line beyond the trunk while their routes run side by side (#1018).
+    pub fn merges(&self) -> bool {
+        self.at_target()
     }
 }
 
@@ -2637,7 +2661,7 @@ impl Graph {
     pub fn effective_buses_with(&self, trunks: Trunks) -> std::borrow::Cow<'_, [Bus]> {
         let picks_bus =
             |c: &Option<RoutingConstraint>| c.as_ref().is_some_and(|c| c.picks(RoutingStyle::Bus));
-        let nets = trunks == Trunks::SourcePort;
+        let nets = trunks != Trunks::Off;
         if !nets
             && !picks_bus(&self.default_routing)
             && !self
@@ -2654,7 +2678,7 @@ impl Graph {
             .collect();
         let mut areas: BTreeMap<Option<String>, (bool, bool)> = BTreeMap::new();
         let mut candidates: Vec<(&str, &str, &str)> = Vec::new();
-        let mut net_candidates: Vec<(&str, &str)> = Vec::new();
+        let mut net_candidates: Vec<(&str, &str, &str)> = Vec::new();
         for edge in &self.edges {
             let Some(target) = edge.target.as_deref() else {
                 continue;
@@ -2674,37 +2698,74 @@ impl Graph {
             if bus {
                 candidates.push((edge.id.as_str(), edge.source.as_str(), target));
             } else if net {
-                net_candidates.push((edge.id.as_str(), edge.source.as_str()));
+                net_candidates.push((edge.id.as_str(), edge.source.as_str(), target));
             }
         }
         let mut out = self.buses.clone();
         let mut taken: BTreeSet<&str> = BTreeSet::new();
         if !net_candidates.is_empty() {
-            let source_port: BTreeMap<&str, &str> = self
-                .edge_ports
-                .iter()
-                .filter_map(|p| Some((p.edge_id.as_str(), p.source_port.as_deref()?)))
-                .collect();
-            let mut by_port: BTreeMap<(&str, Option<&str>), Vec<&str>> = BTreeMap::new();
-            for &(id, source) in &net_candidates {
-                by_port
-                    .entry((source, source_port.get(id).copied()))
-                    .or_default()
-                    .push(id);
-            }
-            for ((source, port), edges) in by_port {
-                if edges.len() < 2 {
+            let end_port = |source: bool| -> BTreeMap<&str, &str> {
+                self.edge_ports
+                    .iter()
+                    .filter_map(|p| {
+                        let port = if source {
+                            &p.source_port
+                        } else {
+                            &p.target_port
+                        };
+                        Some((p.edge_id.as_str(), port.as_deref()?))
+                    })
+                    .collect()
+            };
+            // The nets of the target ports (#1018) come after those of the source ports; an edge may be in one of each.
+            for at_source in [true, false] {
+                if !(if at_source {
+                    trunks.at_source()
+                } else {
+                    trunks.at_target()
+                }) {
                     continue;
                 }
-                taken.extend(edges.iter().copied());
-                out.push(Bus {
-                    id: match port {
-                        Some(port) => format!("net:{source}:{port}"),
-                        None => format!("net:{source}"),
-                    },
-                    edges: edges.into_iter().map(str::to_string).collect(),
-                    ..Bus::default()
-                });
+                let port_of = end_port(at_source);
+                let mut by_port: BTreeMap<(&str, Option<&str>), Vec<&str>> = BTreeMap::new();
+                let source_of: BTreeMap<&str, &str> =
+                    net_candidates.iter().map(|&(id, s, _)| (id, s)).collect();
+                let source_port = end_port(true);
+                for &(id, source, target) in &net_candidates {
+                    by_port
+                        .entry((
+                            if at_source { source } else { target },
+                            port_of.get(id).copied(),
+                        ))
+                        .or_default()
+                        .push(id);
+                }
+                for ((end, port), edges) in by_port {
+                    if edges.len() < 2 {
+                        continue;
+                    }
+                    // Parallel edges are one net already at their source: not a second one at their target.
+                    if !at_source
+                        && trunks.at_source()
+                        && edges.iter().all(|e| {
+                            source_of[e] == source_of[edges[0]]
+                                && source_port.get(e) == source_port.get(edges[0])
+                        })
+                    {
+                        continue;
+                    }
+                    taken.extend(edges.iter().copied());
+                    out.push(Bus {
+                        id: match (at_source, port) {
+                            (true, Some(port)) => format!("net:{end}:{port}"),
+                            (true, None) => format!("net:{end}"),
+                            (false, Some(port)) => format!("netin:{end}:{port}"),
+                            (false, None) => format!("netin:{end}"),
+                        },
+                        edges: edges.into_iter().map(str::to_string).collect(),
+                        ..Bus::default()
+                    });
+                }
             }
         }
         for by_target in [false, true] {

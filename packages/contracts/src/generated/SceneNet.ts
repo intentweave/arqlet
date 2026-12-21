@@ -16,6 +16,12 @@ id: string, source: string,
  */
 port?: string,
 /**
+ * Provisional (#1018, `trunks: "targetPort"` or `"ports"`): the net is a fan into one target port. `source` then names the
+ * target node all its edges enter, `port` its explicit target port, and `trunk` and the branches run from there outward,
+ * against the edges' direction (the trunk followed by an edge's branches is its route read backward). Omitted when false.
+ */
+fanIn?: boolean,
+/**
  * The line every edge of the net shares: from the port to the first junction (a single point when the edges part
  * at the port itself).
  */
