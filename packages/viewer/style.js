@@ -97,6 +97,12 @@ export function createStyle(sheet = {}) {
     hasOwnPalette: Array.isArray(sheet?.palette),
     /** The CSS font-family hint of the sheet (provisional, #1000), or undefined: the host's font. */
     font: typeof sheet?.font === 'string' && sheet.font ? sheet.font : undefined,
+    /** Provisional (#1065): no fills, hairlines that keep one pixel at any scale (renderSvg). */
+    lineDrawing: sheet?.lineDrawing === true,
+    /** Provisional (#1065): the opacity of dimmed nodes and routes (`highlight`, `faded`); undefined: not set by the sheet. */
+    dimOpacity: typeof sheet?.dimOpacity === 'number' ? sheet.dimOpacity : undefined,
+    /** Provisional (#1065): the page tokens of a theme sheet (surface, ink, accent, highlight, gradients), or undefined. */
+    page: sheet?.page,
     /** Whether the sheet only has the default theme and no rules (renderers may take their fast paths). */
     isDefault: plain && !sheet?.font && Object.keys(theme).every(k => theme[k] === DEFAULT_THEME[k]),
     node,
@@ -285,6 +291,99 @@ export function themeFromCss(element, view = globalThis) {
     if (value) out[token] = value;
   }
   return out;
+}
+
+// Provisional (#1065, ADR 0047 section 9.8): theme sheets from a few page tokens.
+const parseHex = text => {
+  const t = String(text).trim().toLowerCase();
+  let m = /^#([0-9a-f]{3})$/.exec(t);
+  if (m) return [...m[1]].map(c => parseInt(c + c, 16));
+  m = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/.exec(t);
+  if (m) return [0, 2, 4].map(i => parseInt(m[1].slice(i, i + 2), 16));
+  m = /^rgba?\(\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})\s*(?:[,/]\s*[\d.]+%?\s*)?\)$/.exec(t);
+  if (m) return [m[1], m[2], m[3]].map(v => Math.min(255, Number(v)));
+  throw Error(`Unsupported colour: ${text} (use #rgb, #rrggbb or rgb())`);
+};
+const toHex = rgb => '#' + rgb.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+const normal = text => toHex(parseHex(text));
+// `a` moved towards `b` by `k` (0 to 1), per channel.
+const mix = (a, b, k) => { const x = parseHex(a), y = parseHex(b); return toHex(x.map((v, i) => v + (y[i] - v) * k)); };
+const luminance = text => parseHex(text).map(v => v / 255).map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((s, c, i) => s + c * [0.2126, 0.7152, 0.0722][i], 0);
+/** The WCAG contrast ratio of two colours (1 to 21); text needs at least 4.5. */
+export const contrastRatio = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+
+const PAGE_COLOURS = ['surface', 'ink', 'accent', 'highlight', 'hair', 'invalid'];
+const pair = (g, name) => {
+  if (g === undefined || g === null) return undefined;
+  if (typeof g !== 'object' || g.from === undefined || g.to === undefined) throw Error(`${name} is {from, to}`);
+  return {from: normal(g.from), to: normal(g.to)};
+};
+/**
+ * Provisional (#1065): a style sheet from the tokens a page has: `surface`, `ink`, `accent` (a shade in a monochrome sheet),
+ * `highlight` (stroke of highlighted nodes and routes), optionally `hair` (frame strokes), `invalid` (default the accent), `gradient`
+ * `{from, to}` (the highlight's, across the scene) and `surfaceGradient` `{from, to}` (the background of a file, top to bottom).
+ * Colours are `#rgb`, `#rrggbb` or `rgb()`; every token of the theme is set (surfaces for fills, ink for text, shades between for
+ * the strokes). The result is a sheet with the tokens kept as `page`; the contrast of text is the page's to keep (the tests check the
+ * built-in sheets).
+ */
+export function themeSheet(page) {
+  const surface = normal(page.surface), ink = normal(page.ink), accent = normal(page.accent), highlight = normal(page.highlight);
+  const shade = k => mix(surface, ink, k), soft = mix(ink, surface, 0.2);
+  const hair = page.hair === undefined ? shade(0.4) : normal(page.hair), invalid = page.invalid === undefined ? accent : normal(page.invalid);
+  const gradient = pair(page.gradient, 'gradient'), surfaceGradient = pair(page.surfaceGradient, 'surfaceGradient');
+  const route = shade(0.65);
+  return {
+    page: {surface, ink, accent, highlight, hair, invalid, ...(gradient ? {gradient} : {}), ...(surfaceGradient ? {surfaceGradient} : {})},
+    theme: {
+      frameFill: shade(0.05), frameStroke: hair, title: ink, leafFill: surface, leafStroke: shade(0.65), text: ink, row: soft,
+      selectedFill: shade(0.14), selectedStroke: accent, invalid,
+      route, activeRoute: highlight, arrow: route,
+      bus: shade(0.5), busText: soft, hubFill: surface, hubStroke: hair,
+      portSource: shade(0.8), portTarget: shade(0.6), crossing: accent, labelFill: surface, labelText: ink,
+      junctionFill: route, junctionStroke: surface,
+      pin: accent, control: shade(0.6), controlIcon: ink, hover: highlight, trace: accent,
+    },
+  };
+}
+const freeze = sheet => Object.freeze({...sheet, page: Object.freeze(sheet.page), theme: Object.freeze(sheet.theme)});
+/** Provisional (#1065): the monochrome pair: greys only, the accent a shade, the highlight the ink. */
+export const MONO_LIGHT = freeze(themeSheet({surface: '#fafafa', ink: '#111111', accent: '#444444', highlight: '#000000'}));
+export const MONO_DARK = freeze(themeSheet({surface: '#0a0a0a', ink: '#f2f2f2', accent: '#bbbbbb', highlight: '#ffffff'}));
+
+/**
+ * Provisional (#1065): two candidate colour sheets of our own, for the owner to choose from on the built page (ADR 0047 section 9.8:
+ * the palette is chosen there). Neither imitates a known brand's gradient. `tide`: a dark sea-green on deep teal slate; `clay`: a light
+ * warm paper with a clay red running to ochre.
+ */
+export const CANDIDATE_SHEETS = Object.freeze({
+  tide: freeze(themeSheet({surface: '#0d1b20', ink: '#e9f4f2', accent: '#5fd0b8', highlight: '#8ee6d0', invalid: '#ff9a8a',
+    gradient: {from: '#5fd0b8', to: '#6aa9e6'}, surfaceGradient: {from: '#0d1b20', to: '#12283a'}})),
+  clay: freeze(themeSheet({surface: '#f7f2e8', ink: '#1f1b16', accent: '#a24a1c', highlight: '#b4501a', invalid: '#b3261e',
+    gradient: {from: '#b4501a', to: '#b8780f'}, surfaceGradient: {from: '#f7f2e8', to: '#eadfc8'}})),
+});
+
+/**
+ * Provisional (#1065): a sheet from the CSS custom properties of `element` (or inherited): `--arqlet-surface`, `--arqlet-ink`,
+ * `--arqlet-accent`, `--arqlet-highlight`, `--arqlet-hair`, `--arqlet-invalid`, `--arqlet-gradient-from` and `-to`,
+ * `--arqlet-surface-gradient-from` and `-to`, and every theme token of `themeFromCss` (which wins over what the page tokens give).
+ * What the page leaves out comes from the monochrome sheet of `mode` (`'dark'`, the default, or `'light'`). `lineDrawing` and
+ * `dimOpacity` are options, not CSS: a set of ids or a switch cannot be expressed in a stylesheet.
+ */
+export function sheetFromCss(element, {mode = 'dark', lineDrawing, dimOpacity} = {}, view = globalThis) {
+  if (mode !== 'dark' && mode !== 'light') throw Error(`mode is 'dark' or 'light', not ${mode}`);
+  const base = mode === 'light' ? MONO_LIGHT : MONO_DARK, computed = view.getComputedStyle?.(element);
+  const read = name => computed?.getPropertyValue(`--arqlet-${name}`).trim() || undefined;
+  const set = {};
+  for (const name of PAGE_COLOURS) { const v = read(name); if (v) set[name] = v; }
+  for (const [key, name] of [['gradient', 'gradient'], ['surfaceGradient', 'surface-gradient']]) {
+    const from = read(`${name}-from`), to = read(`${name}-to`);
+    if (from && to) set[key] = {from, to};
+  }
+  const own = themeFromCss(element, view);
+  let sheet = base;
+  if (Object.keys(set).length) { const built = themeSheet({...base.page, ...set}); sheet = {page: built.page, theme: built.theme}; }
+  if (Object.keys(own).length) sheet = {...sheet, theme: {...sheet.theme, ...own}};
+  return {...sheet, ...(lineDrawing !== undefined ? {lineDrawing} : {}), ...(dimOpacity !== undefined ? {dimOpacity} : {})};
 }
 
 /** Built-in sheets for hosts and the playground. */
