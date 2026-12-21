@@ -641,18 +641,33 @@ fn no_arm_draws_a_frozen_view_with_more_bends_or_crossings_than_off() {
     let manifest: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap())
             .unwrap();
+    let limits: BTreeMap<String, u64> = manifest["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["name"].as_str().unwrap().to_string(),
+                i["viewLimit"].as_u64().unwrap(),
+            )
+        })
+        .collect();
     let skipped = ["synthetic-2k", "layerweave-code", "workflow-dag"];
+    let mut names: Vec<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .filter_map(|f| f.unwrap().file_name().into_string().ok())
+        .filter_map(|f| f.strip_suffix(".json").map(str::to_string))
+        .filter(|n| n != "manifest" && !skipped.contains(&n.as_str()))
+        .collect();
+    names.sort();
     let mut failures = Vec::new();
-    for input in manifest["inputs"].as_array().unwrap() {
-        let name = input["name"].as_str().unwrap();
-        if skipped.contains(&name) {
-            continue;
-        }
+    for name in &names {
         let graph: Value = serde_json::from_str(
             &std::fs::read_to_string(root.join(format!("{name}.json"))).unwrap(),
         )
         .unwrap();
-        let limit = input["viewLimit"].as_u64().unwrap();
+        // The limit of the manifest, else the evaluation's default (`benchmarks/eval/nets.mjs`).
+        let limit = limits.get(name).copied().unwrap_or(150);
         let off = quality(&graph, limit, None);
         for arm in ["sourcePort", "targetPort", "ports"] {
             let on = quality(&graph, limit, Some(arm));

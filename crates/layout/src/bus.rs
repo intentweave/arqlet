@@ -121,7 +121,9 @@ pub(crate) fn draw_buses(
                 if !from_source {
                     p.reverse();
                 }
-                p
+                // Without points in the middle of a straight run: the corner and lane below are read from the route's
+                // third point (#1026: a route with such a point gave a diagonal shared way).
+                tidy(p)
             })
             .collect();
         // The members that leave the node along the same axis and to the same side as most do: the trunk's.
@@ -448,7 +450,10 @@ pub(crate) fn draw_buses(
                             .map_or(routes[i].points.as_slice(), |k| k.2.as_slice())
                     })
                     .collect();
-                let bends = drawn.iter().map(|p| p.len().saturating_sub(2)).sum();
+                let bends = drawn
+                    .iter()
+                    .map(|p| tidy(p.to_vec()).len().saturating_sub(2))
+                    .sum();
                 let mut crossed = 0;
                 for p in &drawn {
                     let span = extent(p);
