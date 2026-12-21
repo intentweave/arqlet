@@ -5500,6 +5500,12 @@ pub struct AppearanceConfig {
     /// of any graph: edges with an end the graph does not know are not drawn.
     #[serde(default, skip_serializing_if = "OpenEnds::is_hidden")]
     pub open_ends: OpenEnds,
+    /// Provisional (#968): a preview inside every collapsed container of the scene (`Scene::previews`): the container's contents as
+    /// `peek` lays them out, fitted into its box. The number is how many direct children a preview shows (1 to 500, as `peek`'s
+    /// `limit`). A drawing option only; omitted (off) by default, so every scene without it is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub container_preview: Option<usize>,
 }
 
 /// Provisional (#447): the levels of `appearance.openEnds`. A drawing option only: the layout of the nodes that are loaded is never
@@ -5546,6 +5552,7 @@ impl Default for AppearanceConfig {
             declared_ports: false,
             bridges: false,
             open_ends: OpenEnds::Hidden,
+            container_preview: None,
         }
     }
 }

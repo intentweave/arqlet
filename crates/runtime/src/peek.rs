@@ -3,7 +3,7 @@
 //! order), and for every child shown how many edges cross the container's border from its subtree, so that a host can
 //! draw the look as a popover, a magnifier or a panel. Read only: the snapshot and the view are not changed, and the look
 //! is not a step for `back`.
-use arqlet_model::{Graph, LayoutOptions, LevelOfDetail, Snapshot};
+use arqlet_model::{Graph, LayoutOptions, LevelOfDetail, Rect, Snapshot};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,6 +31,34 @@ pub fn peek_on(snapshot: &Snapshot, v: &Value) -> Result<Value, String> {
             .ok_or("Peek limit must be a whole number")?
             .clamp(1, MAX_LIMIT as u64) as usize,
     };
+    let look = look_at(snapshot, id, limit)?;
+    let external: BTreeMap<&str, Value> = look
+        .external
+        .into_iter()
+        .map(|(child, (incoming, outgoing))| {
+            (child, json!({"incoming": incoming, "outgoing": outgoing}))
+        })
+        .collect();
+    Ok(json!({
+        "ok": true,
+        "nodeId": id,
+        "children": look.children,
+        "shown": look.shown,
+        "omitted": look.children - look.shown,
+        "external": external,
+        "scene": look.scene,
+    }))
+}
+
+struct Look<'a> {
+    children: usize,
+    shown: usize,
+    external: BTreeMap<&'a str, (usize, usize)>,
+    scene: arqlet_scene::Scene,
+}
+
+/// The look into container `id` showing at most `limit` direct children.
+fn look_at<'a>(snapshot: &'a Snapshot, id: &str, limit: usize) -> Result<Look<'a>, String> {
     let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
     if !source.nodes.iter().any(|n| n.id == id) {
         return Err(format!("Unknown node: {id}"));
@@ -163,25 +191,122 @@ pub fn peek_on(snapshot: &Snapshot, v: &Value) -> Result<Value, String> {
         ..LevelOfDetail::default()
     });
     options.pins = Default::default();
+    // The look's scene has no previews of its own (a collapsed container inside it stays a box).
+    options.appearance.container_preview = None;
     options
         .container_sizing
         .retain(|k, _| kept.contains(k.as_str()));
     let count = kept.len();
     let look = crate::import_graph_with(graph, count, &options)?;
     let scene = crate::filter::scene_of(&look)?;
-    let external: BTreeMap<&str, Value> = external
-        .into_iter()
-        .map(|(child, (incoming, outgoing))| {
-            (child, json!({"incoming": incoming, "outgoing": outgoing}))
-        })
+    Ok(Look {
+        children: direct.len(),
+        shown: shown.len(),
+        external,
+        scene,
+    })
+}
+
+/// How many previews one scene gets at most (each is a layout of its own); the rest are counted in `Scene::previews_omitted`.
+const MAX_PREVIEWS: usize = 64;
+/// The margin inside a collapsed box, and the strip at its top that its label takes.
+const MARGIN: f64 = 4.0;
+const HEADER: f64 = 24.0;
+
+/// Provisional (#968): adds to `scene` the preview of each collapsed container that the snapshot's source graph has children for,
+/// as `peek` lays its contents out, scaled (never above 1) and centred into the container's box inside the margin and below
+/// the label. Built from the same snapshot as the scene, so it is of the scene's revision. A box too small for a preview, or
+/// one beyond `MAX_PREVIEWS`, is counted in `previews_omitted`.
+pub fn add_previews(snapshot: &Snapshot, scene: &mut arqlet_scene::Scene) -> Result<(), String> {
+    let Some(limit) = snapshot.options.appearance.container_preview else {
+        return Ok(());
+    };
+    let limit = limit.clamp(1, MAX_LIMIT);
+    let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let containers: BTreeSet<&str> = source
+        .nodes
+        .iter()
+        .filter_map(|n| n.parent_id.as_deref())
         .collect();
-    Ok(json!({
-        "ok": true,
-        "nodeId": id,
-        "children": direct.len(),
-        "shown": shown.len(),
-        "omitted": direct.len() - shown.len(),
-        "external": external,
-        "scene": scene,
-    }))
+    let mut ids: Vec<(String, Rect)> = scene
+        .nodes
+        .iter()
+        .filter(|n| n.collapsed && containers.contains(n.node.id.as_str()))
+        .map(|n| (n.node.id.clone(), n.bounds.clone()))
+        .collect();
+    ids.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut previews = Vec::new();
+    let mut omitted = 0;
+    for (id, b) in ids {
+        let area = Rect {
+            x: b.x + MARGIN,
+            y: b.y + HEADER,
+            width: b.width - 2. * MARGIN,
+            height: b.height - HEADER - MARGIN,
+        };
+        if previews.len() >= MAX_PREVIEWS || area.width < 8. || area.height < 8. {
+            omitted += 1;
+            continue;
+        }
+        let look = look_at(snapshot, &id, limit)?;
+        let from = &look.scene.bounds;
+        let scale = (area.width / from.width)
+            .min(area.height / from.height)
+            .min(1.);
+        let ox = area.x + (area.width - from.width * scale) / 2.;
+        let oy = area.y + (area.height - from.height * scale) / 2.;
+        let at = |x: f64, y: f64| (ox + (x - from.x) * scale, oy + (y - from.y) * scale);
+        let nodes = look
+            .scene
+            .nodes
+            .iter()
+            .map(|n| {
+                let (x, y) = at(n.bounds.x, n.bounds.y);
+                arqlet_scene::ScenePreviewNode {
+                    id: n.node.id.clone(),
+                    label: n.node.label.clone(),
+                    bounds: Rect {
+                        x,
+                        y,
+                        width: n.bounds.width * scale,
+                        height: n.bounds.height * scale,
+                    },
+                    container: n.container,
+                    collapsed: n.collapsed,
+                }
+            })
+            .collect();
+        let routes = look
+            .scene
+            .routes
+            .iter()
+            .map(|r| arqlet_scene::ScenePreviewRoute {
+                id: r.id.clone(),
+                source: r.source.clone(),
+                target: r.target.clone(),
+                points: r
+                    .points
+                    .iter()
+                    .map(|p| {
+                        let (x, y) = at(p.x, p.y);
+                        arqlet_model::Point { x, y }
+                    })
+                    .collect(),
+            })
+            .collect();
+        previews.push(arqlet_scene::ScenePreview {
+            node_id: id,
+            revision: scene.revision,
+            bounds: area,
+            scale,
+            children: look.children,
+            shown: look.shown,
+            omitted: look.children - look.shown,
+            nodes,
+            routes,
+        });
+    }
+    scene.previews = previews;
+    scene.previews_omitted = omitted;
+    Ok(())
 }

@@ -349,6 +349,8 @@ mod payload_budget;
 mod payload_revision;
 #[path = "peek.rs"]
 mod peek;
+#[path = "peek_preview.rs"]
+mod peek_preview;
 #[path = "petri_shapes.rs"]
 mod petri_shapes;
 #[path = "pin_search.rs"]

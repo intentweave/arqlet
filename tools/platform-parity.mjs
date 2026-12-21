@@ -248,6 +248,17 @@ for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus l
   const sized = JSON.parse(execFileSync(native, {input: JSON.stringify(measured), maxBuffer: 1 << 30}).toString()).snapshot;
   requests.push(['scene of a box sized by text', {op: 'scene', snapshot: sized}]);
 }
+// A preview inside a collapsed container (#968, `appearance.containerPreview`): the scene of a collapsed view with the option, and a peek of it.
+{
+  const nd = (id, parentId) => ({id, kind: 'k', label: id, ...(parentId ? {parentId} : {})});
+  const small = {nodes: [nd('pkg'), nd('a', 'pkg'), nd('b', 'pkg'), nd('c', 'pkg'), nd('c1', 'c'), nd('c2', 'c'), nd('x')],
+    edges: [['ab', 'a', 'b'], ['ac2', 'a', 'c2'], ['xa', 'x', 'a']].map(([id, source, target]) => ({id, kind: 'calls', source, target}))};
+  const request = {op: 'import', graph: small, limit: 100, options: {levelOfDetail: {depth: 0}, appearance: {containerPreview: 50}}};
+  const previewed = JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push(['import collapsed, container preview', request],
+    ['scene of a collapsed container with a preview', {op: 'scene', snapshot: previewed}],
+    ['peek of a collapsed container with a preview option', {op: 'peek', snapshot: previewed, nodeId: 'pkg'}]);
+}
 // Nets (#770, `trunks`): the edges of one source port drawn as a trunk with branches; the drawing, and the scene's nets read from
 // it (trunk, branches, junctions, the branches of each edge), must be the same natively and in WASM.
 for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100], ['workflow-dag', 'benchmarks/datasets/workflow-dag.json', 100], ['network-vlan', 'benchmarks/datasets/network-vlan.json', 100]]) {
