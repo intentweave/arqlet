@@ -62,6 +62,8 @@ mod port_order;
 mod record_stream;
 #[path = "removals_on_loaded_record.rs"]
 mod removals_on_loaded_record;
+#[path = "route_loops.rs"]
+mod route_loops;
 #[path = "session_frames.rs"]
 mod session_frames;
 
