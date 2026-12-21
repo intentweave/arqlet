@@ -300,6 +300,13 @@ for (const [apex, direction, routing] of [['right', 'lr', 'orthogonal'], ['up', 
     patch: {nodes: [leaf('extra', 'm')], edges: [link('e12', 'b', 'extra')]}}]);
   requests.push(['configure layerHints refused', {op: 'configure', snapshot: laid, expectedRevision: laid.revision, expectedLayoutVersion: laid.layoutVersion, options: {layerHints: {m: 'first'}}}]);
 }
+// The root strategy switch of a layered snapshot to `octilinear` with the aspect option (#717), and a stale switch refused.
+{
+  const layered = {...componentsGraph(9, 4), defaultStrategy: 'none'};
+  const laid = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: layered, limit: 100, options: {octilinearAspect: 16 / 9}}), maxBuffer: 1 << 30}).toString()).snapshot;
+  requests.push(['strategy switch to octilinear, aspect option', {op: 'strategy', snapshot: laid, expectedRevision: laid.revision, expectedLayoutVersion: laid.layoutVersion, strategy: 'octilinear'}]);
+  requests.push(['strategy switch stale refused', {op: 'strategy', snapshot: laid, expectedRevision: laid.revision + 1, expectedLayoutVersion: laid.layoutVersion, strategy: 'octilinear'}]);
+}
 // The operation `query` (ADR 0021, M5b) on a snapshot and its content, without a session: the rows must be the same
 // natively and in WASM. (Without the cargo feature both engines answer the same refusal, which also compares equal.)
 const imported = JSON.parse(execFileSync(native, {
