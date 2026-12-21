@@ -1931,10 +1931,12 @@ impl EngineSession {
     }
 
     /// Provisional (#353): whether `input` is a request `run_shared` may answer (a short `query`, `neighbourhood`, `details` or
-    /// `find`, without `timings`). A host that holds the session shared tries this first.
+    /// `find`, without `timings` or `reportPath`, #1035: the path is the session's own to report). A host that holds the session shared
+    /// tries this first.
     pub fn is_shared_read(input: &str) -> bool {
         input.len() <= 1 << 16
             && !crate::asks_for_timings(input)
+            && crate::protocol::peek_field(input, "reportPath").is_none()
             && matches!(
                 crate::protocol::peek_field(input, "op")
                     .as_ref()

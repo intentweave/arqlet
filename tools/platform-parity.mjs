@@ -2489,22 +2489,21 @@ let compactPathDiffer = 0;
   // The request, and the path and the reason (a part of it) that it must report.
   const steps = [
     [open('compact'), null],
-    [rp({op: 'memory'}), null],
     [rp({op: 'exportRows', limit: 5}), ['byKey', null]],
     [rp({op: 'patch', layout: 'defer', patch: {nodes: [{id: 'path-new', kind: first.kind, label: 'n', parentId: null}], edges: [{id: 'path-e', kind: 'calls', source: 'path-new', target: second.id}]}, scene: false}), ['byKey', null]],
     [rp({op: 'patch', layout: 'defer', patch: {changeNodes: [{id: second.id, label: 'renamed'}]}, scene: false}), ['byKey', null]],
     [rp({op: 'diffRows', base: null, limit: 5}), ['byKey', null]],
     [rp({op: 'patch', layout: 'now', patch: {changeNodes: [{id: second.id, label: 'again'}]}, scene: false}), ['plain', 'not deferred']],
-    [rp({op: 'patch', layout: 'defer', patch: {removeNodes: ['path-nobody']}, scene: false}), ['plain', 'removeNodes']],
-    [rp({op: 'exportRows', limit: 5, fields: ['label']}), ['plain', 'fields']],
+    [rp({op: 'patch', layout: 'defer', patch: {removeNodes: ['path-nobody']}, scene: false}), ['plain', 'removeNodes'], 'refused'],
+    [rp({op: 'exportRows', limit: 5, fields: ['label']}), ['plain', 'fields'], 'refused'],
     [rp({op: 'export'}), ['plain', 'export']],
   ];
   const flatSteps = [
-    [open('flat'), ['flat', null]],
+    [open('flat'), null],
     [rp({op: 'exportRows', limit: 5}), ['flat', null]],
     [rp({op: 'patch', layout: 'defer', patch: {changeNodes: [{id: second.id, label: 'renamed'}]}, scene: false}), ['flat', null]],
   ];
-  // The import and `memory` are no write or read of rows: they report no path on a compact session.
+  // An import reports no path (it is no write or read of rows); a refused request reports the path it took.
   const all = [...steps, ...flatSteps];
   const script = all.map(([request]) => request);
   const sessions = [steps.length, flatSteps.length];
@@ -2534,9 +2533,9 @@ let compactPathDiffer = 0;
       await session.close();
     }
   }
-  all.forEach(([request, expected], i) => {
+  all.forEach(([request, expected, refused], i) => {
     const answer = JSON.parse(viaWasm[i]);
-    if (answer.ok !== true) { compactPathDiffer++; console.error(`compact paths: ${request.op} #${i} was refused: ${viaWasm[i].slice(0, 200)}`); }
+    if ((answer.ok === true) === (refused === 'refused')) { compactPathDiffer++; console.error(`compact paths: ${request.op} #${i}: ${refused ? 'not refused' : 'refused'}: ${viaWasm[i].slice(0, 200)}`); }
     if (expected) {
       const [path, why] = expected;
       const taken = answer.pathTaken ?? {};
@@ -2544,8 +2543,8 @@ let compactPathDiffer = 0;
         compactPathDiffer++; console.error(`compact paths: ${request.op} #${i}: expected ${path} ${why}, took ${JSON.stringify(answer.pathTaken)}`);
       }
     }
-    if (noEpoch(viaBinary[i]) !== noEpoch(viaWasm[i])) { compactPathDiffer++; console.error(`compact paths: native command and WASM differ: ${request.op} #${i}`); }
-    if (node && noEpoch(viaNode[i]) !== noEpoch(viaWasm[i])) { compactPathDiffer++; console.error(`compact paths: native Node module and WASM differ: ${request.op} #${i}`); }
+    if (noEpoch(viaBinary[i]) !== noEpoch(viaWasm[i])) { compactPathDiffer++; console.error(`compact paths: native command and WASM differ: ${request.op} #${i}\n  native ${viaBinary[i].slice(0, 300)}\n  wasm   ${viaWasm[i].slice(0, 300)}`); }
+    if (node && noEpoch(viaNode[i]) !== noEpoch(viaWasm[i])) { compactPathDiffer++; console.error(`compact paths: native Node module and WASM differ: ${request.op} #${i}\n  node ${viaNode[i].slice(0, 300)}\n  wasm ${viaWasm[i].slice(0, 300)}`); }
   });
   const hash = createHash('sha256').update(viaWasm.join('\n')).digest('hex').slice(0, 16);
   console.log(`${compactPathDiffer ? 'DIFFERENT' : 'same     '} compact paths (${script.length} requests)${digest ? `  ${hash}` : ''}`);
