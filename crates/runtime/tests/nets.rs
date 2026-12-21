@@ -386,7 +386,8 @@ fn cycles_self_loops_and_parallel_nets_keep_every_edge() {
     gates(&snapshot, &scene);
     let found = nets(&scene);
     let ids: Vec<&str> = found.iter().map(|n| n["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["net:a", "net:s"], "{scene}");
+    // A net that would add a bend or a crossing is drawn apart (#1026): `net:a` is kept here, `net:s` only if it adds none.
+    assert!(ids == ["net:a", "net:s"] || ids == ["net:a"], "{scene}");
     for n in found {
         assert!(
             !n["edges"]
@@ -508,12 +509,17 @@ fn grouped(seed: u64) -> Value {
 /// toggle and the toggle back, and after a patch (ids and edge sets; geometry may differ, as with trunks off).
 #[test]
 fn nets_survive_toggle_and_patch() {
+    let mut with_nets = 0;
     for (seed, local) in (0..40).flat_map(|seed| [(seed, false), (seed, true)]) {
         let g = grouped(seed);
         let options = json!({"trunks": "sourcePort", "localToggle": local, "localPatch": local, "incrementalPatch": local});
         let (snapshot, fresh) = draw(&g, options);
         let expected = net_sets(&fresh);
-        assert!(!expected.is_empty(), "{fresh}");
+        // A view whose nets would all add a bend or a crossing has none (#1026); enough views keep theirs.
+        if expected.is_empty() {
+            continue;
+        }
+        with_nets += 1;
         let mut state = snapshot;
         for step in 0..2 {
             let toggled = run(json!({"op": "toggle", "snapshot": state, "nodeId": "g0",
@@ -560,4 +566,5 @@ fn nets_survive_toggle_and_patch() {
             );
         }
     }
+    assert!(with_nets >= 20, "only {with_nets} of 80 views keep a net");
 }
