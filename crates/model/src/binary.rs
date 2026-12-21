@@ -19,8 +19,10 @@ use std::sync::Arc;
 
 mod lens_state;
 mod lookup;
+mod view;
 use crate::lookup::LookupIndex;
 pub use lens_state::{LensSections, OverviewPlaces, OverviewRef, OverviewSet};
+pub use view::{add_lookup, EdgeCols, GraphView, NodeCols};
 
 /// The first eight bytes of every file: a byte that is not ASCII, the name, and a CR LF SUB that a text-mode copy damages.
 pub const MAGIC: [u8; 8] = [0x89, b'A', b'R', b'Q', b'B', 0x0D, 0x0A, 0x1A];
@@ -64,6 +66,9 @@ const CKPT: u32 = tag(b"CKPT");
 const OVWP: u32 = tag(b"OVWP");
 /// Provisional (#838): the lookup index (id, kind, name, qualified name; ADR 0045 I10); see `lookup`.
 const LIDX: u32 = tag(b"LIDX");
+/// Provisional (#600, ADR 0046 "Decided for step 5"): the id index of a graph file (kind 1), optional and not `REQUIRED`: the node
+/// numbers and then the edge numbers, each list sorted by the id's bytes; see `view`.
+const LKUP: u32 = tag(b"LKUP");
 
 const REQUIRED: u32 = 1;
 const SOURCE: u32 = 2;
@@ -1967,6 +1972,7 @@ fn check_unknown(sections: &[(u32, u32, u64, u64)]) -> Result<(), BinaryError> {
                 | LENS
                 | OVWP
                 | LIDX
+                | LKUP
                 | CKPT
         ) && sflags & REQUIRED != 0
         {
