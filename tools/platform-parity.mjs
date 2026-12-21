@@ -3180,6 +3180,88 @@ let binaryDiffer = 0;
     again.close();
   }
 }
+// Binary row pages (#600, ADR 0046 stage 3, provisional): the pages of `exportRows` and `diffRows` as `ARQB` kind 5 files, with the
+// content key, are the same bytes in the WASM engine and in the native Node module (with --node); the pages of a diff, joined in one
+// buffer, give `rowsToChange` the same change (the same answer text) as the JSON rows of the same diff.
+{
+  const base = graph('examples/fixtures/small.json');
+  const importRequest = {op: 'import', graph: base, limit: 400, scene: false};
+  const edit = {op: 'change', layout: 'defer', patch: {nodes: [{id: 'page-new', kind: 'k', label: 'new'}], changeNodes: [{id: base.nodes[0].id, label: 'relabelled'}]}};
+  const sessions = [];
+  const open = async (head) => {
+    const wasm = run.openSession();
+    wasm.run(importRequest);
+    if (head) wasm.run(edit);
+    let viaNode = null;
+    if (node) {
+      viaNode = await node.openSession();
+      await viaNode.run(importRequest);
+      if (head) await viaNode.run(edit);
+    }
+    sessions.push(wasm, viaNode);
+    return {wasm, node: viaNode};
+  };
+  let verdict = '';
+  const [old, head] = [await open(false), await open(true)];
+  const rows = old.wasm.run({op: 'exportRows', limit: 10000}).rows;
+  const diffBase = {hashVersion: 1, rows: rows.map(({kind, id, hash}) => ({kind, id, hash}))};
+  const pages = async (who, session, request) => {
+    const files = [];
+    for (let cursor = null; ;) {
+      const r = await (who === 'wasm' ? session.runFramed({...request, cursor}) : session.framed({...request, cursor}));
+      if (!r.answer.ok || !r.bytes) { verdict += ` (${who}: a page was refused: ${JSON.stringify(r.answer).slice(0, 120)})`; return files; }
+      files.push(Buffer.from(r.bytes));
+      cursor = r.answer.next;
+      if (cursor === null) return files;
+    }
+  };
+  const hashes = createHash('sha256');
+  let total = 0;
+  for (const [name, request] of [
+    ['export', {op: 'exportRows', limit: 3, format: 'binary', contentKey: true}],
+    ['diff', {op: 'diffRows', limit: 1, format: 'binary', contentKey: true, base: diffBase}],
+  ]) {
+    const wasmFiles = await pages('wasm', head.wasm, request);
+    if (wasmFiles.length < 2) verdict += ` (${name}: fewer than two pages)`;
+    if (node) {
+      const nodeFiles = await pages('node', head.node, request);
+      if (nodeFiles.length !== wasmFiles.length || nodeFiles.some((f, i) => !f.equals(wasmFiles[i]))) verdict += ` (${name}: native Node module and WASM write different pages)`;
+    }
+    for (const f of wasmFiles) { hashes.update(f); total += f.length; }
+    if (name === 'diff') {
+      const jsonRows = [];
+      for (let cursor = null; ;) {
+        const r = head.wasm.run({op: 'diffRows', limit: 1, base: diffBase, cursor});
+        jsonRows.push(...r.rows);
+        cursor = r.next;
+        if (cursor === null) break;
+      }
+      const expected = JSON.stringify(old.wasm.run({op: 'rowsToChange', rows: jsonRows}));
+      const buffer = Buffer.concat(wasmFiles);
+      const ingest = await open(false);
+      const got = ingest.wasm.runFramed({op: 'rowsToChange', bytes: true}, buffer);
+      if (JSON.stringify(got.answer) !== expected) verdict += ' (WASM: the binary pages make another change than the JSON rows)';
+      if (node) {
+        const viaNode = await ingest.node.framed({op: 'rowsToChange', bytes: true}, buffer);
+        if (JSON.stringify(viaNode.answer) !== expected) verdict += ' (native Node module: the binary pages make another change than the JSON rows)';
+      }
+      // A damaged page is refused by name in both.
+      const damaged = Buffer.from(wasmFiles[0]);
+      damaged[Math.floor(damaged.length / 2)] ^= 1;
+      const refusedWasm = ingest.wasm.runFramed({op: 'rowsToChange', bytes: true}, damaged);
+      if (refusedWasm.answer.error !== 'badBinary') verdict += ' (WASM: a damaged page is not refused as badBinary)';
+      if (node) {
+        const refusedNode = await ingest.node.framed({op: 'rowsToChange', bytes: true}, damaged);
+        if (JSON.stringify(refusedNode.answer) !== JSON.stringify(refusedWasm.answer)) verdict += ' (native Node module: a damaged page is refused differently)';
+      }
+    }
+  }
+  for (const session of sessions) {
+    if (session && typeof session.close === 'function') await session.close();
+  }
+  if (verdict) { binaryDiffer++; console.error(`binary row pages:${verdict}`); }
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} binary row pages (${total} bytes)${digest ? `  ${hashes.digest('hex').slice(0, 16)}` : ''}`);
+}
 // The lookup index as a file (#838, ADR 0045 I10, ADR 0046, provisional): the index file `exportIndex` writes and the record with `LIDX`
 // are the same bytes in the WASM engine and in the native Node module (with --node); a session that holds nothing but the opened
 // index (from the file, and from the record) answers `lookup` with the same text as the session that sealed it.
