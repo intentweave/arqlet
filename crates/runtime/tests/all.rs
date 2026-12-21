@@ -495,6 +495,8 @@ mod toggle_room;
 mod trace_set;
 #[path = "typed_session.rs"]
 mod typed_session;
+#[path = "uncross_tracks.rs"]
+mod uncross_tracks;
 #[path = "view_cache.rs"]
 mod view_cache;
 #[path = "view_catchup.rs"]
