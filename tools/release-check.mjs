@@ -26,6 +26,10 @@ export function releaseCheck(root, version) {
     if (m[2] !== version) problems.push(`Cargo.toml [workspace.dependencies] ${m[1]}: =${m[2]}, expected =${version}`);
   }
   if (!/^arqlet[\w-]*\s*=\s*\{[^}]*path/m.test(deps)) problems.push('Cargo.toml: no internal workspace dependencies found');
+  // The engine version a snapshot carries moves with every release (0.18.0 and 0.19.0 shipped with 0.17.0 by mistake).
+  const model = readFileSync(join(root, 'crates/model/src/lib.rs'), 'utf8').match(/pub const ENGINE_VERSION: &str = "([^"]+)";/);
+  if (!model) problems.push('crates/model/src/lib.rs: no ENGINE_VERSION');
+  else if (model[1] !== version) problems.push(`crates/model/src/lib.rs ENGINE_VERSION: ${model[1]}, expected ${version}`);
   for (const p of NPM_PACKAGES) {
     const json = JSON.parse(readFileSync(join(root, 'packages', p, 'package.json'), 'utf8'));
     if (json.version !== version) problems.push(`packages/${p}/package.json (${json.name}): ${json.version}, expected ${version}`);
@@ -72,5 +76,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   const at = process.argv.indexOf('--notes');
   if (at > 0) writeFileSync(process.argv[at + 1], notes);
-  console.log(`Release ${version}: Cargo.toml, the internal crate versions, ${NPM_PACKAGES.length + NODE_PACKAGES.length} npm packages and CHANGELOG.md agree.`);
+  console.log(`Release ${version}: Cargo.toml, the internal crate versions, the engine version, ${NPM_PACKAGES.length + NODE_PACKAGES.length} npm packages and CHANGELOG.md agree.`);
 }

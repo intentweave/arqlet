@@ -2817,14 +2817,15 @@ mod tests {
 
     fn snapshot() -> Snapshot {
         serde_json::from_str(
-            r#"{"schemaVersion":1,"engineVersion":"0.17.0","revision":3,"layoutVersion":2,"baseRevision":0,
+            &r#"{"schemaVersion":1,"engineVersion":"@ENGINE@","revision":3,"layoutVersion":2,"baseRevision":0,
             "graph":{"nodes":[{"id":"a","kind":"k","label":"-0.0 ä","parentId":null,"shape":"circle"},
                 {"id":"b","kind":"k","label":"","parentId":"a"}],
               "edges":[{"id":"e0","kind":"c","source":"a","target":"b","weight":0},
                 {"id":"e1","kind":"c","source":"b","target":null},{"id":"e2","kind":"c","source":"b","target":"b","weight":4}]},
             "sourceGraph":{"nodes":[{"id":"a","kind":"k","label":"x"}],"edges":[]},
             "boxes":{"a":{"x":-0.0,"y":1.5e-7,"width":10.0,"height":2.0}},"routes":[],"recomputedContainers":[],
-            "omittedUnresolvedEdges":0,"sourceBounded":0,"viewLimit":5}"#,
+            "omittedUnresolvedEdges":0,"sourceBounded":0,"viewLimit":5}"#
+                .replace("@ENGINE@", crate::ENGINE_VERSION),
         )
         .unwrap()
     }

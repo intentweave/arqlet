@@ -154,7 +154,7 @@ fn a_record_that_is_refused_leaves_the_session_as_it_was() {
         .unwrap();
     let engine = other
         .windows(6)
-        .position(|w| w == b"0.17.0" || w == b"0.18.0")
+        .position(|w| w == arqlet_model::ENGINE_VERSION.as_bytes())
         .expect("the engine version in the strings");
     other[engine + 5] = b'9';
     let table = u32::from_le_bytes(other[28..32].try_into().unwrap()) as usize;
