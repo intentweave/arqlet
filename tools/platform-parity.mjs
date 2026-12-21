@@ -1245,6 +1245,33 @@ if (node) {
       edges: [{id: 'deferred-edge', kind: 'added', source: 'deferred-1', target: 'deferred-2'}]}},
     {op: 'layout', compute: false},
     {op: 'layout'},
+    // #528: deferred writes in place on a session with communities (a write, `changeNodes`, a `change` with a payload, a refusal),
+    // then the layout of all of them.
+    {op: 'import', graph: (() => {
+      const nodes = [];
+      const edges = [];
+      for (let p = 0; p < 3; p++) {
+        nodes.push({id: `ip${p}`, kind: 'package', label: `ip${p}`});
+        for (let f = 0; f < 2; f++) {
+          nodes.push({id: `ip${p}f${f}`, kind: 'file', label: `f${f}`, parentId: `ip${p}`});
+          for (let s = 0; s < 4; s++) {
+            nodes.push({id: `ip${p}f${f}s${s}`, kind: 'fn', label: `s${s}`, parentId: `ip${p}f${f}`});
+            if (s > 0) edges.push({id: `ie${p}${f}${s}`, kind: 'calls', source: `ip${p}f${f}s${s}`, target: `ip${p}f${f}s${s - 1}`});
+          }
+        }
+      }
+      edges.push({id: 'ie-x', kind: 'calls', source: 'ip0f0s0', target: 'ip2f1s3'}, {id: 'ie-u', kind: 'calls', source: 'ip1f0s0', target: null});
+      return {nodes, edges};
+    })(), limit: 100, scene: false, options: {communities: 20, levelOfDetail: {depth: 1}, liftEdges: true}},
+    {op: 'patch', layout: 'now', scene: false, patch: {nodes: [{id: 'ip-warm', kind: 'fn', label: 'warm', parentId: 'ip0f0'}]}},
+    {op: 'patch', layout: 'defer', patch: {nodes: [{id: 'ip-a', kind: 'fn', label: 'a', parentId: 'ip1f0'}, {id: 'ip-b', kind: 'fn', label: 'b', parentId: 'ip1f0'}],
+      edges: [{id: 'ip-e1', kind: 'calls', source: 'ip-a', target: 'ip-b'}, {id: 'ip-e2', kind: 'calls', source: 'ip-b', target: 'ip-a'}, {id: 'ip-e3', kind: 'calls', source: 'ip-a', target: 'ip-a'},
+        {id: 'ip-e4', kind: 'calls', source: 'ip-a', target: 'ip2f1'}, {id: 'ip-e5', kind: 'calls', source: 'ip-b', target: null}]}},
+    {op: 'patch', layout: 'defer', patch: {changeNodes: [{id: 'ip-a', label: 'renamed', kind: 'method'}]}},
+    {op: 'change', layout: 'defer', scene: false, patch: {nodes: [{id: 'ip-c', kind: 'fn', label: 'c', parentId: 'ip2f0'}]}, payload: {set: {nodes: {'ip-c': {owner: 'ann'}}}}},
+    refusal({op: 'patch', layout: 'defer', patch: {nodes: [{id: 'ip-a', kind: 'fn', label: 'twice', parentId: 'ip1f0'}]}}),
+    refusal({op: 'patch', layout: 'defer', patch: {edges: [{id: 'ip-e6', kind: 'calls', source: 'ip-a', target: 'ip-nobody'}]}}),
+    {op: 'layout'},
     // ADR 0057 D5 (provisional): the row kinds `membership` and `unresolvedEdge` behind `kinds`, on a small graph with memberships and
     // unresolved edges that the session keeps (`openEnds`): the export, a diff against a base of hashes, pairs as a change, a
     // group the session does not declare and an unresolved edge (both `expressible: false`), a kind that is not asked for or not built.
