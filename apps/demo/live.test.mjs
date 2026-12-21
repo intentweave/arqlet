@@ -8,7 +8,7 @@ import {test} from 'node:test';
 import {pathToFileURL} from 'node:url';
 import {parseFlowchart, writeFlowchart} from './flowchart.js';
 import {diffGraphs, createLiveView, effectiveGraph, measureText} from './live.js';
-import {EXAMPLES} from './examples.js';
+import {EXAMPLES, CYPHER_EXAMPLE} from './examples.js';
 import {loadEngine} from '../../packages/engine-client/engine.js';
 
 const root = join(import.meta.dirname, '..', '..');
@@ -231,4 +231,21 @@ test('more boxes than the page lays out is an answer with an error, not a hang',
   const answer = await live.update(input('flowchart TB\nA --> B --> C --> D --> E --> F --> G'));
   assert.equal(answer.ok, false);
   assert.match(answer.error, /at most 5 boxes/);
+});
+
+test('the Cypher tab (#988): CREATE patterns are read by the engine, drawn as the same graph as its JSON, and refused with a place', { skip }, async () => {
+  const run = await engine();
+  const read = await run({op: 'cypherGraph', text: CYPHER_EXAMPLE});
+  assert.equal(read.ok, true, read.error);
+  assert.deepEqual(read.graph.nodes.map(n => n.id), ['web', 'api', 'jobs', 'store', 'back']);
+  assert.equal(read.graph.nodes.find(n => n.id === 'api').parentId, 'back');
+  assert.deepEqual(read.edgeLabels, {'web>api': 'sync', 'api>jobs': 'queue'});
+  const fromText = await createLiveView(run).update({graph: read.graph, edgeLabels: read.edgeLabels});
+  const fromJson = await createLiveView(run).update(JSON.parse(JSON.stringify({graph: read.graph, edgeLabels: read.edgeLabels})));
+  assert.equal(fromText.ok, true, fromText.error);
+  assert.deepEqual(place(fromText.scene), place(fromJson.scene), 'the same graph as text and as JSON is drawn the same');
+  const refused = await run({op: 'cypherGraph', text: 'CREATE (a)\nMATCH (b)'});
+  assert.equal(refused.ok, false);
+  assert.deepEqual([refused.line, refused.column], [2, 1]);
+  assert.match(refused.error, /MATCH/);
 });

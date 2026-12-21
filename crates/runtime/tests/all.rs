@@ -95,6 +95,8 @@ mod curation_labels;
 mod curation_locks;
 #[path = "curation_reroute.rs"]
 mod curation_reroute;
+#[path = "cypher_graph.rs"]
+mod cypher_graph;
 #[path = "cypher_writes.rs"]
 mod cypher_writes;
 #[path = "cypher_writes_bench.rs"]

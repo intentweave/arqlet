@@ -29,6 +29,7 @@
     <div role="tablist" aria-label="Form of the diagram" class="tabs">
       <button id="tab-text" role="tab" type="button" aria-selected="true" aria-controls="panel-text">Text</button>
       <button id="tab-json" role="tab" type="button" aria-selected="false" aria-controls="panel-json" tabindex="-1">JSON</button>
+      <button id="tab-cypher" role="tab" type="button" aria-selected="false" aria-controls="panel-cypher" tabindex="-1">Cypher</button>
     </div>
     <div id="panel-text" role="tabpanel" aria-labelledby="tab-text">
       <textarea id="source" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="syntax error" maxlength="200000" rows="18"></textarea>
@@ -36,6 +37,10 @@
     <div id="panel-json" role="tabpanel" aria-labelledby="tab-json" hidden>
       <textarea id="json" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="json-note error" maxlength="400000" rows="18"></textarea>
       <p id="json-note" class="note">The graph in the engine's own form (<code>graph</code>), and the texts of edges by edge id (<code>edgeLabels</code>). Edit it for what the text cannot say (ports, buses, kinds, a container's strategy); from then on the JSON is the source, until you edit the text again.</p>
+    </div>
+    <div id="panel-cypher" role="tabpanel" aria-labelledby="tab-cypher" hidden>
+      <textarea id="cypher" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="cypher-note error" maxlength="64000" rows="18"></textarea>
+      <p id="cypher-note" class="note">The graph as Cypher <code>CREATE</code> patterns, read by the engine in this page: nothing is run, and anything but <code>CREATE</code> with literal values is refused with its place. <code>id</code>, else the variable, names a node; the first label is its kind; <code>name</code> or <code>label</code> its text; <code>[:CONTAINS]</code> puts a node in a container.</p>
     </div>
     <p id="error" role="alert" hidden></p>
     <p id="syntax" class="note">Mermaid <code>flowchart</code>, a subset: <code>TB</code>/<code>LR</code>/<code>BT</code>/<code>RL</code>; nodes <code>A[text]</code>, <code>A(text)</code>, <code>A((text))</code>, <code>A{text}</code>, <code>A{{text}}</code>; edges <code>--&gt;</code>, <code>---</code>, <code>-.-&gt;</code>, <code>==&gt;</code> with text (<code>-- text --&gt;</code> or <code>--&gt;|text|</code>); chains and <code>&amp;</code>; <code>subgraph id [title]</code> ... <code>end</code> with <code>direction</code>; <code>%%</code> comments. Anything else is reported with its line and column, not ignored.</p>
