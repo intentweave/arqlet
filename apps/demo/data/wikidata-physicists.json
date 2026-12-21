@@ -3,6 +3,12 @@
  "containerDirections": {},
  "nodes": [
   {
+   "id": "q1031994",
+   "kind": "award",
+   "label": "Canada Gairdner International Award",
+   "parentId": null
+  },
+  {
    "id": "q103835",
    "kind": "person",
    "label": "Peter Debye",
@@ -15,9 +21,63 @@
    "parentId": null
   },
   {
+   "id": "q1080745",
+   "kind": "discovery",
+   "label": "unified field theory",
+   "parentId": null
+  },
+  {
+   "id": "q10905171",
+   "kind": "award",
+   "label": "Great Cross with Star and Sash of the Order of Merit of the Federal Republic of Germany",
+   "parentId": null
+  },
+  {
+   "id": "q1093910",
+   "kind": "institution",
+   "label": "City College of New York",
+   "parentId": null
+  },
+  {
+   "id": "q11372",
+   "kind": "field",
+   "label": "physical chemistry",
+   "parentId": null
+  },
+  {
+   "id": "q1151031",
+   "kind": "discovery",
+   "label": "Debye model",
+   "parentId": null
+  },
+  {
    "id": "q115462",
    "kind": "person",
    "label": "Fritz Zwicky",
+   "parentId": null
+  },
+  {
+   "id": "q117312693",
+   "kind": "discovery",
+   "label": "Wu–Yang dictionary",
+   "parentId": null
+  },
+  {
+   "id": "q11942",
+   "kind": "institution",
+   "label": "ETH Zurich",
+   "parentId": null
+  },
+  {
+   "id": "q1208155",
+   "kind": "discovery",
+   "label": "Cartwheel galaxy",
+   "parentId": null
+  },
+  {
+   "id": "q122298",
+   "kind": "person",
+   "label": "Karl Alexander Müller",
    "parentId": null
   },
   {
@@ -33,9 +93,123 @@
    "parentId": null
   },
   {
+   "id": "q124131",
+   "kind": "work",
+   "label": "superconductivity",
+   "parentId": null
+  },
+  {
+   "id": "q1244704",
+   "kind": "institution",
+   "label": "Trinity Hall",
+   "parentId": null
+  },
+  {
+   "id": "q127050",
+   "kind": "institution",
+   "label": "Manhattan Project",
+   "parentId": null
+  },
+  {
+   "id": "q1282228",
+   "kind": "discovery",
+   "label": "Sextans A",
+   "parentId": null
+  },
+  {
+   "id": "q131252",
+   "kind": "institution",
+   "label": "University of Chicago",
+   "parentId": null
+  },
+  {
+   "id": "q131594",
+   "kind": "discovery",
+   "label": "Pauli exclusion principle",
+   "parentId": null
+  },
+  {
+   "id": "q1316544",
+   "kind": "award",
+   "label": "Guggenheim Fellowship",
+   "parentId": null
+  },
+  {
+   "id": "q13371",
+   "kind": "institution",
+   "label": "Harvard University",
+   "parentId": null
+  },
+  {
+   "id": "q1351451",
+   "kind": "award",
+   "label": "Oersted Medal",
+   "parentId": null
+  },
+  {
+   "id": "q1356355",
+   "kind": "person",
+   "label": "Hubert Reeves",
+   "parentId": null
+  },
+  {
+   "id": "q1419938",
+   "kind": "award",
+   "label": "Matteucci Medal",
+   "parentId": null
+  },
+  {
+   "id": "q142617",
+   "kind": "institution",
+   "label": "Tata Institute of Fundamental Research",
+   "parentId": null
+  },
+  {
+   "id": "q1464975",
+   "kind": "work",
+   "label": "Frisch–Peierls memorandum",
+   "parentId": null
+  },
+  {
+   "id": "q14906020",
+   "kind": "award",
+   "label": "Foreign Member of the Royal Society",
+   "parentId": null
+  },
+  {
+   "id": "q15056034",
+   "kind": "award",
+   "label": "Pour le Mérite for Sciences and Arts order",
+   "parentId": null
+  },
+  {
+   "id": "q1516988",
+   "kind": "discovery",
+   "label": "Hopcroft–Karp algorithm",
+   "parentId": null
+  },
+  {
+   "id": "q152087",
+   "kind": "institution",
+   "label": "Humboldt-Universität zu Berlin",
+   "parentId": null
+  },
+  {
+   "id": "q152838",
+   "kind": "institution",
+   "label": "University of Göttingen",
+   "parentId": null
+  },
+  {
    "id": "q153210",
    "kind": "person",
    "label": "Jack Steinberger",
+   "parentId": null
+  },
+  {
+   "id": "q154804",
+   "kind": "institution",
+   "label": "Leipzig University",
    "parentId": null
   },
   {
@@ -45,9 +219,87 @@
    "parentId": null
   },
   {
+   "id": "q15631401",
+   "kind": "award",
+   "label": "Fellow of the Royal Society",
+   "parentId": null
+  },
+  {
+   "id": "q156495",
+   "kind": "field",
+   "label": "mathematical physics",
+   "parentId": null
+  },
+  {
+   "id": "q156598",
+   "kind": "institution",
+   "label": "Leiden University",
+   "parentId": null
+  },
+  {
+   "id": "q156725",
+   "kind": "institution",
+   "label": "University of Hamburg",
+   "parentId": null
+  },
+  {
+   "id": "q1601337",
+   "kind": "work",
+   "label": "Heisenberg group",
+   "parentId": null
+  },
+  {
+   "id": "q161562",
+   "kind": "institution",
+   "label": "California Institute of Technology",
+   "parentId": null
+  },
+  {
+   "id": "q168515",
+   "kind": "institution",
+   "label": "University of Utah",
+   "parentId": null
+  },
+  {
+   "id": "q168756",
+   "kind": "institution",
+   "label": "University of California, Berkeley",
+   "parentId": null
+  },
+  {
+   "id": "q16952",
+   "kind": "institution",
+   "label": "Peking University",
+   "parentId": null
+  },
+  {
    "id": "q1700920",
    "kind": "person",
    "label": "J. Michael Kosterlitz",
+   "parentId": null
+  },
+  {
+   "id": "q1730176",
+   "kind": "award",
+   "label": "Karl Schwarzschild Medal",
+   "parentId": null
+  },
+  {
+   "id": "q174710",
+   "kind": "institution",
+   "label": "University of California, Los Angeles",
+   "parentId": null
+  },
+  {
+   "id": "q17712",
+   "kind": "award",
+   "label": "Albert Einstein Medal",
+   "parentId": null
+  },
+  {
+   "id": "q1778662",
+   "kind": "award",
+   "label": "Oskar Klein Medal",
    "parentId": null
   },
   {
@@ -57,9 +309,21 @@
    "parentId": null
   },
   {
+   "id": "q179282",
+   "kind": "person",
+   "label": "Steven Weinberg",
+   "parentId": null
+  },
+  {
    "id": "q181369",
    "kind": "person",
    "label": "Chen-ning Yang",
+   "parentId": null
+  },
+  {
+   "id": "q18334",
+   "kind": "field",
+   "label": "particle physics",
    "parentId": null
   },
   {
@@ -69,9 +333,291 @@
    "parentId": null
   },
   {
+   "id": "q18362",
+   "kind": "field",
+   "label": "theoretical physics",
+   "parentId": null
+  },
+  {
+   "id": "q185667",
+   "kind": "award",
+   "label": "Turing Award",
+   "parentId": null
+  },
+  {
+   "id": "q18748039",
+   "kind": "award",
+   "label": "ACM Fellow",
+   "parentId": null
+  },
+  {
+   "id": "q189022",
+   "kind": "institution",
+   "label": "Imperial College London",
+   "parentId": null
+  },
+  {
    "id": "q189741",
    "kind": "person",
    "label": "Melvin Schwartz",
+   "parentId": null
+  },
+  {
+   "id": "q193727",
+   "kind": "institution",
+   "label": "Johns Hopkins University",
+   "parentId": null
+  },
+  {
+   "id": "q19961406",
+   "kind": "work",
+   "label": "The Science of Interstellar",
+   "parentId": null
+  },
+  {
+   "id": "q202631",
+   "kind": "person",
+   "label": "John Archibald Wheeler",
+   "parentId": null
+  },
+  {
+   "id": "q202660",
+   "kind": "institution",
+   "label": "Collège de France",
+   "parentId": null
+  },
+  {
+   "id": "q20266330",
+   "kind": "institution",
+   "label": "Frederick William University Berlin",
+   "parentId": null
+  },
+  {
+   "id": "q206451",
+   "kind": "discovery",
+   "label": "semi-empirical mass formula",
+   "parentId": null
+  },
+  {
+   "id": "q206702",
+   "kind": "institution",
+   "label": "University of Zurich",
+   "parentId": null
+  },
+  {
+   "id": "q209402",
+   "kind": "work",
+   "label": "nuclear magnetic resonance",
+   "parentId": null
+  },
+  {
+   "id": "q21198",
+   "kind": "field",
+   "label": "computer science",
+   "parentId": null
+  },
+  {
+   "id": "q213970",
+   "kind": "work",
+   "label": "AWK",
+   "parentId": null
+  },
+  {
+   "id": "q214975",
+   "kind": "work",
+   "label": "EPR paradox",
+   "parentId": null
+  },
+  {
+   "id": "q21578",
+   "kind": "institution",
+   "label": "Princeton University",
+   "parentId": null
+  },
+  {
+   "id": "q217486",
+   "kind": "person",
+   "label": "Walter Gilbert",
+   "parentId": null
+  },
+  {
+   "id": "q22092846",
+   "kind": "person",
+   "label": "Sabrina Pasterski",
+   "parentId": null
+  },
+  {
+   "id": "q223429",
+   "kind": "institution",
+   "label": "University of Birmingham",
+   "parentId": null
+  },
+  {
+   "id": "q230492",
+   "kind": "institution",
+   "label": "University of Michigan",
+   "parentId": null
+  },
+  {
+   "id": "q234881",
+   "kind": "field",
+   "label": "quantum electrodynamics",
+   "parentId": null
+  },
+  {
+   "id": "q23548",
+   "kind": "institution",
+   "label": "National Aeronautics and Space Administration",
+   "parentId": null
+  },
+  {
+   "id": "q273263",
+   "kind": "institution",
+   "label": "RWTH Aachen University",
+   "parentId": null
+  },
+  {
+   "id": "q273508",
+   "kind": "discovery",
+   "label": "cosmic inflation",
+   "parentId": null
+  },
+  {
+   "id": "q2776640",
+   "kind": "award",
+   "label": "Marcel Grossmann Award",
+   "parentId": null
+  },
+  {
+   "id": "q28189",
+   "kind": "person",
+   "label": "Abdus Salam",
+   "parentId": null
+  },
+  {
+   "id": "q2898260",
+   "kind": "work",
+   "label": "Bell state",
+   "parentId": null
+  },
+  {
+   "id": "q295659",
+   "kind": "person",
+   "label": "H. Robert Horvitz",
+   "parentId": null
+  },
+  {
+   "id": "q3003861",
+   "kind": "discovery",
+   "label": "kugelblitz",
+   "parentId": null
+  },
+  {
+   "id": "q30751650",
+   "kind": "discovery",
+   "label": "Q30751650",
+   "parentId": null
+  },
+  {
+   "id": "q312556",
+   "kind": "person",
+   "label": "Jeff Bezos",
+   "parentId": null
+  },
+  {
+   "id": "q3141777",
+   "kind": "award",
+   "label": "Franklin Medal",
+   "parentId": null
+  },
+  {
+   "id": "q317038",
+   "kind": "award",
+   "label": "Max Planck Medal",
+   "parentId": null
+  },
+  {
+   "id": "q319239",
+   "kind": "institution",
+   "label": "Tel Aviv University",
+   "parentId": null
+  },
+  {
+   "id": "q323316",
+   "kind": "person",
+   "label": "Alan Guth",
+   "parentId": null
+  },
+  {
+   "id": "q323320",
+   "kind": "person",
+   "label": "Kip S. Thorne",
+   "parentId": null
+  },
+  {
+   "id": "q32338",
+   "kind": "person",
+   "label": "Leonard Kleinrock",
+   "parentId": null
+  },
+  {
+   "id": "q330957",
+   "kind": "award",
+   "label": "Bruce Medal",
+   "parentId": null
+  },
+  {
+   "id": "q332342",
+   "kind": "institution",
+   "label": "Trinity College",
+   "parentId": null
+  },
+  {
+   "id": "q333",
+   "kind": "field",
+   "label": "astronomy",
+   "parentId": null
+  },
+  {
+   "id": "q336233",
+   "kind": "work",
+   "label": "Pauli matrices",
+   "parentId": null
+  },
+  {
+   "id": "q338",
+   "kind": "field",
+   "label": "cosmology",
+   "parentId": null
+  },
+  {
+   "id": "q3540992",
+   "kind": "work",
+   "label": "Black Holes and Time Warps",
+   "parentId": null
+  },
+  {
+   "id": "q35794",
+   "kind": "institution",
+   "label": "University of Cambridge",
+   "parentId": null
+  },
+  {
+   "id": "q360686",
+   "kind": "discovery",
+   "label": "Bohr-Sommerfeld atom model",
+   "parentId": null
+  },
+  {
+   "id": "q369459",
+   "kind": "work",
+   "label": "The Black Cloud",
+   "parentId": null
+  },
+  {
+   "id": "q370046",
+   "kind": "person",
+   "label": "Hugh Everett III",
    "parentId": null
   },
   {
@@ -81,15 +627,291 @@
    "parentId": null
   },
   {
+   "id": "q37156",
+   "kind": "institution",
+   "label": "IBM",
+   "parentId": null
+  },
+  {
+   "id": "q3754610",
+   "kind": "discovery",
+   "label": "Debye function",
+   "parentId": null
+  },
+  {
+   "id": "q37547",
+   "kind": "field",
+   "label": "astrophysics",
+   "parentId": null
+  },
+  {
+   "id": "q3773731",
+   "kind": "work",
+   "label": "Hoyle's fallacy",
+   "parentId": null
+  },
+  {
+   "id": "q379848",
+   "kind": "institution",
+   "label": "Los Alamos National Laboratory",
+   "parentId": null
+  },
+  {
+   "id": "q38104",
+   "kind": "award",
+   "label": "Nobel Prize in Physics",
+   "parentId": null
+  },
+  {
+   "id": "q386272",
+   "kind": "work",
+   "label": "Feynman diagram",
+   "parentId": null
+  },
+  {
+   "id": "q388525",
+   "kind": "work",
+   "label": "Bell's theorem",
+   "parentId": null
+  },
+  {
+   "id": "q3922105",
+   "kind": "work",
+   "label": "Principles of Compiler Design",
+   "parentId": null
+  },
+  {
+   "id": "q39246",
+   "kind": "person",
+   "label": "Richard Feynman",
+   "parentId": null
+  },
+  {
+   "id": "q402342",
+   "kind": "discovery",
+   "label": "Aho–Corasick algorithm",
+   "parentId": null
+  },
+  {
+   "id": "q40590",
+   "kind": "discovery",
+   "label": "many-worlds interpretation",
+   "parentId": null
+  },
+  {
    "id": "q40904",
    "kind": "person",
    "label": "Werner Heisenberg",
    "parentId": null
   },
   {
+   "id": "q413",
+   "kind": "field",
+   "label": "physics",
+   "parentId": null
+  },
+  {
+   "id": "q41506",
+   "kind": "institution",
+   "label": "Stanford University",
+   "parentId": null
+  },
+  {
+   "id": "q41955909",
+   "kind": "award",
+   "label": "Fellow of the American Physical Society",
+   "parentId": null
+  },
+  {
+   "id": "q42944",
+   "kind": "institution",
+   "label": "CERN",
+   "parentId": null
+  },
+  {
+   "id": "q44746",
+   "kind": "discovery",
+   "label": "uncertainty principle",
+   "parentId": null
+  },
+  {
+   "id": "q45404197",
+   "kind": "discovery",
+   "label": "Bekenstein-Hawking energy",
+   "parentId": null
+  },
+  {
+   "id": "q466714",
+   "kind": "work",
+   "label": "neutron moderator",
+   "parentId": null
+  },
+  {
+   "id": "q471965",
+   "kind": "person",
+   "label": "Yuval Ne'eman",
+   "parentId": null
+  },
+  {
+   "id": "q47480",
+   "kind": "person",
+   "label": "Paul Dirac",
+   "parentId": null
+  },
+  {
+   "id": "q49088",
+   "kind": "institution",
+   "label": "Columbia University",
+   "parentId": null
+  },
+  {
+   "id": "q49108",
+   "kind": "institution",
+   "label": "Massachusetts Institute of Technology",
+   "parentId": null
+  },
+  {
+   "id": "q49112",
+   "kind": "institution",
+   "label": "Yale University",
+   "parentId": null
+  },
+  {
+   "id": "q49114",
+   "kind": "institution",
+   "label": "Brown University",
+   "parentId": null
+  },
+  {
+   "id": "q49115",
+   "kind": "institution",
+   "label": "Cornell University",
+   "parentId": null
+  },
+  {
+   "id": "q49210",
+   "kind": "institution",
+   "label": "New York University",
+   "parentId": null
+  },
+  {
+   "id": "q49213",
+   "kind": "institution",
+   "label": "University of Texas at Austin",
+   "parentId": null
+  },
+  {
+   "id": "q504021",
+   "kind": "person",
+   "label": "Gary Ruvkun",
+   "parentId": null
+  },
+  {
+   "id": "q504448",
+   "kind": "person",
+   "label": "Jacob Bekenstein",
+   "parentId": null
+  },
+  {
+   "id": "q504473",
+   "kind": "person",
+   "label": "Robert H. Dicke",
+   "parentId": null
+  },
+  {
+   "id": "q52382875",
+   "kind": "award",
+   "label": "Fellow of the American Academy of Arts and Sciences",
+   "parentId": null
+  },
+  {
+   "id": "q5431110",
+   "kind": "work",
+   "label": "Faith, Science and Understanding",
+   "parentId": null
+  },
+  {
+   "id": "q54505",
+   "kind": "field",
+   "label": "quantum field theory",
+   "parentId": null
+  },
+  {
+   "id": "q547674",
+   "kind": "person",
+   "label": "George Zweig",
+   "parentId": null
+  },
+  {
+   "id": "q55044",
+   "kind": "institution",
+   "label": "LMU Munich",
+   "parentId": null
+  },
+  {
+   "id": "q560982",
+   "kind": "person",
+   "label": "Boris Podolsky",
+   "parentId": null
+  },
+  {
+   "id": "q577432",
+   "kind": "award",
+   "label": "Albert Einstein Award",
+   "parentId": null
+  },
+  {
+   "id": "q5997",
+   "kind": "discovery",
+   "label": "fine-structure constant",
+   "parentId": null
+  },
+  {
+   "id": "q60287",
+   "kind": "person",
+   "label": "Walter Heitler",
+   "parentId": null
+  },
+  {
+   "id": "q604572",
+   "kind": "work",
+   "label": "Pauli equation",
+   "parentId": null
+  },
+  {
+   "id": "q6047623",
+   "kind": "work",
+   "label": "Sommerfeld number",
+   "parentId": null
+  },
+  {
+   "id": "q616432",
+   "kind": "discovery",
+   "label": "quantum foam",
+   "parentId": null
+  },
+  {
    "id": "q61735",
    "kind": "person",
    "label": "Rudolf Peierls",
+   "parentId": null
+  },
+  {
+   "id": "q62874",
+   "kind": "person",
+   "label": "John Edward Hopcroft",
+   "parentId": null
+  },
+  {
+   "id": "q62898",
+   "kind": "person",
+   "label": "Alfred Aho",
+   "parentId": null
+  },
+  {
+   "id": "q635642",
+   "kind": "institution",
+   "label": "Institute for Advanced Study",
    "parentId": null
   },
   {
@@ -111,9 +933,99 @@
    "parentId": null
   },
   {
+   "id": "q7031462",
+   "kind": "award",
+   "label": "Niels Bohr International Gold Medal",
+   "parentId": null
+  },
+  {
+   "id": "q7104117",
+   "kind": "work",
+   "label": "Orr–Sommerfeld equation",
+   "parentId": null
+  },
+  {
+   "id": "q7155157",
+   "kind": "discovery",
+   "label": "Pauli–Villars regularization",
+   "parentId": null
+  },
+  {
+   "id": "q7160907",
+   "kind": "work",
+   "label": "Peierls transition",
+   "parentId": null
+  },
+  {
+   "id": "q7202",
+   "kind": "field",
+   "label": "molecular biology",
+   "parentId": null
+  },
+  {
+   "id": "q7206456",
+   "kind": "discovery",
+   "label": "pocket universe",
+   "parentId": null
+  },
+  {
    "id": "q726394",
    "kind": "person",
    "label": "David J. Thouless",
+   "parentId": null
+  },
+  {
+   "id": "q726724",
+   "kind": "person",
+   "label": "John Polkinghorne",
+   "parentId": null
+  },
+  {
+   "id": "q7271552",
+   "kind": "work",
+   "label": "Questions of Truth",
+   "parentId": null
+  },
+  {
+   "id": "q732134",
+   "kind": "work",
+   "label": "Bethe-Slater curve",
+   "parentId": null
+  },
+  {
+   "id": "q737051",
+   "kind": "award",
+   "label": "National Medal of Science",
+   "parentId": null
+  },
+  {
+   "id": "q75",
+   "kind": "discovery",
+   "label": "Internet",
+   "parentId": null
+  },
+  {
+   "id": "q751612",
+   "kind": "institution",
+   "label": "Bronx High School of Science",
+   "parentId": null
+  },
+  {
+   "id": "q753072",
+   "kind": "award",
+   "label": "Gold Medal of the Royal Astronomical Society",
+   "parentId": null
+  },
+  {
+   "id": "q7544",
+   "kind": "work",
+   "label": "wormhole",
+   "parentId": null
+  },
+  {
+   "id": "q76687",
+   "kind": "person",
+   "label": "Georg Bednorz",
    "parentId": null
   },
   {
@@ -121,224 +1033,3395 @@
    "kind": "person",
    "label": "Arnold Sommerfeld",
    "parentId": null
+  },
+  {
+   "id": "q7795894",
+   "kind": "award",
+   "label": "Clarivate Citation Laureates",
+   "parentId": null
+  },
+  {
+   "id": "q78925",
+   "kind": "person",
+   "label": "Edwin E. Salpeter",
+   "parentId": null
+  },
+  {
+   "id": "q81197",
+   "kind": "field",
+   "label": "nuclear physics",
+   "parentId": null
+  },
+  {
+   "id": "q81414",
+   "kind": "work",
+   "label": "Internet protocol suite",
+   "parentId": null
+  },
+  {
+   "id": "q817496",
+   "kind": "award",
+   "label": "Benjamin Franklin Medal",
+   "parentId": null
+  },
+  {
+   "id": "q831230",
+   "kind": "work",
+   "label": "Bethe formula",
+   "parentId": null
+  },
+  {
+   "id": "q831774",
+   "kind": "discovery",
+   "label": "density matrix",
+   "parentId": null
+  },
+  {
+   "id": "q836938",
+   "kind": "work",
+   "label": "isospin",
+   "parentId": null
+  },
+  {
+   "id": "q838936",
+   "kind": "award",
+   "label": "Lorentz Medal",
+   "parentId": null
+  },
+  {
+   "id": "q845333",
+   "kind": "award",
+   "label": "Wolf Prize in Physics",
+   "parentId": null
+  },
+  {
+   "id": "q846667",
+   "kind": "work",
+   "label": "high temperature superconductor",
+   "parentId": null
+  },
+  {
+   "id": "q867530",
+   "kind": "institution",
+   "label": "Victoria University of Manchester",
+   "parentId": null
+  },
+  {
+   "id": "q874591",
+   "kind": "work",
+   "label": "Feynman point",
+   "parentId": null
+  },
+  {
+   "id": "q8803",
+   "kind": "work",
+   "label": "Transmission Control Protocol",
+   "parentId": null
+  },
+  {
+   "id": "q898268",
+   "kind": "work",
+   "label": "Debye length",
+   "parentId": null
+  },
+  {
+   "id": "q899039",
+   "kind": "award",
+   "label": "Louisa Gross Horwitz Prize",
+   "parentId": null
+  },
+  {
+   "id": "q901281",
+   "kind": "work",
+   "label": "Debye–Hückel equation",
+   "parentId": null
+  },
+  {
+   "id": "q901483",
+   "kind": "discovery",
+   "label": "Onsager reciprocal relations",
+   "parentId": null
+  },
+  {
+   "id": "q910810",
+   "kind": "discovery",
+   "label": "Metropolis–Hastings algorithm",
+   "parentId": null
+  },
+  {
+   "id": "q92743",
+   "kind": "person",
+   "label": "Vint Cerf",
+   "parentId": null
+  },
+  {
+   "id": "q92760",
+   "kind": "person",
+   "label": "Claude Shannon",
+   "parentId": null
+  },
+  {
+   "id": "q931545",
+   "kind": "award",
+   "label": "Enrico Fermi Award",
+   "parentId": null
+  },
+  {
+   "id": "q937",
+   "kind": "person",
+   "label": "Albert Einstein",
+   "parentId": null
+  },
+  {
+   "id": "q944",
+   "kind": "field",
+   "label": "quantum mechanics",
+   "parentId": null
+  },
+  {
+   "id": "q983858",
+   "kind": "person",
+   "label": "Victor Ambros",
+   "parentId": null
+  },
+  {
+   "id": "q99383723",
+   "kind": "work",
+   "label": "L'Heure de s'enivrer",
+   "parentId": null
+  },
+  {
+   "id": "q99399546",
+   "kind": "work",
+   "label": "Q99399546",
+   "parentId": null
+  },
+  {
+   "id": "q995686",
+   "kind": "discovery",
+   "label": "indexed language",
+   "parentId": null
   }
  ],
  "edges": [
   {
    "id": "e1",
-   "kind": "doctoral advisor",
-   "source": "q179201",
-   "target": "q183397"
+   "kind": "award received",
+   "source": "q103835",
+   "target": "q14906020"
   },
   {
    "id": "e2",
-   "kind": "doctoral advisor",
-   "source": "q183397",
-   "target": "q61735"
+   "kind": "award received",
+   "source": "q103835",
+   "target": "q3141777"
   },
   {
    "id": "e3",
-   "kind": "doctoral advisor",
-   "source": "q61735",
-   "target": "q103835"
+   "kind": "award received",
+   "source": "q103835",
+   "target": "q317038"
   },
   {
    "id": "e4",
+   "kind": "award received",
+   "source": "q103835",
+   "target": "q41955909"
+  },
+  {
+   "id": "e5",
+   "kind": "award received",
+   "source": "q103835",
+   "target": "q737051"
+  },
+  {
+   "id": "e6",
+   "kind": "award received",
+   "source": "q103835",
+   "target": "q838936"
+  },
+  {
+   "id": "e7",
+   "kind": "award received",
+   "source": "q107405",
+   "target": "q14906020"
+  },
+  {
+   "id": "e8",
+   "kind": "award received",
+   "source": "q107405",
+   "target": "q41955909"
+  },
+  {
+   "id": "e9",
+   "kind": "award received",
+   "source": "q107405",
+   "target": "q737051"
+  },
+  {
+   "id": "e10",
+   "kind": "award received",
+   "source": "q107405",
+   "target": "q838936"
+  },
+  {
+   "id": "e11",
+   "kind": "award received",
+   "source": "q115462",
+   "target": "q41955909"
+  },
+  {
+   "id": "e12",
+   "kind": "award received",
+   "source": "q115462",
+   "target": "q753072"
+  },
+  {
+   "id": "e13",
+   "kind": "award received",
+   "source": "q122298",
+   "target": "q38104"
+  },
+  {
+   "id": "e14",
+   "kind": "award received",
+   "source": "q122298",
+   "target": "q41955909"
+  },
+  {
+   "id": "e15",
+   "kind": "award received",
+   "source": "q123022",
+   "target": "q1316544"
+  },
+  {
+   "id": "e16",
+   "kind": "award received",
+   "source": "q123022",
+   "target": "q15056034"
+  },
+  {
+   "id": "e17",
+   "kind": "award received",
+   "source": "q123022",
+   "target": "q38104"
+  },
+  {
+   "id": "e18",
+   "kind": "award received",
+   "source": "q123022",
+   "target": "q41955909"
+  },
+  {
+   "id": "e19",
+   "kind": "award received",
+   "source": "q123029",
+   "target": "q38104"
+  },
+  {
+   "id": "e20",
+   "kind": "award received",
+   "source": "q1356355",
+   "target": "q17712"
+  },
+  {
+   "id": "e21",
+   "kind": "award received",
+   "source": "q153210",
+   "target": "q1316544"
+  },
+  {
+   "id": "e22",
+   "kind": "award received",
+   "source": "q153210",
+   "target": "q1419938"
+  },
+  {
+   "id": "e23",
+   "kind": "award received",
+   "source": "q153210",
+   "target": "q38104"
+  },
+  {
+   "id": "e24",
+   "kind": "award received",
+   "source": "q153210",
+   "target": "q737051"
+  },
+  {
+   "id": "e25",
+   "kind": "award received",
+   "source": "q155794",
+   "target": "q1351451"
+  },
+  {
+   "id": "e26",
+   "kind": "award received",
+   "source": "q155794",
+   "target": "q14906020"
+  },
+  {
+   "id": "e27",
+   "kind": "award received",
+   "source": "q155794",
+   "target": "q15056034"
+  },
+  {
+   "id": "e28",
+   "kind": "award received",
+   "source": "q155794",
+   "target": "q1778662"
+  },
+  {
+   "id": "e29",
+   "kind": "award received",
+   "source": "q155794",
+   "target": "q3141777"
+  },
+  {
+   "id": "e30",
+   "kind": "award received",
+   "source": "q155794",
+   "target": "q317038"
+  },
+  {
+   "id": "e31",
+   "kind": "award received",
+   "source": "q155794",
+   "target": "q330957"
+  },
+  {
+   "id": "e32",
+   "kind": "award received",
+   "source": "q155794",
+   "target": "q38104"
+  },
+  {
+   "id": "e33",
+   "kind": "award received",
+   "source": "q155794",
+   "target": "q41955909"
+  },
+  {
+   "id": "e34",
+   "kind": "award received",
+   "source": "q155794",
+   "target": "q52382875"
+  },
+  {
+   "id": "e35",
+   "kind": "award received",
+   "source": "q155794",
+   "target": "q7031462"
+  },
+  {
+   "id": "e36",
+   "kind": "award received",
+   "source": "q155794",
+   "target": "q737051"
+  },
+  {
+   "id": "e37",
+   "kind": "award received",
+   "source": "q155794",
+   "target": "q931545"
+  },
+  {
+   "id": "e38",
+   "kind": "award received",
+   "source": "q1700920",
+   "target": "q15631401"
+  },
+  {
+   "id": "e39",
+   "kind": "award received",
+   "source": "q1700920",
+   "target": "q38104"
+  },
+  {
+   "id": "e40",
+   "kind": "award received",
+   "source": "q1700920",
+   "target": "q41955909"
+  },
+  {
+   "id": "e41",
+   "kind": "award received",
+   "source": "q181369",
+   "target": "q1316544"
+  },
+  {
+   "id": "e42",
+   "kind": "award received",
+   "source": "q181369",
+   "target": "q14906020"
+  },
+  {
+   "id": "e43",
+   "kind": "award received",
+   "source": "q181369",
+   "target": "q17712"
+  },
+  {
+   "id": "e44",
+   "kind": "award received",
+   "source": "q181369",
+   "target": "q1778662"
+  },
+  {
+   "id": "e45",
+   "kind": "award received",
+   "source": "q181369",
+   "target": "q2776640"
+  },
+  {
+   "id": "e46",
+   "kind": "award received",
+   "source": "q181369",
+   "target": "q38104"
+  },
+  {
+   "id": "e47",
+   "kind": "award received",
+   "source": "q181369",
+   "target": "q41955909"
+  },
+  {
+   "id": "e48",
+   "kind": "award received",
+   "source": "q181369",
+   "target": "q737051"
+  },
+  {
+   "id": "e49",
+   "kind": "award received",
+   "source": "q183397",
+   "target": "q15631401"
+  },
+  {
+   "id": "e50",
+   "kind": "award received",
+   "source": "q183397",
+   "target": "q1730176"
+  },
+  {
+   "id": "e51",
+   "kind": "award received",
+   "source": "q183397",
+   "target": "q330957"
+  },
+  {
+   "id": "e52",
+   "kind": "award received",
+   "source": "q183397",
+   "target": "q753072"
+  },
+  {
+   "id": "e53",
+   "kind": "award received",
+   "source": "q189741",
+   "target": "q1316544"
+  },
+  {
+   "id": "e54",
+   "kind": "award received",
+   "source": "q189741",
+   "target": "q38104"
+  },
+  {
+   "id": "e55",
+   "kind": "award received",
+   "source": "q189741",
+   "target": "q41955909"
+  },
+  {
+   "id": "e56",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q1316544"
+  },
+  {
+   "id": "e57",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q1351451"
+  },
+  {
+   "id": "e58",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q1419938"
+  },
+  {
+   "id": "e59",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q14906020"
+  },
+  {
+   "id": "e60",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q17712"
+  },
+  {
+   "id": "e61",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q1778662"
+  },
+  {
+   "id": "e62",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q2776640"
+  },
+  {
+   "id": "e63",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q3141777"
+  },
+  {
+   "id": "e64",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q41955909"
+  },
+  {
+   "id": "e65",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q577432"
+  },
+  {
+   "id": "e66",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q7031462"
+  },
+  {
+   "id": "e67",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q737051"
+  },
+  {
+   "id": "e68",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q845333"
+  },
+  {
+   "id": "e69",
+   "kind": "award received",
+   "source": "q202631",
+   "target": "q931545"
+  },
+  {
+   "id": "e70",
+   "kind": "award received",
+   "source": "q217486",
+   "target": "q1031994"
+  },
+  {
+   "id": "e71",
+   "kind": "award received",
+   "source": "q217486",
+   "target": "q1316544"
+  },
+  {
+   "id": "e72",
+   "kind": "award received",
+   "source": "q217486",
+   "target": "q14906020"
+  },
+  {
+   "id": "e73",
+   "kind": "award received",
+   "source": "q217486",
+   "target": "q41955909"
+  },
+  {
+   "id": "e74",
+   "kind": "award received",
+   "source": "q217486",
+   "target": "q899039"
+  },
+  {
+   "id": "e75",
+   "kind": "award received",
+   "source": "q28189",
+   "target": "q1419938"
+  },
+  {
+   "id": "e76",
+   "kind": "award received",
+   "source": "q28189",
+   "target": "q15631401"
+  },
+  {
+   "id": "e77",
+   "kind": "award received",
+   "source": "q28189",
+   "target": "q2776640"
+  },
+  {
+   "id": "e78",
+   "kind": "award received",
+   "source": "q28189",
+   "target": "q38104"
+  },
+  {
+   "id": "e79",
+   "kind": "award received",
+   "source": "q28189",
+   "target": "q41955909"
+  },
+  {
+   "id": "e80",
+   "kind": "award received",
+   "source": "q295659",
+   "target": "q1031994"
+  },
+  {
+   "id": "e81",
+   "kind": "award received",
+   "source": "q295659",
+   "target": "q14906020"
+  },
+  {
+   "id": "e82",
+   "kind": "award received",
+   "source": "q295659",
+   "target": "q52382875"
+  },
+  {
+   "id": "e83",
+   "kind": "award received",
+   "source": "q295659",
+   "target": "q899039"
+  },
+  {
+   "id": "e84",
+   "kind": "award received",
+   "source": "q323316",
+   "target": "q1778662"
+  },
+  {
+   "id": "e85",
+   "kind": "award received",
+   "source": "q323316",
+   "target": "q41955909"
+  },
+  {
+   "id": "e86",
+   "kind": "award received",
+   "source": "q323316",
+   "target": "q7795894"
+  },
+  {
+   "id": "e87",
+   "kind": "award received",
+   "source": "q323316",
+   "target": "q817496"
+  },
+  {
+   "id": "e88",
+   "kind": "award received",
+   "source": "q323320",
+   "target": "q1316544"
+  },
+  {
+   "id": "e89",
+   "kind": "award received",
+   "source": "q323320",
+   "target": "q1730176"
+  },
+  {
+   "id": "e90",
+   "kind": "award received",
+   "source": "q323320",
+   "target": "q17712"
+  },
+  {
+   "id": "e91",
+   "kind": "award received",
+   "source": "q323320",
+   "target": "q38104"
+  },
+  {
+   "id": "e92",
+   "kind": "award received",
+   "source": "q323320",
+   "target": "q41955909"
+  },
+  {
+   "id": "e93",
+   "kind": "award received",
+   "source": "q323320",
+   "target": "q52382875"
+  },
+  {
+   "id": "e94",
+   "kind": "award received",
+   "source": "q323320",
+   "target": "q7795894"
+  },
+  {
+   "id": "e95",
+   "kind": "award received",
+   "source": "q32338",
+   "target": "q1316544"
+  },
+  {
+   "id": "e96",
+   "kind": "award received",
+   "source": "q32338",
+   "target": "q18748039"
+  },
+  {
+   "id": "e97",
+   "kind": "award received",
+   "source": "q32338",
+   "target": "q737051"
+  },
+  {
+   "id": "e98",
+   "kind": "award received",
+   "source": "q370077",
+   "target": "q15631401"
+  },
+  {
+   "id": "e99",
+   "kind": "award received",
+   "source": "q370077",
+   "target": "q52382875"
+  },
+  {
+   "id": "e100",
+   "kind": "award received",
+   "source": "q39246",
+   "target": "q1351451"
+  },
+  {
+   "id": "e101",
+   "kind": "award received",
+   "source": "q39246",
+   "target": "q14906020"
+  },
+  {
+   "id": "e102",
+   "kind": "award received",
+   "source": "q39246",
+   "target": "q38104"
+  },
+  {
+   "id": "e103",
+   "kind": "award received",
+   "source": "q39246",
+   "target": "q41955909"
+  },
+  {
+   "id": "e104",
+   "kind": "award received",
+   "source": "q39246",
+   "target": "q577432"
+  },
+  {
+   "id": "e105",
+   "kind": "award received",
+   "source": "q39246",
+   "target": "q7031462"
+  },
+  {
+   "id": "e106",
+   "kind": "award received",
+   "source": "q39246",
+   "target": "q737051"
+  },
+  {
+   "id": "e107",
+   "kind": "award received",
+   "source": "q40904",
+   "target": "q10905171"
+  },
+  {
+   "id": "e108",
+   "kind": "award received",
+   "source": "q40904",
+   "target": "q1419938"
+  },
+  {
+   "id": "e109",
+   "kind": "award received",
+   "source": "q40904",
+   "target": "q14906020"
+  },
+  {
+   "id": "e110",
+   "kind": "award received",
+   "source": "q40904",
+   "target": "q15056034"
+  },
+  {
+   "id": "e111",
+   "kind": "award received",
+   "source": "q40904",
+   "target": "q317038"
+  },
+  {
+   "id": "e112",
+   "kind": "award received",
+   "source": "q40904",
+   "target": "q38104"
+  },
+  {
+   "id": "e113",
+   "kind": "award received",
+   "source": "q40904",
+   "target": "q7031462"
+  },
+  {
+   "id": "e114",
+   "kind": "award received",
+   "source": "q471965",
+   "target": "q2776640"
+  },
+  {
+   "id": "e115",
+   "kind": "award received",
+   "source": "q471965",
+   "target": "q41955909"
+  },
+  {
+   "id": "e116",
+   "kind": "award received",
+   "source": "q471965",
+   "target": "q577432"
+  },
+  {
+   "id": "e117",
+   "kind": "award received",
+   "source": "q504021",
+   "target": "q1031994"
+  },
+  {
+   "id": "e118",
+   "kind": "award received",
+   "source": "q504021",
+   "target": "q7795894"
+  },
+  {
+   "id": "e119",
+   "kind": "award received",
+   "source": "q504021",
+   "target": "q817496"
+  },
+  {
+   "id": "e120",
+   "kind": "award received",
+   "source": "q504021",
+   "target": "q899039"
+  },
+  {
+   "id": "e121",
+   "kind": "award received",
+   "source": "q504448",
+   "target": "q845333"
+  },
+  {
+   "id": "e122",
+   "kind": "award received",
+   "source": "q560982",
+   "target": "q41955909"
+  },
+  {
+   "id": "e123",
+   "kind": "award received",
+   "source": "q60287",
+   "target": "q15631401"
+  },
+  {
+   "id": "e124",
+   "kind": "award received",
+   "source": "q60287",
+   "target": "q317038"
+  },
+  {
+   "id": "e125",
+   "kind": "award received",
+   "source": "q61735",
+   "target": "q1419938"
+  },
+  {
+   "id": "e126",
+   "kind": "award received",
+   "source": "q61735",
+   "target": "q15631401"
+  },
+  {
+   "id": "e127",
+   "kind": "award received",
+   "source": "q61735",
+   "target": "q317038"
+  },
+  {
+   "id": "e128",
+   "kind": "award received",
+   "source": "q61735",
+   "target": "q52382875"
+  },
+  {
+   "id": "e129",
+   "kind": "award received",
+   "source": "q61735",
+   "target": "q838936"
+  },
+  {
+   "id": "e130",
+   "kind": "award received",
+   "source": "q61735",
+   "target": "q931545"
+  },
+  {
+   "id": "e131",
+   "kind": "award received",
+   "source": "q62874",
+   "target": "q185667"
+  },
+  {
+   "id": "e132",
+   "kind": "award received",
+   "source": "q62874",
+   "target": "q18748039"
+  },
+  {
+   "id": "e133",
+   "kind": "award received",
+   "source": "q62898",
+   "target": "q185667"
+  },
+  {
+   "id": "e134",
+   "kind": "award received",
+   "source": "q62898",
+   "target": "q18748039"
+  },
+  {
+   "id": "e135",
+   "kind": "award received",
+   "source": "q62898",
+   "target": "q52382875"
+  },
+  {
+   "id": "e136",
+   "kind": "award received",
+   "source": "q65350",
+   "target": "q10905171"
+  },
+  {
+   "id": "e137",
+   "kind": "award received",
+   "source": "q65350",
+   "target": "q15056034"
+  },
+  {
+   "id": "e138",
+   "kind": "award received",
+   "source": "q65350",
+   "target": "q317038"
+  },
+  {
+   "id": "e139",
+   "kind": "award received",
+   "source": "q65350",
+   "target": "q41955909"
+  },
+  {
+   "id": "e140",
+   "kind": "award received",
+   "source": "q65989",
+   "target": "q1419938"
+  },
+  {
+   "id": "e141",
+   "kind": "award received",
+   "source": "q65989",
+   "target": "q14906020"
+  },
+  {
+   "id": "e142",
+   "kind": "award received",
+   "source": "q65989",
+   "target": "q3141777"
+  },
+  {
+   "id": "e143",
+   "kind": "award received",
+   "source": "q65989",
+   "target": "q317038"
+  },
+  {
+   "id": "e144",
+   "kind": "award received",
+   "source": "q65989",
+   "target": "q38104"
+  },
+  {
+   "id": "e145",
+   "kind": "award received",
+   "source": "q65989",
+   "target": "q838936"
+  },
+  {
+   "id": "e146",
+   "kind": "award received",
+   "source": "q6733",
+   "target": "q577432"
+  },
+  {
+   "id": "e147",
+   "kind": "award received",
+   "source": "q6733",
+   "target": "q737051"
+  },
+  {
+   "id": "e148",
+   "kind": "award received",
+   "source": "q6733",
+   "target": "q931545"
+  },
+  {
+   "id": "e149",
+   "kind": "award received",
+   "source": "q726394",
+   "target": "q15631401"
+  },
+  {
+   "id": "e150",
+   "kind": "award received",
+   "source": "q726394",
+   "target": "q38104"
+  },
+  {
+   "id": "e151",
+   "kind": "award received",
+   "source": "q726394",
+   "target": "q41955909"
+  },
+  {
+   "id": "e152",
+   "kind": "award received",
+   "source": "q726394",
+   "target": "q845333"
+  },
+  {
+   "id": "e153",
+   "kind": "award received",
+   "source": "q726724",
+   "target": "q15631401"
+  },
+  {
+   "id": "e154",
+   "kind": "award received",
+   "source": "q76687",
+   "target": "q10905171"
+  },
+  {
+   "id": "e155",
+   "kind": "award received",
+   "source": "q76687",
+   "target": "q38104"
+  },
+  {
+   "id": "e156",
+   "kind": "award received",
+   "source": "q76687",
+   "target": "q41955909"
+  },
+  {
+   "id": "e157",
+   "kind": "award received",
+   "source": "q77078",
+   "target": "q1351451"
+  },
+  {
+   "id": "e158",
+   "kind": "award received",
+   "source": "q77078",
+   "target": "q1419938"
+  },
+  {
+   "id": "e159",
+   "kind": "award received",
+   "source": "q77078",
+   "target": "q14906020"
+  },
+  {
+   "id": "e160",
+   "kind": "award received",
+   "source": "q77078",
+   "target": "q317038"
+  },
+  {
+   "id": "e161",
+   "kind": "award received",
+   "source": "q77078",
+   "target": "q838936"
+  },
+  {
+   "id": "e162",
+   "kind": "award received",
+   "source": "q78925",
+   "target": "q14906020"
+  },
+  {
+   "id": "e163",
+   "kind": "award received",
+   "source": "q78925",
+   "target": "q1730176"
+  },
+  {
+   "id": "e164",
+   "kind": "award received",
+   "source": "q78925",
+   "target": "q330957"
+  },
+  {
+   "id": "e165",
+   "kind": "award received",
+   "source": "q78925",
+   "target": "q753072"
+  },
+  {
+   "id": "e166",
+   "kind": "award received",
+   "source": "q92743",
+   "target": "q14906020"
+  },
+  {
+   "id": "e167",
+   "kind": "award received",
+   "source": "q92743",
+   "target": "q185667"
+  },
+  {
+   "id": "e168",
+   "kind": "award received",
+   "source": "q92743",
+   "target": "q18748039"
+  },
+  {
+   "id": "e169",
+   "kind": "award received",
+   "source": "q92743",
+   "target": "q817496"
+  },
+  {
+   "id": "e170",
+   "kind": "award received",
+   "source": "q983858",
+   "target": "q1031994"
+  },
+  {
+   "id": "e171",
+   "kind": "award received",
+   "source": "q983858",
+   "target": "q52382875"
+  },
+  {
+   "id": "e172",
+   "kind": "award received",
+   "source": "q983858",
+   "target": "q7795894"
+  },
+  {
+   "id": "e173",
+   "kind": "award received",
+   "source": "q983858",
+   "target": "q817496"
+  },
+  {
+   "id": "e174",
+   "kind": "award received",
+   "source": "q983858",
+   "target": "q899039"
+  },
+  {
+   "id": "e175",
+   "kind": "discovered by",
+   "source": "q103835",
+   "target": "q1151031"
+  },
+  {
+   "id": "e176",
+   "kind": "discovered by",
+   "source": "q103835",
+   "target": "q3754610"
+  },
+  {
+   "id": "e177",
+   "kind": "discovered by",
+   "source": "q107405",
+   "target": "q901483"
+  },
+  {
+   "id": "e178",
+   "kind": "discovered by",
+   "source": "q115462",
+   "target": "q1208155"
+  },
+  {
+   "id": "e179",
+   "kind": "discovered by",
+   "source": "q115462",
+   "target": "q1282228"
+  },
+  {
+   "id": "e180",
+   "kind": "discovered by",
+   "source": "q123022",
+   "target": "q831774"
+  },
+  {
+   "id": "e181",
+   "kind": "discovered by",
+   "source": "q181369",
+   "target": "q117312693"
+  },
+  {
+   "id": "e182",
+   "kind": "discovered by",
+   "source": "q202631",
+   "target": "q3003861"
+  },
+  {
+   "id": "e183",
+   "kind": "discovered by",
+   "source": "q202631",
+   "target": "q616432"
+  },
+  {
+   "id": "e184",
+   "kind": "discovered by",
+   "source": "q28189",
+   "target": "q1080745"
+  },
+  {
+   "id": "e185",
+   "kind": "discovered by",
+   "source": "q323316",
+   "target": "q273508"
+  },
+  {
+   "id": "e186",
+   "kind": "discovered by",
+   "source": "q323316",
+   "target": "q7206456"
+  },
+  {
+   "id": "e187",
+   "kind": "discovered by",
+   "source": "q370046",
+   "target": "q40590"
+  },
+  {
+   "id": "e188",
+   "kind": "discovered by",
+   "source": "q40904",
+   "target": "q44746"
+  },
+  {
+   "id": "e189",
+   "kind": "discovered by",
+   "source": "q504448",
+   "target": "q45404197"
+  },
+  {
+   "id": "e190",
+   "kind": "discovered by",
+   "source": "q62874",
+   "target": "q1516988"
+  },
+  {
+   "id": "e191",
+   "kind": "discovered by",
+   "source": "q62874",
+   "target": "q30751650"
+  },
+  {
+   "id": "e192",
+   "kind": "discovered by",
+   "source": "q62898",
+   "target": "q402342"
+  },
+  {
+   "id": "e193",
+   "kind": "discovered by",
+   "source": "q62898",
+   "target": "q995686"
+  },
+  {
+   "id": "e194",
+   "kind": "discovered by",
+   "source": "q65350",
+   "target": "q206451"
+  },
+  {
+   "id": "e195",
+   "kind": "discovered by",
+   "source": "q65989",
+   "target": "q131594"
+  },
+  {
+   "id": "e196",
+   "kind": "discovered by",
+   "source": "q65989",
+   "target": "q7155157"
+  },
+  {
+   "id": "e197",
+   "kind": "discovered by",
+   "source": "q6733",
+   "target": "q910810"
+  },
+  {
+   "id": "e198",
+   "kind": "discovered by",
+   "source": "q77078",
+   "target": "q360686"
+  },
+  {
+   "id": "e199",
+   "kind": "discovered by",
+   "source": "q77078",
+   "target": "q5997"
+  },
+  {
+   "id": "e200",
+   "kind": "discovered by",
+   "source": "q92743",
+   "target": "q75"
+  },
+  {
+   "id": "e201",
    "kind": "doctoral advisor",
    "source": "q103835",
    "target": "q77078"
   },
   {
-   "id": "e5",
-   "kind": "doctoral advisor",
-   "source": "q189741",
-   "target": "q153210"
-  },
-  {
-   "id": "e6",
-   "kind": "doctoral advisor",
-   "source": "q153210",
-   "target": "q6733"
-  },
-  {
-   "id": "e7",
-   "kind": "doctoral advisor",
-   "source": "q6733",
-   "target": "q40904"
-  },
-  {
-   "id": "e8",
-   "kind": "doctoral advisor",
-   "source": "q40904",
-   "target": "q77078"
-  },
-  {
-   "id": "e9",
-   "kind": "doctoral advisor",
-   "source": "q1700920",
-   "target": "q726394"
-  },
-  {
-   "id": "e10",
-   "kind": "doctoral advisor",
-   "source": "q726394",
-   "target": "q155794"
-  },
-  {
-   "id": "e11",
-   "kind": "doctoral advisor",
-   "source": "q155794",
-   "target": "q77078"
-  },
-  {
-   "id": "e12",
-   "kind": "doctoral advisor",
-   "source": "q123029",
-   "target": "q65989"
-  },
-  {
-   "id": "e13",
-   "kind": "doctoral advisor",
-   "source": "q65989",
-   "target": "q77078"
-  },
-  {
-   "id": "e14",
-   "kind": "doctoral advisor",
-   "source": "q370077",
-   "target": "q61735"
-  },
-  {
-   "id": "e15",
-   "kind": "doctoral advisor",
-   "source": "q61735",
-   "target": "q40904"
-  },
-  {
-   "id": "e16",
+   "id": "e202",
    "kind": "doctoral advisor",
    "source": "q107405",
    "target": "q103835"
   },
   {
-   "id": "e17",
+   "id": "e203",
    "kind": "doctoral advisor",
    "source": "q115462",
    "target": "q103835"
   },
   {
-   "id": "e18",
+   "id": "e204",
    "kind": "doctoral advisor",
    "source": "q123022",
    "target": "q103835"
   },
   {
-   "id": "e19",
+   "id": "e205",
    "kind": "doctoral advisor",
    "source": "q123022",
    "target": "q40904"
   },
   {
-   "id": "e20",
+   "id": "e206",
+   "kind": "doctoral advisor",
+   "source": "q123029",
+   "target": "q65989"
+  },
+  {
+   "id": "e207",
+   "kind": "doctoral advisor",
+   "source": "q1356355",
+   "target": "q78925"
+  },
+  {
+   "id": "e208",
+   "kind": "doctoral advisor",
+   "source": "q153210",
+   "target": "q6733"
+  },
+  {
+   "id": "e209",
+   "kind": "doctoral advisor",
+   "source": "q155794",
+   "target": "q77078"
+  },
+  {
+   "id": "e210",
+   "kind": "doctoral advisor",
+   "source": "q1700920",
+   "target": "q726394"
+  },
+  {
+   "id": "e211",
+   "kind": "doctoral advisor",
+   "source": "q179201",
+   "target": "q183397"
+  },
+  {
+   "id": "e212",
    "kind": "doctoral advisor",
    "source": "q181369",
    "target": "q6733"
   },
   {
-   "id": "e21",
+   "id": "e213",
+   "kind": "doctoral advisor",
+   "source": "q183397",
+   "target": "q61735"
+  },
+  {
+   "id": "e214",
+   "kind": "doctoral advisor",
+   "source": "q189741",
+   "target": "q153210"
+  },
+  {
+   "id": "e215",
+   "kind": "doctoral advisor",
+   "source": "q217486",
+   "target": "q28189"
+  },
+  {
+   "id": "e216",
+   "kind": "doctoral advisor",
+   "source": "q295659",
+   "target": "q217486"
+  },
+  {
+   "id": "e217",
+   "kind": "doctoral advisor",
+   "source": "q323320",
+   "target": "q202631"
+  },
+  {
+   "id": "e218",
+   "kind": "doctoral advisor",
+   "source": "q370046",
+   "target": "q202631"
+  },
+  {
+   "id": "e219",
+   "kind": "doctoral advisor",
+   "source": "q370077",
+   "target": "q61735"
+  },
+  {
+   "id": "e220",
+   "kind": "doctoral advisor",
+   "source": "q39246",
+   "target": "q202631"
+  },
+  {
+   "id": "e221",
+   "kind": "doctoral advisor",
+   "source": "q40904",
+   "target": "q77078"
+  },
+  {
+   "id": "e222",
+   "kind": "doctoral advisor",
+   "source": "q471965",
+   "target": "q28189"
+  },
+  {
+   "id": "e223",
+   "kind": "doctoral advisor",
+   "source": "q504021",
+   "target": "q295659"
+  },
+  {
+   "id": "e224",
+   "kind": "doctoral advisor",
+   "source": "q504448",
+   "target": "q202631"
+  },
+  {
+   "id": "e225",
+   "kind": "doctoral advisor",
+   "source": "q547674",
+   "target": "q39246"
+  },
+  {
+   "id": "e226",
+   "kind": "doctoral advisor",
+   "source": "q60287",
+   "target": "q77078"
+  },
+  {
+   "id": "e227",
+   "kind": "doctoral advisor",
+   "source": "q61735",
+   "target": "q103835"
+  },
+  {
+   "id": "e228",
+   "kind": "doctoral advisor",
+   "source": "q61735",
+   "target": "q40904"
+  },
+  {
+   "id": "e229",
+   "kind": "doctoral advisor",
+   "source": "q62898",
+   "target": "q62874"
+  },
+  {
+   "id": "e230",
    "kind": "doctoral advisor",
    "source": "q65350",
    "target": "q40904"
+  },
+  {
+   "id": "e231",
+   "kind": "doctoral advisor",
+   "source": "q65989",
+   "target": "q77078"
+  },
+  {
+   "id": "e232",
+   "kind": "doctoral advisor",
+   "source": "q6733",
+   "target": "q40904"
+  },
+  {
+   "id": "e233",
+   "kind": "doctoral advisor",
+   "source": "q726394",
+   "target": "q155794"
+  },
+  {
+   "id": "e234",
+   "kind": "doctoral advisor",
+   "source": "q726724",
+   "target": "q28189"
+  },
+  {
+   "id": "e235",
+   "kind": "doctoral advisor",
+   "source": "q76687",
+   "target": "q122298"
+  },
+  {
+   "id": "e236",
+   "kind": "doctoral advisor",
+   "source": "q78925",
+   "target": "q61735"
+  },
+  {
+   "id": "e237",
+   "kind": "doctoral advisor",
+   "source": "q92743",
+   "target": "q32338"
+  },
+  {
+   "id": "e238",
+   "kind": "doctoral advisor",
+   "source": "q983858",
+   "target": "q295659"
+  },
+  {
+   "id": "e239",
+   "kind": "educated at",
+   "source": "q103835",
+   "target": "q11942"
+  },
+  {
+   "id": "e240",
+   "kind": "educated at",
+   "source": "q103835",
+   "target": "q273263"
+  },
+  {
+   "id": "e241",
+   "kind": "educated at",
+   "source": "q103835",
+   "target": "q55044"
+  },
+  {
+   "id": "e242",
+   "kind": "educated at",
+   "source": "q107405",
+   "target": "q49112"
+  },
+  {
+   "id": "e243",
+   "kind": "educated at",
+   "source": "q115462",
+   "target": "q11942"
+  },
+  {
+   "id": "e244",
+   "kind": "educated at",
+   "source": "q122298",
+   "target": "q11942"
+  },
+  {
+   "id": "e245",
+   "kind": "educated at",
+   "source": "q123022",
+   "target": "q11942"
+  },
+  {
+   "id": "e246",
+   "kind": "educated at",
+   "source": "q123022",
+   "target": "q154804"
+  },
+  {
+   "id": "e247",
+   "kind": "educated at",
+   "source": "q123029",
+   "target": "q11942"
+  },
+  {
+   "id": "e248",
+   "kind": "educated at",
+   "source": "q1356355",
+   "target": "q49115"
+  },
+  {
+   "id": "e249",
+   "kind": "educated at",
+   "source": "q153210",
+   "target": "q131252"
+  },
+  {
+   "id": "e250",
+   "kind": "educated at",
+   "source": "q155794",
+   "target": "q35794"
+  },
+  {
+   "id": "e251",
+   "kind": "educated at",
+   "source": "q155794",
+   "target": "q55044"
+  },
+  {
+   "id": "e252",
+   "kind": "educated at",
+   "source": "q179201",
+   "target": "q142617"
+  },
+  {
+   "id": "e253",
+   "kind": "educated at",
+   "source": "q179201",
+   "target": "q35794"
+  },
+  {
+   "id": "e254",
+   "kind": "educated at",
+   "source": "q181369",
+   "target": "q131252"
+  },
+  {
+   "id": "e255",
+   "kind": "educated at",
+   "source": "q181369",
+   "target": "q16952"
+  },
+  {
+   "id": "e256",
+   "kind": "educated at",
+   "source": "q189741",
+   "target": "q49088"
+  },
+  {
+   "id": "e257",
+   "kind": "educated at",
+   "source": "q189741",
+   "target": "q751612"
+  },
+  {
+   "id": "e258",
+   "kind": "educated at",
+   "source": "q202631",
+   "target": "q193727"
+  },
+  {
+   "id": "e259",
+   "kind": "educated at",
+   "source": "q202631",
+   "target": "q49210"
+  },
+  {
+   "id": "e260",
+   "kind": "educated at",
+   "source": "q217486",
+   "target": "q13371"
+  },
+  {
+   "id": "e261",
+   "kind": "educated at",
+   "source": "q217486",
+   "target": "q332342"
+  },
+  {
+   "id": "e262",
+   "kind": "educated at",
+   "source": "q217486",
+   "target": "q35794"
+  },
+  {
+   "id": "e263",
+   "kind": "educated at",
+   "source": "q22092846",
+   "target": "q13371"
+  },
+  {
+   "id": "e264",
+   "kind": "educated at",
+   "source": "q22092846",
+   "target": "q49108"
+  },
+  {
+   "id": "e265",
+   "kind": "educated at",
+   "source": "q295659",
+   "target": "q13371"
+  },
+  {
+   "id": "e266",
+   "kind": "educated at",
+   "source": "q295659",
+   "target": "q49108"
+  },
+  {
+   "id": "e267",
+   "kind": "educated at",
+   "source": "q323316",
+   "target": "q49108"
+  },
+  {
+   "id": "e268",
+   "kind": "educated at",
+   "source": "q323320",
+   "target": "q161562"
+  },
+  {
+   "id": "e269",
+   "kind": "educated at",
+   "source": "q323320",
+   "target": "q21578"
+  },
+  {
+   "id": "e270",
+   "kind": "educated at",
+   "source": "q32338",
+   "target": "q1093910"
+  },
+  {
+   "id": "e271",
+   "kind": "educated at",
+   "source": "q32338",
+   "target": "q49108"
+  },
+  {
+   "id": "e272",
+   "kind": "educated at",
+   "source": "q32338",
+   "target": "q751612"
+  },
+  {
+   "id": "e273",
+   "kind": "educated at",
+   "source": "q370046",
+   "target": "q21578"
+  },
+  {
+   "id": "e274",
+   "kind": "educated at",
+   "source": "q370077",
+   "target": "q223429"
+  },
+  {
+   "id": "e275",
+   "kind": "educated at",
+   "source": "q39246",
+   "target": "q21578"
+  },
+  {
+   "id": "e276",
+   "kind": "educated at",
+   "source": "q39246",
+   "target": "q49108"
+  },
+  {
+   "id": "e277",
+   "kind": "educated at",
+   "source": "q40904",
+   "target": "q55044"
+  },
+  {
+   "id": "e278",
+   "kind": "educated at",
+   "source": "q471965",
+   "target": "q189022"
+  },
+  {
+   "id": "e279",
+   "kind": "educated at",
+   "source": "q504021",
+   "target": "q168756"
+  },
+  {
+   "id": "e280",
+   "kind": "educated at",
+   "source": "q504448",
+   "target": "q21578"
+  },
+  {
+   "id": "e281",
+   "kind": "educated at",
+   "source": "q547674",
+   "target": "q161562"
+  },
+  {
+   "id": "e282",
+   "kind": "educated at",
+   "source": "q547674",
+   "target": "q230492"
+  },
+  {
+   "id": "e283",
+   "kind": "educated at",
+   "source": "q560982",
+   "target": "q161562"
+  },
+  {
+   "id": "e284",
+   "kind": "educated at",
+   "source": "q60287",
+   "target": "q55044"
+  },
+  {
+   "id": "e285",
+   "kind": "educated at",
+   "source": "q61735",
+   "target": "q154804"
+  },
+  {
+   "id": "e286",
+   "kind": "educated at",
+   "source": "q61735",
+   "target": "q20266330"
+  },
+  {
+   "id": "e287",
+   "kind": "educated at",
+   "source": "q61735",
+   "target": "q55044"
+  },
+  {
+   "id": "e288",
+   "kind": "educated at",
+   "source": "q62874",
+   "target": "q41506"
+  },
+  {
+   "id": "e289",
+   "kind": "educated at",
+   "source": "q62898",
+   "target": "q21578"
+  },
+  {
+   "id": "e290",
+   "kind": "educated at",
+   "source": "q65350",
+   "target": "q152838"
+  },
+  {
+   "id": "e291",
+   "kind": "educated at",
+   "source": "q65350",
+   "target": "q154804"
+  },
+  {
+   "id": "e292",
+   "kind": "educated at",
+   "source": "q65350",
+   "target": "q20266330"
+  },
+  {
+   "id": "e293",
+   "kind": "educated at",
+   "source": "q65989",
+   "target": "q55044"
+  },
+  {
+   "id": "e294",
+   "kind": "educated at",
+   "source": "q6733",
+   "target": "q152838"
+  },
+  {
+   "id": "e295",
+   "kind": "educated at",
+   "source": "q6733",
+   "target": "q154804"
+  },
+  {
+   "id": "e296",
+   "kind": "educated at",
+   "source": "q726394",
+   "target": "q1244704"
+  },
+  {
+   "id": "e297",
+   "kind": "educated at",
+   "source": "q726394",
+   "target": "q49115"
+  },
+  {
+   "id": "e298",
+   "kind": "educated at",
+   "source": "q726724",
+   "target": "q332342"
+  },
+  {
+   "id": "e299",
+   "kind": "educated at",
+   "source": "q726724",
+   "target": "q35794"
+  },
+  {
+   "id": "e300",
+   "kind": "educated at",
+   "source": "q76687",
+   "target": "q11942"
+  },
+  {
+   "id": "e301",
+   "kind": "educated at",
+   "source": "q78925",
+   "target": "q223429"
+  },
+  {
+   "id": "e302",
+   "kind": "educated at",
+   "source": "q92743",
+   "target": "q174710"
+  },
+  {
+   "id": "e303",
+   "kind": "educated at",
+   "source": "q92743",
+   "target": "q41506"
+  },
+  {
+   "id": "e304",
+   "kind": "educated at",
+   "source": "q983858",
+   "target": "q49108"
+  },
+  {
+   "id": "e305",
+   "kind": "employer",
+   "source": "q103835",
+   "target": "q11942"
+  },
+  {
+   "id": "e306",
+   "kind": "employer",
+   "source": "q103835",
+   "target": "q152087"
+  },
+  {
+   "id": "e307",
+   "kind": "employer",
+   "source": "q103835",
+   "target": "q152838"
+  },
+  {
+   "id": "e308",
+   "kind": "employer",
+   "source": "q103835",
+   "target": "q154804"
+  },
+  {
+   "id": "e309",
+   "kind": "employer",
+   "source": "q103835",
+   "target": "q206702"
+  },
+  {
+   "id": "e310",
+   "kind": "employer",
+   "source": "q103835",
+   "target": "q49115"
+  },
+  {
+   "id": "e311",
+   "kind": "employer",
+   "source": "q103835",
+   "target": "q55044"
+  },
+  {
+   "id": "e312",
+   "kind": "employer",
+   "source": "q107405",
+   "target": "q11942"
+  },
+  {
+   "id": "e313",
+   "kind": "employer",
+   "source": "q107405",
+   "target": "q156598"
+  },
+  {
+   "id": "e314",
+   "kind": "employer",
+   "source": "q107405",
+   "target": "q193727"
+  },
+  {
+   "id": "e315",
+   "kind": "employer",
+   "source": "q107405",
+   "target": "q49112"
+  },
+  {
+   "id": "e316",
+   "kind": "employer",
+   "source": "q107405",
+   "target": "q49114"
+  },
+  {
+   "id": "e317",
+   "kind": "employer",
+   "source": "q115462",
+   "target": "q161562"
+  },
+  {
+   "id": "e318",
+   "kind": "employer",
+   "source": "q122298",
+   "target": "q206702"
+  },
+  {
+   "id": "e319",
+   "kind": "employer",
+   "source": "q123022",
+   "target": "q11942"
+  },
+  {
+   "id": "e320",
+   "kind": "employer",
+   "source": "q123022",
+   "target": "q127050"
+  },
+  {
+   "id": "e321",
+   "kind": "employer",
+   "source": "q123022",
+   "target": "q156598"
+  },
+  {
+   "id": "e322",
+   "kind": "employer",
+   "source": "q123022",
+   "target": "q41506"
+  },
+  {
+   "id": "e323",
+   "kind": "employer",
+   "source": "q123029",
+   "target": "q37156"
+  },
+  {
+   "id": "e324",
+   "kind": "employer",
+   "source": "q1356355",
+   "target": "q23548"
+  },
+  {
+   "id": "e325",
+   "kind": "employer",
+   "source": "q1356355",
+   "target": "q49088"
+  },
+  {
+   "id": "e326",
+   "kind": "employer",
+   "source": "q153210",
+   "target": "q168756"
+  },
+  {
+   "id": "e327",
+   "kind": "employer",
+   "source": "q153210",
+   "target": "q42944"
+  },
+  {
+   "id": "e328",
+   "kind": "employer",
+   "source": "q153210",
+   "target": "q49088"
+  },
+  {
+   "id": "e329",
+   "kind": "employer",
+   "source": "q155794",
+   "target": "q127050"
+  },
+  {
+   "id": "e330",
+   "kind": "employer",
+   "source": "q155794",
+   "target": "q49115"
+  },
+  {
+   "id": "e331",
+   "kind": "employer",
+   "source": "q1700920",
+   "target": "q223429"
+  },
+  {
+   "id": "e332",
+   "kind": "employer",
+   "source": "q1700920",
+   "target": "q49114"
+  },
+  {
+   "id": "e333",
+   "kind": "employer",
+   "source": "q179201",
+   "target": "q142617"
+  },
+  {
+   "id": "e334",
+   "kind": "employer",
+   "source": "q179201",
+   "target": "q202660"
+  },
+  {
+   "id": "e335",
+   "kind": "employer",
+   "source": "q181369",
+   "target": "q131252"
+  },
+  {
+   "id": "e336",
+   "kind": "employer",
+   "source": "q181369",
+   "target": "q156598"
+  },
+  {
+   "id": "e337",
+   "kind": "employer",
+   "source": "q181369",
+   "target": "q635642"
+  },
+  {
+   "id": "e338",
+   "kind": "employer",
+   "source": "q183397",
+   "target": "q35794"
+  },
+  {
+   "id": "e339",
+   "kind": "employer",
+   "source": "q183397",
+   "target": "q867530"
+  },
+  {
+   "id": "e340",
+   "kind": "employer",
+   "source": "q189741",
+   "target": "q49088"
+  },
+  {
+   "id": "e341",
+   "kind": "employer",
+   "source": "q202631",
+   "target": "q156598"
+  },
+  {
+   "id": "e342",
+   "kind": "employer",
+   "source": "q202631",
+   "target": "q21578"
+  },
+  {
+   "id": "e343",
+   "kind": "employer",
+   "source": "q202631",
+   "target": "q49213"
+  },
+  {
+   "id": "e344",
+   "kind": "employer",
+   "source": "q217486",
+   "target": "q13371"
+  },
+  {
+   "id": "e345",
+   "kind": "employer",
+   "source": "q217486",
+   "target": "q35794"
+  },
+  {
+   "id": "e346",
+   "kind": "employer",
+   "source": "q28189",
+   "target": "q131252"
+  },
+  {
+   "id": "e347",
+   "kind": "employer",
+   "source": "q28189",
+   "target": "q189022"
+  },
+  {
+   "id": "e348",
+   "kind": "employer",
+   "source": "q28189",
+   "target": "q35794"
+  },
+  {
+   "id": "e349",
+   "kind": "employer",
+   "source": "q28189",
+   "target": "q49088"
+  },
+  {
+   "id": "e350",
+   "kind": "employer",
+   "source": "q295659",
+   "target": "q49108"
+  },
+  {
+   "id": "e351",
+   "kind": "employer",
+   "source": "q323316",
+   "target": "q49108"
+  },
+  {
+   "id": "e352",
+   "kind": "employer",
+   "source": "q323320",
+   "target": "q156598"
+  },
+  {
+   "id": "e353",
+   "kind": "employer",
+   "source": "q323320",
+   "target": "q161562"
+  },
+  {
+   "id": "e354",
+   "kind": "employer",
+   "source": "q323320",
+   "target": "q168515"
+  },
+  {
+   "id": "e355",
+   "kind": "employer",
+   "source": "q323320",
+   "target": "q21578"
+  },
+  {
+   "id": "e356",
+   "kind": "employer",
+   "source": "q32338",
+   "target": "q174710"
+  },
+  {
+   "id": "e357",
+   "kind": "employer",
+   "source": "q370077",
+   "target": "q42944"
+  },
+  {
+   "id": "e358",
+   "kind": "employer",
+   "source": "q39246",
+   "target": "q127050"
+  },
+  {
+   "id": "e359",
+   "kind": "employer",
+   "source": "q39246",
+   "target": "q161562"
+  },
+  {
+   "id": "e360",
+   "kind": "employer",
+   "source": "q39246",
+   "target": "q49115"
+  },
+  {
+   "id": "e361",
+   "kind": "employer",
+   "source": "q40904",
+   "target": "q152087"
+  },
+  {
+   "id": "e362",
+   "kind": "employer",
+   "source": "q40904",
+   "target": "q152838"
+  },
+  {
+   "id": "e363",
+   "kind": "employer",
+   "source": "q40904",
+   "target": "q154804"
+  },
+  {
+   "id": "e364",
+   "kind": "employer",
+   "source": "q40904",
+   "target": "q55044"
+  },
+  {
+   "id": "e365",
+   "kind": "employer",
+   "source": "q471965",
+   "target": "q319239"
+  },
+  {
+   "id": "e366",
+   "kind": "employer",
+   "source": "q504021",
+   "target": "q13371"
+  },
+  {
+   "id": "e367",
+   "kind": "employer",
+   "source": "q547674",
+   "target": "q379848"
+  },
+  {
+   "id": "e368",
+   "kind": "employer",
+   "source": "q547674",
+   "target": "q49108"
+  },
+  {
+   "id": "e369",
+   "kind": "employer",
+   "source": "q560982",
+   "target": "q154804"
+  },
+  {
+   "id": "e370",
+   "kind": "employer",
+   "source": "q560982",
+   "target": "q161562"
+  },
+  {
+   "id": "e371",
+   "kind": "employer",
+   "source": "q60287",
+   "target": "q156598"
+  },
+  {
+   "id": "e372",
+   "kind": "employer",
+   "source": "q61735",
+   "target": "q11942"
+  },
+  {
+   "id": "e373",
+   "kind": "employer",
+   "source": "q61735",
+   "target": "q156598"
+  },
+  {
+   "id": "e374",
+   "kind": "employer",
+   "source": "q61735",
+   "target": "q223429"
+  },
+  {
+   "id": "e375",
+   "kind": "employer",
+   "source": "q61735",
+   "target": "q35794"
+  },
+  {
+   "id": "e376",
+   "kind": "employer",
+   "source": "q61735",
+   "target": "q867530"
+  },
+  {
+   "id": "e377",
+   "kind": "employer",
+   "source": "q62874",
+   "target": "q49115"
+  },
+  {
+   "id": "e378",
+   "kind": "employer",
+   "source": "q62898",
+   "target": "q49088"
+  },
+  {
+   "id": "e379",
+   "kind": "employer",
+   "source": "q65350",
+   "target": "q152838"
+  },
+  {
+   "id": "e380",
+   "kind": "employer",
+   "source": "q65350",
+   "target": "q156725"
+  },
+  {
+   "id": "e381",
+   "kind": "employer",
+   "source": "q65989",
+   "target": "q11942"
+  },
+  {
+   "id": "e382",
+   "kind": "employer",
+   "source": "q65989",
+   "target": "q152838"
+  },
+  {
+   "id": "e383",
+   "kind": "employer",
+   "source": "q65989",
+   "target": "q156725"
+  },
+  {
+   "id": "e384",
+   "kind": "employer",
+   "source": "q65989",
+   "target": "q21578"
+  },
+  {
+   "id": "e385",
+   "kind": "employer",
+   "source": "q65989",
+   "target": "q230492"
+  },
+  {
+   "id": "e386",
+   "kind": "employer",
+   "source": "q6733",
+   "target": "q131252"
+  },
+  {
+   "id": "e387",
+   "kind": "employer",
+   "source": "q6733",
+   "target": "q152838"
+  },
+  {
+   "id": "e388",
+   "kind": "employer",
+   "source": "q6733",
+   "target": "q168756"
+  },
+  {
+   "id": "e389",
+   "kind": "employer",
+   "source": "q726394",
+   "target": "q223429"
+  },
+  {
+   "id": "e390",
+   "kind": "employer",
+   "source": "q726394",
+   "target": "q49112"
+  },
+  {
+   "id": "e391",
+   "kind": "employer",
+   "source": "q726724",
+   "target": "q1244704"
+  },
+  {
+   "id": "e392",
+   "kind": "employer",
+   "source": "q726724",
+   "target": "q35794"
+  },
+  {
+   "id": "e393",
+   "kind": "employer",
+   "source": "q76687",
+   "target": "q37156"
+  },
+  {
+   "id": "e394",
+   "kind": "employer",
+   "source": "q77078",
+   "target": "q152838"
+  },
+  {
+   "id": "e395",
+   "kind": "employer",
+   "source": "q77078",
+   "target": "q273263"
+  },
+  {
+   "id": "e396",
+   "kind": "employer",
+   "source": "q77078",
+   "target": "q55044"
+  },
+  {
+   "id": "e397",
+   "kind": "employer",
+   "source": "q78925",
+   "target": "q49115"
+  },
+  {
+   "id": "e398",
+   "kind": "employer",
+   "source": "q92743",
+   "target": "q37156"
+  },
+  {
+   "id": "e399",
+   "kind": "employer",
+   "source": "q92743",
+   "target": "q41506"
+  },
+  {
+   "id": "e400",
+   "kind": "employer",
+   "source": "q983858",
+   "target": "q13371"
+  },
+  {
+   "id": "e401",
+   "kind": "employer",
+   "source": "q983858",
+   "target": "q49108"
+  },
+  {
+   "id": "e402",
+   "kind": "field of work",
+   "source": "q103835",
+   "target": "q11372"
+  },
+  {
+   "id": "e403",
+   "kind": "field of work",
+   "source": "q103835",
+   "target": "q413"
+  },
+  {
+   "id": "e404",
+   "kind": "field of work",
+   "source": "q107405",
+   "target": "q11372"
+  },
+  {
+   "id": "e405",
+   "kind": "field of work",
+   "source": "q115462",
+   "target": "q37547"
+  },
+  {
+   "id": "e406",
+   "kind": "field of work",
+   "source": "q122298",
+   "target": "q413"
+  },
+  {
+   "id": "e407",
+   "kind": "field of work",
+   "source": "q123022",
+   "target": "q413"
+  },
+  {
+   "id": "e408",
+   "kind": "field of work",
+   "source": "q123029",
+   "target": "q413"
+  },
+  {
+   "id": "e409",
+   "kind": "field of work",
+   "source": "q1356355",
+   "target": "q338"
+  },
+  {
+   "id": "e410",
+   "kind": "field of work",
+   "source": "q1356355",
+   "target": "q37547"
+  },
+  {
+   "id": "e411",
+   "kind": "field of work",
+   "source": "q1356355",
+   "target": "q413"
+  },
+  {
+   "id": "e412",
+   "kind": "field of work",
+   "source": "q153210",
+   "target": "q413"
+  },
+  {
+   "id": "e413",
+   "kind": "field of work",
+   "source": "q155794",
+   "target": "q37547"
+  },
+  {
+   "id": "e414",
+   "kind": "field of work",
+   "source": "q179201",
+   "target": "q333"
+  },
+  {
+   "id": "e415",
+   "kind": "field of work",
+   "source": "q179201",
+   "target": "q37547"
+  },
+  {
+   "id": "e416",
+   "kind": "field of work",
+   "source": "q181369",
+   "target": "q18334"
+  },
+  {
+   "id": "e417",
+   "kind": "field of work",
+   "source": "q183397",
+   "target": "q333"
+  },
+  {
+   "id": "e418",
+   "kind": "field of work",
+   "source": "q189741",
+   "target": "q413"
+  },
+  {
+   "id": "e419",
+   "kind": "field of work",
+   "source": "q202631",
+   "target": "q413"
+  },
+  {
+   "id": "e420",
+   "kind": "field of work",
+   "source": "q217486",
+   "target": "q413"
+  },
+  {
+   "id": "e421",
+   "kind": "field of work",
+   "source": "q28189",
+   "target": "q54505"
+  },
+  {
+   "id": "e422",
+   "kind": "field of work",
+   "source": "q295659",
+   "target": "q7202"
+  },
+  {
+   "id": "e423",
+   "kind": "field of work",
+   "source": "q323316",
+   "target": "q18334"
+  },
+  {
+   "id": "e424",
+   "kind": "field of work",
+   "source": "q323320",
+   "target": "q333"
+  },
+  {
+   "id": "e425",
+   "kind": "field of work",
+   "source": "q323320",
+   "target": "q413"
+  },
+  {
+   "id": "e426",
+   "kind": "field of work",
+   "source": "q370046",
+   "target": "q944"
+  },
+  {
+   "id": "e427",
+   "kind": "field of work",
+   "source": "q39246",
+   "target": "q18334"
+  },
+  {
+   "id": "e428",
+   "kind": "field of work",
+   "source": "q39246",
+   "target": "q234881"
+  },
+  {
+   "id": "e429",
+   "kind": "field of work",
+   "source": "q39246",
+   "target": "q413"
+  },
+  {
+   "id": "e430",
+   "kind": "field of work",
+   "source": "q40904",
+   "target": "q18362"
+  },
+  {
+   "id": "e431",
+   "kind": "field of work",
+   "source": "q504021",
+   "target": "q7202"
+  },
+  {
+   "id": "e432",
+   "kind": "field of work",
+   "source": "q504448",
+   "target": "q413"
+  },
+  {
+   "id": "e433",
+   "kind": "field of work",
+   "source": "q547674",
+   "target": "q18334"
+  },
+  {
+   "id": "e434",
+   "kind": "field of work",
+   "source": "q547674",
+   "target": "q18362"
+  },
+  {
+   "id": "e435",
+   "kind": "field of work",
+   "source": "q547674",
+   "target": "q413"
+  },
+  {
+   "id": "e436",
+   "kind": "field of work",
+   "source": "q560982",
+   "target": "q234881"
+  },
+  {
+   "id": "e437",
+   "kind": "field of work",
+   "source": "q60287",
+   "target": "q234881"
+  },
+  {
+   "id": "e438",
+   "kind": "field of work",
+   "source": "q60287",
+   "target": "q413"
+  },
+  {
+   "id": "e439",
+   "kind": "field of work",
+   "source": "q60287",
+   "target": "q54505"
+  },
+  {
+   "id": "e440",
+   "kind": "field of work",
+   "source": "q60287",
+   "target": "q944"
+  },
+  {
+   "id": "e441",
+   "kind": "field of work",
+   "source": "q61735",
+   "target": "q18362"
+  },
+  {
+   "id": "e442",
+   "kind": "field of work",
+   "source": "q62898",
+   "target": "q21198"
+  },
+  {
+   "id": "e443",
+   "kind": "field of work",
+   "source": "q65350",
+   "target": "q413"
+  },
+  {
+   "id": "e444",
+   "kind": "field of work",
+   "source": "q65989",
+   "target": "q18334"
+  },
+  {
+   "id": "e445",
+   "kind": "field of work",
+   "source": "q65989",
+   "target": "q944"
+  },
+  {
+   "id": "e446",
+   "kind": "field of work",
+   "source": "q6733",
+   "target": "q18362"
+  },
+  {
+   "id": "e447",
+   "kind": "field of work",
+   "source": "q726394",
+   "target": "q81197"
+  },
+  {
+   "id": "e448",
+   "kind": "field of work",
+   "source": "q726724",
+   "target": "q156495"
+  },
+  {
+   "id": "e449",
+   "kind": "field of work",
+   "source": "q726724",
+   "target": "q413"
+  },
+  {
+   "id": "e450",
+   "kind": "field of work",
+   "source": "q76687",
+   "target": "q413"
+  },
+  {
+   "id": "e451",
+   "kind": "field of work",
+   "source": "q76687",
+   "target": "q846667"
+  },
+  {
+   "id": "e452",
+   "kind": "field of work",
+   "source": "q77078",
+   "target": "q156495"
+  },
+  {
+   "id": "e453",
+   "kind": "field of work",
+   "source": "q77078",
+   "target": "q18362"
+  },
+  {
+   "id": "e454",
+   "kind": "field of work",
+   "source": "q78925",
+   "target": "q37547"
+  },
+  {
+   "id": "e455",
+   "kind": "field of work",
+   "source": "q78925",
+   "target": "q413"
+  },
+  {
+   "id": "e456",
+   "kind": "field of work",
+   "source": "q92743",
+   "target": "q21198"
+  },
+  {
+   "id": "e457",
+   "kind": "field of work",
+   "source": "q983858",
+   "target": "q7202"
+  },
+  {
+   "id": "e458",
+   "kind": "influenced by",
+   "source": "q22092846",
+   "target": "q312556"
+  },
+  {
+   "id": "e459",
+   "kind": "influenced by",
+   "source": "q28189",
+   "target": "q47480"
+  },
+  {
+   "id": "e460",
+   "kind": "influenced by",
+   "source": "q323316",
+   "target": "q179282"
+  },
+  {
+   "id": "e461",
+   "kind": "influenced by",
+   "source": "q323316",
+   "target": "q504473"
+  },
+  {
+   "id": "e462",
+   "kind": "influenced by",
+   "source": "q32338",
+   "target": "q92760"
+  },
+  {
+   "id": "e463",
+   "kind": "influenced by",
+   "source": "q39246",
+   "target": "q47480"
+  },
+  {
+   "id": "e464",
+   "kind": "influenced by",
+   "source": "q560982",
+   "target": "q937"
+  },
+  {
+   "id": "e465",
+   "kind": "notable work",
+   "source": "q103835",
+   "target": "q898268"
+  },
+  {
+   "id": "e466",
+   "kind": "notable work",
+   "source": "q103835",
+   "target": "q901281"
+  },
+  {
+   "id": "e467",
+   "kind": "notable work",
+   "source": "q122298",
+   "target": "q124131"
+  },
+  {
+   "id": "e468",
+   "kind": "notable work",
+   "source": "q123022",
+   "target": "q209402"
+  },
+  {
+   "id": "e469",
+   "kind": "notable work",
+   "source": "q1356355",
+   "target": "q99383723"
+  },
+  {
+   "id": "e470",
+   "kind": "notable work",
+   "source": "q1356355",
+   "target": "q99399546"
+  },
+  {
+   "id": "e471",
+   "kind": "notable work",
+   "source": "q155794",
+   "target": "q732134"
+  },
+  {
+   "id": "e472",
+   "kind": "notable work",
+   "source": "q155794",
+   "target": "q831230"
+  },
+  {
+   "id": "e473",
+   "kind": "notable work",
+   "source": "q183397",
+   "target": "q369459"
+  },
+  {
+   "id": "e474",
+   "kind": "notable work",
+   "source": "q183397",
+   "target": "q3773731"
+  },
+  {
+   "id": "e475",
+   "kind": "notable work",
+   "source": "q202631",
+   "target": "q466714"
+  },
+  {
+   "id": "e476",
+   "kind": "notable work",
+   "source": "q202631",
+   "target": "q616432"
+  },
+  {
+   "id": "e477",
+   "kind": "notable work",
+   "source": "q202631",
+   "target": "q7544"
+  },
+  {
+   "id": "e478",
+   "kind": "notable work",
+   "source": "q323316",
+   "target": "q273508"
+  },
+  {
+   "id": "e479",
+   "kind": "notable work",
+   "source": "q323320",
+   "target": "q19961406"
+  },
+  {
+   "id": "e480",
+   "kind": "notable work",
+   "source": "q323320",
+   "target": "q3540992"
+  },
+  {
+   "id": "e481",
+   "kind": "notable work",
+   "source": "q370077",
+   "target": "q2898260"
+  },
+  {
+   "id": "e482",
+   "kind": "notable work",
+   "source": "q370077",
+   "target": "q388525"
+  },
+  {
+   "id": "e483",
+   "kind": "notable work",
+   "source": "q39246",
+   "target": "q386272"
+  },
+  {
+   "id": "e484",
+   "kind": "notable work",
+   "source": "q39246",
+   "target": "q874591"
+  },
+  {
+   "id": "e485",
+   "kind": "notable work",
+   "source": "q40904",
+   "target": "q1601337"
+  },
+  {
+   "id": "e486",
+   "kind": "notable work",
+   "source": "q40904",
+   "target": "q44746"
+  },
+  {
+   "id": "e487",
+   "kind": "notable work",
+   "source": "q40904",
+   "target": "q836938"
+  },
+  {
+   "id": "e488",
+   "kind": "notable work",
+   "source": "q560982",
+   "target": "q214975"
+  },
+  {
+   "id": "e489",
+   "kind": "notable work",
+   "source": "q61735",
+   "target": "q1464975"
+  },
+  {
+   "id": "e490",
+   "kind": "notable work",
+   "source": "q61735",
+   "target": "q7160907"
+  },
+  {
+   "id": "e491",
+   "kind": "notable work",
+   "source": "q62898",
+   "target": "q213970"
+  },
+  {
+   "id": "e492",
+   "kind": "notable work",
+   "source": "q62898",
+   "target": "q3922105"
+  },
+  {
+   "id": "e493",
+   "kind": "notable work",
+   "source": "q65989",
+   "target": "q131594"
+  },
+  {
+   "id": "e494",
+   "kind": "notable work",
+   "source": "q65989",
+   "target": "q336233"
+  },
+  {
+   "id": "e495",
+   "kind": "notable work",
+   "source": "q65989",
+   "target": "q604572"
+  },
+  {
+   "id": "e496",
+   "kind": "notable work",
+   "source": "q65989",
+   "target": "q7155157"
+  },
+  {
+   "id": "e497",
+   "kind": "notable work",
+   "source": "q726724",
+   "target": "q5431110"
+  },
+  {
+   "id": "e498",
+   "kind": "notable work",
+   "source": "q726724",
+   "target": "q7271552"
+  },
+  {
+   "id": "e499",
+   "kind": "notable work",
+   "source": "q76687",
+   "target": "q124131"
+  },
+  {
+   "id": "e500",
+   "kind": "notable work",
+   "source": "q76687",
+   "target": "q846667"
+  },
+  {
+   "id": "e501",
+   "kind": "notable work",
+   "source": "q77078",
+   "target": "q360686"
+  },
+  {
+   "id": "e502",
+   "kind": "notable work",
+   "source": "q77078",
+   "target": "q5997"
+  },
+  {
+   "id": "e503",
+   "kind": "notable work",
+   "source": "q77078",
+   "target": "q6047623"
+  },
+  {
+   "id": "e504",
+   "kind": "notable work",
+   "source": "q77078",
+   "target": "q7104117"
+  },
+  {
+   "id": "e505",
+   "kind": "notable work",
+   "source": "q92743",
+   "target": "q81414"
+  },
+  {
+   "id": "e506",
+   "kind": "notable work",
+   "source": "q92743",
+   "target": "q8803"
   }
  ],
- "defaultStrategy": "octilinear",
- "defaultRouting": "straight",
  "buses": [
   {
    "id": "line-1",
-   "label": "Line 1: from Jayant Narlikar to Arnold Sommerfeld",
+   "label": "Line 1: from Hubert Reeves to Arnold Sommerfeld",
    "edges": [
-    "e1",
-    "e2",
-    "e3",
-    "e4"
+    "e207",
+    "e236",
+    "e227",
+    "e201"
    ]
   },
   {
    "id": "line-2",
-   "label": "Line 2: from Melvin Schwartz to Arnold Sommerfeld",
+   "label": "Line 2: from Jayant Narlikar to Arnold Sommerfeld",
    "edges": [
-    "e5",
-    "e6",
-    "e7",
-    "e8"
+    "e211",
+    "e213",
+    "e228",
+    "e221"
    ]
   },
   {
    "id": "line-3",
    "label": "Line 3: from J. Michael Kosterlitz to Arnold Sommerfeld",
    "edges": [
-    "e9",
-    "e10",
-    "e11"
+    "e210",
+    "e233",
+    "e209"
    ]
   },
   {
    "id": "line-4",
-   "label": "Line 4: from Heinrich Rohrer to Arnold Sommerfeld",
+   "label": "Line 4: from Melvin Schwartz to Werner Heisenberg",
    "edges": [
-    "e12",
-    "e13"
+    "e214",
+    "e208",
+    "e232"
    ]
   },
   {
    "id": "line-5",
-   "label": "Line 5: from John Stewart Bell to Werner Heisenberg",
+   "label": "Line 5: from Gary Ruvkun to Abdus Salam",
    "edges": [
-    "e14",
-    "e15"
+    "e223",
+    "e216",
+    "e215"
    ]
   },
   {
    "id": "line-6",
-   "label": "Line 6: from Lars Onsager to Peter Debye",
+   "label": "Line 6: from Heinrich Rohrer to Arnold Sommerfeld",
    "edges": [
-    "e16"
+    "e206",
+    "e231"
    ]
   },
   {
    "id": "line-7",
-   "label": "Line 7: from Fritz Zwicky to Peter Debye",
+   "label": "Line 7: from George Zweig to John Archibald Wheeler",
    "edges": [
-    "e17"
+    "e225",
+    "e220"
    ]
   },
   {
    "id": "line-8",
-   "label": "Line 8: from Felix Bloch to Peter Debye",
+   "label": "Line 8: from Lars Onsager to Peter Debye",
    "edges": [
-    "e18"
+    "e202"
    ]
   },
   {
    "id": "line-9",
-   "label": "Line 9: from Felix Bloch to Werner Heisenberg",
+   "label": "Line 9: from Fritz Zwicky to Peter Debye",
    "edges": [
-    "e19"
+    "e203"
    ]
   },
   {
    "id": "line-10",
-   "label": "Line 10: from Chen-ning Yang to Edward Teller",
+   "label": "Line 10: from Felix Bloch to Peter Debye",
    "edges": [
-    "e20"
+    "e204"
    ]
   },
   {
    "id": "line-11",
-   "label": "Line 11: from Carl Friedrich von Weizsäcker to Werner Heisenberg",
+   "label": "Line 11: from Felix Bloch to Werner Heisenberg",
    "edges": [
-    "e21"
+    "e205"
+   ]
+  },
+  {
+   "id": "line-12",
+   "label": "Line 12: from Chen-ning Yang to Edward Teller",
+   "edges": [
+    "e212"
+   ]
+  },
+  {
+   "id": "line-13",
+   "label": "Line 13: from Kip S. Thorne to John Archibald Wheeler",
+   "edges": [
+    "e217"
+   ]
+  },
+  {
+   "id": "line-14",
+   "label": "Line 14: from Hugh Everett III to John Archibald Wheeler",
+   "edges": [
+    "e218"
+   ]
+  },
+  {
+   "id": "line-15",
+   "label": "Line 15: from John Stewart Bell to Rudolf Peierls",
+   "edges": [
+    "e219"
+   ]
+  },
+  {
+   "id": "line-16",
+   "label": "Line 16: from Yuval Ne'eman to Abdus Salam",
+   "edges": [
+    "e222"
+   ]
+  },
+  {
+   "id": "line-17",
+   "label": "Line 17: from Jacob Bekenstein to John Archibald Wheeler",
+   "edges": [
+    "e224"
+   ]
+  },
+  {
+   "id": "line-18",
+   "label": "Line 18: from Walter Heitler to Arnold Sommerfeld",
+   "edges": [
+    "e226"
+   ]
+  },
+  {
+   "id": "line-19",
+   "label": "Line 19: from Alfred Aho to John Edward Hopcroft",
+   "edges": [
+    "e229"
+   ]
+  },
+  {
+   "id": "line-20",
+   "label": "Line 20: from Carl Friedrich von Weizsäcker to Werner Heisenberg",
+   "edges": [
+    "e230"
+   ]
+  },
+  {
+   "id": "line-21",
+   "label": "Line 21: from John Polkinghorne to Abdus Salam",
+   "edges": [
+    "e234"
+   ]
+  },
+  {
+   "id": "line-22",
+   "label": "Line 22: from Georg Bednorz to Karl Alexander Müller",
+   "edges": [
+    "e235"
+   ]
+  },
+  {
+   "id": "line-23",
+   "label": "Line 23: from Vint Cerf to Leonard Kleinrock",
+   "edges": [
+    "e237"
+   ]
+  },
+  {
+   "id": "line-24",
+   "label": "Line 24: from Victor Ambros to H. Robert Horvitz",
+   "edges": [
+    "e238"
    ]
   }
  ]
