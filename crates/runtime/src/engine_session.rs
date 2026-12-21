@@ -604,9 +604,29 @@ thread_local! {
 }
 
 /// Tests: the number of flat deferred writes before the chunks start (0: with the first write).
+/// A test that sets it exercises the chunks, so a flat session's deferred writes do not take the in-place path on this thread
+/// (`in_place_deferred_applies`: #528, where a write in place and the chunks compete).
 #[cfg(test)]
 pub(crate) fn set_chunk_after_for_tests(n: u32) {
     CHUNK_AFTER_TEST.with(|c| c.set(n));
+    FLAT_IN_PLACE_OFF.with(|c| c.set(true));
+}
+
+#[cfg(test)]
+thread_local! {
+    static FLAT_IN_PLACE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: a flat session's (no communities) deferred writes are left to the chunks on this thread.
+fn flat_in_place_off() -> bool {
+    #[cfg(test)]
+    {
+        FLAT_IN_PLACE_OFF.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 fn chunk_after() -> u32 {
@@ -6392,8 +6412,9 @@ impl EngineSession {
     }
 
     /// Provisional (#528): whether a deferred write may edit the source graph and structure of the session where they stand: an
-    /// unbounded session with communities (without them the chunked state serves deferred writes), no view that follows a source, no
-    /// scope, no first layout pending, and a snapshot that nothing but the session holds.
+    /// unbounded session (with communities or without: a flat session's write costs what it changes, from the first write of a
+    /// stretch, where the chunked state of `enter_chunks` copies the lists once and flattens them again at the next read), no view
+    /// that follows a source, no scope, no first layout pending, and a snapshot that nothing but the session holds.
     fn in_place_deferred_applies(&self) -> bool {
         !in_place_defer_disabled()
             && self.staging_in.is_none()
@@ -6402,7 +6423,9 @@ impl EngineSession {
             && self.pending.as_ref().is_none_or(|p| p.initial.is_none())
             && self.snapshot.is_unique()
             && self.snapshot.as_ref().is_some_and(|s| {
-                s.full_graph.is_none() && s.source_bounded.is_none() && s.options.communities > 0
+                s.full_graph.is_none()
+                    && s.source_bounded.is_none()
+                    && (s.options.communities > 0 || !flat_in_place_off())
             })
     }
 

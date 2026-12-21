@@ -186,10 +186,16 @@ fn the_breakdown_adds_up_in_the_chunked_state_of_deferred_node_writes() {
         "nodes": [{"id": "warm", "kind": "file", "label": "", "parentId": "root-0"}]}}),
     );
     assert_eq!(w["ok"], true, "{w}");
+    // A write that removes an edge is one the in-place path (#528) declines; the chunks serve it, from the fifth write on.
     for i in 0..8 {
+        let removed: Vec<String> = (i > 0)
+            .then(|| format!("ce{}", i - 1))
+            .into_iter()
+            .collect();
         let w = s.run_value(&json!({"op": "patch", "layout": "defer", "scene": false, "patch": {
             "nodes": [{"id": format!("c{i}"), "kind": "file", "label": "", "parentId": "root-0"}],
-            "edges": [{"id": format!("ce{i}"), "kind": "calls", "source": format!("c{i}"), "target": "root-1"}]}}));
+            "edges": [{"id": format!("ce{i}"), "kind": "calls", "source": format!("c{i}"), "target": "root-1"}],
+            "removeEdges": removed}}));
         assert_eq!(w["ok"], true, "{w}");
     }
     assert!(

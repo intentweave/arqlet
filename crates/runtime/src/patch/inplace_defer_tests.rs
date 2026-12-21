@@ -4,7 +4,9 @@
 //! (`engine_session::disable_in_place_defer_for_tests`): the copying path. Both give, request by request, the same answers (a refusal
 //! included), and after the next layout the same snapshot, scene, rows and content.
 use super::fast::TAKEN;
-use crate::engine_session::{disable_in_place_defer_for_tests, EngineSession};
+use crate::engine_session::{
+    disable_chunks_for_tests, disable_in_place_defer_for_tests, EngineSession,
+};
 use serde_json::{json, Value};
 
 /// 12 packages of 2 directories of 2 files of 6 symbols, edges mostly in a file; with `communities` 20 only the top level is divided.
@@ -51,10 +53,14 @@ fn graph() -> Value {
 }
 
 fn session() -> EngineSession {
+    session_with(20)
+}
+
+fn session_with(communities: usize) -> EngineSession {
     let mut s = EngineSession::new();
     let a = s.run_value(
         &json!({"op": "import", "graph": graph(), "limit": 10000, "scene": false,
-        "options": {"communities": 20, "levelOfDetail": {"depth": 1}, "liftEdges": true}}),
+        "options": {"communities": communities, "levelOfDetail": {"depth": 1}, "liftEdges": true}}),
     );
     assert_eq!(a["ok"], true, "{a}");
     assert!(s.snapshot().unwrap().full_graph.is_none(), "unbounded");
@@ -65,9 +71,13 @@ fn session() -> EngineSession {
     s
 }
 
+/// The copying path: the in-place path is off, and so are the chunks (a session without communities would enter them after a few
+/// deferred writes; the twin is the plain flat path, whose reasons and answers every other path must give).
 fn twin(s: &mut EngineSession, request: &Value) -> Value {
     disable_in_place_defer_for_tests(true);
+    disable_chunks_for_tests(true);
     let a = s.run_value(request);
+    disable_chunks_for_tests(false);
     disable_in_place_defer_for_tests(false);
     a
 }
@@ -375,4 +385,55 @@ fn writes_after_a_payload_stay_in_place() {
         taken >= 7,
         "the in-place path ran after the payload: {taken}"
     );
+}
+
+/// Acceptance (#528, slice 2): a flat session (no communities) takes deferred writes in place too, where it entered the chunked state
+/// after a few writes. The scripted writes (and a removal and a move, which the in-place path leaves to the others) give the answers
+/// and the states of the flat copying path; the in-place path ran for the writes it takes and the session never held chunks.
+#[test]
+fn flat_sessions_take_deferred_writes_in_place() {
+    let mut fast = session_with(0);
+    let mut copy = session_with(0);
+    let before = TAKEN.with(std::cell::Cell::get);
+    for (step, request) in script().into_iter().enumerate() {
+        let a = fast.run_value(&request);
+        let b = twin(&mut copy, &request);
+        assert_eq!(a, b, "step {step}: {request}");
+        assert!(fast.chunked_whole().is_none(), "step {step}: flat");
+        if step % 4 == 3 {
+            assert_eq!(state(&mut fast), state(&mut copy), "step {step}");
+        }
+    }
+    assert_eq!(state(&mut fast), state(&mut copy));
+    let taken = TAKEN.with(std::cell::Cell::get) - before;
+    assert!(taken >= 5, "the in-place path ran: {taken}");
+}
+
+/// The stretches of a flat session: many deferred writes (more than the writes after which the chunks used to start), a layout, and
+/// more of them; all in place, with the answers and states of the flat copying path.
+#[test]
+fn long_stretches_of_a_flat_session_stay_in_place() {
+    let mut fast = session_with(0);
+    let mut copy = session_with(0);
+    let before = TAKEN.with(std::cell::Cell::get);
+    for step in 0..30 {
+        let id = format!("l{step}");
+        let patch = if step % 3 == 2 {
+            json!({"edges": [{"id": format!("le{step}"), "kind": "calls", "source": id.replace(&format!("l{step}"), &format!("l{}", step - 1)), "target": "p2d1f0s1"}]})
+        } else {
+            json!({"nodes": [{"id": id, "kind": "fn", "label": "l", "parentId": format!("p{}d0f1", step % 12)}]})
+        };
+        let request = defer(patch);
+        assert_eq!(
+            fast.run_value(&request),
+            twin(&mut copy, &request),
+            "step {step}"
+        );
+        assert!(fast.chunked_whole().is_none(), "step {step}: flat");
+        if step % 10 == 9 {
+            assert_eq!(state(&mut fast), state(&mut copy), "step {step}");
+        }
+    }
+    let taken = TAKEN.with(std::cell::Cell::get) - before;
+    assert_eq!(taken, 30, "every write was in place");
 }
