@@ -35,6 +35,7 @@ mod ports;
 mod range_tree;
 pub mod ranking;
 pub mod separate;
+pub mod simulation;
 pub mod structure;
 mod styles;
 use arqlet_model::*;
