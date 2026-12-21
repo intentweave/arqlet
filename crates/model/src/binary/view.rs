@@ -54,6 +54,10 @@ pub struct GraphView<'a> {
     lookup: Option<(&'a [u8], &'a [u8])>,
     /// The same two lists made from the ids, for a file without `LKUP`.
     built: OnceLock<(Vec<u32>, Vec<u32>)>,
+    /// The first node of each string of the table that is a node's id (`NONE` for the others), for the ends of an edge and the parent
+    /// of a node without a search by bytes; `None` when the file writes one text under two indexes among its node ids (then the
+    /// search answers). Built on the first use.
+    by_index: OnceLock<Option<Vec<u32>>>,
 }
 
 impl<'a> GraphView<'a> {
@@ -145,6 +149,7 @@ impl<'a> GraphView<'a> {
             e_valid,
             lookup: None,
             built: OnceLock::new(),
+            by_index: OnceLock::new(),
         };
         if let Some(l) = find(LKUP) {
             view.lookup = Some(view.check_lookup(l)?);
@@ -321,9 +326,40 @@ impl<'a> GraphView<'a> {
         twice.into_iter().chain(empty).min()
     }
 
+    /// The number of the first node whose id is the string at `index` of the table: from the table's own index when the node ids
+    /// have one index a text (what the writer makes), else, and for a string no node has by index, by the bytes.
+    fn node_of_string(&self, index: u32) -> Option<usize> {
+        let map = self.by_index.get_or_init(|| {
+            let nodes: Vec<u32> = (0..self.nodes)
+                .map(|k| self.ranked(true, k) as u32)
+                .collect();
+            // In the order of the ids a text twice is next to itself: its two indexes must be one.
+            let twice = nodes.windows(2).any(|w| {
+                let (a, b) = (
+                    rd32(self.n_id, w[0] as usize * 4),
+                    rd32(self.n_id, w[1] as usize * 4),
+                );
+                a != b && self.s(a) == self.s(b)
+            });
+            (!twice).then(|| {
+                let mut map = vec![NONE; self.pool.count as usize];
+                for at in (0..self.nodes).rev() {
+                    map[rd32(self.n_id, at * 4) as usize] = at as u32;
+                }
+                map
+            })
+        });
+        if let Some(map) = map {
+            if let Some(at) = map.get(index as usize).filter(|at| **at != NONE) {
+                return Some(*at as usize);
+            }
+        }
+        self.node_by_id(self.s(index))
+    }
+
     fn parent_number(&self, at: usize) -> Option<u32> {
-        let p = self.pool.opt(rd32(self.n_parent, at * 4)).unwrap_or(None)?;
-        Some(self.node_by_id(p).map_or(FOREIGN_REF, |i| i as u32))
+        let p = rd32(self.n_parent, at * 4);
+        (p != NONE).then(|| self.node_of_string(p).map_or(FOREIGN_REF, |i| i as u32))
     }
 }
 
@@ -412,9 +448,12 @@ impl GraphRead for GraphView<'_> {
         self.parent_number(at)
     }
     fn ends(&self, at: usize) -> (u32, Option<u32>) {
-        let e = self.edge(at).expect("a position of the file");
-        let number = |id: &str| self.node_by_id(id).map_or(FOREIGN_REF, |i| i as u32);
-        (number(e.source), e.target.map(number))
+        let number = |index: u32| self.node_of_string(index).map_or(FOREIGN_REF, |i| i as u32);
+        let target = rd32(self.e_target, at * 4);
+        (
+            number(rd32(self.e_source, at * 4)),
+            (target != NONE).then(|| number(target)),
+        )
     }
     fn with_node_id<R>(&self, at: usize, f: impl FnOnce(&str) -> R) -> R {
         f(self.id_at(true, at))
@@ -539,7 +578,7 @@ mod tests {
             assert!(v.node(4).is_none() && v.edge(6).is_none());
             assert_eq!(v.nodes().count(), 4);
             assert_eq!(v.edges().map(|e| e.id).collect::<Vec<_>>().len(), 6);
-            assert_eq!(v.string(u32::MAX), None);
+            assert_eq!(v.string(NONE), None);
             // The read trait: ends and parents by number, a missing end is foreign.
             assert_eq!(v.parent_of(1), Some(0));
             assert_eq!(v.parent_of(3), None);
@@ -548,6 +587,30 @@ mod tests {
             assert_eq!(GraphRead::ends(&v, 5).1, Some(FOREIGN_REF));
             assert_eq!(v.repeated_node_id(), None);
             assert_eq!(v.repeated_edge_id(), None);
+        }
+    }
+
+    /// The ends of an edge and the parent of a node, by the table's indexes, are what the owned graph gives (foreign and missing ends too).
+    #[test]
+    fn ends_and_parents_by_index_are_those_of_the_graph() {
+        let g = graph();
+        let plain = crate::binary::encode_graph(&g).unwrap();
+        for file in [&plain, &add_lookup(&plain, &limits(true)).unwrap()] {
+            let v = GraphView::open(file, &limits(true)).unwrap();
+            for at in 0..g.edges.len() {
+                assert_eq!(
+                    GraphRead::ends(&v, at),
+                    GraphRead::ends(&g, at),
+                    "edge {at}"
+                );
+            }
+            for at in 0..g.nodes.len() {
+                assert_eq!(
+                    GraphRead::parent_of(&v, at),
+                    GraphRead::parent_of(&g, at),
+                    "node {at}"
+                );
+            }
         }
     }
 
