@@ -962,8 +962,14 @@ fn omitted_labels(snapshot: &Snapshot) -> Vec<String> {
         .collect();
     let mut asked: Vec<(&str, &str)> = Vec::new();
     let aggregate = snapshot.aggregate_labels();
+    let bundles = snapshot.label_bundles();
+    let followers: BTreeSet<&str> = bundles
+        .iter()
+        .flat_map(|(leader, members)| members.iter().filter(move |m| *m != leader))
+        .map(String::as_str)
+        .collect();
     for id in options.edge_labels.keys() {
-        if routes.contains(id.as_str()) {
+        if routes.contains(id.as_str()) && !followers.contains(id.as_str()) {
             let kind = if aggregate.contains_key(id) {
                 "aggregate"
             } else {

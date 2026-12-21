@@ -69,6 +69,8 @@ mod session_frames;
 mod box_details;
 #[path = "build_checkpoint.rs"]
 mod build_checkpoint;
+#[path = "bundle_labels.rs"]
+mod bundle_labels;
 #[path = "chunked_seal.rs"]
 mod chunked_seal;
 #[path = "column_import.rs"]

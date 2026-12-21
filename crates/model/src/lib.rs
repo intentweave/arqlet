@@ -1049,6 +1049,51 @@ impl Snapshot {
         Some(weights)
     }
 
+    /// Provisional (#1040), with `options.bundle_labels`: the bundles of parallel labelled edges that are drawn, as leader id to the
+    /// ids of all its members (graph order, at least two). Edges with an entry in `edge_labels`, a route and the same source,
+    /// target and kind form a bundle. The leader is the member whose route leads a merged route (`bundle_of` none) when one does,
+    /// else the first. A group with a member that an aggregate label stands for (`aggregate_labels`) is left to that label.
+    /// Empty when the option is off.
+    pub fn label_bundles(&self) -> BTreeMap<String, Vec<String>> {
+        if !self.options.bundle_labels {
+            return BTreeMap::new();
+        }
+        let aggregate = self.aggregate_labels();
+        let routes: BTreeMap<&str, &Route> =
+            self.routes.iter().map(|r| (r.id.as_str(), r)).collect();
+        let mut groups: BTreeMap<(&str, &str, &str), Vec<&str>> = BTreeMap::new();
+        for e in &self.graph.edges {
+            let (Some(target), true, true) = (
+                e.target.as_deref(),
+                self.options.edge_labels.contains_key(&e.id),
+                routes.contains_key(e.id.as_str()),
+            ) else {
+                continue;
+            };
+            let members = groups
+                .entry((e.source.as_str(), target, e.kind.as_str()))
+                .or_default();
+            if !members.contains(&e.id.as_str()) {
+                members.push(e.id.as_str());
+            }
+        }
+        let mut out = BTreeMap::new();
+        for members in groups.into_values().filter(|m| m.len() > 1) {
+            if members.iter().any(|m| aggregate.contains_key(*m)) {
+                continue;
+            }
+            let leader = members
+                .iter()
+                .find(|m| routes[**m].bundle_of.is_none())
+                .unwrap_or(&members[0]);
+            out.insert(
+                leader.to_string(),
+                members.iter().map(|m| m.to_string()).collect(),
+            );
+        }
+        out
+    }
+
     /// Provisional (#714): the text of the label of every drawn route that stands for several edges (a bundle leader, a route of a
     /// collapsed container or of a lens, an edge with a `weight`), when `options.edge_labels` has the key `AGGREGATE_LABEL_KEY`
     /// (its size is the box of these labels, its `text` the template, `{n}` the count; empty: `{n} edges`). The count is the
@@ -3600,6 +3645,12 @@ pub struct LayoutOptions {
     pub config_id: Option<String>,
     pub appearance: AppearanceConfig,
     pub edge_labels: BTreeMap<String, LabelSpec>,
+    /// Provisional (#1040): one label per bundle of parallel edges instead of one per edge. A bundle is the edges that have an entry
+    /// in `edge_labels`, are drawn, and share source, target and kind (`A -> B` and `B -> A` are two bundles: the logical direction
+    /// is kept). The first of them (the leader of a merged route, else the earlier edge) gives text and size; the label's
+    /// `PlacedLabel::edges` names every member. Off by default (omitted), so every drawing is unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bundle_labels: bool,
     pub port_labels: BTreeMap<String, LabelSpec>,
     /// Ordering strategies to evaluate, by mode number 1..=4 (see layout::CANDIDATES).
     pub candidates: Vec<usize>,
@@ -4693,6 +4744,7 @@ impl Default for LayoutOptions {
             config_id: None,
             appearance: AppearanceConfig::default(),
             edge_labels: BTreeMap::new(),
+            bundle_labels: false,
             port_labels: BTreeMap::new(),
             candidates: vec![1, 2, 3, 4],
             routing_candidate: true,
@@ -5557,6 +5609,11 @@ pub struct PlacedLabel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub anchor: Option<Point>,
+    /// Provisional (#1040), for the label of a bundle (`LayoutOptions::bundle_labels`): the ids of the edges it stands for (at
+    /// least two, in the order of the graph); its `id` is the first of them. Omitted for every other label.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
+    pub edges: Vec<String>,
 }
 
 /// Renderer settings never change graph topology or explicit port contracts.

@@ -274,6 +274,7 @@ pub(super) fn place(req: &Request, o: &mut Overview) -> Result<(), String> {
                     text: o.labels[i].clone(),
                     bounds: rect,
                     anchor: None,
+                    edges: Vec::new(),
                 });
             }
             None => failed.push(i),
