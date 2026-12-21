@@ -6,6 +6,7 @@
 //! name and asks each in turn. Matching is exact: the bytes of the key are the bytes of the reference (no case folding, no trimming,
 //! no separator rules; the qualified name is the host's model). Names repeat, so a lookup returns every entity that carries the
 //! text and the caller sees how many. The codec (`LIDX`, ADR 0046) is in `binary`; this type has no I/O.
+use crate::StableSort;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -70,7 +71,7 @@ impl LookupIndex {
         if u32::try_from(entries.len()).map_or(true, |n| n == NONE) {
             return Err("the index has too many entities".into());
         }
-        entries.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+        entries.stable_sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
         if let Some(pair) = entries.windows(2).find(|w| w[0].id == w[1].id) {
             return Err(format!("the id {} is twice in the index", pair[0].id));
         }
@@ -113,7 +114,7 @@ impl LookupIndex {
             let mut keys: Vec<u32> = (0..self.entities.len() as u32)
                 .filter(|o| self.entities[*o as usize][slot] != NONE)
                 .collect();
-            keys.sort_by(|a, b| {
+            keys.stable_sort_by(|a, b| {
                 let (x, y) = (
                     self.string(self.entities[*a as usize][slot]),
                     self.string(self.entities[*b as usize][slot]),
@@ -313,7 +314,7 @@ impl MultiIndex {
                     ),
                 }
             }
-            hits.sort();
+            hits.stable_sort();
             let mut last: Option<usize> = None;
             for (ordinal, field) in hits {
                 if last == Some(ordinal) {

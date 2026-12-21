@@ -2,6 +2,7 @@
 //! Estimates are not clearance proofs and must not reject layout candidates.
 use crate::layered_plan::{self, LayeredPlans};
 use arqlet_model::Graph;
+use arqlet_model::StableSort;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) type RankIndex<'a> = BTreeMap<&'a str, BTreeMap<&'a str, usize>>;
@@ -389,7 +390,7 @@ pub(crate) fn slots_in_order(assignments: &mut [Assignment], order: &[usize]) ->
             [l, h]
         })
         .collect();
-    lanes.sort();
+    lanes.stable_sort();
     lanes.dedup();
     let at = |l: &Lane| lanes.partition_point(|x| x < l);
     // One piece per lane: closed ranges overlap exactly when they share a lane of the set.
@@ -518,7 +519,7 @@ fn pair_dependencies_sweep(ends: &[[u32; 4]]) -> Option<(Vec<(u32, u32)>, usize)
     // The crossing pairs: all pairs but those whose `from`s and `to`s compare alike, that is the ones that are strictly
     // ordered alike (counted over the sorted `from`s with a tree over the `to`s) and the ones equal in both.
     let mut by_from: Vec<usize> = (0..n).collect();
-    by_from.sort_by_key(|&i| ends[i][0]);
+    by_from.stable_sort_by_key(|&i| ends[i][0]);
     let top = ends
         .iter()
         .map(|e| e[1])
@@ -563,7 +564,7 @@ fn pair_dependencies_sweep(ends: &[[u32; 4]]) -> Option<(Vec<(u32, u32)>, usize)
 }
 
 pub(super) fn channel(area: String, rank: usize, mut assignments: Vec<Assignment>) -> Channel {
-    assignments.sort_by(|a, b| a.edge.cmp(&b.edge));
+    assignments.stable_sort_by(|a, b| a.edge.cmp(&b.edge));
     let n = assignments.len();
     // The lanes of the assignments as ranks among the channel's own lanes (the same order), so that the pair loop below,
     // quadratic in the channel's assignments, compares integers: `from`, `to` and the closed range `(lo, hi)` of each.
@@ -773,7 +774,7 @@ pub(super) fn build_with(
             leg: None,
         });
     }
-    edges.sort_by(|a, b| a.edge.cmp(&b.edge));
+    edges.stable_sort_by(|a, b| a.edge.cmp(&b.edge));
     // Order incident edges by the neighbour's element order, then by logical edge ID.
     let positions: HashMap<(&str, &str), usize> = plans
         .iter()
@@ -834,10 +835,10 @@ pub(super) fn build_with(
     let real_nodes: HashSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
     for ((area, element, outgoing), mut edges) in ports {
         if real_nodes.contains(element) {
-            edges.sort();
+            edges.stable_sort();
         } else {
             // A long-edge dummy keeps the same parallel-edge order on both sides.
-            edges.sort_by_key(|(_, _, edge)| *edge);
+            edges.stable_sort_by_key(|(_, _, edge)| *edge);
         }
         edges.dedup();
         for (slot, (_, _, edge)) in edges.into_iter().enumerate() {
@@ -900,7 +901,7 @@ mod tests {
             let (lo, hi) = if a < b { (a, b) } else { (b, a) };
             lo < value && value < hi
         }
-        assignments.sort_by(|a, b| a.edge.cmp(&b.edge));
+        assignments.stable_sort_by(|a, b| a.edge.cmp(&b.edge));
         let mut dependencies = Vec::new();
         let mut crossings = 0;
         for (i, a) in assignments.iter().enumerate() {

@@ -14,6 +14,7 @@
 use crate::{prepare_import_timed, select_connected_by, Bounds, PreparedImport};
 use arqlet_model::chunked::{ChunkedVec, EDGE_CHUNK, NODE_CHUNK};
 use arqlet_model::compact::{CompactBuilder, CompactGraph, CompactWhole};
+use arqlet_model::StableSort;
 use arqlet_model::{Edge, Graph, LayoutOptions, Node, NodeShape, Snapshot};
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
@@ -552,7 +553,7 @@ pub(crate) fn defer_seal_streamed(
 /// The positions `0..n` in the byte order of `key` (a stable sort).
 fn sorted_by<'a>(n: usize, key: impl Fn(usize) -> &'a [u8]) -> Option<Vec<u32>> {
     let mut order: Vec<u32> = (0..u32::try_from(n).ok()?).collect();
-    order.sort_by(|&a, &b| key(a as usize).cmp(key(b as usize)));
+    order.stable_sort_by(|&a, &b| key(a as usize).cmp(key(b as usize)));
     Some(order)
 }
 

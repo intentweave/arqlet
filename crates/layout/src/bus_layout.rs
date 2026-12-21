@@ -7,6 +7,7 @@
 //! node. Fans (one shared end) stay with the drawing step alone.
 
 use crate::{direction_for, Mode};
+use arqlet_model::StableSort;
 use arqlet_model::{Edge, EdgePorts, Graph, LayoutOptions, Node, NodeSize, Snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -255,7 +256,7 @@ pub(crate) fn collapse(
         .enumerate()
         .map(|(i, e)| (e.id.as_str(), i))
         .collect();
-    routes.sort_by_key(|r| order.get(r.id.as_str()).copied().unwrap_or(usize::MAX));
+    routes.stable_sort_by_key(|r| order.get(r.id.as_str()).copied().unwrap_or(usize::MAX));
     snapshot.routes = routes;
     // The ports: the source end of the part into the bus, the target end of the part out of it.
     snapshot

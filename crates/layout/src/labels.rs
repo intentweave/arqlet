@@ -1,5 +1,6 @@
 //! Place measured labels in free scene space. Never silently overlap a node or route.
 use super::*;
+use arqlet_model::StableSort;
 fn overlaps(a: &Rect, b: &Rect) -> bool {
     a.x < b.x + b.width + 4.
         && b.x < a.x + a.width + 4.
@@ -310,7 +311,7 @@ fn decorate_untimed(snapshot: &mut Snapshot) {
             let mut segments: Vec<&[Point]> = route.points.windows(2).collect();
             if kind == "aggregate" {
                 let length = |s: &&[Point]| (s[0].x - s[1].x).abs() + (s[0].y - s[1].y).abs();
-                segments.sort_by(|a, b| length(b).total_cmp(&length(a)));
+                segments.stable_sort_by(|a, b| length(b).total_cmp(&length(a)));
             }
             for gap in [8., 24., 48., 72., 96.] {
                 for w in segments.iter() {
@@ -350,7 +351,7 @@ fn decorate_untimed(snapshot: &mut Snapshot) {
             .flat_map(|r| r.points.windows(2).map(|w| (&w[0], &w[1])))
             .collect();
         let length = |s: &(&Point, &Point)| (s.0.x - s.1.x).abs() + (s.0.y - s.1.y).abs();
-        segments.sort_by(|a, b| length(b).total_cmp(&length(a)));
+        segments.stable_sort_by(|a, b| length(b).total_cmp(&length(a)));
         let mut candidates = Vec::new();
         for gap in [8., 24., 48.] {
             for (a, b) in &segments {

@@ -34,6 +34,7 @@
 use crate::deferred::{needs_layout, Pending};
 use crate::protocol::{handle, Request, Response};
 use arqlet_model::Snapshot;
+use arqlet_model::StableSort;
 use serde_json::{json, Value};
 
 /// The error of a `diff` that names a `revisionKey` and no graph while the session holds another key (or none) for its source
@@ -3121,7 +3122,7 @@ impl EngineSession {
                 }
             }
             nodes.extend(expanded.nodes.iter().cloned());
-            nodes.sort_by(|a, b| a.id.cmp(&b.id));
+            nodes.stable_sort_by(|a, b| a.id.cmp(&b.id));
             let mut edges: Vec<arqlet_model::Edge> = graph
                 .edges
                 .iter()
@@ -3132,7 +3133,7 @@ impl EngineSession {
                 .cloned()
                 .collect();
             edges.extend(expanded.edges.iter().cloned());
-            edges.sort_by(|a, b| a.id.cmp(&b.id));
+            edges.stable_sort_by(|a, b| a.id.cmp(&b.id));
             Some((nodes, edges))
         } else {
             None

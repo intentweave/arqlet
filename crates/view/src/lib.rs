@@ -1,4 +1,5 @@
 //! Lossless view projection: canonical graph is owned by the runtime snapshot.
+use arqlet_model::StableSort;
 use arqlet_model::*;
 use std::collections::{BTreeMap, BTreeSet};
 pub fn project(source: &Graph, collapsed: &BTreeSet<String>) -> Result<Graph, String> {
@@ -846,10 +847,10 @@ fn trace_directed(
     };
     // Along the path (#407): by hops from the start, ties in the graph's order (nodes) and the edge list's order (edges).
     let mut nodes: Vec<usize> = (0..n).filter(|&v| on_node(v)).collect();
-    nodes.sort_by_key(|&v| (from_start[v], v));
+    nodes.stable_sort_by_key(|&v| (from_start[v], v));
     let mut on_path: Vec<&(usize, usize, &str)> =
         edges.iter().filter(|&&(a, b, _)| on_edge(a, b)).collect();
-    on_path.sort_by_key(|&&(a, _, _)| from_start[a]);
+    on_path.stable_sort_by_key(|&&(a, _, _)| from_start[a]);
     let mut seen = BTreeSet::new();
     Ok(Ok(Trace {
         nodes: nodes.iter().map(|&v| graph.nodes[v].id.clone()).collect(),
@@ -1010,7 +1011,7 @@ pub fn trace_set_with<K: Copy + Eq + Ord + std::hash::Hash>(
         .filter(|&(v, f)| through(Some(f), to_members.get(v), 0).is_some())
         .map(|(&v, f)| (f[0].0, v))
         .collect();
-    nodes.sort();
+    nodes.stable_sort();
     // The shortest path between two members: the nearest other member behind each member.
     let length = members
         .iter()

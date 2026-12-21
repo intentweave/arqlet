@@ -6,6 +6,7 @@
 //! crossings and not more in any earlier objective of `DEFAULT_OBJECTIVES` (line-node hits, shared lines, near-node
 //! segments) nor in near-parallel runs and bends. Only candidates that remove a crossing of the pair itself are counted against
 //! the other routes.
+use arqlet_model::StableSort;
 use arqlet_model::{Point, Snapshot};
 use arqlet_scene::metrics::{route_conflicts, DrawEdge, Drawing};
 use std::collections::{BTreeMap, BTreeSet};
@@ -354,7 +355,7 @@ fn improve(drawing: &Drawing, a: usize, b: usize) -> Option<(Vec<Point>, Vec<Poi
     if found.is_empty() {
         return None;
     }
-    found.sort_by_key(|f| f.0);
+    found.stable_sort_by_key(|f| f.0);
     let sum = |x: &[usize; 6], y: &[usize; 6]| -> [usize; 6] {
         let mut s = [0; 6];
         for k in 0..6 {

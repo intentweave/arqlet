@@ -7,6 +7,7 @@ use crate::geom::{
     EPS,
 };
 use arqlet_model::Point;
+use arqlet_model::StableSort;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -969,7 +970,7 @@ fn union(intervals: &[(f64, f64)]) -> Vec<(f64, f64)> {
         .copied()
         .filter(|(lo, hi)| hi > lo)
         .collect();
-    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    sorted.stable_sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out: Vec<(f64, f64)> = Vec::new();
     for (lo, hi) in sorted {
         match out.last_mut() {

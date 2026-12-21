@@ -12,6 +12,7 @@
 //! (`resolved_ports` come from the abstract plan's lanes), nothing is ordered again.
 use crate::layered_plan::LayeredPlans;
 use crate::{absolute_all, constructive, ports, routing_params};
+use arqlet_model::StableSort;
 use arqlet_model::{Graph, LayoutOptions, Point, Rect, ResolvedPort, Route, Snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -233,8 +234,8 @@ fn samples_of(old: &Rect, new: &Rect, out: &mut Shift) {
 
 fn sorted(mut shift: Shift) -> Shift {
     let by = |a: &(f64, f64), b: &(f64, f64)| a.0.total_cmp(&b.0);
-    shift.x.sort_by(by);
-    shift.y.sort_by(by);
+    shift.x.stable_sort_by(by);
+    shift.y.stable_sort_by(by);
     let folds = |samples: &[(f64, f64)]| -> Vec<(f64, f64)> {
         samples
             .windows(2)
@@ -344,7 +345,7 @@ pub(crate) fn changed_nodes(
             }
         }
         for v in by.values_mut() {
-            v.sort();
+            v.stable_sort();
         }
         by
     };
@@ -1534,7 +1535,7 @@ pub(crate) fn widen(
         wanted.entry(area).or_default().push((edge, axes));
     }
     let mut order: Vec<Option<&str>> = wanted.keys().copied().collect();
-    order.sort_by(|p, q| depth(*q).cmp(&depth(*p)).then(p.cmp(q)));
+    order.stable_sort_by(|p, q| depth(*q).cmp(&depth(*p)).then(p.cmp(q)));
     let mut widened: Vec<String> = Vec::new();
     let mut any = false;
     for area in order {
@@ -1555,7 +1556,7 @@ pub(crate) fn widen(
                 .filter(|n| n.parent_id.as_deref() == area)
                 .filter_map(|n| boxes.get(&n.id).map(along))
                 .collect();
-            spans.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)));
+            spans.stable_sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)));
             for (edge, axes) in &wanted[&area] {
                 if !axes.contains(&vertical) {
                     continue;
@@ -1585,7 +1586,7 @@ pub(crate) fn widen(
                 .into_iter()
                 .map(|(b, n)| (f64::from_bits(b), n))
                 .collect();
-            at.sort_by(|p, q| q.0.total_cmp(&p.0));
+            at.stable_sort_by(|p, q| q.0.total_cmp(&p.0));
             for (cut, demand) in at {
                 any = true;
                 // The channel needs a track for every failing route that uses it (from attempt 2 on twice as many), two at
@@ -1640,7 +1641,7 @@ pub(crate) fn widen(
         return None;
     }
     widened.retain(|a| a != "<root>");
-    widened.sort();
+    widened.stable_sort();
     widened.dedup();
     Some(widened)
 }
@@ -1983,7 +1984,7 @@ fn shared_pairs(routes: &[&Route]) -> BTreeSet<(usize, usize)> {
         if segments.len() < 2 {
             continue;
         }
-        segments.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.2.cmp(&q.2)));
+        segments.stable_sort_by(|p, q| p.0.total_cmp(&q.0).then(p.2.cmp(&q.2)));
         // The segments that reach past the start of the next one.
         let mut active: Vec<(f64, usize)> = Vec::new();
         for &(lo, hi, i) in segments.iter() {
@@ -2399,7 +2400,7 @@ fn patch_in_place_with(
                 }
             }
         }
-        roots.sort_by(|a, b| a.0.cmp(&b.0));
+        roots.stable_sort_by(|a, b| a.0.cmp(&b.0));
         let orientation = previous
             .area_orientations
             .get("<root>")

@@ -20,6 +20,7 @@ mod carry;
 mod simple;
 
 use crate::{finish_routes, placed_snapshot};
+use arqlet_model::StableSort;
 use arqlet_model::{
     CachedContainer, DirectionConstraint, Edge, EdgePorts, Graph, LayoutOptions, LayoutStrategy,
     Node, NodeSize, OrderHint, Point, Port, PortSide, Rect, Route, SeparateCache, Snapshot,
@@ -327,7 +328,7 @@ pub fn prepare(
     for c in &containers {
         by_depth.push((up_owner(c)?.len(), c));
     }
-    by_depth.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    by_depth.stable_sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
     for (_, c) in &by_depth {
         let h = children[c.as_str()]
             .iter()
@@ -478,7 +479,7 @@ fn level_places(
                     (key, v)
                 })
                 .collect();
-            keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            keyed.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             ranks[r] = keyed.into_iter().map(|(_, v)| v).collect();
             refresh(&ranks[r], &mut pos);
         }
@@ -753,12 +754,12 @@ fn ordered_ports(
         .collect();
     if prep.stable {
         // Ties by the unit's name, not by where the edge stands in the view's list.
-        keyed.sort_by(|a, b| {
+        keyed.stable_sort_by(|a, b| {
             a.0.total_cmp(&b.0)
                 .then_with(|| unit_name(graph, plan, a.1).cmp(&unit_name(graph, plan, b.1)))
         });
     } else {
-        keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        keyed.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     }
     keyed.into_iter().map(|(_, _, unit)| unit).collect()
 }
@@ -1053,7 +1054,7 @@ fn build_container(
         level.push((name(e), e));
     }
     if prep.stable {
-        level.sort();
+        level.stable_sort();
     }
     let mut pieces: Vec<(String, Vec<usize>)> = Vec::new();
     let mut level_ids: Vec<String> = Vec::new();
@@ -1108,9 +1109,9 @@ fn build_container(
             }
             let mut by_child: Vec<(String, Vec<usize>)> = by_child.into_iter().collect();
             if prep.stable {
-                by_child.sort_by(|a, b| a.0.cmp(&b.0));
+                by_child.stable_sort_by(|a, b| a.0.cmp(&b.0));
             } else {
-                by_child.sort_by_key(|(_, members)| members[0]);
+                by_child.stable_sort_by_key(|(_, members)| members[0]);
             }
             let junction = by_child.len() > 1;
             let joint = format!("\u{2}junction:{unit_id}");

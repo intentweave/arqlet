@@ -3,6 +3,7 @@
 //! Pure and deterministic: every tie goes to the smaller index (members) or the smaller text (values); nothing here reads a
 //! clock, a thread count or a hash order.
 use super::{Hierarchy, Hubs};
+use arqlet_model::StableSort;
 use std::collections::BTreeMap;
 
 /// How `cluster_labels_with` names a community (a hub with its satellites is named as before under every rule).
@@ -131,7 +132,7 @@ pub fn hub_flags(h: &Hierarchy, hubs: &Hubs) -> Vec<bool> {
         if let Some(share) = hubs.top.filter(|s| *s > 0.) {
             let mut linked: Vec<usize> =
                 list.iter().copied().filter(|&k| strength[k] > 0.).collect();
-            linked.sort_by(|&a, &b| strength[b].total_cmp(&strength[a]).then(a.cmp(&b)));
+            linked.stable_sort_by(|&a, &b| strength[b].total_cmp(&strength[a]).then(a.cmp(&b)));
             let take = ((linked.len() as f64 * share.min(1.)).ceil() as usize)
                 .max(1)
                 .min(linked.len());

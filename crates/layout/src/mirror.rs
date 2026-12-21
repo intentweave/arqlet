@@ -3,6 +3,7 @@
 //! axis area by area, a container's header staying at its top. Logical
 //! edge direction is kept: only coordinates are mirrored. Mirroring twice gives the drawing back, so a later layout starts
 //! from the unmirrored earlier one.
+use arqlet_model::StableSort;
 use arqlet_model::{
     DirectionConstraint, Graph, LayoutOptions, Mode, Orientation, Point, PortSide, Rect, Snapshot,
 };
@@ -243,7 +244,7 @@ pub(crate) fn mirror(snapshot: &mut Snapshot, vertical: bool) {
                 if across {
                     let mut sides = crossings_of(a, p);
                     let forward = if vertical { p.x > a.x } else { p.y > a.y };
-                    sides.sort_by(|s, t| {
+                    sides.stable_sort_by(|s, t| {
                         if forward {
                             s.total_cmp(t)
                         } else {

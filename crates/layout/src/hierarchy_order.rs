@@ -9,6 +9,7 @@
 //! order of all plans together is kept. Deterministic.
 
 use crate::layered_plan::LayeredPlans;
+use arqlet_model::StableSort;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Where the edges of a container meet its parent's chains: by container, by its neighbour in the parent's plan (the
@@ -291,7 +292,7 @@ impl Area {
             .copied()
             .filter(|&x| self.side[x as usize] == kind)
             .collect();
-        block.sort_by_key(|&x| {
+        block.stable_sort_by_key(|&x| {
             let child = self.side_child[x as usize];
             (child.map_or(u32::MAX, |c| self.pos[c as usize]), x)
         });
@@ -313,7 +314,7 @@ impl Area {
     fn set_rank(&mut self, r: usize, mut order: Vec<u32>) {
         // Lanes (ADR 0022 M4a) stay blocks in every order a sweep makes.
         if !self.lane.is_empty() {
-            order.sort_by_key(|&e| self.lane[e as usize]);
+            order.stable_sort_by_key(|&e| self.lane[e as usize]);
         }
         if self.ranks[r] == order {
             return;
@@ -469,7 +470,7 @@ impl Model {
             // Every rank after the sweep's first follows its neighbours, the border rank at the sweep's far end too (the
             // parent only sets the border rank the sweep starts from, in `descend`), so that the next container along the
             // sweep sees the order this one ends with.
-            keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            keyed.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             let mut order: Vec<u32> = keyed.into_iter().map(|k| k.2).collect();
             if self.areas[area].side_ports {
                 order = self.areas[area].keep_sides(r, order);
@@ -583,7 +584,7 @@ impl Model {
                     if keyed.len() < 2 {
                         continue;
                     }
-                    keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                    keyed.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
                     let mut sorted = keyed.iter().map(|k| k.2);
                     let order: Vec<u32> = rank
                         .iter()
@@ -616,7 +617,7 @@ impl Model {
                     .enumerate()
                     .map(|(i, &x)| (key.get(&x).copied().unwrap_or((2., 0.)), i, x))
                     .collect();
-                keyed.sort_by(|a, b| {
+                keyed.stable_sort_by(|a, b| {
                     a.0 .0
                         .total_cmp(&b.0 .0)
                         .then(a.0 .1.total_cmp(&b.0 .1))
@@ -782,7 +783,7 @@ impl EdgePlaces<'_> {
     /// By edge index, each edge once at its first place.
     fn places(&self, out: &mut Vec<(u32, f64)>) {
         out.extend(self.on_rank());
-        out.sort_by_key(|&(e, _)| e);
+        out.stable_sort_by_key(|&(e, _)| e);
         out.dedup_by_key(|&mut (e, _)| e);
     }
 }

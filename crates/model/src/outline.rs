@@ -2,6 +2,7 @@
 //! (square) box. Pure geometry: no renderer, no I/O.
 
 use crate::math::PortableMath;
+use crate::StableSort;
 use crate::{NodeShape, Rect};
 
 /// Where a point lies against an outline.
@@ -229,7 +230,7 @@ impl Outline {
                 ts.retain(|t| (0. ..=1.).contains(t));
                 ts.push(0.);
                 ts.push(1.);
-                ts.sort_by(f64::total_cmp);
+                ts.stable_sort_by(f64::total_cmp);
                 if margin > 0. {
                     // A grown outline also reaches around the corners: sample each piece near its ends too.
                     return ts.windows(2).any(|w| {

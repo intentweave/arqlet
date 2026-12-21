@@ -2,6 +2,7 @@
 //! by their rows (`nodeRows`), the graph's declared ports sit on the sides of the boxes, and the edges between two shown leaves attach to
 //! them. Nothing is assigned here: ports the layered engine would choose are not drawn (an end without a declared port attaches to its
 //! box), several row ports on one row all sit at the middle of the row, and no route or bend exists.
+use arqlet_model::StableSort;
 use arqlet_model::{
     row_bounds, Graph, Overview, OverviewPorts, OverviewRows, PortSide, Rect, Row, ROW_GAP,
     ROW_PADDING,
@@ -122,7 +123,7 @@ pub(super) fn attach_rows(o: &mut Overview, rows: &NodeRows) {
         .filter(|(_, (_, list))| !list.is_empty())
         .filter_map(|(id, (_, list))| at.get(id.as_str()).map(|&i| (i, list)))
         .collect();
-    shown.sort_by_key(|(i, _)| *i);
+    shown.stable_sort_by_key(|(i, _)| *i);
     for (i, list) in shown {
         let (w, h) = match (&o.box_width, &o.box_height) {
             (Some(w), Some(h)) => (w[i], h[i]),

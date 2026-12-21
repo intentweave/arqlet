@@ -1,6 +1,7 @@
 //! One selected disjunctive order: separate longitudinal lanes, or order their bends.
 //! This is bounded compaction of an existing drawing, not path or offset search.
 use super::*;
+use arqlet_model::StableSort;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {
@@ -87,7 +88,7 @@ impl LaneSweep {
         }
         let mut slot = vec![0usize; longitudinal.len()];
         for list in &mut by_lane {
-            list.sort_by(|&x, &y| {
+            list.stable_sort_by(|&x, &y| {
                 let (a, b) = (&longitudinal[x], &longitudinal[y]);
                 a.preferred
                     .partial_cmp(&b.preferred)
@@ -214,7 +215,7 @@ fn topological(bends: &[Bend], constraints: &BTreeMap<(usize, usize), f64>) -> V
         outgoing[a].push(b);
     }
     let mut preference: Vec<_> = (0..bends.len()).collect();
-    preference.sort_by(|&a, &b| {
+    preference.stable_sort_by(|&a, &b| {
         bends[a]
             .reservation
             .preferred
@@ -291,7 +292,7 @@ impl<'a> Overlaps<'a> {
                 points.push(lo);
                 points.push(hi);
             }
-            points.sort_by(f64::total_cmp);
+            points.stable_sort_by(f64::total_cmp);
             points.dedup();
             let pieces = points.len().saturating_sub(1);
             trees.push((!empty && pieces > 0).then(|| new_tree(pieces, max)));
@@ -869,7 +870,7 @@ fn reserve_once(
             });
         }
     }
-    longitudinal.sort_by(|a, b| a.main.0.total_cmp(&b.main.0).then(a.erank.cmp(&b.erank)));
+    longitudinal.stable_sort_by(|a, b| a.main.0.total_cmp(&b.main.0).then(a.erank.cmp(&b.erank)));
     // With `careful`, the given orders (chain cuts) come first, so that a selected order gives way to them, not the reverse.
     if careful {
         given_orders(
@@ -1592,7 +1593,7 @@ mod tests {
                 .collect();
             // The scan's order: by the start in the flow (the sort is stable).
             let mut longitudinal = longitudinal;
-            longitudinal.sort_by(|a, b| a.main.0.total_cmp(&b.main.0));
+            longitudinal.stable_sort_by(|a, b| a.main.0.total_cmp(&b.main.0));
             let mut lanes = LaneSweep::new(&longitudinal);
             let mut active: Vec<usize> = Vec::new();
             let mut found = Vec::new();

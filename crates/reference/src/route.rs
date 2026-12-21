@@ -5,6 +5,7 @@
 //! reports what remains. Each route leaves its source port perpendicular to the source side and arrives at its target
 //! port perpendicular to the target side, so the endpoint stubs are part of the search, not a repair afterwards.
 
+use arqlet_model::StableSort;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
@@ -200,7 +201,7 @@ fn grid_lines(request: &Request) -> (Vec<f64>, Vec<f64>) {
 }
 
 fn with_gaps(mut values: Vec<f64>) -> Vec<f64> {
-    values.sort_by(|a, b| a.total_cmp(b));
+    values.stable_sort_by(|a, b| a.total_cmp(b));
     values.dedup_by(|a, b| (*a - *b).abs() <= EPS);
     let mut result = Vec::with_capacity(values.len() * 2);
     for pair in values.windows(2) {

@@ -7,6 +7,7 @@
 //! Provisional (#725): with `fields.text: true` the loaded values of the nodes also become the text of their boxes
 //! (`LayoutOptions::node_text`): one line `key: value` per field (a null value has no line), and the box grows to hold the lines.
 use crate::content::Content;
+use arqlet_model::StableSort;
 use arqlet_scene::SceneFields;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -180,7 +181,7 @@ impl Filled {
             .iter()
             .map(|((nodes, key), ids)| {
                 let mut ids = ids.clone();
-                ids.sort();
+                ids.stable_sort();
                 ids.dedup();
                 cells += ids.len() as u64;
                 serde_json::json!({"on": if *nodes { "nodes" } else { "edges" }, "key": key, "ids": ids})

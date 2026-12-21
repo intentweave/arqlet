@@ -5,6 +5,7 @@
 //! transform to routes or labels again.
 use crate::{geom, realize};
 use arqlet_model::math::PortableMath;
+use arqlet_model::StableSort;
 use arqlet_model::*;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -475,7 +476,7 @@ fn junctions_of(snapshot: &Snapshot, routes: &[SceneRoute]) -> Vec<Point> {
             }
         }
     }
-    out.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    out.stable_sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     out
 }
 
@@ -992,7 +993,7 @@ fn omitted_labels(snapshot: &Snapshot) -> Vec<String> {
         .filter(|label| !placed.contains(label))
         .map(|(_, id)| id.to_string())
         .collect();
-    omitted.sort();
+    omitted.stable_sort();
     omitted.dedup();
     omitted
 }

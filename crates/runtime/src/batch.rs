@@ -67,6 +67,7 @@
 //! - The cascade of `removeNodes` is applied to the touched entities by walking their parents (`O(touched x depth)` per removed
 //!   node); the untouched rest is cascaded by the patch at commit.
 use crate::content::{reserved_key_error, Content, GraphIds, VIRTUAL_KEYS};
+use arqlet_model::StableSort;
 use arqlet_model::{Edge, Graph, GraphPatch, Node, NodeChange};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -979,11 +980,11 @@ impl Batch {
                 }
             }
         }
-        created.sort_by_key(|(s, _)| *s);
-        created_edges.sort_by_key(|(s, _)| *s);
+        created.stable_sort_by_key(|(s, _)| *s);
+        created_edges.stable_sort_by_key(|(s, _)| *s);
         removed.sort_unstable();
         removed_edges.sort_unstable();
-        changes.sort_by(|a, b| a.id.cmp(&b.id));
+        changes.stable_sort_by(|a, b| a.id.cmp(&b.id));
         let patch = GraphPatch {
             nodes: created.iter().map(|(_, n)| (*n).clone()).collect(),
             edges: created_edges.iter().map(|(_, e)| (*e).clone()).collect(),
@@ -1005,7 +1006,7 @@ impl Batch {
         let mut unset: [Map<String, Value>; 2] = [Map::new(), Map::new()];
         let mut payload: [Map<String, Value>; 2] = [Map::new(), Map::new()];
         let mut keys: Vec<&(bool, String)> = self.props.keys().collect();
-        keys.sort();
+        keys.stable_sort();
         for key in keys {
             let (nodes, id) = key;
             let p = &self.props[key];
