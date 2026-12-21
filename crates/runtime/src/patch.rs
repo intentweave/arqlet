@@ -348,7 +348,7 @@ fn trusted(structure: &Arc<ViewStructure>) -> Arc<ViewStructure> {
 /// A change of memberships only moves nothing (ADR 0022 §5b) as long as no changed dimension can own nodes: a dimension
 /// held softly is drawn from the boxes the layout already has. One that owns nodes under the grouping priority (M1) shapes
 /// the view's tree.
-fn memberships_move_nothing(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
+pub(crate) fn memberships_move_nothing(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
     let touched = patch
         .memberships
         .iter()

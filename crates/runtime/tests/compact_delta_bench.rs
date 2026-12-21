@@ -4,7 +4,7 @@
 //! or `long`, long ids share a long prefix). Sizes: `ARQLET_S3_NODES` (default 20,000). `ARQLET_S3_FORM=flat|compact` runs one form
 //! (default both), `ARQLET_S3_WRITES` is the number of small patches (default 7; 0 gives the baseline of the process, whose CPU time
 //! and instructions retired, from `/usr/bin/time -l`, are subtracted to get the figure of the writes alone), `ARQLET_S3_EXTRA=1` adds
-//! the first page of `exportRows` and, on a compact session, the fold. `ARQLET_S3_SHAPE=add|remove|move|reuse` picks the write (#1013).
+//! the first page of `exportRows` and, on a compact session, the fold. `ARQLET_S3_SHAPE=add|remove|move|reuse|member` picks the write (#1013), `ARQLET_S3_ARMED=1` arms change marks first, `ARQLET_S3_READS=k` reads k pages of `exportRows` after the writes.
 use arqlet_runtime::engine_session::EngineSession;
 use serde_json::{json, Value};
 
@@ -75,6 +75,19 @@ fn measure_a_small_patch_against_the_flat_path() {
             continue;
         }
         let mut s = EngineSession::default();
+        // `ARQLET_S3_ARMED=1` (#1013): change marks are armed before the graph is imported (on a small flat graph of the same session).
+        if std::env::var("ARQLET_S3_ARMED").is_ok_and(|v| v == "1") {
+            let small = json!({"nodes": [{"id": "s", "kind": "fn", "label": "s"}], "edges": []});
+            run(
+                &mut s,
+                json!({"op": "import", "graph": small, "limit": 10, "scene": false, "layout": "defer"}),
+            );
+            let a = run(
+                &mut s,
+                json!({"op": "changesSince", "sequence": 0, "marks": true}),
+            );
+            assert_eq!(a["ok"], true, "{a}");
+        }
         let t = std::time::Instant::now();
         let a = run(
             &mut s,
@@ -98,6 +111,10 @@ fn measure_a_small_patch_against_the_flat_path() {
             "reuse" => {
                 json!({"op": "patch", "layout": "defer", "patch": {"removeNodes": [leaf(k)["id"]], "nodes": [leaf(k)]}})
             }
+            // a new node and a new group of memberships naming it
+            "member" => json!({"op": "patch", "layout": "defer", "patch": {
+                "nodes": [{"id": format!("{first}/bench{k}"), "kind": "fn", "label": "b", "parentId": first}],
+                "memberships": {"dimensions": [{"id": "bench", "groups": [{"id": format!("g{k}"), "members": [format!("{first}/bench{k}")]}]}]}}}),
             _ => json!({"op": "patch", "layout": "defer", "patch": {
                 "nodes": [{"id": format!("{first}/bench{k}"), "kind": "fn", "label": "b", "parentId": first}],
                 "edges": [{"id": format!("bench-e{k}"), "kind": "calls", "source": format!("{first}/bench{k}"), "target": second}]}}),
@@ -123,6 +140,31 @@ fn measure_a_small_patch_against_the_flat_path() {
             part(&m, "compactDelta"),
             part(&m, "compactGraph")
         );
+        // `ARQLET_S3_READS=k` (#1013): k pages of `exportRows` (the first 100 rows; every second read also the page after it) after the writes.
+        let reads: usize = std::env::var("ARQLET_S3_READS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        if reads > 0 {
+            let t = std::time::Instant::now();
+            let mut first_read = None;
+            for k in 0..reads {
+                let mut request = json!({"op": "exportRows", "limit": 100});
+                if k % 2 == 1 {
+                    // the page after the first, by its cursor
+                    let page = run(&mut s, request.clone());
+                    request["cursor"] = page["next"].clone();
+                }
+                let rows = run(&mut s, request);
+                assert_eq!(rows["ok"], true, "{rows}");
+                first_read.get_or_insert(t.elapsed());
+            }
+            println!(
+                "S3 {form} ids={ids} nodes={nodes} reads={reads} first_read={:.0}ms read_total={:.0}ms",
+                first_read.map_or(0.0, |d| d.as_secs_f64() * 1000.0),
+                t.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         if !extra {
             continue;
         }
