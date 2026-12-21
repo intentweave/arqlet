@@ -22,6 +22,11 @@ pub struct SceneNet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub port: Option<String>,
+    /// Provisional (#1018, `trunks: "targetPort"` or `"ports"`): the net is a fan into one target port. `source` then names the
+    /// target node all its edges enter, `port` its explicit target port, and `trunk` and the branches run from there outward,
+    /// against the edges' direction (the trunk followed by an edge's branches is its route read backward). Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fan_in: bool,
     /// The line every edge of the net shares: from the port to the first junction (a single point when the edges part
     /// at the port itself).
     pub trunk: Vec<Point>,
@@ -68,6 +73,11 @@ pub(crate) fn nets_of(graph: &Graph, buses: &[Bus], routes: &[SceneRoute]) -> Ve
         .iter()
         .filter_map(|p| Some((p.edge_id.as_str(), p.source_port.as_deref()?)))
         .collect();
+    let target_ports: BTreeMap<&str, &str> = graph
+        .edge_ports
+        .iter()
+        .filter_map(|p| Some((p.edge_id.as_str(), p.target_port.as_deref()?)))
+        .collect();
     let at: BTreeMap<&str, usize> = routes
         .iter()
         .enumerate()
@@ -82,11 +92,34 @@ pub(crate) fn nets_of(graph: &Graph, buses: &[Bus], routes: &[SceneRoute]) -> Ve
             .filter(|&i| routes[i].points.len() >= 2 && !routes[i].rounded)
             .collect();
         found.sort_unstable();
+        // A fan into a target port (#1018) is read from the target outward: its routes reversed.
+        let fan_in = bus.id.starts_with("netin:");
+        let reversed: Vec<SceneRoute> = if fan_in {
+            found
+                .iter()
+                .map(|&i| {
+                    let mut r = routes[i].clone();
+                    r.points.reverse();
+                    r
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let read: Vec<&SceneRoute> = if fan_in {
+            reversed.iter().collect()
+        } else {
+            found.iter().map(|&i| &routes[i]).collect()
+        };
         // The members that start at one point of one source: the most numerous such group, the first among equals.
         let mut groups: Vec<((&str, Key), Vec<&SceneRoute>)> = Vec::new();
-        for &i in &found {
-            let r = &routes[i];
-            let k = (r.source.as_str(), key(&r.points[0]));
+        for &r in &read {
+            let anchor = if fan_in {
+                r.target.as_str()
+            } else {
+                r.source.as_str()
+            };
+            let k = (anchor, key(&r.points[0]));
             match groups.iter_mut().find(|g| g.0 == k) {
                 Some(g) => g.1.push(r),
                 None => groups.push((k, vec![r])),
@@ -102,12 +135,18 @@ pub(crate) fn nets_of(graph: &Graph, buses: &[Bus], routes: &[SceneRoute]) -> Ve
             continue;
         };
         let first = members[0];
-        if let Some(net) = tree(
+        let (anchor, port) = if fan_in {
+            (&first.target, target_ports.get(first.id.as_str()))
+        } else {
+            (&first.source, ports.get(first.id.as_str()))
+        };
+        if let Some(mut net) = tree(
             bus.id.clone(),
-            first.source.clone(),
-            ports.get(first.id.as_str()).map(|p| p.to_string()),
+            anchor.clone(),
+            port.map(|p| p.to_string()),
             members,
         ) {
+            net.fan_in = fan_in;
             out.push(net);
         }
     }
@@ -241,6 +280,7 @@ fn tree(
         id,
         source,
         port,
+        fan_in: false,
         trunk: points(&trunk_keys),
         branches: branches
             .into_iter()

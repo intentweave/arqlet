@@ -50,6 +50,8 @@ mod dispatch_framed;
 mod import_order;
 #[path = "open_container.rs"]
 mod open_container;
+#[path = "port_bundles.rs"]
+mod port_bundles;
 #[path = "port_forwards.rs"]
 mod port_forwards;
 #[path = "port_order.rs"]

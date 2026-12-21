@@ -3,6 +3,8 @@
 // lines. "ink" is the length of all lines with shared stretches counted once, "sum" the sum of the edges' route lengths.
 // Gates: every edge has a route in its logical direction, no line-node hit more than without the option.
 // LAYOUT_COMMAND=target/release/layout-command node benchmarks/eval/nets.mjs [--out benchmarks/results/NAME.json] [INPUT ...]
+// #1018: `--arms off,ports` (a comma list of `trunks` values; the default is `off,sourcePort`) compares other values; `--set reference`
+// reads the datasets of port-experiment.mjs from benchmarks/datasets (view limit 100) instead of the frozen inputs.
 import {readFileSync, readdirSync, writeFileSync} from "node:fs";
 import {spawnSync} from "node:child_process";
 import {join} from "node:path";
@@ -11,10 +13,14 @@ import {ROOT, LAYOUT_COMMAND, normalizeArqlet, metrics} from "./lib.mjs";
 const args = process.argv.slice(2);
 const option = (flag, fallback) => { const i = args.indexOf(flag); return i < 0 ? fallback : args.splice(i, 2)[1]; };
 const out = option("--out", null);
-const dir = join(ROOT, "benchmarks/inputs");
-const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+const arms = option("--arms", "off,sourcePort").split(",");
+const reference = option("--set", "frozen") === "reference";
+const dir = join(ROOT, reference ? "benchmarks/datasets" : "benchmarks/inputs");
+const manifest = reference ? {inputs: []} : JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
 const limits = Object.fromEntries(manifest.inputs.map(i => [i.name, i.viewLimit]));
-const names = args.length ? args : readdirSync(dir).filter(f => f.endsWith(".json") && f !== "manifest.json").map(f => f.slice(0, -5)).sort();
+const names = args.length ? args : reference
+  ? ["network-vlan", "activity-order", "petri-net", "arqlet-pipeline", "cloud-architecture", "bpmn-pools", "uml-class", "layerweave-code"]
+  : readdirSync(dir).filter(f => f.endsWith(".json") && f !== "manifest.json").map(f => f.slice(0, -5)).sort();
 
 function call(request) {
   const r = spawnSync(LAYOUT_COMMAND, [], {input: JSON.stringify(request), encoding: "utf8", maxBuffer: 1 << 30});
@@ -47,16 +53,21 @@ function ink(edges) {
   }
   return total;
 }
+// The shared stretches the scene names: the branches that two or more edges run on (the trunk counts once for its net).
+const sharedSegments = scene => (scene.nets ?? []).reduce((n, net) => n + 1 + net.branches.filter(b => b.edges.length >= 2).length, 0);
 const sum = edges => edges.reduce((s, e) => s + e.points.slice(1).reduce((t, p, i) => t + Math.hypot(p.x - e.points[i].x, p.y - e.points[i].y), 0), 0);
 
 const rows = [];
 for (const name of names) {
   const graph = JSON.parse(readFileSync(join(dir, `${name}.json`), "utf8"));
-  const limit = limits[name] ?? 150;
+  const limit = limits[name] ?? (reference ? 100 : 150);
   const row = {name, limit};
   let base = null;
-  for (const [arm, options] of [["off", {}], ["nets", {trunks: "sourcePort"}]]) {
+  for (const arm of arms) {
+    const options = arm === "off" ? {} : {trunks: arm};
+    const started = performance.now();
     const snapshot = call({op: "import", graph, limit, options}).snapshot;
+    const ms = Math.round(performance.now() - started);
     const scene = call({op: "scene", snapshot}).scene;
     const drawn = normalizeArqlet(snapshot);
     drawn.buses = scene.buses ?? [];
@@ -67,13 +78,14 @@ for (const name of names) {
     row[arm] = {edges: drawn.edges.length, complete, sameEdges: edges === base, nets: (scene.nets ?? []).length,
       netEdges: (scene.nets ?? []).reduce((n, x) => n + x.edges.length, 0), junctions: (scene.junctions ?? []).length,
       crossings: m.crossings + m.sharedEndpointCrossings, hits: m.lineNodeHits, shared: m.sharedLinePairs, overlaps: m.siblingOverlaps,
-      bends: m.bends, ink: Math.round(ink(drawn.edges)), sum: Math.round(sum(drawn.edges)),
+      bends: m.bends, ink: Math.round(ink(drawn.edges)), sum: Math.round(sum(drawn.edges)), ms,
+      geometryIssues: (snapshot.geometryIssues ?? []).length, sharedSegments: sharedSegments(scene),
       apart: (snapshot.layoutDiagnostics ?? []).filter(d => d.startsWith("Bus ")).length};
   }
   rows.push(row);
-  const f = a => `nets ${a.nets}(${a.netEdges}e) cr ${a.crossings} hits ${a.hits} sh ${a.shared} b ${a.bends} ink ${a.ink} sum ${a.sum}${a.apart ? ` apart ${a.apart}` : ""}`;
-  console.log(name.padEnd(20), "off:", f(row.off).padEnd(52), "nets:", f(row.nets), row.nets.complete && row.nets.sameEdges ? "" : "INCOMPLETE");
+  const f = a => `nets ${a.nets}(${a.netEdges}e) cr ${a.crossings} hits ${a.hits} sh ${a.shared} b ${a.bends} ink ${a.ink} sum ${a.sum} seg ${a.sharedSegments} ${a.ms}ms${a.apart ? ` apart ${a.apart}` : ""}`;
+  for (const arm of arms) console.log(name.padEnd(20), arm.padEnd(10), f(row[arm]), row[arm].complete && row[arm].sameEdges && !row[arm].geometryIssues ? "" : "INCOMPLETE");
 }
 const total = (arm, k) => rows.reduce((s, r) => s + r[arm][k], 0);
-console.log("sum", ["crossings", "hits", "shared", "bends", "ink", "sum", "apart"].map(k => `${k} ${total("off", k)} -> ${total("nets", k)}`).join(", "));
-if (out) writeFileSync(out, JSON.stringify({kind: "nets", rows}, null, 1) + "\n");
+console.log("sum", ["crossings", "hits", "shared", "bends", "ink", "sum", "sharedSegments", "ms", "apart"].map(k => `${k} ${arms.map(arm => total(arm, k)).join(" -> ")}`).join(", "));
+if (out) writeFileSync(out, JSON.stringify({kind: "nets", arms, rows}, null, 1) + "\n");

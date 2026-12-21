@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 const EPS: f64 = 1e-6;
 
 /// Draws the buses on `routes` (absolute coordinates, as `rects`). Returns one diagnostic per bus or member that is not
-/// drawn as asked.
+/// drawn as asked. With `merge` (the track spacing; #1018) the members of a fan also share their line after the trunk, as far
+/// as their routes run side by side (`ride_lanes`).
 pub(crate) fn draw_buses(
     graph: &Graph,
     rects: &BTreeMap<String, Rect>,
@@ -19,6 +20,7 @@ pub(crate) fn draw_buses(
     buses: &[Bus],
     margin: f64,
     trunks: &BTreeMap<String, f64>,
+    merge: Option<f64>,
 ) -> Vec<String> {
     let mut diagnostics = Vec::new();
     let parents: BTreeMap<&str, Option<&str>> = graph
@@ -71,6 +73,8 @@ pub(crate) fn draw_buses(
         let fan_out = members.iter().all(|&i| end_of(i).0 == source);
         let fan_in = members.iter().all(|&i| end_of(i).1 == target);
         let (anchor, from_source) = match (fan_out, fan_in, target) {
+            // A net of one target port (#1018) is read from the target, also when its edges share their source (parallel edges).
+            (_, true, Some(t)) if bus.id.starts_with("netin:") => (t, false),
             (true, _, _) => (source, true),
             (false, true, Some(t)) => (t, false),
             _ => {
@@ -202,6 +206,31 @@ pub(crate) fn draw_buses(
             .filter(|r| r.bundle_of.is_none() && !member_ids.contains(r.id.as_str()))
             .map(|r| (r, extent(&r.points)))
             .collect();
+        // Why a way for the edge `i` is not allowed: it would enter a node other than its ends (and the areas around them) or
+        // share a line with an edge outside the bus.
+        let verdict = |i: usize, points: &[Point]| -> Option<&'static str> {
+            let (s_id, t_id) = end_of(i);
+            let candidate = Route::new(routes[i].id.clone(), points.to_vec());
+            let span = extent(points);
+            let enters = rects.iter().any(|(id, r)| {
+                id != s_id
+                    && Some(id.as_str()) != t_id
+                    && touches(&span, &[r.x, r.y, r.x + r.width, r.y + r.height])
+                    && !contains(r, &rects[s_id])
+                    && !t_id.is_some_and(|t| contains(r, &rects[t]))
+                    && arqlet_routing::hits(&candidate, r)
+            });
+            let shares = outside
+                .iter()
+                .any(|(o, b)| touches(&span, b) && arqlet_routing::shares_segment(&candidate, o));
+            if enters {
+                Some("enter a node")
+            } else if shares {
+                Some("share a line with another edge")
+            } else {
+                None
+            }
+        };
         // The members' routes with the trunk at `trunk` across the flow: every member that can branch off there, with
         // whether its new way would enter a node other than its ends (and the areas around them) or share a line with an
         // edge outside the bus, in which case it keeps its own route.
@@ -224,28 +253,7 @@ pub(crate) fn draw_buses(
                 let mut points = vec![point(start, port), point(trunk, port), point(trunk, lane)];
                 points.extend(rest.iter().cloned());
                 let points = tidy(points);
-                let i = members[k];
-                let (s_id, t_id) = end_of(i);
-                let candidate = Route::new(routes[i].id.clone(), points.clone());
-                let span = extent(&points);
-                let enters = rects.iter().any(|(id, r)| {
-                    id != s_id
-                        && Some(id.as_str()) != t_id
-                        && touches(&span, &[r.x, r.y, r.x + r.width, r.y + r.height])
-                        && !contains(r, &rects[s_id])
-                        && !t_id.is_some_and(|t| contains(r, &rects[t]))
-                        && arqlet_routing::hits(&candidate, r)
-                });
-                let shares = outside.iter().any(|(o, b)| {
-                    touches(&span, b) && arqlet_routing::shares_segment(&candidate, o)
-                });
-                let failure = if enters {
-                    Some("enter a node")
-                } else if shares {
-                    Some("share a line with another edge")
-                } else {
-                    None
-                };
+                let failure = verdict(members[k], &points);
                 out.push((k, points, failure));
             }
             out
@@ -283,14 +291,14 @@ pub(crate) fn draw_buses(
             let bends: usize = on_bus.iter().map(|p| p.len().saturating_sub(2)).sum();
             (std::cmp::Reverse(on_bus.len()), crossings, bends)
         };
-        let Some(drawn) = candidates
+        let Some((trunk_at, drawn)) = candidates
             .iter()
-            .map(|&t| build(port, t))
-            .min_by_key(|d| score(d))
+            .map(|&t| (t, build(port, t)))
+            .min_by_key(|(_, d)| score(d))
         else {
             continue;
         };
-        let mut kept = Vec::new();
+        let mut kept: Vec<(usize, usize, Vec<Point>)> = Vec::new();
         for (k, points, failure) in drawn {
             let i = members[k];
             if let Some(why) = failure {
@@ -300,7 +308,25 @@ pub(crate) fn draw_buses(
                 ));
                 continue;
             }
-            kept.push((i, points));
+            kept.push((k, i, points));
+        }
+        // With partial bundling (#1018) a member that keeps its own route is an edge outside the bus for the others: the
+        // shared way of a member that would run along it is not drawn (the metrics let the members of a bus share lines, so
+        // an overlap with a member the net does not draw would stay unnamed).
+        if merge.is_some() {
+            while let Some(n) = kept.iter().position(|(_, i, pts)| {
+                let candidate = Route::new(routes[*i].id.clone(), pts.clone());
+                members.iter().any(|j| {
+                    !kept.iter().any(|k| k.1 == *j)
+                        && arqlet_routing::shares_segment(&candidate, &routes[*j])
+                })
+            }) {
+                diagnostics.push(format!(
+                    "Bus {}: edge {} keeps its own route (the shared way would share a line with a member drawn apart)",
+                    bus.id, routes[kept[n].1].id
+                ));
+                kept.remove(n);
+            }
         }
         if kept.len() < 2 {
             diagnostics.push(format!(
@@ -309,7 +335,102 @@ pub(crate) fn draw_buses(
             ));
             continue;
         }
-        for (i, mut points) in kept {
+        if let Some(track) = merge {
+            // Partial bundling (#1018): where several members branch off the trunk onto lanes on one side of the port, a
+            // member whose run along its lane turns before the run of a member on a lane farther out ends rides that lane
+            // instead, and turns there. Its bends stay, the two share the line to the turn, and its own lane is free. From
+            // the lane farthest from the port to the nearest, onto the nearest lane farther out that still runs on; only
+            // where the new way enters no node, shares no line with an edge outside the bus and adds no crossing with one
+            // or run near one (`penalty`); else the member keeps its way.
+            let lane_of = |k: usize| {
+                if paths[k].len() >= 3 {
+                    across(&paths[k][2])
+                } else {
+                    across(&paths[k][0])
+                }
+            };
+            let rest_of = |k: usize| -> &[Point] {
+                if paths[k].len() >= 3 {
+                    &paths[k][3..]
+                } else {
+                    &paths[k][1..]
+                }
+            };
+            let penalty = |pts: &[Point]| -> (usize, usize) {
+                let span = extent(pts);
+                let wide = [
+                    span[0] - track,
+                    span[1] - track,
+                    span[2] + track,
+                    span[3] + track,
+                ];
+                outside
+                    .iter()
+                    .filter(|(_, b)| touches(&wide, b))
+                    .fold((0, 0), |(c, n), (o, _)| {
+                        (
+                            c + crossings(pts, &o.points),
+                            n + near_parallel(pts, &o.points, track),
+                        )
+                    })
+            };
+            let apart: Vec<usize> = members
+                .iter()
+                .copied()
+                .filter(|j| !kept.iter().any(|k| k.1 == *j))
+                .collect();
+            for side in [-1., 1.] {
+                let mut order: Vec<usize> = (0..kept.len())
+                    .filter(|&n| side * (lane_of(kept[n].0) - port) > EPS)
+                    .collect();
+                order.sort_by(|&x, &y| {
+                    (side * lane_of(kept[y].0))
+                        .total_cmp(&(side * lane_of(kept[x].0)))
+                        .then(x.cmp(&y))
+                });
+                // The lanes some member runs along, with how far the farthest-reaching one goes.
+                let mut roots: Vec<(f64, f64)> = Vec::new();
+                for n in order {
+                    let k = kept[n].0;
+                    let (lane, rest) = (lane_of(k), rest_of(k));
+                    let reach = along(&rest[0]);
+                    let mut rides = false;
+                    // Only a member that turns again after its run (five points: a run to the turn, and on) can ride.
+                    if paths[k].len() >= 5 {
+                        let onto = roots
+                            .iter()
+                            .filter(|(l, r)| side * (l - lane) > EPS && s * r >= s * reach - EPS)
+                            .min_by(|x, y| (side * (x.0 - lane)).total_cmp(&(side * (y.0 - lane))));
+                        if let Some(&(to, _)) = onto {
+                            let mut pts = vec![
+                                point(start, port),
+                                point(trunk_at, port),
+                                point(trunk_at, to),
+                                point(reach, to),
+                            ];
+                            pts.extend(rest[1..].iter().cloned());
+                            let pts = tidy(pts);
+                            let (before, after) = (penalty(&kept[n].2), penalty(&pts));
+                            let candidate = Route::new(routes[kept[n].1].id.clone(), pts.clone());
+                            if verdict(kept[n].1, &pts).is_none()
+                                && !apart.iter().any(|&j| {
+                                    arqlet_routing::shares_segment(&candidate, &routes[j])
+                                })
+                                && after.0 <= before.0
+                                && after.1 <= before.1
+                            {
+                                kept[n].2 = pts;
+                                rides = true;
+                            }
+                        }
+                    }
+                    if !rides {
+                        roots.push((lane, reach));
+                    }
+                }
+            }
+        }
+        for (_, i, mut points) in kept {
             if !from_source {
                 points.reverse();
             }
@@ -954,6 +1075,33 @@ fn touches(a: &[f64; 4], b: &[f64; 4]) -> bool {
     a[0] <= b[2] + EPS && b[0] <= a[2] + EPS && a[1] <= b[3] + EPS && b[1] <= a[3] + EPS
 }
 
+/// The pairs of parallel segments of two polylines that run side by side closer than `track` but not on one line.
+fn near_parallel(a: &[Point], b: &[Point], track: f64) -> usize {
+    let mut n = 0;
+    for p in a.windows(2) {
+        for q in b.windows(2) {
+            let horizontal = (p[0].y - p[1].y).abs() < EPS;
+            if horizontal != ((q[0].y - q[1].y).abs() < EPS) {
+                continue;
+            }
+            if !horizontal && ((p[0].x - p[1].x).abs() >= EPS || (q[0].x - q[1].x).abs() >= EPS) {
+                continue;
+            }
+            let (line, other, ps, qs) = if horizontal {
+                (p[0].y, q[0].y, (p[0].x, p[1].x), (q[0].x, q[1].x))
+            } else {
+                (p[0].x, q[0].x, (p[0].y, p[1].y), (q[0].y, q[1].y))
+            };
+            let gap = (line - other).abs();
+            let overlap = ps.0.max(ps.1).min(qs.0.max(qs.1)) - ps.0.min(ps.1).max(qs.0.min(qs.1));
+            if gap > EPS && gap < track - EPS && overlap > EPS {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 fn crossings(a: &[Point], b: &[Point]) -> usize {
     let mut n = 0;
     for p in a.windows(2) {
@@ -1071,7 +1219,7 @@ mod tests {
             label: None,
             ..Default::default()
         };
-        let diagnostics = draw_buses(&g, &rects, &mut routes, &[bus], 12., &BTreeMap::new());
+        let diagnostics = draw_buses(&g, &rects, &mut routes, &[bus], 12., &BTreeMap::new(), None);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
             routes[0].points,
@@ -1084,6 +1232,101 @@ mod tests {
         );
         // The logical direction stays: every route starts at the source.
         assert!(routes.iter().all(|r| r.points[0] == p(40., 50.)));
+    }
+
+    /// Partial bundling (#1018): of two edges that branch off the trunk onto lanes on one side, the one that turns first rides the
+    /// lane of the one that runs on, and turns there; without `merge` each keeps its lane.
+    #[test]
+    fn a_member_that_turns_first_rides_the_lane_of_one_that_runs_on() {
+        let g = graph();
+        let rects: BTreeMap<String, Rect> = [
+            ("s", rect(0., 40.)),
+            ("a", rect(200., 40.)),
+            ("b", rect(80., 200.)),
+            ("c", rect(200., 200.)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let p = |x: f64, y: f64| Point { x, y };
+        let routes = || {
+            vec![
+                Route::new("sa", vec![p(40., 48.), p(200., 48.)]),
+                Route::new(
+                    "sb",
+                    vec![
+                        p(40., 52.),
+                        p(60., 52.),
+                        p(60., 120.),
+                        p(100., 120.),
+                        p(100., 200.),
+                    ],
+                ),
+                Route::new(
+                    "sc",
+                    vec![
+                        p(40., 56.),
+                        p(60., 56.),
+                        p(60., 130.),
+                        p(220., 130.),
+                        p(220., 200.),
+                    ],
+                ),
+            ]
+        };
+        let bus = || Bus {
+            id: "net:s".into(),
+            edges: vec!["sa".into(), "sb".into(), "sc".into()],
+            ..Default::default()
+        };
+        let mut apart = routes();
+        let found = draw_buses(
+            &g,
+            &rects,
+            &mut apart,
+            &[bus()],
+            12.,
+            &BTreeMap::new(),
+            None,
+        );
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(
+            apart[1].points,
+            vec![
+                p(40., 48.),
+                p(60., 48.),
+                p(60., 120.),
+                p(100., 120.),
+                p(100., 200.)
+            ]
+        );
+        let mut merged = routes();
+        let found = draw_buses(
+            &g,
+            &rects,
+            &mut merged,
+            &[bus()],
+            12.,
+            &BTreeMap::new(),
+            Some(6.),
+        );
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(
+            merged[1].points,
+            vec![
+                p(40., 48.),
+                p(60., 48.),
+                p(60., 130.),
+                p(100., 130.),
+                p(100., 200.)
+            ]
+        );
+        assert_eq!(merged[2].points, apart[2].points);
+        // Both edges keep their ends.
+        for (m, a) in merged.iter().zip(&apart) {
+            assert_eq!(m.points.first(), a.points.first());
+            assert_eq!(m.points.last(), a.points.last());
+        }
     }
 
     #[test]
@@ -1115,7 +1358,7 @@ mod tests {
             label: None,
             ..Default::default()
         };
-        let diagnostics = draw_buses(&g, &rects, &mut routes, &[bus], 12., &BTreeMap::new());
+        let diagnostics = draw_buses(&g, &rects, &mut routes, &[bus], 12., &BTreeMap::new(), None);
         assert!(routes
             .iter()
             .zip(&before)
