@@ -10,8 +10,11 @@
 //! reads decypher's HIR only, the order of the columns included.
 #![forbid(unsafe_code)]
 
+mod literal;
 mod lower;
 pub mod reach;
+
+pub use literal::{graph_literal, GraphLiteral, LiteralEdge, LiteralError, LiteralNode};
 
 pub use lower::{lower, lower_write, run_write};
 

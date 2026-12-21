@@ -19,6 +19,11 @@ test('defaults are left out and come back', () => {
   assert.ok(!atob(encodeState(state).slice(3).replace(/-/g, '+').replace(/_/g, '/') + '==').includes('"s"'));
 });
 
+test('the Cypher tab is a mode of the link (#988)', () => {
+  const state = {mode: 'cypher', source: 'CREATE (a)-[:T]->(b)', strategy: 'organic', direction: null, collapsed: []};
+  assert.deepEqual(decodeState(encodeState(state)), state);
+});
+
 test('non-ASCII text and a long text', () => {
   const source = `flowchart LR\nA["Grüße, 世界 ✓"] --> B\n${'C --> D\n'.repeat(20000)}`;
   const back = decodeState(encodeState({mode: 'text', source, strategy: 'layered', direction: null, collapsed: []}));

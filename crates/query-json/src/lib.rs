@@ -55,6 +55,98 @@ pub const DEFAULT_MAX_DEMAND: u64 = 100_000;
 /// The most elements a column demand lists by id before it asks for the whole kind instead (`maxDemandIds`; provisional).
 pub const DEFAULT_MAX_DEMAND_IDS: u64 = 256;
 
+/// Provisional (#988): the request `{text, containment?}` of the operation `cypherGraph`: Cypher `CREATE` patterns read as a
+/// graph literal (`arqlet_query_cypher::graph_literal`; nothing runs). The answer is `{ok: true, graph: {nodes, edges},
+/// edgeLabels?, content?}`, the parts of an `import` (and of the try-it page's JSON), or `{ok: false, error, line, column,
+/// offset}` with the place in the text of what is refused (1-based line and column in characters, `offset` in bytes).
+pub fn cypher_graph(request: &Value) -> Value {
+    let Some(text) = request.get("text").and_then(Value::as_str) else {
+        return json!({"ok": false, "error": "cypherGraph needs `text`, the Cypher CREATE patterns"});
+    };
+    let containment = match request.get("containment") {
+        None | Some(Value::Null) => "CONTAINS",
+        Some(Value::String(s)) => s,
+        Some(_) => {
+            return json!({"ok": false, "error": "`containment` is the relationship type that means contains (a string)"})
+        }
+    };
+    let graph = match arqlet_query_cypher::graph_literal(text, containment) {
+        Ok(graph) => graph,
+        Err(e) => {
+            let before = &text[..e.offset.min(text.len())];
+            let line = before.matches('\n').count() + 1;
+            let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+            return json!({"ok": false, "error": format!("cypherGraph: {}", e.message), "line": line, "column": column, "offset": e.offset});
+        }
+    };
+    let nodes: Vec<Value> = graph
+        .nodes
+        .iter()
+        .map(|n| {
+            let mut o = json!({"id": n.id, "kind": n.kind, "label": n.label});
+            if let Some(p) = &n.parent {
+                o["parentId"] = json!(p);
+            }
+            o
+        })
+        .collect();
+    let edges: Vec<Value> = graph
+        .edges
+        .iter()
+        .map(|e| json!({"id": e.id, "kind": e.kind, "source": e.source, "target": e.target}))
+        .collect();
+    let mut answer = json!({"ok": true, "graph": {"nodes": nodes, "edges": edges}});
+    let labels: serde_json::Map<String, Value> = graph
+        .edges
+        .iter()
+        .filter_map(|e| e.label.as_ref().map(|l| (e.id.clone(), json!(l))))
+        .collect();
+    if !labels.is_empty() {
+        answer["edgeLabels"] = Value::Object(labels);
+    }
+    let table = |items: Vec<(&String, &BTreeMap<String, Cell>)>| -> serde_json::Map<String, Value> {
+        items
+            .into_iter()
+            .filter(|(_, p)| !p.is_empty())
+            .map(|(id, p)| {
+                (
+                    id.clone(),
+                    Value::Object(p.iter().map(|(k, v)| (k.clone(), cell_json(v))).collect()),
+                )
+            })
+            .collect()
+    };
+    let (n, e) = (
+        table(graph.nodes.iter().map(|n| (&n.id, &n.props)).collect()),
+        table(graph.edges.iter().map(|e| (&e.id, &e.props)).collect()),
+    );
+    if !n.is_empty() || !e.is_empty() {
+        let mut content = serde_json::Map::new();
+        for (k, t) in [("nodes", n), ("edges", e)] {
+            if !t.is_empty() {
+                content.insert(k.into(), Value::Object(t));
+            }
+        }
+        answer["content"] = Value::Object(content);
+    }
+    answer
+}
+
+/// A literal value as JSON.
+fn cell_json(v: &Cell) -> Value {
+    match v {
+        Cell::Null => Value::Null,
+        Cell::Bool(b) => json!(b),
+        Cell::Int(i) => json!(i),
+        Cell::Float(f) => json!(f),
+        Cell::String(s) => json!(s),
+        Cell::List(l) => Value::Array(l.iter().map(cell_json).collect()),
+        Cell::Map(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), cell_json(v))).collect()),
+        // The reader makes no element or path.
+        Cell::Node(_) | Cell::Edge(_) | Cell::Path(_) => Value::Null,
+    }
+}
+
 /// Runs the request `v` over `graph` with the properties of `payload`.
 pub fn run(
     graph: &impl GraphRead,
