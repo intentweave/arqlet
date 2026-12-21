@@ -323,7 +323,7 @@ const pair = (g, name) => {
  * `highlight` (stroke of highlighted nodes and routes), optionally `hair` (frame strokes), `invalid` (default the accent), `gradient`
  * `{from, to}` (the highlight's, across the scene) and `surfaceGradient` `{from, to}` (the background of a file, top to bottom).
  * Colours are `#rgb`, `#rrggbb` or `rgb()`; every token of the theme is set (surfaces for fills, ink for text, shades between for
- * the strokes). Multicolour (#1071): `groups` (a list of colours: each top-level container and what is inside it takes the next one, in
+ * the strokes). Multicolour (#1071): `groups` (a list of colours: each container takes the next one and its leaves follow it, in
  * order of appearance; frames and highlighted nodes are drawn in it, the ports in the ink), `edge` (the colour of highlighted routes and
  * of arrowheads), `strokes` `{frame, node, route}` (widths of frames, highlighted nodes and highlighted routes), `glow` (a soft glow on
  * highlighted nodes and routes) and `labelWeight` (a font weight for labels). The result is a sheet with the tokens kept as `page`; the contrast of text is the page's to keep (the tests check the

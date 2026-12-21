@@ -6,9 +6,9 @@
   </defs>
   <rect data-container-id="pool:customer" fill="#efede7" height="362" opacity="0.25" rx="10" stroke="#ff4a1c" stroke-width="2" width="432" x="24" y="127"/>
   <rect data-container-id="pool:shop" fill="#efede7" height="906" opacity="0.25" rx="10" stroke="#b8860b" stroke-width="2" width="1384" x="520" y="48"/>
-  <rect data-container-id="pool:logistics" fill="#efede7" height="362" opacity="0.25" rx="10" stroke="#2f4cff" stroke-width="2" width="228" x="24" y="513"/>
-  <rect data-container-id="lane:sales" fill="#efede7" height="834" opacity="0.25" rx="10" stroke="#b8860b" stroke-width="2" width="636" x="1244" y="96"/>
-  <rect data-container-id="lane:fulfilment" fill="#efede7" height="126" opacity="0.25" rx="10" stroke="#b8860b" stroke-width="2" width="636" x="544" y="450"/>
+  <rect data-container-id="pool:logistics" fill="#efede7" height="362" opacity="0.25" rx="10" stroke="#d6237a" stroke-width="2" width="228" x="24" y="513"/>
+  <rect data-container-id="lane:sales" fill="#efede7" height="834" opacity="0.25" rx="10" stroke="#2f4cff" stroke-width="2" width="636" x="1244" y="96"/>
+  <rect data-container-id="lane:fulfilment" fill="#efede7" height="126" opacity="0.25" rx="10" stroke="#00a18a" stroke-width="2" width="636" x="544" y="450"/>
   <polyline data-route-id="e1" fill="none" marker-end="url(#lw-arrow-N)" opacity="0.25" pointer-events="none" points="138,229 138,293" stroke="#656366" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.75" stroke-width="1.6"/>
   <polyline data-route-id="e2" fill="none" marker-end="url(#lw-arrow-N)" opacity="0.25" pointer-events="none" points="228,320 234,320 234,138 1466,138 1466,171 1472,171" stroke="#656366" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.75" stroke-width="1.6"/>
   <polyline data-route-id="e3" fill="none" marker-end="url(#lw-arrow-N)" pointer-events="none" points="1562,198 1562,262" stroke="#2b2838" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.75" stroke-width="2.6"/>
@@ -70,13 +70,13 @@
   </g>
   <g aria-label="Order received" class="node" data-node-id="s-msg" role="button" tabindex="0">
     <rect class="lw-hit" fill="transparent" height="54" width="180" x="1472" y="144"/>
-    <rect fill="#fbf8f2" height="54" rx="7" stroke="#b8860b" stroke-width="2.6" width="180" x="1472" y="144"/>
+    <rect fill="#fbf8f2" height="54" rx="7" stroke="#2f4cff" stroke-width="2.6" width="180" x="1472" y="144"/>
     <text fill="#14121a" font-size="13" font-weight="600" x="1482" y="176">Order received</text>
     <title>s-msg</title>
   </g>
   <g aria-label="Validate order" class="node" data-node-id="s-validate" role="button" tabindex="0">
     <rect class="lw-hit" fill="transparent" height="54" width="180" x="1472" y="262"/>
-    <rect fill="#fbf8f2" height="54" rx="7" stroke="#b8860b" stroke-width="2.6" width="180" x="1472" y="262"/>
+    <rect fill="#fbf8f2" height="54" rx="7" stroke="#2f4cff" stroke-width="2.6" width="180" x="1472" y="262"/>
     <text fill="#14121a" font-size="13" font-weight="600" x="1482" y="294">Validate order</text>
     <title>s-validate</title>
   </g>
@@ -106,7 +106,7 @@
   </g>
   <g aria-label="Split" class="node" data-node-id="s-split" role="button" tabindex="0">
     <rect class="lw-hit" fill="transparent" height="54" width="180" x="1472" y="616"/>
-    <rect fill="#fbf8f2" height="54" rx="7" stroke="#b8860b" stroke-width="2.6" width="180" x="1472" y="616"/>
+    <rect fill="#fbf8f2" height="54" rx="7" stroke="#2f4cff" stroke-width="2.6" width="180" x="1472" y="616"/>
     <text fill="#14121a" font-size="13" font-weight="600" x="1482" y="648">Split</text>
     <title>s-split</title>
   </g>
@@ -130,7 +130,7 @@
   </g>
   <g aria-label="Pick and pack" class="node" data-node-id="f-pick" role="button" tabindex="0">
     <rect class="lw-hit" fill="transparent" height="54" width="180" x="976" y="498"/>
-    <rect fill="#fbf8f2" height="54" rx="7" stroke="#b8860b" stroke-width="2.6" width="180" x="976" y="498"/>
+    <rect fill="#fbf8f2" height="54" rx="7" stroke="#00a18a" stroke-width="2.6" width="180" x="976" y="498"/>
     <text fill="#14121a" font-size="13" font-weight="600" x="986" y="530">Pick and pack</text>
     <title>f-pick</title>
   </g>

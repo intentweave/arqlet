@@ -80,11 +80,11 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  const minSize=labels?.minSize??0,textAt=(size,container)=>!labels||size*scale>=(container?labels.containerMinSize??minSize*.6:minSize);
  let hl=null;
  if(lit&&style.page?.highlight){hl=style.page.highlight;const g=style.page.gradient;if(g&&!style.page.groups){const gid=`${markerId}-gradient`,grad=element('linearGradient',{id:gid,gradientUnits:'userSpaceOnUse',x1:r.x,y1:r.y,x2:r.x+r.width,y2:r.y+r.height});grad.append(element('stop',{offset:0,'stop-color':g.from}),element('stop',{offset:1,'stop-color':g.to}));defs.append(grad);hl=`url(#${gid})`;}}
- // Provisional (#1071), the multicolour sheets (`page.groups`, `edge`, `strokes`, `glow`, `labelWeight`): a node takes the colour of its
- // top-level ancestor, colours given out in order of first appearance; frames are drawn in it, highlighted nodes too; highlighted routes
+ // Provisional (#1071), the multicolour sheets (`page.groups`, `edge`, `strokes`, `glow`, `labelWeight`): a container takes a colour of its own, a
+ // leaf the colour of its container, colours given out in order of first appearance; frames are drawn in it, highlighted nodes too; highlighted routes
  // take the edge colour; the widths and the glow apply to what is highlighted (frames: always). Off without `groups`.
  const pg=style.page,groupColours=pg?.groups,strokes=pg?.strokes??{},lw=pg?.labelWeight?{'font-weight':pg.labelWeight}:{};
- const rootOf=n=>{while(n.parentId&&nodes.has(n.parentId))n=nodes.get(n.parentId);return n.id;},roots=new Map();
+ const rootOf=n=>n.container||!n.parentId||!nodes.has(n.parentId)?n.id:n.parentId,roots=new Map();
  if(groupColours)for(const n of scene.nodes){const id=rootOf(n);if(!roots.has(id))roots.set(id,roots.size);}
  const groupOf=n=>groupColours?groupColours[roots.get(rootOf(n))%groupColours.length]:null;
  const glowId=lit&&pg?.glow?`${markerId}-glow`:null;

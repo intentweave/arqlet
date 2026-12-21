@@ -1,4 +1,4 @@
-// Provisional (#1071): the multicolour sheets volt and signal: group colours per top-level container, an edge colour, stroke widths
+// Provisional (#1071): the multicolour sheets volt and signal: group colours per container, an edge colour, stroke widths
 // (and a bold variant), a glow filter, label weight.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -48,23 +48,23 @@ test('contrast: ink 7:1 against both surfaces, groups and edge 3:1 (graphics)', 
   }
 });
 
-test('frames take the colour of their top-level container, in order of appearance; children follow', () => {
+test('each container takes a colour of its own, in order of appearance; leaves follow their container', () => {
   const svg = draw({style: volt}), g = volt.page.groups;
   assert.equal(frame(svg, 'pool:customer').attrs.stroke, g[0]);
   assert.equal(frame(svg, 'pool:shop').attrs.stroke, g[1]);
-  assert.equal(frame(svg, 'lane:sales').attrs.stroke, g[1], 'a lane takes the colour of its pool');
-  assert.equal(frame(svg, 'lane:fulfilment').attrs.stroke, g[1]);
-  assert.equal(frame(svg, 'pool:logistics').attrs.stroke, g[2]);
+  assert.equal(frame(svg, 'lane:sales').attrs.stroke, g[2], 'a lane has a colour of its own, not its pool\'s');
+  assert.equal(frame(svg, 'lane:fulfilment').attrs.stroke, g[3]);
+  assert.equal(frame(svg, 'pool:logistics').attrs.stroke, g[4]);
   assert.equal(frame(svg, 'pool:shop').attrs['stroke-width'], 2);
   assert.equal(frame(draw({style: voltBold}), 'pool:shop').attrs['stroke-width'], 4);
   // Stable: the same colours with a highlight.
-  assert.equal(frame(draw({style: volt, highlight: four}), 'pool:logistics').attrs.stroke, g[2]);
+  assert.equal(frame(draw({style: volt, highlight: four}), 'pool:logistics').attrs.stroke, g[4]);
 });
 
 test('highlighted leaves in their group colour, routes between them in the edge colour, round, with widths', () => {
   const svg = draw({style: volt, highlight: four}), g = volt.page.groups;
-  assert.equal(shape(svg, 's-msg').attrs.stroke, g[1]);
-  assert.equal(shape(svg, 'f-pick').attrs.stroke, g[1]);
+  assert.equal(shape(svg, 's-msg').attrs.stroke, g[2], 'a leaf in lane:sales');
+  assert.equal(shape(svg, 'f-pick').attrs.stroke, g[3], 'a leaf in lane:fulfilment');
   assert.equal(shape(svg, 's-msg').attrs['stroke-width'], 2.6);
   assert.equal(shape(svg, 's-msg').attrs.filter, 'url(#a-glow)');
   assert.notEqual(shape(svg, 'c-start').attrs.stroke, g[0], 'a dimmed leaf keeps today\'s look');
