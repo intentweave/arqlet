@@ -415,7 +415,9 @@ fn fingerprint(text: &str) -> u64 {
 /// The answers of origin/main at the merge (8a0a1c3, the option off) to these requests, recorded with its
 /// `layout-command`: a patch with the option off, or omitted, is the patch of main, byte for byte. Main's engine
 /// version was 0.10.0 then and is part of every answer; it is put back before the fingerprint is taken, so a release
-/// that raises the version does not change what is compared.
+/// that raises the version does not change what is compared. The organic and bus mesh goldens were recorded again for #1062:
+/// two routes of the organic patch and three tap routes of the bus mesh ran back between facing ports, and twelve staircases
+/// between ports a stub apart became a Z (the boxes and all other routes are the same).
 #[test]
 fn without_the_option_the_answer_is_the_one_main_gives() {
     let layered = {
@@ -569,7 +571,7 @@ fn when_the_engines_own_check_takes_the_complete_layout_the_diagnostics_say_so()
 }
 
 const GOLDEN: [u64; 3] = [
-    4435086535838722757,
+    15562607956000846492,
     16698919985871037738,
-    10545325387988978313,
+    14541304928534659211,
 ];

@@ -264,6 +264,11 @@ for (const [name, units, buses, style] of [['no buses', 40, 0, 'lines'], ['bus l
     ['scene of a collapsed container with a preview', {op: 'scene', snapshot: previewed}],
     ['peek of a collapsed container with a preview option', {op: 'peek', snapshot: previewed, nodeId: 'pkg'}]);
 }
+// Routes between close nodes whose ports face each other (#1062): the try-it examples with the organic strategy and a triangle; the
+// routes (a straight segment or a Z, no loop) must be the same natively and in WASM.
+for (const name of ['triangle', 'network', 'lines', 'services', 'loops']) {
+  requests.push([`import ${name} (organic), facing ports`, {op: 'import', graph: graph(`examples/fixtures/loops/${name}-organic.json`), limit: 200}]);
+}
 // Nets (#770, `trunks`): the edges of one source port drawn as a trunk with branches; the drawing, and the scene's nets read from
 // it (trunk, branches, junctions, the branches of each edge), must be the same natively and in WASM.
 for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100], ['workflow-dag', 'benchmarks/datasets/workflow-dag.json', 100], ['network-vlan', 'benchmarks/datasets/network-vlan.json', 100]]) {
