@@ -142,22 +142,19 @@ impl CompactIndex {
     /// The base's nodes and edges in id order (made on the first call).
     pub(crate) fn order(&self, base: &CompactWhole) -> &Order {
         self.order.get_or_init(|| {
-            // Sorted by comparing the ids in place (decoded for each comparison): the extra memory is the positions themselves.
             let lists = base.lists();
-            let mut nodes: Vec<u32> = (0..lists.node_count() as u32).collect();
-            let (mut x, mut y) = (Vec::new(), Vec::new());
-            nodes.sort_unstable_by(|a, b| {
-                lists.decode_node_id(*a as usize, &mut x);
-                lists.decode_node_id(*b as usize, &mut y);
-                x.cmp(&y)
-            });
-            let mut edges: Vec<u32> = (0..lists.edge_count() as u32).collect();
-            edges.sort_unstable_by(|a, b| {
-                lists.with_edge_id(*a as usize, |x| {
-                    lists.with_edge_id(*b as usize, |y| x.as_bytes().cmp(y.as_bytes()))
-                })
-            });
-            Order { nodes, edges }
+            let mut nodes: Vec<(String, u32)> = (0..lists.node_count())
+                .map(|at| (lists.node_id(at), at as u32))
+                .collect();
+            nodes.sort_unstable();
+            let mut edges: Vec<(String, u32)> = (0..lists.edge_count())
+                .map(|at| (lists.with_edge_id(at, str::to_owned), at as u32))
+                .collect();
+            edges.sort_unstable();
+            Order {
+                nodes: nodes.into_iter().map(|(_, at)| at).collect(),
+                edges: edges.into_iter().map(|(_, at)| at).collect(),
+            }
         })
     }
 
