@@ -4,21 +4,105 @@
 
 **Interactive graphs, continuously arranged.**
 
-**An embeddable graph runtime for querying, exploring, and visualizing connected data.**
+Arqlet is an embeddable graph runtime written in Rust: it keeps a graph in memory, applies changes incrementally, and lays
+it out as nested containers with ports and routed edges, so that a user can explore it without losing their place. The
+same engine runs natively and in the browser through WebAssembly, can answer a supported subset of Cypher, and ends in a
+renderer-independent scene that you draw with your own renderer or with Arqlet's viewer.
 
-Arqlet keeps a graph in memory, applies changes incrementally, and turns it into
-interactive views—from clustered overviews to detailed diagrams with nested
-containers, ports, and routed edges. Query the graph using a supported subset of
-Cypher, explore neighbourhoods and paths, and load properties on demand.
+> **Prototype: `0.20.0`.** Published on [npm](https://www.npmjs.com/package/arqlet) and
+> [crates.io](https://crates.io/crates/arqlet). The APIs, the JSON protocol and the snapshot format are provisional and may
+> change in any release; see [Status and limits](#status-and-limits). This README describes `main`; entries under
+> [Unreleased in the changelog](CHANGELOG.md#unreleased) are not in the published packages yet. What changed in each
+> release, with upgrade notes: [the changelog](CHANGELOG.md).
 
-The same Rust engine runs natively and in the browser through WebAssembly. Use
-the engine independently, connect your own renderer, or build on Arqlet's viewer.
+## One graph, five strategies
 
-> **Prototype: `0.20.0` (engine `0.20.0`).** Published on [npm](https://www.npmjs.com/package/arqlet)
-> and [crates.io](https://crates.io/crates/arqlet). APIs, the JSON protocol and
-> snapshots are provisional. This README describes `main`; entries under
-> [Unreleased in the changelog](CHANGELOG.md#unreleased) are not in the published
-> packages yet. New in 0.20: the binary format complete (graph and snapshot files as frames, read into compact columns or in place with an id index, binary row pages), compact sessions that write through a delta by key, removals on a loaded record that cost the delta, layered port order by the peers outside (on by default) with port bundles into a shared target, organic and pack lenses with a scene, lens switches with carry, overlays that add an aspect without moving the rest, and a read-only cross-source join (all provisional). Before it, 0.19: the complete ingest build buffer (status, process cap, cancel, checkpoints, chunked buffer, lookup index), held revisions with `diffRows` against a hold and per-revision caches, more row kinds, record streaming with lens state in the binary record, a layered reveal and a toggle on bus views that keep places, a lower import peak, and phase timings that account for the whole import (all provisional). Before it, 0.18: snapshot work for serving processes (a cheap ping, expand and collapse all, a digest that does not depend on the view limit, export with the layout pending, the binary file as a warm-start record), a compact graph form with its query index and a lower import peak, a toggle that makes room, labels on aggregated routes and in lenses, overview text rows, bus lines from a relation, `trace` over a set of nodes, and a focus set (provisional). See [the changelog](CHANGELOG.md#0200--2026-12-21) for the upgrade notes and [Status and limits](#status-and-limits) before integrating.
+Each picture is made by the engine itself (a scene from `layout-command`, painted by `sceneToSvg` of `@arqlet/viewer`),
+from a synthetic dataset of `benchmarks/generate.py`, with the engine's default options except for what is named under it.
+Every layout strategy of `LayoutOptions` that draws a picture is here; `shortest` only chooses an orientation per area.
+
+<table>
+<tr>
+<td width="50%"><a href="docs/assets/examples/strategy-layered.svg"><img src="docs/assets/examples/strategy-layered.svg" alt="A Petri net drawn in layers from left to right, with cycles routed as orthogonal back edges"></a><br><sub><b>Layered</b> (strategy <code>none</code>, the default). Dataset <code>petri-net</code> (24 nodes), default options, direction <code>lr</code> from the dataset; orthogonal routes, cycles as back edges.</sub></td>
+<td width="50%"><a href="docs/assets/examples/strategy-tree.svg"><img src="docs/assets/examples/strategy-tree.svg" alt="A tree of 25 nodes, the root on top and its children below, joined by straight edges"></a><br><sub><b>Tree</b>. Dataset <code>tree-25</code> (25 nodes); <code>defaultStrategy: "tree"</code>, direction <code>tb</code> from the dataset.</sub></td>
+</tr>
+<tr>
+<td width="50%"><a href="docs/assets/examples/strategy-radial.svg"><img src="docs/assets/examples/strategy-radial.svg" alt="A tree of 50 nodes drawn on rings around its root"></a><br><sub><b>Radial</b>. Dataset <code>tree-50</code> (50 nodes); <code>defaultStrategy: "radial"</code> and <code>defaultDirection: "auto"</code> (a radial area needs a free direction), set by the image script.</sub></td>
+<td width="50%"><a href="docs/assets/examples/strategy-organic.svg"><img src="docs/assets/examples/strategy-organic.svg" alt="A graph of 50 nodes placed by stress majorization, connected by straight edges"></a><br><sub><b>Organic</b> (stress majorization, then separated by size). Dataset <code>organic-50</code> (50 nodes); <code>defaultStrategy: "organic"</code>, direction <code>auto</code> from the dataset.</sub></td>
+</tr>
+<tr>
+<td width="50%"><a href="docs/assets/examples/strategy-octilinear.svg"><img src="docs/assets/examples/strategy-octilinear.svg" alt="A vehicle network of 25 boxes drawn as an octilinear star: branches leave the central gateway in the eight compass directions"></a><br><sub><b>Octilinear</b> (a star whose branches run in the eight compass directions, as metro lines leave an interchange). Dataset <code>vehicle-metro</code> (25 nodes); <code>defaultStrategy: "octilinear"</code>, direction <code>auto</code> from the dataset.</sub></td>
+<td width="50%"></td>
+</tr>
+</table>
+
+Strategies can differ per container, in one drawing; the [examples below](#see-it-in-action) mix them. Reproduce every
+image of this README with one command from the repository root (Node 24+, Python 3, Rust):
+
+```sh
+python3 benchmarks/generate.py && cargo build --release -p arqlet-runtime --bins && node tools/readme-examples.mjs
+```
+
+The same input gives the same bytes. The script's header says how to draw one example or a variant.
+
+**Run it yourself.** The public demo (a guided tour on the query-enabled WASM engine) and the try-it page (type a small
+flowchart and see it laid out as you type) are not hosted anywhere yet. Build and open them locally, from a checkout with
+Rust (`wasm32-unknown-unknown` target), Node 24+ and pnpm:
+
+```sh
+pnpm install --frozen-lockfile
+sh apps/demo/build.sh          # builds apps/demo/generated/ and runs its checks
+node apps/demo/serve.mjs       # then open http://127.0.0.1:8766/ (the tour) and /tryit.html (the try-it page)
+```
+
+## Quick start
+
+Three hosts, one engine. Each snippet lays out a small graph with a container; the package names are the published ones
+and the snippets were run against the published `0.20.0` packages.
+
+**Browser (WebAssembly, npm package `arqlet`).** Run the engine in a worker for an interactive page (see the
+[package guide](packages/arqlet/README.md)); this runs it in the page:
+
+```js
+import {loadEngine, createSession, renderSvg} from 'arqlet';   // npm install arqlet
+
+const session = createSession(await loadEngine());
+await session.import({
+  nodes: [
+    {id: 'app', kind: 'service', label: 'Application'},
+    {id: 'api', kind: 'component', label: 'API', parentId: 'app'},
+    {id: 'db', kind: 'database', label: 'Database'},
+  ],
+  edges: [{id: 'e1', kind: 'uses', source: 'api', target: 'db'}],
+});
+await session.collapse('app');                           // the container closes, the rest keeps its place
+renderSvg(document.querySelector('svg'), await session.scene());
+```
+
+**Node (`@arqlet/node`, the native module with a WASM fallback).** The same session, computing on libuv's thread pool:
+
+```js
+import {createSession} from 'arqlet';                    // npm install arqlet @arqlet/node
+import {loadEngine} from '@arqlet/node';
+
+const session = createSession(await loadEngine({engine: 'auto'}));   // native, else WASM
+await session.import({nodes: [{id: 'a', kind: 'x', label: 'A'}, {id: 'b', kind: 'x', label: 'B'}],
+                      edges: [{id: 'e', kind: 'uses', source: 'a', target: 'b'}]});
+const scene = await session.scene();                     // boxes, routes, ports: draw them as you like
+```
+
+**Rust (crate `arqlet`).** Every operation is one JSON request to `dispatch`:
+
+```rust
+// Cargo.toml: arqlet = "0.20"
+let request = r#"{"op": "elkLayout", "graph": {"id": "root",
+  "children": [{"id": "a", "width": 40, "height": 30}, {"id": "b", "width": 40, "height": 30}],
+  "edges": [{"id": "e1", "sources": ["a"], "targets": ["b"]}]}}"#;
+let response: String = arqlet::dispatch(request);       // {"ok":true,"graph":{... x, y, edge sections ...}}
+```
+
+The three modes are the same engine: [precompute on a backend and hand the snapshot to the browser, run everything in the
+browser, or run everything on a backend](docs/integration-guide.md).
 
 ## See it in action
 
@@ -31,8 +115,8 @@ a playground recording or a latency benchmark.
 [Static image](docs/assets/examples/explore-graph.png) ·
 [Recording source and reproduction](tools/readme-demo/README.md).
 
-The diagrams below are engine-generated, painted by `@arqlet/viewer`. Regenerate
-the SVGs with `node tools/readme-examples.mjs`; the inputs come from
+The diagrams below are engine-generated, painted by `@arqlet/viewer`, with the default
+options (see [the command above](#one-graph-five-strategies)); the inputs come from
 `benchmarks/generate.py`.
 
 <table>
@@ -241,7 +325,45 @@ A bounded drawing is not necessarily a bounded source graph in memory. Property
 loading, view limits and source completeness have different meanings; consult
 the guide when querying a large source or handing work to the browser.
 
+## Against elk-rs
+
+elk-rs (`@openedges/elk-layout` 0.12.1, a Rust port of ELK) is used here only as a measured reference (evaluation only;
+no code is copied, see [Third-party code](#third-party-code); the pin is in `benchmarks/eval/package-lock.json`). Both engines lay out the same bounded view
+of each dataset (at most 100 nodes, leaves of the same size); one `metrics` operation scores every drawing. Lower is better.
+
+| 15 views, refined, sums | Arqlet | elk-rs | Results file |
+|---|---:|---:|---|
+| Crossings (including those at a shared end) | 3186 | 2786 | [away-crossings-1022-20261221](benchmarks/results/away-crossings-1022-20261221.md) |
+| Bends | 3895 | 3108 | [away-crossings-1022-20261221](benchmarks/results/away-crossings-1022-20261221.md) |
+| Lines through nodes | 0 | not recorded there | [away-crossings-1022-20261221](benchmarks/results/away-crossings-1022-20261221.md) |
+| Time, 9 views, import (sum of medians) | 185.74 ms | 76.17 ms | [elkrs-inprocess-20261103](benchmarks/results/elkrs-inprocess-20261103.md) |
+
+How to read it:
+
+- **Quality rows:** Arqlet at engine 0.20.0 with default options (revision `a1e3686c`); the elk-rs columns are the pinned
+  elk-rs run on the same views, recorded in [ports-pass2-1022-20261221](benchmarks/results/ports-pass2-1022-20261221.md).
+  Apple M3, a loaded machine, single runs. On these views elk-rs has about 13 % fewer crossings and 20 % fewer bends; Arqlet
+  has no line through a node on any of them. The per-view numbers are in the first file, and the gap is largest on
+  `workflow-dag` (529 against 278 crossings).
+- **Time row: old.** It was measured on 2026-11-03 with an engine from before 0.4.0 (revision `dac8190` plus uncommitted
+  changes), on nine other views, on a shared Apple M3; the Arqlet engine has changed much since, and no newer time
+  comparison with elk-rs exists. Arqlet's time is the in-process import; elk-rs is timed around `layout()` only. Treat it as
+  an order of magnitude, not as a result for 0.20.
+- Larger tables (31 views, other engines, dagre and elkjs) and their caveats: [Comparison with other engines](docs/comparison.md).
+
 ## Status and limits
+
+Arqlet is a bounded correctness prototype (see the [specification's status table](docs/specification.md)). Nothing in it is
+a stable interface yet.
+
+**Provisional, in every release:** the JSON protocol, the snapshot and binary formats, the npm and WASM APIs, the viewer and
+view controller, layout options and their defaults, the query subset, the native Node adapter and the demo pages.
+
+**What does hold, and is tested:** layouts are deterministic and the same for any thread count; native builds and WASM
+give identical answers (`tools/platform-parity.mjs`, run in CI on Linux, macOS and Windows after a merge); a result that a newer revision
+overtook is rejected, not applied; logical edge direction, cycles, self-loops and parallel edges are kept in every output.
+For Rust hosts, the names listed under "Host API" in the [`arqlet` crate README](crates/arqlet/README.md) are kept across
+the patch releases of one minor version.
 
 - **Provisional interfaces:** API, JSON protocol and snapshot formats may change
   in any release. A newer engine can refuse edits of older snapshots; follow the
