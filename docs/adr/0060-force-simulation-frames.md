@@ -1,11 +1,19 @@
 # ADR 0060: A force simulation the user can watch and push: frames, alpha cooling, reheat
 
 Date: 2026-12-21.
-Status: proposed. Every name, number and default is a sketch (provisional). Nothing is built.
+Status: accepted (owner, 2026-12-21; revised the same day with the comparison and the dimensions). Every name, number and default is still a sketch
+(provisional). Nothing is built.
 Issue [#888](https://github.com/intentweave/arqlet/issues/888) (milestone 0.21).
 Relates to: [ADR 0056](0056-organic-single-pass.md) (organic in one pass; `organicForces`, `forceDirected`, the repair), [ADR 0019](0019-engine-interface.md)
 (sessions, typed operations), [ADR 0047](0047-public-demo-page.md) section 9 (the scrolling demo page, the first host), #722 and #398 (organic import time on
 dense input), #723 (warm start), #924 (progressive organic: publishes the stages of building one layout, not a physical simulation).
+
+**Decided (owner, 2026-12-21).** The eight recommendations of section 13 are accepted: (1) one worker first, measure the delay; (2) binary
+columns in the client, JSON for the backend and tests; (3) size bound sketched at 500, set by measurement, refuse above, never subsample;
+(4) simulation state in the session only; (5) containers refused in slice 1; (6) `rest` is not published on its own; (7) defaults from
+organic, the schedule from measurement; (8) `session.drag` stays beside the simulation's inputs until the latter is measured. The owner
+also asked to compare with three references (section 11) and to keep 3D possible later (section 12); both are decided below as
+recommendations that the acceptance of this ADR covers, with the new open questions in section 13.
 
 ## 1. Context and goal
 
@@ -31,9 +39,12 @@ for large graphs. The simulation moves boxes under forces and shows it; the fini
    motion the host draws straight lines between the boxes; routes come only with the **rest** answer, an ordinary snapshot.
 4. Determinism by construction: the state after step *s* is a function of the start state, the options and the **input log**; inputs enter
    only at step boundaries and are logged with their step.
-5. The forces are the ones organic already uses (link, many-body charge, box collision, centring), with a d3-force style alpha schedule;
+5. The forces are the ones organic already uses (link, many-body charge, box collision) plus a per-axis pull, with a d3-force style alpha schedule;
    the rest answer runs the existing finish (repair, ports, routing), so the quality gates are those of organic today. Fresh organic
    import and a simulation at rest give different drawings that meet the same gates; they are not byte-identical.
+6. The model is **dimension-agnostic** (`dims` 2 now, 3 later without a protocol break, section 12), and its parameter names follow the
+   d3-force vocabulary where the meaning is the same (section 11). Disconnected components are held by a weak per-axis pull, not by a
+   centroid shift.
 
 ## 3. Where it runs, who owns the clock
 
@@ -102,7 +113,10 @@ first slice moves them out so both call one implementation, with the organic fin
   built unless the measurement says the exact form is too slow, because a tree's cutoff adds an approximation to determinism checks.
 - Collision: box against box (the real rectangles, not circles) with `collidePadding` equal to the organic box clearance, so that at
   rest boxes keep that clearance by construction as far as the forces converge; the repair is the guarantee.
-- Centring: a weak pull to the centroid (as organic forces).
+- Position pull: a weak pull of each node toward a target point, **per axis** (`xStrength`, `yStrength`, and `zStrength` in 3D), the
+  target being the centre of the start state's bounding box. It replaces the centroid shift as the simulation's centring: a per-axis
+  pull holds disconnected components near the view instead of letting the repulsion between them drift them apart (section 11).
+  Organic's own centring code is untouched by slice 1.
 - Containment and grouping: **not in slice 1.** Slice 1 handles a view that is one flat organic area. A view with containers, or mixed
   organic and layered areas, is refused (`notFlat`). Groups (a pull to the centroid of a container's children, children moving
   inside the container's box) are a later slice.
@@ -112,7 +126,8 @@ forces scale with alpha; velocities decay by `velocityDecay`; the simulation is 
 cited prior art: 0.001 and a decay giving about 300 steps from 1 to the minimum; to be tuned and recorded). A drag sets `alphaTarget`
 to the reheat value (for example 0.3) while held, and zero at release, so the picture stays alive while dragged and cools afterwards.
 A `reheat` input sets alpha to a value. `maxSteps` bounds a simulation's life. Every number is an option (`linkDistance`,
-`linkStrength`, `charge`, `collide`, `collidePadding`, `velocityDecay`, `alphaDecay`, `alphaMin`, `alphaTarget`, `reheatAlpha`) of the
+`linkStrength`, `charge`, `collideStrength`, `collideIterations`, `collidePadding`, `xStrength`, `yStrength`, `velocityDecay`, `alphaDecay`,
+`alphaMin`, `alphaTarget`, `reheatAlpha`, `dims`; names as in section 11) of the
 `start` request and a `options` input of a step; they live in the simulation, **not** in `LayoutOptions`, so every default result and
 fingerprint stays byte-identical (CLAUDE.md, layout options).
 
@@ -173,7 +188,7 @@ then not changed.
 ## 8. Acceptance criteria (requests and answers through `dispatch`, written before the code)
 
 1. **Start and frames.** Import a 30-node connected fixture as organic. `simulate start` answers a frame with `step: 0`, `alpha: 1`,
-   `ids`, `x`, `y` of length 30, the snapshot's `revision` and `layoutVersion`. `step {steps: 5}` answers `step: 5`, a smaller or equal
+   `ids`, `x`, `y` of length 30 (and no `z`), the snapshot's `revision` and `layoutVersion`. `step {steps: 5}` answers `step: 5`, a smaller or equal
    `alpha`, `state: "running"`.
 2. **Cooling to rest.** Stepping until `state: "cooled"` terminates within `maxSteps`; `alpha` never increases without an input; the
    last two frames differ by less than a fixed epsilon in every coordinate.
@@ -202,6 +217,15 @@ then not changed.
    a bound while a simulation runs; the rest snapshot passes the quality gate of criterion 4. The explorer's graph is a layered
    view or a simulation of at most `maxNodes` nodes, never an organic import on a dense input.
 
+10. **Disconnected components.** A fixture of three components (one of them a single node) started from a spread layout and stepped to
+    `cooled`: every box centre stays inside the start bounding box enlarged by a fixed factor (recorded with the fixture), and with
+    `xStrength` and `yStrength` 0 the same run is allowed to leave it (a test that the pull is what holds them).
+11. **Dimensions leave 2D unchanged.** Frames of `dims` 2 (explicit or default) are identical, field for field and bit for bit, to the
+    frames of the same requests before `dims` existed (recorded fingerprints from slice 3), carry no `z`, and the rest snapshot is
+    unchanged. `dims` 3 before its slice: refused naming `dims` (`unsupportedDims`); `dims` 4 or 0: refused naming `dims`; a pin with
+    `z` in a 2D simulation: refused naming `dims`. After the 3D slice: `start` with `dims` 3 gives frames with `z` of the same length,
+    determinism as criterion 5, a pin fixes all three coordinates, `rest` refused.
+
 ## 9. Slices (each small, each with its check)
 
 1. **One implementation of the forces.** Move the forces and collision of `organicForces` into a function over plain arrays
@@ -221,8 +245,12 @@ then not changed.
    and a golden; no layout in the viewer.
 8. **Demo page use.** The first section and the explorer's small views (ADR 0047 section 9; the table in 9.5 gets a row pointing here
    when this slice is taken up). Check: acceptance 9 in `browser-walk.mjs`.
-9. **Later, not now:** containment and grouping, mixed areas, a quadtree if measured needed, an in-engine cancel flag, a worker of its
-   own for the simulation.
+9. **Dimensions contract in the core.** Already part of slices 2 and 3 (state over `dims`, the option and its refusals, the
+   per-axis pull); this slice is the check: acceptance 10 and 11 for 2D, a test that the 2D frames equal the recorded ones.
+10. **3D (when a host asks).** `dims` 3 in the stepper, frames with `z`, boxes with depth, refusal of `rest`; `platform-parity.mjs` case;
+    no 3D renderer here. Check: acceptance 11 (second half) and 5 for 3D.
+11. **Later, not now:** a Barnes-Hut approximation (quadtree, octree) if measured needed, containment and grouping, mixed areas, an
+    in-engine cancel flag, a worker of its own for the simulation.
 
 ## 10. Alternatives considered
 
@@ -235,27 +263,130 @@ then not changed.
 - **Routes in every frame:** rejected; routing in motion changes from frame to frame (the reason `settle_preview` keeps straight edges
   straight) and costs more than the forces.
 
-## 11. Open questions for the owner, each with a recommendation
+## 11. Comparison with existing force simulations
 
-1. **One worker or two on the page.** The page has one worker; frames interleave with section requests, each waiting at most one
-   bounded call. Recommend: one worker in the first slice, measure (e); a second worker with its own session copy (the snapshot sent
-   once) only if the measurement shows visible delay.
-2. **Frame wire form.** JSON arrays or binary columns. Recommend: binary columns in the engine client (the columnar path exists), JSON
-   for the backend and for tests; same fields.
-3. **Size bound.** Recommend: sketch 500, set from measurement (slice 5), refuse above, never silently subsample.
-4. **Session-resident state or state in the request.** Recommend: session-resident only; stateless hosts get the state in the answer
-   only if one asks for it (not built in the first slices).
-5. **Containers.** Recommend: refuse in slice 1 (`notFlat`); the page's first-section graph is chosen flat; grouping is a later ADR
-   section once the flat case is measured.
-6. **Does `rest` publish on its own?** Recommend: no; the host asks for `rest` when the frames show `cooled` (or a visitor stops), so
-   the finish's cost is a request the host schedules (for example not while a drag is held).
-7. **Default of the simulation options.** Recommend: take the values organic forces use today as the defaults, record the schedule's
-   numbers from the measurement, and do not tune them by eye.
-8. **Whether `session.drag` moves to the simulation's inputs.** Recommend: keep both until the simulation's drag is measured to be
-   smoother and no worse at rest; then make the drag handle choose by whether a simulation is running.
+References (names only, no code taken): the d3-force module and the two Observable examples built on it, the force-directed graph component
+(drag pins a node and reheats the simulation) and the disjoint force-directed graph (per-axis pulls so components stay on screen); and
+Cosmograph, a force layout that runs on the GPU in WebGL for very large graphs. **Sources read:** the d3-force documentation pages
+(simulation, many-body, link, position, centre, collide) and, for Cosmograph, its concept page, its library configuration reference (simulation
+settings with defaults) and its library readme. **Not readable as text:** the two Observable notebooks (a JavaScript application; the fetch
+was refused), so their content is taken from the d3-force documentation pages that describe the same drag and position-force patterns;
+the Cosmograph docs index and the library guide say little about the simulation. Nothing here is measured, and no claim about speed is made.
+
+| Concept | d3-force | Cosmograph | This ADR | Decision |
+| --- | --- | --- | --- | --- |
+| Integrator and clock | Velocity Verlet, unit step, internal timer; `tick(n)` manual; `stop`, `restart` | Runs on its own, `pause`, `unpause`, events per tick | Host-owned clock, `simulate step {steps}`, `stop` | Adapt: manual ticking is d3's static mode, made the only mode |
+| Alpha schedule | `alpha` 1, `alphaMin` 0.001, `alphaDecay` about 0.0228 (300 steps), `alphaTarget` 0, `velocityDecay` 0.4 | `simulationDecay` (a larger value cools slower), `simulationFriction` 0.85 | Section 5, same names as d3 | Adopt d3's names and update rule; values from measurement |
+| Link spring | `forceLink`: `distance` 30, `strength` by degree (1 / min of the end degrees), `iterations` | `simulationLinkSpring` 1, `simulationLinkDistance` 10 (minimum) | `linkDistance`, `linkStrength` | Adopt names; default strength from organic; degree bias only if organic has it |
+| Many-body | `forceManyBody`: `strength` -30, `theta` 0.9, `distanceMin` 1, `distanceMax` | `simulationRepulsion` 1, `simulationRepulsionTheta` 1.15 | `charge`, exact pair sums | Adopt `charge` (d3's `strength` of this force); `theta`, `distanceMin`, `distanceMax` reserved, `theta` only with the later approximation |
+| Many-body approximation | Barnes-Hut quadtree, O(n log n) | Approximate; GPU variant not described in the docs | Exact first | Leave out of the first slices; later slice, gated by measurement (below) |
+| Collision | `forceCollide`: circles, `radius`, `strength` 1, `iterations` 1 | `simulationCollision` 0, radius, padding, iterations 1 | Boxes with `collidePadding`, `collideStrength`, `collideIterations` | Adapt: real rectangles (and boxes in 3D), not circles, because the finish needs the organic clearance |
+| Centring | `forceCenter` (shifts the mean, no velocity change); `forceX`/`forceY` (pull `(target - x) * strength`, default 0.1) | `simulationGravity` 0.25 (keeps disconnected components close), `simulationCenter` 0 | Per-axis pull `xStrength`, `yStrength` | Adopt per-axis pull (below) |
+| Drag, pin, reheat | `fx`/`fy` pin and zero the velocity; drag start `alphaTarget(0.3).restart()`, end `alphaTarget(0)` | `simulationAlphaOnDrag` 0.3, `simulationImpulse` | Inputs `pin`, `release`, `reheat`, `alphaTarget` at step boundaries, logged | Adopt the pattern and 0.3; the input log makes it replayable |
+| Disconnected components | Many-body acts across components, so they drift; the disjoint example adds `forceX`/`forceY` | Gravity | Per-axis pull | Adopt |
+| Initial positions, randomness | NaN positions placed on a phyllotaxis spiral; fixed-seed linear congruential generator, `randomSource` | Random positions unless data has coordinates | Start from the snapshot or a seeded `u64` generator | Adapt: start from the layout; a seed option; no platform `Math.random` |
+| Scale | CPU, single thread; large graphs advised in a worker | CPU layouts are said to reach limits near 50 thousand nodes; targets hundreds of thousands to millions | A few hundred nodes first (section 7) | Leave out of this ADR; large views are a different design |
+| Where it runs | Page or worker, JavaScript | The GPU, in the browser (shaders) | Engine (Rust), native and WASM | Adapt: the engine, for parity (below) |
+| Dimensions | 2D (no z force on the position page) | 2D and 3D | `dims` 2, 3 reserved (section 12) | Adopt as a reserved contract |
+
+**Per-axis pull for disjoint components: adopt (recommended).** Many-body repulsion acts between all pairs, including nodes of different
+components, so a graph of several components spreads without bound; a centroid shift (d3's `forceCenter`, our organic centring) moves the
+mean only and does not stop the components from drifting apart. A pull toward a target on each axis, proportional to the distance, is a
+restoring force on every node: components stay in the view, an isolated node is not thrown out. It costs one multiply-add per node and
+axis, is deterministic, and is the same in 3D with `zStrength`. The strength is a small default that the measurement may tune; `0` turns it
+off. Cosmograph's gravity is the same idea (one coefficient).
+
+**Parameter names close to d3's: adopt.** `alpha`, `alphaMin`, `alphaDecay`, `alphaTarget`, `velocityDecay`, and for forces `linkDistance`,
+`linkStrength`, `charge` (d3: the `strength` of the many-body force), `theta`, `distanceMin`, `distanceMax`, `collideStrength`,
+`collideIterations`, `xStrength`, `yStrength`. A host that knows d3 then recognises them. Same name means the same meaning (the update
+rule `alpha += (alphaTarget - alpha) * alphaDecay` is d3's); where our meaning differs (the collision shape, the units of `linkStrength`
+if organic's differ), the name differs or the difference is documented beside the option. The defaults are ours (section 5), not d3's.
+
+**Many-body approximation: later, gated by measurement.** Exact pair sums in a fixed order first (section 5), so the determinism checks
+are plain. A Barnes-Hut tree (quadtree in 2D, octree in 3D) with a `theta` option is added as a later slice only if the measurement (a) of
+section 7 shows the exact form misses the frame budget inside the size bound or the bound must be raised. The tree must be built and
+walked in a fixed order with `PortableMath`, so frames stay identical native and WASM; with `theta` 0 it must give the exact result (a
+test), and the approximation changes frames only behind the option.
+
+**GPU simulation: out of scope for the engine.** A GPU layout gives scale, but its floating-point order, fused operations and precision
+differ by device and driver, which breaks the requirement that native builds and WASM give identical responses (CLAUDE.md,
+cross-platform determinism), and the engine has no WebGL, no host API (core crates). A host may run its own GPU simulation for views
+the engine does not take (above `maxNodes`) and may show the engine's finish only for small ones; that is not an engine feature and is
+not specified here. The engine's frames format (positions per step) would let such a host render the same way.
+
+**Left out, with the reason.** `forceCenter` as a centroid shift (replaced by the per-axis pull); degree-biased link strength unless
+organic already has it (keeps the defaults of organic); `forceRadial` and clustering forces (no use case in slice 1; Cosmograph's cluster
+coefficient is related to the later grouping slice); `distanceMax` and `theta` (reserved names, no effect without the approximation).
+
+## 12. Dimensions (3D later)
+
+**Rule.** The core of the simulation is written over `dims` (2 or 3) from slice 1 on. Only `dims` 2 is accepted now; `dims` 3 is refused
+until its slice is taken up. Nothing in the protocol has to change when it is.
+
+- **State and arithmetic.** Positions, velocities, pins and forces are arrays of `dims` components per node (a structure of arrays: `x`,
+  `y`, and `z` when `dims` is 3). The force code is written as loops over axes or small fixed-size vectors, not as separate 2D and 3D
+  copies; the 2D path must stay the one the 2D tests exercise (acceptance 11).
+- **Options and refusals.** `dims` is an option of `start` (default 2). A request that names a value other than 2 or 3 is refused naming
+  `dims`; `dims` 3 while the 3D slice is not built is refused (`unsupportedDims`, naming it); a `pin` or an `inputs` entry with `z` when
+  `dims` is 2, or without `z` when `dims` is 3, is refused naming `dims`. `zStrength` and a depth option are refused when `dims` is 2.
+- **Frames.** Columns `x`, `y` and, only when `dims` is 3, `z`. The frame states its `dims`. A 2D frame is the same fields as in
+  section 4; the 2D frame has no `z` column, so existing clients are unaffected.
+- **Forces in 3D.** Link spring, many-body repulsion and the per-axis pull generalise by distance and difference in three components.
+  The many-body exact sum is the same loop; a later approximation uses an octree (section 11). Coincident nodes are separated by the
+  seeded generator over `dims` components.
+- **Collision in 3D.** Nodes are axis-aligned boxes with a depth, as the 2D boxes are rectangles (a sphere would not match the 2D
+  contract of box clearance and would make the two paths differ in kind). The depth is an option (default: the smaller of the box's width
+  and height). Spheres are not offered.
+- **Rest.** `rest` (repair, ports, resolution of the clearance, routing, geometry check) is defined for the plane only. With `dims` 3,
+  `rest` is refused (`unsupportedDims`) in the first 3D slice; a host keeps the last frame, or the later slice may offer
+  straight-line edges at rest (no routes, no ports, no clearance repair, said in the answer). There is no 3D router in this ADR.
+- **Determinism.** Unchanged: fixed pair order, `PortableMath`, a `u64` generator, no threads in the step; the input log, replay and
+  parity checks apply to 3D with the same fields (a 3D case is added to `platform-parity.mjs` when the slice lands).
+- **What a viewer needs.** A 3D renderer (a camera, depth, perspective, picking) is a host concern. The engine's frame gives positions
+  and the edge list stays the host's; the shipped viewer is 2D and is not extended by this ADR. The demo page needs nothing of this.
+- **Why now.** Fixing the layout of the state, the frame columns and the refusals costs little in slice 1 and avoids a second protocol and
+  a second set of tests; building the 3D path itself waits for a host that asks (slice 10).
+
+
+## 13. Open questions, each with a recommendation
+
+**Decided (owner, 2026-12-21):** the eight below, as recommended.
+
+1. **One worker or two on the page.** One worker in the first slice, measure (e); a second worker with its own session copy only if the
+   measurement shows visible delay.
+2. **Frame wire form.** Binary columns in the engine client (the columnar path exists), JSON for the backend and for tests; same fields.
+3. **Size bound.** Sketch 500, set from measurement (slice 5), refuse above, never silently subsample.
+4. **Session-resident state or state in the request.** Session-resident only; stateless hosts get the state in the answer only if one
+   asks for it (not built in the first slices).
+5. **Containers.** Refused in slice 1 (`notFlat`); the page's first-section graph is chosen flat; grouping is a later ADR section once the
+   flat case is measured.
+6. **Does `rest` publish on its own?** No; the host asks for `rest` when the frames show `cooled` (or a visitor stops).
+7. **Default of the simulation options.** The values organic forces use today are the defaults; the schedule's numbers come from the
+   measurement; no tuning by eye.
+8. **Whether `session.drag` moves to the simulation's inputs.** Keep both until the simulation's drag is measured smoother and no worse
+   at rest.
+
+**Open (new, from the comparison and the dimensions), each with a recommendation:**
+
+9. **Default of the per-axis pull and its target.** Recommend: target the centre of the start bounding box, a small strength from the
+   measurement (acceptance 10 records the factor), `0` allowed; no centroid shift in the simulation.
+10. **Name of the many-body option.** `charge` (the force's name in d3 examples) or `manyBodyStrength`? Recommend `charge`, documented
+    as d3's many-body `strength`, so it is not confused with `linkStrength`.
+11. **Degree-biased link strength** (d3's default). Recommend: no, unless organic's springs already have it; the defaults come from
+    organic (decision 7).
+12. **When to add the approximation.** Recommend: only if measurement (a) shows the exact sum misses the frame budget inside the bound,
+    or the owner wants a bound above about 500; `theta` 0 must equal the exact result; `theta` default from the measurement, not d3's 0.9.
+13. **3D collision shape and depth.** Recommend axis-aligned boxes, depth option defaulting to the smaller of width and height; no
+    spheres.
+14. **`rest` in 3D.** Recommend: refuse in the first 3D slice; offer straight-line edges only at a host's request later; no 3D router
+    or ports.
+15. **Build the 3D slice now?** Recommend: no. Build only the contract (state over `dims`, the option, the refusals, the frame fields)
+    in slices 2 and 3 and take slice 10 up when a host asks; the contract keeps the protocol stable.
+16. **GPU hosts.** Recommend: not an engine feature; document in the host guide that a host may run its own GPU simulation above
+    `maxNodes`, and that its result is not an engine result (no parity, no gates).
 
 ## Consequences
 
-If accepted: one new operation and a client handle; one function for the forces shared with organic; no new `LayoutOptions`, no change of any
+Accepted: one new operation and a client handle; one function for the forces shared with organic; no new `LayoutOptions`, no change of any
 default result; a recorded bound on view size; the demo page can show a live graph on small views without waiting for #722. Not decided
 here: a faster organic import, groups in motion, or large views.
