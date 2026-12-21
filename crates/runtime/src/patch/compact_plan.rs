@@ -317,6 +317,8 @@ pub(crate) struct Edit {
     /// edges at the removed nodes.
     pub cascade_nodes: Vec<String>,
     pub cascade_edges: Vec<String>,
+    /// The graph's memberships after the patch, when it touches them (validated).
+    pub memberships: Option<arqlet_model::Memberships>,
     /// The edges the patch leaves out for want of a target.
     pub omitted_new: usize,
     pub edges_dropped: Vec<String>,
@@ -327,10 +329,8 @@ pub(crate) struct Edit {
 /// The edit for `patch` on `view`, or `None` (nothing changed either way: a doubt, or a refusal the plain path words).
 pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
     let rest = view.delta.rest();
-    if patch.memberships.is_some()
-        || !patch.remove_memberships.is_empty()
-        || rest.ports.iter().any(|p| !p.forwards.is_empty())
-    {
+    // Forwards name nodes of the whole graph, which the plain path judges a patch against.
+    if rest.ports.iter().any(|p| !p.forwards.is_empty()) {
         return None;
     }
     // A removal takes what hangs on the nodes (ports, edge ports, buses, memberships): a graph with those takes the plain path.
@@ -515,7 +515,16 @@ pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
         edge_changes.push((key, edge));
         edges_changed.push(change.id.clone());
     }
+    // Memberships: the patched ones must validate (what the plain path judges with the graph); else the plain path words the refusal.
+    let memberships = if patch.memberships.is_some() || !patch.remove_memberships.is_empty() {
+        let patched = super::patched_memberships(&rest.memberships, patch).ok()?;
+        patched.validate().ok()?;
+        Some(patched)
+    } else {
+        None
+    };
     Some(Edit {
+        memberships,
         nodes: patch.nodes.clone(),
         edges,
         node_changes,

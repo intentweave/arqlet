@@ -1654,3 +1654,81 @@ fn rows_after_writes_are_read_from_the_columns_and_the_delta() {
     let rest = json!({"op": "exportRows", "limit": 5, "cursor": page["next"]});
     same(&mut flat, &mut compact, rest);
 }
+
+/// #1013: memberships by key. A patch that changes memberships together with nodes or edges, or while a layout is pending, is planned
+/// and applied by key (the graph's memberships are part of the delta's rest) and answers as a flat session; a memberships-only patch
+/// that the flat session answers at once (nothing pending after a layout, no geometry moves) is the plain path's, as is a removal in a graph that
+/// has memberships, an unknown dimension and a group that does not validate.
+#[test]
+fn memberships_by_key_answer_as_a_flat_session() {
+    let mut g = graph(4, 20);
+    let ids = g.clone();
+    let n = |t, i| nid(&ids, 20, t, i);
+    let (a, b, c) = (n(0, 1), n(0, 2), n(1, 4));
+    g["memberships"] = json!({"dimensions": [{"id": "zone", "label": "Zone", "groups": [{"id": "z1", "members": [a.clone(), b.clone()]}]}]});
+    let (mut flat, mut compact) = twin(
+        &g,
+        60,
+        vec![
+            // the first layout of the import is pending: memberships alone are deferred, and by key
+            (
+                json!({"memberships": {"dimensions": [{"id": "team", "groups": [{"id": "t1", "members": [c.clone()]}]}]}}),
+                true,
+            ),
+            // with nodes: by key (a group that names a node of the same patch, and a replaced group)
+            (
+                json!({"nodes": [{"id": "g1", "kind": "fn", "label": "g1"}],
+                       "memberships": {"dimensions": [{"id": "zone", "groups": [{"id": "z2", "members": ["g1", b.clone()]}, {"id": "z1", "members": [a.clone()]}]}]}}),
+                true,
+            ),
+            // (`twin` lays the pending layout out after each patch.) Nothing is pending now: memberships alone, of a dimension that owns
+            // no node, move nothing, and the flat session answers them at once: the plain path's
+            (
+                json!({"memberships": {"dimensions": [{"id": "team", "label": "Teams", "groups": [{"id": "t2", "members": [a.clone(), "g1"]}]}]}}),
+                false,
+            ),
+            (
+                json!({"removeMemberships": [{"dimension": "zone", "group": "z2"}]}),
+                false,
+            ),
+            (json!({"removeMemberships": [{"dimension": "team"}]}), false),
+            // with other shapes in the same patch
+            (
+                json!({"changeNodes": [{"id": c.clone(), "label": "x"}], "removeEdges": ["e4"],
+                       "memberships": {"dimensions": [{"id": "zone", "groups": [{"id": "z3", "members": [c.clone()]}]}]}}),
+                true,
+            ),
+            // refused: an unknown dimension, an unknown group
+            (
+                json!({"removeMemberships": [{"dimension": "nowhere"}]}),
+                false,
+            ),
+            (
+                json!({"removeMemberships": [{"dimension": "zone", "group": "nowhere"}]}),
+                false,
+            ),
+            // a removal in a graph that has memberships is the plain path's
+            (json!({"removeNodes": [n(2, 7)]}), false),
+        ],
+    );
+    // After the patches that stand: the by-key ones go on.
+    let fast = compact.compact_fast_writes();
+    same(
+        &mut flat,
+        &mut compact,
+        defer(
+            json!({"memberships": {"dimensions": [{"id": "team", "groups": [{"id": "t9", "members": [a.clone()]}]}]}}),
+        ),
+    );
+    assert_eq!(compact.compact_fast_writes(), fast);
+    same(
+        &mut flat,
+        &mut compact,
+        defer(json!({"nodes": [{"id": "g9", "kind": "fn", "label": "g9"}]})),
+    );
+    assert_eq!(compact.compact_fast_writes(), fast + 1);
+    assert_eq!(
+        pages(&mut flat, "exportRows", json!({})),
+        pages(&mut compact, "exportRows", json!({}))
+    );
+}

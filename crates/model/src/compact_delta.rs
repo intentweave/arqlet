@@ -548,6 +548,7 @@ impl CompactDelta {
         removed_nodes: Vec<u32>,
         nodes: Vec<Node>,
         edges: Vec<Edge>,
+        memberships: Option<crate::Memberships>,
     ) -> CompactDelta {
         let mut d = match Arc::try_unwrap(this) {
             Ok(mut d) => {
@@ -594,6 +595,9 @@ impl CompactDelta {
             d.next_edge += 1;
             d.added_edge_ids.insert(e.id.clone(), key);
             d.edges.insert(key, e);
+        }
+        if let Some(memberships) = memberships {
+            d.rest.memberships = memberships;
         }
         d
     }

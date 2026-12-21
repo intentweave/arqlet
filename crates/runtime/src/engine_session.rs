@@ -4159,6 +4159,10 @@ impl EngineSession {
         let base = self.snapshot.as_ref()?.compact_whole.as_ref()?.clone();
         let index = self.compact_index_for(&base)?;
         let snapshot = self.snapshot.as_ref()?;
+        // A patch the plain path answers at once, whatever the session defers (memberships that move nothing), is its to answer.
+        if self.pending.is_none() && crate::patch::needs_no_layout(snapshot, &patch) {
+            return None;
+        }
         if !snapshot.open_edges.is_empty()
             || snapshot.schema_version != 1
             || snapshot.engine_version != arqlet_model::ENGINE_VERSION
@@ -4271,6 +4275,7 @@ impl EngineSession {
             edit.removed_nodes,
             edit.nodes,
             edit.edges,
+            edit.memberships,
         );
         let pending = self
             .pending
