@@ -325,32 +325,6 @@ A bounded drawing is not necessarily a bounded source graph in memory. Property
 loading, view limits and source completeness have different meanings; consult
 the guide when querying a large source or handing work to the browser.
 
-## Against elk-rs
-
-elk-rs (`@openedges/elk-layout` 0.12.1, a Rust port of ELK) is used here only as a measured reference (evaluation only;
-no code is copied, see [Third-party code](#third-party-code); the pin is in `benchmarks/eval/package-lock.json`). Both engines lay out the same bounded view
-of each dataset (at most 100 nodes, leaves of the same size); one `metrics` operation scores every drawing. Lower is better.
-
-| 15 views, refined, sums | Arqlet | elk-rs | Results file |
-|---|---:|---:|---|
-| Crossings (including those at a shared end) | 3186 | 2786 | [away-crossings-1022-20261221](benchmarks/results/away-crossings-1022-20261221.md) |
-| Bends | 3895 | 3108 | [away-crossings-1022-20261221](benchmarks/results/away-crossings-1022-20261221.md) |
-| Lines through nodes | 0 | not recorded there | [away-crossings-1022-20261221](benchmarks/results/away-crossings-1022-20261221.md) |
-| Time, 9 views, import (sum of medians) | 185.74 ms | 76.17 ms | [elkrs-inprocess-20261103](benchmarks/results/elkrs-inprocess-20261103.md) |
-
-How to read it:
-
-- **Quality rows:** Arqlet at engine 0.20.0 with default options (revision `a1e3686c`); the elk-rs columns are the pinned
-  elk-rs run on the same views, recorded in [ports-pass2-1022-20261221](benchmarks/results/ports-pass2-1022-20261221.md).
-  Apple M3, a loaded machine, single runs. On these views elk-rs has about 13 % fewer crossings and 20 % fewer bends; Arqlet
-  has no line through a node on any of them. The per-view numbers are in the first file, and the gap is largest on
-  `workflow-dag` (529 against 278 crossings).
-- **Time row: old.** It was measured on 2026-11-03 with an engine from before 0.4.0 (revision `dac8190` plus uncommitted
-  changes), on nine other views, on a shared Apple M3; the Arqlet engine has changed much since, and no newer time
-  comparison with elk-rs exists. Arqlet's time is the in-process import; elk-rs is timed around `layout()` only. Treat it as
-  an order of magnitude, not as a result for 0.20.
-- Larger tables (31 views, other engines, dagre and elkjs) and their caveats: [Comparison with other engines](docs/comparison.md).
-
 ## Status and limits
 
 Arqlet is a bounded correctness prototype (see the [specification's status table](docs/specification.md)). Nothing in it is
