@@ -38,6 +38,22 @@ pub(crate) struct Order {
     pub(crate) edges: Vec<u32>,
 }
 
+/// The positions `0..count` sorted by the id `push` writes for each (bytewise). The ids are held in one buffer with their ends
+/// (no `String` and no pair a position), so the peak is the bytes of the ids, eight a position for the ends and four for the order.
+fn sorted_positions(count: usize, push: impl Fn(usize, &mut Vec<u8>)) -> Vec<u32> {
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut ends: Vec<u64> = Vec::with_capacity(count + 1);
+    ends.push(0);
+    for at in 0..count {
+        push(at, &mut bytes);
+        ends.push(bytes.len() as u64);
+    }
+    let id = |at: u32| &bytes[ends[at as usize] as usize..ends[at as usize + 1] as usize];
+    let mut order: Vec<u32> = (0..count as u32).collect();
+    order.sort_unstable_by(|a, b| id(*a).cmp(id(*b)).then(a.cmp(b)));
+    order
+}
+
 /// FNV-1a in `u64` (the same on every platform).
 fn hash(id: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -143,18 +159,14 @@ impl CompactIndex {
     pub(crate) fn order(&self, base: &CompactWhole) -> &Order {
         self.order.get_or_init(|| {
             let lists = base.lists();
-            let mut nodes: Vec<(String, u32)> = (0..lists.node_count())
-                .map(|at| (lists.node_id(at), at as u32))
-                .collect();
-            nodes.sort_unstable();
-            let mut edges: Vec<(String, u32)> = (0..lists.edge_count())
-                .map(|at| (lists.with_edge_id(at, str::to_owned), at as u32))
-                .collect();
-            edges.sort_unstable();
-            Order {
-                nodes: nodes.into_iter().map(|(_, at)| at).collect(),
-                edges: edges.into_iter().map(|(_, at)| at).collect(),
-            }
+            // The nodes are done (and their ids dropped) before the edges' are collected: the peak is one kind's.
+            let nodes = sorted_positions(lists.node_count(), |at, out| {
+                lists.with_node_id(at, |id| out.extend_from_slice(id.as_bytes()))
+            });
+            let edges = sorted_positions(lists.edge_count(), |at, out| {
+                lists.with_edge_id(at, |id| out.extend_from_slice(id.as_bytes()))
+            });
+            Order { nodes, edges }
         })
     }
 
@@ -638,4 +650,101 @@ fn removal(view: &View<'_>, patch: &GraphPatch) -> Option<Removal> {
         take(view.edge_key(id)?, &mut gone, view)?;
     }
     Some(gone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first version of `CompactIndex::order` (a `String` and a position a row, sorted): the oracle of the order, and the baseline
+    /// of the time and the peak of the first read (#1044).
+    fn sorted_by_strings(base: &CompactWhole) -> (Vec<u32>, Vec<u32>) {
+        let lists = base.lists();
+        let mut nodes: Vec<(String, u32)> = (0..lists.node_count())
+            .map(|at| (lists.node_id(at), at as u32))
+            .collect();
+        nodes.sort_unstable();
+        let mut edges: Vec<(String, u32)> = (0..lists.edge_count())
+            .map(|at| (lists.with_edge_id(at, str::to_owned), at as u32))
+            .collect();
+        edges.sort_unstable();
+        (
+            nodes.into_iter().map(|(_, at)| at).collect(),
+            edges.into_iter().map(|(_, at)| at).collect(),
+        )
+    }
+
+    fn base_of(nodes: usize) -> Arc<CompactWhole> {
+        // Ids that share prefixes (front coding), differ in length, and carry multi-byte characters.
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let ns: Vec<serde_json::Value> = (0..nodes)
+            .map(|i| {
+                let id = format!("pkg{}/m{}\u{e9}{}", next() % 7, next() % 1000, i);
+                serde_json::json!({"id": id, "kind": "fn", "label": "l"})
+            })
+            .collect();
+        let es: Vec<serde_json::Value> = (0..nodes * 2)
+            .map(|i| {
+                let (s, t) = (next() as usize % nodes, next() as usize % nodes);
+                serde_json::json!({"id": format!("e{}-{}", next() % 50, i), "kind": "calls",
+                    "source": ns[s]["id"], "target": ns[t]["id"]})
+            })
+            .collect();
+        let graph: arqlet_model::Graph =
+            serde_json::from_value(serde_json::json!({"nodes": ns, "edges": es})).unwrap();
+        let source = arqlet_model::SourceGraph::from_graph(graph);
+        Arc::new(CompactWhole::from_source(&source).unwrap())
+    }
+
+    /// The order of the ids is the bytewise sort of the ids (as it was when each row was a `String`).
+    #[test]
+    fn the_order_is_the_bytewise_order_of_the_ids() {
+        for nodes in [1, 2, 300] {
+            let base = base_of(nodes);
+            let index = CompactIndex::build(&base);
+            let order = index.order(&base);
+            let (n, e) = sorted_by_strings(&base);
+            assert_eq!((&order.nodes, &order.edges), (&n, &e), "{nodes} nodes");
+        }
+    }
+
+    /// A measurement, not a check (`--ignored --nocapture`): `ARQLET_S3_NODES` nodes (default 200,000) and twice as many edges.
+    #[test]
+    #[ignore]
+    fn measure_the_first_order_against_the_string_version() {
+        let nodes: usize = std::env::var("ARQLET_S3_NODES")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(200_000);
+        let base = base_of(nodes);
+        let index = CompactIndex::build(&base);
+        let mut old = Vec::new();
+        let mut new = Vec::new();
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let o = sorted_by_strings(&base);
+            old.push(t.elapsed().as_secs_f64() * 1000.0);
+            let t = std::time::Instant::now();
+            let n = (
+                sorted_positions(base.lists().node_count(), |at, out| {
+                    base.lists()
+                        .with_node_id(at, |id| out.extend_from_slice(id.as_bytes()))
+                }),
+                sorted_positions(base.lists().edge_count(), |at, out| {
+                    base.lists()
+                        .with_edge_id(at, |id| out.extend_from_slice(id.as_bytes()))
+                }),
+            );
+            new.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(o, n);
+        }
+        let _ = index;
+        println!("order nodes={nodes} strings_ms={old:.1?} positions_ms={new:.1?}");
+    }
 }

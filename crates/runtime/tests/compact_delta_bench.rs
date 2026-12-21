@@ -7,6 +7,52 @@
 //! the first page of `exportRows` and, on a compact session, the fold. `ARQLET_S3_SHAPE=add|remove|move|reuse|member` picks the write (#1013), `ARQLET_S3_ARMED=1` arms change marks first, `ARQLET_S3_READS=k` reads k pages of `exportRows` after the writes.
 use arqlet_runtime::engine_session::EngineSession;
 use serde_json::{json, Value};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+// A counting allocator (#1044): live bytes, their peak since the last reset, bytes allocated in all and the calls. Four relaxed atomics
+// a call; the figures of time of this bench carry that cost in every form.
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+static TOTAL: AtomicUsize = AtomicUsize::new(0);
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+struct Counting;
+fn grow(by: usize, calls: usize) {
+    let now = LIVE.fetch_add(by, Relaxed) + by;
+    PEAK.fetch_max(now, Relaxed);
+    TOTAL.fetch_add(by, Relaxed);
+    CALLS.fetch_add(calls, Relaxed);
+}
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let p = System.alloc(l);
+        if !p.is_null() {
+            grow(l.size(), 1);
+        }
+        p
+    }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        let p = System.alloc_zeroed(l);
+        if !p.is_null() {
+            grow(l.size(), 1);
+        }
+        p
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        System.dealloc(p, l);
+        LIVE.fetch_sub(l.size(), Relaxed);
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
+        let q = System.realloc(p, l, size);
+        if !q.is_null() {
+            LIVE.fetch_sub(l.size(), Relaxed);
+            grow(size, 1);
+        }
+        q
+    }
+}
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
 
 /// `trees` containment trees of `per` nodes each; two edges per node, a cycle, a self-loop and parallel edges. `prefix` replaces
 /// `repo::module:` in every id (a long shared prefix, or the short default).
@@ -148,6 +194,11 @@ fn measure_a_small_patch_against_the_flat_path() {
         if reads > 0 {
             let t = std::time::Instant::now();
             let mut first_read = None;
+            // The first read after the base is made (#1044): live bytes before it, the peak above them, bytes allocated and calls.
+            let (live0, total0, calls0) =
+                (LIVE.load(Relaxed), TOTAL.load(Relaxed), CALLS.load(Relaxed));
+            PEAK.store(live0, Relaxed);
+            let mut first_alloc = None;
             for k in 0..reads {
                 let mut request = json!({"op": "exportRows", "limit": 100});
                 if k % 2 == 1 {
@@ -158,9 +209,16 @@ fn measure_a_small_patch_against_the_flat_path() {
                 let rows = run(&mut s, request);
                 assert_eq!(rows["ok"], true, "{rows}");
                 first_read.get_or_insert(t.elapsed());
+                first_alloc.get_or_insert((
+                    PEAK.load(Relaxed) - live0,
+                    LIVE.load(Relaxed) as i64 - live0 as i64,
+                    TOTAL.load(Relaxed) - total0,
+                    CALLS.load(Relaxed) - calls0,
+                ));
             }
+            let (peak, kept, total, calls) = first_alloc.unwrap_or_default();
             println!(
-                "S3 {form} ids={ids} nodes={nodes} reads={reads} first_read={:.0}ms read_total={:.0}ms",
+                "S3 {form} ids={ids} nodes={nodes} reads={reads} first_read={:.0}ms read_total={:.0}ms first_read_peak_above={peak}B first_read_kept={kept}B first_read_allocated={total}B first_read_calls={calls}",
                 first_read.map_or(0.0, |d| d.as_secs_f64() * 1000.0),
                 t.elapsed().as_secs_f64() * 1000.0
             );
