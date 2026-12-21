@@ -238,3 +238,74 @@ fn an_additive_patch_on_a_loaded_record_costs_the_same_on_any_graph_size() {
         );
     }
 }
+
+/// Bytes and calls of one patch that removes edges (and adds a few nodes and edges), as the second request on a loaded record of
+/// `n` leaves (#965).
+fn removing(n: usize) -> (u64, u64) {
+    let mut s = loaded(n);
+    ok(&s.run(
+        &json!({"op": "patch", "patch": delta_with(n, "w", 20, false), "scene": false}).to_string(),
+    ));
+    let text =
+        json!({"op": "patch", "patch": delta_with(n, "m", 1, true), "scene": false}).to_string();
+    let (answer, bytes, calls) = counted(|| s.run(&text));
+    ok(&answer);
+    (bytes, calls)
+}
+
+/// A patch that removes edges costs the same on any graph size (#965; before it, about 300 bytes per node of the graph).
+#[test]
+fn a_removing_patch_on_a_loaded_record_costs_the_same_on_any_graph_size() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let sizes = [10_000, 40_000, 160_000];
+    let costs: Vec<(u64, u64)> = sizes.iter().map(|&n| removing(n)).collect();
+    eprintln!("removing: {costs:?}");
+    let (b0, c0) = (costs[0].0 as f64, costs[0].1 as f64);
+    for (&n, &(b, c)) in sizes.iter().zip(&costs) {
+        assert!(
+            (0.95..1.05).contains(&(b as f64 / b0)),
+            "bytes at {n} leaves: {b}, against {b0} at {}",
+            sizes[0]
+        );
+        assert!(
+            (0.95..1.05).contains(&(c as f64 / c0)),
+            "calls at {n} leaves: {c}, against {c0} at {}",
+            sizes[0]
+        );
+    }
+}
+
+/// Bytes and calls of one patch that removes leaves (with the edges at them), as the second request on a loaded record of `n` leaves.
+fn removing_nodes(n: usize) -> (u64, u64) {
+    let mut s = loaded(n);
+    ok(&s.run(
+        &json!({"op": "patch", "patch": delta_with(n, "w", 20, false), "scene": false}).to_string(),
+    ));
+    let gone: Vec<String> = (0..10).map(|i| format!("n{}", i * 7 + 1)).collect();
+    let text = json!({"op": "patch", "patch": {"removeNodes": gone}, "scene": false}).to_string();
+    let (answer, bytes, calls) = counted(|| s.run(&text));
+    ok(&answer);
+    (bytes, calls)
+}
+
+/// Removing leaves on a loaded record costs the same on any graph size (#965).
+#[test]
+fn a_node_removing_patch_on_a_loaded_record_costs_the_same_on_any_graph_size() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let sizes = [10_000, 40_000, 160_000];
+    let costs: Vec<(u64, u64)> = sizes.iter().map(|&n| removing_nodes(n)).collect();
+    eprintln!("removing nodes: {costs:?}");
+    let (b0, c0) = (costs[0].0 as f64, costs[0].1 as f64);
+    for (&n, &(b, c)) in sizes.iter().zip(&costs) {
+        assert!(
+            (0.95..1.05).contains(&(b as f64 / b0)),
+            "bytes at {n} leaves: {b}, against {b0} at {}",
+            sizes[0]
+        );
+        assert!(
+            (0.95..1.05).contains(&(c as f64 / c0)),
+            "calls at {n} leaves: {c}, against {c0} at {}",
+            sizes[0]
+        );
+    }
+}

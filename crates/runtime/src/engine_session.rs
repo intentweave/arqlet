@@ -4942,6 +4942,8 @@ impl EngineSession {
             )
         ) {
             self.materialise_chunks(false);
+            // The whole graph of a bounded view keeps its tombstones through writes (#965), and is compact for any other request.
+            self.compact_chunks();
             self.flat_deferred = 0;
         } else if !matches!(
             v["op"].as_str(),
@@ -6612,17 +6614,19 @@ impl EngineSession {
     /// again, as in the flat form, and the id tables are renumbered with them (their slots keep their place, no id is hashed). O(N)
     /// at the worst; a no-op for a source with none. A reader that counts or walks the lists by position calls it first.
     fn compact_chunks(&mut self) {
-        let Some(snapshot) = self.snapshot.as_mut() else {
-            return;
-        };
-        if !snapshot.chunked_pending()
-            || !snapshot
-                .full_graph
-                .as_ref()
-                .is_some_and(|f| f.has_tombstones())
+        // A bounded view's whole graph holds them too (#965): a removal leaves tombstones there as well. Looked at without
+        // `as_mut`, which counts as a change of the snapshot (a store would publish it).
+        if !self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.full_graph.as_ref())
+            .is_some_and(|f| f.has_tombstones())
         {
             return;
         }
+        let Some(snapshot) = self.snapshot.as_mut() else {
+            return;
+        };
         let Some(full) = snapshot.full_graph.take() else {
             return;
         };
