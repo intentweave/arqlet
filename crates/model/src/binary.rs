@@ -20,12 +20,14 @@ use std::sync::Arc;
 mod lens_state;
 mod lookup;
 mod page;
+mod view;
 use crate::lookup::LookupIndex;
 pub use lens_state::{LensSections, OverviewPlaces, OverviewRef, OverviewSet};
 pub use page::{
     decode_page, encode_page, split_pages, Page, PageBody, PageOp, PageRow, KIND_PAGE,
     PAGE_MAX_ROWS,
 };
+pub use view::{add_lookup, EdgeCols, GraphView, NodeCols};
 
 /// The first eight bytes of every file: a byte that is not ASCII, the name, and a CR LF SUB that a text-mode copy damages.
 pub const MAGIC: [u8; 8] = [0x89, b'A', b'R', b'Q', b'B', 0x0D, 0x0A, 0x1A];
@@ -69,6 +71,9 @@ const CKPT: u32 = tag(b"CKPT");
 const OVWP: u32 = tag(b"OVWP");
 /// Provisional (#838): the lookup index (id, kind, name, qualified name; ADR 0045 I10); see `lookup`.
 const LIDX: u32 = tag(b"LIDX");
+/// Provisional (#600, ADR 0046 "Decided for step 5"): the id index of a graph file (kind 1), optional and not `REQUIRED`: the node
+/// numbers and then the edge numbers, each list sorted by the id's bytes; see `view`.
+const LKUP: u32 = tag(b"LKUP");
 
 const REQUIRED: u32 = 1;
 const SOURCE: u32 = 2;
@@ -1961,6 +1966,8 @@ pub struct Claimed {
     pub edges: u64,
     /// The bytes of the string pool, over the table: what the strings take at least.
     pub string_bytes: u64,
+    /// The number of strings of the table.
+    pub strings: u64,
     pub json_bytes: u64,
 }
 
@@ -1979,6 +1986,7 @@ fn check_unknown(sections: &[(u32, u32, u64, u64)]) -> Result<(), BinaryError> {
                 | LENS
                 | OVWP
                 | LIDX
+                | LKUP
                 | CKPT
         ) && sflags & REQUIRED != 0
         {
@@ -2036,7 +2044,10 @@ fn claim_from(
         match tag {
             NODE => claim.nodes += count,
             EDGE => claim.edges += count,
-            STRS => claim.string_bytes += len.saturating_sub((count + 1) * 4),
+            STRS => {
+                claim.string_bytes += len.saturating_sub((count + 1) * 4);
+                claim.strings += count;
+            }
             MEMB | OPTS | LAYR | SCOP | PAYL | LENS | OVWP | LIDX => claim.json_bytes += len,
             _ => {}
         }

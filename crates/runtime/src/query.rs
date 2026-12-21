@@ -1554,6 +1554,30 @@ impl QueryCache {
     }
 }
 
+/// Provisional (#600, ADR 0046 "Decided for step 5"): the answer to a `query` request over a graph file read in place
+/// (`GraphView`): no graph is built from the file. The file has no content, so a property other than the model's own keys is
+/// null; `view` (which maps the answer onto a view) and `content` need a snapshot and are refused.
+#[cfg(feature = "query")]
+pub fn query_view(view: &arqlet_model::binary::GraphView<'_>, v: &Value) -> Result<Value, String> {
+    for key in ["view", "content", "loaded"] {
+        if v.get(key)
+            .is_some_and(|x| !x.is_null() && *x != json!(false))
+        {
+            return Err(format!(
+                "query over a graph file does not take `{key}`: it reads the file's nodes and edges only (use a snapshot for that)"
+            ));
+        }
+    }
+    let payload = arqlet_query_model::Payload::default();
+    let outcome = arqlet_query_json::run_stoppable(view, &payload, v, Some(crate::guard::stopped))?;
+    Ok(outcome.answer)
+}
+
+#[cfg(not(feature = "query"))]
+pub fn query_view(_: &arqlet_model::binary::GraphView<'_>, _: &Value) -> Result<Value, String> {
+    Err("query is not built into this engine (cargo feature `query` of arqlet-runtime)".into())
+}
+
 #[cfg(not(feature = "query"))]
 pub fn query_on(_: &Snapshot, _: Option<&Content>, _: &Value) -> Result<Value, String> {
     Err("query is not built into this engine (cargo feature `query` of arqlet-runtime)".into())

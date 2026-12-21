@@ -610,7 +610,10 @@ pub fn octilinear_arrange_capped(
 ) -> (BTreeMap<String, Rect>, (f64, f64), u64, bool) {
     let mut spent: u64 = 0;
     let mut capped = false;
-    let aspect = if aspect.is_finite() && aspect > 0. {
+    // An aspect that is set is a bound to hit as near as the groups allow (the row is searched); the built-in one is an
+    // aim in lattice cells (the default drawing is unchanged).
+    let set_aspect = aspect.is_finite() && aspect > 0.;
+    let aspect = if set_aspect {
         aspect.clamp(0.1, 100.)
     } else {
         1.5
@@ -837,25 +840,87 @@ pub fn octilinear_arrange_capped(
     let total_area: i64 = groups.iter().map(|g| extent(g).1 .0 * extent(g).1 .1).sum();
     let widest = groups.iter().map(|g| extent(g).1 .0).max().unwrap_or(0);
     let row_limit = (((total_area as f64) * aspect).sqrt().ceil() as i64).max(widest);
-    let single_row = groups.iter().map(|g| extent(g).1 .0).sum::<i64>() <= row_limit;
-    // The shelf of each group and its offset (in cells): tallest first, stable.
-    let mut by_height: Vec<usize> = (0..groups.len()).collect();
-    if !single_row {
-        by_height.sort_by_key(|&g| std::cmp::Reverse(extent(&groups[g]).1 .1));
-    }
-    let mut origin: BTreeMap<usize, (i64, i64)> = BTreeMap::new();
-    let (mut x_at, mut y_at, mut row_h) = (0i64, 0i64, 0i64);
-    for &g in &by_height {
-        let (_, (w, h)) = extent(&groups[g]);
-        if !single_row && x_at > 0 && x_at + w > row_limit {
-            y_at += row_h;
-            x_at = 0;
-            row_h = 0;
+    // The shelves of a row limit: whether the groups stay in one row, and the offset of each group (in cells): tallest
+    // first, stable.
+    let shelve = |row_limit: i64| {
+        let single_row = groups.iter().map(|g| extent(g).1 .0).sum::<i64>() <= row_limit;
+        let mut by_height: Vec<usize> = (0..groups.len()).collect();
+        if !single_row {
+            by_height.sort_by_key(|&g| std::cmp::Reverse(extent(&groups[g]).1 .1));
         }
-        origin.insert(g, (x_at, y_at));
-        x_at += w;
-        row_h = row_h.max(h);
-    }
+        let mut origin: BTreeMap<usize, (i64, i64)> = BTreeMap::new();
+        let (mut x_at, mut y_at, mut row_h) = (0i64, 0i64, 0i64);
+        for &g in &by_height {
+            let (_, (w, h)) = extent(&groups[g]);
+            if !single_row && x_at > 0 && x_at + w > row_limit {
+                y_at += row_h;
+                x_at = 0;
+                row_h = 0;
+            }
+            origin.insert(g, (x_at, y_at));
+            x_at += w;
+            row_h = row_h.max(h);
+        }
+        (single_row, origin)
+    };
+    let (single_row, origin) = if set_aspect && groups.len() > 1 {
+        // The row limit whose drawing (boxes included) has the width to height nearest to the aspect, by the log of the
+        // ratio; ties keep the narrower row. At most 65 candidates between the widest group and one row.
+        let one_row: i64 = groups.iter().map(|g| extent(g).1 .0).sum();
+        let local: Vec<(f64, f64, f64, f64)> = groups
+            .iter()
+            .map(|cell| {
+                let ((min_i, min_j), _) = extent(cell);
+                cell.iter().fold(
+                    (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+                    |m, (id, (i, j))| {
+                        let (w, h) = sizes[*id];
+                        let (cx, cy) = ((i - min_i) as f64 * step_x, (j - min_j) as f64 * step_y);
+                        (
+                            m.0.min(cx - w / 2.),
+                            m.1.min(cy - h / 2.),
+                            m.2.max(cx + w / 2.),
+                            m.3.max(cy + h / 2.),
+                        )
+                    },
+                )
+            })
+            .collect();
+        let shape = |limit: i64| {
+            let (single, origin) = shelve(limit);
+            let mut b = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for (g, cell) in groups.iter().enumerate() {
+                let ((_, min_j), _) = extent(cell);
+                let (ox, oy) = origin[&g];
+                let dy = if single { min_j } else { oy } as f64 * step_y;
+                let l = local[g];
+                b = (
+                    b.0.min(ox as f64 * step_x + l.0),
+                    b.1.min(dy + l.1),
+                    b.2.max(ox as f64 * step_x + l.2),
+                    b.3.max(dy + l.3),
+                );
+            }
+            ((b.2 - b.0) / (b.3 - b.1)).ln()
+        };
+        let stride = ((one_row - widest) / 64).max(1);
+        let target = aspect.ln();
+        let mut best = (f64::INFINITY, row_limit);
+        let mut limit = widest;
+        loop {
+            let miss = (shape(limit) - target).abs();
+            if miss < best.0 - 1e-12 {
+                best = (miss, limit);
+            }
+            if limit >= one_row {
+                break;
+            }
+            limit = (limit + stride).min(one_row);
+        }
+        shelve(best.1)
+    } else {
+        shelve(row_limit)
+    };
     let mut centre: BTreeMap<String, (f64, f64)> = BTreeMap::new();
     for (g, cell) in groups.iter().enumerate() {
         let ((min_i, min_j), _) = extent(cell);

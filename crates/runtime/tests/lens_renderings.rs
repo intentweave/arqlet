@@ -393,6 +393,20 @@ fn pack_and_organic_answer_the_same_for_any_thread_count() {
     }
 }
 
+/// #726 criterion 9: the layered lens (containers and lanes) answers the same for any `threads`.
+#[test]
+fn a_layered_lens_answers_the_same_for_any_thread_count() {
+    for name in ["byInstitution", "byKind"] {
+        let one = call(request(name));
+        assert_eq!(one["ok"], json!(true), "{one}");
+        for threads in [2, 4, 8] {
+            let mut r = request(name);
+            r["threads"] = json!(threads);
+            assert_eq!(call(r), one, "{name} with {threads} threads");
+        }
+    }
+}
+
 fn refusal(request: Value) -> String {
     let answer = call(request);
     assert_eq!(answer["ok"], json!(false), "{answer}");

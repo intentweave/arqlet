@@ -50,6 +50,12 @@ path = "tests/build_process_cap.rs"
 name = "compact_delta_bench"
 path = "tests/compact_delta_bench.rs"
 
+# A measurement (`--ignored`): a binary of its own, with an allocator that counts (#600 step 5).
+[[test]]
+name = "graph_view_bench"
+path = "tests/graph_view_bench.rs"
+required-features = ["query"]
+
 [features]
 benchmark-timings = ["arqlet-layout/benchmark-timings"]
 # The operation `query` (ADR 0021, M5b; provisional). Off by default; the query crates are published as provisional.
