@@ -1,0 +1,26 @@
+{"build":"base (step 1 commit ec5eb0b0, chunks after four flat writes)"}
+{"communities":0,"edges":400000,"load":93.52392578125,"measure":"environment","nodes":180000,"reps":3}
+{"layoutAllocBytesP50":80736123,"layoutAllocCallsP50":790140,"layoutMinstrP50":730,"layoutMsP50":429.887,"load":95.56396484375,"reps":3,"stretch":1,"writesAllocBytesP50":21471714,"writesAllocCallsP50":57172,"writesMinstrP50":98,"writesMsP50":69.286}
+{"layoutAllocBytesP50":80740173,"layoutAllocCallsP50":790190,"layoutMinstrP50":724,"layoutMsP50":381.273,"load":95.56396484375,"reps":3,"stretch":2,"writesAllocBytesP50":42952323,"writesAllocCallsP50":114359,"writesMinstrP50":182,"writesMsP50":67.031}
+{"layoutAllocBytesP50":80748273,"layoutAllocCallsP50":790290,"layoutMinstrP50":722,"layoutMsP50":337.944,"load":96.9599609375,"reps":3,"stretch":4,"writesAllocBytesP50":85940327,"writesAllocCallsP50":228894,"writesMinstrP50":364,"writesMsP50":149.711}
+{"layoutAllocBytesP50":175595701,"layoutAllocCallsP50":3112634,"layoutMinstrP50":2043,"layoutMsP50":744.283,"load":98.564453125,"reps":3,"stretch":5,"writesAllocBytesP50":321086212,"writesAllocCallsP50":4934898,"writesMinstrP50":1889,"writesMsP50":686.511}
+{"layoutAllocBytesP50":175689611,"layoutAllocCallsP50":3114884,"layoutMinstrP50":2021,"layoutMsP50":804.757,"load":98.564453125,"reps":3,"stretch":10,"writesAllocBytesP50":343806941,"writesAllocCallsP50":5255898,"writesMinstrP50":2107,"writesMsP50":705.288}
+{"layoutAllocBytesP50":176104781,"layoutAllocCallsP50":3124784,"layoutMinstrP50":2045,"layoutMsP50":639.328,"load":97.34326171875,"reps":3,"stretch":50,"writesAllocBytesP50":525009617,"writesAllocCallsP50":7775098,"writesMinstrP50":3785,"writesMsP50":1180.739}
+{"answersAndState":"9629b496cfe378db","measure":"digest"}
+{"communities":0,"edges":2200000,"load":113.1865234375,"measure":"environment","nodes":1000000,"reps":3}
+{"layoutAllocBytesP50":985591665,"layoutAllocCallsP50":7252318,"layoutMinstrP50":9658,"layoutMsP50":5144.598,"load":106.95849609375,"reps":3,"stretch":1,"writesAllocBytesP50":124561990,"writesAllocCallsP50":310230,"writesMinstrP50":821,"writesMsP50":646.443}
+{"layoutAllocBytesP50":1509832480,"layoutAllocCallsP50":20052754,"layoutMinstrP50":17117,"layoutMsP50":5680.122,"load":93.46533203125,"reps":3,"stretch":10,"writesAllocBytesP50":1959602599,"writesAllocCallsP50":28740625,"writesMinstrP50":12147,"writesMsP50":3183.897}
+{"answersAndState":"85bae02b0fa7f37d","measure":"digest"}
+{"build":"new (flat sessions in place)"}
+{"communities":0,"edges":400000,"load":97.34326171875,"measure":"environment","nodes":180000,"reps":3}
+{"layoutAllocBytesP50":80736891,"layoutAllocCallsP50":790141,"layoutMinstrP50":726,"layoutMsP50":328.716,"load":96.9150390625,"reps":3,"stretch":1,"writesAllocBytesP50":3989154,"writesAllocCallsP50":57167,"writesMinstrP50":39,"writesMsP50":3.463}
+{"layoutAllocBytesP50":80740173,"layoutAllocCallsP50":790190,"layoutMinstrP50":726,"layoutMsP50":380.518,"load":96.9150390625,"reps":3,"stretch":2,"writesAllocBytesP50":7984143,"writesAllocCallsP50":114349,"writesMinstrP50":79,"writesMsP50":23.996}
+{"layoutAllocBytesP50":80748273,"layoutAllocCallsP50":790290,"layoutMinstrP50":727,"layoutMsP50":405.757,"load":96.9150390625,"reps":3,"stretch":4,"writesAllocBytesP50":15985615,"writesAllocCallsP50":228869,"writesMinstrP50":159,"writesMsP50":65.078}
+{"layoutAllocBytesP50":80759613,"layoutAllocCallsP50":790430,"layoutMinstrP50":726,"layoutMsP50":425.103,"load":99.16357421875,"reps":3,"stretch":5,"writesAllocBytesP50":20008466,"writesAllocCallsP50":286143,"writesMinstrP50":199,"writesMsP50":62.643}
+{"layoutAllocBytesP50":80786007,"layoutAllocCallsP50":790681,"layoutMinstrP50":727,"layoutMsP50":615.789,"load":99.16357421875,"reps":3,"stretch":10,"writesAllocBytesP50":40094115,"writesAllocCallsP50":572855,"writesMinstrP50":400,"writesMsP50":214.235}
+{"layoutAllocBytesP50":80881251,"layoutAllocCallsP50":791781,"layoutMinstrP50":727,"layoutMsP50":412.701,"load":107.55859375,"reps":3,"stretch":50,"writesAllocBytesP50":202884039,"writesAllocCallsP50":2888062,"writesMinstrP50":2020,"writesMsP50":935.625}
+{"answersAndState":"9629b496cfe378db","measure":"digest"}
+{"communities":0,"edges":2200000,"load":98.17626953125,"measure":"environment","nodes":1000000,"reps":3}
+{"layoutAllocBytesP50":985592433,"layoutAllocCallsP50":7252319,"layoutMinstrP50":9991,"layoutMsP50":6973.388,"load":103.82568359375,"reps":3,"stretch":1,"writesAllocBytesP50":28159430,"writesAllocCallsP50":310225,"writesMinstrP50":222,"writesMsP50":76.466}
+{"layoutAllocBytesP50":985608675,"layoutAllocCallsP50":7252528,"layoutMinstrP50":9832,"layoutMsP50":6620.669,"load":120.0361328125,"reps":3,"stretch":10,"writesAllocBytesP50":281695627,"writesAllocCallsP50":3103427,"writesMinstrP50":2220,"writesMsP50":989.858}
+{"answersAndState":"85bae02b0fa7f37d","measure":"digest"}

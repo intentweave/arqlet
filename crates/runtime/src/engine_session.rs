@@ -605,9 +605,29 @@ thread_local! {
 }
 
 /// Tests: the number of flat deferred writes before the chunks start (0: with the first write).
+/// A test that sets it exercises the chunks, so a flat session's deferred writes do not take the in-place path on this thread
+/// (`in_place_deferred_applies`: #528, where a write in place and the chunks compete).
 #[cfg(test)]
 pub(crate) fn set_chunk_after_for_tests(n: u32) {
     CHUNK_AFTER_TEST.with(|c| c.set(n));
+    FLAT_IN_PLACE_OFF.with(|c| c.set(true));
+}
+
+#[cfg(test)]
+thread_local! {
+    static FLAT_IN_PLACE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: a flat session's (no communities) deferred writes are left to the chunks on this thread.
+fn flat_in_place_off() -> bool {
+    #[cfg(test)]
+    {
+        FLAT_IN_PLACE_OFF.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 fn chunk_after() -> u32 {
@@ -6393,8 +6413,9 @@ impl EngineSession {
     }
 
     /// Provisional (#528): whether a deferred write may edit the source graph and structure of the session where they stand: an
-    /// unbounded session with communities (without them the chunked state serves deferred writes), no view that follows a source, no
-    /// scope, no first layout pending, and a snapshot that nothing but the session holds.
+    /// unbounded session (with communities or without: a flat session's write costs what it changes, from the first write of a
+    /// stretch, where the chunked state of `enter_chunks` copies the lists once and flattens them again at the next read), no view
+    /// that follows a source, no scope, no first layout pending, and a snapshot that nothing but the session holds.
     fn in_place_deferred_applies(&self) -> bool {
         !in_place_defer_disabled()
             && self.staging_in.is_none()
@@ -6403,8 +6424,86 @@ impl EngineSession {
             && self.pending.as_ref().is_none_or(|p| p.initial.is_none())
             && self.snapshot.is_unique()
             && self.snapshot.as_ref().is_some_and(|s| {
-                s.full_graph.is_none() && s.source_bounded.is_none() && s.options.communities > 0
+                s.full_graph.is_none()
+                    && s.source_bounded.is_none()
+                    && (s.options.communities > 0 || !flat_in_place_off())
             })
+    }
+
+    /// #528: `patch::stage_in_place` for the session: the id tables of the payload and the count of ids with content that the graph
+    /// lacks hold the source graph by a `Weak` (which keeps it from being edited where it stands), so they are taken out for the
+    /// edit and made again for the graph after it: the tables are extended by the ids the patch adds (as the bounded path's
+    /// undo log does), the count follows the patch. A patch that is not taken puts them back for the graph they were made for.
+    fn stage_in_place_keeping_ids(
+        &mut self,
+        patch: &arqlet_model::GraphPatch,
+    ) -> Option<crate::patch::Staged> {
+        let before = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.source_graph.as_ref())
+            .map(std::sync::Arc::as_ptr);
+        let described = self.graph_ids.as_ref().is_some_and(|ids| {
+            self.snapshot
+                .as_ref()
+                .and_then(|s| s.source_graph.as_ref())
+                .is_some_and(|a| ids.describes(a))
+        });
+        let unknown = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.source_graph.as_ref())
+            .and_then(|a| self.content.take_unknown(a));
+        let tables = if described {
+            self.graph_ids
+                .take()
+                .map(crate::content::GraphIds::into_tables)
+        } else {
+            None
+        };
+        let taken = self
+            .snapshot
+            .as_mut()
+            .and_then(|s| crate::patch::stage_in_place(s, patch));
+        let source = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.source_graph.as_ref())
+            .cloned();
+        match (taken, source) {
+            (Some(staged), Some(source)) => {
+                if let Some((nodes, edges)) = tables {
+                    let (n, e) = (source.nodes.len(), source.edges.len());
+                    let nodes = nodes.extended(n, n - staged.nodes_added.len(), |p| {
+                        arqlet_model::GraphRead::node_id_str(&*source, p)
+                    });
+                    let edges = edges.extended(e, staged.edges_before, |p| {
+                        arqlet_model::GraphRead::edge_id_str(&*source, p)
+                    });
+                    let ids = crate::content::GraphIds::from_tables(&source, nodes, edges);
+                    self.content.carry_unknown(
+                        unknown,
+                        &ids,
+                        &staged.nodes_added,
+                        &staged.removed,
+                        &staged.edges_added,
+                        &staged.edges_dropped,
+                    );
+                    self.graph_ids = Some(ids);
+                }
+                Some(staged)
+            }
+            (_, source) => {
+                // Not taken: the graph is the one it was (the same allocation: a patch that is not applied puts it back).
+                debug_assert_eq!(before, source.as_ref().map(std::sync::Arc::as_ptr));
+                if let (Some((nodes, edges)), Some(source)) = (tables, source) {
+                    let ids = crate::content::GraphIds::from_tables(&source, nodes, edges);
+                    self.content.keep_unknown(&ids, unknown);
+                    self.graph_ids = Some(ids);
+                }
+                None
+            }
+        }
     }
 
     /// Provisional (ADR 0053, slice 4): a deferred write to an unbounded session whose source graph is flat starts the chunked
@@ -6918,9 +7017,7 @@ impl EngineSession {
         // #528: a deferred write to an unbounded session with communities (the chunks do not apply to it) that nothing else holds
         // edits the source graph and the structure where they stand.
         let taken = if defer && self.in_place_deferred_applies() {
-            self.snapshot
-                .as_mut()
-                .and_then(|s| crate::patch::stage_in_place(s, &patch))
+            self.stage_in_place_keeping_ids(&patch)
         } else {
             None
         };

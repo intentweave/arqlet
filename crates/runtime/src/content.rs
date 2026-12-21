@@ -294,9 +294,11 @@ impl GraphIds {
         Ok(())
     }
 
-    /// Heap bytes of the tables.
+    /// Heap bytes of the tables, without the tails of tables extended in place (#528: the estimate of a session whose writes took the
+    /// in-place path is that of one whose writes copied the graph, which `tools/platform-parity.mjs` compares; the tails are at most
+    /// a quarter of the base and are built anew with it).
     pub fn heap_bytes(&self) -> usize {
-        self.nodes.heap_bytes() + self.edges.heap_bytes()
+        self.nodes.base_heap_bytes() + self.edges.base_heap_bytes()
     }
 }
 
@@ -1246,6 +1248,27 @@ impl Content {
     /// ADR 0041 step e: the count of ids with content that the graph lacks, when it is kept for `ids`' graph.
     pub(crate) fn unknown_counts(&self, ids: &GraphIds) -> Option<(usize, usize)> {
         self.unknown.get(ids)
+    }
+
+    /// #528: the count of ids with content that the graph lacks, taken out while a patch edits the graph where it stands (the count
+    /// holds the graph by a `Weak`, which keeps it from being taken out of its `Arc`). `None`: no count is kept for `graph`; a count
+    /// kept for another graph stays.
+    pub(crate) fn take_unknown(&mut self, graph: &Arc<Graph>) -> Option<(usize, usize)> {
+        let (_, _, nodes, edges) = self
+            .unknown
+            .0
+            .as_ref()
+            .filter(|(g, _, _, _)| std::ptr::eq(g.as_ptr(), Arc::as_ptr(graph)))?;
+        let counts = (*nodes, *edges);
+        self.unknown = Unknown::default();
+        Some(counts)
+    }
+
+    /// #528: the count `take_unknown` took, kept again for `ids` (the patch was refused before it changed the graph).
+    pub(crate) fn keep_unknown(&mut self, ids: &GraphIds, counts: Option<(usize, usize)>) {
+        if let Some((nodes, edges)) = counts {
+            self.unknown.set(ids, nodes, edges);
+        }
     }
 
     /// ADR 0041 step e: keeps the count of ids with content that the graph lacks over a patch applied in place: `before` was kept for

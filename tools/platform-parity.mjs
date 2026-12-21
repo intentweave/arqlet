@@ -1295,8 +1295,28 @@ if (node) {
         {id: 'ip-e4', kind: 'calls', source: 'ip-a', target: 'ip2f1'}, {id: 'ip-e5', kind: 'calls', source: 'ip-b', target: null}]}},
     {op: 'patch', layout: 'defer', patch: {changeNodes: [{id: 'ip-a', label: 'renamed', kind: 'method'}]}},
     {op: 'change', layout: 'defer', scene: false, patch: {nodes: [{id: 'ip-c', kind: 'fn', label: 'c', parentId: 'ip2f0'}]}, payload: {set: {nodes: {'ip-c': {owner: 'ann'}}}}},
+    // #528 slice 1: the writes after the first `payload` stay in place (the id tables follow the edit), with ids the graph lacks at first.
+    {op: 'payload', set: {nodes: {'ip-d': {owner: 'bob'}, 'ip-ghost': {owner: 'cy'}}, edges: {'ip-e7': {w: 1}}}},
+    {op: 'patch', layout: 'defer', patch: {nodes: [{id: 'ip-d', kind: 'fn', label: 'd', parentId: 'ip2f0'}], edges: [{id: 'ip-e7', kind: 'calls', source: 'ip-d', target: 'ip-c'}]}},
+    {op: 'change', layout: 'defer', scene: false, patch: {nodes: [{id: 'ip-f', kind: 'fn', label: 'f', parentId: 'ip2f0'}]}, payload: {set: {nodes: {'ip-f': {owner: 'dee'}}}}},
+    {op: 'content', nodeIds: ['ip-c', 'ip-d', 'ip-f'], edgeIds: ['ip-e7']},
     refusal({op: 'patch', layout: 'defer', patch: {nodes: [{id: 'ip-a', kind: 'fn', label: 'twice', parentId: 'ip1f0'}]}}),
     refusal({op: 'patch', layout: 'defer', patch: {edges: [{id: 'ip-e6', kind: 'calls', source: 'ip-a', target: 'ip-nobody'}]}}),
+    {op: 'layout'},
+    // #528 slice 2: a flat session (no communities) takes deferred writes in place, as many as the stretch holds (the chunked state used to
+    // start with the fifth), with cycles, self-loops, parallel and unresolved edges and a payload between; then the layout.
+    {op: 'import', graph: {
+      nodes: ['fa', 'fb', 'fc'].map(id => ({id, kind: 'fn', label: id, parentId: null})),
+      edges: [{id: 'fe1', kind: 'calls', source: 'fa', target: 'fb'}, {id: 'fe2', kind: 'calls', source: 'fb', target: 'fc'}],
+    }, limit: 100, scene: false, options: {levelOfDetail: {depth: 1}}},
+    {op: 'patch', layout: 'now', scene: false, patch: {nodes: [{id: 'fwarm', kind: 'fn', label: 'warm', parentId: 'fa'}]}},
+    ...Array.from({length: 7}, (_, k) => ({op: 'patch', layout: 'defer', scene: false, patch: {
+      nodes: [{id: `fn${k}`, kind: 'fn', label: `n${k}`, parentId: k % 2 ? 'fb' : 'fa'}],
+      edges: [{id: `fx${k}`, kind: 'calls', source: `fn${k}`, target: k ? `fn${k - 1}` : 'fc'}, {id: `fs${k}`, kind: 'calls', source: `fn${k}`, target: `fn${k}`},
+        {id: `fu${k}`, kind: 'calls', source: `fn${k}`, target: null}]}})),
+    {op: 'payload', set: {nodes: {fn3: {owner: 'ann'}}}},
+    {op: 'patch', layout: 'defer', scene: false, patch: {changeNodes: [{id: 'fn3', label: 'renamed'}], edges: [{id: 'fxx', kind: 'calls', source: 'fa', target: 'fb'}]}},
+    refusal({op: 'patch', layout: 'defer', scene: false, patch: {nodes: [{id: 'fn1', kind: 'fn', label: 'twice'}]}}),
     {op: 'layout'},
     // ADR 0057 D5 (provisional): the row kinds `membership` and `unresolvedEdge` behind `kinds`, on a small graph with memberships and
     // unresolved edges that the session keeps (`openEnds`): the export, a diff against a base of hashes, pairs as a change, a
@@ -1452,7 +1472,8 @@ let foldDiffer = 0;
   const script = [
     {op: 'import', graph: {nodes, edges}, limit: 3000, layout: 'defer', scene: false, options: {levelOfDetail: {depth: 0}}},
     {op: 'layout', scene: false},
-    ...[1, 2, 3, 4, 5].map(t => write({changeNodes: [{id: 'n1', label: `w${t}`}]})),
+    // (writes the in-place path of #528 declines: removals; the flat in-place path takes the others, and the chunks start after four of these)
+    ...[1, 2, 3, 4, 5].map(t => write({removeEdges: [`e${100 + t}`]})),
     write({nodes: [{id: 'x0', kind: 'k1', label: 'x0', parentId: 'n0'}], edges: [{id: 'xe0', kind: 'uses', source: 'x0', target: 'n7'}]}),
     write({removeNodes: ['n1503', 'n2507'], removeEdges: ['e5', 'e3000']}),
     {op: 'fold', expectedRevision: 0},

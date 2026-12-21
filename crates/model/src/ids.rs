@@ -417,6 +417,15 @@ impl Table {
         of(&self.repr) + self.tail.as_ref().map_or(0, |(_, t)| of(t))
     }
 
+    /// The heap of the table without its tail (the ids a patch added after it was built). A table that was extended in place and one
+    /// built anew for the same list differ only by it, so an estimate that wants the two alike counts this.
+    pub fn base_heap_bytes(&self) -> usize {
+        match &*self.repr {
+            Repr::Hashed { slots, tags } => slots.capacity() * 4 + tags.capacity(),
+            Repr::Sorted(order) => order.capacity() * std::mem::size_of::<u32>(),
+        }
+    }
+
     /// How many ids the table holds (slots in use, the tail's included, those marked gone not counted); for tests and checks.
     pub fn live(&self) -> usize {
         let of = |r: &Repr| match r {
