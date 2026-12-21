@@ -164,6 +164,8 @@ pub struct EngineSession {
     compact_index: Option<std::sync::Arc<crate::patch::compact_plan::CompactIndex>>,
     /// Provisional (ADR 0054, S3; tests and measurements): how many patches took the path that costs what they change.
     compact_fast: u64,
+    /// Provisional (ADR 0054, S3, #1013; tests and measurements): how many reads of rows were answered from the columns and the delta.
+    compact_fast_reads: u64,
     /// Provisional (#886): set by the first `changesSince` with `marks`. Only from then on does a write that removes nodes find what the
     /// removal takes along (one pass over the graph); before it the write costs what it did, and a marks range with such a write is refused.
     marks_armed: std::sync::atomic::AtomicBool,
@@ -2238,6 +2240,13 @@ impl EngineSession {
         self.compact_fast
     }
 
+    /// Provisional (ADR 0054, S3, #1013; tests and measurements): how many `exportRows` and `diffRows` of this session were answered
+    /// from the compact columns and the delta, with no plain graph made.
+    #[doc(hidden)]
+    pub fn compact_fast_reads(&self) -> u64 {
+        self.compact_fast_reads
+    }
+
     /// Provisional (ADR 0057, D3; tests and measurements): how many row hashes this held revision has computed so far.
     #[doc(hidden)]
     pub fn row_hashes_computed(&self) -> u64 {
@@ -4032,6 +4041,11 @@ impl EngineSession {
                 return answer;
             }
         }
+        if matches!(op, "exportRows" | "diffRows") {
+            if let Some(answer) = self.compact_rows_fast(op, v) {
+                return answer;
+            }
+        }
         self.install_compact_delta();
         let Some(held) = self.snapshot.as_ref().cloned() else {
             return json!({"ok": false, "error": "the session holds no snapshot"});
@@ -4070,6 +4084,80 @@ impl EngineSession {
         answer
     }
 
+    /// The table of the compact base's ids, made when the base is not the one it describes.
+    fn compact_index_for(
+        &mut self,
+        base: &std::sync::Arc<arqlet_model::compact::CompactWhole>,
+    ) -> Option<std::sync::Arc<crate::patch::compact_plan::CompactIndex>> {
+        if !self
+            .compact_index
+            .as_ref()
+            .is_some_and(|i| i.describes(base))
+        {
+            self.compact_index = Some(std::sync::Arc::new(
+                crate::patch::compact_plan::CompactIndex::build(base),
+            ));
+        }
+        self.compact_index.clone().filter(|i| i.usable())
+    }
+
+    /// Provisional (ADR 0054, S3, #1013): `exportRows` and `diffRows` of a compact session read from its columns and its delta: a page costs
+    /// the rows it reads (`rows::Source`), and no plain graph of the revision is made. `None` (nothing changed) for what the plain path
+    /// answers: a request for other kinds than nodes and edges, display fields, a binary page, a hold, a scope session. Errors are the
+    /// plain path's words (the same functions refuse them).
+    fn compact_rows_fast(&mut self, op: &str, v: &Value) -> Option<Value> {
+        if self.held
+            || self.partial.is_some()
+            || v.get("fields").is_some()
+            || v.get("kinds").is_some()
+            || v["format"].as_str() == Some("binary")
+            || crate::holds::names_hold(v)
+        {
+            return None;
+        }
+        let base = self.snapshot.as_ref()?.compact_whole.clone()?;
+        let index = self.compact_index_for(&base)?;
+        let snapshot = self.snapshot.as_ref()?;
+        let empty;
+        let delta = match snapshot.compact_delta.as_ref() {
+            Some(d) => d,
+            None => {
+                empty = std::sync::Arc::new(arqlet_model::compact_delta::CompactDelta::new(&base));
+                &empty
+            }
+        };
+        let source = crate::rows::Source {
+            base: &base,
+            delta,
+            index: &index,
+        };
+        let answer = crate::rows::readable(snapshot, &self.content, false)
+            .and_then(|()| {
+                crate::diff::check_expected(
+                    v,
+                    snapshot,
+                    Some(self.log.sequence),
+                    Some(self.content.revision),
+                )
+            })
+            .and_then(|()| {
+                let ctx = crate::rows::Ctx {
+                    snapshot,
+                    content: &self.content,
+                    sequence: self.log.sequence,
+                    cache: None,
+                    compact: Some(&source),
+                };
+                if op == "exportRows" {
+                    crate::rows::export_rows(ctx, v, None)
+                } else {
+                    crate::rows::diff_rows(ctx, v, None, None)
+                }
+            });
+        self.compact_fast_reads += u64::from(answer.is_ok());
+        Some(answer.unwrap_or_else(|e| crate::protocol::error_answer(&e)))
+    }
+
     /// Provisional (ADR 0054, S3, #856): a deferred `patch` of the clean shapes (`patch::compact_plan`) on a compact session, applied
     /// by key to the delta: it costs what it changes (the ids of the base are found by a table made once per base), no plain graph of
     /// the revision is made. The session records what `patch_deferred` records of a bounded view (the pending patch, the selection of
@@ -4090,14 +4178,14 @@ impl EngineSession {
         if patch.is_empty() || patch.omitted_only() || !self.log.can_push() {
             return None;
         }
-        // The marks of a removal (what it takes along) are found by the plain path when they were asked for.
-        if !patch.remove_nodes.is_empty()
-            && self.marks_armed.load(std::sync::atomic::Ordering::Relaxed)
-        {
+        let base = self.snapshot.as_ref()?.compact_whole.as_ref()?.clone();
+        let index = self.compact_index_for(&base)?;
+        let snapshot = self.snapshot.as_ref()?;
+        // A patch the plain path answers at once, whatever the session defers (memberships that move nothing), is its to answer.
+        // (Not a property-only patch: it goes by key.)
+        if self.pending.is_none() && crate::patch::memberships_move_nothing(snapshot, &patch) {
             return None;
         }
-        let snapshot = self.snapshot.as_ref()?;
-        let base = snapshot.compact_whole.as_ref()?.clone();
         if !snapshot.open_edges.is_empty()
             || snapshot.schema_version != 1
             || snapshot.engine_version != arqlet_model::ENGINE_VERSION
@@ -4109,20 +4197,13 @@ impl EngineSession {
             Some(d) => d.clone(),
             None => std::sync::Arc::new(arqlet_model::compact_delta::CompactDelta::new(&base)),
         };
-        if !self
-            .compact_index
-            .as_ref()
-            .is_some_and(|i| i.describes(&base))
-        {
-            self.compact_index = Some(std::sync::Arc::new(plan::CompactIndex::build(&base)));
-        }
-        let index = self.compact_index.clone().filter(|i| i.usable())?;
         let view = plan::View {
             base: &base,
             delta: &delta,
             index: &index,
         };
         let edit = plan::plan(&view, &patch)?;
+        let (cascade_nodes, cascade_edges) = (edit.cascade_nodes, edit.cascade_edges);
         let edges_before = delta.live_counts().1;
         // The selection of the view after the patch (`bounded::select_added`, with the lookups of the base and the delta).
         let limit = snapshot.view_limit.unwrap_or(crate::MAX_VIEW_LIMIT);
@@ -4217,6 +4298,7 @@ impl EngineSession {
             edit.removed_nodes,
             edit.nodes,
             edit.edges,
+            edit.memberships,
         );
         let pending = self
             .pending
@@ -4242,11 +4324,19 @@ impl EngineSession {
         }
         self.compact_fast += 1;
         self.structure_changed(&v["patch"]);
-        // Not asked for (`marks_armed` is off, or the write removes nothing): the cascade is what the plain path gives.
-        let cascade = crate::change_marks::Cascade::of(
-            &v["patch"],
-            Err(crate::change_marks::Unknown::NotArmed),
-        );
+        // What a removal takes along is what the plan found (marks asked for), else not recorded (`NotArmed`), as the plain path does.
+        let cascade = if self.marks_armed.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::change_marks::Cascade {
+                nodes: cascade_nodes,
+                edges: cascade_edges,
+                ..Default::default()
+            }
+        } else {
+            crate::change_marks::Cascade::of(
+                &v["patch"],
+                Err(crate::change_marks::Unknown::NotArmed),
+            )
+        };
         if let Ok(sequence) = self
             .log
             .push_with(json!({"patch": v["patch"].clone()}), cascade)
@@ -4718,6 +4808,7 @@ impl EngineSession {
             content: &self.content,
             sequence: self.log.sequence,
             cache: self.held.then_some(&self.row_hashes),
+            compact: None,
         })
     }
 

@@ -2347,10 +2347,14 @@ let compactDeltaDiffer = 0;
   // another one), and the id removed by `patchB` added again.
   const patchC = {op: 'patch', layout: 'defer', patch: {changeNodes: [{id: ids[1], parentId: ids[0]}]}};
   const patchD = {op: 'patch', layout: 'defer', patch: {nodes: [{id: ids[3], kind: base.nodes[0].kind, label: 'again', parentId: null}]}};
-  const reads = [{op: 'exportRows', limit: 1000}, {op: 'query', query: 'MATCH (n) RETURN n.id, n.label ORDER BY n.id'}, {op: 'find', query: 'added'}, {op: 'export'}];
+  // #1013: memberships by key (a patch with a node and a group that names it), and the rows read from the columns and the delta: a small
+  // page of `exportRows` and of `diffRows` against the empty base, after the writes.
+  const patchE = {op: 'patch', layout: 'defer', patch: {nodes: [{id: `${ids[0]}/grouped`, kind: base.nodes[0].kind, label: 'grouped', parentId: ids[0]}],
+    memberships: {dimensions: [{id: 'parity', groups: [{id: 'p1', members: [`${ids[0]}/grouped`, ids[1]]}]}]}}};
+  const reads = [{op: 'exportRows', limit: 1000}, {op: 'exportRows', limit: 5}, {op: 'diffRows', base: null, limit: 5}, {op: 'query', query: 'MATCH (n) RETURN n.id, n.label ORDER BY n.id'}, {op: 'find', query: 'added'}, {op: 'export'}];
   const settled = [{op: 'query', query: 'MATCH (n) RETURN n.id, n.label ORDER BY n.id'}, {op: 'find', query: 'added'}];
-  const compactScript = [open('compact'), patchA, ...reads, patchB, ...reads, patchC, patchD, ...reads, {op: 'fold'}, ...settled, {op: 'fold'}];
-  const flatScript = [open('flat'), patchA, ...reads, patchB, ...reads, patchC, patchD, ...reads, ...settled];
+  const compactScript = [open('compact'), patchA, ...reads, patchB, ...reads, patchC, patchD, patchE, ...reads, {op: 'fold'}, ...settled, {op: 'fold'}];
+  const flatScript = [open('flat'), patchA, ...reads, patchB, ...reads, patchC, patchD, patchE, ...reads, ...settled];
   const handle = wasmText.open();
   const wasmAnswers = compactScript.map(r => wasmText.session(handle, JSON.stringify(r)));
   wasmText.close(handle);
@@ -2366,7 +2370,7 @@ let compactDeltaDiffer = 0;
   const flat = wasmText.open();
   const flatAnswers = flatScript.map(r => wasmText.session(flat, JSON.stringify(r)));
   wasmText.close(flat);
-  const folded = 1 + 1 + reads.length + 1 + reads.length + 2 + reads.length;
+  const folded = 1 + 1 + reads.length + 1 + reads.length + 3 + reads.length;
   compactScript.forEach((r, i) => {
     if (i < folded && wasmAnswers[i] !== flatAnswers[i]) { compactDeltaDiffer++; console.error(`compact delta: ${r.op} #${i} on the compact session differs from the flat one`); }
     if (i > folded && i < folded + 1 + settled.length && wasmAnswers[i] !== flatAnswers[i - 1]) { compactDeltaDiffer++; console.error(`compact delta: ${r.op} #${i} after the fold differs from the flat one`); }
