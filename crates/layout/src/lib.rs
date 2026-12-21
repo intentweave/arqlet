@@ -2276,6 +2276,13 @@ fn organic_fixed(
         .collect()
 }
 
+/// Provisional (#1040): places the labels the options ask for (`edgeLabels`, `bundleLabels`, `portLabels`, `nodeText`) in the free
+/// space of the drawing `snapshot` holds, as it is: no box, port or route moves. A label that finds no place is reported in
+/// the routing issues (and by the scene's `labelsOmitted`).
+pub fn place_labels_in_place(snapshot: &mut Snapshot) {
+    labels::decorate(snapshot);
+}
+
 /// Provisional (#772): renews the declared ports without an edge after a change of `appearance.declaredPorts` (no relayout).
 pub fn refresh_declared_ports(snapshot: &mut Snapshot) {
     labels::refresh_declared_ports(snapshot);

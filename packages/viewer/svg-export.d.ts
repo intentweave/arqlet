@@ -9,8 +9,8 @@ import type {SceneColumnsLike} from './scene-columns.js';
 export interface SceneToSvgOptions extends Omit<RenderSvgOptions, 'keyed' | 'document' | 'trace'> {
   /** A `<title>` (the accessible name) and `role="img"`. Without it neither is written. */
   title?: string;
-  /** A fill colour for a rectangle behind the drawing, over the whole view box; none by default (transparent). */
-  background?: string;
+  /** A fill colour for a rectangle behind the drawing, over the whole view box; none by default (transparent). Provisional (#1065): `true` draws the `style`'s `page.surface` (a top-to-bottom gradient where it has a `surfaceGradient`); throws without page tokens. */
+  background?: string | true;
   /** The id of the arrowhead marker (others are `<prefix>-1`, ...); default `lw-arrow`. Give each file of one HTML page its own. */
   idPrefix?: string;
 }

@@ -316,6 +316,20 @@ for (const [apex, direction, routing] of [['right', 'lr', 'orthogonal'], ['up', 
     patch: {nodes: [leaf('extra', 'm')], edges: [link('e12', 'b', 'extra')]}}]);
   requests.push(['configure layerHints refused', {op: 'configure', snapshot: laid, expectedRevision: laid.revision, expectedLayoutVersion: laid.layoutVersion, options: {layerHints: {m: 'first'}}}]);
 }
+// One label per bundle of parallel edges, and labels switched on without moving the drawing (#1040, provisional): parallel edges
+// of two kinds, the opposite direction, a cycle and self-loops.
+{
+  const edge = (id, source, target, kind = 'calls') => ({id, kind, source, target});
+  const bundled = {nodes: ['a', 'b', 'c', 'd'].map(id => ({id, kind: 'k', label: id})),
+    edges: [edge('ab1', 'a', 'b'), edge('ab2', 'a', 'b'), edge('ab3', 'a', 'b'), edge('abx', 'a', 'b', 'reads'), edge('ba', 'b', 'a'),
+      edge('bc', 'b', 'c'), edge('ca', 'c', 'a'), edge('d1', 'd', 'd'), edge('d2', 'd', 'd')]};
+  const specs = Object.fromEntries(bundled.edges.map(e => [e.id, {text: e.id, width: 30, height: 14}]));
+  const plain = JSON.parse(execFileSync(native, {input: JSON.stringify({op: 'import', graph: bundled, limit: 100}), maxBuffer: 1 << 30}).toString()).snapshot;
+  const on = rest => ({snapshot: plain, expectedRevision: plain.revision, expectedLayoutVersion: plain.layoutVersion, ...rest});
+  requests.push(['import bundleLabels', {op: 'import', graph: bundled, limit: 100, options: {edgeLabels: specs, bundleLabels: true}}],
+    ['configure labels keepBoxes', {op: 'configure', ...on({options: {keepBoxes: true, edgeLabels: specs, bundleLabels: true}})}],
+    ['configure keepBoxes refused', {op: 'configure', ...on({options: {keepBoxes: true, direction: 'right'}})}]);
+}
 // The root strategy switch of a layered snapshot to `octilinear` with the aspect option (#717), and a stale switch refused.
 {
   const layered = {...componentsGraph(9, 4), defaultStrategy: 'none'};

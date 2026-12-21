@@ -268,6 +268,7 @@ fn decorate_untimed(snapshot: &mut Snapshot) {
                     height: text.height,
                 },
                 anchor: None,
+                edges: Vec::new(),
             });
         }
     }
@@ -283,7 +284,18 @@ fn decorate_untimed(snapshot: &mut Snapshot) {
         .options
         .edge_labels
         .get(arqlet_model::AGGREGATE_LABEL_KEY);
-    let labelled = snapshot.options.edge_labels.iter();
+    // Provisional (#1040): a bundle has the label of its leader only; the other members are left out here.
+    let bundles = snapshot.label_bundles();
+    let followers: BTreeSet<&str> = bundles
+        .iter()
+        .flat_map(|(leader, members)| members.iter().filter(move |m| *m != leader))
+        .map(String::as_str)
+        .collect();
+    let labelled = snapshot
+        .options
+        .edge_labels
+        .iter()
+        .filter(|(id, _)| !followers.contains(id.as_str()));
     let counted = snapshot.routes.iter().filter_map(|r| {
         (aggregate.contains_key(&r.id) && !snapshot.options.edge_labels.contains_key(&r.id))
             .then(|| (&r.id, count_size.expect("the key is present")))
@@ -454,12 +466,14 @@ fn decorate_untimed(snapshot: &mut Snapshot) {
                         bounds.y + bounds.height / 2.,
                     )
                 });
+            let edges = bundles.get(&id).cloned().unwrap_or_default();
             snapshot.labels.push(PlacedLabel {
                 id,
                 kind: kind.into(),
                 text: label.text,
                 bounds,
                 anchor,
+                edges,
             });
         } else {
             snapshot

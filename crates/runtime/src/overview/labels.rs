@@ -88,6 +88,7 @@ pub(super) fn place(
                 text: spec.text.clone(),
                 bounds,
                 anchor: None,
+                edges: Vec::new(),
             }),
             None => omitted.push(edge.id.to_string()),
         }
