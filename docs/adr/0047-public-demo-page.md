@@ -214,6 +214,216 @@ walked); a browser other than Chrome.
    page shows it; the page is rebuilt for a new release.
 9. **Comparison:** links only (section 5, rule 3).
 
+## 9. Version 2: one scrolling page (proposed)
+
+Issue [#1058](https://github.com/intentweave/arqlet/issues/1058) (milestone 0.21). Owner decisions of 2026-12-21: the seven tour steps become
+scroll sections of one page and the step buttons go; the Wikidata explorer of draft #706 becomes one section and is taken over file by
+file onto a branch from `main` (not merged; #706 is closed afterwards); this design is approved before anything is built. Sections 3 and
+5 (datasets, figures and claims) and the form of section 4 (static, browser-only, CSP, no isolation) are unchanged. This section replaces
+the "the explorer leads the page" direction of the unmerged branch of #706. Provisional, like the page.
+
+### 9.1 Shape of the page
+
+A fixed order, each section a heading with an id (the fragment) and two to three **beats**: a beat is a short caption block. On a
+desktop screen the graphic sits in a sticky stage and the captions scroll past it; the position of the page is the only state. The
+page is native scrolling: no wheel capture, no scroll snapping, no scroll-jacking. On a small screen (desktop only, section 8, decision 7)
+the graphic is a static picture of the first beat above the captions.
+
+Datasets are those of version 1 (state-tcp, cloud-architecture, the generated code-index-3000, each with its record) and the Wikidata
+extract of #706 (200 nodes, 506 edges, CC0, retrieved 2026-12-13; its record in `datasets.json` carries source, query text, licence and
+SHA-256, and is the only record added). The 20-node extract of version 1 is replaced by it. Nothing is fetched at run time.
+
+The tour stays data: `tour.json` gets, per step, `beats` (caption, camera target, the indices of `requests` the beat needs, the view
+to show). The smoke test checks that every index and every named node exists in the answers.
+
+### 9.2 The sections
+
+All requests go through `dispatch` (stateless) or a worker session, as in version 1. "Fires" names the engine call; every other scroll
+effect is a camera movement on geometry the page already holds.
+
+| # | Id | Message (section 1) | Dataset | Requests |
+|---|---|---|---|---|
+| 0 | `top` | Whole page | Wikidata extract, advisor lines | none at run time: a static metro drawing made at build time (as the hero of version 1, `hero.mjs` kept and fed with the new extract) |
+| 1 | `import` | 1 nested, deterministic, cycles | state-tcp (11/19) | `import` (limit 40), `scene` |
+| 2 | `edit` | 2 local, resumable edits | cloud-architecture (34/32) | `import` (limit 100), `scene`; `add` with `expectedRevision`, `scene`; a second `add` on the old revision |
+| 3 | `lenses` | 3 abstraction levels | code-index-3000 (generated) | `overview` containment, budget 150; `overview` with `containment: {split: 20}` |
+| 4 | `drill-down` | 3 | code-index-3000 | `overview`, budget 40; the same with `expand: ["f0"]` |
+| 5 | `query` | 4 queried in the browser | state-tcp | `import`, `scene`, `query` with `view: true` |
+| 6 | `lens-expression` | 3 and 4 | code-index-3000 | in a session: `overview` with `lenses` (seed by query, `hops`, `limit`), the second request without the graph |
+| 7 | `partial` | 3 partial graphs | state-tcp | `openScope` with the demand loop (`referenceBlocks`), then `expandScope` at a stub |
+| 8 | `explorer` | 3 and 4 on real data | Wikidata extract | the requests of #706's four views (9.4) |
+
+What the visitor sees and what scrolling does, per section (a beat is named b0, b1, b2; "camera" is the viewBox of the section's SVG,
+a pure function of the beat and the progress inside it):
+
+- **0 `top`.** The metro map fills the stage. Scrolling zooms from the whole map into one advisor line and then hands the stage to
+  section 1. Fires nothing. Back: the camera is a function of position, so the map returns as it was.
+- **1 `import`.** b0: the laid-out state machine whole, cycles visible. b1: the camera moves to the nodes of one cycle (ids named in
+  `tour.json`). b2: the camera moves to one back edge and its arrowhead (logical direction). Fires `import` and `scene` once, when the
+  section is one screen away (prefetch); no call at b1 and b2. Back: camera only.
+- **2 `edit`.** b0: the cloud architecture, camera on `app-a`. b1: fires `add` (then `scene`) with the snapshot's revision; the new box
+  appears, the others do not move (the page compares and says how many kept their place, as in version 1). b2: fires the second `add`
+  on the old revision; the refusal is shown as text, not as a drawing. Snapshots are values held by the page, so scrolling back to b0
+  shows the earlier answer from the cache, with no undo request, and scrolling forward again shows the cached answer: an edit is
+  fired once per visit of the section.
+- **3 `lenses`.** b0: containment overview, camera on the whole disc. b1: the camera zooms into one large container and the second
+  answer (communities) cross-fades in. Both requests are prefetched in order (b0 first); b1 only shows the second.
+- **4 `drill-down`.** b0: overview with a bounded cut (budget 40). b1: the camera zooms toward the disc `f0`; when progress in b1
+  passes 0.5 it fires the `expand: ["f0"]` request (prefetched when b1 was entered, so normally already cached) and the opened
+  container cross-fades in while the camera goes on into it. Back: the cut before opening returns from the cache.
+- **5 `query`.** b0: the scene. b1: fires `query` (prefetched at b0); the named nodes are highlighted and the camera fits them. The
+  result table stays in "Result as text". The editable box is not part of version 2.
+- **6 `lens-expression`.** b0: the lens around one symbol, one hop; camera on the seed. b1: the lens with two hops, busiest first, 30
+  added, the camera zooms out to fit it; the page says the expansion stopped at its limit. The graph is sent once, in the first request
+  of the session.
+- **7 `partial`.** b0: the scope around one anchor with its open ends; camera on the anchor. b1: fires `expandScope` at one open end;
+  new members appear, the earlier ones stay; the camera fits the grown scope. The picture is the engine's scene with open ends
+  (#447), replacing the ring drawing of version 1 (9.5 lists the cost and the fallback).
+- **8 `explorer`.** Not pinned and not scroll-driven: a normal section with its own controls (a tool, not a story). Scrolling only moves
+  it in and out of view; its state (aspects, lens, selection, the open session) is held while the page is scrolled away. On entry the
+  camera fits the drawing once.
+
+Limits stay next to every section (budgets, bounded view, serial WASM, executor limits), as in version 1. The captions keep the
+word "provisional" where the step does (rule 5).
+
+### 9.3 How scrolling drives the engine
+
+- **Position is the state.** A scroll controller reads, once per animation frame and only while a section intersects the viewport
+  (`IntersectionObserver`), which beat is current and the progress inside it. A scroll event handler only sets a flag; it never calls
+  the engine and never lays out. The camera is applied only when its value changed by more than a small epsilon.
+- **Requests fire at beats, not at pixels.** A beat becomes current when it has held for a dwell of about 150 ms (so a fast scroll
+  through the page runs nothing for the sections it passes) with a hysteresis of about 10% of a beat's height at its borders (no
+  flicker at a boundary). The values are parameters to be tuned in the build; no figure here is measured. At most one request chain per
+  section is in flight; when the current beat changes, the pending chain is dropped and the new one starts.
+- **Prefetch one beat ahead.** When a beat becomes current, the requests of the next beat of the same section run when the worker is idle,
+  so a beat's answer is normally cached before its caption arrives. Prefetch does not cross sections except for the first requests of the
+  next section when that section is one screen away.
+- **Answers are cached by (section, beat).** Requests are deterministic (identical output on a second run, as the smoke test checks), so
+  a cached answer equals a recomputed one. The cache holds the sections' answers for the page's life; code-index overviews are the
+  largest, and their size is checked when built, not claimed here.
+- **Stale results.** Each request chain carries the section visit and the beat it was fired for. An answer is drawn only if both are still
+  current (the page's existing `token` rule, CLAUDE.md); otherwise it is discarded, never applied, and the cache keeps it only if its
+  request is still valid for its own beat. A session answer additionally carries its `revision` and layout version; the edit section's
+  second `add` carries `expectedRevision` and its refusal is part of the content. The engine cannot cancel a running request, so nothing on
+  the scroll path may be long: the explorer's organic drawing is out (9.5).
+- **Sessions.** One worker (the tour's). One resident session per dataset that needs one: code-index-3000 (sections 3, 4 and 6 share it; the
+  graph is sent once), the scope of section 7, and the explorer's. A session opens when its first section is one screen away and closes when
+  all its sections are two screens away, or at `pagehide`; answers already cached survive it, so scrolling back needs no session unless
+  the visitor interacts. Stateless sections (1, 2, 5) hold no session.
+- **`prefers-reduced-motion`.** No interpolation: the camera jumps to the keyframe of the beat, the cross-fades are cuts (morph
+  duration 0), smooth scrolling for fragment links is off, and the stage is not pinned (the captions and the graphic of a beat
+  stand side by side). Beats are then selected by the captions entering the viewport, not by progress.
+- **Keyboard and assistive technology.** Scrolling is the browser's (arrow keys, Space, Page Down, Home, End all work); focus is never
+  moved by scrolling. A skip list `nav` offers the eight sections as links. Each section has Previous and Next beat buttons that scroll
+  to the beat's caption (so nothing needs a wheel). The graphic is focusable; the viewer's keys (arrows pan, `+` `-` zoom) act only
+  while it has focus, and `Escape` returns the focus to the section heading. The text list and the summary of version 1 stay; the
+  `aria-live` summary is updated once when a beat settles, not while scrolling. Contrast and the CSP rules of section 4 hold.
+- **Fragments and history.** `#import`, `#edit`, `#lenses`, `#drill-down`, `#query`, `#lens-expression`, `#partial` (the step ids of
+  version 1, so old links work) and `#explorer`, `#top`. A fragment link or a reload scrolls to the section start (b0); the state is
+  computed from the position once scroll restoration has finished. The address is updated with `history.replaceState` when a section
+  settles (not on every scroll, no history entry per section). Back and forward use the browser's scroll restoration.
+
+### 9.4 Taking over the explorer of #706
+
+By file, from `origin/demo-wikidata-explorer`, onto a branch from `main`; the files are copied (`git show`), the branch is not merged.
+
+- **Taken over, adapted:** `explorer.js` (835 lines), `explorer-model.js`, `explorer-style.js`, `explorer.json`, `engine-host.js` (the
+  worker with sessions; the page's own `demo.js` worker code moves into it, one worker for the whole page), `explorer-smoke.mjs`,
+  `data/wikidata-physicists.json`, `data/wikidata-physicists-years.json`, `data/wikidata-queries.sparql`, `fetch-wikidata.mjs`, the
+  dataset records in `datasets.json`, the explorer's rules in `demo.css`, `build.mjs` and `smoke.mjs` (the file lists and the call of
+  `explorerSmoke`), the explorer part of `browser-walk.mjs`, and `packages/viewer/navigation.js` with its `.d.ts` and README line (the
+  `wheel: 'modifier'` option, `keys`, `limits`: the plain wheel scrolls the page, the pinch zooms).
+- **Changed on the way:** the workarounds that closed issues made unnecessary are removed after a check against the current engine
+  (overlays by an aspect without moving the rest, #1037; refusal of unknown `hide` keys, #1039; route ends with `auto`, #720, so the
+  forced `lr` is re-tested; label geometry and box size by rows, #712 and #725; lens subgraph and group by relation, #657 and #711;
+  open ends by edge type, #716; collapse positions and lanes, #727; the metro map of several components, #717). Each removal keeps its
+  assertion in `explorer-smoke.mjs`. Views that need a gap still open are labelled or dropped (9.5). The four views stay: Network,
+  Lineages, Lenses, Around a person.
+- **Dropped:** `apps/demo/GAPS.md` (outdated; the open gaps are the table in 9.5 and their issues), the "explorer on top" text and the
+  tour changes of the branch (`tour.json`, `tour.js`, `index.html`, `demo.js` diffs: the tour steps on query and partial stay, so
+  the branch's shortening of the tour is not taken), its ADR section 9 text and `docs/specification.md` line (replaced by this section),
+  `CHANGELOG.md` (a file under `changes/unreleased/` instead), and the removal of `hero.mjs`.
+- **Order of work.** The explorer as a section comes after the scroll controller, since it needs only a normal section and the shared
+  worker; it can ship before the tour sections are converted.
+
+### 9.5 Missing capabilities
+
+Size: S under a day of work, M a few days, L more. "Needed" says whether the page can ship without it. Issues in the table were read
+on 2026-12-21; a missing number means none exists and one would be filed under #1058 once this design is approved.
+
+| Item | Layer | Issue | Size | Ship without it? |
+|---|---|---|---|---|
+| Scroll controller: beats, progress, dwell and hysteresis, caching by (section, beat), stale discard, camera path (keyframes from node ids or bounds, easing, reduced-motion jump) | page | none | M | No: the core of the page |
+| Camera on SVG (`viewBox` from the boxes of named nodes, margin, interpolation) | page | none | S | No; it is the page's own code, no viewer change |
+| Wheel passes to the page unless a modifier is held, for `bindSceneNavigation`, the overview navigation and `createZoomViewer`; `bindNavigation` has it on the branch of #706 | viewer | none | S to M | Yes: the SVG sections need only `bindNavigation`; the GPU viewers are not used in version 2 |
+| Labels and detail by scale in `renderSvg` (hide labels below a legible size, show them on zoom) | viewer | none | M | Yes: beats choose camera targets where labels are legible |
+| SVG overview renderer and a static overview image (the overview has only the GPU renderer; the page draws its own discs) | viewer | #295 (open, 0.21; covers scenes, and overviews) | M | Yes: the page keeps its own SVG discs, as in version 1; with no WebGL nothing else is needed |
+| Request cancellation inside the engine (a running request cannot be stopped; the page discards) | engine | none | L | Yes: nothing long on the scroll path |
+| Section 7 as an engine scene with open ends instead of the ring drawing | page | #447, #448 (closed) | M | Yes: keep the ring drawing, with the expansion as the beat |
+| Overview edge and reference routes instead of straight lines | engine | #1042 (open, 0.21) | M | Yes: straight lines, labelled as such (sections 3, 4, 6 and the Lenses view) |
+| Edge labels once per bundle; labels switched on without moving the drawing | engine | #1040 (open, 0.21) | M | Yes: labels off in the explorer's Network view or shown with the move said |
+| Organic drawing in the explorer: import time, with a grouping, no repair rounds | engine | #722, #724, #398 (open, 0.21) | L | Yes: organic is not offered (it is slow enough to block the one worker; #722) |
+| A dense layered view with all aspects on is a hairball: bundling, channel groups | engine | #718 (open, 0.21) | L | Yes: selection and highlight of neighbours; aspects off by default |
+| Time on edges (employer and education periods; order a lineage by time) | engine | #715 (open, backlog) | L | Yes: no time view, as in #706 |
+| Explorer rebuilt on the closed engine issues (overlays #1037, #1039, #720, #712, #725, #657, #711, #727, #717) | page | those | M | No: part of the take-over (9.4) |
+| Scroll helpers and `prefers-reduced-motion` emulation in the browser walk (wheel or `scrollTo`, `Emulation.setEmulatedMedia`) | tests | none | S | No |
+| Posters of beat 0 per section for no script and for print (build-time SVG of the scene) | page | #295 (scene part exists as `sceneToSvg`) | S | Yes |
+
+### 9.6 Acceptance criteria
+
+The page has `data-section` and `data-beat` on the stage and `data-camera` (the viewBox) so the walk can read them. In `smoke.mjs` (Node,
+no browser) each section's requests, with the checks of its step, run through the shipped module with identical output on a second run, as
+today. In `browser-walk.mjs` the walk scrolls with `scrollTo` and with wheel events, with the light and the dark theme and, in a second
+pass, with `prefers-reduced-motion: reduce`, and fails on a console message, CSP violation or failed request as today.
+
+- **All sections.** Loading `#<id>` shows that section's heading in the viewport and `data-section=<id>`; scrolling to b1 and back to b0
+  gives the same `data-camera` and the same drawing (identical SVG text) as the first visit; no engine request is sent while a burst of scroll
+  events passes over a section (counted at the worker); with reduced motion the camera has only the keyframe values;
+  Tab reaches the skip list, the beat buttons and the graphic in that order; Escape in the graphic returns the focus to the heading.
+- **`top`.** The inlined drawing is present with no engine request at all; its record is the extract's.
+- **`import`.** Smoke: `import` and `scene` ok, at least 11 boxes and 19 routes (the graph has cycles). Walk: b1
+  camera box contains the ids named for the cycle; one `import` and one `scene` in total across b0 to b2.
+- **`edit`.** Smoke: the edit makes revision 1; at least 20 unchanged boxes keep position and size; the second `add` is refused.
+  Walk: no `add` before b1 and none before b2 for the refused one; the text shows the count of kept boxes and the refusal; scrolling back
+  to b0 and on to b1 sends no second `add`.
+- **`lenses`.** Smoke: first answer 150 nodes and no communities, second at least one community. Walk: b1 shows the second answer after
+  the cross-fade (none with reduced motion); both buttons or beats work.
+- **`drill-down`.** Smoke: shown 40 with at least one collapsed container; with `expand: ["f0"]` shown 39. Walk: the expand request is
+  sent once, only after b1; the discs after it differ from those before; scrolling back restores the discs before.
+- **`query`.** Smoke: at least one row and two nodes. Walk: `query` is sent at b0 or b1, not before the section is one screen away;
+  the highlighted nodes equal the answer's `shown.nodes`; the camera contains them.
+- **`lens-expression`.** Smoke: first lens 19 nodes, second 31 and its bound reached; only the first request carries the graph. Walk:
+  one session opened, closed when the section is two screens away (counted at the worker), the summary names the limit.
+- **`partial`.** Smoke: incomplete scope with at least one stub; every edge across the frontier has its member end among the members
+  and its other end among the stubs; after `expandScope` the earlier members are still there with their positions. Walk: expanding
+  once at b1, not at b0.
+- **`explorer`.** Smoke: `explorerSmoke` of the branch (kinds per aspect, stale filter refused, positions kept by an overlay, prepared
+  questions' rows against an independent reading of the file, references per lens, the held person, the scope with open ends). Walk:
+  each of the four views draws, aspects change the drawing, an open end opens, a plain wheel over the drawing scrolls the page and
+  ctrl-wheel zooms it, state survives scrolling away and back, no console message.
+- **Page.** No `SharedArrayBuffer` and no isolation headers; the size budget; the figures allowlist (rule 7) over the new captions;
+  every internal link and fragment resolves; `sh apps/demo/build.sh` stays the one command.
+
+### 9.7 Open questions for the owner, each with a recommendation
+
+1. **Where does the explorer go?** The branch of #706 put it first. Recommend: last section, after the tour, with a link in the top
+   navigation. The tour is the story; the explorer is the tool the story ends in, and it is the one section that is not scroll-driven.
+2. **One worker or two?** Recommend one, with the organic drawing dropped from the explorer (#722, #724). Two workers double the module's memory for a
+   page that has no long request left once organic is gone. Revisit when #722 is closed.
+3. **Camera in SVG or the GPU viewers?** Recommend SVG `viewBox` for all sections in version 2: the views are bounded (at most 150 nodes
+   in a drawing, 200 in the explorer), it needs no viewer change, and reduced motion and print are simple. The zoom viewer with its
+   hand-over from overview to scene (#306) is the follow-up when a section needs more than the bound.
+4. **Keep the ring drawing of step 7 or draw the scope as an engine scene?** Recommend the engine scene with open ends (the explorer's
+   Around view already does it), so the page places nothing; ship with the ring drawing if it slips.
+5. **Order of work: is the take-over of the explorer first?** Recommend the explorer first (it exists, and 9.4 is a copy and a
+   check against the closed issues), then the scroll controller with sections 1 to 8 converted one at a time, each behind its own
+   acceptance test; the page can be published after each.
+6. **Editable query box and extra prepared queries.** Recommend none in version 2; the explorer's prepared questions suffice.
+7. **Scroll length.** Each section about two to three screens. Recommend this and a review by the owner on the built page, since the
+   right length cannot be measured and is a matter of taste.
+8. **Hero.** Recommend a build-time metro drawing from the new extract (section 0) rather than dropping it: it is the page's one picture
+   before any request runs.
+
 ## Consequences
 
 A new directory `apps/demo/` with its own build and tests; some shared playground code moves into packages; datasets get recorded sources
