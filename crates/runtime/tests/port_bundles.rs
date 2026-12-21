@@ -617,3 +617,82 @@ fn the_drawing_is_the_same_for_any_thread_count() {
     }
     assert_eq!(answers[0], answers[1]);
 }
+
+// ---- #1026: no view is drawn worse with the option on (acceptance) ----
+
+/// Bends, crossings (with those at a shared end) and line-node hits of the view `graph` drawn with `trunks`.
+fn quality(graph: &Value, limit: u64, trunks: Option<&str>) -> (usize, usize, usize) {
+    let options = trunks.map_or(json!({}), |t| json!({"trunks": t}));
+    let imported = run(json!({"op": "import", "graph": graph, "limit": limit, "options": options}));
+    assert_eq!(imported["ok"], true, "{imported}");
+    let snapshot: Snapshot = serde_json::from_value(imported["snapshot"].clone()).unwrap();
+    let m = arqlet_layout::published_metrics(&snapshot).unwrap();
+    (
+        m.bends,
+        m.crossings + m.shared_endpoint_crossings,
+        m.line_node_hits,
+    )
+}
+
+/// The frozen inputs that import quickly in a debug build (the big ones are measured by `benchmarks/eval/nets.mjs`).
+#[test]
+fn no_arm_draws_a_frozen_view_with_more_bends_or_crossings_than_off() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/inputs");
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap())
+            .unwrap();
+    let skipped = ["synthetic-2k", "layerweave-code", "workflow-dag"];
+    let mut failures = Vec::new();
+    for input in manifest["inputs"].as_array().unwrap() {
+        let name = input["name"].as_str().unwrap();
+        if skipped.contains(&name) {
+            continue;
+        }
+        let graph: Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join(format!("{name}.json"))).unwrap(),
+        )
+        .unwrap();
+        let limit = input["viewLimit"].as_u64().unwrap();
+        let off = quality(&graph, limit, None);
+        for arm in ["sourcePort", "targetPort", "ports"] {
+            let on = quality(&graph, limit, Some(arm));
+            if on.0 > off.0 || on.1 > off.1 || on.2 > off.2 {
+                failures.push(format!(
+                    "{name} {arm}: bends/crossings/hits {on:?} against off {off:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The reference set (`benchmarks/datasets`, not committed): checked where it is present.
+#[test]
+fn no_arm_draws_a_reference_view_with_more_bends_or_crossings_than_off() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/datasets");
+    let mut failures = Vec::new();
+    for name in [
+        "petri-net",
+        "cloud-architecture",
+        "network-vlan",
+        "activity-order",
+        "arqlet-pipeline",
+        "bpmn-pools",
+        "uml-class",
+    ] {
+        let Ok(text) = std::fs::read_to_string(root.join(format!("{name}.json"))) else {
+            continue;
+        };
+        let graph: Value = serde_json::from_str(&text).unwrap();
+        let off = quality(&graph, 100, None);
+        for arm in ["sourcePort", "targetPort", "ports"] {
+            let on = quality(&graph, 100, Some(arm));
+            if on.0 > off.0 || on.1 > off.1 || on.2 > off.2 {
+                failures.push(format!(
+                    "{name} {arm}: bends/crossings/hits {on:?} against off {off:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
