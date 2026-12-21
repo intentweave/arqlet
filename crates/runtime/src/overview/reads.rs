@@ -17,6 +17,7 @@
 //! The work budget (`maxSteps`, `overBudget`) counts one step per item looked at (`find`) or below the item (`details`).
 use super::*;
 use crate::guard::{ReadBudget, Steps};
+use arqlet_model::StableSort;
 
 /// What a read of a lens view needs beside the session: the content.
 type Content = crate::content::Content;
@@ -134,7 +135,7 @@ impl OverviewSession {
                 Some((best, label, i))
             })
             .collect();
-        found.sort_by(|a, b| (a.0, &a.1, &h.ids[a.2]).cmp(&(b.0, &b.1, &h.ids[b.2])));
+        found.stable_sort_by(|a, b| (a.0, &a.1, &h.ids[a.2]).cmp(&(b.0, &b.1, &h.ids[b.2])));
         let total = found.len();
         found.truncate(limit);
         // Provisional (#464, ADR 0034 section 15): a match at a reference is a match of its node (`place` names the reference).

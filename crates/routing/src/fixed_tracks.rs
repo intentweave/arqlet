@@ -2,6 +2,7 @@
 //! routing opt-in, not the default router. Crossings remain allowed; parallel
 //! track distance does not.
 use super::*;
+use arqlet_model::StableSort;
 mod memo;
 pub use memo::Session;
 
@@ -122,7 +123,7 @@ fn candidate_pairs(segments: &[Tracks], track: f64) -> Vec<(usize, usize)> {
             items.push((s.horizontal, s.low, s.high, band(s.coordinate), r));
         }
     }
-    items.sort_by(|a, b| {
+    items.stable_sort_by(|a, b| {
         (a.0, a.1)
             .partial_cmp(&(b.0, b.1))
             .unwrap_or(std::cmp::Ordering::Equal)
@@ -281,7 +282,7 @@ fn events(
         })
         .collect();
     targets.retain(|v| v.is_finite() && (*v - line).abs() > EPS);
-    targets.sort_by(f64::total_cmp);
+    targets.stable_sort_by(f64::total_cmp);
     targets.dedup_by(|a, b| *a == *b);
     Some(Events {
         floor,

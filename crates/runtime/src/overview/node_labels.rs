@@ -15,6 +15,7 @@
 //!
 //! A label that finds no place is dropped when the request allows it (`drop: true`) and listed in `labelsDropped` with the reason
 //! `no room`, lowest priority first; else the request is refused.
+use arqlet_model::StableSort;
 use arqlet_model::{Overview, OverviewLabelDropped, OverviewLabels, PlacedLabel, Rect};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -201,7 +202,7 @@ pub(super) fn place(req: &Request, o: &mut Overview) -> Result<(), String> {
     }
     let mut items: Vec<(usize, (f64, f64))> =
         (0..n).filter_map(|i| size_of(i).map(|s| (i, s))).collect();
-    items.sort_by(|a, b| {
+    items.stable_sort_by(|a, b| {
         depth[a.0]
             .cmp(&depth[b.0])
             .then(o.r[b.0].total_cmp(&o.r[a.0]))

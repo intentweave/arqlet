@@ -3,6 +3,7 @@
 //! The separate `completion` diagnostic completes their routes with explicit fallback.
 use super::*;
 use crate::abstract_routing::{self, EdgePlan, Plan, Unsupported};
+use arqlet_model::StableSort;
 mod active;
 mod chains;
 pub mod completion;
@@ -494,7 +495,7 @@ fn realize_plan(
         }
     }
     for group in members.values_mut() {
-        group.sort();
+        group.stable_sort();
         group.dedup();
     }
     // The flow of every planned area as its plan has it: an area that chooses its direction (`auto`, allowed sets) has
@@ -859,7 +860,7 @@ fn realize_plan(
         let ids: Vec<String> = match legs_of.get(edge.id.as_str()) {
             Some(legs) => {
                 let mut legs = legs.clone();
-                legs.sort();
+                legs.stable_sort();
                 legs.into_iter().map(|(_, id)| id.to_string()).collect()
             }
             None => vec![edge.id.clone()],
@@ -936,7 +937,7 @@ fn realize_plan(
         }
     }
     join_legs(&mut report);
-    report.delegated.sort_by(|a, b| a.0.cmp(&b.0));
+    report.delegated.stable_sort_by(|a, b| a.0.cmp(&b.0));
     if let Some(reuse) = session.and_then(|s| s.construction.as_mut()) {
         reuse.retain(&visited);
     }
@@ -974,7 +975,7 @@ fn join_legs(report: &mut Realization) {
         if failed.contains_key(&edge) {
             continue;
         }
-        built.sort_by_key(|(index, _)| *index);
+        built.stable_sort_by_key(|(index, _)| *index);
         let meets = |a: &Point, b: &Point| (a.x - b.x).abs() <= EPS && (a.y - b.y).abs() <= EPS;
         // The legs in one order (index order, or its reverse for a backward edge), each joined at the last point so far. A
         // straight leg of two points (a lateral segment, amendment A) may run either way; it is turned to fit.

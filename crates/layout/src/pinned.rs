@@ -6,6 +6,7 @@
 //! the difference to the pin is reported. The layout itself runs without the pin, so every route is constructed and buses
 //! are drawn as buses. A pinned container is one element of its parent's area, and its inside is laid out as without the pin.
 //! Pins in regions of other strategies and in reversed flows keep what they did.
+use arqlet_model::StableSort;
 use arqlet_model::{Graph, LayoutOptions, Mode, Point, Rect, Snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -173,7 +174,7 @@ pub(crate) fn places(
                 .collect()
         };
         let mut anchors = others(&bands[k..=k]);
-        anchors.sort_by_key(|a| (linked.contains(a.as_str()), a.clone()));
+        anchors.stable_sort_by_key(|a| (linked.contains(a.as_str()), a.clone()));
         out.insert(
             id.clone(),
             Place {
@@ -231,7 +232,7 @@ pub(crate) fn rank(
             None => (id, base, true),
         })
         .collect();
-    order.sort_by(|a, b| (a.1, a.2, a.0).cmp(&(b.1, b.2, b.0)));
+    order.stable_sort_by(|a, b| (a.1, a.2, a.0).cmp(&(b.1, b.2, b.0)));
     let mut neighbours: BTreeMap<&String, Vec<&String>> = BTreeMap::new();
     for (a, b) in links {
         if a != b {
@@ -275,7 +276,7 @@ pub(crate) fn hold(
             |start: &[Option<f64>], v: usize| held[v].or(start[v]).unwrap_or(least) + size[v] / 2.;
         let mut order: Vec<usize> = ids.iter().copied().filter(|&v| held[v].is_none()).collect();
         let mut pinned: Vec<usize> = ids.iter().copied().filter(|&v| held[v].is_some()).collect();
-        pinned.sort_by(|&a, &b| {
+        pinned.stable_sort_by(|&a, &b| {
             middle(start, a)
                 .total_cmp(&middle(start, b))
                 .then(a.cmp(&b))

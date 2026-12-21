@@ -13,6 +13,7 @@
 //! in the request. Pure; used by the tests, the playground and as the model for host adapters.
 //!
 //! Provisional: the names, the block shape and the answer may change before the scoped snapshot (step 3 of the plan).
+use arqlet_model::StableSort;
 use arqlet_model::{Edge, Graph, Node, PartialScope};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -1313,7 +1314,7 @@ fn kind_demand(kinds: &[String], loaded: &Loaded, round: u64, max_demand: usize)
 /// The demand for the adjacency of nodes of a labels scope: at most `maxDemand` ids a round (the rest follows in the next round),
 /// never `demandTooLarge`: the volume of a kind is not known before it is listed.
 fn chunked_adjacency_demand(mut need: Vec<String>, round: u64, max_demand: usize) -> Value {
-    need.sort();
+    need.stable_sort();
     need.truncate(max_demand.max(1));
     json!({"ok": false, "error": "demand",
         "demand": {"blocks": [{"on": "adjacency", "ids": need, "direction": "both"}], "round": round.saturating_add(1)},
@@ -1745,7 +1746,7 @@ fn resolve(
             .collect();
         if let Some(o) = &rule.order {
             // Ties by id, whatever the direction.
-            order.sort_by(|a, b| {
+            order.stable_sort_by(|a, b| {
                 let by_key = a.1.cmp(&b.1);
                 (if o.descending {
                     by_key.reverse()
@@ -1760,7 +1761,7 @@ fn resolve(
         order.truncate(room);
         taken += order.len();
         let mut next: Vec<String> = order.into_iter().map(|(id, _)| id).collect();
-        next.sort();
+        next.stable_sort();
         for n in &next {
             depth.insert(n.clone(), d + 1);
         }
@@ -2032,8 +2033,8 @@ fn open_scope_from(
             at = loaded.nodes.get(&p).and_then(|n| n.parent_id.clone());
         }
     }
-    boundary.sort_by(|a, b| a["edge"].as_str().cmp(&b["edge"].as_str()));
-    inner.sort_by(|a, b| a.id.cmp(&b.id));
+    boundary.stable_sort_by(|a, b| a["edge"].as_str().cmp(&b["edge"].as_str()));
+    inner.stable_sort_by(|a, b| a.id.cmp(&b.id));
     let stub_list: Vec<Value> = stubs
         .iter()
         .map(|(id, reasons)| {

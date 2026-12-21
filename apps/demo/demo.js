@@ -6,7 +6,7 @@ import {renderSvg} from './vendor/viewer/svg.js';
 import {hoverPath, markHoverPath} from './vendor/viewer/hover-path.js';
 import {STYLE_PRESETS} from './vendor/viewer/style.js';
 import {overviewModel, nameOf, clusterColour} from './vendor/viewer/overview.js';
-import {runRequests, checkStep, scopeModel} from './tour.js';
+import {runStep, checkStep, scopeModel} from './tour.js';
 
 const $ = id => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
@@ -30,6 +30,22 @@ const run = request => new Promise(settle => {
   waiting.set(requestId, settle);
   worker.postMessage({requestId, request});
 });
+
+// A session of the worker holds a graph between requests (the steps that say `"session": true`).
+const openSession = async () => {
+  const opened = await new Promise(settle => {
+    const requestId = ++nextId;
+    waiting.set(requestId, settle);
+    worker.postMessage({requestId, session: 'open'});
+  });
+  if (!opened.ok) throw Error(opened.error ?? 'The engine worker could not open a session');
+  const send = message => new Promise(settle => {
+    const requestId = ++nextId;
+    waiting.set(requestId, settle);
+    worker.postMessage({requestId, session: opened.session, ...message});
+  });
+  return {run: request => send({request}), close: () => send({close: true})};
+};
 
 const [meta, tour, datasets] = await Promise.all(['meta.json', 'tour.json', 'datasets.json'].map(f => fetch(f).then(r => r.json())));
 const graphs = new Map();
@@ -100,7 +116,7 @@ async function show(i) {
   clearView();
   let got, failed;
   try {
-    got = await runRequests(run, step, await graphOf(record));
+    got = await runStep({run, openSession}, step, await graphOf(record));
     failed = checkStep(step, got);
   } catch (error) {
     failed = [`the step could not run: ${error?.message ?? error}`];
@@ -240,7 +256,8 @@ async function drawOverview(step, view, record) {
   for (const i of labelled) canvas.append(svgEl('text', {x: overview.x[i], y: overview.y[i], 'text-anchor': 'middle', 'font-size': R / 40, class: 'overview-label', 'pointer-events': 'none'},
     nameOf(model, i) + (collapsed.has(i) ? ` +${collapsed.get(i)}` : '')));
   const stats = overview.stats;
-  $('summary').textContent = `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs.${view.expandable ? ' Click a disc with a count, or use the buttons below, to open it.' : ''}`;
+  const sub = view.subgraph ? overview.subgraph : null;
+  $('summary').textContent = sub ? `The lens expression selected ${sub.members} of ${record.nodes.toLocaleString('en')} nodes and the ${sub.edges} edges among them${sub.bound?.reached ? `; the expansion stopped at its limit of ${sub.bound.limit} added nodes (${sub.bound.left} candidates were left out)` : ''}. The graph stayed in the engine session between the two requests.` : `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs.${view.expandable ? ' Click a disc with a count, or use the buttons below, to open it.' : ''}`;
   const text = $('text');
   text.replaceChildren();
   if (view.expandable) {
@@ -258,6 +275,8 @@ async function drawOverview(step, view, record) {
       text.append(reset);
     }
   }
+  if (sub) text.append(el('p', {text: `Seed query: ${step.requests[0].lenses[step.requests[Math.max(choice, 0)].lens].subgraph.seeds.query}`}),
+    el('p', {text: `Expansion: ${JSON.stringify(step.requests[Math.max(choice, 0)].lenses[step.requests[Math.max(choice, 0)].lens].subgraph.expand)}`}));
   text.append(el('p', {text: `Discs (${overview.ids.length}): ${overview.ids.slice(0, 60).join(', ')}${overview.ids.length > 60 ? ', ...' : ''}.`}));
 }
 function openCluster(step, view, record, id) {

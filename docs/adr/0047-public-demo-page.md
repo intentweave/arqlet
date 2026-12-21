@@ -184,9 +184,19 @@ as it should. A light theme (default) with a dark one by `prefers-color-scheme` 
 links and what the tour shows; a hero image (a Wikidata extract, CC0, laid out by the engine in the metro style and inlined at build
 time; record in `datasets.json`, fetched once by `apps/demo/fetch-wikidata.mjs`).
 
+Built later (#608 follow-ups): a lens-expression step, "A lens from a query" (`tour.json` step `lens-expression`, `"session": true`). A query
+seed needs a resident session holding the graph, so a step with `"session": true` runs its requests in one engine session (`runStep` in
+`tour.js`; the page's worker opens it, `smoke.mjs` uses the module's own): the first request gives the graph, the second leaves it out. Two
+lenses with the seed `MATCH (n) WHERE n.id = 'f0/s0' RETURN n` on the generated code index: one hop, and two hops busiest first with a limit of 30
+added. The smoke test takes the expected members and edges from a walk over the dataset (not the engine's code) and checks that a stateless
+request gives the same members; the browser walk checks the summary and the seed text on screen. The page states no figure for it. Also built:
+the non-blocking check of external links, `node apps/demo/check-links.mjs [--strict]`. It lists the external `href` and `src` of the built HTML
+files and the repository documents the tour names, asks each once (HEAD, GET where HEAD is refused) and prints the failures. It needs the
+network, so `build.sh` and CI never run it; it exits 0 whatever it finds unless `--strict` is given. The extraction and the reporting are
+unit-tested without a network (`check-links.test.mjs`, run by `build.sh`).
+
 Not built, follow-ups: a test that the page is served with `.wasm` as `application/wasm` by the real host (only two local servers are
-walked); the non-blocking check of external links; a lens-expression step (ADR 0050 step 1 is built, but a query seed needs a resident
-session holding the graph, and version 1 runs stateless requests); a browser other than Chrome.
+walked); a browser other than Chrome.
 
 ## 8. Decisions on the open questions (owner, 2026-12-13)
 

@@ -10,6 +10,7 @@
 
 use crate::layered_plan::LayeredPlans;
 use crate::ConstructionCounters;
+use arqlet_model::StableSort;
 pub mod abstract_realization;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -356,10 +357,10 @@ fn construct_with(
                     _ => f64::MAX,
                 }
             };
-            indices.sort_by(|&a, &b| span(a).total_cmp(&span(b)).then(a.cmp(&b)));
+            indices.stable_sort_by(|&a, &b| span(a).total_cmp(&span(b)).then(a.cmp(&b)));
         }
         EdgeOrder::SourcePort => {
-            indices.sort_by(|&a, &b| {
+            indices.stable_sort_by(|&a, &b| {
                 let (ka, kb) = (
                     source_port(&graph.edges[a].id),
                     source_port(&graph.edges[b].id),
@@ -463,8 +464,8 @@ fn construct_with(
                 .filter_map(|(slot, _)| prepared[*slot].as_ref().ok())
                 .map(|p| if at_start { p.from.1 } else { p.to.1 })
                 .collect();
-            places.sort_by(f64::total_cmp);
-            members.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+            places.stable_sort_by(f64::total_cmp);
+            members.stable_sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
             for ((slot, _), place) in members.iter().zip(places) {
                 if let Ok(p) = prepared[*slot].as_mut() {
                     let end = if at_start { &mut p.from } else { &mut p.to };
@@ -745,8 +746,8 @@ fn nest_self_loops(
             .iter()
             .map(|id| port(id, "target").unwrap().position.clone())
             .collect();
-        starts.sort_by(|p, q| distance(p, a_side).total_cmp(&distance(q, a_side)));
-        ends.sort_by(|p, q| distance(p, b_side).total_cmp(&distance(q, b_side)));
+        starts.stable_sort_by(|p, q| distance(p, a_side).total_cmp(&distance(q, a_side)));
+        ends.stable_sort_by(|p, q| distance(p, b_side).total_cmp(&distance(q, b_side)));
         let (na, nb) = (normal(a_side), normal(b_side));
         let mut ancestors: BTreeSet<&str> = BTreeSet::from([node.as_str()]);
         let mut at = parents.get(node.as_str()).copied().flatten();
@@ -1106,7 +1107,7 @@ fn section_routes(
         }
     };
     for ((_, (from, _)), list) in siblings.iter_mut() {
-        list.sort_by(|a, b| {
+        list.stable_sort_by(|a, b| {
             entry_lane(&a.0, a.1, from)
                 .total_cmp(&entry_lane(&b.0, b.1, from))
                 .then(a.cmp(b))
@@ -1808,7 +1809,7 @@ pub(crate) fn plan_leads(ends: &[LeadEnd]) -> Vec<(String, String, bool, usize, 
     }
     let mut out = Vec::new();
     for ((_, high), mut list) in groups {
-        list.sort_by(|a, b| {
+        list.stable_sort_by(|a, b| {
             a.0.cmp(&b.0)
                 .then(a.1.edge.cmp(&b.1.edge))
                 .then(a.1.endpoint.cmp(&b.1.endpoint))
@@ -1841,7 +1842,7 @@ pub(crate) fn plan_leads(ends: &[LeadEnd]) -> Vec<(String, String, bool, usize, 
     let mut stubs = vec![0; out.len()];
     for list in around.values() {
         let mut list = list.clone();
-        list.sort_by_key(|&k| (out[k].2, out[k].3));
+        list.stable_sort_by_key(|&k| (out[k].2, out[k].3));
         for (n, k) in list.into_iter().enumerate() {
             stubs[k] = n;
         }
@@ -2235,7 +2236,7 @@ fn corridor_order(changes: &[(f64, f64)]) -> Vec<usize> {
     let cost =
         |a: (f64, f64), b: (f64, f64)| usize::from(inside(a.1, b)) + usize::from(inside(b.0, a));
     let mut order: Vec<usize> = (0..changes.len()).collect();
-    order.sort_by(|&i, &j| {
+    order.stable_sort_by(|&i, &j| {
         let (a, b) = (changes[i], changes[j]);
         (a.0 + a.1).total_cmp(&(b.0 + b.1)).then(i.cmp(&j))
     });
@@ -2443,7 +2444,7 @@ pub(crate) fn track_slots(
         }
     };
     let mut lows: Vec<f64> = changes.iter().map(|&change| span(change).0).collect();
-    lows.sort_by(cmp);
+    lows.stable_sort_by(cmp);
     lows.dedup_by(|a, b| *a == *b);
 
     let mut highs_by_low = vec![Vec::new(); lows.len() + 1];
@@ -2460,7 +2461,7 @@ pub(crate) fn track_slots(
     let mut maxima: Vec<Vec<usize>> = highs_by_low
         .iter_mut()
         .map(|highs| {
-            highs.sort_by(cmp);
+            highs.stable_sort_by(cmp);
             highs.dedup_by(|a, b| *a == *b);
             vec![0; highs.len() + 1]
         })
@@ -2608,7 +2609,7 @@ fn monotone_path(
         let mut used_x: Vec<(f64, f64)> = way.iter().filter_map(|c| gap_of(&x_gaps, c.0)).collect();
         let mut used_y: Vec<(f64, f64)> = way.iter().filter_map(|c| gap_of(&y_gaps, c.1)).collect();
         used_x.dedup_by(|a, b| (a.0 - b.0).abs() < EPS);
-        used_y.sort_by(|a, b| a.0.total_cmp(&b.0));
+        used_y.stable_sort_by(|a, b| a.0.total_cmp(&b.0));
         used_y.dedup_by(|a, b| (a.0 - b.0).abs() < EPS);
         let xs: Vec<f64> = used_x
             .iter()
@@ -2861,11 +2862,11 @@ fn search_on_counted(
         })
     };
     xs.retain(|&x| x > from.0 + EPS && x < to.0 - EPS);
-    xs.sort_by(f64::total_cmp);
+    xs.stable_sort_by(f64::total_cmp);
     xs.dedup_by(|a, b| (*a - *b).abs() < EPS);
     ys.push(from.1);
     ys.push(to.1);
-    ys.sort_by(f64::total_cmp);
+    ys.stable_sort_by(f64::total_cmp);
     ys.dedup_by(|a, b| (*a - *b).abs() < EPS);
     let lane_of = |y: f64| ys.iter().position(|&v| (v - y).abs() < EPS);
     let (start_lane, end_lane) = (lane_of(from.1)?, lane_of(to.1)?);
@@ -2908,7 +2909,7 @@ fn search_on_counted(
                     false
                 });
             }
-            found.sort_by(f64::total_cmp);
+            found.stable_sort_by(f64::total_cmp);
             found
         })
         .collect();
@@ -2937,7 +2938,7 @@ fn search_on_counted(
                     false
                 });
             }
-            found.sort_by(f64::total_cmp);
+            found.stable_sort_by(f64::total_cmp);
             found
         })
         .collect();
@@ -3326,7 +3327,7 @@ pub fn flow_ports(
     }
     let mut out = ports.to_vec();
     for ((node, _), mut members) in groups {
-        members.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        members.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
         let r = &boxes[node];
         let n = members.len() as f64;
         for (i, (_, edge_id, endpoint, side)) in members.into_iter().enumerate() {
@@ -3426,7 +3427,7 @@ fn free_gaps(
             }
         }
     }
-    edges.sort_by(f64::total_cmp);
+    edges.stable_sort_by(f64::total_cmp);
     edges.dedup_by(|a, b| (*a - *b).abs() < EPS);
     edges
         .windows(2)
@@ -4648,7 +4649,7 @@ mod lane_change_tests {
                     }
                 })
                 .collect();
-            column.sort_by(f64::total_cmp);
+            column.stable_sort_by(f64::total_cmp);
             let start = |a: &[f64]| {
                 let depart: Vec<f64> = a.to_vec();
                 let entered: Vec<usize> = a

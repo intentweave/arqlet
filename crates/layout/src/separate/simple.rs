@@ -15,6 +15,7 @@
 //!
 //! Coordinates are virtual: `f` along the flow, `c` across it; left to right is `(x, y) = (f, c)`, top to bottom `(c, f)`.
 use super::{ContainerResult, Plan, Prepared};
+use arqlet_model::StableSort;
 use arqlet_model::{Graph, LayoutOptions, Node, Point, PortSide, Rect};
 use std::collections::BTreeMap;
 
@@ -55,7 +56,7 @@ struct Piece {
 /// Left-edge colouring of closed intervals (touching ones conflict): the track of every interval, and the number of tracks.
 fn colour(intervals: &[(f64, f64, usize)]) -> (Vec<usize>, usize) {
     let mut order: Vec<usize> = (0..intervals.len()).collect();
-    order.sort_by(|&a, &b| {
+    order.stable_sort_by(|&a, &b| {
         let (x, y) = (&intervals[a], &intervals[b]);
         x.0.total_cmp(&y.0)
             .then(x.1.total_cmp(&y.1))
@@ -362,7 +363,7 @@ pub(super) fn layout(
     let slot = |slots: &BTreeMap<&str, Vec<(f64, usize)>>, k: &str, e: usize| -> f64 {
         let list = &slots[k];
         let mut order: Vec<(f64, usize)> = list.clone();
-        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        order.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let i = order.iter().position(|x| x.1 == e).expect("a slot");
         cell_c[k] + size[k].1 * (i + 1) as f64 / (order.len() + 1) as f64
     };

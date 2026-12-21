@@ -4,6 +4,7 @@
 //! take distinct tracks. Routes never enter a node's margin, except where the margin cannot be
 //! avoided, which the caller can check with `hits`.
 use super::simplify;
+use arqlet_model::StableSort;
 use arqlet_model::*;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -400,7 +401,7 @@ impl SearchScratch {
 }
 
 fn unique(mut values: Vec<f64>) -> Vec<f64> {
-    values.sort_by(f64::total_cmp);
+    values.stable_sort_by(f64::total_cmp);
     values.dedup_by(|a, b| (*a - *b).abs() < EPS);
     values
 }
@@ -712,7 +713,7 @@ fn route_channels_raw(
     let mut order: Vec<usize> = (0..ends.len())
         .filter(|k| active.is_none_or(|set| set.contains(&ends[*k].edge_id)))
         .collect();
-    order.sort_by(|a, b| ends[*a].edge_id.cmp(&ends[*b].edge_id));
+    order.stable_sort_by(|a, b| ends[*a].edge_id.cmp(&ends[*b].edge_id));
     let mut usage = vec![0usize; grid.segments()];
     // Interior grid points passed by routes, indexed like the search states (point index i * ny + j).
     let mut through = vec![0usize; grid.nx() * grid.ny()];

@@ -41,6 +41,21 @@ async function runScope(run, request, graph, maxRounds = 20) {
   return {ok: false, error: 'demandRounds'};
 }
 
+/**
+ * The answers of a step on `engine` = `{run, openSession}`. A step with `"session": true` (ADR 0047, follow-up built for #608) sends its
+ * requests in one resident session: the first request gives the graph, the later ones leave it out, so the engine holds it between them.
+ * `openSession()` answers `{run, close}` (sync or a promise). The session is closed afterwards, also when a request fails.
+ */
+export async function runStep(engine, step, graph, options) {
+  if (!step.session) return runRequests(engine.run, step, graph, options);
+  const session = await engine.openSession();
+  try {
+    return await runRequests(session.run, step, graph, options);
+  } finally {
+    await session.close();
+  }
+}
+
 /** The answers of a step's requests, in order. A request that needs an answer that is not there fails with its own error. */
 export async function runRequests(run, step, graph, {only} = {}) {
   const answers = [];

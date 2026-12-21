@@ -15,6 +15,7 @@ mod spike;
 
 use crate::{spatial::SpatialHash, vpsc};
 use arqlet_model::math::PortableMath;
+use arqlet_model::StableSort;
 use arqlet_model::{Graph, Mode, OrganicMethod, Rect};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
@@ -585,7 +586,7 @@ fn scalable_rounds(
         }
     }
     for list in &mut members {
-        list.sort_by(f64::total_cmp);
+        list.stable_sort_by(f64::total_cmp);
     }
     // The terms of every child: (other, distance, weight), in ascending `other`.
     let pivot_of: BTreeMap<usize, usize> = targets

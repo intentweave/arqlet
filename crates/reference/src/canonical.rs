@@ -10,6 +10,7 @@
 //!
 //! Non-finite numbers cannot be represented in `serde_json::Value`, so they are rejected when the value is built.
 
+use arqlet_model::StableSort;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -51,7 +52,7 @@ fn write_value(value: &Value, out: &mut String) -> Result<(), String> {
         }
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
+            keys.stable_sort();
             out.push('{');
             for (index, key) in keys.iter().enumerate() {
                 if index > 0 {

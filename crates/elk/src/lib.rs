@@ -33,6 +33,7 @@
 //! as the edge's `container`.
 
 use arqlet_model::math::PortableMath;
+use arqlet_model::StableSort;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arqlet_model::{Point, Rect, Snapshot};
@@ -534,7 +535,7 @@ pub fn translate(elk: &Value) -> Result<Translation, String> {
             }
         }
         for (side, list) in by_side.iter_mut() {
-            list.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            list.stable_sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             if matches!(*side, "bottom" | "left") {
                 list.reverse();
             }
@@ -815,7 +816,7 @@ fn junctions(paths: &[&Vec<Point>]) -> Vec<Point> {
             }
         }
     }
-    out.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    out.stable_sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     out
 }
 

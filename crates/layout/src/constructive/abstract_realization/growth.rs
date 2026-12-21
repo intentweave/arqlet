@@ -1,5 +1,6 @@
 //! Bounded fixed-order flow-axis realization. Does not run placement or search.
 use super::*;
+use arqlet_model::StableSort;
 use arqlet_model::{AxisSize, LayoutOptions};
 
 pub struct Drawing {
@@ -94,7 +95,7 @@ fn spread_unplanned(
     {
         for _ in 0..4 * kids.len().max(1) {
             let mut order: Vec<&str> = kids.clone();
-            order.sort_by(|a, b| {
+            order.stable_sort_by(|a, b| {
                 let (ra, rb) = (&drawing.boxes[*a], &drawing.boxes[*b]);
                 ra.x.total_cmp(&rb.x)
                     .then(ra.y.total_cmp(&rb.y))
@@ -298,7 +299,7 @@ pub(super) fn widen_planned(
             (depth, area.as_str())
         })
         .collect();
-    areas.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    areas.stable_sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
     // Moves an element of an area, a node with everything below it or a dummy, by `shift` along x or y.
     let shift_element = |drawing: &mut Drawing,
                          area: &str,

@@ -3,6 +3,7 @@
 //! order), and for every child shown how many edges cross the container's border from its subtree, so that a host can
 //! draw the look as a popover, a magnifier or a panel. Read only: the snapshot and the view are not changed, and the look
 //! is not a step for `back`.
+use arqlet_model::StableSort;
 use arqlet_model::{Graph, LayoutOptions, LevelOfDetail, Rect, Snapshot};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -319,7 +320,7 @@ pub fn add_previews(snapshot: &Snapshot, scene: &mut arqlet_scene::Scene) -> Res
     if ids.is_empty() {
         return Ok(());
     }
-    ids.sort_by(|a, b| a.0.cmp(&b.0));
+    ids.stable_sort_by(|a, b| a.0.cmp(&b.0));
     let index = Index::new(source);
     let mut previews = Vec::new();
     let mut omitted = 0;

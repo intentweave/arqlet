@@ -21,6 +21,7 @@ use arqlet_model::rowhash::hex_to_hash;
 use arqlet_model::rowhash::{
     edge_hash, membership_hash, node_hash, unresolved_edge_hash, HASH_VERSION,
 };
+use arqlet_model::StableSort;
 use arqlet_model::{Edge, EdgeChange, GraphPatch, Node, NodeChange, Snapshot};
 use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
@@ -364,7 +365,7 @@ fn open_rows(snapshot: &Snapshot) -> Vec<&Edge> {
         .iter()
         .filter(|e| e.target.as_deref().is_none_or(|t| !nodes.contains(t)))
         .collect();
-    open.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+    open.stable_sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
     open.dedup_by(|a, b| a.id == b.id);
     open
 }

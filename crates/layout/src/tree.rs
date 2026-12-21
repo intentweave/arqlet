@@ -7,6 +7,7 @@
 //! the drawing.
 
 use arqlet_model::math::PortableMath;
+use arqlet_model::StableSort;
 use arqlet_model::{Graph, Mode, Orientation, Rect};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -230,7 +231,7 @@ fn forest(ids: &[String], links: &BTreeSet<(String, String)>) -> Forest {
                 }
             }
         }
-        component.sort();
+        component.stable_sort();
         let root = component
             .iter()
             .find(|c| indegree[*c] == 0)
@@ -251,7 +252,7 @@ fn forest(ids: &[String], links: &BTreeSet<(String, String)>) -> Forest {
         }
     }
     for list in children.values_mut() {
-        list.sort();
+        list.stable_sort();
     }
     Forest {
         roots,
@@ -730,7 +731,7 @@ pub fn octilinear_arrange_capped(
         // Largest branch first; ties by id.
         let ranked = |node: &str| -> Vec<&str> {
             let mut kids = children[node].clone();
-            kids.sort_by(|a, b| weight[b].cmp(&weight[a]).then(a.cmp(b)));
+            kids.stable_sort_by(|a, b| weight[b].cmp(&weight[a]).then(a.cmp(b)));
             kids
         };
         let mut cell: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
@@ -846,7 +847,7 @@ pub fn octilinear_arrange_capped(
         let single_row = groups.iter().map(|g| extent(g).1 .0).sum::<i64>() <= row_limit;
         let mut by_height: Vec<usize> = (0..groups.len()).collect();
         if !single_row {
-            by_height.sort_by_key(|&g| std::cmp::Reverse(extent(&groups[g]).1 .1));
+            by_height.stable_sort_by_key(|&g| std::cmp::Reverse(extent(&groups[g]).1 .1));
         }
         let mut origin: BTreeMap<usize, (i64, i64)> = BTreeMap::new();
         let (mut x_at, mut y_at, mut row_h) = (0i64, 0i64, 0i64);
@@ -1179,7 +1180,7 @@ fn refine_octilinear<'a, 'l>(
             .flat_map(|dx| (-r..=r).map(move |dy| (dx, dy)))
             .filter(|&d| d != (0, 0))
             .collect();
-        list.sort_by_key(|&(dx, dy)| (dx.abs().max(dy.abs()), dx.abs() + dy.abs(), dx, dy));
+        list.stable_sort_by_key(|&(dx, dy)| (dx.abs().max(dy.abs()), dx.abs() + dy.abs(), dx, dy));
         list
     };
     let (near, far) = (offsets(RADIUS), offsets(BRANCH_RADIUS));

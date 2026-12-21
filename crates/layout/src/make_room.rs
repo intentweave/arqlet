@@ -21,6 +21,7 @@
 //! Where the rule does not hold (the result has a node hit, an overlap, a missing route or a geometry issue that the drawing
 //! before did not have), the function declines and the caller lays the view out whole.
 use crate::{absolute_all, ports};
+use arqlet_model::StableSort;
 use arqlet_model::{Graph, LayoutOptions, Point, Rect, Route, Snapshot};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -147,7 +148,7 @@ fn make_room_on(
             roots.push(id.clone());
         }
     }
-    roots.sort();
+    roots.stable_sort();
     // Provisional (#918): the containers that were open and gain children (`reveal` of a node in a container shown in part, the
     // next page): their old children keep their places, the new ones are placed below them, the container grows.
     let kids_of = |m: &BTreeMap<String, Option<String>>, id: &String| -> BTreeSet<String> {
@@ -184,7 +185,7 @@ fn make_room_on(
         }
         n
     };
-    grows.sort_by(|a, b| depth(b).cmp(&depth(a)).then(a.cmp(b)));
+    grows.stable_sort_by(|a, b| depth(b).cmp(&depth(a)).then(a.cmp(b)));
     if roots.is_empty() && grows.is_empty() {
         return decline("nothing opened");
     }
@@ -1289,7 +1290,7 @@ fn issue_keys(issues: &[arqlet_model::GeometryIssue]) -> BTreeSet<String> {
         .iter()
         .map(|i| {
             let mut ids = i.node_ids.clone();
-            ids.sort();
+            ids.stable_sort();
             format!("{}|{}", i.kind, ids.join(","))
         })
         .collect()
@@ -1322,7 +1323,7 @@ fn overlap_pairs(graph: &Graph, boxes: &BTreeMap<String, Rect>) -> BTreeSet<(Str
     };
     let abs = absolute_all(graph, boxes);
     let mut order: Vec<(&String, &Rect)> = abs.iter().collect();
-    order.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+    order.stable_sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
     let mut pairs = BTreeSet::new();
     for (i, (ia, a)) in order.iter().enumerate() {
         for (ib, b) in &order[i + 1..] {

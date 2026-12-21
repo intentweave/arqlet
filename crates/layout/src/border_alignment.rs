@@ -14,6 +14,7 @@
 //! container's margins, so nothing else moves. The container's port follows its border node
 //! (`layered_plan::port_lanes`), and the realization grows the channels whose lane changes moved.
 
+use arqlet_model::StableSort;
 use std::collections::BTreeMap;
 
 use arqlet_model::{Graph, Rect};
@@ -57,7 +58,7 @@ pub(crate) fn align_borders(
         .filter(|(id, plan)| id.as_str() != "<root>" && !plan.borders.is_empty())
         .map(|(id, _)| id.clone())
         .collect();
-    containers.sort_by_key(|id| (depth(id), id.clone()));
+    containers.stable_sort_by_key(|id| (depth(id), id.clone()));
     let mut moved = 0;
     for container in containers {
         let area = parent.get(container.as_str()).copied().unwrap_or("<root>");

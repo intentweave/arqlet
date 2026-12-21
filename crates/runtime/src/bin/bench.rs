@@ -1,5 +1,6 @@
 //! Reproducible latency measurement for one graph: view import, refinement at several thread
 //! counts, and one local edit. Prints one JSON object. Build and run with --release.
+use arqlet_model::StableSort;
 use arqlet_model::{
     ConfigSet, Contour, Graph, Measurement, MovePhase, MoveStep, NodeShape, Point, Snapshot,
 };
@@ -1068,7 +1069,7 @@ fn delegation_reasons(c: &arqlet_runtime::execution::WorkCounters) -> Value {
 }
 
 fn stats(mut samples: Vec<f64>) -> Value {
-    samples.sort_by(f64::total_cmp);
+    samples.stable_sort_by(f64::total_cmp);
     let n = samples.len();
     let median = if n % 2 == 1 {
         samples[n / 2]

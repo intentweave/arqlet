@@ -15,6 +15,7 @@ use super::{
     build, with_communities_where, with_satellites_where, Budget, Container, Detection, Hierarchy,
     Hubs, Previous, COMMUNITY_PREFIX,
 };
+use arqlet_model::StableSort;
 use arqlet_model::{OverviewContinuation, OverviewPlace};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -490,7 +491,7 @@ pub fn clusters_by_id_within(
         .map(|c| std::iter::successors(outer[c], |&at| outer[at]).count())
         .collect();
     let mut order: Vec<usize> = (0..old.len()).collect();
-    order.sort_by(|&a, &b| depth[b].cmp(&depth[a]).then(a.cmp(&b)));
+    order.stable_sort_by(|&a, &b| depth[b].cmp(&depth[a]).then(a.cmp(&b)));
     let mut alive = vec![true; old.len()];
     for c in order {
         if children[c] < 2 {
@@ -623,7 +624,7 @@ fn mark_overlaps(
             .filter(|&&m| !anew[m])
             .filter_map(|&m| Some((frame[m]?, m)))
             .collect();
-        discs.sort_by(|a, b| {
+        discs.stable_sort_by(|a, b| {
             (a.0.x - a.0.r)
                 .total_cmp(&(b.0.x - b.0.r))
                 .then(a.1.cmp(&b.1))
@@ -775,7 +776,7 @@ pub fn carry(
         .map(|i| std::iter::successors(h.parent[i], |&p| h.parent[p]).count())
         .collect();
     let mut order: Vec<usize> = (0..n).filter(|&i| !h.children[i].is_empty()).collect();
-    order.sort_by(|&a, &b| depth[b].cmp(&depth[a]).then(a.cmp(&b)));
+    order.stable_sort_by(|&a, &b| depth[b].cmp(&depth[a]).then(a.cmp(&b)));
     for c in order {
         if disc[c].is_some() {
             continue;

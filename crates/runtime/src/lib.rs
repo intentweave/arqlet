@@ -1,6 +1,7 @@
 //! Import, bounded view selection and revision-checked editing.
 #[cfg(test)]
 use arqlet_model::math::PortableMath;
+use arqlet_model::StableSort;
 pub(crate) mod batch;
 pub(crate) mod binary;
 pub mod bookmark;
@@ -123,7 +124,7 @@ impl Archive {
             option.clone(),
         ));
         self.slots
-            .sort_by(|a, b| a.0.key.cmp(&b.0.key).then(a.0.index.cmp(&b.0.index)));
+            .stable_sort_by(|a, b| a.0.key.cmp(&b.0.key).then(a.0.index.cmp(&b.0.index)));
         self.slots.truncate(ARCHIVE_CAPACITY);
     }
 }
@@ -1379,7 +1380,7 @@ pub(crate) fn select_ranked<K: Ord + Copy>(
     let row = |r: u32| &pairs[off[r as usize] as usize..off[r as usize + 1] as usize];
     // Seeds: the ids with edges, most connected first (ties: smaller ID), then the nodes without edges in input order.
     let mut seeds: Vec<u32> = (0..ids.len() as u32).collect();
-    seeds.sort_by(|&a, &b| row(b).len().cmp(&row(a).len()).then_with(|| a.cmp(&b)));
+    seeds.stable_sort_by(|&a, &b| row(b).len().cmp(&row(a).len()).then_with(|| a.cmp(&b)));
     let mut chosen = vec![false; ids.len()];
     let mut count = 0usize;
     for seed in seeds {
@@ -1619,7 +1620,7 @@ fn select_visible(
     let mut seeds: Vec<u32> = (0..units as u32)
         .filter(|&r| !neighbors[r as usize].is_empty())
         .collect();
-    seeds.sort_by(|a, b| {
+    seeds.stable_sort_by(|a, b| {
         neighbors[*b as usize]
             .len()
             .cmp(&neighbors[*a as usize].len())
@@ -3286,7 +3287,7 @@ fn set_lane(options: &mut LayoutOptions, group: &str, collapse: Option<bool>) ->
     }
     if now {
         options.collapsed_lanes.push(group.to_string());
-        options.collapsed_lanes.sort();
+        options.collapsed_lanes.stable_sort();
     } else {
         options.collapsed_lanes.retain(|l| l != group);
     }
@@ -6035,7 +6036,7 @@ fn plan_first_stage(snapshot: &Snapshot) -> (Vec<Job>, Vec<Exclusion>) {
 fn allocate_first_stage(mut jobs: Vec<Job>, limit: Option<usize>) -> (Vec<Job>, bool) {
     match limit {
         Some(limit) if jobs.len() > limit => {
-            jobs.sort_by_key(|job| budget_rank(*job));
+            jobs.stable_sort_by_key(|job| budget_rank(*job));
             jobs.truncate(limit);
             (jobs, true)
         }
@@ -6137,7 +6138,7 @@ pub fn archive_indices(records: &[CandidateRecord], capacity: usize) -> Vec<usiz
         .iter()
         .filter(|r| r.outcome == CandidateOutcome::Measured && r.duplicate_of.is_none())
         .collect();
-    measured.sort_by(|a, b| a.key.cmp(&b.key).then(a.index.cmp(&b.index)));
+    measured.stable_sort_by(|a, b| a.key.cmp(&b.key).then(a.index.cmp(&b.index)));
     measured
         .into_iter()
         .take(capacity)
@@ -7903,7 +7904,7 @@ mod tests {
                     .insert(e.source.clone());
             }
             let mut seeds: Vec<String> = neighbors.keys().cloned().collect();
-            seeds.sort_by(|a, b| {
+            seeds.stable_sort_by(|a, b| {
                 neighbors[b]
                     .len()
                     .cmp(&neighbors[a].len())
@@ -7947,7 +7948,7 @@ mod tests {
             let n = 1 + next(30) as usize;
             let ids: Vec<String> = (0..n).map(|i| format!("n{}", (i * 7 + 3) % 31)).collect();
             let mut ids = ids;
-            ids.sort();
+            ids.stable_sort();
             ids.dedup();
             let n = ids.len();
             let edge_count = next(3 * n as u64) as usize;
@@ -9070,7 +9071,7 @@ mod tests {
                     }
                 })
                 .collect();
-            along.sort_by(f64::total_cmp);
+            along.stable_sort_by(f64::total_cmp);
             for pair in along.windows(2) {
                 assert!(
                     pair[1] - pair[0] >= 20. - 1e-6,

@@ -18,6 +18,7 @@
 //! 64-bit build it is within a factor of two of the counted heap of `memory::graph` (a test).
 use super::expand::Expanded;
 use super::*;
+use arqlet_model::StableSort;
 use arqlet_model::{GraphRead, Node as GNode};
 use std::borrow::{Borrow, Cow};
 use std::collections::{HashMap, HashSet};
@@ -296,7 +297,7 @@ fn derive(
             }
         }
     }
-    inner.sort_by(|a, b| a.id.cmp(&b.id));
+    inner.stable_sort_by(|a, b| a.id.cmp(&b.id));
 
     // The stubs: far ends of the boundary, the children a subtree cuts off, and the ancestors outside the members.
     let mut stubs: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -817,7 +818,7 @@ fn make_room_on(
             .filter(|id| !pinned.contains(*id))
             .collect();
         // The farthest first (a member no path reaches is the farthest), ties by id.
-        candidates.sort_by(|a, b| {
+        candidates.stable_sort_by(|a, b| {
             let (da, db) = (
                 distance.get(*a).copied().unwrap_or(u64::MAX),
                 distance.get(*b).copied().unwrap_or(u64::MAX),

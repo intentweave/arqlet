@@ -7,6 +7,7 @@
 use crate::{absolute_all, clearance, ports, spatial::SpatialHash, styles, vpsc};
 use arqlet_model::math::PortableMath;
 use arqlet_model::outline::{within, Outline};
+use arqlet_model::StableSort;
 use arqlet_model::{
     container_extent, AxisSize, GeometryIssue, Graph, LayoutOptions, Mode, NodeShape, NodeSize,
     OrganicFallback, OrganicMethod, Rect,
@@ -1228,7 +1229,7 @@ impl RootDrawing<'_> {
                 }
             }
         }
-        moved_pairs.sort_by_key(|x| (x.0, x.1));
+        moved_pairs.stable_sort_by_key(|x| (x.0, x.1));
         moved_pairs.dedup_by(|x, y| (x.0, x.1) == (y.0, y.1));
         let kept_pairs = base
             .pair_hits
@@ -1260,7 +1261,7 @@ impl RootDrawing<'_> {
                 fresh.push((index / n, index % n, d));
             }
         }
-        fresh.sort_by_key(|x| (x.0, x.1));
+        fresh.stable_sort_by_key(|x| (x.0, x.1));
         let kept = base
             .through_hits
             .iter()
@@ -1436,7 +1437,7 @@ impl RootDrawing<'_> {
                 }
             }
         }
-        scratch.subtree_through.sort_by_key(|item| item.0);
+        scratch.subtree_through.stable_sort_by_key(|item| item.0);
         scratch.moved_outline = Some(base.outlines[moved].clone());
         let result = self.assemble_trial(base, moved, &scratch);
         for (i, (outline, center)) in old.into_iter().enumerate() {
@@ -2086,7 +2087,7 @@ fn fit_containers(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    containers.sort_by_key(|id| std::cmp::Reverse(depth(id)));
+    containers.stable_sort_by_key(|id| std::cmp::Reverse(depth(id)));
     let mut grew = false;
     for c in containers {
         if graph

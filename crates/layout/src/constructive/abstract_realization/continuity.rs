@@ -1,6 +1,7 @@
 //! Global longitudinal reservations with bounded lanes and a fixed, deterministic order.
 //! No offsets are probed and no path is searched. Capacity failures are order-specific.
 use super::*;
+use arqlet_model::StableSort;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Summary {
@@ -177,7 +178,7 @@ fn constraints(
     }
     let mut slot = vec![0usize; reservations.len()];
     for list in &mut ordered {
-        list.sort_by(|&a, &b| {
+        list.stable_sort_by(|&a, &b| {
             reservations[a]
                 .bounds
                 .0
@@ -220,7 +221,7 @@ fn constraints(
             &mut found,
         );
         let mut matches: Vec<usize> = found.iter().map(|&s| ordered[direction][s]).collect();
-        matches.sort_by_key(|&j| position[j]);
+        matches.stable_sort_by_key(|&j| position[j]);
         for j in matches {
             let b = &reservations[j];
             if edge_of[i] == edge_of[j] {
@@ -361,7 +362,7 @@ pub(super) fn assign(
     }
     // This total order makes the difference-constraint graph acyclic. Equal
     // nominal lanes use logical edge identity, never scheduling or map insertion.
-    reservations.sort_by(|a, b| {
+    reservations.stable_sort_by(|a, b| {
         a.preferred
             .total_cmp(&b.preferred)
             .then(a.erank.cmp(&b.erank))
@@ -372,7 +373,7 @@ pub(super) fn assign(
         ..Summary::default()
     };
     let mut sweep: Vec<_> = (0..reservations.len()).collect();
-    sweep.sort_by(|&a, &b| {
+    sweep.stable_sort_by(|&a, &b| {
         reservations[a]
             .main
             .0
@@ -492,7 +493,7 @@ pub(super) fn assign(
             }
         }
     }
-    channels.sort_by(|a, b| a.area.cmp(&b.area).then(a.rank.cmp(&b.rank)));
+    channels.stable_sort_by(|a, b| a.area.cmp(&b.area).then(a.rank.cmp(&b.rank)));
     Ok(summary)
 }
 
@@ -680,7 +681,7 @@ mod tests {
                 reservations.push(r);
             }
             let mut sweep: Vec<_> = (0..reservations.len()).collect();
-            sweep.sort_by(|&a, &b| {
+            sweep.stable_sort_by(|&a, &b| {
                 reservations[a]
                     .main
                     .0

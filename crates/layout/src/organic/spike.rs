@@ -14,6 +14,7 @@
 //!   rectangles at their coarse centroids, scaled to their size, then separated.
 
 use super::{edge_push, pivot_coordinates, separate_overlaps, sparse_targets, GAP};
+use arqlet_model::StableSort;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most sweeps of `reserved`.
@@ -84,7 +85,7 @@ fn communities(n: usize, adjacent: &[Vec<usize>]) -> Vec<Vec<usize>> {
         groups.entry(label[i]).or_default().push(i);
     }
     let mut groups: Vec<Vec<usize>> = groups.into_values().collect();
-    groups.sort_by_key(|g| g[0]);
+    groups.stable_sort_by_key(|g| g[0]);
     groups
 }
 
@@ -107,7 +108,7 @@ fn split(group: Vec<usize>, coords: &[(f64, f64)], cap: usize, out: &mut Vec<Vec
     };
     let by_x = span(|c| c.0) >= span(|c| c.1);
     let mut sorted = group;
-    sorted.sort_by(|&a, &b| {
+    sorted.stable_sort_by(|&a, &b| {
         let (ka, kb) = if by_x {
             (coords[a].0, coords[b].0)
         } else {
@@ -151,7 +152,7 @@ const GROUP_ROUNDS: usize = 30;
 fn rects_overlap(centre: &[(f64, f64)], boxes: &[(f64, f64)]) -> bool {
     let mut order: Vec<usize> = (0..centre.len()).collect();
     let left = |i: usize| centre[i].0 - boxes[i].0 / 2.;
-    order.sort_by(|&a, &b| left(a).total_cmp(&left(b)).then(a.cmp(&b)));
+    order.stable_sort_by(|&a, &b| left(a).total_cmp(&left(b)).then(a.cmp(&b)));
     for (k, &i) in order.iter().enumerate() {
         let right = centre[i].0 + boxes[i].0 / 2.;
         for &j in &order[k + 1..] {
@@ -174,7 +175,7 @@ fn rects_overlap(centre: &[(f64, f64)], boxes: &[(f64, f64)]) -> bool {
 /// `GAP` apart, each row as wide as about the square root of twice the total area. Disjoint by construction.
 fn shelf_pack(centre: &mut [(f64, f64)], boxes: &[(f64, f64)]) {
     let mut order: Vec<usize> = (0..centre.len()).collect();
-    order.sort_by(|&a, &b| {
+    order.stable_sort_by(|&a, &b| {
         centre[a]
             .1
             .total_cmp(&centre[b].1)
@@ -341,7 +342,7 @@ const PACK_SLACK: f64 = 1.4;
 
 fn pack_components(rect: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let mut order: Vec<usize> = (0..rect.len()).collect();
-    order.sort_by(|&a, &b| {
+    order.stable_sort_by(|&a, &b| {
         rect[b]
             .1
             .total_cmp(&rect[a].1)
@@ -517,7 +518,7 @@ fn constructive_connected(
     for group in communities(n, &adjacent) {
         split(group, &coords, cap, &mut groups);
     }
-    groups.sort_by_key(|g| g[0]);
+    groups.stable_sort_by_key(|g| g[0]);
     let mut gid = vec![0usize; n];
     for (gi, group) in groups.iter().enumerate() {
         for &i in group {
@@ -556,7 +557,7 @@ fn constructive_connected(
         // Members nearest the middle of the group's picture choose first, so that the rim takes what is left.
         let mut order: Vec<usize> = (0..m).collect();
         let off = |k: usize| (fx[k] - 0.5).abs() + (fy[k] - 0.5).abs();
-        order.sort_by(|&a, &b| off(a).total_cmp(&off(b)).then(a.cmp(&b)));
+        order.stable_sort_by(|&a, &b| off(a).total_cmp(&off(b)).then(a.cmp(&b)));
         for k in order {
             let (tx, ty) = (fx[k] * cols as f64, fy[k] * rows as f64);
             let mut best: Option<(f64, usize)> = None;

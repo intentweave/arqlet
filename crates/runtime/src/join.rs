@@ -16,6 +16,7 @@
 use crate::lookup::Lookups;
 use arqlet_model::lookup::Field;
 use arqlet_model::Snapshot;
+use arqlet_model::StableSort;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -204,7 +205,7 @@ pub(crate) fn join(
         .iter()
         .filter(|n| kinds.as_ref().map_or(true, |k| k.contains(n.kind.as_str())))
         .collect();
-    nodes.sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
+    nodes.stable_sort_by(|a, b| a.id.as_bytes().cmp(b.id.as_bytes()));
 
     // A column the session tracks and did not load (`columns`, ADR 0058 D2) is refused by name: not read as "no references".
     if let (Key::Payload(k), true) = (&key, content.loaded.is_some()) {
@@ -268,7 +269,7 @@ pub(crate) fn join(
                         .into_iter()
                         .map(|m| (m.source, m.ordinal, m.by))
                         .collect();
-                    matches.sort_by(|a, b| {
+                    matches.stable_sort_by(|a, b| {
                         sources
                             .source(a.0)
                             .0

@@ -8,6 +8,7 @@
 //! every disc of the drawing: a label may lie over a third node, as the line may. Labels of edges that are not drawn (not in the
 //! graph, unresolved, or folded into a collapsed container) are not placed and not listed.
 use arqlet_model::math::PortableMath;
+use arqlet_model::StableSort;
 use arqlet_model::{LabelSpec, PlacedLabel, Rect};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -91,7 +92,7 @@ pub(super) fn place(
             None => omitted.push(edge.id.to_string()),
         }
     }
-    omitted.sort();
+    omitted.stable_sort();
     omitted.dedup();
     (placed, omitted)
 }

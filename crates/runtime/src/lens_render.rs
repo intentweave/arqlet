@@ -44,6 +44,7 @@ use arqlet_layout::communities::{
     parse_reference, reference_id, with_group_references, GroupStep, REFERENCE_KIND,
     REFERENCE_PREFIX,
 };
+use arqlet_model::StableSort;
 use arqlet_model::{
     Edge, Graph, MembershipDimension, MembershipGroup, Memberships, Node, Snapshot,
 };
@@ -1031,7 +1032,7 @@ fn group_bus_graph(
                 "The lens's group {id} has the id of a bus of the graph: a group drawn as a bus line and a bus must differ"
             ));
         }
-        list.sort_by(|a, b| a.edge.cmp(&b.edge));
+        list.stable_sort_by(|a, b| a.edge.cmp(&b.edge));
         graph.buses.push(arqlet_model::Bus {
             id: id.to_string(),
             edges: Vec::new(),
@@ -1619,7 +1620,7 @@ fn plan(snapshot: &Snapshot, how: &Collapse) -> Result<Vec<String>, String> {
     chosen.retain(|id| seen.insert(*id));
     // Only what is not in the state asked for; collapsing the deepest first, expanding the outermost first.
     chosen.retain(|id| shut(id) != collapse);
-    chosen.sort_by_key(|id| {
+    chosen.stable_sort_by_key(|id| {
         let l = level(id);
         (if collapse { usize::MAX - l } else { l }, id.to_string())
     });
@@ -2142,7 +2143,7 @@ fn references_of(snapshot: &Snapshot) -> Vec<Value> {
             Some((n.id.clone(), json!({"id": n.id, "of": of, "group": group})))
         })
         .collect();
-    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.stable_sort_by(|a, b| a.0.cmp(&b.0));
     out.into_iter().map(|(_, v)| v).collect()
 }
 
@@ -2261,7 +2262,7 @@ pub(crate) fn view_answer(
             Some((id.to_string(), json!({"id": id, "of": of, "group": group})))
         })
         .collect();
-    references.sort_by(|a, b| a.0.cmp(&b.0));
+    references.stable_sort_by(|a, b| a.0.cmp(&b.0));
     let form = if view.group_buses {
         "bus"
     } else {

@@ -17,6 +17,7 @@
 //! nodes on them, from the blocks (`payload: {nodes: {id: P}}`, demanded with `payload: true`) or, with a resident `graph`, from the
 //! request's `payload: {nodes: {id: P}}`.
 use super::*;
+use arqlet_model::StableSort;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -142,7 +143,7 @@ fn parse_tree(overlay: &Value) -> Result<Tree, Value> {
         }
     }
     let mut by_depth: Vec<usize> = (0..n).collect();
-    by_depth.sort_by_key(|i| depth[*i]);
+    by_depth.stable_sort_by_key(|i| depth[*i]);
     let mut below = vec![0usize; n];
     for i in by_depth.iter().rev() {
         if let Some(u) = parent[*i] {
@@ -150,7 +151,7 @@ fn parse_tree(overlay: &Value) -> Result<Tree, Value> {
         }
     }
     for list in &mut children {
-        list.sort_by(|a, b| raw.nodes[*a].id.cmp(&raw.nodes[*b].id));
+        list.stable_sort_by(|a, b| raw.nodes[*a].id.cmp(&raw.nodes[*b].id));
     }
     for l in raw.links.iter().flatten() {
         for end in [&l.source, &l.target] {
@@ -483,7 +484,7 @@ pub(super) fn run(v: &Value) -> Result<Value, Value> {
         }
     }
     let mut by_id = wanted.clone();
-    by_id.sort_by(|a, b| tree.nodes[*a].id.cmp(&tree.nodes[*b].id));
+    by_id.stable_sort_by(|a, b| tree.nodes[*a].id.cmp(&tree.nodes[*b].id));
     let nodes: Vec<Value> = by_id
         .iter()
         .map(|i| {

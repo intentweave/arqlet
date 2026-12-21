@@ -6,6 +6,7 @@
 //! the snapshot keeps the given graph.
 use arqlet_model::math::PortableMath;
 use arqlet_model::outline::Outline;
+use arqlet_model::StableSort;
 use arqlet_model::{Graph, Mode, Point, PortSide, Rect, ResolvedPort, RoutingStyle, Snapshot};
 use arqlet_scene::geom;
 use std::collections::{BTreeMap, BTreeSet};
@@ -514,7 +515,7 @@ pub(crate) fn with_ports(
         };
         // The places: the nodes' places in their order, pushed apart forwards and then backwards within the side.
         let mut places: Vec<f64> = list.iter().map(|e| e.along).collect();
-        places.sort_by(f64::total_cmp);
+        places.stable_sort_by(f64::total_cmp);
         let (lo, hi) = (start + PORT_GAP, start + length - PORT_GAP);
         let mut at: Vec<f64> = places.iter().map(|d| d.clamp(lo, hi.max(lo))).collect();
         for i in 1..at.len() {
@@ -530,7 +531,7 @@ pub(crate) fn with_ports(
         // parent's elements follows these ports (`hierarchical_sweep` sees the region at them), so the routes outside do
         // not cross for them either where the parent's order allows.
         let mut order: Vec<usize> = (0..list.len()).collect();
-        order.sort_by(|&a, &b| {
+        order.stable_sort_by(|&a, &b| {
             list[a]
                 .along
                 .total_cmp(&list[b].along)
@@ -875,7 +876,7 @@ fn chain_leg(
             candidates.push(t);
             t += 2.;
         }
-        candidates.sort_by(|a, b| {
+        candidates.stable_sort_by(|a, b| {
             (a - goal)
                 .abs()
                 .total_cmp(&(b - goal).abs())

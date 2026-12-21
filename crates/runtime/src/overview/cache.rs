@@ -11,6 +11,7 @@
 //! `release` drop it. It is bounded by a number of entries and by bytes (least recently used goes first) and its estimate is
 //! part of the session's memory. It never serves a refused request: the layout-version check runs before it is asked.
 use arqlet_model::Overview;
+use arqlet_model::StableSort;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -248,7 +249,7 @@ impl<P: Clone> Cache<P> {
     /// The kept results, least recently used first (what a snapshot may carry): key, overview, what a cut answer keeps beside it.
     pub(super) fn entries(&self) -> Vec<(Key, Arc<Overview>, Arc<P>)> {
         let mut all: Vec<&Entry<P>> = self.entries.iter().collect();
-        all.sort_by_key(|e| e.used);
+        all.stable_sort_by_key(|e| e.used);
         all.into_iter()
             .map(|e| (e.key, e.overview.clone(), e.places.clone()))
             .collect()

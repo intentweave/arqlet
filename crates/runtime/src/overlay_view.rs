@@ -11,6 +11,7 @@
 //! - `closeGaps` closes the room of the hidden nodes it names and moves only the boxes behind them (`gaps`).
 //!
 //! Both answer with the snapshot; `overlay` on it lists what was added or closed and how many boxes kept their place.
+use arqlet_model::StableSort;
 use arqlet_model::{Graph, Hidden, OverlayReport, OverlayState, Rect, Snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -735,7 +736,7 @@ pub fn close_gaps(
     next.geometry_issues.clear();
     next.structure = None;
     next.options.hidden.closed.extend(top.iter().cloned());
-    next.options.hidden.closed.sort();
+    next.options.hidden.closed.stable_sort();
     next.options.hidden.closed.dedup();
     next.layout_version = snapshot
         .layout_version

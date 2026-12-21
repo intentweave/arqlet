@@ -3,6 +3,7 @@
 //! `{ok: false, error, demand: {columns: [{on, key, kinds | ids}], rows: {nodes, edges}, round}, demandSize}`, or, when it
 //! asks for more cells than the request allows (`maxDemand`, default 100 000), `{ok: false, error, demandSize, maxDemand}`.
 //! The request's `round` comes back incremented.
+use arqlet_model::StableSort;
 use serde_json::{json, Value};
 
 /// The most cells a demand may ask for unless the request says `maxDemand`.
@@ -46,8 +47,8 @@ pub fn answer(
             "maxDemand": max,
         }));
     }
-    nodes.sort();
-    edges.sort();
+    nodes.stable_sort();
+    edges.stable_sort();
     Ok(json!({
         "ok": false,
         "error": format!("{op} demand: properties not loaded yet"),
