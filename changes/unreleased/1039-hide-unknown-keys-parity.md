@@ -1,0 +1,1 @@
+- A request of `filter` with a key of `hide` that the filter does not know (for example `where`) is refused, naming the key and the accepted ones, as since 0.17.0 (#710); hosts that sent such keys must drop them. A parity request now checks the refusal of `hide` and of `options.hidden` natively and in WASM (#1039).
