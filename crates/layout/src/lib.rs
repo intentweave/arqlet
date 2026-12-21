@@ -49,6 +49,7 @@ mod placement_structure;
 mod region_ports;
 mod repair;
 mod spatial;
+mod track_uncross;
 mod tree;
 mod vpsc;
 use arqlet_routing::channel::Selection;
@@ -6901,6 +6902,9 @@ fn compute_once(
             return Err(Abort::Stopped);
         }
         let mut snapshot = completed.snapshot;
+        if options.uncross_tracks {
+            track_uncross::uncross_tracks(&mut snapshot);
+        }
         if options.fixed_blocks && options.stable_order && (all_placed || fixed_dirty.is_some()) {
             snapshot.placement_boxes = input.boxes.clone();
             snapshot.placement_plans = run
