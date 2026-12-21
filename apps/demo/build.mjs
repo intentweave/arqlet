@@ -18,7 +18,9 @@ rmSync(out, {recursive: true, force: true});
 mkdirSync(join(out, 'data'), {recursive: true});
 
 // The page's own files.
-for (const file of ['index.html', 'notices.html', 'demo.js', 'demo.css', 'theme.js', 'tour.js', 'tour.json', 'datasets.json', 'figures.json']) cpSync(join(demo, file), join(out, file));
+for (const file of ['index.html', 'notices.html', 'demo.js', 'demo.css', 'theme.js', 'tour.js', 'tour.json', 'datasets.json', 'figures.json',
+  // the try-it page (#986)
+  'tryit.html', 'tryit.js', 'tryit.css', 'flowchart.js', 'live.js', 'share.js', 'examples.js']) cpSync(join(demo, file), join(out, file));
 
 // Datasets: each is made by its generator (deterministic) and must match the recorded SHA-256 and counts.
 const scratch = join(root, 'target', `tmp-demo-build-${process.pid}`);
