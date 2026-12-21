@@ -428,7 +428,7 @@ lens sections use them once they land; the others keep their fallbacks.
 8. **Hero.** Recommend a build-time metro drawing from the new extract (section 0) rather than dropping it: it is the page's one picture
    before any request runs.
 
-### 9.8 Visual language and transitions (proposed)
+### 9.8 Visual language and transitions (accepted 2026-12-21)
 
 Issue #1058; owner direction of 2026-12-21; not accepted. It changes how 9.2 is drawn, not what it fires. The direction: a
 large-format product page on which **one object persists and transforms through the whole scroll**: large surfaces, very large type,
@@ -604,6 +604,11 @@ help (keeping places across strategies, #749) is not required.
 | Section `strategies` and its `tour.json` beats; hand-over beats at the end of `drill-down` | page | M | scene transition, dataset, style sheets | `smoke.mjs`: the three answers' ids are equal; `browser-walk.mjs`: the sections' stage scene at b2 equals the third answer; no engine request during the glide |
 | Posters (9.5) for the new look: build-time SVG of beat 0 in each tone | page | S | style sheets | the poster of `top` exists with no script; link and size checks |
 | (Later) resampled polylines in motion; places kept across strategies (#749) | viewer, engine | M, L | scene transition | not needed for version 2; no acceptance until chosen |
+
+**Decided (owner, 2026-12-21):** all eight recommendations below are accepted. One change to the palette: the page need not be
+black and white. The theme sheets are token sets, so besides the monochrome pair the page may use a colour gradient of its own
+(for the surfaces, the highlight or the sections' tones); it must not imitate a well-known brand's gradient. The palette is chosen
+on the built page with the owner; the tests check contrast whatever the palette.
 
 **8. Open questions for the owner, each with a recommendation.**
 
