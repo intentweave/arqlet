@@ -303,6 +303,8 @@ struct Framed {
     checkpoint: Option<arqlet_model::binary::Checkpoint>,
     /// The lookup index an `openIndex` with `bytes: true` reads (#838), already decoded.
     index: Option<arqlet_model::lookup::LookupIndex>,
+    /// Provisional (#600, ADR 0046 stage 3): the rows of the diff pages a `rowsToChange` with `bytes: true` reads, as JSON rows.
+    rows: Option<Vec<Value>>,
     out: Option<Vec<u8>>,
     /// Set while `export_stream` runs: an `export` with `format: "binary"` makes a writer (`writer`) instead of the file (`out`).
     stream: bool,
@@ -1444,9 +1446,46 @@ impl EngineSession {
         let resumes = head["op"] == "build" && head["action"] == "resume" && head["bytes"] == true;
         // Provisional (#838): the index file (or the record) of an `openIndex`.
         let opens = head["op"] == "openIndex" && head["bytes"] == true;
-        if !bytes.is_empty() && !loads && !imports && !appends && !opens && !resumes {
+        // Provisional (#600, ADR 0046 stage 3): the diff pages of a `rowsToChange`.
+        let pages = head["op"] == "rowsToChange" && head["bytes"] == true;
+        if !bytes.is_empty() && !loads && !imports && !appends && !opens && !resumes && !pages {
             return Err(json!({"ok": false, "error": "unexpectedBytes",
-                "reason": "only {\"op\": \"load\", \"bytes\": true}, {\"op\": \"import\", \"bytes\": true}, {\"op\": \"openIndex\", \"bytes\": true}, {\"op\": \"build\", \"action\": \"append\", \"bytes\": true} and {\"op\": \"build\", \"action\": \"resume\", \"bytes\": true} take a buffer"}));
+                "reason": "only {\"op\": \"load\", \"bytes\": true}, {\"op\": \"import\", \"bytes\": true}, {\"op\": \"openIndex\", \"bytes\": true}, {\"op\": \"rowsToChange\", \"bytes\": true}, {\"op\": \"build\", \"action\": \"append\", \"bytes\": true} and {\"op\": \"build\", \"action\": \"resume\", \"bytes\": true} take a buffer"}));
+        }
+        if pages {
+            if bytes.is_empty() {
+                return Err(json!({"ok": false, "error": "badBinary",
+                    "reason": "rowsToChange with bytes: true needs the page files (kind 5 of a diffRows)"}));
+            }
+            let limits = Self::decode_limits(head)?;
+            // The pages are read and checked first, and the rows of all of them together are limited before any is made JSON.
+            let mut pages = Vec::new();
+            let mut total = 0u64;
+            for file in
+                arqlet_model::binary::split_pages(bytes).map_err(|e| crate::binary::refusal(&e))?
+            {
+                let page = arqlet_model::binary::decode_page(file, &limits)
+                    .map_err(|e| crate::binary::refusal(&e))?;
+                if !page.diff {
+                    return Err(json!({"ok": false, "error": "badBinary",
+                        "reason": "rowsToChange takes the pages of a diffRows (with ops), not of an exportRows"}));
+                }
+                // The key, when there is one, does not cover the bodies' hashes; they are checked here, keyed or not.
+                page.check_hashes()
+                    .map_err(|e| crate::binary::refusal(&e))?;
+                total += page.rows.len() as u64;
+                if total > arqlet_model::binary::PAGE_MAX_ROWS {
+                    return Err(json!({"ok": false, "error": "tooLarge",
+                        "reason": format!("the pages hold more than {} rows together", arqlet_model::binary::PAGE_MAX_ROWS)}));
+                }
+                pages.push(page);
+            }
+            self.framed.rows = Some(
+                pages
+                    .iter()
+                    .flat_map(|p| p.rows.iter().map(arqlet_model::binary::PageRow::to_json))
+                    .collect(),
+            );
         }
         if resumes {
             if bytes.is_empty() {
@@ -1556,6 +1595,7 @@ impl EngineSession {
         self.framed.streamed_load = None;
         self.framed.checkpoint = None;
         self.framed.index = None;
+        self.framed.rows = None;
         Ok((answer, self.framed.out.take()))
     }
 
@@ -1946,7 +1986,7 @@ impl EngineSession {
             "details" => crate::details::details_shared(snapshot, &v, &self.content, cache)?,
             "find" => crate::find::find_shared(snapshot, &v, &self.content, cache)?,
             // Provisional (#767): the rows and the content read the snapshot and the content only, which a revision holds.
-            op @ ("exportRows" | "diffRows") => self.rows_answer(op, &v),
+            op @ ("exportRows" | "diffRows") => self.rows_answer(op, &v, None),
             "content" => Ok(self.content_answer(false)),
             _ => crate::query::query_shared(snapshot, Some(&self.content), cache, &v)?,
         };
@@ -1974,6 +2014,14 @@ impl EngineSession {
     /// Anything else with a layout pending makes the layout first, which only the exclusive way may do.
     fn shared_allowed(&self, input: &str) -> bool {
         if self.build.is_some() || !Self::is_shared_read(input) {
+            return false;
+        }
+        // Provisional (#600): a page as a file is a framed answer, which the exclusive way gives.
+        if crate::protocol::peek_field(input, "format")
+            .as_ref()
+            .and_then(Value::as_str)
+            == Some("binary")
+        {
             return false;
         }
         let rows_or_content = matches!(
@@ -4563,18 +4611,61 @@ impl EngineSession {
 
     /// Provisional (#767): `exportRows` and `diffRows`, from `&self`: the one body of the exclusive way (`answer`) and of the shared
     /// one (`run_shared`), so that both give the same bytes.
-    fn rows_answer(&self, op: &str, v: &Value) -> Result<Value, String> {
+    fn rows_answer(
+        &self,
+        op: &str,
+        v: &Value,
+        bin: Option<&mut crate::rows::PageOut>,
+    ) -> Result<Value, String> {
         if op == "diffRows" && crate::holds::names_hold(v) {
-            return self.diff_rows_held(v);
+            return self.diff_rows_held(v, bin);
         }
         let ctx = self.rows_ctx(v, true)?;
         if op == "exportRows" {
-            crate::rows::export_rows(ctx, v)
+            crate::rows::export_rows(ctx, v, bin)
         } else if op == "rowsToChange" {
             crate::rows::rows_to_change(ctx, v)
         } else {
-            crate::rows::diff_rows(ctx, v, None)
+            crate::rows::diff_rows(ctx, v, None, bin)
         }
+    }
+
+    /// Provisional (#600, ADR 0046 stage 3): `rowsToChange` with the rows of the diff pages beside the request (`bytes: true`).
+    fn rows_to_change_framed(&mut self, v: &Value) -> Result<Value, String> {
+        if v["bytes"] != true {
+            return self.rows_answer("rowsToChange", v, None);
+        }
+        if v.get("rows").is_some() {
+            return Err("rowsToChange takes `rows` or `bytes: true`, not both".into());
+        }
+        let rows = self.framed.rows.take().ok_or(
+            "rowsToChange with bytes: true needs the page files beside the request (a framed call)",
+        )?;
+        let mut v = v.clone();
+        v["rows"] = Value::Array(rows);
+        self.rows_answer("rowsToChange", &v, None)
+    }
+
+    /// Provisional (#600, ADR 0046 stage 3): `exportRows` and `diffRows` as the exclusive way runs them: with `format: "binary"` (a
+    /// framed call) the page is the file beside the answer, `contentKey: true` adds the content key; otherwise the JSON answer.
+    fn rows_framed(&mut self, op: &str, v: &Value) -> Result<Value, String> {
+        if v["format"].as_str() != Some("binary") {
+            return self.rows_answer(op, v, None);
+        }
+        if !self.framed.active {
+            return Err(format!(
+                "{op} with format binary answers bytes: make a framed call (run_framed, lw_session_run_framed, sessionRunFramed)"
+            ));
+        }
+        let mut out = crate::rows::PageOut {
+            key: v["contentKey"].as_bool() == Some(true),
+            bytes: Vec::new(),
+        };
+        let answer = self.rows_answer(op, v, Some(&mut out))?;
+        if !out.bytes.is_empty() {
+            self.framed.out = Some(out.bytes);
+        }
+        Ok(answer)
     }
 
     /// The session as the rows are read from it; `expected` says whether the request's `expected...` fields are checked (not for the
@@ -4611,7 +4702,11 @@ impl EngineSession {
     /// Provisional (ADR 0057, D4): `diffRows` with `base: {hold}` and/or `head: {hold}` (`hold` at the top says the head too): the held
     /// revision's rows stand where a list of hashes would. A key that is gone is refused with `gone`, never answered from another
     /// revision.
-    fn diff_rows_held(&self, v: &Value) -> Result<Value, String> {
+    fn diff_rows_held(
+        &self,
+        v: &Value,
+        bin: Option<&mut crate::rows::PageOut>,
+    ) -> Result<Value, String> {
         let name = |x: &Value| x.get("hold").and_then(Value::as_str).map(str::to_owned);
         let held = |n: Option<String>| match n {
             None => Ok(None),
@@ -4649,7 +4744,7 @@ impl EngineSession {
             (Some(b), None) => Some(b.rows_ctx(v, false)?),
             (None, _) => None,
         };
-        crate::rows::diff_rows(ctx, v, base)
+        crate::rows::diff_rows(ctx, v, base, bin)
     }
 
     /// Provisional (ADR 0057, D1): the held revision a read names with `hold` at the top (for the reads `run_shared` answers, but not
@@ -5049,9 +5144,9 @@ impl EngineSession {
             Some("layoutMode") => self.layout_mode(v),
             // Provisional (#592, ADR 0045 I2): the rows of the source graph with content hashes, paged; and the rows that differ
             // from the base the host holds.
-            Some(op @ ("exportRows" | "diffRows")) => self.rows_answer(op, v),
+            Some(op @ ("exportRows" | "diffRows")) => self.rows_framed(op, v),
             // Provisional (#588, ADR 0045 S2): the rows of `diffRows` as the body of a `change` for this session.
-            Some("rowsToChange") => self.rows_answer("rowsToChange", v),
+            Some("rowsToChange") => self.rows_to_change_framed(v),
             // Provisional (#838, ADR 0045 I10): the lookup index, see `crate::lookup`.
             Some("lookup") => self.lookups.lookup(v, self.lookup_stamp()),
             // Provisional (#845, ADR 0058, first slice): the references of this session's nodes resolved against the other indexes.

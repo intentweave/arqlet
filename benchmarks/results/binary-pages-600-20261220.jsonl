@@ -1,0 +1,1 @@
+{"nodes":200000,"edges":400000,"rows":600000,"limit":10000,"rounds":3,"json":{"bytes":93227987,"minS":2.487601875,"medianS":3.085747166},"binary":{"bytes":56817216,"minS":1.004036084,"medianS":1.452804042},"binaryRead":{"minS":0.65502425,"medianS":0.898831084},"loadAverage1min":"37 to 90"}
