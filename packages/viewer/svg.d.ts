@@ -8,7 +8,7 @@ export type PropertyScene = Omit<Scene, 'nodes'> & {nodes: Array<SceneNode & {pr
 export interface RenderSvgOptions {
   /** Provisional: the appearance (style.js): a sheet or a resolved style; default the dark theme's colours. */
   style?: import('./style.js').StyleSheet | import('./style.js').ResolvedStyle;
-  /** Provisional (#1065): ids at full strength; every other node, container and route (one whose ends are not both listed) is drawn at the sheet's `dimOpacity` (default 0.25). An empty list dims everything. The sheet's `page.highlight` (a gradient where it has one) is the stroke of the listed nodes and of routes between two of them. */
+  /** Provisional (#1065): ids at full strength; every other node, container and route (one whose ends are not both listed) is drawn at the sheet's `dimOpacity` (default 0.25). An empty list dims everything. The sheet's `page.highlight` (a gradient where it has one) is the stroke of the listed nodes and of routes between two of them; with a multicolour sheet (#1071) the group colour and the edge colour, the sheet's widths and glow (a `filter` in `defs`, id `<idPrefix>-glow`). */
   highlight?: Iterable<string>;
   /** Provisional (#1065): a text whose drawn size (font size times `scale`) is below `minSize` is left out (leaf names, rows, glyph names, edge labels); a container's title below `containerMinSize` (default 0.6 times `minSize`). Names stay in the accessible name. */
   labels?: {minSize: number; containerMinSize?: number};
