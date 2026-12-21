@@ -82,7 +82,8 @@ fn two_peers_above_a_container_do_not_cross_at_its_switch() {
 }
 
 /// network-vlan shrunk to one subnet, with the firewalls a rank above the cores: the placement still orders the dummies of the
-/// longer edges after the order of the side nodes was fixed, so one crossing may remain; fewer than the default, no more bends.
+/// longer edges after the order of the side nodes was fixed; the second pass (#1022) orders the side nodes by the final order
+/// of the peers, so none remains. No more bends than the default.
 #[test]
 fn the_network_vlan_shrink_has_fewer_crossings_at_the_switch() {
     let mut graph = fan_in(&["core-a", "core-b", "fw-a", "fw-b"], "tb", "lr", &[]);
@@ -95,7 +96,7 @@ fn the_network_vlan_shrink_has_fewer_crossings_at_the_switch() {
     let (shared_off, _, bends_off, _, _) = quality(&graph, json!({}));
     let (shared, _, bends, hits, issues) = quality(&graph, on());
     assert!(shared < shared_off, "{shared} against {shared_off}");
-    assert!(shared <= 1);
+    assert_eq!(shared, 0);
     assert!(bends <= bends_off);
     assert_eq!((hits, issues), (0, 0));
 }
