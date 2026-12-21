@@ -1547,6 +1547,13 @@ pub fn validate_resolved(graph: &Graph) -> Result<Resolved, String> {
     validate_with(graph, true).map(|r| r.expect("collected"))
 }
 
+/// The refusal of a node whose parent is a triangle or a polygon (shared with the check of a graph file read in place).
+pub(crate) fn triangle_parent_error(id: &str, parent: &str) -> String {
+    format!(
+        "Node {id}: its parent {parent} has shape triangle or polygon, which cannot hold children; use rect, square or circle for a container"
+    )
+}
+
 fn validate_with(graph: &Graph, collect: bool) -> Result<Option<Resolved>, String> {
     // Provisional (#262): ids are interned for this pass (`ids::IdIndex`, hashing instead of an ordered map of long, similar
     // strings), and the walks and checks run on positions. The same errors in the same order as with maps.
@@ -1580,10 +1587,9 @@ fn validate_with(graph: &Graph, collect: bool) -> Result<Option<Resolved>, Strin
             .iter()
             .find(|n| n.parent_id.as_deref().is_some_and(|p| shaped.contains(p)))
         {
-            return Err(format!(
-                "Node {}: its parent {} has shape triangle or polygon, which cannot hold children; use rect, square or circle for a container",
-                n.id,
-                n.parent_id.as_deref().unwrap_or_default()
+            return Err(triangle_parent_error(
+                &n.id,
+                n.parent_id.as_deref().unwrap_or_default(),
             ));
         }
     }

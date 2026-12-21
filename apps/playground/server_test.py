@@ -513,6 +513,29 @@ class BackendTest(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertEqual(imported,self.session_import_json(graph))
         self.session({"session":key,"close":True})
+    def test_a_graph_file_is_queried_in_place_at_the_backend(self):
+        # #600 step 5 (provisional): `query` with `bytes: true` over the graph file beside the request (`/api/frame`), read in place,
+        # with and without the id index `LKUP` (`export` with `lookup: true`), answers as the query on the imported graph does.
+        graph=json.loads((ROOT/"../../examples/fixtures/small.json").read_text())
+        key=self.session({"session":"open"})[1]["session"]
+        plain=self.frame("/api/session-frame",{"session":key,"request":{"op":"export","format":"binary","graph":graph}})[2]
+        indexed=self.frame("/api/session-frame",{"session":key,"request":{"op":"export","format":"binary","graph":graph,"lookup":True}})[2]
+        self.session({"session":key,"close":True})
+        self.assertGreater(len(indexed),len(plain))
+        query="MATCH (a)-[r]->(b) RETURN a.id, r.id, b.id ORDER BY r.id"
+        snapshot=self.request_json({"op":"import","graph":graph,"limit":100})["snapshot"]
+        want=self.request_json({"op":"query","snapshot":snapshot,"query":query})
+        if not want.get("ok") and "not built into" in want.get("error",""):
+            self.skipTest("the layout command was built without the feature `query`")
+        self.assertTrue(want["ok"],want)
+        self.assertGreater(want["rowCount"],0)
+        for file in (plain,indexed):
+            status,got,out=self.frame("/api/frame",{"op":"query","bytes":True,"query":query},file)
+            self.assertEqual((status,got,out),(200,want,b""))
+        status,none,_=self.frame("/api/frame",{"op":"query","bytes":True,"query":"MATCH (n {id: 'no such id'}) RETURN n.id"},indexed)
+        self.assertEqual((status,none["ok"],none["rowCount"]),(200,True,0))
+        status,cut,_=self.frame("/api/frame",{"op":"query","bytes":True,"query":query},indexed[:-9])
+        self.assertEqual((status,cut["error"]),(400,"badBinary"))
     def session_import_json(self,graph):
         key=self.session({"session":"open"})[1]["session"]
         answer=self.session({"session":key,"request":{"op":"import","graph":graph,"limit":100}})[1]
