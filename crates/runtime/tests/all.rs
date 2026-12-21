@@ -337,6 +337,8 @@ mod overview_ports;
 mod overview_references;
 #[path = "overview_restart.rs"]
 mod overview_restart;
+#[path = "overview_routes.rs"]
+mod overview_routes;
 #[path = "overview_rows.rs"]
 mod overview_rows;
 #[path = "overview_stats.rs"]

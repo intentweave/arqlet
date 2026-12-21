@@ -5917,6 +5917,44 @@ pub struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub subgraph: Option<OverviewSubgraph>,
+    /// Provisional (#1042, ADR 0034 section 15), for a request with `options.edgeRoutes: "detour"`: a route for each drawn edge
+    /// (and each reference), as polylines that keep clear of the discs and boxes of other nodes. Omitted without the option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub routes: Option<OverviewRoutes>,
+}
+
+/// Provisional (#1042): the routes of an overview (`Overview::routes`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverviewRoutes {
+    /// The routing used: `detour` (the shortest path of straight pieces that keeps `margin` clear of every disc and box that is
+    /// not an end of the edge, nor holds one; a self-loop is a small loop inside its own disc).
+    pub routing: String,
+    /// The clearance kept from the discs, in the units of `x` and `y`.
+    pub margin: f64,
+    /// One route per entry of `edges`, in its order, each running from its source's centre to its target's centre (logical direction).
+    pub edges: RouteSet,
+    /// One route per entry of `references`, from the reference's centre to the centre of the node it refers to. Present with `references`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub references: Option<RouteSet>,
+    /// How many routes still touch a disc or box that is not theirs: an end that lies inside another disc (overlapping siblings)
+    /// cannot be avoided, nor can a detour that did not settle. Counts edge and reference routes; 0 when every route is clear.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub blocked: u32,
+}
+
+/// Provisional (#1042): polylines as columns. Route `k` is the points `starts[k]` to `starts[k + 1]` (exclusive) of `points`,
+/// which holds `x, y` pairs (so `starts` has one more entry than there are routes, and counts points).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RouteSet {
+    #[cfg_attr(feature = "ts", ts(type = "number[]"))]
+    pub starts: Vec<u32>,
+    pub points: Vec<f64>,
 }
 
 /// Provisional (ADR 0050, step 1, #657): the report of a lens's `subgraph` (`Overview::subgraph`).
@@ -7153,6 +7191,17 @@ pub enum OverviewReferenceEdges {
     Attributed,
 }
 
+/// Provisional (#1042): how the edges of an overview are routed.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum OverviewEdgeRoutes {
+    /// No routes: the host draws a line between the centres (the default; omitted).
+    None,
+    /// The answer carries `routes`: the shortest path around the discs and boxes in the way.
+    Detour,
+}
+
 /// Provisional: the layout options of an overview (defaults in brackets).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -7250,6 +7299,11 @@ pub struct OverviewLayoutOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub reference_edges: Option<OverviewReferenceEdges>,
+    /// Provisional (#1042): `"detour"` adds `routes` to the answer (a route per edge and reference around the discs and boxes in the
+    /// way). `"none"` (the default, omitted) leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub edge_routes: Option<OverviewEdgeRoutes>,
 }
 
 /// Provisional: where an overview continues from. Positions of a previous overview, either `x`, `y`, `r` by node index
