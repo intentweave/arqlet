@@ -960,12 +960,15 @@ impl Detached {
         if self.view.as_ref().is_some_and(|v| v.nodes.len() != real) {
             return Err(self);
         }
-        self.ensure_cache();
+        super::phases::time("remove.cache", || self.ensure_cache());
         let edges_old = self.graph.edges.len();
-        let Some(plan) = self.check_removal(patch, threshold) else {
+        let Some(plan) =
+            super::phases::time("remove.check", || self.check_removal(patch, threshold))
+        else {
             return Err(self);
         };
         let (gone, dropped) = plan;
+        super::phases::lap("remove.lap");
         // From here nothing refuses the patch.
         let removed: std::collections::BTreeSet<String> = gone
             .iter()
@@ -1002,6 +1005,7 @@ impl Detached {
                 cache.degree[b] = cache.degree[b].saturating_sub(w);
             }
         }
+        super::phases::lap("remove.counts");
         // The edges: the lists and the lookup of their ids.
         if !dropped.is_empty() {
             retain_not_listed(&mut self.graph.edges, &dropped);
@@ -1009,6 +1013,7 @@ impl Detached {
                 table.renumber_removed(&dropped);
             }
         }
+        super::phases::lap("remove.edges");
         // The ends: the dropped ones out, the others at the places the nodes moved to.
         {
             let first = if gone.is_empty() {
@@ -1029,6 +1034,7 @@ impl Detached {
             }
             self.ends.truncate(w);
         }
+        super::phases::lap("remove.ends");
         // The nodes: the lists and the index.
         if let Some(&first) = gone.first() {
             retain_not_listed(&mut self.graph.nodes, &gone);
@@ -1055,6 +1061,7 @@ impl Detached {
             self.parent.truncate(w);
             self.node_table.renumber_removed(&gone);
         }
+        super::phases::lap("remove.nodes");
         // The projection is of the graph before.
         cache.projection = None;
         // A patch that succeeds makes new allocations for the graph, as the other path does.
@@ -1092,21 +1099,30 @@ impl Detached {
         }
         named.sort_unstable();
         named.dedup();
-        // Below a container: a pass over the nodes, each walking up to a node that goes. A leaf has nothing below it.
+        // Below a container: a pass over the nodes in their order. A node goes when it is named or its container goes; the container
+        // of a node is usually before it, and then it is known (it is in `gone`), else the walk goes up to a node that is before it.
         let gone: Vec<usize> = if named.iter().any(|&i| self.container[i]) {
             let mut gone = Vec::new();
             for i in 0..real {
-                let (mut at, mut steps) = (Some(i), 0usize);
-                while let Some(x) = at {
-                    if named.binary_search(&x).is_ok() {
-                        gone.push(i);
-                        break;
+                let (mut at, mut steps) = (i, 0usize);
+                let goes = loop {
+                    if named.binary_search(&at).is_ok() {
+                        break true;
                     }
-                    steps += 1;
-                    if steps > real {
-                        return None;
+                    match self.parent[at] {
+                        None => break false,
+                        Some(p) if p < i => break gone.binary_search(&p).is_ok(),
+                        Some(p) => {
+                            steps += 1;
+                            if steps > real {
+                                return None;
+                            }
+                            at = p;
+                        }
                     }
-                    at = self.parent[x];
+                };
+                if goes {
+                    gone.push(i);
                 }
             }
             gone

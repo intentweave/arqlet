@@ -867,12 +867,9 @@ mod tests {
 
     #[test]
     fn a_table_renumbered_in_place_equals_a_new_one() {
-        let ids = sample(3_000);
-        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
         // Distinct ids (a table keeps the first of a repeat): the list as it was, with a tail of ids added after the table.
         let all: Vec<String> = (0..3_000).map(|i| format!("id{i}")).collect();
         let all: Vec<&str> = all.iter().map(String::as_str).collect();
-        let _ = refs;
         for with_tail in [false, true] {
             let (base, _) = Table::first(2_000, |p| all[p]);
             let old = if with_tail {

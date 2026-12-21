@@ -306,7 +306,9 @@ fn removals(s: &mut EngineSession, reps: usize, shape: &Shape) {
     let mut each = |name: &str, s: &mut EngineSession, make: &dyn Fn(usize) -> Value| {
         let (mut bytes, mut calls, mut instr, mut micros) = (vec![], vec![], vec![], vec![]);
         layouts.clear();
+        let mut phases: std::collections::BTreeMap<&'static str, f64> = Default::default();
         for r in 0..reps {
+            let _ = arqlet_runtime::patch::phases::take();
             let request = make(r);
             let (b0, c0, i0, t0) = (
                 BYTES.load(Relaxed),
@@ -316,6 +318,9 @@ fn removals(s: &mut EngineSession, reps: usize, shape: &Shape) {
             );
             run(s, &request);
             micros.push(t0.elapsed().as_micros() as u64);
+            for (name, ms) in arqlet_runtime::patch::phases::take() {
+                *phases.entry(name).or_default() += ms / reps as f64;
+            }
             instr.push(instructions().zip(i0).map(|(a, b)| a - b).unwrap_or(0));
             bytes.push(BYTES.load(Relaxed) - b0);
             calls.push(CALLS.load(Relaxed) - c0);
@@ -340,7 +345,8 @@ fn removals(s: &mut EngineSession, reps: usize, shape: &Shape) {
                 "layoutAllocBytesP50": p50(layouts.iter().map(|x| x.0).collect()),
                 "layoutAllocCallsP50": p50(layouts.iter().map(|x| x.1).collect()),
                 "layoutMinstrP50": p50(layouts.iter().map(|x| x.2).collect()) / 1_000_000,
-                "layoutMsP50": p50(layouts.iter().map(|x| x.3).collect()) as f64 / 1000., "load": load()})
+                "layoutMsP50": p50(layouts.iter().map(|x| x.3).collect()) as f64 / 1000., "load": load(),
+                "phasesMeanMs": phases.iter().map(|(k, v)| (k.to_string(), (v * 1000.).round() / 1000.)).collect::<std::collections::BTreeMap<_, _>>()})
         );
     };
     let ids = |list: &[usize], from: usize, count: usize| -> Vec<Value> {
