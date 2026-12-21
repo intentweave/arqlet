@@ -107,6 +107,35 @@ fn hash_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// Provisional (#600, ADR 0046 stage 3): the 16 bytes of a hash written as 32 lower-case hex digits.
+pub fn hash_to_hex(hash: &[u8; 16]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(32);
+    for b in hash {
+        out.push(DIGITS[(b >> 4) as usize] as char);
+        out.push(DIGITS[(b & 15) as usize] as char);
+    }
+    out
+}
+
+/// Provisional (#600): the inverse of `hash_to_hex`; `None` unless the text is 32 lower-case hex digits.
+pub fn hex_to_hash(text: &str) -> Option<[u8; 16]> {
+    let b = text.as_bytes();
+    if b.len() != 32 {
+        return None;
+    }
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; 16];
+    for i in 0..16 {
+        out[i] = digit(b[2 * i])? << 4 | digit(b[2 * i + 1])?;
+    }
+    Some(out)
+}
+
 fn put_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&(s.len() as u64).to_le_bytes());
     out.extend_from_slice(s.as_bytes());

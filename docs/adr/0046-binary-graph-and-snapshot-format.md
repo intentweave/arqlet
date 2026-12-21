@@ -1017,3 +1017,56 @@ lenses on the source (a request's own `lenses` go over them, by name), answers `
 `source.lensPlaces({lens?})` (`{op: "lensPlaces"}` to the source) gives `start` back. Nothing is laid out by any of these.
 The writer takes the `LENS` text and the places as typed columns (`LensSections`, `OverviewPlaces`) and the reader gives them back
 (`Decoded.lenses`, `Decoded.overviews`), so they plug in to a streamed writer and reader as sections of their own.
+
+## Decided for stage 3 (2026-12-20, owner decision; built, provisional)
+
+The paged and delta ingest frame (#600, with #588 and #592). Decided by the owner on 2026-12-20:
+
+- **Content key:** SHA-256 truncated to 128 bits (ADR 0045 I2; open question 5 is closed). The function is the one of the row hashes
+  (`arqlet_model::rowhash::sha256`, hand-written, no dependency; the FIPS 180-4 vectors are its tests). The key is written on request
+  (header flag bit 0 and the 16 bytes of the trailer) and checked on read when present.
+- **Cursor:** opaque, binds the revision and the last key (the cursor of `exportRows` and `diffRows`, unchanged: it holds the state of
+  the session, the last row's key and its hash). A cursor of another revision is refused as stale (`Stale cursor`), never resumed.
+- **Page frame:** a file of its own kind that holds the rows of a page or of a delta in the columns of the graph file, with the cursor
+  and the `HASH` section.
+
+What is built, and where it differs from the sketch above:
+
+- **The kind number is 5, not 3.** Kind 3 was taken by the index file (`KIND_INDEX`, #838) and 4 by the checkpoint (#838) before this
+  stage was built; the manifest of the set stage names 4 as well (section 8, to be renumbered when it is built). The page is
+  `KIND_PAGE = 5`. A reader of another kind that meets a page says "a row page" in its refusal.
+- **Sections:** `META` (64 bytes: `hashVersion` 1, flags (bit 0 diff, bit 1 next cursor), `revision`, `contentRevision`, the cursor as
+  a string index), `STRS` (the page's own table), `ROWS` (`rank u8`, `op u8`, `id u32`; rank 0 node, 1 edge, 2 membership, 4
+  unresolved edge, the ranks of the paged export; op 0 for a row of an export, 1 add, 2 change, 3 remove for a diff), `HASH` (two
+  columns of 16 bytes per row: the row's hash and the hash it changed from, zero unless the op is a change), `NODE` and `EDGE` (the
+  columns of a graph file, for the rows that carry a body, in row order), `OPEN` (the columns of `EDGE`, for unresolved edges, left out
+  when there is none) and `PROP` (one JSON array, per row null or its properties, left out when no row has properties). A membership
+  row has no body (its id, the dimension, group and node joined with NUL, is the row); a removed row has none. Unknown sections that are
+  not required are skipped. `NODX` (required, written only when a node needs it) carries what the node columns cannot: per node body
+  with a non-default `apex`, `points` or the shape `polygon`, one entry (`i` the index among the node bodies, `shape`, `apex`,
+  `points` as the bits of the `f64`, so they read back exactly), sorted by `i`; the node's column says `rect` for a polygon. The
+  graph file (kind 1) still refuses such nodes; the page does not, so binary rows equal JSON rows for them, and the geometry is in the
+  row hash as in JSON. A part of a membership that holds NUL makes four parts or more: the runtime refuses such rows by name on both
+  paths, and the codec refuses a row id that is not three parts.
+- **The content key** is the first 128 bits of SHA-256 over, per row, rank, op, the id (a `u64` length and the bytes), the hash and
+  the from-hash, after `hashVersion` and the diff flag. It is over the rows, not over the file's bytes and not over the cursor or the
+  revisions, so the same rows give the same key in any paging. A reader that finds the key flag recomputes the key and, for every row
+  with a body, the row's hash from the body (`node_hash`, `edge_hash`, ...); a page whose rows were changed and whose key was made
+  again is still refused by the hash of the row. Without the flag a page is read as it is by `decode_page` (the hash is the store's to
+  check); `rowsToChange` with `bytes: true` always recomputes the hash of every body, keyed or not (`Page::check_hashes`), and refuses
+  a mismatch as `badBinary`. The key covers rank, op, id, hash and from-hash; it does not cover the revision, `contentRevision` or the
+  cursor, which are the page's own header.
+- **Limits:** at most `PAGE_MAX_ROWS` (1,048,576) rows claimed by `ROWS`, refused as `tooLarge` from the section table before a column
+  is read; every other count is checked against the bytes of its section (`badBinary`); the request's `maxFileBytes` applies to each
+  file (`tooLarge`). `rowsToChange` with `bytes: true` also limits the rows of all pages of the buffer together to `PAGE_MAX_ROWS`
+  (`tooLarge`), before any row is made JSON.
+- **Interface.** `exportRows` and `diffRows` with `format: "binary"` in a framed call (`run_framed`, `lw_run_framed`,
+  `layout-command --framed`, `/api/session-frame`) answer the same fields as JSON without `rows`, with `bytes: true`, `rowCount`,
+  `contentKey` and `next`, and the page file beside the answer; `contentKey: true` asks for the key. Outside a framed call the request
+  is refused by name. `rowsToChange` with `bytes: true` reads one or more page files of a `diffRows` laid one after the other in the
+  buffer (each file is self-delimiting by its `totalLength`) and answers the same `change` the JSON rows would; a page of an export (no
+  ops) is refused. The JSON paths are unchanged. Not built here: `diffRows` and `exportRows` with `hold` over a shared read (the
+  exclusive way answers them; a request that asks for a binary page is never answered by the shared one), pages as the input of
+  `build append`, the set stage, and `GraphView` and `LKUP` in place (step 5).
+- **Measurement:** see `benchmarks/results/binary-pages-600-20261220.md`.
+

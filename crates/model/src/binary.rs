@@ -19,9 +19,14 @@ use std::sync::Arc;
 
 mod lens_state;
 mod lookup;
+mod page;
 mod view;
 use crate::lookup::LookupIndex;
 pub use lens_state::{LensSections, OverviewPlaces, OverviewRef, OverviewSet};
+pub use page::{
+    decode_page, encode_page, split_pages, Page, PageBody, PageOp, PageRow, KIND_PAGE,
+    PAGE_MAX_ROWS,
+};
 pub use view::{add_lookup, EdgeCols, GraphView, NodeCols};
 
 /// The first eight bytes of every file: a byte that is not ASCII, the name, and a CR LF SUB that a text-mode copy damages.
@@ -1543,6 +1548,7 @@ fn read_header(
             KIND_SNAPSHOT => "a snapshot",
             KIND_CHECKPOINT => "a checkpoint",
             KIND_INDEX => "an index",
+            KIND_PAGE => "a row page",
             _ => "a kind this reader does not know",
         };
         return Err(BinaryError::bad(format!(
@@ -1557,14 +1563,16 @@ fn read_header(
         return Err(BinaryError::bad("reserved header bytes are not zero").offset(13));
     }
     let flags = rd32(bytes, 16);
-    if flags & 1 != 0 || flags & 4 != 0 {
+    // Provisional (#600, stage 3): the content key (bit 0) is defined for a row page only.
+    let keyed = kind == KIND_PAGE && flags & 1 != 0;
+    if (flags & 1 != 0 && !keyed) || flags & 4 != 0 {
         return Err(BinaryError::new(
             ErrorKind::UnsupportedFormat,
             "a content key or a compressed body is not defined in version 1",
         )
         .offset(16));
     }
-    if flags != 2 {
+    if flags & !1 != 2 {
         return Err(BinaryError::bad(
             "flags: sections must be checksummed, no other bit is defined",
         )
@@ -1597,8 +1605,11 @@ fn read_header(
 }
 
 /// The 24 bytes at the end of the file.
-fn check_trailer(trailer: &[u8], table_crc: u32, at: u64) -> Result<(), BinaryError> {
-    if !zeros(&trailer[..16]) || rd32(trailer, 16) != table_crc || rd32(trailer, 20) != 0 {
+fn check_trailer(trailer: &[u8], table_crc: u32, at: u64, keyed: bool) -> Result<(), BinaryError> {
+    if (!keyed && !zeros(&trailer[..16]))
+        || rd32(trailer, 16) != table_crc
+        || rd32(trailer, 20) != 0
+    {
         return Err(BinaryError::bad(
             "no valid trailer: the file is cut short or still being written",
         )
@@ -1685,7 +1696,8 @@ fn open<'a>(
         return Err(BinaryError::bad("section table checksum").offset(40));
     }
     let trailer = len - TRAILER;
-    check_trailer(&bytes[trailer as usize..], header.table_crc, trailer)?;
+    let keyed = kind == KIND_PAGE && rd32(bytes, 16) & 1 != 0;
+    check_trailer(&bytes[trailer as usize..], header.table_crc, trailer, keyed)?;
     let entries = parse_entries(table, header.count, len)?;
     let mut sections = Vec::with_capacity(entries.len());
     for e in entries {
@@ -2588,7 +2600,7 @@ impl SnapshotReader {
             }
             Stage::Trailer => {
                 let header = self.header.as_ref().expect("the header is read");
-                check_trailer(&self.buf, header.table_crc, header.total - TRAILER)?;
+                check_trailer(&self.buf, header.table_crc, header.total - TRAILER, false)?;
                 self.buf = Vec::new();
                 self.stage = Stage::Done;
             }

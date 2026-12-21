@@ -16,6 +16,8 @@
 //! node and edge rows. `kinds` (ADR 0057, D5) adds `membership` rows (a pair of group and node) and `unresolvedEdge` rows (those the
 //! session kept); a kind not asked for is not in the rows, and a base row of it is refused. `graph` is refused (not built).
 //! The hash and the encoding are `HASH_VERSION` 1, in every answer.
+use arqlet_model::binary::{encode_page, Page as FilePage, PageBody, PageOp, PageRow};
+use arqlet_model::rowhash::hex_to_hash;
 use arqlet_model::rowhash::{
     edge_hash, membership_hash, node_hash, unresolved_edge_hash, HASH_VERSION,
 };
@@ -525,8 +527,57 @@ fn answer(ctx: Ctx, rows: Vec<Value>, next: Option<String>) -> Value {
         "contentRevision": ctx.content.revision, "rows": rows, "next": next})
 }
 
-/// `exportRows`.
-pub(crate) fn export_rows(ctx: Ctx, v: &Value) -> Result<Value, String> {
+/// Provisional (#600, ADR 0046 stage 3): where a page goes as a file (`format: "binary"`): the answer then has no `rows`, and the
+/// file holds them. `key` asks for the content key.
+pub(crate) struct PageOut {
+    pub key: bool,
+    pub bytes: Vec<u8>,
+}
+
+/// The row of an item as a page row.
+fn page_row(ctx: Ctx, op: PageOp, item: Item, hash: &str, from: Option<&str>) -> PageRow {
+    let body = match item {
+        Item::Node(n) => PageBody::Node(n.clone()),
+        Item::Edge(e) => PageBody::Edge(e.clone()),
+        Item::Member(_) => PageBody::Member,
+        Item::Open(e) => PageBody::Open(e.clone()),
+    };
+    PageRow {
+        op,
+        rank: item.rank(),
+        id: item.id().to_string(),
+        hash: hex_to_hash(hash).unwrap_or_default(),
+        from: from.and_then(hex_to_hash),
+        body,
+        properties: properties(item, ctx.content).filter(|p| !p.is_empty()),
+    }
+}
+
+/// The page as a file in `out`, and the answer that says so.
+fn page_answer(
+    ctx: Ctx,
+    out: &mut PageOut,
+    diff: bool,
+    rows: Vec<PageRow>,
+    next: Option<String>,
+) -> Result<Value, String> {
+    let count = rows.len();
+    let page = FilePage {
+        diff,
+        revision: ctx.snapshot.revision,
+        content_revision: ctx.content.revision,
+        next: next.clone(),
+        rows,
+    };
+    out.bytes = encode_page(&page, out.key).map_err(|e| e.to_string())?;
+    Ok(
+        json!({"ok": true, "hashVersion": HASH_VERSION, "revision": ctx.snapshot.revision,
+        "contentRevision": ctx.content.revision, "bytes": true, "rowCount": count, "contentKey": out.key, "next": next}),
+    )
+}
+
+/// `exportRows`; with `bin` the page is a file (see `PageOut`).
+pub(crate) fn export_rows(ctx: Ctx, v: &Value, bin: Option<&mut PageOut>) -> Result<Value, String> {
     let (snapshot, content) = (ctx.snapshot, ctx.content);
     let page = Page::read(v, ctx)?;
     let members = member_rows(snapshot, page.kinds);
@@ -537,6 +588,13 @@ pub(crate) fn export_rows(ctx: Ctx, v: &Value) -> Result<Value, String> {
         .then(|| found.last())
         .flatten()
         .map(|i| cursor_of(ctx, i.key(), Some(&hash_at(ctx, *i))));
+    if let Some(out) = bin {
+        let rows = found
+            .iter()
+            .map(|i| page_row(ctx, PageOp::Row, *i, &hash_at(ctx, *i), None))
+            .collect();
+        return page_answer(ctx, out, false, rows, next);
+    }
     let rows = found
         .iter()
         .map(|i| {
@@ -616,7 +674,12 @@ fn held_base(base: Ctx, page: &Page) -> BTreeMap<(u8, Vec<u8>), String> {
 }
 
 /// `diffRows`; `held` is the base when it is a held revision (`base: {hold}`), else the base is read from the request.
-pub(crate) fn diff_rows(ctx: Ctx, v: &Value, held: Option<Ctx>) -> Result<Value, String> {
+pub(crate) fn diff_rows(
+    ctx: Ctx,
+    v: &Value,
+    held: Option<Ctx>,
+    mut bin: Option<&mut PageOut>,
+) -> Result<Value, String> {
     let (snapshot, content) = (ctx.snapshot, ctx.content);
     let page = Page::read(v, ctx)?;
     let base = match held {
@@ -633,8 +696,9 @@ pub(crate) fn diff_rows(ctx: Ctx, v: &Value, held: Option<Ctx>) -> Result<Value,
     head.sort_unstable_by(|a, b| cmp_key(a.key(), b.key()));
     let mut head = head.into_iter().peekable();
     let mut base = base.into_iter().peekable();
-    // The next differing row, in id order, as (key, row).
-    let mut next_row = || -> Option<((u8, String), Option<String>, Value)> {
+    // The next differing row, in id order, as (key, hash, row as JSON, row as a page row: only when the page is a file).
+    let want_file = bin.is_some();
+    let mut next_row = || -> Option<((u8, String), Option<String>, Value, Option<PageRow>)> {
         loop {
             let order = match (head.peek(), base.peek()) {
                 (None, None) => return None,
@@ -648,51 +712,77 @@ pub(crate) fn diff_rows(ctx: Ctx, v: &Value, held: Option<Ctx>) -> Result<Value,
                 Ordering::Less => {
                     let item = head.next()?;
                     let hash = hash_at(ctx, item);
-                    return Some((
-                        (item.rank(), item.id().to_string()),
-                        Some(hash.clone()),
+                    let file = want_file.then(|| page_row(ctx, PageOp::Add, item, &hash, None));
+                    let row = if want_file {
+                        Value::Null
+                    } else {
                         json!({"op": "add", "kind": kind_name(item.rank()), "id": item.id(),
-                            "hash": hash, "row": row_of(item, content)}),
-                    ));
+                            "hash": hash, "row": row_of(item, content)})
+                    };
+                    return Some(((item.rank(), item.id().to_string()), Some(hash), row, file));
                 }
                 Ordering::Greater => {
                     let ((rank, id), hash) = base.next()?;
                     let id = String::from_utf8(id).unwrap_or_default();
-                    return Some((
-                        (rank, id.clone()),
-                        None,
-                        json!({"op": "remove", "kind": kind_name(rank), "id": id, "hash": hash}),
-                    ));
+                    let file = want_file.then(|| PageRow {
+                        op: PageOp::Remove,
+                        rank,
+                        id: id.clone(),
+                        hash: hex_to_hash(&hash).unwrap_or_default(),
+                        from: None,
+                        body: PageBody::None,
+                        properties: None,
+                    });
+                    let row = if want_file {
+                        Value::Null
+                    } else {
+                        json!({"op": "remove", "kind": kind_name(rank), "id": id, "hash": hash})
+                    };
+                    return Some(((rank, id), None, row, file));
                 }
                 Ordering::Equal => {
                     let item = head.next()?;
                     let (_, old) = base.next()?;
                     let hash = hash_at(ctx, item);
                     if hash != old {
-                        return Some((
-                            (item.rank(), item.id().to_string()),
-                            Some(hash.clone()),
+                        let file = want_file.then(|| {
+                            page_row(ctx, PageOp::Change, item, &hash, Some(old.as_str()))
+                        });
+                        let row = if want_file {
+                            Value::Null
+                        } else {
                             json!({"op": "change", "kind": kind_name(item.rank()), "id": item.id(),
-                                "hash": hash, "from": old, "row": row_of(item, content)}),
-                        ));
+                                "hash": hash, "from": old, "row": row_of(item, content)})
+                        };
+                        return Some(((item.rank(), item.id().to_string()), Some(hash), row, file));
                     }
                 }
             }
         }
     };
-    let mut rows = Vec::new();
+    let (mut rows, mut files) = (Vec::new(), Vec::new());
     let mut last = None;
-    while rows.len() < page.limit {
-        let Some((key, hash, row)) = next_row() else {
-            return Ok(answer(ctx, rows, None));
+    let mut next = None;
+    loop {
+        if rows.len() >= page.limit {
+            next = next_row().and(last.take()).map(
+                |((rank, id), hash): ((u8, String), Option<String>)| {
+                    cursor_of(ctx, (rank, &id), hash.as_deref())
+                },
+            );
+            break;
+        }
+        let Some((key, hash, row, file)) = next_row() else {
+            break;
         };
         last = Some((key, hash));
         rows.push(row);
+        files.extend(file);
     }
-    let next = next_row()
-        .and(last)
-        .map(|((rank, id), hash)| cursor_of(ctx, (rank, &id), hash.as_deref()));
-    Ok(answer(ctx, rows, next))
+    match bin.as_deref_mut() {
+        Some(out) => page_answer(ctx, out, true, files, next),
+        None => Ok(answer(ctx, rows, next)),
+    }
 }
 
 /// The answer for a row set that a change cannot say (ADR 0057, D5): refused, with `expressible: false`, never approximated.

@@ -393,6 +393,10 @@ mod route_kinds;
 mod row_diff;
 #[path = "row_kinds.rs"]
 mod row_kinds;
+#[path = "row_pages.rs"]
+mod row_pages;
+#[path = "row_pages_bench.rs"]
+mod row_pages_bench;
 #[path = "rows.rs"]
 mod rows;
 #[path = "scene_route_ends.rs"]
