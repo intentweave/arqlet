@@ -379,6 +379,38 @@ impl Table {
         Self::build_keep(len, id_of, Keep::First).0
     }
 
+    /// Provisional (#1046): the table of the list after the positions in `removed` (ascending, each once) left it and the others moved
+    /// down in their order, edited where it stands: no id is hashed and, when nothing else holds the slots, nothing is allocated (a
+    /// shared table is copied first). A slot is renumbered or marked gone, as `renumbered` does, so its probes keep their places
+    /// (a slot that is gone stays occupied for them). The tail of a table that was extended keeps its place after the positions
+    /// that left before it. The ids are the same as in a table built anew; only the layout of the slots differs.
+    pub fn renumber_removed(&mut self, removed: &[usize]) {
+        let Some(&first) = removed.first() else {
+            return;
+        };
+        debug_assert!(removed.windows(2).all(|w| w[0] < w[1]));
+        let below = |p: usize| removed.partition_point(|&r| r < p);
+        let covered = self.tail.as_ref().map_or(0, |(from, _)| *from);
+        renumber_repr(
+            std::sync::Arc::make_mut(&mut self.repr),
+            0,
+            0,
+            removed,
+            first,
+        );
+        if let Some((from, tail)) = self.tail.as_mut() {
+            let moved = *from - below(*from);
+            renumber_repr(
+                std::sync::Arc::make_mut(tail),
+                covered,
+                moved,
+                removed,
+                first,
+            );
+            *from = moved;
+        }
+    }
+
     /// The position of `id` in the list `id_of` reads.
     pub fn get<S: std::ops::Deref<Target = str>>(
         &self,
@@ -445,6 +477,41 @@ impl Table {
     ) -> Vec<usize> {
         let (sorted, _) = sort_positions(len, &id_of, Keep::First, &|_| true);
         sorted.into_iter().map(|p| p as usize).collect()
+    }
+}
+
+/// `Table::renumber_removed` for one representation whose positions count from `base` (the old absolute position of its first
+/// entry) and from `moved` after (the new one).
+fn renumber_repr(repr: &mut Repr, base: usize, moved: usize, removed: &[usize], first: usize) {
+    // `Ok`: the position left; `Err(k)`: `k` positions below it left.
+    let remap = |p: u32| -> Option<u32> {
+        let at = base + p as usize;
+        if at < first {
+            return Some((at - moved) as u32);
+        }
+        match removed.binary_search(&at) {
+            Ok(_) => None,
+            Err(k) => Some((at - k - moved) as u32),
+        }
+    };
+    match repr {
+        Repr::Hashed { slots, .. } => {
+            for slot in slots.iter_mut() {
+                if *slot == EMPTY || *slot == GONE {
+                    continue;
+                }
+                *slot = remap(*slot).unwrap_or(GONE);
+            }
+        }
+        Repr::Sorted(order) => {
+            order.retain_mut(|p| match remap(*p) {
+                Some(q) => {
+                    *p = q;
+                    true
+                }
+                None => false,
+            });
+        }
     }
 }
 
@@ -796,6 +863,75 @@ mod tests {
             .enumerate()
             .all(|(i, id)| renumbered.get(id, |p| list[p]) == Some(i)));
         assert_eq!(renumbered.get("n3", |p| list[p]), None);
+    }
+
+    #[test]
+    fn a_table_renumbered_in_place_equals_a_new_one() {
+        let ids = sample(3_000);
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        // Distinct ids (a table keeps the first of a repeat): the list as it was, with a tail of ids added after the table.
+        let all: Vec<String> = (0..3_000).map(|i| format!("id{i}")).collect();
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        let _ = refs;
+        for with_tail in [false, true] {
+            let (base, _) = Table::first(2_000, |p| all[p]);
+            let old = if with_tail {
+                base.extended(2_200, 2_000, |p| all[p])
+            } else {
+                base
+            };
+            let len = if with_tail { 2_200 } else { 2_000 };
+            for removed in [
+                vec![0usize],
+                vec![5, 6, 1_999],
+                vec![1_000, 2_000, 2_001, 2_199],
+                (0..len).step_by(7).collect(),
+                (0..len).collect(),
+            ] {
+                if !with_tail && removed.iter().any(|&r| r >= len) {
+                    continue;
+                }
+                let mut table = old.clone();
+                table.renumber_removed(&removed);
+                let list: Vec<&str> = (0..len)
+                    .filter(|p| removed.binary_search(p).is_err())
+                    .map(|p| all[p])
+                    .collect();
+                for (i, id) in list.iter().enumerate() {
+                    assert_eq!(table.get(id, |p| list[p]), Some(i), "{id}");
+                }
+                for &r in &removed {
+                    assert_eq!(table.get(all[r], |p| list[p]), None, "{}", all[r]);
+                }
+                assert_eq!(table.get("absent", |p| list[p]), None);
+                assert_eq!(table.live(), list.len());
+                // The old table is a clone: its slots were copied, it still answers for the old list.
+                assert_eq!(old.get(all[removed[0]], |p| all[p]), Some(removed[0]));
+                // An id added after the removal is found next to the others (the tail follows the new end).
+                let mut more = list.clone();
+                more.push("later");
+                let extended = table.extended(more.len(), list.len(), |p| more[p]);
+                assert_eq!(extended.get("later", |p| more[p]), Some(list.len()));
+                if let Some(id) = list.first() {
+                    assert_eq!(extended.get(id, |p| more[p]), Some(0));
+                }
+            }
+        }
+        // A table that gave way to a sorted list is renumbered too.
+        let bad = colliding_ids(2_000);
+        let all: Vec<&str> = bad.iter().map(String::as_str).collect();
+        let (mut sorted, _) = Table::first(all.len(), |p| all[p]);
+        assert!(!sorted.is_hashed());
+        sorted.renumber_removed(&[3, 100]);
+        let list: Vec<&str> = (0..all.len())
+            .filter(|p| *p != 3 && *p != 100)
+            .map(|p| all[p])
+            .collect();
+        assert!(list
+            .iter()
+            .enumerate()
+            .all(|(i, id)| sorted.get(id, |p| list[p]) == Some(i)));
+        assert_eq!(sorted.get(all[3], |p| list[p]), None);
     }
 
     #[test]

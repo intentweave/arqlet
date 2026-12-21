@@ -88,6 +88,21 @@ pub(crate) struct Done {
     pub delta: super::project_delta::Delta,
 }
 
+/// What `Detached::remove` made (provisional, #1046): the graph and structure after the removal, the places (before it) of what
+/// went, and the ids of it.
+pub(crate) struct Removed {
+    pub source: Arc<Graph>,
+    pub structure: Arc<ViewStructure>,
+    /// The places the removed nodes had, ascending: the named ones and everything below them.
+    pub nodes: Vec<usize>,
+    /// The places the dropped edges had, ascending: the named ones and those at a removed node.
+    pub edges: Vec<usize>,
+    pub removed: std::collections::BTreeSet<String>,
+    pub edges_dropped: Vec<String>,
+    /// The number of edges before the removal.
+    pub edges_before: usize,
+}
+
 /// The communities a patch changes, in the order they were found (and who has been found, for a quick answer).
 #[derive(Default)]
 struct Touched {
@@ -131,6 +146,20 @@ pub(crate) fn detachable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
         return false;
     }
     unshared(snapshot, 0)
+}
+
+/// Provisional (#1046): whether `patch` only removes (`removeNodes`, `removeEdges`) and the snapshot is held by nothing else (see
+/// `unshared`): the shape `Detached::remove` edits. A removal together with an addition, a change or a membership is left to the
+/// copying path, which judges the whole patch before it changes anything.
+pub(crate) fn removable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
+    (!patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty())
+        && patch.nodes.is_empty()
+        && patch.edges.is_empty()
+        && patch.change_nodes.is_empty()
+        && patch.change_edges.is_empty()
+        && patch.memberships.is_none()
+        && patch.remove_memberships.is_empty()
+        && unshared(snapshot, 0)
 }
 
 /// `detachable` for a patch of the shape this path edits: whether the snapshot's source graph and structure are held by nothing but
@@ -180,6 +209,28 @@ pub(crate) fn unshared(snapshot: &Snapshot, cache_holds: usize) -> bool {
                     && c.degree.len() == source.nodes.len()
                     && c.below.len() == view.nodes.len() - source.nodes.len())
         })
+}
+
+/// `list` without the entries at the places in `gone` (ascending), the others in their order: one pass from the first place that
+/// goes, the entries moved down and the dropped ones freed.
+fn retain_not_listed<T>(list: &mut Vec<T>, gone: &[usize]) {
+    let Some(&first) = gone.first() else {
+        return;
+    };
+    let mut at = 0usize;
+    let mut next = 0usize;
+    list.retain(|_| {
+        let here = at;
+        at += 1;
+        if here < first {
+            return true;
+        }
+        if next < gone.len() && gone[next] == here {
+            next += 1;
+            return false;
+        }
+        true
+    });
 }
 
 /// The label of a community as `community_cluster_labels` makes it: the best connected node below it with the number of the
@@ -894,6 +945,247 @@ impl Detached {
             undo,
             delta,
         })
+    }
+
+    /// Provisional (#1046): the nodes and edges `patch` removes taken out of the lists where they stand, the order of the rest kept
+    /// (so every answer is the copying path's), and the places renumbered in place: the lists, the index (`parent`, `container`,
+    /// `ends`), the node lookup, and the counts and the edge lookup of the cache. What is allocated is the size of the patch (the
+    /// places that go, the ids it answers); a pass over the lists and the lookups moves what follows a removal, as the copying path
+    /// does on a copy. `Err` with the structure as it was for what this path leaves to the copying path, which gives the
+    /// reasons: an id that is not there, a view with communities, a container that a community might be made of again.
+    pub fn remove(mut self, patch: &GraphPatch, threshold: usize) -> Result<Removed, Detached> {
+        // A view of its own without communities (a copy of the nodes, as the copying path makes it for `communities` above 0) is
+        // edited with the source; one with communities is made again by the copying path.
+        let real = self.graph.nodes.len();
+        if self.view.as_ref().is_some_and(|v| v.nodes.len() != real) {
+            return Err(self);
+        }
+        self.ensure_cache();
+        let edges_old = self.graph.edges.len();
+        let Some(plan) = self.check_removal(patch, threshold) else {
+            return Err(self);
+        };
+        let (gone, dropped) = plan;
+        // From here nothing refuses the patch.
+        let removed: std::collections::BTreeSet<String> = gone
+            .iter()
+            .map(|&i| self.graph.nodes[i].id.clone())
+            .collect();
+        let edges_dropped: Vec<String> = dropped
+            .iter()
+            .map(|&e| self.graph.edges[e].id.clone())
+            .collect();
+        let is_gone = |g: &[usize], i: usize| g.binary_search(&i).is_ok();
+        let cache = self.cache.as_mut().expect("the cache is made");
+        // The counts, at the places they had: the children a container loses, the degrees the dropped edges gave.
+        for &i in &gone {
+            match self.parent[i] {
+                Some(p) if !is_gone(&gone, p) => {
+                    cache.children[p] -= 1;
+                    if cache.children[p] == 0 {
+                        self.container[p] = false;
+                    }
+                }
+                Some(_) => {}
+                None => cache.root_children -= 1,
+            }
+        }
+        for &e in &dropped {
+            let (Some(a), Some(b)) = self.ends[e] else {
+                continue;
+            };
+            let w = self.graph.edges[e].count() as u64;
+            if !is_gone(&gone, a) {
+                cache.degree[a] = cache.degree[a].saturating_sub(w);
+            }
+            if b != a && !is_gone(&gone, b) {
+                cache.degree[b] = cache.degree[b].saturating_sub(w);
+            }
+        }
+        // The edges: the lists and the lookup of their ids.
+        if !dropped.is_empty() {
+            retain_not_listed(&mut self.graph.edges, &dropped);
+            if let Some(table) = cache.edge_table.as_mut() {
+                table.renumber_removed(&dropped);
+            }
+        }
+        // The ends: the dropped ones out, the others at the places the nodes moved to.
+        {
+            let first = if gone.is_empty() {
+                dropped.first().copied().unwrap_or(0)
+            } else {
+                0
+            };
+            let at = |n: Option<usize>| n.map(|n| n - gone.partition_point(|&g| g < n));
+            let (mut w, mut next) = (first, dropped.partition_point(|&d| d < first));
+            for r in first..edges_old {
+                if next < dropped.len() && dropped[next] == r {
+                    next += 1;
+                    continue;
+                }
+                let (a, b) = self.ends[r];
+                self.ends[w] = (at(a), at(b));
+                w += 1;
+            }
+            self.ends.truncate(w);
+        }
+        // The nodes: the lists and the index.
+        if let Some(&first) = gone.first() {
+            retain_not_listed(&mut self.graph.nodes, &gone);
+            if let Some(view) = self.view.as_mut() {
+                retain_not_listed(&mut view.nodes, &gone);
+            }
+            retain_not_listed(&mut self.container, &gone);
+            retain_not_listed(&mut cache.children, &gone);
+            retain_not_listed(&mut cache.degree, &gone);
+            let at = |n: Option<usize>| n.map(|n| n - gone.partition_point(|&g| g < n));
+            let (mut w, mut next) = (first, 0);
+            // The parents of what stays are what stays: they only move.
+            for p in self.parent[..first].iter_mut() {
+                *p = at(*p);
+            }
+            for r in first..real {
+                if next < gone.len() && gone[next] == r {
+                    next += 1;
+                    continue;
+                }
+                self.parent[w] = at(self.parent[r]);
+                w += 1;
+            }
+            self.parent.truncate(w);
+            self.node_table.renumber_removed(&gone);
+        }
+        // The projection is of the graph before.
+        cache.projection = None;
+        // A patch that succeeds makes new allocations for the graph, as the other path does.
+        drop(std::mem::take(&mut self.shell));
+        let (source, structure) = self.into_structure();
+        Ok(Removed {
+            source,
+            structure,
+            nodes: gone,
+            edges: dropped,
+            removed,
+            edges_dropped,
+            edges_before: edges_old,
+        })
+    }
+
+    /// The checks of a removal, with nothing changed: the places of the nodes that go (the named, and everything below them) and of
+    /// the edges that go (the named, and those at a node that goes), both ascending. `None` for an id that is not there, an end that
+    /// is not known, and, where communities are made, a container that holds more than `threshold` members (its communities might be
+    /// made again).
+    fn check_removal(
+        &self,
+        patch: &GraphPatch,
+        threshold: usize,
+    ) -> Option<(Vec<usize>, Vec<usize>)> {
+        let graph = &self.graph;
+        let cache = self.cache.as_ref()?;
+        let real = graph.nodes.len();
+        let mut named: Vec<usize> = Vec::with_capacity(patch.remove_nodes.len());
+        for id in &patch.remove_nodes {
+            match self.node_table.get(id, |p| graph.nodes[p].id.as_str()) {
+                Some(i) if i < real => named.push(i),
+                _ => return None,
+            }
+        }
+        named.sort_unstable();
+        named.dedup();
+        // Below a container: a pass over the nodes, each walking up to a node that goes. A leaf has nothing below it.
+        let gone: Vec<usize> = if named.iter().any(|&i| self.container[i]) {
+            let mut gone = Vec::new();
+            for i in 0..real {
+                let (mut at, mut steps) = (Some(i), 0usize);
+                while let Some(x) = at {
+                    if named.binary_search(&x).is_ok() {
+                        gone.push(i);
+                        break;
+                    }
+                    steps += 1;
+                    if steps > real {
+                        return None;
+                    }
+                    at = self.parent[x];
+                }
+            }
+            gone
+        } else {
+            named
+        };
+        let table = cache.edge_table.as_ref()?;
+        let mut dropped: Vec<usize> = Vec::with_capacity(patch.remove_edges.len());
+        for id in &patch.remove_edges {
+            dropped.push(table.get(id, |p| graph.edges[p].id.as_str())?);
+        }
+        // The edges at a node that goes: none when no such node has an edge (its degree is 0), else a pass over the ends.
+        if gone.iter().any(|&i| cache.degree[i] > 0) {
+            for (e, &(a, b)) in self.ends.iter().enumerate() {
+                let (Some(a), Some(b)) = (a, b) else {
+                    return None;
+                };
+                if gone.binary_search(&a).is_ok() || gone.binary_search(&b).is_ok() {
+                    dropped.push(e);
+                }
+            }
+        }
+        dropped.sort_unstable();
+        dropped.dedup();
+        for &e in &dropped {
+            let (Some(_), Some(_)) = self.ends[e] else {
+                return None;
+            };
+        }
+        if threshold > 0 {
+            // The containers whose members or links change: where a node that goes was (when that container stays), and the lowest
+            // common container of each edge that goes. None of them may be one that communities are made of.
+            let mut affected: Vec<Option<usize>> = Vec::new();
+            for &i in &gone {
+                match self.parent[i] {
+                    Some(p) if gone.binary_search(&p).is_ok() => {}
+                    other => affected.push(other),
+                }
+            }
+            for &e in &dropped {
+                let (Some(a), Some(b)) = self.ends[e] else {
+                    return None;
+                };
+                if a == b {
+                    continue;
+                }
+                let mut chain_a = vec![a];
+                while let Some(p) = self.parent[*chain_a.last().expect("a chain")] {
+                    chain_a.push(p);
+                }
+                let mut up = b;
+                let lowest = loop {
+                    if chain_a.contains(&up) {
+                        break Some(up);
+                    }
+                    match self.parent[up] {
+                        Some(p) => up = p,
+                        None => break None,
+                    }
+                };
+                match lowest {
+                    Some(x) if x == a || x == b => {}
+                    Some(c) if gone.binary_search(&c).is_ok() => {}
+                    other => affected.push(other),
+                }
+            }
+            affected.sort_unstable();
+            affected.dedup();
+            for c in affected {
+                let members = match c {
+                    None => cache.root_children as usize,
+                    Some(c) => cache.children[c] as usize,
+                };
+                if members > threshold {
+                    return None;
+                }
+            }
+        }
+        Some((gone, dropped))
     }
 
     /// Takes the patch back.

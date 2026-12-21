@@ -4,9 +4,11 @@
 //!
 //!   cargo run --profile fast -p arqlet-runtime --example inplace_unbounded_528 -- NODES EDGES [REPS] [COMMUNITIES] [STRETCHES]
 //!
-//! With the argument STRETCHES `removals` (#1046) the driver measures removals instead: `removeEdges` of 10 edges and `removeNodes` of 10
-//! leaves on the copying path (what a flat session does today), and the floor of an order-preserving removal in place: the time and
-//! allocator bytes of taking 10 edges out of the flat edge list and of the positional `ends` list (O(E) moves, nothing renumbered else).
+//! With the argument STRETCHES `removals` (#1046) the driver measures removals instead: `removeEdges` of 10 edges, `removeNodes` of 10
+//! leaves of the graph (with their edges) and `removeNodes` of one subtree (20 to 200 nodes), each the first write of a stretch (a
+//! layout follows every one and is measured too), and the floor of an order-preserving removal in place: the time and allocator bytes
+//! of taking 10 edges out of the flat edge list and of the positional `ends` list (O(E) moves, nothing renumbered else). The last line is
+//! the digest of the answers and of the state after the layouts, which a build that edits in place and one that copies must give alike.
 //!
 //! With STRETCHES (a list such as `1,4,10,100`) the driver measures stretches instead: W deferred writes (10 nodes and 10 edges each)
 //! and then the layout, REPS times for each W; one line per W with the bytes, calls and instructions of the writes and of the layout.
@@ -87,8 +89,14 @@ impl Rng {
 
 const KINDS: [&str; 5] = ["calls", "uses", "imports", "reads", "owns"];
 
+/// What the removals of the driver take out of the graph: leaves, and containers with a small subtree (none nested in another).
+struct Shape {
+    leaves: Vec<usize>,
+    subtrees: Vec<usize>,
+}
+
 /// Containment tree: roots, each container with fan-out 0..12 while nodes remain; edges mostly local, a quarter far.
-fn graph(nodes: usize, edges: usize, drop_edges: &[usize]) -> String {
+fn graph(nodes: usize, edges: usize, drop_edges: &[usize]) -> (String, Shape) {
     let mut rng = Rng(551);
     let mut parent: Vec<Option<usize>> = Vec::with_capacity(nodes);
     let mut frontier: Vec<usize> = Vec::new();
@@ -110,6 +118,35 @@ fn graph(nodes: usize, edges: usize, drop_edges: &[usize]) -> String {
                     frontier.push(id);
                 }
             }
+        }
+    }
+    let mut size = vec![1usize; nodes];
+    let mut has_children = vec![false; nodes];
+    for i in (0..nodes).rev() {
+        if let Some(p) = parent[i] {
+            size[p] += size[i];
+            has_children[p] = true;
+        }
+    }
+    let leaves: Vec<usize> = (0..nodes)
+        .filter(|&i| parent[i].is_some() && !has_children[i])
+        .collect();
+    // Subtrees of 20 to 200 nodes, none inside another one chosen: the roots of the nested ones are skipped.
+    let mut taken = vec![false; nodes];
+    let mut subtrees = Vec::new();
+    for i in 0..nodes {
+        if parent[i].is_none() || !(20..=200).contains(&size[i]) {
+            continue;
+        }
+        let mut up = parent[i];
+        let mut nested = false;
+        while let Some(p) = up {
+            nested |= taken[p];
+            up = parent[p];
+        }
+        if !nested {
+            taken[i] = true;
+            subtrees.push(i);
         }
     }
     let mut t = String::with_capacity(nodes * 90 + edges * 70);
@@ -152,7 +189,7 @@ fn graph(nodes: usize, edges: usize, drop_edges: &[usize]) -> String {
         .unwrap();
     }
     t.push_str("]}");
-    t
+    (t, Shape { leaves, subtrees })
 }
 
 static DIGEST: AtomicU64 = AtomicU64::new(0xcbf29ce484222325);
@@ -263,40 +300,81 @@ fn stretch(s: &mut EngineSession, w: usize, reps: usize, counter: &mut usize) {
     );
 }
 
-/// The floor of an order-preserving removal of 10 edges in place: the list of edges and the list of their ends, compacted.
-fn removal_floor(s: &mut EngineSession, reps: usize) {
-    let snapshot = s.snapshot_copy_for_measurement().unwrap();
-    let source = snapshot.source_graph.as_ref().unwrap();
-    let mut times = vec![];
-    let mut bytes = vec![];
-    let mut calls = vec![];
-    for r in 0..reps {
-        let mut edges: Vec<arqlet_model::Edge> = source.edges.iter().cloned().collect();
-        let mut ends: Vec<(Option<usize>, Option<usize>)> = (0..edges.len())
-            .map(|i| (Some(i % 1000), Some(i % 777)))
+/// Removals (#1046): each request is the first write of a stretch (a layout follows it, measured as well), `reps` times each.
+fn removals(s: &mut EngineSession, reps: usize, shape: &Shape) {
+    let mut layouts: Vec<(u64, u64, u64, u64)> = vec![];
+    let mut each = |name: &str, s: &mut EngineSession, make: &dyn Fn(usize) -> Value| {
+        let (mut bytes, mut calls, mut instr, mut micros) = (vec![], vec![], vec![], vec![]);
+        layouts.clear();
+        for r in 0..reps {
+            let request = make(r);
+            let (b0, c0, i0, t0) = (
+                BYTES.load(Relaxed),
+                CALLS.load(Relaxed),
+                instructions(),
+                Instant::now(),
+            );
+            run(s, &request);
+            micros.push(t0.elapsed().as_micros() as u64);
+            instr.push(instructions().zip(i0).map(|(a, b)| a - b).unwrap_or(0));
+            bytes.push(BYTES.load(Relaxed) - b0);
+            calls.push(CALLS.load(Relaxed) - c0);
+            let (b0, c0, i0, t0) = (
+                BYTES.load(Relaxed),
+                CALLS.load(Relaxed),
+                instructions().unwrap_or(0),
+                Instant::now(),
+            );
+            run(s, &json!({"op": "layout", "scene": false}));
+            layouts.push((
+                BYTES.load(Relaxed) - b0,
+                CALLS.load(Relaxed) - c0,
+                instructions().unwrap_or(0) - i0,
+                t0.elapsed().as_micros() as u64,
+            ));
+        }
+        println!(
+            "{}",
+            json!({"op": name, "reps": reps, "allocBytesP50": p50(bytes), "allocCallsP50": p50(calls),
+                "minstrP50": p50(instr) / 1_000_000, "msP50": p50(micros) as f64 / 1000.,
+                "layoutAllocBytesP50": p50(layouts.iter().map(|x| x.0).collect()),
+                "layoutAllocCallsP50": p50(layouts.iter().map(|x| x.1).collect()),
+                "layoutMinstrP50": p50(layouts.iter().map(|x| x.2).collect()) / 1_000_000,
+                "layoutMsP50": p50(layouts.iter().map(|x| x.3).collect()) as f64 / 1000., "load": load()})
+        );
+    };
+    let ids = |list: &[usize], from: usize, count: usize| -> Vec<Value> {
+        list[from..from + count]
+            .iter()
+            .map(|i| json!(format!("n{i}")))
+            .collect()
+    };
+    let write =
+        |patch: Value| json!({"op": "patch", "layout": "defer", "scene": false, "patch": patch});
+    each("defer_remove_10_edges", s, &|r| {
+        let edge_ids: Vec<Value> = (0..10)
+            .map(|i| json!(format!("e{}", 1000 + r * 10 + i)))
             .collect();
-        let dead: Vec<usize> = (1..=10).map(|i| edges.len() / 11 * i + r).collect();
-        let (b0, c0, t0) = (BYTES.load(Relaxed), CALLS.load(Relaxed), Instant::now());
-        let mut at = 0;
-        edges.retain(|_| {
-            at += 1;
-            !dead.contains(&(at - 1))
-        });
-        let mut at = 0;
-        ends.retain(|_| {
-            at += 1;
-            !dead.contains(&(at - 1))
-        });
-        times.push(t0.elapsed().as_micros() as u64);
-        bytes.push(BYTES.load(Relaxed) - b0);
-        calls.push(CALLS.load(Relaxed) - c0);
-        assert_eq!(edges.len() + 10, source.edges.len());
-        assert_eq!(ends.len(), edges.len());
+        write(json!({"removeEdges": edge_ids}))
+    });
+    // Leaves spread over the list (each rep another ten, a stride apart).
+    let stride = shape.leaves.len() / (reps * 10 + 1);
+    let spread: Vec<usize> = (0..reps * 10).map(|k| shape.leaves[k * stride]).collect();
+    each("defer_remove_10_leaves", s, &|r| {
+        write(json!({"removeNodes": ids(&spread, r * 10, 10)}))
+    });
+    assert!(shape.subtrees.len() >= reps, "subtrees to remove");
+    let step = shape.subtrees.len() / reps;
+    let picked: Vec<usize> = (0..reps).map(|r| shape.subtrees[r * step]).collect();
+    each("defer_remove_subtree", s, &|r| {
+        write(json!({"removeNodes": ids(&picked, r, 1)}))
+    });
+    for request in [json!({"op": "export"}), json!({"op": "content"})] {
+        run(s, &request);
     }
     println!(
         "{}",
-        json!({"op": "floor_in_place_removal_of_10_edges_from_the_lists", "reps": reps, "edges": source.edges.len(),
-            "allocBytesP50": p50(bytes), "allocCallsP50": p50(calls), "msP50": p50(times) as f64 / 1000., "load": load()})
+        json!({"measure": "digest", "answersAndState": format!("{:016x}", DIGEST.load(Relaxed))})
     );
 }
 
@@ -306,7 +384,7 @@ fn main() {
     let edges: usize = args[2].parse().unwrap();
     let reps: usize = args.get(3).and_then(|r| r.parse().ok()).unwrap_or(5);
     let communities: usize = args.get(4).and_then(|r| r.parse().ok()).unwrap_or(40);
-    let text = graph(nodes, edges, &[]);
+    let (text, shape) = graph(nodes, edges, &[]);
     let import = format!("{{\"op\":\"import\",\"graph\":{text},\"limit\":10000,\"options\":{{\"levelOfDetail\":{{\"depth\":0}},\"communities\":{communities}}},\"layout\":\"defer\",\"scene\":false}}");
     drop(text);
     println!(
@@ -330,31 +408,7 @@ fn main() {
         "patch": {"nodes": [{"id": "warm", "kind": "fn", "label": "warm", "parentId": "n1"}]}}),
     );
     if args.get(5).is_some_and(|a| a == "removals") {
-        let edge_ids = |r: usize, base: usize| -> Vec<Value> {
-            (0..10)
-                .map(|i| json!(format!("e{}", base + r * 10 + i)))
-                .collect()
-        };
-        for r in 0..reps {
-            let nodes: Vec<Value> = (0..10)
-                .map(|i| json!({"id": format!("a{r}_{i}"), "kind": "fn", "label": "a", "parentId": format!("n{}", (i * 37) % 50)}))
-                .collect();
-            run(
-                &mut s,
-                &json!({"op": "patch", "layout": "defer", "scene": false, "patch": {"nodes": nodes}}),
-            );
-        }
-        measure(
-            "defer_remove_10_edges",
-            &mut s,
-            reps,
-            |r| json!({"op": "patch", "layout": "defer", "scene": false, "patch": {"removeEdges": edge_ids(r, 1000)}}),
-        );
-        measure("defer_remove_10_edges_and_10_leaves", &mut s, reps, |r| {
-            json!({"op": "patch", "layout": "defer", "scene": false, "patch": {"removeEdges": edge_ids(r, 200_000),
-                "removeNodes": (0..10).map(|i| json!(format!("a{r}_{i}"))).collect::<Vec<_>>()}})
-        });
-        removal_floor(&mut s, reps);
+        removals(&mut s, reps, &shape);
         return;
     }
     if let Some(list) = args.get(5) {

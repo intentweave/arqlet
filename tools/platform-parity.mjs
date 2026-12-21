@@ -1324,6 +1324,48 @@ if (node) {
     refusal({op: 'exportRows', kinds: ['unresolvedEdge']}),
     {op: 'scene'},
     ...overlayScript(),
+    // #1046: removals in place on a flat session (and the same graph with communities that no container needs): edges, a leaf with edges,
+    // a subtree, a container and its member, the symbols of a file one by one, a payload between, refusals, a removal together with a
+    // write (the copying path's); the layout, and the content. The session's memory answer after them is compared with layout-command's.
+    ...[0, 40].flatMap(communities => [
+      {op: 'import', graph: (() => {
+        const nodes = [];
+        const edges = [];
+        for (let p = 0; p < 4; p++) {
+          nodes.push({id: `rp${p}`, kind: 'package', label: `rp${p}`});
+          for (let f = 0; f < 2; f++) {
+            nodes.push({id: `rp${p}f${f}`, kind: 'file', label: `f${f}`, parentId: `rp${p}`});
+            for (let s = 0; s < 4; s++) {
+              nodes.push({id: `rp${p}f${f}s${s}`, kind: 'fn', label: `s${s}`, parentId: `rp${p}f${f}`});
+              if (s > 0) edges.push({id: `re${p}${f}${s}`, kind: 'calls', source: `rp${p}f${f}s${s}`, target: `rp${p}f${f}s${s - 1}`});
+            }
+          }
+        }
+        edges.push({id: 're-x', kind: 'calls', source: 'rp0f0s0', target: 'rp3f1s3'}, {id: 're-u', kind: 'calls', source: 'rp1f0s0', target: null});
+        return {nodes, edges};
+      })(), limit: 100, scene: false, options: {communities, levelOfDetail: {depth: 1}}},
+      {op: 'patch', layout: 'now', scene: false, patch: {nodes: [{id: 'rw', kind: 'fn', label: 'warm', parentId: 'rp0f0'}]}},
+      {op: 'payload', set: {nodes: {rw: {owner: 'ann'}, rp1f1s1: {owner: 'bob'}, 'r-ghost': {owner: 'cy'}}, edges: {'re-x': {w: 1}, re111: {w: 2}}}},
+      {op: 'patch', layout: 'defer', scene: false, patch: {nodes: [{id: 'ra', kind: 'fn', label: 'a', parentId: 'rp1f0'}, {id: 'rb', kind: 'fn', label: 'b', parentId: 'rp1f0'}],
+        edges: [{id: 'rx1', kind: 'calls', source: 'ra', target: 'rb'}, {id: 'rx2', kind: 'calls', source: 'rb', target: 'ra'}, {id: 'rx3', kind: 'calls', source: 'ra', target: 'ra'},
+          {id: 'rx4', kind: 'calls', source: 'ra', target: 'rb'}, {id: 'rx5', kind: 'calls', source: 'rb', target: null}]}},
+      {op: 'patch', layout: 'defer', scene: false, patch: {removeEdges: ['rx1', 'rx3']}},
+      {op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['rb']}},
+      {op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['rp2f0s1'], removeEdges: ['re-x']}},
+      {op: 'change', layout: 'defer', scene: false, patch: {removeNodes: ['rp1f1s1']}, payload: {set: {nodes: {rp1f1s2: {owner: 'dee'}}}}},
+      {op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['rp0f0']}},
+      {op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['rp2', 'rp2f1']}},
+      ...[0, 1, 2, 3].map(s => ({op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: [`rp3f0s${s}`]}})),
+      {op: 'patch', layout: 'defer', scene: false, patch: {nodes: [{id: 'rp3f0s0', kind: 'fn', label: 'again', parentId: 'rp3f0'}], edges: [{id: 're-x', kind: 'calls', source: 'rp3f0s0', target: 'rp3f1s0'}]}},
+      refusal({op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['r-nobody']}}),
+      refusal({op: 'patch', layout: 'defer', scene: false, patch: {removeEdges: ['rx1']}}),
+      refusal({op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['rp3'], removeEdges: ['r-nobody']}}),
+      {op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['rp3f1s0'], nodes: [{id: 'rp3f1s0', kind: 'fn', label: 'back', parentId: 'rp3f1'}]}},
+      {op: 'patch', layout: 'defer', scene: false, patch: {removeEdges: ['re312']}},
+      {op: 'content', nodeIds: ['rw', 'rp1f1s1', 'rp1f1s2', 'r-ghost'], edgeIds: ['re-x', 're111']},
+      {op: 'layout'},
+      {op: 'exportRows', limit: 1000},
+    ]),
   ];
   let sessionDiffer = 0;
   for (const request of script) {
