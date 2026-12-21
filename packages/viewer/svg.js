@@ -26,11 +26,10 @@ export function renderSvg(host,scene,options={}){
  const canKeep=options.keyed===true&&typeof host.insertBefore==='function'&&typeof host.removeChild==='function';
  // The appearance (style.js): a sheet or a resolved style; without one the default colours.
  const style=createStyle(options.style);
- if(!canKeep){keptHosts.delete(host);const out=drawScene(host,host,scene,{...options,style});markRests(host,scene);if(options.trace)applyTrace(host,options.trace,style.theme.trace);return out;}
+ if(!canKeep){keptHosts.delete(host);const out=drawScene(host,host,scene,{...options,style});if(options.trace)applyTrace(host,options.trace,style.theme.trace);return out;}
  const document=options.document??host.ownerDocument;
  const stage=document.createElementNS(ELEMENT_NS,'svg');
  drawScene(stage,host,scene,{...options,style});
- markRests(stage,scene);
  if(options.trace)applyTrace(stage,options.trace,style.theme.trace);
  const next=[...stage.children];
  if(!keptHosts.has(host)){
@@ -47,7 +46,7 @@ export function renderSvg(host,scene,options={}){
 }
 // Draws the scene's elements into `svg` (the host, or a stage that is compared with it afterwards); the host carries the view box
 // and the arrow marker's identity.
-function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,onHover,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH}){
+function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,onHover,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH,idPrefix}){
  if(scene.schemaVersion!==1)throw Error('Unsupported scene schema');
  const T=style.theme,HOVER_STROKE=T.hover,looks=style.bind(scene);
  // Provisional (#1000): the hand-drawn look (sketch.js). A sketched box is one path holding both strokes, a sketched route one
@@ -61,7 +60,7 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  const radiusOf=(own,r,fallback)=>own.radius==='pill'?Math.min(r.width,r.height)/2:own.radius??fallback;
  const ns='http://www.w3.org/2000/svg';
  const element=(tag,attrs={},text)=>{const e=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);if(text!==undefined)e.textContent=text;return e;};
- let markerId=markerIds.get(host);if(!markerId){markerId=`lw-arrow-${++viewerId}`;markerIds.set(host,markerId);}
+ let markerId=idPrefix??markerIds.get(host);if(!markerId){markerId=`lw-arrow-${++viewerId}`;markerIds.set(host,markerId);}
  svg.replaceChildren();const r=scene.bounds;
  host.setAttribute('viewBox',`${r.x} ${r.y} ${r.width} ${r.height}`);host.setAttribute('width',r.width*scale);host.setAttribute('height',r.height*scale);
  const defs=element('defs'),marker=element('marker',{id:markerId,viewBox:'0 0 10 10',refX:9,refY:5,markerUnits:'userSpaceOnUse',markerWidth:8,markerHeight:8,orient:'auto-start-reverse'});marker.append(element('path',{d:'M 0 0 L 10 5 L 0 10 z',fill:T.arrow}));defs.append(marker);svg.append(defs);
@@ -349,6 +348,8 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   :glyph?element('circle',{cx:glyph.cx,cy:glyph.cy,r:glyph.r,...look})
   :n.shape==='circle'?element('circle',{cx,cy,r:Math.min(r.width,r.height)/2,...look}):outline?element('polygon',{points:outline.map(p=>`${p.x},${p.y}`).join(' '),...look}):element('rect',{...r,rx:radiusOf(own,r,7),...look});
  g.append(shape);
+ // Provisional (partly shown containers): a rest (`rest:<container>`, kind `rest`) holds the children a container does not show; its outline is dashed, so that it reads as "more here".
+ if(n.kind==='rest'&&!outline&&glyph?.kind!=='tick')shape.setAttribute('stroke-dasharray','6 4');
  {const h=skL&&!outline&&hatched(skL,n.shape==='circle'?{cx,cy,r:Math.min(r.width,r.height)/2}:r,n.id,look.stroke);if(h)g.append(h);}
  g.onpointerenter=()=>{shape.setAttribute('stroke',HOVER_STROKE);onHover?.({nodeId:n.id});};
  g.onpointerleave=()=>{shape.setAttribute('stroke',attribute?'transparent':look.stroke);onHover?.(null);};if(pinned.has(n.id)){g.setAttribute('data-pinned-id',n.id);if(!onPin){const pin=element('circle',{cx:round?cx+rad*.62:r.x+r.width-10,cy:round?cy-rad*.62:r.y+10,r:4,fill:T.pin,'pointer-events':'none'});pin.append(element('title',{},'Pinned: layout keeps this position'));g.append(pin);}}
@@ -461,16 +462,3 @@ function applyTrace(root,{nodes=[],routes=[],distance={},fade=false}={},TRACE_CO
   frame.setAttribute('opacity',String(faint(id)));
  }
 }
-
-// Provisional (partly shown containers): a rest (`rest:<container>`, kind `rest`) holds the children a container does not
-// show; its outline is dashed, so that it reads as "more here".
-function markRests(root,scene){
- if(typeof root.querySelector!=='function')return;
- for(const n of scene.nodes){
-  if(n.kind!=='rest')continue;
-  const g=root.querySelector(`g[data-node-id="${globalThis.CSS?.escape?globalThis.CSS.escape(n.id):n.id.replace(/"/g,'\\"')}"]`);
-  const shape=g?.querySelector('rect:not(.lw-hit), circle, path.lw-sketch');
-  shape?.setAttribute('stroke-dasharray','6 4');
- }
-}
-

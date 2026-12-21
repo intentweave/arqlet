@@ -31,6 +31,10 @@
       "types": "./svg.d.ts",
       "default": "./svg.js"
     },
+    "./svg-export.js": {
+      "types": "./svg-export.d.ts",
+      "default": "./svg-export.js"
+    },
     "./navigation.js": {
       "types": "./navigation.d.ts",
       "default": "./navigation.js"
@@ -106,6 +110,8 @@
   },
   "files": [
     "svg.js",
+    "svg-export.js",
+    "svg-export.d.ts",
     "navigation.js",
     "scene.js",
     "scene-columns.js",
