@@ -3620,6 +3620,66 @@ let graphFileDiffer = 0;
   if (verdict) { graphFileDiffer++; console.error(`binary stateless dispatch:${verdict}`); }
   console.log(`${verdict ? 'DIFFERENT' : 'same     '} stateless dispatch with a graph file (import, a cut file, a stray buffer)`);
 }
+// A graph file read in place (#600 step 5, ADR 0046 "Decided for step 5", provisional): `query` with `bytes: true` over the file beside
+// the request, with and without the id index `LKUP` (`export` with `lookup: true`), answers as the query in a session that imported the
+// graph, in the WASM engine (32-bit) and, with --node, in the native Node module; both write the same bytes, and a file with a wrong
+// `LKUP` order or a cut file is refused by name in the same words. (Built with the cargo feature `query`.)
+{
+  const base = graph('benchmarks/datasets/cloud-architecture.json');
+  const writer = run.openSession();
+  const plain = Buffer.from(writer.runFramed({op: 'export', format: 'binary', graph: base}).bytes);
+  const indexed = Buffer.from(writer.runFramed({op: 'export', format: 'binary', graph: base, lookup: true}).bytes);
+  writer.close();
+  const reference = run.openSession();
+  reference.run({op: 'import', graph: base, limit: 10000, scene: false});
+  const first = base.nodes[1].id.replace(/'/g, "\\'");
+  const queries = [
+    'MATCH (n) RETURN n.kind, count(*) ORDER BY n.kind',
+    'MATCH (a)-[r]->(b) RETURN a.id, type(r), r.id, b.id ORDER BY r.id LIMIT 30',
+    `MATCH (n {id: '${first}'})-[r]->(m) RETURN r.id, m.id ORDER BY r.id`,
+    "MATCH (n {id: 'no such id'}) RETURN n.id",
+  ];
+  let verdict = indexed.length > plain.length ? '' : ' (WASM: the file with lookup is not larger)';
+  const asked = queries.map(query => ({op: 'query', bytes: true, query}));
+  const wanted = queries.map(query => JSON.stringify(reference.run({op: 'query', query})));
+  if (wanted.some(a => !JSON.parse(a).ok)) verdict += ' (the session query was refused)';
+  asked.forEach((request, i) => {
+    for (const [name, file] of [['without LKUP', plain], ['with LKUP', indexed]]) {
+      const got = run.framed(request, file);
+      if (JSON.stringify(got.answer) !== wanted[i] || got.bytes) verdict += ` (WASM ${name}: query ${i} differs from the session)`;
+    }
+  });
+  // A wrong `LKUP` order (two numbers of the first list swapped, checksums off) and a cut file.
+  const damaged = Buffer.from(indexed);
+  const probe = Buffer.alloc(8);
+  const sortedNodes = base.nodes.map((n, i) => [Buffer.from(n.id), i]).sort((a, b) => Buffer.compare(a[0], b[0]) || a[1] - b[1]).map(([, i]) => i);
+  sortedNodes.slice(0, 2).forEach((n, k) => probe.writeUInt32LE(n, k * 4));
+  const at = indexed.indexOf(probe);
+  if (at < 0) verdict += ' (the index is not in the file)';
+  else { damaged.writeUInt32LE(sortedNodes[1], at); damaged.writeUInt32LE(sortedNodes[0], at + 4); }
+  const bad = {...asked[0], verifyCrc: false};
+  const wasmBad = JSON.stringify(run.framed(bad, damaged).answer);
+  const wasmCut = JSON.stringify(run.framed(asked[0], indexed.subarray(0, indexed.length - 9)).answer);
+  if (JSON.parse(wasmBad).error !== 'badBinary' || JSON.parse(wasmBad).section !== 'LKUP') verdict += ' (WASM: a wrong LKUP order is not refused by name)';
+  if (JSON.parse(wasmCut).error !== 'badBinary') verdict += ' (WASM: a cut file is not refused by name)';
+  if (node) {
+    const session = await node.openSession();
+    const nodeFile = Buffer.from((await session.framed({op: 'export', format: 'binary', graph: base, lookup: true})).bytes);
+    if (!nodeFile.equals(indexed)) verdict += ' (native Node module writes another file with lookup than WASM)';
+    for (const [i, request] of asked.entries()) {
+      for (const [name, file] of [['without LKUP', plain], ['with LKUP', indexed]]) {
+        const got = await node.framed(request, file);
+        if (JSON.stringify(got.answer) !== wanted[i]) verdict += ` (native Node module ${name}: query ${i} differs from the session)`;
+      }
+    }
+    if (JSON.stringify((await node.framed(bad, damaged)).answer) !== wasmBad) verdict += ' (native Node module refuses a wrong LKUP order in other words)';
+    if (JSON.stringify((await node.framed(asked[0], indexed.subarray(0, indexed.length - 9))).answer) !== wasmCut) verdict += ' (native Node module refuses a cut file in other words)';
+    await session.close();
+  }
+  if (verdict) { graphFileDiffer++; console.error(`binary graph read in place:${verdict}`); }
+  console.log(`${verdict ? 'DIFFERENT' : 'same     '} query over a graph file in place (${queries.length} queries with and without LKUP, a wrong order, a cut file)`);
+  reference.close();
+}
 // Column batches of the build buffer (#913, provisional): the batches as JSON columns (the same answer texts in WASM, in the native
 // `layout-command --sessions` and, with --node, in the native Node module) and as binary frames (WASM and, with --node, the native
 // Node module) seal to what `import` of the same graph (sorted by id) answers and exports.
