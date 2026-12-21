@@ -3977,10 +3977,11 @@ pub struct LayoutOptions {
     /// default and omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub octilinear_refine: bool,
-    /// Provisional: the width to height the `octilinear` strategy aims at when an area holds several connected groups: the
-    /// groups are packed in rows (shelves) as wide as a drawing of this aspect would be (about, in lattice cells; a group
-    /// wider than that sets the row). Each group's drawing is only translated. 0 (the default, omitted) is the built-in
-    /// 1.5 (3:2); other values are limited to 0.1 to 100.
+    /// Provisional: the width to height the `octilinear` strategy keeps when an area holds several connected groups: the
+    /// groups are packed in rows (shelves), and the row is chosen so that the drawing's width to height (boxes included) is
+    /// the nearest to this value that the groups allow (a group wider than the row sets it). Each group's drawing is only
+    /// translated. 0 (the default, omitted) is the built-in aim of 3:2 counted in lattice cells (drawings unchanged);
+    /// other values are limited to 0.1 to 100.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub octilinear_aspect: f64,
     /// Use the hierarchical layered pipeline where the graph's area modes support it. Set false to use the previous
