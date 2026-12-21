@@ -355,13 +355,14 @@ fn memory_counts_the_delta_and_a_fold_makes_a_new_base() {
     }
     let answers: Vec<String> = reads.iter().map(|r| s.run(&r.to_string())).collect();
     let rows_before = pages(&mut s, "exportRows", json!({}));
-    // A walk that ended leaves no plain graph behind; one that is open holds it.
-    assert_eq!(part(&memory(&mut s), "flatForm"), 0);
+    // The rows are read from the columns and the delta (#1013): a walk, ended or open, makes no plain graph (the layout the reads
+    // above made left what it made).
+    let held = part(&memory(&mut s), "flatForm");
     let open_walk = ok(run(&mut s, json!({"op": "exportRows", "limit": 3})));
     assert!(open_walk["next"].is_string());
-    assert!(part(&memory(&mut s), "flatForm") > 0);
+    assert_eq!(part(&memory(&mut s), "flatForm"), held);
     pages(&mut s, "exportRows", json!({}));
-    assert_eq!(part(&memory(&mut s), "flatForm"), 0);
+    assert_eq!(part(&memory(&mut s), "flatForm"), held);
     // The fold.
     let folded = ok(run(&mut s, json!({"op": "fold"})));
     assert_eq!(folded["folded"], true, "{folded}");
@@ -1556,4 +1557,78 @@ fn a_slow_write_then_a_removal_answers_as_flat() {
             ),
         ],
     );
+}
+
+// ---- #1013: the rows of a compact session after writes, read from the columns and the delta ----
+
+/// The rows of a compact session after by-key writes (adds that sort between base ids, changes, removals, a reused id, a move) are
+/// those of a flat session, page for page, for `exportRows` and for `diffRows` against a base of hashes, and they are read by key:
+/// the counter of the reads moves, and no plain graph is made (`flatForm` stays 0).
+#[test]
+fn rows_after_writes_are_read_from_the_columns_and_the_delta() {
+    let g = graph(4, 20);
+    let n = |t, i| nid(&g, 20, t, i);
+    let mut flat = open(&g, 60, "flat");
+    let mut compact = open(&g, 60, "compact");
+    let mut reads = 0u64;
+    fn walk(flat: &mut EngineSession, compact: &mut EngineSession, base: &Value) -> u64 {
+        let mut reads = 0;
+        for (op, extra) in [
+            ("exportRows", json!({})),
+            ("diffRows", json!({"base": base})),
+            ("diffRows", json!({"base": null})),
+        ] {
+            let (f, c) = (pages(flat, op, extra.clone()), pages(compact, op, extra));
+            assert_eq!(f, c, "{op}");
+            reads += c.len() as u64;
+        }
+        reads
+    }
+    let before = base_of(&pages(&mut flat, "exportRows", json!({})));
+    reads += walk(&mut flat, &mut compact, &before);
+    assert_eq!(compact.compact_fast_reads(), reads);
+    let patches = [
+        // nodes whose ids sort between the base's, an edge whose id sorts between, a change, a removal with its edges
+        json!({"nodes": [{"id": format!("{}/aaa", n(1, 3)), "kind": "fn", "label": "a", "parentId": n(1, 3)},
+                         {"id": "repo::module:pkg0/zzz", "kind": "fn", "label": "z"}],
+               "edges": [{"id": "e1x", "kind": "calls", "source": "repo::module:pkg0/zzz", "target": n(2, 2)},
+                         {"id": "a0", "kind": "calls", "source": n(0, 1), "target": n(0, 2)}],
+               "changeNodes": [{"id": n(2, 5), "label": "renamed", "kind": "type"}],
+               "changeEdges": [{"id": "e4", "kind": "uses", "weight": 3}]}),
+        json!({"removeNodes": [n(0, 19), n(1, 3)], "removeEdges": ["dup"]}),
+        // the id of a removed node and of a removed edge, added again; a move
+        json!({"nodes": [{"id": n(0, 19), "kind": "fn", "label": "again", "parentId": n(0, 2)}],
+               "edges": [{"id": "dup", "kind": "uses", "source": n(0, 19), "target": n(0, 2)}],
+               "changeNodes": [{"id": n(3, 8), "parentId": n(3, 2)}]}),
+        json!({"removeNodes": ["repo::module:pkg0/zzz"]}),
+    ];
+    let mut revision = 0;
+    for (i, patch) in patches.iter().enumerate() {
+        let mut request = defer(patch.clone());
+        request["expectedRevision"] = json!(revision);
+        revision = same(&mut flat, &mut compact, request)["revision"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(compact.compact_fast_writes(), i as u64 + 1, "patch {i}");
+        reads += walk(&mut flat, &mut compact, &before);
+        assert_eq!(compact.compact_fast_reads(), reads, "patch {i}");
+        assert_eq!(part(&memory(&mut compact), "flatForm"), 0, "patch {i}");
+    }
+    // A cursor of the revision before the write is stale on both; so are a bad limit, an expectation, a kind the plain path serves.
+    let old = ok(run(&mut compact, json!({"op": "exportRows", "limit": 5})))["next"].clone();
+    let w = defer(json!({"changeNodes": [{"id": n(2, 6), "label": "x"}]}));
+    same(&mut flat, &mut compact, w);
+    for request in [
+        json!({"op": "exportRows", "limit": 5, "cursor": old}),
+        json!({"op": "exportRows", "limit": 0}),
+        json!({"op": "exportRows", "expectedRevision": 1}),
+        json!({"op": "diffRows", "base": {"hashVersion": 1, "rows": [{"kind": "node", "id": "q", "hash": "x"}]}}),
+        json!({"op": "exportRows", "kinds": ["node", "membership"], "limit": 7}),
+    ] {
+        same(&mut flat, &mut compact, request);
+    }
+    // A cursor stands after a row that is still there as it was.
+    let page = ok(run(&mut compact, json!({"op": "exportRows", "limit": 5})));
+    let rest = json!({"op": "exportRows", "limit": 5, "cursor": page["next"]});
+    same(&mut flat, &mut compact, rest);
 }

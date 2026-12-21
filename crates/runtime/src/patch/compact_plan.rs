@@ -25,8 +25,17 @@ pub(crate) struct CompactIndex {
     /// `parts.compactIndex` after it exists, not by the byte cap of `admits` (as the id tables are not): the cap judges the delta.
     /// `None` for a base whose rows do not fit `u32` offsets: a removal then takes the plain path.
     incidence: std::sync::OnceLock<Option<Incidence>>,
+    /// The positions of the base's nodes and of its edges in id order (bytewise), made by the first read of the rows (O(N log N), once
+    /// per base). Counted in `heap_bytes`, not by the caps (derived, as the tables are).
+    order: std::sync::OnceLock<Order>,
     /// A base too large to count the slots of its tables (a 32-bit build): no table, and none is tried again for this base.
     too_large: bool,
+}
+
+/// The positions of a base's nodes and edges sorted by id (bytewise: the order of the rows).
+pub(crate) struct Order {
+    pub(crate) nodes: Vec<u32>,
+    pub(crate) edges: Vec<u32>,
 }
 
 /// FNV-1a in `u64` (the same on every platform).
@@ -82,6 +91,7 @@ impl CompactIndex {
                 edges: Vec::new(),
                 too_large: true,
                 incidence: Default::default(),
+                order: Default::default(),
             };
         }
         let mut nodes = vec![0u32; slots(n)];
@@ -98,6 +108,7 @@ impl CompactIndex {
             edges,
             too_large: false,
             incidence: Default::default(),
+            order: Default::default(),
         }
     }
 
@@ -112,6 +123,10 @@ impl CompactIndex {
     pub(crate) fn heap_bytes(&self) -> usize {
         (self.nodes.len() + self.edges.len()) * 4
             + self
+                .order
+                .get()
+                .map_or(0, |o| (o.nodes.len() + o.edges.len()) * 4)
+            + self
                 .incidence
                 .get()
                 .and_then(Option::as_ref)
@@ -124,13 +139,32 @@ impl CompactIndex {
             .as_ref()
     }
 
-    fn node(&self, base: &CompactWhole, id: &str) -> Option<usize> {
+    /// The base's nodes and edges in id order (made on the first call).
+    pub(crate) fn order(&self, base: &CompactWhole) -> &Order {
+        self.order.get_or_init(|| {
+            let lists = base.lists();
+            let mut nodes: Vec<(String, u32)> = (0..lists.node_count())
+                .map(|at| (lists.node_id(at), at as u32))
+                .collect();
+            nodes.sort_unstable();
+            let mut edges: Vec<(String, u32)> = (0..lists.edge_count())
+                .map(|at| (lists.with_edge_id(at, str::to_owned), at as u32))
+                .collect();
+            edges.sort_unstable();
+            Order {
+                nodes: nodes.into_iter().map(|(_, at)| at).collect(),
+                edges: edges.into_iter().map(|(_, at)| at).collect(),
+            }
+        })
+    }
+
+    pub(crate) fn node(&self, base: &CompactWhole, id: &str) -> Option<usize> {
         find(&self.nodes, id, |p, id| {
             base.lists().with_node_id(p, |s| s == id)
         })
     }
 
-    fn edge(&self, base: &CompactWhole, id: &str) -> Option<usize> {
+    pub(crate) fn edge(&self, base: &CompactWhole, id: &str) -> Option<usize> {
         find(&self.edges, id, |p, id| {
             base.lists().with_edge_id(p, |s| s == id)
         })

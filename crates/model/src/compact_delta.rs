@@ -514,6 +514,23 @@ impl CompactDelta {
         self.added_edge_ids.get(id).copied()
     }
 
+    /// The keys of the nodes added by the delta whose id is after `after` (all when `None`), in id order (bytewise). A key whose node a
+    /// later write removed is still named: `node_at` says it is gone.
+    pub fn added_nodes_after<'a>(
+        &'a self,
+        after: Option<&str>,
+    ) -> Box<dyn Iterator<Item = u32> + 'a> {
+        added_after(&self.added_node_ids, after)
+    }
+
+    /// The keys of the edges added by the delta after `after`, as `added_nodes_after`.
+    pub fn added_edges_after<'a>(
+        &'a self,
+        after: Option<&str>,
+    ) -> Box<dyn Iterator<Item = u32> + 'a> {
+        added_after(&self.added_edge_ids, after)
+    }
+
     /// The number of nodes (edges) of the base: the keys below are positions in it.
     pub fn base_counts(&self) -> (u32, u32) {
         (self.base_nodes, self.base_edges)
@@ -612,6 +629,18 @@ impl CompactDelta {
 /// their key and are written to `entries` when they differ; a `before` entry that `new` does not have next is removed; what is left of
 /// `new` is added under the next free keys.
 #[allow(clippy::too_many_arguments)]
+fn added_after<'a>(
+    ids: &'a BTreeMap<String, u32>,
+    after: Option<&str>,
+) -> Box<dyn Iterator<Item = u32> + 'a> {
+    use std::ops::Bound;
+    let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+    Box::new(
+        ids.range::<str, _>((from, Bound::Unbounded))
+            .map(|(_, k)| *k),
+    )
+}
+
 fn walk<T: PartialEq + Clone>(
     keys: &[u32],
     before: &[T],

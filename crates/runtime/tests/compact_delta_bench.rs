@@ -123,6 +123,28 @@ fn measure_a_small_patch_against_the_flat_path() {
             part(&m, "compactDelta"),
             part(&m, "compactGraph")
         );
+        // `ARQLET_S3_READS=k` (#1013): k pages of `exportRows` (the first 100 rows; every second read also the page after it) after the writes.
+        let reads: usize = std::env::var("ARQLET_S3_READS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        if reads > 0 {
+            let t = std::time::Instant::now();
+            for k in 0..reads {
+                let mut request = json!({"op": "exportRows", "limit": 100});
+                if k % 2 == 1 {
+                    // the page after the first, by its cursor
+                    let first = run(&mut s, request.clone());
+                    request["cursor"] = first["next"].clone();
+                }
+                let rows = run(&mut s, request);
+                assert_eq!(rows["ok"], true, "{rows}");
+            }
+            println!(
+                "S3 {form} ids={ids} nodes={nodes} reads={reads} read_total={:.0}ms",
+                t.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         if !extra {
             continue;
         }

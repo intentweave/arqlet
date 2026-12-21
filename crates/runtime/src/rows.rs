@@ -26,6 +26,9 @@ use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+mod compact;
+pub(crate) use compact::Source;
+
 const DEFAULT_LIMIT: usize = 1000;
 const MAX_LIMIT: usize = 10_000;
 
@@ -38,6 +41,23 @@ enum Item<'a> {
     /// A node in a group of a dimension; `id` is `dimension`, `\0`, `group`, `\0`, node.
     Member(&'a MemberRow),
     Open(&'a Edge),
+}
+
+/// A row the reader holds: one of the session's own (a reference), or one made from the compact columns for the page (owned).
+enum HeadRow<'a> {
+    Ref(Item<'a>),
+    Node(Node),
+    Edge(Edge),
+}
+
+impl HeadRow<'_> {
+    fn item(&self) -> Item<'_> {
+        match self {
+            HeadRow::Ref(i) => *i,
+            HeadRow::Node(n) => Item::Node(n),
+            HeadRow::Edge(e) => Item::Edge(e),
+        }
+    }
 }
 
 /// A membership pair as a row.
@@ -194,19 +214,23 @@ pub(crate) struct Ctx<'a> {
     pub sequence: u64,
     /// ADR 0057, D3: the hashes of the rows, kept for a held revision (it never changes); `None` for a session that is written to.
     pub cache: Option<&'a RowHashes>,
+    /// Provisional (ADR 0054, S3): the rows of a compact session, read from its columns and delta (the snapshot holds no plain graph).
+    pub compact: Option<&'a Source<'a>>,
 }
 
 impl Ctx<'_> {
     /// What a cursor is bound to, as text.
     fn state(&self) -> String {
-        let graph = self.snapshot.whole_graph();
+        let (nodes, edges) = match self.compact {
+            Some(c) => c.counts(),
+            None => {
+                let graph = self.snapshot.whole_graph();
+                (graph.nodes.len(), graph.edges.len())
+            }
+        };
         format!(
             "{}.{}.{}.{}.{}",
-            self.snapshot.revision,
-            self.content.revision,
-            self.sequence,
-            graph.nodes.len(),
-            graph.edges.len()
+            self.snapshot.revision, self.content.revision, self.sequence, nodes, edges
         )
     }
 }
@@ -252,10 +276,16 @@ impl Page {
                     ));
                 }
                 // The row it stands after is still there as it was (or still not there, for a removed row).
-                let members = member_rows(ctx.snapshot, kinds);
-                let now = items(ctx.snapshot, kinds, &members)
-                    .find(|i| i.key() == (rank, id))
-                    .map(|i| hash_at(ctx, i));
+                let now = match ctx.compact {
+                    Some(c) => c.row_hash(ctx, rank, id),
+                    None => {
+                        let members = member_rows(ctx.snapshot, kinds);
+                        let found = items(ctx.snapshot, kinds, &members)
+                            .find(|i| i.key() == (rank, id))
+                            .map(|i| hash_at(ctx, i));
+                        found
+                    }
+                };
                 if now.as_deref().unwrap_or("-") != hash {
                     return Err(
                         "Stale cursor: the row it stands after is not as it was (another session or graph)".into(),
@@ -578,10 +608,28 @@ fn page_answer(
 
 /// `exportRows`; with `bin` the page is a file (see `PageOut`).
 pub(crate) fn export_rows(ctx: Ctx, v: &Value, bin: Option<&mut PageOut>) -> Result<Value, String> {
-    let (snapshot, content) = (ctx.snapshot, ctx.content);
+    let snapshot = ctx.snapshot;
     let page = Page::read(v, ctx)?;
     let members = member_rows(snapshot, page.kinds);
-    let mut found = page_items(snapshot, &page, &members);
+    let owned: Vec<HeadRow>;
+    let found = match ctx.compact {
+        Some(c) => {
+            owned = c.rows_after(&page).take(page.limit + 1).collect();
+            owned.iter().map(HeadRow::item).collect()
+        }
+        None => page_items(snapshot, &page, &members),
+    };
+    export_page(ctx, &page, found, bin)
+}
+
+/// The answer of `exportRows` from the first `limit + 1` rows after the page's start, in id order.
+fn export_page(
+    ctx: Ctx,
+    page: &Page,
+    mut found: Vec<Item>,
+    bin: Option<&mut PageOut>,
+) -> Result<Value, String> {
+    let content = ctx.content;
     let more = found.len() > page.limit;
     found.truncate(page.limit);
     let next = more
@@ -690,11 +738,17 @@ pub(crate) fn diff_rows(
         None => read_base(v, &page)?,
     };
     let members = member_rows(snapshot, page.kinds);
-    let mut head: Vec<Item> = items(snapshot, page.kinds, &members)
-        .filter(|i| page.passes(i.key()))
-        .collect();
-    head.sort_unstable_by(|a, b| cmp_key(a.key(), b.key()));
-    let mut head = head.into_iter().peekable();
+    let head: Box<dyn Iterator<Item = HeadRow>> = match ctx.compact {
+        Some(c) => Box::new(c.rows_after(&page)),
+        None => {
+            let mut head: Vec<Item> = items(snapshot, page.kinds, &members)
+                .filter(|i| page.passes(i.key()))
+                .collect();
+            head.sort_unstable_by(|a, b| cmp_key(a.key(), b.key()));
+            Box::new(head.into_iter().map(HeadRow::Ref))
+        }
+    };
+    let mut head = head.peekable();
     let mut base = base.into_iter().peekable();
     // The next differing row, in id order, as (key, hash, row as JSON, row as a page row: only when the page is a file).
     let want_file = bin.is_some();
@@ -704,13 +758,15 @@ pub(crate) fn diff_rows(
                 (None, None) => return None,
                 (Some(_), None) => Ordering::Less,
                 (None, Some(_)) => Ordering::Greater,
-                (Some(h), Some(((rank, id), _))) => {
-                    cmp_key(h.key(), (*rank, std::str::from_utf8(id).unwrap_or("")))
-                }
+                (Some(h), Some(((rank, id), _))) => cmp_key(
+                    h.item().key(),
+                    (*rank, std::str::from_utf8(id).unwrap_or("")),
+                ),
             };
             match order {
                 Ordering::Less => {
-                    let item = head.next()?;
+                    let row = head.next()?;
+                    let item = row.item();
                     let hash = hash_at(ctx, item);
                     let file = want_file.then(|| page_row(ctx, PageOp::Add, item, &hash, None));
                     let row = if want_file {
@@ -741,7 +797,8 @@ pub(crate) fn diff_rows(
                     return Some(((rank, id), None, row, file));
                 }
                 Ordering::Equal => {
-                    let item = head.next()?;
+                    let row = head.next()?;
+                    let item = row.item();
                     let (_, old) = base.next()?;
                     let hash = hash_at(ctx, item);
                     if hash != old {
