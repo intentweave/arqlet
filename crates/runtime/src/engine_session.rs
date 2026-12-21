@@ -5427,10 +5427,16 @@ impl EngineSession {
             // Provisional (ADR 0019, step 4): the scene as columns. The answer describes them (versions, id tables,
             // name, type and length of each column); the numbers stay in the session, see `columns()`.
             Some("columns") => {
-                let scene = crate::filter::scene_with(self.current()?, self.partial.as_deref())?;
+                let current = self.current()?;
+                // The columns do not carry the previews of `appearance.containerPreview` (#968): not built, and said so.
+                let scene =
+                    crate::filter::scene_without_previews_with(current, self.partial.as_deref())?;
                 let columns = crate::columns::SceneColumns::from_scene(&scene);
                 let mut answer = columns.describe();
                 answer["ok"] = json!(true);
+                if current.options.appearance.container_preview.is_some() {
+                    answer["previews"] = json!("rowSceneOnly");
+                }
                 self.columns = Some(columns);
                 Ok(answer)
             }

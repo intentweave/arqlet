@@ -210,3 +210,163 @@ fn the_answer_is_the_same_for_any_thread_count() {
         assert_eq!(r["scene"], one["scene"], "threads {threads}");
     }
 }
+
+/// `n` packages p0.. each with two children, all collapsed by depth 0, laid out with the preview option on.
+fn many(n: usize, preview: u64, sizing: Value) -> Value {
+    let mut nodes = Vec::new();
+    for i in 0..n {
+        nodes.push(json!({"id": format!("p{i}"), "kind": "k", "label": format!("p{i}")}));
+        for j in 0..2 {
+            nodes.push(json!({"id": format!("p{i}c{j}"), "kind": "k", "label": "c", "parentId": format!("p{i}")}));
+        }
+    }
+    let mut options =
+        json!({"levelOfDetail": {"depth": 0}, "appearance": {"containerPreview": preview}});
+    if !sizing.is_null() {
+        options["collapsedSizes"] = sizing;
+    }
+    call(
+        json!({"op": "import", "graph": {"nodes": nodes, "edges": []}, "limit": 1000, "options": options}),
+    )
+}
+
+#[test]
+fn at_most_sixty_four_previews_and_the_rest_are_counted() {
+    let scene = scene_of(&many(70, 5, Value::Null));
+    assert_eq!(
+        scene["previews"].as_array().unwrap().len(),
+        64,
+        "{}",
+        scene["previewsOmitted"]
+    );
+    assert_eq!(scene["previewsOmitted"], 6);
+}
+
+/// The nodes and route points of a preview: the middle of their extent.
+fn middle(preview: &Value) -> (f64, f64) {
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    let mut at = |x: f64, y: f64| {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    };
+    for n in preview["nodes"].as_array().unwrap() {
+        let b = &n["bounds"];
+        let f = |k: &str| b[k].as_f64().unwrap();
+        at(f("x"), f("y"));
+        at(f("x") + f("width"), f("y") + f("height"));
+    }
+    for r in preview["routes"].as_array().unwrap() {
+        for p in r["points"].as_array().unwrap() {
+            at(p["x"].as_f64().unwrap(), p["y"].as_f64().unwrap());
+        }
+    }
+    ((x0 + x1) / 2., (y0 + y1) / 2.)
+}
+
+fn assert_centred(preview: &Value) {
+    let a = &preview["bounds"];
+    let f = |k: &str| a[k].as_f64().unwrap();
+    let (mx, my) = middle(preview);
+    let scale = preview["scale"].as_f64().unwrap();
+    // The limiting axis is filled, the other is centred: both middles are those of the area.
+    assert!(
+        (mx - (f("x") + f("width") / 2.)).abs() < 1e-6,
+        "x {preview}"
+    );
+    assert!(
+        (my - (f("y") + f("height") / 2.)).abs() < 1e-6,
+        "y {preview} scale {scale}"
+    );
+}
+
+#[test]
+fn the_content_is_centred_at_scale_one_and_below() {
+    let big = json!({"p0": {"width": 900.0, "height": 900.0}});
+    let scene = scene_of(&many(1, 5, big));
+    let p = &scene["previews"][0];
+    assert_eq!(p["scale"].as_f64().unwrap(), 1.0, "{p}");
+    assert_centred(p);
+    // The box of the layout's own size (180 by 54) is smaller than the content.
+    let scene = scene_of(&many(1, 5, Value::Null));
+    let p = &scene["previews"][0];
+    assert!(p["scale"].as_f64().unwrap() < 1.0, "{p}");
+    assert_centred(p);
+    assert_fitted(&scene, p);
+}
+
+#[test]
+fn a_container_with_more_children_than_the_limit_counts_the_rest() {
+    let mut nodes = vec![json!({"id": "p", "kind": "k", "label": "p"})];
+    for i in 0..5 {
+        nodes.push(json!({"id": format!("c{i}"), "kind": "k", "label": "c", "parentId": "p"}));
+    }
+    let r = call(
+        json!({"op": "import", "graph": {"nodes": nodes, "edges": []}, "limit": 100,
+        "options": {"levelOfDetail": {"depth": 0}, "appearance": {"containerPreview": 2}}}),
+    );
+    let p = &scene_of(&r)["previews"][0];
+    assert_eq!(
+        (
+            p["children"].as_u64(),
+            p["shown"].as_u64(),
+            p["omitted"].as_u64()
+        ),
+        (Some(5), Some(2), Some(3))
+    );
+}
+
+#[test]
+fn a_preview_takes_a_bounded_number_of_nodes() {
+    let mut nodes = vec![json!({"id": "p", "kind": "k", "label": "p"})];
+    for i in 0..200 {
+        nodes.push(json!({"id": format!("c{i}"), "kind": "k", "label": "c", "parentId": "p"}));
+    }
+    let r = call(
+        json!({"op": "import", "graph": {"nodes": nodes, "edges": []}, "limit": 1000,
+        "options": {"levelOfDetail": {"depth": 0}, "appearance": {"containerPreview": 500}}}),
+    );
+    let p = &scene_of(&r)["previews"][0];
+    assert_eq!(p["children"], 200);
+    assert!(p["shown"].as_u64().unwrap() <= 128, "{}", p["shown"]);
+    assert_eq!(
+        p["omitted"].as_u64().unwrap(),
+        200 - p["shown"].as_u64().unwrap()
+    );
+}
+
+#[test]
+fn a_preview_shows_what_the_view_shows() {
+    let mut session = EngineSession::new();
+    let first = session.run_value(&json!({"op": "import", "graph": graph(), "limit": 100,
+        "options": {"levelOfDetail": {"depth": 0}, "appearance": {"containerPreview": 50}}}));
+    assert!(ids(&first["scene"]["previews"][0]["nodes"]).contains(&"b".to_string()));
+    let hidden =
+        session.run_value(&json!({"op": "filter", "hide": {"nodes": ["b"]}, "scene": true}));
+    assert_eq!(hidden["ok"], true, "{hidden}");
+    let p = &hidden["scene"]["previews"][0];
+    assert!(!ids(&p["nodes"]).contains(&"b".to_string()), "{p}");
+    assert!(!ids(&p["routes"]).contains(&"ab".to_string()));
+    assert!(ids(&p["nodes"]).contains(&"a".to_string()));
+}
+
+#[test]
+fn the_columnar_scene_says_that_previews_are_in_the_row_scene() {
+    let mut session = EngineSession::new();
+    let first = session.run_value(&json!({"op": "import", "graph": graph(), "limit": 100,
+        "options": {"levelOfDetail": {"depth": 0}, "appearance": {"containerPreview": 50}}}));
+    assert_eq!(first["ok"], true, "{first}");
+    let columns = session.run_value(&json!({"op": "columns"}));
+    assert_eq!(columns["ok"], true, "{columns}");
+    assert_eq!(columns["previews"], "rowSceneOnly", "{columns}");
+    let rows = session.run_value(&json!({"op": "scene"}));
+    assert_eq!(rows["scene"]["previews"].as_array().unwrap().len(), 1);
+    // Without the option the columnar answer is as it was.
+    let mut plain = EngineSession::new();
+    plain.run_value(&json!({"op": "import", "graph": graph(), "limit": 100}));
+    assert!(plain
+        .run_value(&json!({"op": "columns"}))
+        .get("previews")
+        .is_none());
+}

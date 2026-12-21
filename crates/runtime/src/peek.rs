@@ -31,7 +31,8 @@ pub fn peek_on(snapshot: &Snapshot, v: &Value) -> Result<Value, String> {
             .ok_or("Peek limit must be a whole number")?
             .clamp(1, MAX_LIMIT as u64) as usize,
     };
-    let look = look_at(snapshot, id, limit)?;
+    let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
+    let look = look_at(snapshot, &Index::new(source), id, limit, None)?;
     let external: BTreeMap<&str, Value> = look
         .external
         .into_iter()
@@ -57,48 +58,103 @@ struct Look<'a> {
     scene: arqlet_scene::Scene,
 }
 
-/// The look into container `id` showing at most `limit` direct children.
-fn look_at<'a>(snapshot: &'a Snapshot, id: &str, limit: usize) -> Result<Look<'a>, String> {
-    let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
-    if !source.nodes.iter().any(|n| n.id == id) {
-        return Err(format!("Unknown node: {id}"));
-    }
-    let mut children_of: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for n in &source.nodes {
-        if let Some(p) = n.parent_id.as_deref() {
-            children_of.entry(p).or_default().push(n.id.as_str());
+/// The source graph's tree and edges, indexed once (per `peek`, or per scene for its previews), so that a look reads only
+/// the nodes and edges it takes and not the whole graph.
+struct Index<'a> {
+    source: &'a Graph,
+    at: BTreeMap<&'a str, usize>,
+    children: BTreeMap<&'a str, Vec<usize>>,
+    /// By node id, the edges (indices) it is the source or the target of.
+    edges: BTreeMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> Index<'a> {
+    fn new(source: &'a Graph) -> Self {
+        let mut at = BTreeMap::new();
+        let mut children: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (i, n) in source.nodes.iter().enumerate() {
+            at.insert(n.id.as_str(), i);
+            if let Some(p) = n.parent_id.as_deref() {
+                children.entry(p).or_default().push(i);
+            }
+        }
+        let mut edges: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (i, e) in source.edges.iter().enumerate() {
+            edges.entry(e.source.as_str()).or_default().push(i);
+            if let Some(t) = e.target.as_deref().filter(|t| *t != e.source) {
+                edges.entry(t).or_default().push(i);
+            }
+        }
+        Index {
+            source,
+            at,
+            children,
+            edges,
         }
     }
-    let direct = children_of.get(id).cloned().unwrap_or_default();
+
+    fn children_of(&self, id: &str) -> &[usize] {
+        self.children.get(id).map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
+/// The look into container `id` showing at most `limit` direct children. With a `budget` (the previews of a scene) the look takes
+/// at most that many nodes, the children shown first and then what is inside them breadth first, and counts no edges across
+/// the border (`external` is empty); without one (`peek`) it takes every node inside the children shown.
+fn look_at<'a>(
+    snapshot: &'a Snapshot,
+    index: &Index<'a>,
+    id: &str,
+    limit: usize,
+    budget: Option<usize>,
+) -> Result<Look<'a>, String> {
+    let source = index.source;
+    if !index.at.contains_key(id) {
+        return Err(format!("Unknown node: {id}"));
+    }
+    let direct = index.children_of(id);
     if direct.is_empty() {
         return Err(format!("Not a container: {id}"));
     }
+    let cap = budget.unwrap_or(usize::MAX);
     // The children shown (the first `limit` in the source order) and everything inside them, each with the child it is in.
-    let shown: Vec<&str> = direct.iter().copied().take(limit).collect();
+    let shown: Vec<usize> = direct.iter().copied().take(limit.min(cap)).collect();
+    let name = |i: usize| source.nodes[i].id.as_str();
     let mut top: BTreeMap<&str, &str> = BTreeMap::new();
-    for &child in &shown {
-        let mut stack = vec![child];
-        while let Some(n) = stack.pop() {
-            if top.insert(n, child).is_some() {
-                continue;
+    let mut taken: Vec<usize> = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    for &c in &shown {
+        top.insert(name(c), name(c));
+        taken.push(c);
+        queue.push_back((c, c));
+    }
+    'inside: while let Some((n, child)) = queue.pop_front() {
+        for &k in index.children_of(name(n)) {
+            if top.len() >= cap {
+                break 'inside;
             }
-            stack.extend(children_of.get(n).map(Vec::as_slice).unwrap_or(&[]));
+            if top.insert(name(k), name(child)).is_none() {
+                taken.push(k);
+                queue.push_back((k, child));
+            }
         }
     }
-    // Everything inside the container (also below the children left out), to tell border edges from inner ones.
+    taken.sort_unstable();
+    // Everything inside the container (also below the children left out), to tell border edges from inner ones. Not needed
+    // when the border edges are not counted.
     let mut inside: BTreeSet<&str> = BTreeSet::new();
-    let mut stack = direct.clone();
-    while let Some(n) = stack.pop() {
-        if inside.insert(n) {
-            stack.extend(children_of.get(n).map(Vec::as_slice).unwrap_or(&[]));
+    if budget.is_none() {
+        let mut stack: Vec<usize> = direct.to_vec();
+        while let Some(n) = stack.pop() {
+            if inside.insert(name(n)) {
+                stack.extend_from_slice(index.children_of(name(n)));
+            }
         }
     }
-    let nodes = source
-        .nodes
+    let nodes = taken
         .iter()
-        .filter(|n| top.contains_key(n.id.as_str()))
-        .map(|n| {
-            let mut n = n.clone();
+        .map(|&i| {
+            let mut n = source.nodes[i].clone();
             if n.parent_id.as_deref() == Some(id) {
                 n.parent_id = None;
             }
@@ -107,7 +163,12 @@ fn look_at<'a>(snapshot: &'a Snapshot, id: &str, limit: usize) -> Result<Look<'a
         .collect();
     let mut external: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut edges = Vec::new();
-    for e in &source.edges {
+    let touching: BTreeSet<usize> = taken
+        .iter()
+        .flat_map(|&i| index.edges.get(name(i)).into_iter().flatten().copied())
+        .collect();
+    for i in touching {
+        let e = &source.edges[i];
         let Some(t) = e.target.as_deref() else {
             continue;
         };
@@ -116,10 +177,10 @@ fn look_at<'a>(snapshot: &'a Snapshot, id: &str, limit: usize) -> Result<Look<'a
             (Some(_), Some(_)) => edges.push(e.clone()),
             // An edge across the border: from outside the container (or from the container itself) to a child shown, or
             // the other way.
-            (Some(&child), None) if !inside.contains(t) => {
+            (Some(&child), None) if !inside.contains(t) && budget.is_none() => {
                 external.entry(child).or_default().1 += 1
             }
-            (None, Some(&child)) if !inside.contains(e.source.as_str()) => {
+            (None, Some(&child)) if !inside.contains(e.source.as_str()) && budget.is_none() => {
                 external.entry(child).or_default().0 += 1
             }
             _ => {}
@@ -209,53 +270,94 @@ fn look_at<'a>(snapshot: &'a Snapshot, id: &str, limit: usize) -> Result<Look<'a
 
 /// How many previews one scene gets at most (each is a layout of its own); the rest are counted in `Scene::previews_omitted`.
 const MAX_PREVIEWS: usize = 64;
+/// How many nodes one preview takes at most, the direct children shown included (`look_at`'s budget): a preview is a look
+/// at the container's first children and a little of what is inside them, not at a subtree of any size.
+const PREVIEW_NODES: usize = 128;
 /// The margin inside a collapsed box, and the strip at its top that its label takes.
 const MARGIN: f64 = 4.0;
 const HEADER: f64 = 24.0;
 
-/// Provisional (#968): adds to `scene` the preview of each collapsed container that the snapshot's source graph has children for,
-/// as `peek` lays its contents out, scaled (never above 1) and centred into the container's box inside the margin and below
-/// the label. Built from the same snapshot as the scene, so it is of the scene's revision. A box too small for a preview, or
-/// one beyond `MAX_PREVIEWS`, is counted in `previews_omitted`.
+/// The part of a collapsed box a preview takes (inside the margin, below the label strip), or none when it is under 8 in either
+/// direction. `!(x >= 8.)` also refuses a NaN.
+fn preview_area(b: &Rect) -> Option<Rect> {
+    let area = Rect {
+        x: b.x + MARGIN,
+        y: b.y + HEADER,
+        width: b.width - 2. * MARGIN,
+        height: b.height - HEADER - MARGIN,
+    };
+    (area.width >= 8. && area.height >= 8.).then_some(area)
+}
+
+/// Provisional (#968): adds to `scene` the preview of each collapsed container that the view has children for, as `peek` lays
+/// its contents out, scaled (never above 1) and centred into the container's box inside the margin and below the label. The
+/// containers and their children are those of the source graph without what the view hides (`hidden`), the same snapshot as
+/// the scene, so the preview is of the scene's revision. Every collapsed box without a preview is counted in `previews_omitted`:
+/// one beyond `MAX_PREVIEWS`, one too small, one that is not a container of the source graph (a lens container, a derived
+/// group) and one whose look failed. The cost of a scene is bounded by `MAX_PREVIEWS` looks of at most `PREVIEW_NODES` nodes
+/// each, besides one pass over the graph for the index (and the filter, when something is hidden).
 pub fn add_previews(snapshot: &Snapshot, scene: &mut arqlet_scene::Scene) -> Result<(), String> {
     let Some(limit) = snapshot.options.appearance.container_preview else {
         return Ok(());
     };
     let limit = limit.clamp(1, MAX_LIMIT);
     let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
-    let containers: BTreeSet<&str> = source
-        .nodes
-        .iter()
-        .filter_map(|n| n.parent_id.as_deref())
-        .collect();
+    let hidden = &snapshot.options.hidden;
+    let filtered;
+    let source = if hidden.is_empty() {
+        source
+    } else {
+        filtered = crate::filter::without_hidden(source, hidden);
+        &filtered
+    };
     let mut ids: Vec<(String, Rect)> = scene
         .nodes
         .iter()
-        .filter(|n| n.collapsed && containers.contains(n.node.id.as_str()))
+        .filter(|n| n.collapsed)
         .map(|n| (n.node.id.clone(), n.bounds.clone()))
         .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
     ids.sort_by(|a, b| a.0.cmp(&b.0));
+    let index = Index::new(source);
     let mut previews = Vec::new();
     let mut omitted = 0;
     for (id, b) in ids {
-        let area = Rect {
-            x: b.x + MARGIN,
-            y: b.y + HEADER,
-            width: b.width - 2. * MARGIN,
-            height: b.height - HEADER - MARGIN,
-        };
-        if previews.len() >= MAX_PREVIEWS || area.width < 8. || area.height < 8. {
+        let area = preview_area(&b);
+        if previews.len() >= MAX_PREVIEWS || area.is_none() || index.children_of(&id).is_empty() {
             omitted += 1;
             continue;
         }
-        let look = look_at(snapshot, &id, limit)?;
-        let from = &look.scene.bounds;
-        let scale = (area.width / from.width)
-            .min(area.height / from.height)
-            .min(1.);
-        let ox = area.x + (area.width - from.width * scale) / 2.;
-        let oy = area.y + (area.height - from.height * scale) / 2.;
-        let at = |x: f64, y: f64| (ox + (x - from.x) * scale, oy + (y - from.y) * scale);
+        let area = area.unwrap();
+        let Ok(look) = look_at(snapshot, &index, &id, limit, Some(PREVIEW_NODES)) else {
+            omitted += 1;
+            continue;
+        };
+        // The extent of what is drawn (not the scene's bounds, which include the origin and a margin).
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        let mut grow = |x: f64, y: f64| {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        };
+        for n in &look.scene.nodes {
+            grow(n.bounds.x, n.bounds.y);
+            grow(n.bounds.x + n.bounds.width, n.bounds.y + n.bounds.height);
+        }
+        for p in look.scene.routes.iter().flat_map(|r| &r.points) {
+            grow(p.x, p.y);
+        }
+        let (w, h) = (x1 - x0, y1 - y0);
+        if !(w >= 0. && h >= 0.) {
+            omitted += 1;
+            continue;
+        }
+        let scale = (area.width / w).min(area.height / h).min(1.);
+        let ox = area.x + (area.width - w * scale) / 2.;
+        let oy = area.y + (area.height - h * scale) / 2.;
+        let at = |x: f64, y: f64| (ox + (x - x0) * scale, oy + (y - y0) * scale);
         let nodes = look
             .scene
             .nodes
@@ -309,4 +411,29 @@ pub fn add_previews(snapshot: &Snapshot, scene: &mut arqlet_scene::Scene) -> Res
     scene.previews = previews;
     scene.previews_omitted = omitted;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(width: f64, height: f64) -> Rect {
+        Rect {
+            x: 10.,
+            y: 20.,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn a_box_too_small_or_not_a_number_has_no_area() {
+        // 180 by 54 is the layout's smallest collapsed box: 172 by 26 inside the margin and the label strip.
+        let a = preview_area(&rect(180., 54.)).unwrap();
+        assert_eq!((a.x, a.y, a.width, a.height), (14., 44., 172., 26.));
+        assert!(preview_area(&rect(15., 54.)).is_none());
+        assert!(preview_area(&rect(180., 35.)).is_none());
+        assert!(preview_area(&rect(f64::NAN, 54.)).is_none());
+        assert!(preview_area(&rect(180., f64::NAN)).is_none());
+    }
 }

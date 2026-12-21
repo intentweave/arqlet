@@ -85,6 +85,15 @@ pub fn scene_with(snapshot: &Snapshot, partial: Option<&PartialScope>) -> Result
     Ok(scene)
 }
 
+/// The scene as `scene_with` builds it, without the previews of `appearance.containerPreview` (#968): for the columnar form, which
+/// does not carry them, so that they are not built for nothing.
+pub fn scene_without_previews_with(
+    snapshot: &Snapshot,
+    partial: Option<&PartialScope>,
+) -> Result<Scene, String> {
+    scene_without_previews(snapshot, partial)
+}
+
 fn scene_without_previews(
     snapshot: &Snapshot,
     partial: Option<&PartialScope>,
