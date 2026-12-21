@@ -16,6 +16,8 @@ mod fast_tests;
 #[cfg(test)]
 mod fold_tests;
 mod incremental;
+#[cfg(test)]
+mod inplace_defer_tests;
 mod local;
 mod project_delta;
 pub use local::LOCAL_PATCH_DECLINED;
@@ -305,6 +307,65 @@ pub fn patch_snapshot_in_place(
         cache.projection = projection;
     }
     Ok(result)
+}
+
+/// Provisional (#528): whether `stage_in_place` may take `patch` as far as its shape goes (a deferred write is judged by the other
+/// conditions of the session first; this says whether it is worth letting go of what holds the graph weakly).
+pub(crate) fn in_place_shape(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
+    !patch.is_empty() && fast::in_place_shape(snapshot, patch)
+}
+
+/// Provisional (#528): the source graph and the structure of `snapshot` edited where they stand (`fast::Detached`) for a write whose
+/// layout is deferred: no copy of the graph and no structure built again, so it costs what it changes. `None` (nothing changed) for
+/// every write the in-place path does not take: a shape it leaves out, a refusal (the copying path gives the reasons), a snapshot
+/// that anything else holds. After `Some` the snapshot holds the new source graph and structure, and the caller records the staged
+/// write as it does one of the copying path; a deferred write has no layout that could fail, so no undo log is kept.
+pub(crate) fn stage_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Option<Staged> {
+    if patch.is_empty()
+        || snapshot.revision.checked_add(1).is_none()
+        || refuse_open_edges(snapshot, patch).is_err()
+        || !fast::detachable(snapshot, patch)
+    {
+        return None;
+    }
+    let detached = fast::Detached::take(snapshot)?;
+    let omitted_before = snapshot.omitted_unresolved_edges;
+    let communities = snapshot.options.communities;
+    let done = match phases::time("stage.in_place", || {
+        detached.apply(patch, communities, omitted_before)
+    }) {
+        Ok(done) => done,
+        Err(detached) => {
+            detached.attach(snapshot);
+            return None;
+        }
+    };
+    #[cfg(test)]
+    fast::TAKEN.with(|t| t.set(t.get() + 1));
+    snapshot.source_graph = Some(done.source.clone());
+    snapshot.structure = Some(done.structure.clone());
+    let edges_added: Vec<String> = patch
+        .edges
+        .iter()
+        .filter(|e| e.target.is_some())
+        .map(|e| e.id.clone())
+        .collect();
+    Some(Staged {
+        edges_before: done.source.edges.len() - edges_added.len(),
+        source: done.source,
+        whole: None,
+        omitted: done.omitted,
+        removed: BTreeSet::new(),
+        structure: Some(done.structure),
+        edges_dropped: Vec::new(),
+        edges_added,
+        nodes_added: patch.nodes.iter().map(|n| n.id.clone()).collect(),
+        nodes_changed: patch.change_nodes.iter().map(|c| c.id.clone()).collect(),
+        nodes_moved: Vec::new(),
+        edges_re_ended: Vec::new(),
+        edges_changed: Vec::new(),
+        delta: None,
+    })
 }
 
 /// `patch_snapshot` without the incremental update of the structure (#260): the whole-graph path, which the tests hold the

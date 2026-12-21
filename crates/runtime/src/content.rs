@@ -337,6 +337,14 @@ pub struct Content {
     unknown: Unknown,
 }
 
+impl Content {
+    /// Provisional (#528): lets go of the (weak) hold on the graph the count of unknown ids was made for, which would keep a patch
+    /// from editing that graph where it stands. The count is made again when it is next asked for.
+    pub fn forget_graph(&mut self) {
+        self.unknown = Unknown::default();
+    }
+}
+
 /// One side (nodes or edges) of [`Loaded`].
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Marks {
