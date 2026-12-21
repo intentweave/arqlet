@@ -6916,17 +6916,7 @@ impl EngineSession {
         self.release_structure_unless_patchable(true);
         // #528: a deferred write to an unbounded session with communities (the chunks do not apply to it) that nothing else holds
         // edits the source graph and the structure where they stand.
-        let taken = if defer
-            && self.in_place_deferred_applies()
-            && self
-                .snapshot
-                .as_ref()
-                .is_some_and(|s| crate::patch::in_place_shape(s, &patch))
-        {
-            // The id tables of a payload and the count of its unknown ids hold the graph by a `Weak`, which would keep the edit off
-            // the graph where it stands: they are let go of (made again where next needed).
-            self.graph_ids = None;
-            self.content.forget_graph();
+        let taken = if defer && self.in_place_deferred_applies() {
             self.snapshot
                 .as_mut()
                 .and_then(|s| crate::patch::stage_in_place(s, &patch))

@@ -309,12 +309,6 @@ pub fn patch_snapshot_in_place(
     Ok(result)
 }
 
-/// Provisional (#528): whether `stage_in_place` may take `patch` as far as its shape goes (a deferred write is judged by the other
-/// conditions of the session first; this says whether it is worth letting go of what holds the graph weakly).
-pub(crate) fn in_place_shape(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
-    !patch.is_empty() && fast::in_place_shape(snapshot, patch)
-}
-
 /// Provisional (#528): the source graph and the structure of `snapshot` edited where they stand (`fast::Detached`) for a write whose
 /// layout is deferred: no copy of the graph and no structure built again, so it costs what it changes. `None` (nothing changed) for
 /// every write the in-place path does not take: a shape it leaves out, a refusal (the copying path gives the reasons), a snapshot

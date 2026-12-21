@@ -121,17 +121,16 @@ struct Plan<'p> {
 /// Whether the snapshot's source graph and structure are held by nothing but the snapshot (and the structure's own views of
 /// it), and are of the shape this path edits.
 pub(crate) fn detachable(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
-    in_place_shape(snapshot, patch) && unshared(snapshot, 0)
-}
-
-/// Whether `patch` is of a shape this path edits (no removal, changed edge or membership), on a snapshot that is not a bounded view.
-pub(crate) fn in_place_shape(snapshot: &Snapshot, patch: &GraphPatch) -> bool {
-    patch.remove_nodes.is_empty()
-        && patch.remove_edges.is_empty()
-        && patch.change_edges.is_empty()
-        && patch.memberships.is_none()
-        && patch.remove_memberships.is_empty()
-        && snapshot.full_graph.is_none()
+    if !patch.remove_nodes.is_empty()
+        || !patch.remove_edges.is_empty()
+        || !patch.change_edges.is_empty()
+        || patch.memberships.is_some()
+        || !patch.remove_memberships.is_empty()
+        || snapshot.full_graph.is_some()
+    {
+        return false;
+    }
+    unshared(snapshot, 0)
 }
 
 /// `detachable` for a patch of the shape this path edits: whether the snapshot's source graph and structure are held by nothing but

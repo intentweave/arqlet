@@ -18,7 +18,7 @@ these runs, the machine shared with other builds).
 | add 10 nodes and 10 edges | 620 435 087 | 38 634 723 | 4 311 603 | 310 271 | 3 139 | 274 | 203 | 20.2 |
 | `changeNodes` of 10 labels | 760 064 656 | 28 103 303 | 8 309 465 | 309 540 | 3 950 | 220 | 218 | 12.6 |
 | add 10 edges | 620 400 092 | 28 115 274 | 4 311 171 | 309 819 | 2 894 | 221 | 176 | 12.7 |
-| `change`, add a node with a payload | 672 816 486 | 90 994 014 | 4 311 046 | 309 403 | 3 054 | 778 | 254 | 102 |
+| `change`, add a node with a payload (see below) | 672 816 486 | 672 805 542 | 4 311 046 | 4 310 827 | 3 054 | 3 077 | 254 | 232 |
 
 ## 180k nodes, 400k edges
 
@@ -27,7 +27,7 @@ these runs, the machine shared with other builds).
 | add 10 nodes and 10 edges | 112 460 687 | 6 591 078 | 777 320 | 56 932 | 574 | 51 | 32.2 | 4.1 |
 | `changeNodes` of 10 labels | 137 290 256 | 3 924 043 | 1 496 520 | 56 204 | 725 | 39 | 38.4 | 2.4 |
 | add 10 edges | 112 425 692 | 3 935 949 | 776 888 | 56 480 | 534 | 39 | 30.2 | 2.3 |
-| `change`, add a node with a payload | 120 277 606 | 14 385 889 | 776 763 | 56 064 | 565 | 141 | 38.5 | 12.0 |
+| `change`, add a node with a payload (see below) | 120 277 606 | 120 266 662 | 776 763 | 776 544 | 565 | 549 | 38.5 | 35.3 |
 
 **Byte-identical.** The driver folds every answer, and the state after the next layout (`export`, `content`), into one FNV-1a digest:
 `348e986c86f06661` before and after at 180k, `2e93dad3502483a6` before and after at 1M.
@@ -36,8 +36,12 @@ these runs, the machine shared with other builds).
 
 - The answer of a write lists the collapsed ids (`collapsedIds`), and in this graph about 0.3 per node are containers collapsed at depth 0:
   the 310k calls and 28 MB at 1M are that answer (the same on the copying path, which has it on top of its copy), not a copy of the graph.
-- A `change` with a payload builds the id tables of the payload again after each write (`GraphIds`, which hold the graph by a `Weak`
-  and so keep an in-place edit off the graph): 62 MB and the 560 Minstr above. That is the next slice.
+- A write with a payload makes the id tables of the payload (`GraphIds`, and the count of unknown ids of the content), which hold the
+  graph by a `Weak`: the in-place edit declines a graph that anything holds weakly, so the writes after the first payload take the
+  copying path, and the `change` row above (a patch with a payload, each repetition) is the copying path's figure on both builds. (An
+  earlier run of this slice let go of the tables before the edit, which took the payload writes in place too: 91 MB and 778 Minstr at
+  1M. It is not kept: the memory estimate of such a session then differed from that of a session on the copying path, which
+  `tools/platform-parity.mjs` checks. Carrying the tables over the edit is the next slice.)
 - The in-place path needs a snapshot that nothing else holds. A session of the shared store with the default `writes: "copy"` publishes
   a revision, which holds it: those writes take the copying path as before (the same copy on `now` writes; a structural-sharing
   solution for them is the rest of #528 and #580).

@@ -241,45 +241,47 @@ fn random_deferred_streams_in_place_equal_the_copying_twin() {
     assert!(taken > 60, "the in-place path ran: {taken}");
 }
 
-/// Acceptance (#528): `change` (a patch with a payload) and `queryWrite` take the same path with the same answers, and a refused
-/// one (a payload that is refused, a patch that is refused) leaves the graph and the content as they were.
+/// Acceptance (#528): `change` and `queryWrite` take the same path with the same answers, and a refused one (a patch that is refused,
+/// a payload that is refused) leaves the graph and the content as they were. A write with a payload makes the id tables of the payload,
+/// which hold the graph by a `Weak`: the writes after it take the copying path (the answers are the same).
 #[test]
 fn change_and_query_write_take_the_same_path() {
     let mut fast = session();
     let mut copy = session();
     let before = TAKEN.with(std::cell::Cell::get);
-    let change = |patch: Value, payload: Value| json!({"op": "change", "patch": patch, "payload": payload, "layout": "defer", "scene": false});
+    let change =
+        |patch: Value| json!({"op": "change", "patch": patch, "layout": "defer", "scene": false});
+    let with_payload = |mut request: Value, payload: Value| {
+        request["payload"] = payload;
+        request
+    };
+    let new_leaf = |id: &str, parent: &str| json!({"nodes": [{"id": id, "kind": "fn", "label": id, "parentId": parent}]});
     let mut requests = vec![
         change(
             json!({"nodes": [{"id": "c1", "kind": "fn", "label": "c1", "parentId": "p3d0f0"}],
-                "edges": [{"id": "ce1", "kind": "calls", "source": "c1", "target": "p4d1f1s2"}]}),
-            json!({"set": {"nodes": {"c1": {"owner": "ann"}}}}),
+            "edges": [{"id": "ce1", "kind": "calls", "source": "c1", "target": "p4d1f1s2"}]}),
         ),
-        change(
-            json!({"changeNodes": [{"id": "c1", "label": "again"}]}),
-            json!({"set": {"nodes": {"c1": {"owner": "bob"}}}}),
-        ),
-        // Refused: the patch (an existing id), the payload (an element that is not there).
-        change(
-            json!({"nodes": [{"id": "c1", "kind": "fn", "label": "twice"}]}),
-            json!({}),
-        ),
-        change(
-            json!({"nodes": [{"id": "c2", "kind": "fn", "label": "c2", "parentId": "p3d0f0"}]}),
-            json!({"set": {"nodes": {"nobody": {"owner": "ann"}}}}),
-        ),
-        change(
-            json!({"nodes": [{"id": "c2", "kind": "fn", "label": "c2", "parentId": "p3d0f0"}]}),
-            json!({}),
-        ),
+        change(json!({"changeNodes": [{"id": "c1", "label": "again"}]})),
+        // Refused: the patch (an existing id).
+        change(json!({"nodes": [{"id": "c1", "kind": "fn", "label": "twice"}]})),
     ];
     #[cfg(feature = "query")]
-    for query in [
-        "CREATE (:fn {id: 'w1', label: 'W1', parentId: 'p5d0f0'})",
-        "MATCH (n {id: 'c1'}) SET n.rank = 4",
-    ] {
-        requests.push(json!({"op": "queryWrite", "apply": true, "layout": "defer", "scene": false, "query": query}));
-    }
+    requests.push(
+        json!({"op": "queryWrite", "apply": true, "layout": "defer", "scene": false,
+        "query": "CREATE (:fn {id: 'w1', label: 'W1', parentId: 'p5d0f0'})"}),
+    );
+    requests.extend([
+        // With a payload; refused (the payload names an element that is not there), then accepted.
+        with_payload(
+            change(new_leaf("c2", "p3d0f0")),
+            json!({"set": {"nodes": {"nobody": {"owner": "ann"}}}}),
+        ),
+        with_payload(
+            change(new_leaf("c2", "p3d0f0")),
+            json!({"set": {"nodes": {"c2": {"owner": "ann"}}}}),
+        ),
+        change(new_leaf("c3", "p3d0f0")),
+    ]);
     for (step, request) in requests.iter().enumerate() {
         let a = fast.run_value(request);
         let b = twin(&mut copy, request);
@@ -287,5 +289,5 @@ fn change_and_query_write_take_the_same_path() {
     }
     assert_eq!(state(&mut fast), state(&mut copy));
     let taken = TAKEN.with(std::cell::Cell::get) - before;
-    assert!(taken >= 3, "the in-place path ran: {taken}");
+    assert!(taken >= 2, "the in-place path ran: {taken}");
 }
