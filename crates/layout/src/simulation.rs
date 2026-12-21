@@ -8,6 +8,19 @@ use arqlet_model::math::PortableMath;
 /// The default node clearance, the same as the organic refinement's (`organic::GAP`).
 pub const CLEARANCE: f64 = crate::organic::GAP;
 
+/// The node spacing the organic refinement uses for boxes of these sizes: the mean of (width + height) / 2, plus the clearance.
+/// `SimOptions::organic` takes it as the link distance.
+pub fn node_spacing(extent: &[(f64, f64)]) -> f64 {
+    if extent.is_empty() {
+        return 1.;
+    }
+    extent
+        .iter()
+        .map(|(w, h)| (w + h) / 2. + CLEARANCE)
+        .sum::<f64>()
+        / extent.len() as f64
+}
+
 /// Why a request to the simulation is refused. `Dims` and `Option` name the offending field.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SimError {

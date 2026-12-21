@@ -64,6 +64,7 @@ pub mod session_store;
 pub mod settle;
 pub mod shared_sessions;
 pub mod shared_views;
+mod simulate;
 mod subgraph;
 mod toggle_carry;
 pub mod trace;

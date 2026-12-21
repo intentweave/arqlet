@@ -95,6 +95,8 @@ impl SnapSlot {
 #[derive(Default)]
 pub struct EngineSession {
     snapshot: SnapSlot,
+    /// Provisional (ADR 0060, #888): the force simulation `simulate` steps, beside the snapshot and never in it.
+    simulation: crate::simulate::Slot,
     /// Provisional (#836): the overlay (a layout of the whole model, made earlier) this session holds, a delivery of one in pieces.
     /// Beside the snapshot, never in it; nothing of it is exported.
     overlay: crate::scope::lens_overlay_session::OverlaySession,
@@ -5636,6 +5638,14 @@ impl EngineSession {
                 crate::find::find_cached(snapshot, v, &self.content, &mut self.query_cache)
             }
             Some("peek") => crate::peek::peek_on(self.current()?, v),
+            // Provisional (ADR 0060, #888): a force simulation of a flat view, stepped by the host; its state is the slot's.
+            Some("simulate") => {
+                let snapshot = self
+                    .snapshot
+                    .as_ref()
+                    .ok_or("The session has no view yet: import or load one first.")?;
+                crate::simulate::run(&mut self.simulation, snapshot, v)
+            }
             // Provisional (ADR 0039, step 1): a write query as one change (patch and payload), applied with `apply: true`.
             Some("queryWrite") => self.query_write(v, with_scene),
             // Provisional (ADR 0021, M5b): a query over the source graph and the session's content.
@@ -8803,6 +8813,7 @@ fn reads_only(op: Option<&str>) -> bool {
         Some(
             "query"
                 | "lens"
+                | "simulate"
                 | "sessionLimit"
                 | "lensState"
                 | "details"
