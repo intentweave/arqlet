@@ -493,8 +493,8 @@ mod tests {
             .map(|i| {
                 let t = i as f64 * 2.399963;
                 vec![
-                    (i as f64 + 1.).sqrt() * 40. * t.cos(),
-                    (i as f64 + 1.).sqrt() * 40. * t.sin(),
+                    (i as f64 + 1.).sqrt() * 40. * t.p_cos(),
+                    (i as f64 + 1.).sqrt() * 40. * t.p_sin(),
                 ]
             })
             .collect();
