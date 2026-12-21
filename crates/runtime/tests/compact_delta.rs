@@ -1437,30 +1437,52 @@ fn a_refused_removal_or_move_changes_nothing() {
     );
 }
 
-/// Review of #1019: a removal while change marks are armed takes the plain path (the marks need the cascade) and answers as flat.
+/// #1013: a session whose change marks were armed (`changesSince` with `marks`, on the flat graph the session held before) and that
+/// then holds a compact graph writes by key, removals too: the cascade the marks need (the nodes below a removed one and the edges at
+/// them) is what the plan found, not a reason for the plain path. (`changesSince` itself is refused on a compact session, so the
+/// marks are read from a flat one: the writes answer as the flat session's.)
 #[test]
-fn a_removal_while_marks_are_armed_takes_the_plain_path() {
-    let g = graph(2, 10);
-    let n = |t, i| nid(&g, 10, t, i);
-    let mut flat = open(&g, 60, "flat");
-    let mut compact = open(&g, 60, "compact");
-    let armed = json!({"op": "changesSince", "sequence": 0, "marks": true});
-    same(&mut flat, &mut compact, armed);
-    let a = same(
-        &mut flat,
-        &mut compact,
-        defer(json!({"removeNodes": [n(1, 3)]})),
-    );
-    assert_eq!(a["ok"], true, "{a}");
-    assert_eq!(compact.compact_fast_writes(), 0);
-    let a = same(
-        &mut flat,
-        &mut compact,
-        defer(json!({"changeNodes": [{"id": n(0, 4), "parentId": n(0, 1)}]})),
-    );
-    assert_eq!(a["ok"], true, "{a}");
-    let marks = json!({"op": "changesSince", "sequence": 0, "marks": true});
-    same(&mut flat, &mut compact, marks);
+fn writes_while_change_marks_are_armed_are_by_key() {
+    let g = graph(4, 20);
+    let n = |t, i| nid(&g, 20, t, i);
+    let small = json!({"nodes": [{"id": "s", "kind": "fn", "label": "s"}], "edges": []});
+    let open_armed = |form: &str| {
+        let mut s = open(&small, 10, "flat");
+        ok(run(
+            &mut s,
+            json!({"op": "changesSince", "sequence": 0, "marks": true}),
+        ));
+        let a = s.run_value(&json!({"op": "import", "graph": g, "limit": 60, "scene": false, "layout": "defer", "graphForm": form}));
+        assert_eq!(a["ok"], true, "{a}");
+        s
+    };
+    let (mut flat, mut compact) = (open_armed("flat"), open_armed("compact"));
+    assert_eq!(memory(&mut compact)["graphForm"], "compact");
+    let patches = [
+        // a subtree with its edges (named edges at it and one elsewhere), then an added node with an edge, removed again
+        (
+            json!({"removeNodes": [n(1, 3)], "removeEdges": ["e2", "e15"]}),
+            true,
+        ),
+        (
+            json!({"nodes": [{"id": "m1", "kind": "fn", "label": "m", "parentId": n(0, 0)}, {"id": "m1/c", "kind": "fn", "label": "c", "parentId": "m1"}],
+               "edges": [{"id": "me", "kind": "calls", "source": "m1/c", "target": n(0, 4)}]}),
+            true,
+        ),
+        (json!({"removeNodes": ["m1", n(0, 5)]}), true),
+        (
+            json!({"changeNodes": [{"id": n(0, 4), "parentId": n(0, 1)}], "removeEdges": ["e50"]}),
+            true,
+        ),
+        // a refusal changes nothing
+        (json!({"removeNodes": ["nowhere"]}), false),
+    ];
+    let mut expect = 0;
+    for (i, (patch, fast)) in patches.into_iter().enumerate() {
+        same(&mut flat, &mut compact, defer(patch));
+        expect += u64::from(fast);
+        assert_eq!(compact.compact_fast_writes(), expect, "patch {i}");
+    }
     assert_eq!(
         pages(&mut flat, "exportRows", json!({})),
         pages(&mut compact, "exportRows", json!({}))

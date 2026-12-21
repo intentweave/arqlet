@@ -313,6 +313,10 @@ pub(crate) struct Edit {
     /// The nodes the patch removes (the named ones and everything below them), by key and by id.
     pub removed_nodes: Vec<u32>,
     pub removed_ids: std::collections::BTreeSet<String>,
+    /// What the removal takes along besides the ids it names (the change marks' cascade): the nodes below the named ones, and the
+    /// edges at the removed nodes.
+    pub cascade_nodes: Vec<String>,
+    pub cascade_edges: Vec<String>,
     /// The edges the patch leaves out for want of a target.
     pub omitted_new: usize,
     pub edges_dropped: Vec<String>,
@@ -339,6 +343,14 @@ pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
         return None;
     }
     let gone = removal(view, patch)?;
+    let named: HashSet<&str> = patch.remove_nodes.iter().map(String::as_str).collect();
+    let cascade_nodes: Vec<String> = gone
+        .ids
+        .iter()
+        .filter(|id| !named.contains(id.as_str()))
+        .cloned()
+        .collect();
+    let cascade_edges: Vec<String> = gone.edge_ids[..gone.incident].to_vec();
     let is_gone = |id: &str| gone.ids.contains(id);
     // New nodes: an id that is new and not empty, a parent that exists or comes earlier in the patch.
     let mut fresh: HashSet<&str> = HashSet::with_capacity(patch.nodes.len());
@@ -516,6 +528,8 @@ pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
             .collect(),
         removed_nodes: gone.node_keys,
         removed_ids: gone.ids,
+        cascade_nodes,
+        cascade_edges,
         omitted_new,
         edges_dropped,
         edges_changed,
@@ -530,6 +544,8 @@ struct Removal {
     ids: std::collections::BTreeSet<String>,
     edge_keys: Vec<u32>,
     edge_ids: Vec<String>,
+    /// How many of the edges are those at the removed nodes (the rest are named by `removeEdges`).
+    incident: usize,
 }
 
 /// The removal of `patch`, found by the rows of the nodes it takes (`Incidence`) and by one pass over the delta's own entries. `None`
@@ -608,6 +624,7 @@ fn removal(view: &View<'_>, patch: &GraphPatch) -> Option<Removal> {
             take(key, &mut gone, view)?;
         }
     }
+    gone.incident = gone.edge_ids.len();
     for id in &patch.remove_edges {
         take(view.edge_key(id)?, &mut gone, view)?;
     }

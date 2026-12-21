@@ -4156,12 +4156,6 @@ impl EngineSession {
         if patch.is_empty() || patch.omitted_only() || !self.log.can_push() {
             return None;
         }
-        // The marks of a removal (what it takes along) are found by the plain path when they were asked for.
-        if !patch.remove_nodes.is_empty()
-            && self.marks_armed.load(std::sync::atomic::Ordering::Relaxed)
-        {
-            return None;
-        }
         let base = self.snapshot.as_ref()?.compact_whole.as_ref()?.clone();
         let index = self.compact_index_for(&base)?;
         let snapshot = self.snapshot.as_ref()?;
@@ -4182,6 +4176,7 @@ impl EngineSession {
             index: &index,
         };
         let edit = plan::plan(&view, &patch)?;
+        let (cascade_nodes, cascade_edges) = (edit.cascade_nodes, edit.cascade_edges);
         let edges_before = delta.live_counts().1;
         // The selection of the view after the patch (`bounded::select_added`, with the lookups of the base and the delta).
         let limit = snapshot.view_limit.unwrap_or(crate::MAX_VIEW_LIMIT);
@@ -4301,11 +4296,19 @@ impl EngineSession {
         }
         self.compact_fast += 1;
         self.structure_changed(&v["patch"]);
-        // Not asked for (`marks_armed` is off, or the write removes nothing): the cascade is what the plain path gives.
-        let cascade = crate::change_marks::Cascade::of(
-            &v["patch"],
-            Err(crate::change_marks::Unknown::NotArmed),
-        );
+        // What a removal takes along is what the plan found (marks asked for), else not recorded (`NotArmed`), as the plain path does.
+        let cascade = if self.marks_armed.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::change_marks::Cascade {
+                nodes: cascade_nodes,
+                edges: cascade_edges,
+                ..Default::default()
+            }
+        } else {
+            crate::change_marks::Cascade::of(
+                &v["patch"],
+                Err(crate::change_marks::Unknown::NotArmed),
+            )
+        };
         if let Ok(sequence) = self
             .log
             .push_with(json!({"patch": v["patch"].clone()}), cascade)
