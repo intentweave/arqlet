@@ -46,6 +46,8 @@ mod columnar_payload_bench;
 mod deep_tree;
 #[path = "dispatch_framed.rs"]
 mod dispatch_framed;
+#[path = "graph_view_query.rs"]
+mod graph_view_query;
 #[path = "import_order.rs"]
 mod import_order;
 #[path = "open_container.rs"]
@@ -351,6 +353,8 @@ mod payload_budget;
 mod payload_revision;
 #[path = "peek.rs"]
 mod peek;
+#[path = "peek_preview.rs"]
+mod peek_preview;
 #[path = "petri_shapes.rs"]
 mod petri_shapes;
 #[path = "pin_search.rs"]

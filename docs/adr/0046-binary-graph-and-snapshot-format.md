@@ -1067,6 +1067,69 @@ What is built, and where it differs from the sketch above:
   buffer (each file is self-delimiting by its `totalLength`) and answers the same `change` the JSON rows would; a page of an export (no
   ops) is refused. The JSON paths are unchanged. Not built here: `diffRows` and `exportRows` with `hold` over a shared read (the
   exclusive way answers them; a request that asks for a binary page is never answered by the shared one), pages as the input of
-  `build append`, the set stage, and `GraphView` and `LKUP` in place (step 5).
+  `build append`, the set stage, and `GraphView` and `LKUP` in place (step 5: built, see "Decided for step 5").
 - **Measurement:** see `benchmarks/results/binary-pages-600-20261220.md`.
 
+
+## Decided for step 5 (2026-12-21; built, provisional)
+
+`GraphView` and `LKUP` (#600, the last step of the binary format of 0.20). A graph file (kind 1) is read in place: the core takes
+`&[u8]`, so a host maps or reads the file and lends the bytes; the core opens no file and maps nothing (section 3.2).
+
+- **Question 4, `LKUP`: on request.** Written by `export` with `graph` and `lookup: true` (`arqlet_model::binary::add_lookup` on the
+  bytes of any graph file: every other section is kept as it is, so the same bytes on every platform). The file without it stays what
+  stage 2 writes, byte for byte. Cost: 4 bytes an entity (2.4 MB at 200,000 nodes and 400,000 edges, on a 23.3 MB file).
+- **The section.** Optional, not `REQUIRED`, `sflags` 0, `count` = nodes + edges: the node numbers and then the edge numbers, two `u32`
+  columns (each 8-aligned, zero padded), each sorted by the bytes of the id and then by the number, so a repeated id finds its first
+  entity. An unknown reader skips it. A reader that has it checks the counts against the section's length, that every number is in
+  range and that each list is strictly ascending by (id bytes, number); which also makes each list a permutation. A wrong order, a
+  number out of range, a wrong count and a flag are `badBinary` with the section `LKUP`; with `verifyCrc` on the section's CRC says it
+  first.
+- **The view.** `GraphView::open(bytes, limits)` checks the container once (header and table CRCs, section CRCs when asked, the counts
+  against the lengths before anything is sized from them, every string index, every shape number, the validity bits, `LKUP`), and
+  refuses with the `BinaryError` that `decode_graph` gives for the same file. After that a string, a node or an edge by number is a few
+  reads and allocates nothing, and an id is found by binary search over `LKUP`. **Without `LKUP`** the view sorts the two number lists
+  once, on the first id lookup, and answers as it would with the section; so a file with and a file without it give the same
+  answers, and the first lookup alone differs in cost. The sort ranks the distinct texts of the ids once and sorts the rows by two
+  integers (8 bytes an entity and 8 bytes a string while it runs, then 4 bytes an entity kept), so that rows that name one long text
+  cost no byte comparison each; the check of `LKUP` remembers which table indexes held one text for the same reason. `MEMB` is read
+  as `decode_graph` reads it (it must be JSON and carry no nodes or edges, else `badBinary` with the section `MEMB`), and its
+  ports, edge ports and memberships are checked by `validate`; a view serves nodes and edges.
+- **The view refuses what `import` refuses.** `GraphView::validate` runs after `open` and checks the graph over the columns in the
+  order and with the words of `arqlet_model::validate`: more than `MAX_IDS` nodes or edges, an empty node id, a triangle as a parent,
+  a repeated node id, a parent that is no node, a cycle of parents, the memberships, then each edge in turn (a repeated id, a weight
+  of 0, a source or target that is no node), then the ports, their forwards and the edge ports of `MEMB`. A query over a file
+  answers if and only if `import` of the file would, and a refusal is `import`'s answer (`{"ok": false, "error": <message>}`;
+  test `a_query_refuses_what_import_refuses_in_the_same_words` in `crates/runtime/tests/graph_view_query.rs`, with and without `LKUP`, 17 cases). The check is linear and
+  allocates 9 bytes a node while it runs (one more when a triangle is in the file); a text is never compared with the bytes of
+  another more than once. No case differs from `import`'s words. `add_lookup` does not validate (any file the writer makes gets
+  its index) but always verifies the checksums of the file it reads, so it never signs a damaged file again. It implements `GraphRead` (`indexed()` is true: the query layer
+  builds its index from the columns, and a node or an edge is decoded one at a time when something asks for it). `ends` and
+  `parent_of` use a map from the table's string index to the first node with that text (4 bytes a string, built on first use; used
+  only when no text of the node ids is written under two indexes, and a string it does not hold is searched by its bytes), which
+  replaced 800,000 binary searches in building the query layer's index (first answer at 200,000 nodes: 393 to 466 ms before, see below).
+- **The dispatch use.** `query` with `bytes: true` in a framed call (`dispatch_with`, `lw_run_framed`, `dispatchFramed`,
+  `layout-command --framed`, `/api/frame`; behind the cargo feature `query`): the graph file is beside the request, the answer is the
+  answer of `query` on the graph the file holds, built without that graph (no import, no session). `maxFileBytes` and `verifyCrc` are
+  the file limits of `import`; a refused file is refused as `import` refuses it (`badBinary`, `unsupportedFormat`, `tooLarge`); a
+  missing buffer is `badBinary`; `snapshot` or `graph` beside `bytes` is `badRequest`. A file has no content and no view, so `content`,
+  `loaded` and `view: true` are refused by name (use a snapshot). The JSON and the existing binary paths are unchanged. A 32-bit
+  build (WASM) applies the claim check of `import` (`tooLarge`, cap 2 GiB), scaled to what a view allocates: 40 bytes an entity
+  (the sort's 8 and the query index's 32, as the byte cap counts an index entry) and 8 bytes a string of the table, not the 112 and 96
+  bytes of a decoded node and edge (the view allocates only the query's own index, 19 MiB at 200,000 nodes against 115 MiB for
+  decoding first); the rule is `claimed_view` and `view_cap_refusal` in `crates/runtime/src/binary.rs`, tested there with a
+  small cap, because the platform's cap applies on 32-bit builds only. `lookup: false` on `export` is accepted everywhere as "no
+  index"; `lookup: true` needs `graph`.
+- **Measurement:** `benchmarks/results/graph-view-600-20261221.md`: at 200,000 nodes and 400,000 edges the in-place query has a peak
+  of 19 to 22 MiB (the query layer's index), against 115 MiB after `decode_graph` and 134 MiB for the session's import; the time to the
+  first answer was lower in place than after decoding in the last run, which ran at a load average of 87 to 92, so no factor is
+  claimed.
+- **mmap is the host's, and not built here.** Lending bytes from a mapped file needs a handle and a rule for a file that changes under
+  the map (open question 8); it stays a host follow-up (the Node addon's `Buffer` from a mapped file, or a `layout-command` path
+  handover). The core's side is complete: it reads a `&[u8]` of any origin.
+- **Acceptance** (through framed `dispatch_with`, `crates/runtime/tests/graph_view_query.rs`; the reference is the same query in a
+  session that imported the graph): the answers equal those over the imported graph on a graph with cycles, a self-loop, parallel and
+  unresolved edges and on `examples/fixtures/small.json`; a missing id gives the same answer; a file with `LKUP` and one without
+  give the same answers; a cut or flipped file, a wrong `LKUP` order and an out-of-range number are refused by name;
+  `tools/platform-parity.mjs` (WASM and the native Node module write the same file with `lookup: true` and answer alike) and
+  `apps/playground/server_test.py` (`/api/frame`).

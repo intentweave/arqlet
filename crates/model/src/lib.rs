@@ -1547,6 +1547,13 @@ pub fn validate_resolved(graph: &Graph) -> Result<Resolved, String> {
     validate_with(graph, true).map(|r| r.expect("collected"))
 }
 
+/// The refusal of a node whose parent is a triangle or a polygon (shared with the check of a graph file read in place).
+pub(crate) fn triangle_parent_error(id: &str, parent: &str) -> String {
+    format!(
+        "Node {id}: its parent {parent} has shape triangle or polygon, which cannot hold children; use rect, square or circle for a container"
+    )
+}
+
 fn validate_with(graph: &Graph, collect: bool) -> Result<Option<Resolved>, String> {
     // Provisional (#262): ids are interned for this pass (`ids::IdIndex`, hashing instead of an ordered map of long, similar
     // strings), and the walks and checks run on positions. The same errors in the same order as with maps.
@@ -1580,10 +1587,9 @@ fn validate_with(graph: &Graph, collect: bool) -> Result<Option<Resolved>, Strin
             .iter()
             .find(|n| n.parent_id.as_deref().is_some_and(|p| shaped.contains(p)))
         {
-            return Err(format!(
-                "Node {}: its parent {} has shape triangle or polygon, which cannot hold children; use rect, square or circle for a container",
-                n.id,
-                n.parent_id.as_deref().unwrap_or_default()
+            return Err(triangle_parent_error(
+                &n.id,
+                n.parent_id.as_deref().unwrap_or_default(),
             ));
         }
     }
@@ -4038,10 +4044,11 @@ pub struct LayoutOptions {
     /// default and omitted when off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub octilinear_refine: bool,
-    /// Provisional: the width to height the `octilinear` strategy aims at when an area holds several connected groups: the
-    /// groups are packed in rows (shelves) as wide as a drawing of this aspect would be (about, in lattice cells; a group
-    /// wider than that sets the row). Each group's drawing is only translated. 0 (the default, omitted) is the built-in
-    /// 1.5 (3:2); other values are limited to 0.1 to 100.
+    /// Provisional: the width to height the `octilinear` strategy keeps when an area holds several connected groups: the
+    /// groups are packed in rows (shelves), and the row is chosen so that the drawing's width to height (boxes included) is
+    /// the nearest to this value that the groups allow (a group wider than the row sets it). Each group's drawing is only
+    /// translated. 0 (the default, omitted) is the built-in aim of 3:2 counted in lattice cells (drawings unchanged);
+    /// other values are limited to 0.1 to 100.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub octilinear_aspect: f64,
     /// Use the hierarchical layered pipeline where the graph's area modes support it. Set false to use the previous
@@ -5561,6 +5568,12 @@ pub struct AppearanceConfig {
     /// of any graph: edges with an end the graph does not know are not drawn.
     #[serde(default, skip_serializing_if = "OpenEnds::is_hidden")]
     pub open_ends: OpenEnds,
+    /// Provisional (#968): a preview inside every collapsed container of the scene (`Scene::previews`): the container's contents as
+    /// `peek` lays them out, fitted into its box. The number is how many direct children a preview shows (1 to 500, as `peek`'s
+    /// `limit`). A drawing option only; omitted (off) by default, so every scene without it is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub container_preview: Option<usize>,
 }
 
 /// Provisional (#447): the levels of `appearance.openEnds`. A drawing option only: the layout of the nodes that are loaded is never
@@ -5607,6 +5620,7 @@ impl Default for AppearanceConfig {
             declared_ports: false,
             bridges: false,
             open_ends: OpenEnds::Hidden,
+            container_preview: None,
         }
     }
 }

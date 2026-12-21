@@ -14,6 +14,7 @@ import type { SceneMembershipReport } from "./SceneMembershipReport";
 import type { SceneNet } from "./SceneNet";
 import type { SceneNode } from "./SceneNode";
 import type { SceneOpenEnd } from "./SceneOpenEnd";
+import type { ScenePreview } from "./ScenePreview";
 import type { SceneRoute } from "./SceneRoute";
 
 export type Scene = { schemaVersion: number, revision: number, layoutVersion: number, nodes: Array<SceneNode>, routes: Array<SceneRoute>, ports: Array<ResolvedPort>, labels: Array<PlacedLabel>,
@@ -63,6 +64,16 @@ openEnds?: Array<SceneOpenEnd>,
  * exist in the store and are not loaded (greyed; a host loads them with `expandScope` at their id). Sorted; omitted when none.
  */
 stubs?: Array<string>,
+/**
+ * Provisional (#968, `appearance.containerPreview`): for a collapsed container, its contents as `peek` lays them out, fitted
+ * into the container's box (every point inside `bounds`). Built from the view the scene is of, so it has the scene's revision.
+ * Omitted without the option or when no container is collapsed.
+ */
+previews?: Array<ScenePreview>,
+/**
+ * Provisional (#968): how many collapsed containers got no preview (over the bound of previews per scene, or a box too small).
+ */
+previewsOmitted?: number,
 /**
  * Provisional (ADR 0022, the soft criteria of `groupingPriority`): a hull per membership group, to be drawn behind the
  * nodes. In the declared order of the dimensions and of their groups. Omitted when there is none, so every drawing

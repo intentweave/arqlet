@@ -12,8 +12,8 @@ mod scene;
 pub use nets::{SceneBranch, SceneNet, SceneNetEdge};
 pub use scene::{
     build_corner_scene, build_scene, Scene, SceneBusLine, SceneConflict, SceneFields, SceneHubRef,
-    SceneHull, SceneMark, SceneMembershipReport, SceneNode, SceneRoute, SceneRow, SceneTap,
-    SceneTapEdge, MARKS_ABOVE_PIECES,
+    SceneHull, SceneMark, SceneMembershipReport, SceneNode, ScenePreview, ScenePreviewNode,
+    ScenePreviewRoute, SceneRoute, SceneRow, SceneTap, SceneTapEdge, MARKS_ABOVE_PIECES,
 };
 
 #[derive(Clone, Copy)]

@@ -7246,7 +7246,8 @@ pub fn dispatch(input: &str) -> String {
 /// framed call of `lw_run_framed`, `dispatchFramed` and `layout-command --framed`). One operation takes a buffer: `import` with
 /// `bytes: true`, whose graph is the graph file (`kind` 1) in `bytes` (`maxFileBytes` and `verifyCrc` as for a session's import);
 /// the answer is the one of `dispatch` for the same request with that graph as `graph` (the snapshot is in the answer's JSON), and
-/// there are no bytes beside it. A buffer beside any other request is refused (`unexpectedBytes`), `bytes: true` without a buffer
+/// there are no bytes beside it. `query` with `bytes: true` (feature `query`) runs over the graph file in place, without building the
+/// graph (`query_graph_file`). A buffer beside any other request is refused (`unexpectedBytes`), `bytes: true` without a buffer
 /// or on an operation that needs a session (`load`, `export`) too; a refused file (`badBinary`, `unsupportedFormat`,
 /// `engineMismatch`, `tooLarge`) is the answer of the session's import of the same bytes. A request without a buffer is `dispatch`.
 pub fn dispatch_with(input: &str, bytes: &[u8]) -> (String, Option<Vec<u8>>) {
@@ -7263,6 +7264,9 @@ pub fn dispatch_with(input: &str, bytes: &[u8]) -> (String, Option<Vec<u8>>) {
     let Ok(mut v) = serde_json::from_str::<serde_json::Value>(input) else {
         return (dispatch(input), None);
     };
+    if v["op"] == "query" && v["bytes"] == true {
+        return (query_graph_file(&v, bytes), None);
+    }
     let takes = v["op"] == "import" && v["bytes"] == true;
     if !takes {
         if !bytes.is_empty() {
@@ -7318,6 +7322,51 @@ pub fn dispatch_with(input: &str, bytes: &[u8]) -> (String, Option<Vec<u8>>) {
         map.insert("graph".into(), graph);
     }
     (dispatch(&v.to_string()), None)
+}
+
+/// Provisional (#600, ADR 0046 "Decided for step 5"): `query` with `bytes: true` over the graph file in `bytes`, read in place
+/// (`GraphView`, with `LKUP` when the file has it): the answer of `query` on the graph the file holds, without building that graph.
+/// `maxFileBytes` and `verifyCrc` are the file limits of `import`; a refused file is the refusal of `import` for the same bytes.
+fn query_graph_file(v: &serde_json::Value, bytes: &[u8]) -> String {
+    let refuse = |error: &str, reason: &str| {
+        serde_json::json!({"ok": false, "error": error, "reason": reason}).to_string()
+    };
+    if bytes.is_empty() {
+        return refuse("badBinary", "query with bytes: true needs the graph file");
+    }
+    if v.get("snapshot").is_some() || v.get("graph").is_some() {
+        return refuse(
+            "badRequest",
+            "query takes a `snapshot`, a `graph`, or `bytes: true`, not several",
+        );
+    }
+    let limits = match engine_session::EngineSession::decode_limits(v) {
+        Ok(limits) => limits,
+        Err(refusal) => return refusal.to_string(),
+    };
+    // A 32-bit build (WASM) refuses a file whose counts claim more than its memory can hold, as `import` does.
+    if cfg!(target_pointer_width = "32") {
+        if let Some(refusal) = binary::view_cap_refusal(bytes, &limits, 1u64 << 31) {
+            return refusal.to_string();
+        }
+    }
+    let view = match arqlet_model::binary::GraphView::open(bytes, &limits) {
+        Ok(view) => view,
+        Err(e) => return binary::refusal(&e).to_string(),
+    };
+    // The file is served only if `import` would take it, with the words of `import`'s refusal.
+    if let Err(error) = view.validate() {
+        return serde_json::json!({"ok": false, "error": error}).to_string();
+    }
+    let mut request = v.clone();
+    if let Some(map) = request.as_object_mut() {
+        for key in ["bytes", "maxFileBytes", "verifyCrc"] {
+            map.remove(key);
+        }
+    }
+    query::query_view(&view, &request)
+        .unwrap_or_else(|error| serde_json::json!({"ok": false, "error": error}))
+        .to_string()
 }
 
 /// Whether a request text has a top-level `timings` field that is `true` (read without building a value of the rest).
