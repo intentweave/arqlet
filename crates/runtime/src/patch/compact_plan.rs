@@ -6,7 +6,7 @@
 //! weight, `removeEdges`, `removeNodes` (with the subtree and the edges at it: `removal`, over `Incidence` and the delta's entries),
 //! and ids that were removed (by an earlier write or by the same patch) added again. Every doubt (memberships, a graph with port
 //! bindings, buses or forwards together with a removal, new ends of an edge, a triangle or polygon, an id that exists, a change of a
-//! node or edge that the patch removes) answers `None`: the caller then runs the patch on the plain whole graph, which says why or
+//! node or edge that the patch removes) answers why not (`Err`): the caller then runs the patch on the plain whole graph, which says why or
 //! gives the answer. Answers are the flat session's (the twin tests compare both).
 use arqlet_model::compact::CompactWhole;
 use arqlet_model::compact_delta::CompactDelta;
@@ -338,12 +338,13 @@ pub(crate) struct Edit {
     pub nodes_changed: Vec<String>,
 }
 
-/// The edit for `patch` on `view`, or `None` (nothing changed either way: a doubt, or a refusal the plain path words).
-pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
+/// The edit for `patch` on `view`, or why not (nothing changed either way: a doubt, or a refusal the plain path words). The reason is
+/// reported with the path the request took (`reportPath`, #1035) and pinned by a table of shapes.
+pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Result<Edit, &'static str> {
     let rest = view.delta.rest();
     // Forwards name nodes of the whole graph, which the plain path judges a patch against.
     if rest.ports.iter().any(|p| !p.forwards.is_empty()) {
-        return None;
+        return Err("ports with forwards");
     }
     // A removal takes what hangs on the nodes (ports, edge ports, buses, memberships): a graph with those takes the plain path.
     if !patch.remove_nodes.is_empty()
@@ -352,7 +353,7 @@ pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
             || !rest.buses.is_empty()
             || !rest.memberships.is_empty())
     {
-        return None;
+        return Err("removeNodes with ports, buses or memberships");
     }
     let gone = removal(view, patch)?;
     let named: HashSet<&str> = patch.remove_nodes.iter().map(String::as_str).collect();
@@ -374,14 +375,16 @@ pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
             || node.points.is_some()
             || outlined(node.shape)
         {
-            return None;
+            return Err(
+                "new node: id empty, repeated or existing, or apex, points or outlined shape",
+            );
         }
         // A parent that is a triangle or a polygon is the plain path's to word (a new parent is no such shape: it was checked above).
         if let Some(parent) = node.parent_id.as_deref() {
             if !fresh.contains(parent) {
                 match view.node(parent) {
                     Some(p) if !outlined(p.shape) && !is_gone(parent) => {}
-                    _ => return None,
+                    _ => return Err("new node: parent missing, removed or outlined"),
                 }
             }
         }
@@ -393,14 +396,14 @@ pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
     let mut omitted_new = 0;
     for edge in &patch.edges {
         if !new_ids.insert(edge.id.as_str()) || view.edge_key(&edge.id).is_some() {
-            return None;
+            return Err("new edge: id repeated or existing");
         }
         let Some(target) = edge.target.as_deref() else {
             omitted_new += 1;
             continue;
         };
         if edge.weight == Some(0) || !has_node(&edge.source) || !has_node(target) {
-            return None;
+            return Err("new edge: weight 0 or an end that is no node");
         }
         edges.push(edge.clone());
     }
@@ -410,19 +413,19 @@ pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
     let mut edges_dropped = Vec::with_capacity(patch.remove_edges.len());
     if !patch.remove_edges.is_empty() || !gone.edge_keys.is_empty() {
         if !rest.edge_ports.is_empty() || !rest.buses.is_empty() {
-            return None;
+            return Err("removeEdges with edge ports or buses");
         }
         let mut seen: HashSet<&str> = HashSet::new();
         for id in &patch.remove_edges {
             if !seen.insert(id.as_str()) || new_ids.contains(id.as_str()) {
-                return None;
+                return Err("removeEdges: id repeated or added again");
             }
         }
         removed_edges = gone.edge_keys.clone();
         edges_dropped = gone.edge_ids.clone();
         if patch.remove_nodes.is_empty() {
             for id in &patch.remove_edges {
-                removed_edges.push(view.edge_key(id)?);
+                removed_edges.push(view.edge_key(id).ok_or("removeEdges: no such edge")?);
                 edges_dropped.push(id.clone());
             }
         }
@@ -439,13 +442,18 @@ pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
     let mut moved: Vec<String> = Vec::new();
     for change in &patch.change_nodes {
         if !seen.insert(change.id.as_str()) || is_gone(&change.id) {
-            return None;
+            return Err("changeNodes: id repeated or removed");
         }
-        let key = view.node_key(&change.id)?;
-        let mut node = view.delta.node_at(view.base, key)?;
+        let key = view
+            .node_key(&change.id)
+            .ok_or("changeNodes: no such node")?;
+        let mut node = view
+            .delta
+            .node_at(view.base, key)
+            .ok_or("changeNodes: no such node")?;
         // The shape rules (points, no children) are the plain path's: a triangle or polygon, new or old, is not planned here.
         if outlined(node.shape) || change.shape.is_some_and(outlined) {
-            return None;
+            return Err("changeNodes: triangle or polygon");
         }
         if let Some(kind) = &change.kind {
             node.kind = kind.clone();
@@ -464,7 +472,7 @@ pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
                 if !fresh.contains(p) {
                     match view.node(p) {
                         Some(n) if !outlined(n.shape) && !is_gone(p) => {}
-                        _ => return None,
+                        _ => return Err("changeNodes: new parent missing, removed or outlined"),
                     }
                 }
             }
@@ -496,9 +504,9 @@ pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
             while let Some(x) = at {
                 steps += 1;
                 if x == *id || steps > live_nodes + patch.nodes.len() {
-                    return None;
+                    return Err("changeNodes: a node moved into its own subtree");
                 }
-                at = up(&x)?;
+                at = up(&x).ok_or("changeNodes: a parent that is no node")?;
             }
         }
     }
@@ -514,10 +522,15 @@ pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
             || !seen.insert(change.id.as_str())
             || dropped.contains_key(change.id.as_str())
         {
-            return None;
+            return Err("changeEdges: new ends, weight 0, id repeated or removed");
         }
-        let key = view.edge_key(&change.id)?;
-        let mut edge = view.delta.edge_at(view.base, key)?;
+        let key = view
+            .edge_key(&change.id)
+            .ok_or("changeEdges: no such edge")?;
+        let mut edge = view
+            .delta
+            .edge_at(view.base, key)
+            .ok_or("changeEdges: no such edge")?;
         if let Some(kind) = &change.kind {
             edge.kind = kind.clone();
         }
@@ -529,13 +542,16 @@ pub(crate) fn plan(view: &View<'_>, patch: &GraphPatch) -> Option<Edit> {
     }
     // Memberships: the patched ones must validate (what the plain path judges with the graph); else the plain path words the refusal.
     let memberships = if patch.memberships.is_some() || !patch.remove_memberships.is_empty() {
-        let patched = super::patched_memberships(&rest.memberships, patch).ok()?;
-        patched.validate().ok()?;
+        let patched = super::patched_memberships(&rest.memberships, patch)
+            .map_err(|_| "memberships: the patch does not apply")?;
+        patched
+            .validate()
+            .map_err(|_| "memberships: the result does not validate")?;
         Some(patched)
     } else {
         None
     };
-    Some(Edit {
+    Ok(Edit {
         memberships,
         nodes: patch.nodes.clone(),
         edges,
@@ -569,15 +585,20 @@ struct Removal {
     incident: usize,
 }
 
-/// The removal of `patch`, found by the rows of the nodes it takes (`Incidence`) and by one pass over the delta's own entries. `None`
+/// The removal of `patch`, found by the rows of the nodes it takes (`Incidence`) and by one pass over the delta's own entries. An error
 /// for a name that is no live node or edge: the plain path words the refusal.
-fn removal(view: &View<'_>, patch: &GraphPatch) -> Option<Removal> {
+fn removal(view: &View<'_>, patch: &GraphPatch) -> Result<Removal, &'static str> {
+    const UNKNOWN_NODE: &str = "removeNodes: no such node";
+    const UNKNOWN_EDGE: &str = "removeEdges: no such edge";
     let mut gone = Removal::default();
     if patch.remove_nodes.is_empty() {
-        return Some(gone);
+        return Ok(gone);
     }
     let (base_nodes, _) = view.delta.base_counts();
-    let incidence = view.index.incidence(view.base)?;
+    let incidence = view
+        .index
+        .incidence(view.base)
+        .ok_or("removeNodes: base too large for the incidence rows")?;
     // The delta's nodes by parent (a node a slow write moved has its entry here, and its base row is skipped below).
     let mut under: HashMap<&str, Vec<u32>> = HashMap::new();
     for (key, node) in view.delta.node_entries() {
@@ -588,7 +609,7 @@ fn removal(view: &View<'_>, patch: &GraphPatch) -> Option<Removal> {
     let mut seen: HashSet<u32> = HashSet::new();
     let mut queue: Vec<u32> = Vec::new();
     for id in &patch.remove_nodes {
-        let key = view.node_key(id)?;
+        let key = view.node_key(id).ok_or(UNKNOWN_NODE)?;
         if seen.insert(key) {
             queue.push(key);
         }
@@ -597,7 +618,7 @@ fn removal(view: &View<'_>, patch: &GraphPatch) -> Option<Removal> {
     while at < queue.len() {
         let key = queue[at];
         at += 1;
-        let node = view.delta.node_at(view.base, key)?;
+        let node = view.delta.node_at(view.base, key).ok_or(UNKNOWN_NODE)?;
         if key < base_nodes {
             for &child in incidence.children(key) {
                 if !view.delta.has_node_entry(child)
@@ -621,12 +642,13 @@ fn removal(view: &View<'_>, patch: &GraphPatch) -> Option<Removal> {
     // The edges at the removed nodes: the base's rows (an edge the delta holds an entry for is judged by its entry, below), the
     // delta's entries that end at one, and the named edges.
     let mut edges: HashSet<u32> = HashSet::new();
-    let mut take = |key: u32, gone: &mut Removal, view: &View<'_>| -> Option<()> {
+    let mut take = |key: u32, gone: &mut Removal, view: &View<'_>| -> Result<(), &'static str> {
         if edges.insert(key) {
             gone.edge_keys.push(key);
-            gone.edge_ids.push(view.delta.edge_at(view.base, key)?.id);
+            gone.edge_ids
+                .push(view.delta.edge_at(view.base, key).ok_or(UNKNOWN_EDGE)?.id);
         }
-        Some(())
+        Ok(())
     };
     for &key in &queue {
         if key >= base_nodes {
@@ -647,9 +669,9 @@ fn removal(view: &View<'_>, patch: &GraphPatch) -> Option<Removal> {
     }
     gone.incident = gone.edge_ids.len();
     for id in &patch.remove_edges {
-        take(view.edge_key(id)?, &mut gone, view)?;
+        take(view.edge_key(id).ok_or(UNKNOWN_EDGE)?, &mut gone, view)?;
     }
-    Some(gone)
+    Ok(gone)
 }
 
 #[cfg(test)]
