@@ -60,6 +60,8 @@ mod port_forwards;
 mod port_order;
 #[path = "record_stream.rs"]
 mod record_stream;
+#[path = "removals_on_loaded_record.rs"]
+mod removals_on_loaded_record;
 #[path = "session_frames.rs"]
 mod session_frames;
 

@@ -929,3 +929,38 @@ fn memory_counts_the_query_index_of_a_shared_store_session() {
     assert!(grew >= named, "{grew} < {named}");
     store.close(id);
 }
+
+/// #965: a patch that removes edges (and nodes) on a bounded view marks them dead in place (no renumbering: the copying path is not
+/// taken), and the answers, one after the other and after a read, are those of the copying path. What cannot be planned (a move beside
+/// a removal) takes the copying path, and says so by the same answer as ever.
+#[test]
+fn removals_on_a_bounded_view_stay_in_place_and_a_read_sees_them_compact() {
+    let mut fast = session(60, 20, 11);
+    let mut whole = session(60, 20, 11);
+    let copies = || crate::patch::STAGE_BOUNDED_CALLS.with(std::cell::Cell::get);
+    let taken = crate::patch::bounded_edits();
+    let mut copied = 0;
+    let script = [
+        json!({"removeEdges": ["e0", "e5", "e9"]}),
+        json!({"removeEdges": ["e2"], "removeNodes": ["n7"]}),
+        json!({"edges": [{"id": "e0", "kind": "calls", "source": "n1", "target": "n2"}], "removeEdges": ["e11"]}),
+    ];
+    for (step, patch) in script.iter().enumerate() {
+        let request = json!({"op": "patch", "patch": patch, "scene": false});
+        let before = copies();
+        let answer = fast.run_value(&request);
+        copied += copies() - before;
+        assert_eq!(answer, run_whole(&mut whole, &request), "step {step}");
+    }
+    assert_eq!(crate::patch::bounded_edits() - taken, 3);
+    assert_eq!(copied, 0, "no removal took the copying path");
+    assert_eq!(state(&mut fast), state(&mut whole));
+    // The fallback is the copying path, counted and with the same answer.
+    let request = json!({"op": "patch", "scene": false,
+        "patch": {"removeNodes": ["n9"], "changeNodes": [{"id": "n8", "parentId": "r1"}]}});
+    let before = copies();
+    let answer = fast.run_value(&request);
+    assert_eq!(copies() - before, 1, "the copying path ran once");
+    assert_eq!(answer, run_whole(&mut whole, &request));
+    assert_eq!(state(&mut fast), state(&mut whole));
+}

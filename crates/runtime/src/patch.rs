@@ -1013,7 +1013,7 @@ pub(crate) fn lay_out_bounded(
             },
         )
     })?;
-    result.source_bounded = Some(full.nodes().len());
+    result.source_bounded = Some(full.live_nodes());
     result.view_limit = snapshot.view_limit;
     result.full_graph = Some(full);
     Ok(result)
