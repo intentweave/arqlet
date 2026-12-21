@@ -414,7 +414,10 @@ requests.push(['compactBookmark', marked], ['readBookmark', {op: 'readBookmark',
     ['filter drop orphans by edge kind, compact', hide({edgeKinds: ['award'], dropOrphans: true, compact: true})],
     ['filter drop orphans by node', hide({nodes: ['a0'], dropOrphans: true})],
     ['filter edge kind without drop orphans', hide({edgeKinds: ['award']})],
-    ['filter drop orphans refused value', hide({edgeKinds: ['award'], dropOrphans: 'yes'})]);
+    ['filter drop orphans refused value', hide({edgeKinds: ['award'], dropOrphans: 'yes'})],
+    // #1039: a key of `hide` the filter does not know is refused, naming it (the same bytes natively and in WASM).
+    ['filter refuses an unknown key of hide', hide({edgeKinds: ['award'], where: {since: 1930}})],
+    ['import refuses an unknown key of options.hidden', {op: 'import', graph: people, limit: 100, options: {hidden: {edgeKinds: [], where: {since: 1930}}}}]);
 }
 // Overlays that add an aspect without moving the rest (#708, provisional): `overlayAdd` after a compacting filter (nodes, edges, an
 // edge kind alone), hiding again (the drawing before the add), `closeGaps` on a named gap, and the refusals (an unknown kind named,
