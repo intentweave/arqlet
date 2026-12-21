@@ -106,6 +106,10 @@
     "./zoom-handover.js": {
       "types": "./zoom-handover.d.ts",
       "default": "./zoom-handover.js"
+    },
+    "./scene-transition.js": {
+      "types": "./scene-transition.d.ts",
+      "default": "./scene-transition.js"
     }
   },
   "files": [
@@ -143,6 +147,8 @@
     "zoom-viewer.d.ts",
     "zoom-handover.js",
     "zoom-handover.d.ts",
+    "scene-transition.js",
+    "scene-transition.d.ts",
     "style.js",
     "style.d.ts",
     "sketch.js",
