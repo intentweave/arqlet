@@ -1272,6 +1272,11 @@ if (node) {
         {id: 'ip-e4', kind: 'calls', source: 'ip-a', target: 'ip2f1'}, {id: 'ip-e5', kind: 'calls', source: 'ip-b', target: null}]}},
     {op: 'patch', layout: 'defer', patch: {changeNodes: [{id: 'ip-a', label: 'renamed', kind: 'method'}]}},
     {op: 'change', layout: 'defer', scene: false, patch: {nodes: [{id: 'ip-c', kind: 'fn', label: 'c', parentId: 'ip2f0'}]}, payload: {set: {nodes: {'ip-c': {owner: 'ann'}}}}},
+    // #528 slice 1: the writes after the first `payload` stay in place (the id tables follow the edit), with ids the graph lacks at first.
+    {op: 'payload', set: {nodes: {'ip-d': {owner: 'bob'}, 'ip-ghost': {owner: 'cy'}}, edges: {'ip-e7': {w: 1}}}},
+    {op: 'patch', layout: 'defer', patch: {nodes: [{id: 'ip-d', kind: 'fn', label: 'd', parentId: 'ip2f0'}], edges: [{id: 'ip-e7', kind: 'calls', source: 'ip-d', target: 'ip-c'}]}},
+    {op: 'change', layout: 'defer', scene: false, patch: {nodes: [{id: 'ip-f', kind: 'fn', label: 'f', parentId: 'ip2f0'}]}, payload: {set: {nodes: {'ip-f': {owner: 'dee'}}}}},
+    {op: 'content', nodeIds: ['ip-c', 'ip-d', 'ip-f'], edgeIds: ['ip-e7']},
     refusal({op: 'patch', layout: 'defer', patch: {nodes: [{id: 'ip-a', kind: 'fn', label: 'twice', parentId: 'ip1f0'}]}}),
     refusal({op: 'patch', layout: 'defer', patch: {edges: [{id: 'ip-e6', kind: 'calls', source: 'ip-a', target: 'ip-nobody'}]}}),
     {op: 'layout'},
