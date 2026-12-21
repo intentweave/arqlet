@@ -410,7 +410,9 @@ impl CompactGraph {
         String::from_utf8(out).expect("ids are stored as the bytes of valid UTF-8 strings")
     }
 
-    fn decode_node_id(&self, at: usize, out: &mut Vec<u8>) {
+    /// The id of the node at `at`, decoded into `out` (replacing what it holds): a caller that reads many ids keeps one buffer.
+    /// Panics when out of range.
+    pub fn decode_node_id(&self, at: usize, out: &mut Vec<u8>) {
         let (lcp, pre) = (self.node_lcp[at] as usize, self.node_pre[at] as usize);
         let (from, to) = (
             self.node_id_off[at] as usize,
