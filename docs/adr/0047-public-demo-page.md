@@ -214,7 +214,7 @@ walked); a browser other than Chrome.
    page shows it; the page is rebuilt for a new release.
 9. **Comparison:** links only (section 5, rule 3).
 
-## 9. Version 2: one scrolling page (proposed)
+## 9. Version 2: one scrolling page (accepted 2026-12-21)
 
 Issue [#1058](https://github.com/intentweave/arqlet/issues/1058) (milestone 0.21). Owner decisions of 2026-12-21: the seven tour steps become
 scroll sections of one page and the step buttons go; the Wikidata explorer of draft #706 becomes one section and is taken over file by
@@ -405,6 +405,10 @@ pass, with `prefers-reduced-motion: reduce`, and fails on a console message, CSP
   every internal link and fragment resolves; `sh apps/demo/build.sh` stays the one command.
 
 ### 9.7 Open questions for the owner, each with a recommendation
+
+**Decided (owner, 2026-12-21):** all eight recommendations below are accepted. Of the items the page can ship without (9.5),
+#1040 (edge labels per bundle, labels on without moving) and #1042 (overview routes) are built in 0.21, so the explorer and the
+lens sections use them once they land; the others keep their fallbacks.
 
 1. **Where does the explorer go?** The branch of #706 put it first. Recommend: last section, after the tour, with a link in the top
    navigation. The tour is the story; the explorer is the tool the story ends in, and it is the one section that is not scroll-driven.
