@@ -3,6 +3,7 @@
 Rendering helpers for Arqlet scenes. The engine computes all geometry; these modules only draw or map it.
 
 - `svg.js`: `renderSvg(svgElement, scene, options)`;
+- `svg-export.js` (provisional, #295): `sceneToSvg(scene, {style, scale, title, background, idPrefix})`, the same drawing as `renderSvg` as a standalone SVG string (`xmlns`, `viewBox`, markers inside), without a DOM: in Node, a worker or the browser. `node tools/graph-to-svg.mjs GRAPH.json` in the repository lays out a graph file and writes it as SVG. Callbacks and `trace` are not part of a file;
 - `react-flow.js`: `toReactFlow(scene, {overlayNode?})`, nodes and edges for React Flow (no React dependency); bus bars
   and taps, junction dots and hub-reference stubs come back as overlays in flow coordinates (`busLines`, `junctions`,
   `hubRefs`), or, with `overlayNode`, as one inert node of type `arqletOverlay` that a host's node type draws;
