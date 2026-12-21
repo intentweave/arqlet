@@ -14,11 +14,11 @@ Cypher, explore neighbourhoods and paths, and load properties on demand.
 The same Rust engine runs natively and in the browser through WebAssembly. Use
 the engine independently, connect your own renderer, or build on Arqlet's viewer.
 
-> **Prototype: `0.19.0` (engine `0.19.0`).** Published on [npm](https://www.npmjs.com/package/arqlet)
+> **Prototype: `0.20.0` (engine `0.20.0`).** Published on [npm](https://www.npmjs.com/package/arqlet)
 > and [crates.io](https://crates.io/crates/arqlet). APIs, the JSON protocol and
 > snapshots are provisional. This README describes `main`; entries under
 > [Unreleased in the changelog](CHANGELOG.md#unreleased) are not in the published
-> packages yet. New in 0.19: the complete ingest build buffer (status, process cap, cancel, checkpoints, chunked buffer, lookup index), held revisions with `diffRows` against a hold and per-revision caches, more row kinds, record streaming with lens state in the binary record, a layered reveal and a toggle on bus views that keep places, a lower import peak, and phase timings that account for the whole import (all provisional). Before it, 0.18: snapshot work for serving processes (a cheap ping, expand and collapse all, a digest that does not depend on the view limit, export with the layout pending, the binary file as a warm-start record), a compact graph form with its query index and a lower import peak, a toggle that makes room, labels on aggregated routes and in lenses, overview text rows, bus lines from a relation, `trace` over a set of nodes, and a focus set (provisional). See [the changelog](CHANGELOG.md#0190--2026-12-18) for the upgrade notes and [Status and limits](#status-and-limits) before integrating.
+> packages yet. New in 0.20: the binary format complete (graph and snapshot files as frames, read into compact columns or in place with an id index, binary row pages), compact sessions that write through a delta by key, removals on a loaded record that cost the delta, layered port order by the peers outside (on by default) with port bundles into a shared target, organic and pack lenses with a scene, lens switches with carry, overlays that add an aspect without moving the rest, and a read-only cross-source join (all provisional). Before it, 0.19: the complete ingest build buffer (status, process cap, cancel, checkpoints, chunked buffer, lookup index), held revisions with `diffRows` against a hold and per-revision caches, more row kinds, record streaming with lens state in the binary record, a layered reveal and a toggle on bus views that keep places, a lower import peak, and phase timings that account for the whole import (all provisional). Before it, 0.18: snapshot work for serving processes (a cheap ping, expand and collapse all, a digest that does not depend on the view limit, export with the layout pending, the binary file as a warm-start record), a compact graph form with its query index and a lower import peak, a toggle that makes room, labels on aggregated routes and in lenses, overview text rows, bus lines from a relation, `trace` over a set of nodes, and a focus set (provisional). See [the changelog](CHANGELOG.md#0200--2026-12-21) for the upgrade notes and [Status and limits](#status-and-limits) before integrating.
 
 ## See it in action
 
@@ -213,7 +213,7 @@ Every one-shot call lays out from scratch. Use a session for edits and drill-dow
 that continue an existing view. ELK options without a counterpart are reported
 as diagnostics; this is a format adapter, not the ELK implementation.
 
-In Rust, add `arqlet = "0.19"` and pass JSON requests to
+In Rust, add `arqlet = "0.20"` and pass JSON requests to
 `arqlet::dispatch(&request)`. For newer work on `main`, depend on the repository
 revision instead. The `layout-command` binary exposes the same dispatcher on
 stdin; `--sessions` keeps graphs resident between requests.
