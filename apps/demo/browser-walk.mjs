@@ -12,6 +12,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {connect} from '../playground/browser-checks/cdp.mjs';
 import {walkTryIt} from './tryit-walk.mjs';
+import {walkExplorer} from './explorer-walk.mjs';
+import {walkSections} from './scroll-walk.mjs';
 
 const here = import.meta.dirname;
 const dist = join(here, 'generated');
@@ -35,7 +37,7 @@ const tour = JSON.parse(await (await import('node:fs/promises')).readFile(join(h
 const servers = [
   {name: 'serve.mjs', port: 8771, command: ['node', [join(here, 'serve.mjs'), '8771']]},
   {name: 'python http.server', port: 8772, command: ['python3', ['-m', 'http.server', '8772', '--bind', '127.0.0.1', '--directory', dist]]},
-];
+].slice(0, process.env.WALK_FAST ? 1 : 2); // WALK_FAST=1: one server, light theme, while developing
 const debugPort = 9391;
 const chrome = spawn(chromePath, ['--headless=new', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'demo-walk-'))}`,
   '--window-size=1400,1000', '--no-first-run', 'about:blank'], {stdio: ['ignore', 'ignore', 'inherit']});
@@ -77,18 +79,17 @@ try {
     const ratio = await contrast(selector, property, backgroundSelector);
     if (ratio < least) fail(`${label}: contrast of ${selector} (${property}) is ${ratio.toFixed(2)}, below ${least}`);
   };
-  const drawn = () => evaluate(`document.getElementById('canvas').querySelectorAll('rect,circle,line,path,ellipse,text').length`);
 
   for (const server of servers) {
-    for (const theme of ['light', 'dark']) {
+    for (const theme of process.env.WALK_FAST ? ['light'] : ['light', 'dark']) {
       const label = `${server.name}, ${theme}`;
       problems = [];
       await send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: theme}]});
       await send('Page.navigate', {url: `http://127.0.0.1:${server.port}/`});
-      await until(async () => evaluate(`document.readyState === 'complete' && document.querySelectorAll('#steps button').length > 0`), `${label}: the page loads`);
+      await until(async () => evaluate(`document.readyState === 'complete' && document.documentElement.dataset.ready === 'true' && document.querySelectorAll('#x-views button').length > 0`), `${label}: the page loads`);
       // The intro and the hero image: present, drawn by the engine, with alt text; the theme follows the setting.
       const intro = await evaluate(`JSON.stringify({theme: document.documentElement.dataset.theme, hero: document.querySelectorAll('#hero svg.hero-svg path, #hero svg.hero-svg line, #hero svg.hero-svg polyline').length,
-        title: document.querySelector('#hero svg title')?.textContent ?? '', caption: document.querySelector('#hero figcaption')?.textContent.length ?? 0, items: document.querySelectorAll('#capabilities li').length,
+        title: document.querySelector('#hero svg title')?.textContent ?? '', caption: document.querySelector('#top figcaption')?.textContent.length ?? 0, items: document.querySelectorAll('#capabilities li').length,
         links: [...document.querySelectorAll('#capabilities a')].length})`);
       const info = JSON.parse(intro);
       if (info.theme !== theme) fail(`${label}: the page shows the ${info.theme} theme, the system asks for ${theme}`);
@@ -98,79 +99,38 @@ try {
       await shot(`walk-${server.name.split(' ')[0].replace('.mjs', '')}-${theme}-top`);
       await needContrast(label, 'body', 'color', 'body', 4.5);
       await needContrast(label, '#about .note', 'color', 'body', 4.5);
-      await needContrast(label, '.badge', 'color', '#stage', 4.5);
-      await needContrast(label, '#hero figcaption', 'color', 'body', 4.5);
-      for (const [i, step] of tour.steps.entries()) {
-        const name = `${i + 1} ${step.id}`;
-        try {
-          await evaluate(`(async () => { document.querySelectorAll('#steps button')[${i}].click(); })()`);
-          await until(() => evaluate(`document.getElementById('view').getAttribute('aria-busy') === 'false' && document.getElementById('step-title').textContent === ${JSON.stringify(step.title)} && document.getElementById('summary').textContent.length > 0`),
-            `${label}, step ${name}: the result`, 60000);
-          const summary = await evaluate(`document.getElementById('summary').textContent`);
-          if (/failed|refused by|could not|error/i.test(summary.split(':')[0]) || summary.startsWith('This step failed') || summary.startsWith('The engine refused')) fail(`${label}, step ${name}: ${summary}`);
-          else if ((await drawn()) < 3) fail(`${label}, step ${name}: nothing was drawn`);
-          else if (!(await evaluate(`document.getElementById('text').textContent.length > 0`))) fail(`${label}, step ${name}: the text view is empty`);
-          else pass(`${label}, step ${name}: ${await drawn()} shapes, "${summary.slice(0, 70)}..."`);
-          await shot(`walk-${server.name.split(' ')[0].replace('.mjs', '')}-${theme}-step${i + 1}-${step.id}`);
-          if (step.view.type === 'scope') {
-            await needContrast(label, '#canvas .scope-label', 'fill', '#view', 4.5);
-            await needContrast(label, '#canvas .scope-edge', 'stroke', '#view', 3);
-            await needContrast(label, '#canvas .scope-stub', 'stroke', '#view', 3);
-          }
-          // Hover path (#984): the pointer over a box that has an edge lights it and what comes before and after it, in the real
-          // browser (and under the page's content security policy: a violation is a problem above); leaving takes it away.
-          if (step.view.type === 'scene') {
-            const hover = JSON.parse(await evaluate(`(() => {
-              const canvas = document.getElementById('canvas');
-              const g = [...canvas.querySelectorAll('g[data-node-id]')][0];
-              if (!g) return JSON.stringify({skipped: true});
-              g.dispatchEvent(new PointerEvent('pointerenter'));
-              const lit = canvas.querySelectorAll('.lw-hp-node').length, on = canvas.classList.contains('lw-hp-on');
-              const dimmed = [...canvas.querySelectorAll('g[data-node-id]:not(.lw-hp-node)')].map(n => getComputedStyle(n).opacity);
-              g.dispatchEvent(new PointerEvent('pointerleave'));
-              return JSON.stringify({lit, on, dimmed: dimmed.every(o => Number(o) < 0.5), left: !canvas.classList.contains('lw-hp-on') && canvas.querySelectorAll('.lw-hp-node, .lw-hp-marker, .lw-hp-ring').length === 0});
-            })()`));
-            if (hover.skipped) pass(`${label}, step ${name}: hover path skipped (no box)`);
-            else if (!hover.on || hover.lit < 1) fail(`${label}, step ${name}: hovering a box lit ${hover.lit} boxes`);
-            else if (!hover.dimmed) fail(`${label}, step ${name}: the boxes off the path are not dimmed`);
-            else if (!hover.left) fail(`${label}, step ${name}: leaving a box left the path drawn`);
-            else pass(`${label}, step ${name}: hover path lit ${hover.lit} boxes and left clean`);
-          }
-          // The controls of the step: every lens button, and the drill-down when the step has one.
-          if (step.view.type === 'overview') {
-            const count = await evaluate(`document.querySelectorAll('#controls button').length`);
-            for (let k = 0; k < count; k++) {
-              await evaluate(`document.querySelectorAll('#controls button')[${k}].click()`);
-              await until(() => evaluate(`document.getElementById('view').getAttribute('aria-busy') === 'false' && document.getElementById('summary').textContent.length > 0`), `${label}, step ${name}: lens ${k}`);
-              const s = await evaluate(`document.getElementById('summary').textContent`);
-              if (s.startsWith('The engine refused') || (await drawn()) < 3) fail(`${label}, step ${name}, lens ${k}: ${s}`);
-            }
-            if (step.view.subgraph) {
-              // A lens from a query (follow-up of #608): the last lens clicked is the bounded one; its summary names the limit, and the seed query is listed.
-              const s = await evaluate(`document.getElementById('summary').textContent`);
-              const t = await evaluate(`document.getElementById('text').textContent`);
-              if (!/lens expression selected \d+ of [\d,]+ nodes/.test(s) || !/stopped at its limit of 30/.test(s)) fail(`${label}, step ${name}: the lens summary is "${s}"`);
-              else if (!/Seed query: MATCH/.test(t)) fail(`${label}, step ${name}: the seed query is not shown`);
-              else pass(`${label}, step ${name}: lens from a query, bounded at 30`);
-            }
-            if (step.view.expandable) {
-              const before = await evaluate(`document.querySelectorAll('#canvas circle').length`);
-              await evaluate(`document.querySelector('#text ul button')?.click()`);
-              await until(() => evaluate(`document.getElementById('summary').textContent.startsWith('Showing') && document.getElementById('view').getAttribute('aria-busy') === 'false'`), `${label}, step ${name}: drill-down`);
-              const after = await evaluate(`document.querySelectorAll('#canvas circle').length`);
-              if (after === before) fail(`${label}, step ${name}: opening a container changed nothing (${before} discs)`);
-              else pass(`${label}, step ${name}: drill-down ${before} to ${after} discs`);
-              await shot(`walk-${server.name.split(' ')[0].replace('.mjs', '')}-${theme}-step${i + 1}-${step.id}-opened`);
-            }
-          }
-        } catch (error) {
-          fail(`${label}, step ${name}: ${error.message}`);
-        }
+      await needContrast(label, '.badge', 'color', 'body', 4.5);
+      await needContrast(label, '#top figcaption', 'color', 'body', 4.5);
+      await needContrast(label, '.beat .caption', 'color', 'body', 4.5);
+      // The sections: each loaded by its fragment, its beats scrolled through, the requests counted at the worker.
+      try {
+        await walkSections({base: `http://127.0.0.1:${server.port}`, tour, send, evaluate, until, fail, pass, label: `${label}, sections`, shot: name => shot(`walk-${server.name.split(' ')[0].replace('.mjs', '')}-${theme}-${name}`)});
+      } catch (error) {
+        fail(`${label}, sections: ${error.message}`);
+      }
+      await send('Page.navigate', {url: `http://127.0.0.1:${server.port}/`});
+      await until(() => evaluate(`document.documentElement.dataset.ready === 'true' && document.querySelectorAll('#x-views button').length > 0`), `${label}: the page loads again`, 60000);
+      // Keyboard order: Tab reaches the skip list, then (further on) a beat button and the graphic of a section.
+      {
+        await evaluate(`scrollTo(0, 0); document.activeElement?.blur()`);
+        const tabs = async (test, most) => { for (let k = 0; k < most; k++) { await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9}); await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9}); if (await evaluate(test)) return k + 1; } return 0; };
+        const skip = await tabs(`!!document.activeElement.closest('#skip')`, 8);
+        const beat = skip && await tabs(`document.activeElement.matches('.beat-nav button')`, 40);
+        const graphic = beat && await tabs(`document.activeElement.matches('.stage svg')`, 40);
+        if (!skip || !beat || !graphic) fail(`${label}: Tab does not reach the skip list (${skip}), a beat button (${beat}) and a graphic (${graphic}) in that order`);
+        else pass(`${label}: Tab reaches the skip list, a beat button and a graphic in that order`);
+        await evaluate(`document.activeElement.blur(); scrollTo(0, 0)`);
+      }
+      // The explorer (#706, taken over in #1058): its four views and controls.
+      try {
+        await walkExplorer({send, evaluate, until, fail, pass, label: `${label}, explorer`, shot: name => shot(`walk-${server.name.split(' ')[0].replace('.mjs', '')}-${theme}-${name}`)});
+      } catch (error) {
+        fail(`${label}, explorer: ${error.message}`);
       }
       // The toggle: flips the theme, remembers it, and the step on screen is drawn again in the new theme.
       const other = theme === 'light' ? 'dark' : 'light';
       await evaluate(`document.getElementById('theme-toggle').click()`);
-      const toggled = JSON.parse(await evaluate(`JSON.stringify({theme: document.documentElement.dataset.theme, stored: localStorage.getItem('arqlet-demo-theme'), canvas: document.getElementById('canvas').children.length})`));
+      const toggled = JSON.parse(await evaluate(`JSON.stringify({theme: document.documentElement.dataset.theme, stored: localStorage.getItem('arqlet-demo-theme'), canvas: document.getElementById('x-canvas').children.length})`));
       if (toggled.theme !== other || toggled.stored !== other) fail(`${label}: the toggle gave ${JSON.stringify(toggled)}, expected ${other}`);
       else if (toggled.canvas < 3) fail(`${label}: the drawing was lost on a theme change`);
       else pass(`${label}: the toggle switches to ${other} and remembers it`);
@@ -180,6 +140,20 @@ try {
       const unique = [...new Set(problems)];
       if (unique.length) unique.forEach(p => fail(`${label}: ${p}`)); else pass(`${label}: no console error, failed request or CSP violation`);
     }
+  }
+  // The second pass of the sections: prefers-reduced-motion emulated (no interpolation of the camera, cross-fades are cuts).
+  for (const server of servers) {
+    await send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}, {name: 'prefers-reduced-motion', value: 'reduce'}]});
+    problems = [];
+    const label = `${server.name}, reduced motion`;
+    try {
+      await walkSections({base: `http://127.0.0.1:${server.port}`, tour, send, evaluate, until, fail, pass, label, reduced: true, shot: () => {}});
+    } catch (error) {
+      fail(`${label}: ${error.message}`);
+    }
+    const unique = [...new Set(problems)];
+    if (unique.length) unique.forEach(p => fail(`${label}: ${p}`)); else pass(`${label}: no console error, failed request or CSP violation`);
+    await send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}, {name: 'prefers-reduced-motion', value: 'no-preference'}]});
   }
   // The try-it page (#986), once per server.
   for (const server of servers) {

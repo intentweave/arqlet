@@ -7,6 +7,7 @@ import {createHash} from 'node:crypto';
 import {existsSync, readFileSync, readdirSync, statSync} from 'node:fs';
 import {join, relative} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {explorerSmoke} from './explorer-smoke.mjs';
 
 const root = join(import.meta.dirname, '..', '..');
 const dist = join(import.meta.dirname, 'generated');
@@ -21,7 +22,7 @@ const figures = readJson('figures.json');
 
 // The engine the page ships, loaded as the page loads it (`loadEngine({query: true})` beside its loader).
 const {loadEngine} = await import(pathToFileURL(join(dist, 'vendor', 'engine-client', 'engine.js')));
-const {runStep, checkStep, scopeModel} = await import(pathToFileURL(join(dist, 'tour.js')));
+const {runStep, checkStep, scopeModel, drawnIds, closure} = await import(pathToFileURL(join(dist, 'tour.js')));
 const run = await loadEngine({query: true});
 // The engine as the tour runner takes it: plain requests, and sessions that hold a graph between requests.
 const engine = {run, openSession: () => { const s = run.openSession(); return {run: r => s.run(r), close: () => s.close()}; }};
@@ -63,6 +64,16 @@ for (const step of tour.steps) {
       assert.ok([b.source, b.target].includes(b.member) && [b.source, b.target].includes(b.other), `${b.id}: ends do not match its source and target`);
     }
     for (const e of m.inner) assert.ok(m.members.includes(e.source) && m.members.includes(e.target), `${e.id}: an inner edge leaves the members`);
+    // The scene of the scope has open ends, and after `expandScope` every earlier member is still there, where it was.
+    assert.ok((first[0].scene.stubs ?? []).length > 0 && first[0].scene.stubs.every(id => m.stubs.includes(id)), 'the scope scene shows no stubs, or one that the answer does not name');
+    // Members only: a stub that was opened is a member afterwards. Every earlier member is still there; whether it kept its place is a finding of
+    // #1058 (the engine lays the scope out again on `expandScope`): the page counts it and says so, the test records the count.
+    const was = new Map(first[0].scene.nodes.filter(n => !first[0].scene.stubs.includes(n.id)).map(n => [n.id, n.bounds]));
+    const after = new Map(first[1].scene.nodes.map(n => [n.id, n.bounds]));
+    assert.ok(after.size > was.size, 'expandScope added no members');
+    for (const id of was.keys()) assert.ok(after.has(id), `${id} left the scope when an end was opened`);
+    const kept = [...was].filter(([id, b]) => JSON.stringify(after.get(id)) === JSON.stringify(b)).length;
+    console.log(`step partial: ${kept} of ${was.size} earlier members kept their position after expandScope`);
   }
   if (step.id === 'lens-expression') {
     // The step runs in a session that holds the graph: the first request gives it, no later one does.
@@ -88,12 +99,34 @@ for (const step of tour.steps) {
       assert.deepEqual(alone.overview.ids, a.overview.ids, 'a session and a stateless request must give the same members');
     }
   }
+  // The beats (ADR 0047, 9.1): every index and every named node exists in the answers, and each beat's drawing is one of the step's answers.
+  assert.ok(step.beats.length >= 2 && step.beats.length <= 3, `${step.id}: two to three beats`);
+  for (const [k, beat] of step.beats.entries()) {
+    const at = `${step.id} beat ${k}`;
+    for (const i of [...beat.needs, ...(beat.prefetch ?? []), ...(beat.switch?.needs ?? [])]) assert.ok(i >= 0 && i < step.requests.length, `${at}: request ${i} does not exist`);
+    for (const i of beat.needs) assert.deepEqual(closure(step, i).filter(j => !beat.needs.includes(j) && j > i), [], `${at}: a request refers to a later one`);
+    const shows = [beat.show, ...(beat.switch ? [beat.switch.show] : [])];
+    for (const show of shows) {
+      const drawn = show.scene ?? show.overview ?? show.scope;
+      assert.ok(drawn >= 0 && drawn < first.length, `${at}: draws answer ${drawn}, which does not exist`);
+      const ids = drawnIds(first[drawn]);
+      for (const id of beat.camera.nodes ?? []) assert.ok(ids.has(id), `${at}: the camera names ${id}, which answer ${drawn} does not draw`);
+      if (beat.camera.edge) {
+        const route = first[drawn].scene.routes.find(r => r.source === beat.camera.edge[0] && r.target === beat.camera.edge[1]);
+        assert.ok(route && route.points.length >= 2, `${at}: the camera names the edge ${beat.camera.edge}, which the scene does not route`);
+      }
+      if (beat.camera.hits) assert.ok(Object.values(first[show.highlight].shown?.nodes ?? {}).filter(Boolean).length >= 2, `${at}: the query's hits`);
+    }
+  }
   const second = await runStep(engine, step, graph);
   // A session's overview carries `version.epoch`, a counter of the module's sessions (it differs between two runs in one process, by design); nothing else may.
   const same = value => JSON.stringify(value, (key, v) => step.session && key === 'version' && v && 'epoch' in v ? {...v, epoch: 0} : v);
   assert.equal(same(second), same(first), `${step.id}: the same requests must give identical output`);
   console.log(`step ${step.id}: ${step.requests.length} requests, ${step.checks.length} checks passed, output identical on a second run`);
 }
+
+// 1b. The explorer's views, against the dataset.
+await explorerSmoke({dist, run});
 
 // 2. No cross-origin isolation and no SharedArrayBuffer (CLAUDE.md; ADR 0019).
 const files = dir => readdirSync(dir).flatMap(f => statSync(join(dir, f)).isDirectory() ? files(join(dir, f)) : [join(dir, f)]);
@@ -112,9 +145,9 @@ assert.ok(meta.rawBytes <= figures.budgetBytes, `the module is ${meta.rawBytes} 
 console.log(`module: ${meta.rawBytes} bytes raw, ${meta.gzipBytes} gzip (budget ${figures.budgetBytes}), engine ${meta.engineVersion}`);
 
 // 4. Links: every document a step names, and every link into docs/ or benchmarks/results/ in the page, exists in the repository.
-const repoLink = /(?:blob\/main\/|\.\.\/)((?:docs|benchmarks\/results)\/[^"'#)\s]+)/g;
+const repoLink = /(?:blob\/main\/|\.\.\/)((?:docs|benchmarks\/results|apps\/demo)\/[^"'#)\s]+)/g;
 const named = new Set([...tour.steps.map(s => s.doc)]);
-for (const f of ['index.html', 'notices.html', 'demo.js']) for (const m of read(f).matchAll(repoLink)) named.add(m[1]);
+for (const f of ['index.html', 'notices.html', 'demo.js', 'story.js', 'explorer.js']) for (const m of read(f).matchAll(repoLink)) named.add(m[1]);
 for (const doc of named) assert.ok(existsSync(join(root, doc)), `a link names ${doc}, which does not exist`);
 for (const id of ['index.html', 'notices.html']) {
   for (const m of read(id).matchAll(/(?:href|src)="(?!https?:|data:|#|mailto:)([^"]+)"/g)) {
@@ -123,7 +156,7 @@ for (const id of ['index.html', 'notices.html']) {
 }
 
 // 5. Figures: a number with a unit in the page's text must be on the allowlist (rule 7).
-const text = [read('index.html'), read('notices.html'), ...tour.steps.flatMap(s => [s.title, s.caption, s.limits])].join('\n').replace(/<[^>]+>/g, ' ');
+const text = [read('index.html'), read('notices.html'), ...tour.steps.flatMap(s => [s.title, s.caption, s.limits, ...s.beats.map(b => b.caption)])].join('\n').replace(/<[^>]+>/g, ' ');
 const unit = /\b\d[\d.,]*\s?(?:ms|s|MB|KB|kB|GB|nodes|edges)\b/g;
 const allowed = new Set(figures.allow.map(a => a.text));
 for (const m of text.matchAll(unit)) assert.ok(allowed.has(m[0].trim()), `a figure in the page text is not on the allowlist: "${m[0]}"`);
