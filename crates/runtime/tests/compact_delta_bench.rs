@@ -147,6 +147,7 @@ fn measure_a_small_patch_against_the_flat_path() {
             .unwrap_or(0);
         if reads > 0 {
             let t = std::time::Instant::now();
+            let mut first_read = None;
             for k in 0..reads {
                 let mut request = json!({"op": "exportRows", "limit": 100});
                 if k % 2 == 1 {
@@ -156,9 +157,11 @@ fn measure_a_small_patch_against_the_flat_path() {
                 }
                 let rows = run(&mut s, request);
                 assert_eq!(rows["ok"], true, "{rows}");
+                first_read.get_or_insert(t.elapsed());
             }
             println!(
-                "S3 {form} ids={ids} nodes={nodes} reads={reads} read_total={:.0}ms",
+                "S3 {form} ids={ids} nodes={nodes} reads={reads} first_read={:.0}ms read_total={:.0}ms",
+                first_read.map_or(0.0, |d| d.as_secs_f64() * 1000.0),
                 t.elapsed().as_secs_f64() * 1000.0
             );
         }
