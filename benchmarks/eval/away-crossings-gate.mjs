@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Quality gate of `uncrossTracks` (issue #1022): the 15 fingerprint views, import and refine, with the option off (default) and on,
+// Quality gate of `uncrossTracks` (issue #1022): the 15 fingerprint views, import and refine, with the option off and on (on is the default since 0.21),
 // scored with the shared metrics (crates/scene/src/metrics.rs through `metrics`). Records crossings, crossings at a shared endpoint,
 // bends, line-node hits, length, geometry issues and the time of import and refine in one JSONL row per dataset and arm.
 // Provisional. Usage: node away-crossings-gate.mjs [--limit 100] [--out FILE.jsonl] [DATASET ...]
@@ -15,7 +15,7 @@ const LIMIT = Number(option('--limit', 100));
 const OUT = option('--out', null);
 const SET = ['cloud-architecture', 'activity-order', 'deployment-cluster', 'state-order', 'state-tcp', 'workflow-dag', 'arqlet-pipeline', 'org-chart', 'uml-class', 'er-diagram', 'bpmn-pools', 'network-vlan', 'petri-net', 'layerweave-code', 'synthetic-2k'];
 const selected = args.length ? args : SET;
-const ARMS = [['off', {}], ['uncross', {uncrossTracks: true}]];
+const ARMS = [['off', {uncrossTracks: false}], ['uncross', {}]]; // on is the default since 0.21
 
 const rows = [];
 for (const name of selected) {

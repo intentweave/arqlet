@@ -88,6 +88,8 @@ const border = (r, target) => {
 
 // "h" or "v" for an axis-parallel segment, "." for a point, null for a diagonal.
 const direction = (p, q) => (p.x === q.x && p.y === q.y ? '.' : p.y === q.y ? 'h' : p.x === q.x ? 'v' : null);
+// True when every segment of a polyline is axis-parallel (or a point).
+const axisParallel = points => points.every((p, i) => i === 0 || direction(points[i - 1], p) !== null);
 // True when both polylines have as many points and every segment runs the same way in both (no diagonal in either): their interpolation is orthogonal.
 const sameDirections = (a, b) => a.length === b.length && a.length >= 2 && a.every((p, i) => {
   if (i === 0) return true;
@@ -145,10 +147,16 @@ export function sceneTransition(from, to, options = {}) {
     const a = fromRoute.get(route.id), b = toRoute.get(route.id);
     const s = boxAt(route.source, u);
     if (route.source === route.target) { // a loop keeps its shape, mapped into the moving box
-      const own = side === 'to' ? toNode.get(route.source) : fromNode.get(route.source);
+      let own = side === 'to' ? toNode.get(route.source) : fromNode.get(route.source), points = route.points;
+      if (routeMode === 'orthogonal' && !axisParallel(points)) {
+        // A curved loop: the other drawing's loop if that one is orthogonal, else a rectangle on the right side of the box.
+        const other = side === 'to' ? a : b;
+        if (other && axisParallel(other.points)) { own = side === 'to' ? fromNode.get(route.source) : toNode.get(route.source); points = other.points; }
+        else return [{x: s.x + s.width, y: s.y + s.height * 0.3}, {x: s.x + s.width + 20, y: s.y + s.height * 0.3}, {x: s.x + s.width + 20, y: s.y + s.height * 0.7}, {x: s.x + s.width, y: s.y + s.height * 0.7}];
+      }
       const home = own ? own.bounds : s;
-      if (home.width <= 0 || home.height <= 0) return route.points;
-      return route.points.map(p => ({x: s.x + (p.x - home.x) / home.width * s.width, y: s.y + (p.y - home.y) / home.height * s.height}));
+      if (home.width <= 0 || home.height <= 0) return points;
+      return points.map(p => ({x: s.x + (p.x - home.x) / home.width * s.width, y: s.y + (p.y - home.y) / home.height * s.height}));
     }
     if (routeMode === 'interpolate' && a && b && a.points.length === b.points.length) return a.points.map((p, i) => ({x: lerp(p.x, b.points[i].x, u), y: lerp(p.y, b.points[i].y, u)}));
     if (routeMode === 'orthogonal' && a && b && sameDirections(a.points, b.points)) return a.points.map((p, i) => ({x: lerp(p.x, b.points[i].x, u), y: lerp(p.y, b.points[i].y, u)}));

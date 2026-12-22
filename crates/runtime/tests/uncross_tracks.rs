@@ -56,8 +56,8 @@ fn layered() -> Value {
 #[test]
 fn exchanged_tracks_remove_crossings_and_nothing_else_gets_worse() {
     let graph = layered();
-    let off = import(&graph, json!({}));
-    let on = import(&graph, json!({"uncrossTracks": true}));
+    let off = import(&graph, json!({"uncrossTracks": false}));
+    let on = import(&graph, json!({}));
     let (a, b) = (
         arqlet_layout::published_metrics(&off).unwrap(),
         arqlet_layout::published_metrics(&on).unwrap(),
@@ -93,7 +93,7 @@ fn the_result_is_the_same_for_any_thread_count() {
     let graph = layered();
     let run = |threads: u64| {
         let r: Value = serde_json::from_str(&dispatch(
-            &json!({"op": "import", "graph": graph, "limit": 100, "threads": threads, "options": {"uncrossTracks": true}}).to_string(),
+            &json!({"op": "import", "graph": graph, "limit": 100, "threads": threads, "options": {}}).to_string(),
         ))
         .unwrap();
         r["snapshot"]["routes"].clone()
@@ -102,16 +102,19 @@ fn the_result_is_the_same_for_any_thread_count() {
 }
 
 #[test]
-fn off_is_the_default_and_writes_no_option() {
+fn on_is_the_default_and_off_is_written() {
     let graph = layered();
     let s = import(&graph, json!({}));
-    assert!(!s.options.uncross_tracks);
+    assert!(s.options.uncross_tracks);
     assert!(!serde_json::to_string(&s.options)
         .unwrap()
         .contains("uncrossTracks"));
-    let s = import(&graph, json!({"uncrossTracks": true}));
-    assert!(s.options.uncross_tracks);
+    let s = import(&graph, json!({"uncrossTracks": false}));
+    assert!(!s.options.uncross_tracks);
     assert!(serde_json::to_string(&s.options)
         .unwrap()
-        .contains("\"uncrossTracks\":true"));
+        .contains("\"uncrossTracks\":false"));
+    // A snapshot's options without the field mean on.
+    let options: arqlet_model::LayoutOptions = serde_json::from_str("{}").unwrap();
+    assert!(options.uncross_tracks);
 }

@@ -109,6 +109,18 @@ test('aggregated routes fade like any route; a loop keeps its shape in the movin
   assert.equal(f.routes.find(r => r.id === 'loop').points.length, 4);
 });
 
+test('orthogonal routes: a curved loop takes the orthogonal loop of the other drawing, or a rectangle', () => {
+  const diagonal = pts => pts.some((p, i) => i && p.x !== pts[i - 1].x && p.y !== pts[i - 1].y);
+  const square = route('loop', 'h', 'h', [{x: 250, y: 10}, {x: 270, y: 10}, {x: 270, y: 40}, {x: 250, y: 40}]);
+  const curved = route('loop', 'h', 'h', [{x: 250, y: 10}, {x: 265, y: 15}, {x: 270, y: 30}, {x: 250, y: 40}]);
+  const at = (a, b, u) => sceneTransition(scene([box('h', 200, 0, 50, 50)], [a]), scene([box('h', 220, 0, 50, 50)], [b]), {align: 'none', routes: 'orthogonal'}).at(u).routes[0].points;
+  for (const u of [0.25, 0.75]) {
+    assert.ok(!diagonal(at(square, curved, u)), `square to curved at ${u}`);
+    assert.ok(!diagonal(at(curved, curved, u)), `curved to curved at ${u}`);
+  }
+  assert.ok(diagonal(sceneTransition(scene([box('h', 200, 0, 50, 50)], [curved]), scene([box('h', 220, 0, 50, 50)], [curved]), {align: 'none'}).at(0.25).routes[0].points), 'other modes keep the curve');
+});
+
 test('determinism: the same t gives the same scene, in any order of calls; the inputs are not changed', () => {
   const from = fixture('bpmn-pools'), to = moved(from), keep = clone([from, to]);
   const tr = sceneTransition(from, to), again = sceneTransition(from, to);

@@ -3735,8 +3735,9 @@ pub struct LayoutOptions {
     /// Provisional (#1022): after the routes of single pass are built, two routes that share an end node and cross are tried
     /// with the track coordinates of up to three pairs of their parallel segments exchanged; the exchange is kept when the
     /// pair's routes and their partners have fewer crossings and no more line-node hits, shared lines, near-node segments,
-    /// near-parallel runs or bends. Omitted when off, so the default output does not change.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// near-parallel runs or bends. On by default since 0.21 (a snapshot without the field means on); written as `false`
+    /// when turned off.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub uncross_tracks: bool,
     /// Provisional (#1072): after the routes of single pass are built, a route that takes a short step (a jog) between the
     /// stub of its port and its track gets the port moved to the track instead, so the last segment runs straight into the
@@ -4836,7 +4837,7 @@ impl Default for LayoutOptions {
             strict_clearance: false,
             component_packing: false,
             border_order_by_peers: true,
-            uncross_tracks: false,
+            uncross_tracks: true,
             align_ports: false,
             order_ports_by_approach: false,
             spread_ports: false,
