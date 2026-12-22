@@ -123,6 +123,10 @@
       "types": "./zoom-handover.d.ts",
       "default": "./zoom-handover.js"
     },
+    "./findings.js": {
+      "types": "./findings.d.ts",
+      "default": "./findings.js"
+    },
     "./scene-transition.js": {
       "types": "./scene-transition.d.ts",
       "default": "./scene-transition.js"
@@ -173,6 +177,8 @@
     "zoom-handover.d.ts",
     "scene-transition.js",
     "scene-transition.d.ts",
+    "findings.js",
+    "findings.d.ts",
     "style.js",
     "style.d.ts",
     "sketch.js",

@@ -431,6 +431,19 @@ export const STYLE_PRESETS = Object.freeze({
       {selector: 'leaf[interchange]', style: {fill: '#ffffff', stroke: '#1b1b1b', strokeWidth: 3, text: '#1b1b1b', glyph: 'pill', glyphSize: 11}},
     ],
   },
+  // Provisional (#1008): a rule dependency graph (nodes of kind `rule` in a `ruleSet` container, `businessObject` containers with
+  // `field` children, edges of kind `reads` (field to rule) and `writes` (rule to field)): reads thin and blue, writes thick and
+  // orange, rules pills, fields plain boxes. Findings (findings.js) are laid over it as further rules.
+  ruleDependencies: {
+    rules: [
+      {selector: 'container[kind=ruleSet]', style: {stroke: '#6f93b8', strokeWidth: 2}},
+      {selector: 'container[kind=businessObject]', style: {stroke: '#8a9bb0'}},
+      {selector: 'leaf[kind=rule]', style: {fill: '#2d4a6b', stroke: '#8fb4f0', radius: 'pill'}},
+      {selector: 'leaf[kind=field]', style: {fill: '#24364b', stroke: '#4c6682'}},
+      {selector: 'edge[kind=reads]', style: {stroke: '#7aa7d9', width: 1.4, opacity: 0.85}},
+      {selector: 'edge[kind=writes]', style: {stroke: '#e6a560', width: 2.4, opacity: 0.95}},
+    ],
+  },
   // A light theme (the host's background must be light too).
   light: {theme: {
     frameFill: '#f3f6fa', frameStroke: '#b8c4d2', title: '#3d5470', leafFill: '#ffffff', leafStroke: '#8a9bb0', text: '#1b2a3a', row: '#3d5470',
