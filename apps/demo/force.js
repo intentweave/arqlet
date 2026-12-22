@@ -1,7 +1,7 @@
 // The force section of the page (ADR 0047, section 9; ADR 0060, issue 888; provisional): the visitor watches the force simulation cool and pushes it.
 // The engine holds the view in a session and answers frames of the operation `simulate` (positions only: the box centres); the page owns the clock,
 // asks for a few steps per animation frame, one request at a time, and draws each frame (boxes, and straight lines between their centres: a frame has
-// no routes). When the simulation has cooled, `rest` finishes it (overlaps resolved, edges routed at right angles) and the page draws that scene.
+// no routes). When the simulation has cooled, `rest` finishes it (overlaps resolved, the engine's positions) and the page draws its boxes with straight lines.
 // Dragging a box (mouse, touch, or arrow keys on a focused box) pins it, sets alphaTarget (as d3 does) and reheats; letting go cools it again.
 // Every answer is checked against the generation of the page's own run, the simulation's id and the revision and layout version it was asked on, so
 // an answer that no longer belongs to what is on screen is dropped, never drawn. The loop stops when the section is not on screen.
@@ -97,7 +97,7 @@ export function createForceStory({step, record, graph, engine, reduced, built}) 
       buildDrawing(answers[1].scene);
       showScene(answers[1].scene);
       setMode('idle');
-      status(`The settled drawing of ${boxes.size} boxes, as the engine laid it out (organic strategy, edges at right angles). Press Play, or scroll on, and the page scatters the boxes and lets the simulation cool.`);
+      status(`The settled drawing of ${boxes.size} boxes, as the engine laid it out (organic strategy), with straight lines between the boxes. Press Play, or scroll on, and the page scatters the boxes and lets the simulation cool.`);
     })();
     loading.catch(error => { loading = null; fail(error); });
     return loading;
@@ -168,7 +168,7 @@ export function createForceStory({step, record, graph, engine, reduced, built}) 
       line.setAttribute('x2', String(round(end.x))); line.setAttribute('y2', String(round(end.y)));
     }
   }
-  /** The engine's scene: the boxes where it put them, the routes it drew. */
+  /** The engine's scene: the boxes where it put them, with straight lines between their centres (as in the frames; the routes are not drawn). */
   function showScene(scene) {
     for (const n of scene.nodes) {
       const b = boxes.get(n.id);
@@ -176,14 +176,10 @@ export function createForceStory({step, record, graph, engine, reduced, built}) 
     }
     placeBoxes();
     lines = null;
-    edgeLayer.replaceChildren(...scene.routes.map(r => {
-      const path = svgEl('polyline', {class: 'force-route', points: r.points.map(p => `${round(p.x)},${round(p.y)}`).join(' '), 'marker-end': 'url(#force-arrow)', fill: 'none'});
-      path.dataset.routeId = r.id;
-      return path;
-    }));
-    svg.dataset.drawn = 'routes';
+    drawLines();
+    svg.dataset.drawn = 'settled';
     const rows = [...boxes.values()].sort((a, b) => a.label.localeCompare(b.label));
-    text.replaceChildren(el('p', {text: `${rows.length} boxes and ${scene.routes.length} edge routes (the engine's scene). Positions are box centres in layout units.`}),
+    text.replaceChildren(el('p', {text: `${rows.length} boxes where the engine placed them, with straight lines between their centres. Positions are box centres in layout units.`}),
       el('table', {}, el('thead', {}, el('tr', {}, ...['Box', 'Kind', 'x', 'y'].map(c => el('th', {text: c})))),
         el('tbody', {}, ...rows.map(r => el('tr', {}, el('td', {text: r.label}), el('td', {text: r.kind ?? ''}), el('td', {text: String(Math.round(r.at.x))}), el('td', {text: String(Math.round(r.at.y))}))))));
   }
@@ -256,7 +252,7 @@ export function createForceStory({step, record, graph, engine, reduced, built}) 
     } catch (error) { if (alive(mine)) fail(error); }
     finally { if (alive(mine)) stage.setAttribute('aria-busy', 'false'); }
   }
-  /** The finish: the engine resolves the overlaps and routes the edges at right angles; the page draws its scene. */
+  /** The finish: the engine resolves the overlaps; the page draws its positions with straight lines. */
   async function finish(mine) {
     const a = await call({action: 'rest', id: sim.id});
     if (!alive(mine)) { stats.drops++; return; }
@@ -274,7 +270,7 @@ export function createForceStory({step, record, graph, engine, reduced, built}) 
     showScene(a.scene);
     setMode('settled');
     const r = a.rest ?? {};
-    status(`Settled after ${steps} steps. The engine finished the simulation: ${r.boxesMoved ?? 0} of ${boxes.size} boxes moved to resolve conflicts (the farthest by ${Math.round(r.farthestMove ?? 0)} layout units), and the edges are routed at right angles. Drag a box to heat it up again.`);
+    status(`Settled after ${steps} steps. The engine finished the simulation: ${r.boxesMoved ?? 0} of ${boxes.size} boxes moved to resolve conflicts (the farthest by ${Math.round(r.farthestMove ?? 0)} layout units). Drag a box to heat it up again.`);
   }
   /** Starts a run (a simulation from the layout the engine holds) and its loop. `scatter`: begin from a scattered start. */
   async function begin({scatter}) {

@@ -1908,7 +1908,7 @@
       "provisional": true,
       "session": true,
       "caption": "A force simulation you can watch and push: the engine steps the boxes under springs and repulsion, a few steps at a time, and the page draws each frame. Drag a box and the simulation heats up again; let go and the drawing settles.",
-      "limits": "The operation simulate (ADR 0060, issue 888) is provisional: a flat view of at most five hundred boxes, stepped by the host, which owns the clock (this page). A frame is positions only, so the page draws the boxes and straight lines between their centres while it runs; the finish (the engine resolves overlaps and routes the edges) is done with orthogonal routes, because the finish with straight routing is refused until issue 1086 is fixed. The start is scattered by the page (it pins each box to a place and lets go). With reduced motion there are no frames: the page runs the simulation to rest and shows the settled drawing.",
+      "limits": "The operation simulate (ADR 0060, issue 888) is provisional: a flat view of at most five hundred boxes, stepped by the host, which owns the clock (this page). A frame is positions only, so the page draws the boxes and straight lines between their centres while it runs; the finish (the engine resolves overlaps) gives the settled positions, which the page also draws with straight lines. The start is scattered by the page (it pins each box to a place and lets go). With reduced motion there are no frames: the page runs the simulation to rest and shows the settled drawing.",
       "doc": "docs/adr/0060-force-simulation-frames.md",
       "requests": [
         {
@@ -1948,7 +1948,7 @@
       ],
       "beats": [
         {
-          "caption": "The settled drawing: the engine placed this graph by forces (the organic strategy) and routed the edges at right angles. Nothing moves yet. Press Play, or scroll on.",
+          "caption": "The settled drawing: the engine placed this graph by forces (the organic strategy); the page draws straight lines between the boxes. Nothing moves yet. Press Play, or scroll on.",
           "show": {
             "scene": 1
           },

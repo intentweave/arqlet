@@ -477,7 +477,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     await sleep(300);
     const first = await positions();
     check(first.length === 40 && first.every(t => /^translate\(/.test(t)), `force: the first drawing has ${first.length} boxes`);
-    check((await evaluate(`document.querySelectorAll('#${id} polyline.force-route').length`)) >= 74 && (await drawn()) === 'routes', 'force: the first drawing is the engine\'s scene with its routes');
+    check((await evaluate(`document.querySelectorAll('#${id} line.force-line').length`)) >= 50 && (await evaluate(`document.querySelectorAll('#${id} polyline').length`)) === 0 && (await drawn()) === 'settled', 'force: the first drawing is the engine\'s placement with straight lines only');
     check(await evaluate(`/Press Play/.test(${stage(id)}.querySelector('.summary').textContent) && document.querySelectorAll('#${id} .text table tbody tr').length === 40 && document.querySelector('#${id} svg.drawing').getAttribute('role') === 'group'`), 'force: the summary, the text view (a row for each box) and the role of the drawing');
     check((await simCount()) === 0, 'force: no simulation request before the visitor or the beat asks for one');
     await shot('force-b0');
@@ -497,7 +497,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     }
     await settled();
     const rested = await positions();
-    check(moveOf(first, rested) >= 20 && (await drawn()) === 'routes', `force: the simulation cooled and the engine's finish is drawn, with the routes (${moveOf(first, rested)} boxes differ from the first drawing)`);
+    check(moveOf(first, rested) >= 20 && (await drawn()) === 'settled' && (await evaluate(`document.querySelectorAll('#${id} polyline').length`)) === 0, `force: the simulation cooled and the engine's finish is drawn, with straight lines only (${moveOf(first, rested)} boxes differ from the first drawing)`);
     check(/Settled after \d+ steps/.test(await evaluate(`${stage(id)}.querySelector('.summary').textContent`)) && (await data('simState')) === 'none', 'force: the summary reports the finish');
     const n1 = await simCount(); await sleep(700); const still = await positions();
     check(moveOf(rested, still) === 0 && (await simCount()) === n1, 'force: once cooled the boxes hold still and no request is sent');
