@@ -74,6 +74,12 @@ nearParallelRuns?: number,
  */
 portJogs?: number,
 /**
+ * Segments of a route whose angle is not a multiple of 45 degrees (#1088): neither horizontal, vertical nor diagonal, within
+ * `SLANT_TOLERANCE` units. Set only for a drawing with an octilinear area (`slanted_segments`); the shared measurement
+ * leaves it 0, since other drawings are not meant to be octilinear.
+ */
+slantedSegments?: number,
+/**
  * Direction changes after removing repeated and collinear points.
  */
 bends: number, bendsMax: number, bendsMean: number, length: number, lengthMean: number, lengthMax: number, };
