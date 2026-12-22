@@ -28,6 +28,7 @@ import type { RoutingEngine } from "./RoutingEngine";
 import type { Row } from "./Row";
 import type { RowPortOrder } from "./RowPortOrder";
 import type { SharedTracks } from "./SharedTracks";
+import type { Swimlanes } from "./Swimlanes";
 import type { Trunks } from "./Trunks";
 
 /**
@@ -199,6 +200,16 @@ separateTracks?: boolean,
  * crossings. Omitted when off, so the default output does not change.
  */
 sideNodesByPeers?: boolean,
+/**
+ * Provisional (#1115): the lanes of a pool as parallel stripes across its flow. The containers named in `containers` or of
+ * a kind in `kinds` are lanes; the parent of a lane is its pool (the root for a lane at the top level). In the view a
+ * lane is no container: its children are children of the pool, ranked together with those of its sister lanes in one rank
+ * grid, and the lane is a band across the flow (a membership dimension `swimlanes`, drawn as the scene's `membershipLanes`
+ * with the pool as `area`). The lanes of a pool stand in the data's order, or in `order[pool]` (the root is `<root>`);
+ * a lane it does not name follows the ones it names. The source graph keeps the lanes as containers. Not together with a
+ * `groupingPriority` other than `parent`. Omitted when off, so the default output does not change.
+ */
+swimlanes?: Swimlanes,
 /**
  * Provisional (#1094): after the routes of single pass are built (and the port and track passes above have run), ports
  * closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
