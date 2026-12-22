@@ -195,3 +195,12 @@ test('{anchor} puts the anchor node at the same centre; "none" and an identity m
   assert.equal(sceneTransition(from, from).to, from);
   assert.throws(() => sceneTransition(from, to, {align: {anchor: 'nope'}}), /anchor/);
 });
+
+test('a frame keeps the order of `from`, so containers keep their colours in a multicolour sheet; parents still come first', () => {
+  // `from` lists two containers depth first; a depth-sorted frame would swap the order of the second container and the first one's child.
+  const from = scene([box('a', 0, 0, 200, 100, {container: true}), box('a1', 10, 10, 50, 30, {parentId: 'a'}), box('b', 0, 150, 200, 100, {container: true}), box('b1', 10, 160, 50, 30, {parentId: 'b'})], []);
+  const to = clone(from);
+  to.nodes.push(box('a2', 80, 10, 50, 30, {parentId: 'a'}));
+  const ids = sceneTransition(from, to, {align: 'none'}).at(0.5).nodes.map(n => n.id);
+  assert.deepEqual(ids, ['a', 'a1', 'b', 'b1', 'a2']);
+});

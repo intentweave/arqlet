@@ -49,9 +49,13 @@ mod placement_geometry;
 mod placement_order;
 mod placement_region;
 mod placement_structure;
+mod port_align;
+mod port_order;
+mod port_spread;
 mod region_ports;
 mod repair;
 mod spatial;
+mod track_separate;
 mod track_uncross;
 mod tree;
 mod vpsc;
@@ -628,6 +632,21 @@ fn compute_finished(
             s.layout_diagnostics.push(SHARED_TRACKS_FALLBACK.into());
             (s, stages)
         });
+    }
+    // Provisional (#1072): the port and track passes work on the drawing that was chosen, after every candidate.
+    if let Ok((snapshot, _)) = &mut result {
+        if options.order_ports_by_approach {
+            port_order::order_ports(snapshot);
+        }
+        if options.spread_ports {
+            port_spread::spread_ports(snapshot);
+        }
+        if options.align_ports {
+            port_align::align_ports(snapshot);
+        }
+        if options.separate_tracks {
+            track_separate::separate_tracks(snapshot);
+        }
     }
     // Provisional (phase timings): the time of this layout and its phases, for a host that installed a clock.
     if let Ok((_, stages)) = &result {

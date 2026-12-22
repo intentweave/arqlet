@@ -61,6 +61,19 @@ sharedEndpointCrossingPairs: number,
  */
 touches: number,
 /**
+ * Pairs of ports (route ends, distinct positions) on one node side closer than `PORT_GAP` (#1072).
+ */
+closePortPairs?: number,
+/**
+ * Pairs of parallel segments of different routes, not on one line, closer than `RUN_GAP` over at least `RUN_LENGTH`
+ * (#1072). Unlike `near_parallel_pairs`, this counts segment pairs, with its own gap and length.
+ */
+nearParallelRuns?: number,
+/**
+ * Route ends where a step shorter than `JOG_LENGTH` joins two parallel segments right in front of the port (#1072).
+ */
+portJogs?: number,
+/**
  * Direction changes after removing repeated and collinear points.
  */
 bends: number, bendsMax: number, bendsMean: number, length: number, lengthMean: number, lengthMax: number, };

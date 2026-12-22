@@ -166,3 +166,71 @@ svg.drawing[hidden] { display: none; }
   .stage { position: static; height: 60vh; }
   .beat { min-height: 0; padding-top: 12px; }
 }
+
+/* ---- The visual language of the page (ADR 0047, section 9.8; provisional) ----------------------------------------------------
+   One surface per section: look.js sets data-tone (light or dark, alternating down the page) and the custom properties of the sheet
+   of the viewer that the section's drawing uses (--bg, --bg-from, --bg-to, --text, --canvas, --accent, --grad-from, --grad-to), so the page
+   and the drawing share one palette. System fonts only; the hairline grid and the "+" markers are decoration (no text, no meaning). */
+[data-tone] {
+  background-color: var(--bg);
+  background-image: linear-gradient(180deg, var(--bg-from, var(--bg)), var(--bg-to, var(--bg)));
+  color: var(--text);
+  --hair: color-mix(in srgb, var(--text) 26%, transparent);
+  --muted: color-mix(in srgb, var(--text) 74%, var(--bg));
+  --rule: var(--hair);
+  --raised: color-mix(in srgb, var(--text) 9%, var(--bg));
+  --panel: color-mix(in srgb, var(--text) 5%, var(--bg));
+  --pressed: color-mix(in srgb, var(--text) 18%, var(--bg));
+  --control: var(--muted);
+  --edge-soft: color-mix(in srgb, var(--text) 30%, transparent);
+  --focus: var(--text);
+}
+[data-tone="light"] { color-scheme: light; }
+[data-tone="dark"] { color-scheme: dark; }
+/* Links are the ink with an underline (never colour alone); the gradient is for the rule under a heading. */
+[data-tone] a { color: var(--text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+[data-tone] a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.stage svg:focus-visible { outline: 2px solid var(--focus); outline-offset: -4px; }
+[data-tone] button { border-color: var(--muted); border-radius: 999px; background: transparent; color: var(--text); padding: 6px 16px; }
+[data-tone] button:hover:not(:disabled) { border-color: var(--text); background: var(--raised); }
+[data-tone] button[aria-pressed="true"], [data-tone] button[aria-current="step"] { border-color: var(--text); background: var(--pressed); }
+[data-tone] .badge { border-color: var(--text); color: var(--text); background: transparent; }
+
+/* Type: very large lines, one per section, and captions of two short sentences. */
+header { padding: 40px 24px 24px; }
+h1 { font-size: clamp(4.5rem, 15vw, 13rem); line-height: .84; letter-spacing: -.055em; font-weight: 800; }
+h2 { font-size: clamp(2.6rem, 6.6vw, 6.4rem); line-height: .96; letter-spacing: -.04em; font-weight: 800; max-width: 16ch; }
+h2::after { content: ""; display: block; width: clamp(64px, 8vw, 128px); height: 8px; margin-top: 22px; border-radius: 4px;
+  background: linear-gradient(90deg, var(--grad-from, currentColor), var(--grad-to, currentColor)); }
+header .lede { font-size: clamp(1.15rem, 1.9vw, 1.7rem); line-height: 1.3; font-weight: 500; max-width: 38ch; margin-top: 28px; }
+.story .stage-head { display: block; padding: 40px 0 28px; }
+.story .stage-head .badge { margin-top: 14px; }
+#about h2, #explorer h2 { margin-bottom: 18px; }
+#about, #explorer { padding: 56px 24px 64px; max-width: none; }
+#about > *, #explorer > .lede { max-width: 90ch; }
+#about, #explorer, .story { border-top: 1px solid var(--hair); }
+#about h3 { font-size: clamp(1.2rem, 2vw, 1.7rem); letter-spacing: -.02em; }
+.beat .caption { font-size: clamp(1.15rem, 1.75vw, 1.65rem); line-height: 1.32; font-weight: 500; letter-spacing: -.012em; }
+.beat .limits { font-size: 13px; }
+footer { padding: 40px 24px 56px; border-top: 1px solid var(--hair); }
+
+/* The grid: hairlines at the edges of the stage and of the captions, a "+" where they meet the rule above the stage. */
+.story { padding: 0 24px 56px; }
+.story-grid { position: relative; margin-top: 0; gap: 0; border-top: 1px solid var(--hair); border-left: 1px solid var(--hair); border-right: 1px solid var(--hair); }
+.stage { top: 0; height: 100vh; padding: 12px 0; }
+.beats { border-left: 1px solid var(--hair); padding: 0 28px; position: relative; }
+.story-grid::before, .story-grid::after, .beats::before { content: ""; position: absolute; top: -7px; width: 13px; height: 13px; pointer-events: none;
+  background: linear-gradient(var(--hair), var(--hair)) center / 1px 100% no-repeat, linear-gradient(var(--hair), var(--hair)) center / 100% 1px no-repeat; }
+.story-grid::before { left: -7px; }
+.story-grid::after { right: -7px; }
+.beats::before { left: -7px; }
+.stage .view, figure.view { background: transparent; border: 0; border-radius: 0; }
+.stage .summary { padding: 0 12px; color: var(--muted); }
+.story .text-view, .story .data, .story .doc { margin-left: 0; }
+.story details { border-top: 1px solid var(--hair); padding: 10px 0; }
+.drawing .overview-label { stroke: var(--canvas); }
+.drawing.transition { animation: none; }
+@media (max-width: 1000px) { .story-grid { border: 0; } .story-grid::before, .story-grid::after, .beats::before { display: none; } .beats { border: 0; padding: 0; } .stage { height: 60vh; } }
+/* The monochrome sections keep to ink: a hit is a heavy stroke in the ink (a weight, not a hue), the rest is dimmed by the sheet. */
+[data-sheet^="mono"] .drawing .hit rect, [data-sheet^="mono"] .drawing .hit ellipse, [data-sheet^="mono"] .drawing .hit path, [data-sheet^="mono"] .drawing .hit circle { stroke: var(--text); stroke-width: 5; }
