@@ -466,6 +466,20 @@ export const STYLE_PRESETS = Object.freeze({
       {selector: 'edge[kind=writes]', style: {stroke: '#e6a560', width: 2.4, opacity: 0.95}},
     ],
   },
+  // Provisional (#1006): a cause-effect graph (nodes of kind `cause`, `gate` with the shape `circle` and the label AND, OR or NOT,
+  // and `effect`; edges of kind `flow` and `negated`; `constraint` routes come from cause-effect.js): causes blue pills, gates small
+  // amber circles, effects green; a negated edge is red with a circle at its gate end (the arrowhead colour), a constraint a thin
+  // dashed line without an arrowhead.
+  causeEffect: {
+    rules: [
+      {selector: 'leaf[kind=cause]', style: {fill: '#2d4a6b', stroke: '#8fb4f0', radius: 'pill'}},
+      {selector: 'leaf[kind=effect]', style: {fill: '#25503f', stroke: '#7ee1bc', radius: 'pill'}},
+      {selector: 'leaf[kind=gate]', style: {fill: '#4a3a1c', stroke: '#e6a560', strokeWidth: 2, text: '#ffe3b8'}},
+      {selector: 'edge[kind=flow]', style: {stroke: '#8aa2bb', width: 1.6}},
+      {selector: 'edge[kind=negated]', style: {stroke: '#e5484d', arrow: '#e5484d', width: 2.4, dash: '2 3'}},
+      {selector: 'edge[kind=constraint]', style: {stroke: '#c99af0', arrow: 'none', width: 1.4, dash: '5 4', opacity: 0.95}},
+    ],
+  },
   // A light theme (the host's background must be light too).
   light: {theme: {
     frameFill: '#f3f6fa', frameStroke: '#b8c4d2', title: '#3d5470', leafFill: '#ffffff', leafStroke: '#8a9bb0', text: '#1b2a3a', row: '#3d5470',

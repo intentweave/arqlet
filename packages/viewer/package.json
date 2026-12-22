@@ -123,6 +123,10 @@
       "types": "./zoom-handover.d.ts",
       "default": "./zoom-handover.js"
     },
+    "./cause-effect.js": {
+      "types": "./cause-effect.d.ts",
+      "default": "./cause-effect.js"
+    },
     "./findings.js": {
       "types": "./findings.d.ts",
       "default": "./findings.js"
@@ -177,6 +181,8 @@
     "zoom-handover.d.ts",
     "scene-transition.js",
     "scene-transition.d.ts",
+    "cause-effect.js",
+    "cause-effect.d.ts",
     "findings.js",
     "findings.d.ts",
     "style.js",
