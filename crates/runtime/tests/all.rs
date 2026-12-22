@@ -267,6 +267,8 @@ mod node_shapes;
 mod now_path;
 #[path = "objectives.rs"]
 mod objectives;
+#[path = "octilinear_slant.rs"]
+mod octilinear_slant;
 #[path = "open_end_levels.rs"]
 mod open_end_levels;
 #[path = "open_ends.rs"]
