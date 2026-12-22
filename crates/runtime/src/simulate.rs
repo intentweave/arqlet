@@ -445,6 +445,14 @@ pub(crate) fn rest_snapshot(
             json!({"message": "rest runs the organic finish: the view has no organic area"}),
         ));
     }
+    // With straight lines the repair leaves lines through nodes on chain-and-chord views (`benchmarks/results/simulate-20261222.md`,
+    // #1086): refused, not applied, until that is fixed. Any routing the layout does not draw orthogonally counts.
+    if !source.routing_laid_out_orthogonally(true) {
+        return Err(refuse(
+            "straightRouting",
+            json!({"message": "rest is refused for a view with straight routing until #1086 fixes the lines through nodes it leaves; the simulation stays open"}),
+        ));
+    }
     let (xs, ys) = (running.sim.column(0), running.sim.column(1));
     // The frame's positions become the boxes of a copy of the view, and the layout continues from them with `organicWarmStart`
     // (#723): the organic area holds every box where the simulation left it, and the repair moves one only to resolve a conflict

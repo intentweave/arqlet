@@ -677,10 +677,11 @@ fn ladder(n: usize, straight: bool) -> Value {
 
 #[test]
 fn rest_meets_the_hard_gates_of_organic_import_on_views_of_100_and_200_boxes() {
-    for (n, straight) in [(100, false), (100, true), (200, false), (200, true)] {
+    // Straight routing is refused (`straightRouting`, #1086); the ladders measured with it are a finding in the results file.
+    for n in [100, 200] {
         let mut s = EngineSession::new();
         ok(s.run_value(
-            &json!({"op": "import", "graph": ladder(n, straight), "limit": 1000, "scene": false}),
+            &json!({"op": "import", "graph": ladder(n, false), "limit": 1000, "scene": false}),
         ));
         let organic: arqlet_model::Snapshot = serde_json::from_value(export(&mut s)).unwrap();
         let before = arqlet_layout::published_metrics(&organic).unwrap();
@@ -690,35 +691,34 @@ fn rest_meets_the_hard_gates_of_organic_import_on_views_of_100_and_200_boxes() {
         let after = arqlet_layout::published_metrics(&snapshot).unwrap();
         assert_eq!(snapshot.boxes.len(), n);
         assert_eq!(snapshot.routes.len(), organic.routes.len());
-        // The hard gates: no overlap, and no line through a node as in the organic import of the same view. With the straight
-        // style the repair leaves a few (a finding, `benchmarks/results/simulate-*.md`): there the lines through nodes are
-        // counted, and the issues that remain are all of that kind.
-        assert_eq!(after.sibling_overlaps, 0, "n {n} straight {straight}");
-        if straight {
-            assert!(
-                snapshot
-                    .routing_issues
-                    .iter()
-                    .all(|i| i.contains("passes through node")),
-                "{:?}",
-                snapshot.routing_issues
-            );
-            eprintln!(
-                "n {n} straight: {} lines through nodes",
-                after.line_node_hits
-            );
-        } else {
-            assert_eq!(
-                after.line_node_hits, 0,
-                "n {n}: {:?}",
-                snapshot.routing_issues
-            );
-        }
+        // The hard gates: no overlap, and no line through a node as in the organic import of the same view.
+        assert_eq!(after.sibling_overlaps, 0, "n {n}");
+        assert_eq!(
+            after.line_node_hits, 0,
+            "n {n}: {:?}",
+            snapshot.routing_issues
+        );
         assert_eq!(before.sibling_overlaps, 0);
         // Crossings and bends (the DEFAULT_OBJECTIVES order) are measured and reported, not gated.
         eprintln!(
-            "n {n} straight {straight}: crossings {} -> {}, bends {} -> {}",
+            "n {n}: crossings {} -> {}, bends {} -> {}",
             before.crossings, after.crossings, before.bends, after.bends
         );
     }
+}
+
+#[test]
+fn rest_is_refused_for_straight_routing_and_changes_nothing() {
+    let mut s = EngineSession::new();
+    ok(s.run_value(
+        &json!({"op": "import", "graph": ladder(30, true), "limit": 100, "scene": false}),
+    ));
+    let id = cool(&mut s);
+    let kept = export(&mut s);
+    let answer = rest(&mut s, &id);
+    refused(answer, "straightRouting");
+    // Nothing is applied: the view and its layout version are as they were, and the simulation is still open.
+    assert_eq!(export(&mut s).to_string(), kept.to_string());
+    let stopped = ok(s.run_value(&json!({"op": "simulate", "action": "stop", "id": id})));
+    assert_eq!(stopped["action"], "stop");
 }
