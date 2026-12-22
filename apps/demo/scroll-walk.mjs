@@ -277,6 +277,12 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         const diagonals = await evaluate(`[...${stage(id)}.querySelectorAll('svg.drawing.transition polyline[data-route-id]')].filter(l => l.getAttribute('points').trim().split(/\\s+/).map(p => p.split(',').map(Number)).some((p, i, all) => i && Math.abs(p[0] - all[i - 1][0]) > 0.01 && Math.abs(p[1] - all[i - 1][1]) > 0.01)).length`);
         const routesIn = await evaluate(`${stage(id)}.querySelectorAll('svg.drawing.transition polyline[data-route-id]').length`);
         check(routesIn > 0 && diagonals === 0, `${id}: no route is a diagonal while it moves (${diagonals} of ${routesIn})`);
+        // The frame keeps the camera's viewBox: a new intermediate scene never shows the whole drawing for a moment.
+        for (const p of [0.82, 0.85]) {
+          await at(p); await sleep(250);
+          const [box, cam] = await evaluate(`JSON.stringify([${stage(id)}.querySelector('svg.drawing.transition:not([hidden])')?.getAttribute('viewBox'), ${stage(id)}.dataset.camera])`).then(JSON.parse);
+          check(box && box === cam, `${id}: at ${p} the frame shows the camera's box (${box} against ${cam})`);
+        }
         await at(0.9); await sleep(300);
         const later = (await visible())[0];
         check(later[1] !== first[1] && later[3] !== first[3], `${id}: the frame and the camera change with the position (${first[1]} to ${later[1]})`);

@@ -234,6 +234,8 @@ export function createStory({step, record, graph, engine, reduced, built, look})
       // `keyed`: only the elements whose markup changed are replaced.
       renderSvg(frameSvg, transitionOf(g.from).at(g.t), {document, style: look.sheetOf(step.id), keyed: true});
       frameSvg.removeAttribute('width'); frameSvg.removeAttribute('height');
+      // renderSvg sets the frame's own bounds as the viewBox: keep the camera's, or a camera that holds still would show the whole drawing for a moment.
+      if (applied) frameSvg.setAttribute('viewBox', viewBoxOf(applied));
     }
     return frameSvg;
   }
