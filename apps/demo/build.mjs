@@ -20,7 +20,9 @@ mkdirSync(join(out, 'data'), {recursive: true});
 // The page's own files.
 for (const file of ['index.html', 'notices.html', 'demo.js', 'demo.css', 'theme.js', 'tour.js', 'tour.json', 'datasets.json', 'figures.json',
   // the try-it page (#986)
-  'tryit.html', 'tryit.js', 'tryit.css', 'flowchart.js', 'live.js', 'share.js', 'examples.js']) cpSync(join(demo, file), join(out, file));
+  'tryit.html', 'tryit.js', 'tryit.css', 'flowchart.js', 'live.js', 'share.js', 'examples.js',
+  // the explorer (#706, taken over in #1058)
+  'engine-host.js', 'scroll.js', 'story.js', 'views.js', 'explorer.js', 'explorer-model.js', 'explorer-style.js', 'explorer.json']) cpSync(join(demo, file), join(out, file));
 
 // Datasets: each is made by its generator (deterministic) and must match the recorded SHA-256 and counts.
 const scratch = join(root, 'target', `tmp-demo-build-${process.pid}`);
@@ -29,7 +31,7 @@ const datasets = JSON.parse(readFileSync(join(demo, 'datasets.json'), 'utf8'));
 const demoSet = datasets.find(d => d.generator?.includes('--demo-out'));
 if (demoSet) execFileSync('python3', [...demoSet.generator.slice(0, 1), '--demo-out', scratch, '--no-manifest'], {cwd: root, stdio: 'ignore'});
 for (const d of datasets) {
-  // A committed extract of public data (the hero image's) is read as it is; the others are made by their generators.
+  // A committed extract of public data (the explorer's, and the hero image's) is read as it is; the others are made by their generators.
   const made = d.committed ? join(root, d.committed) : join(scratch, d.generated ?? d.file);
   if (!d.committed && !d.generator.includes('--demo-out')) {
     execFileSync('python3', d.generator.map(a => a === '{file}' ? made : a), {cwd: root, stdio: 'ignore'});
@@ -38,8 +40,13 @@ for (const d of datasets) {
   const sha = createHash('sha256').update(bytes).digest('hex');
   if (sha !== d.sha256) throw Error(`dataset ${d.id}: SHA-256 is ${sha}, the record says ${d.sha256}`);
   const graph = JSON.parse(bytes);
+  if (d.sidecar) {
+    if (Object.keys(graph.born).length !== d.entries.born || Object.keys(graph.died).length !== d.entries.died) throw Error(`dataset ${d.id}: counts differ from the record`);
+    writeFileSync(join(out, 'data', d.file), bytes);
+    continue;
+  }
   if (graph.nodes.length !== d.nodes || graph.edges.length !== d.edges) throw Error(`dataset ${d.id}: counts differ from the record`);
-  if (!d.committed) writeFileSync(join(out, 'data', d.file), bytes);
+  writeFileSync(join(out, 'data', d.file), bytes);
 }
 rmSync(scratch, {recursive: true, force: true});
 

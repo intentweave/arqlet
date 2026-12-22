@@ -631,6 +631,36 @@ on the built page with the owner; the tests check contrast whatever the palette.
 8. **Does 9.8 replace 9.2's dataset column, or sit beside it?** Recommend that, once accepted, 9.2's table is updated in the same
    change (sections `top`, `import`, `edit`, `query` and the start of `drill-down` on `arqlet-object`); until then 9.2 stands.
 
+### 9.9 As built (#1058, first slices; provisional)
+
+Built in the order of decision 5: the explorer, then the scroll controller, then the seven sections and the map.
+
+- **Explorer taken over** file by file as 9.4 says (`explorer.js`, `explorer-model.js`, `explorer-style.js`, `explorer.json`, `engine-host.js`, `explorer-smoke.mjs`,
+  the Wikidata data with its records, `fetch-wikidata.mjs`, the explorer rules of `demo.css`, `navigation.js` of the viewer); not taken: `GAPS.md`, the
+  branch's changelog, ADR text, tour shortening and the removal of `hero.mjs`. Re-checked against the engine: the free direction (#720) works, so the page
+  sends the extract's own `auto` and the forced `lr` is gone; `overlayAdd` (#1037) keeps every box in place when it is
+  asked of a view whose hidden kept their room (checked in `explorer-smoke.mjs`, tolerance 0), but asked of a view that was laid out without what is hidden
+  (the compact view the page shows) it did not finish within 30 s of CPU time for 38 edges in the shipped module (one run, loaded machine, not a
+  measurement; to be filed against #1037), and the engine refuses it on grouped views and on a graph with `buses`; so every aspect change stays a `filter`
+  and "keep every position" is not offered; the organic drawing is removed (9.5). Found on the way: `appearance.openEnds: true` is refused by the current engine (a level: `"all"`), and with
+  `"all"` the scene draws stubs as greyed nodes (`scene.stubs`) and no `openEnds` list, so the Around view and section 7 draw stubs and open them by a press.
+  Not removed because the gaps are open: labels per bundle and labels without moving (#1040), overview routes (#1042), time on edges (#715).
+- **Scroll controller** (`scroll.js`): position from the caption rectangles, beat tracker with dwell (150 ms) and hysteresis (10 %), camera keyframes per beat
+  with a hold and an eased move, a jump with reduced motion; the DOM loop runs while a section is on screen, a scroll event only sets a flag.
+  `scroll.test.mjs` tests the pure parts.
+- **Sections** are data (`tour.json` `beats`: caption, `show`, `needs`, `prefetch`, `camera`, `switch`), built by `story.js` and drawn by `views.js`.
+  Differences from the plan above, all deliberate: sections 3, 4 and 6 do not share one session (sections 3 and 4 are stateless requests, section 6 holds its own
+  session), and the engine's scene with open ends is used in section 7 (the ring drawing is gone). After `expandScope` the engine lays the scope out again:
+  the earlier members stay in the scope but do not keep their positions (0 of 5 in the build run), so the beat says so with a count instead of promising it.
+  Overview edges are straight lines (hook for #1042 in `views.js`); the explorer's labels hook for #1040 is in `explorer.js`. No simulation code (#888).
+- **Found on the way.** An `svg` element has no `hidden` property: the page sets the attribute and `demo.css` hides it (`svg.drawing[hidden]`). The hero
+  picture's 200 stations are no tab stops (they stood before the first beat button). With `prefers-reduced-motion` the stage stays pinned and the camera
+  jumps; an unpinned layout made the position meaningless (all beats at once under the middle line). `python3 -m http.server` resets connections when the
+  page asks for its twenty modules at once (listen backlog 5), so the walk starts it with a backlog of 128. A filter continued from a filtered snapshot left
+  route ends 3 units off their boxes with the free direction, so the explorer filters from the import every time.
+- **Checks:** `smoke.mjs` (each beat's indices and named nodes, the scope's stubs and members), `scroll-walk.mjs` and `explorer-walk.mjs` in the browser walk,
+  a normal pass in both themes and a pass with `prefers-reduced-motion` emulated.
+
 ## Consequences
 
 A new directory `apps/demo/` with its own build and tests; some shared playground code moves into packages; datasets get recorded sources

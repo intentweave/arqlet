@@ -1024,3 +1024,187 @@ fn copy_patches_branching_from_one_snapshot() {
         }
     }
 }
+
+// ---- Removals in place (#1046): order-preserving, the places renumbered where the lists stand. ----
+
+/// The ids of the source's nodes and edges now.
+fn ids_now(s: &Snapshot) -> (Vec<String>, Vec<String>) {
+    let g = s.source_graph.as_ref().unwrap();
+    (
+        g.nodes.iter().map(|n| n.id.clone()).collect(),
+        g.edges.iter().map(|e| e.id.clone()).collect(),
+    )
+}
+
+/// What the structure and the cache of `s` must be: the structure of its source made anew, the counts made again, and the id
+/// lookups of the nodes and edges finding every id at its place (and no id that went).
+fn assert_whole_and_counted(s: &Snapshot, gone_nodes: &[String], gone_edges: &[String]) {
+    assert_structure_is_whole(s);
+    let kept = s
+        .structure
+        .as_ref()
+        .unwrap()
+        .cache
+        .clone()
+        .expect("a cache");
+    same_cache(&kept, &fresh_cache(s));
+    let g = s.source_graph.as_ref().unwrap();
+    let table = kept.edge_table.as_ref().expect("an edge table");
+    for (p, e) in g.edges.iter().enumerate() {
+        assert_eq!(table.get(&e.id, |q| g.edges[q].id.as_str()), Some(p));
+    }
+    for id in gone_edges {
+        assert_eq!(table.get(id, |q| g.edges[q].id.as_str()), None, "{id}");
+    }
+    let index = &s.structure.as_ref().unwrap().index;
+    for id in gone_nodes {
+        assert_eq!(index.node.get(id), None, "{id}");
+    }
+}
+
+/// A stream of removals and writes through `stage_in_place`: after each one the source graph is the one the copying path makes,
+/// the structure and the counts are those of a source made anew, and the removals that were taken in place are many.
+fn removal_stream(communities: usize, seed: u64, steps: usize, expect_taken: bool) {
+    let mut cur = start(communities);
+    let mut reference = start(communities);
+    let mut rng = Rng(seed);
+    let before = TAKEN.with(|t| t.get());
+    let mut taken_removals = 0;
+    let mut left_communal = 0;
+    let mut added = 0;
+    for step in 0..steps {
+        let (nodes, edges) = ids_now(&cur);
+        let pick = |rng: &mut Rng, list: &[String]| list[rng.next(list.len())].clone();
+        let patch = match rng.next(8) {
+            0 | 1 => {
+                // A write: new leaves and edges (some of the ids it names may be gone: refused, then it is skipped).
+                let mut ids = nodes.clone();
+                let mut w = write(&mut rng, &mut ids, step);
+                w["changeNodes"] = json!([]);
+                added += 1;
+                patch_of(w)
+            }
+            2 | 3 => {
+                patch_of(json!({"removeEdges": [pick(&mut rng, &edges), pick(&mut rng, &edges)]}))
+            }
+            4 | 5 => {
+                // Leaves (symbols) and edges together.
+                let leaf = nodes
+                    .iter()
+                    .filter(|n| n.contains('s') && n.starts_with('p'))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if leaf.is_empty() {
+                    continue;
+                }
+                patch_of(
+                    json!({"removeNodes": [pick(&mut rng, &leaf), pick(&mut rng, &leaf)],
+                    "removeEdges": [pick(&mut rng, &edges)]}),
+                )
+            }
+            6 => {
+                // A subtree: a file, a directory, or a package; and one of its symbols as well.
+                let tops = nodes
+                    .iter()
+                    .filter(|n| !n.contains('s') || !n.starts_with('p'))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if tops.is_empty() {
+                    continue;
+                }
+                patch_of(json!({"removeNodes": [pick(&mut rng, &tops)]}))
+            }
+            _ => {
+                // Ids that are not there: refused (the copying path says why), nothing changes.
+                patch_of(json!({"removeNodes": ["nobody"]}))
+            }
+        };
+        let removing = !patch.remove_nodes.is_empty() || !patch.remove_edges.is_empty();
+        let (r, l) = (reference.revision, reference.layout_version);
+        let theirs = patch_snapshot_whole(&reference, r, l, &patch);
+        let taken_before = TAKEN.with(|t| t.get());
+        // Communities in the view (they are made again by a removal that touches them: the copying path's).
+        let communal = cur.structure.as_ref().is_some_and(|k| {
+            k.view.nodes.len() > cur.source_graph.as_ref().map_or(0, |g| g.nodes.len())
+        });
+        let staged = super::stage_in_place(&mut cur, &patch);
+        let did = TAKEN.with(|t| t.get()) > taken_before;
+        assert_eq!(staged.is_some(), did);
+        if communal && removing {
+            assert!(!did, "step {step}: a view with communities: {patch:?}");
+            left_communal += 1;
+        }
+        match (staged, theirs) {
+            (Some((staged, gone)), Ok(theirs)) => {
+                // The same graph, the same ids named in the answer.
+                assert_eq!(
+                    serde_json::to_string(&**cur.source_graph.as_ref().unwrap()).unwrap(),
+                    serde_json::to_string(&**theirs.source_graph.as_ref().unwrap()).unwrap(),
+                    "step {step}: {patch:?}"
+                );
+                assert_eq!(staged.removed.len(), gone.nodes.len());
+                assert_eq!(staged.edges_dropped.len(), gone.edges.len());
+                assert!(gone.nodes.windows(2).all(|w| w[0] < w[1]));
+                assert!(gone.edges.windows(2).all(|w| w[0] < w[1]));
+                let removed: Vec<String> = staged.removed.iter().cloned().collect();
+                assert_whole_and_counted(&cur, &removed, &staged.edges_dropped);
+                reference = theirs;
+                if removing {
+                    taken_removals += 1;
+                }
+            }
+            (None, Ok(theirs)) => {
+                // Left to the copying path: both continue from its result (a patch the in-place path does not take).
+                assert!(
+                    !removing || !expect_taken || patch.remove_nodes.is_empty(),
+                    "step {step}: a removal that the structure allows was not taken: {patch:?}"
+                );
+                reference = theirs;
+                // The session's snapshot follows the copying path: made anew for the next step.
+                let source = (**reference.source_graph.as_ref().unwrap()).clone();
+                cur = import_graph_with(source, 10_000, &reference.options).unwrap();
+            }
+            (None, Err(_)) => {}
+            (Some(_), Err(e)) => {
+                panic!("step {step}: in place took what the copying path refuses: {e}")
+            }
+        }
+    }
+    let taken = TAKEN.with(|t| t.get()) - before;
+    assert!(added > 0);
+    if expect_taken {
+        assert!(
+            taken_removals >= steps / 5,
+            "removals in place: {taken_removals} of {steps}"
+        );
+    } else {
+        assert!(
+            left_communal >= 3,
+            "removals left to the copying path: {left_communal}"
+        );
+    }
+    assert!(taken >= taken_removals);
+}
+
+#[test]
+fn removals_in_place_leave_the_structure_of_a_new_one_flat() {
+    for seed in 1..=6 {
+        removal_stream(0, seed, 60, true);
+    }
+}
+
+#[test]
+fn removals_in_place_leave_the_structure_of_a_new_one_where_no_container_is_divided() {
+    // 40 packages at the top: within 40, so no community is made and the view is the source.
+    for seed in 1..=4 {
+        removal_stream(40, seed, 60, true);
+    }
+}
+
+#[test]
+fn removals_are_left_to_the_copying_path_where_communities_are_made() {
+    // 40 packages over a threshold of 20: the top level is divided, so the view has communities.
+    for seed in 1..=2 {
+        removal_stream(20, seed, 30, false);
+    }
+}

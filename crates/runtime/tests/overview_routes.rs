@@ -262,3 +262,26 @@ fn routes_make_a_positions_only_request_answer_whole() {
     assert!(a["overview"].get("positionsOnly").is_none());
     assert!(a["overview"].get("routes").is_some());
 }
+
+/// The routes are the ones of the router before the obstacle index (#1067): the hashes were taken from it (FNV-1a over the
+/// `routes` of the answer, as JSON), on graphs of several shapes (many chords through crowded groups, a wide top level).
+#[test]
+fn the_routes_are_byte_identical_to_those_before_the_obstacle_index() {
+    let fnv = |s: &str| {
+        s.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        })
+    };
+    let expected: [u64; 3] = [0x6c5dd35bffc2d0a9, 0x5064693d39530ffe, 0xf0d5202317923376];
+    for (k, (groups, per, chords)) in [(4, 8, 40), (6, 10, 150), (40, 3, 200)]
+        .into_iter()
+        .enumerate()
+    {
+        let (g, grouped) = graph(groups, per, chords);
+        let v = json!({"op": "overview", "graph": g, "edgeIds": true, "threads": 1,
+            "options": {"communities": 0, "groups": grouped, "edgeRoutes": "detour"}});
+        let a = ask(&v);
+        let routes = a["overview"]["routes"].to_string();
+        assert_eq!(fnv(&routes), expected[k], "case {k}");
+    }
+}

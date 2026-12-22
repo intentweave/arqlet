@@ -5,7 +5,12 @@
     "origin": "hand-authored",
     "source": "benchmarks/generate.py (demo datasets), dataset state-tcp",
     "licence": "MIT OR Apache-2.0 (this repository)",
-    "generator": ["benchmarks/generate.py", "--demo-out", "{dir}", "--no-manifest"],
+    "generator": [
+      "benchmarks/generate.py",
+      "--demo-out",
+      "{dir}",
+      "--no-manifest"
+    ],
     "generated": "state-tcp.json",
     "file": "state-tcp.json",
     "sha256": "9daf3c2e98b9b5f18b0159c56b62ae2378b40565aaccd6035750fc0bb62b991d",
@@ -19,7 +24,12 @@
     "origin": "hand-authored",
     "source": "benchmarks/generate.py (demo datasets), dataset cloud-architecture",
     "licence": "MIT OR Apache-2.0 (this repository)",
-    "generator": ["benchmarks/generate.py", "--demo-out", "{dir}", "--no-manifest"],
+    "generator": [
+      "benchmarks/generate.py",
+      "--demo-out",
+      "{dir}",
+      "--no-manifest"
+    ],
     "generated": "cloud-architecture.json",
     "file": "cloud-architecture.json",
     "sha256": "a52a607a9f00c52eb847c0d5bce06e76b380ba8691679b0ce10a812ddde32b7d",
@@ -33,7 +43,15 @@
     "origin": "generated",
     "source": "benchmarks/overview/generate.py --nodes 3000 --seed 1: directories, files and symbols with call edges",
     "licence": "MIT OR Apache-2.0 (this repository)",
-    "generator": ["benchmarks/overview/generate.py", "--nodes", "3000", "--seed", "1", "--out", "{file}"],
+    "generator": [
+      "benchmarks/overview/generate.py",
+      "--nodes",
+      "3000",
+      "--seed",
+      "1",
+      "--out",
+      "{file}"
+    ],
     "file": "code-index-3000.json",
     "sha256": "a7f32ccdf24c74d91cb6debee3e448e114b83302ca684f1b7040bc129ab47595",
     "nodes": 3000,
@@ -44,14 +62,53 @@
     "id": "wikidata-physicists",
     "title": "Physicists in Sommerfeld's academic family (Wikidata extract)",
     "origin": "public data",
-    "use": "hero image only (not a tour step)",
-    "source": "Wikidata (https://www.wikidata.org/), property P184 doctoral advisor, people with the ancestor Arnold Sommerfeld (Q77078) through P184, both ends with more than 30 Wikipedia pages; fetched by apps/demo/fetch-wikidata.mjs (the SPARQL query is in that file), retrieved 2026-12-13",
+    "use": "the explorer at the top of the page",
+    "source": "Wikidata (https://www.wikidata.org/), fetched by apps/demo/fetch-wikidata.mjs through the public SPARQL endpoint, retrieved 2026-12-13. People: everyone with the ancestor Arnold Sommerfeld (Q77078) through P184 (doctoral advisor) and more than 25 Wikipedia pages. Relations: P184 doctoral advisor, P737 influenced by, P108 employer, P69 educated at, P166 award received, P101 field of work, P800 notable work, P61 discoverer or inventor. Institutions and fields shared by at least 2 people and awards shared by at least 4 are kept; works and discoveries at most 2 per person. The SPARQL query texts are in apps/demo/data/wikidata-queries.sparql (made by the script).",
     "licence": "CC0 1.0 (Wikidata structured data)",
     "committed": "apps/demo/data/wikidata-physicists.json",
     "file": "wikidata-physicists.json",
-    "sha256": "c1f600dee5684d0a925425e134e3eb951059df03821164920f3471a149664753",
-    "nodes": 20,
-    "edges": 21,
-    "note": "The grouping of the edges into metro lines (buses) is computed by the fetch script and is not part of Wikidata."
+    "sha256": "42888b6d7a207da2a75778cd81c49fbcb8015e85011d5a7f1188736eb0e91dba",
+    "nodes": 200,
+    "edges": 506,
+    "note": "Node kinds and edge kinds are the Wikidata properties named above; a statement keeps its direction (subject to object; a doctoral student points to the advisor). The grouping of the advisor edges into metro lines (buses) is computed by the fetch script and is not part of Wikidata.",
+    "queries": "apps/demo/data/wikidata-queries.sparql",
+    "retrieved": "2026-12-13",
+    "nodeKinds": {
+      "award": 30,
+      "discovery": 26,
+      "field": 14,
+      "institution": 45,
+      "person": 51,
+      "work": 34
+    },
+    "edgeKinds": {
+      "award received": 174,
+      "discovered by": 26,
+      "doctoral advisor": 38,
+      "educated at": 66,
+      "employer": 97,
+      "field of work": 56,
+      "influenced by": 7,
+      "notable work": 42
+    }
+  },
+  {
+    "id": "wikidata-physicists-years",
+    "title": "Years of birth and death of the explorer's people (Wikidata)",
+    "origin": "public data",
+    "use": "the details of a person in the explorer (popup and panel)",
+    "source": "Wikidata (https://www.wikidata.org/), fetched by apps/demo/fetch-wikidata.mjs --years through the public SPARQL endpoint, retrieved 2026-12-13: P569 date of birth and P570 date of death (the year only) of the people in wikidata-physicists. A person without a statement has no year; none is guessed. The query text is in apps/demo/data/wikidata-queries.sparql.",
+    "licence": "CC0 1.0 (Wikidata structured data)",
+    "committed": "apps/demo/data/wikidata-physicists-years.json",
+    "file": "wikidata-physicists-years.json",
+    "sha256": "2bfba84767f2acc373eb4dc5b9309762c0178863ad6e3da3558e7cc3b7fd9041",
+    "sidecar": true,
+    "entries": {
+      "born": 51,
+      "died": 36
+    },
+    "note": "A file beside the extract, not a graph: the extract and its hash are unchanged. Not an input of the engine; the page reads it for the text of a person's details.",
+    "queries": "apps/demo/data/wikidata-queries.sparql",
+    "retrieved": "2026-12-13"
   }
 ]
