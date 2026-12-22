@@ -339,6 +339,18 @@ the same text: that text labels the bundle as before. Members of collapsed or le
 those routes always get the count. A count label without a place is named in `labelsOmitted` like the others. The `lens` operation
 takes the same map as `render.edgeLabels` (layered rendering; organic and pack are refused by name). Without the key nothing changes.
 
+### Call graphs: back edges marked, calls as wide as their count (#1003, provisional)
+
+`options.markBackEdges: true` (default `false`, omitted from serialized options) adds `back: true` to every scene route that runs
+against the flow of the area both of its ends lie in (the target's box lies before the source's along that area's axis; the
+orientation is the one the layout chose, `areaOrientations`) and to every self-loop. A back edge of a cycle, a recursion and a
+self-call are marked; an area without a flow (organic, radial) has none. It only reads the finished drawing: no box and no route
+moves, and without the option the scene has no `back` field. The viewer preset `STYLE_PRESETS.callGraph` draws marked routes dashed
+in the accent colour and every route as wide as its weight says (`widthBy: 'weight'`, a provisional edge property: 1.6 for one call,
+logarithmic, at most 9; the default width stops growing at a weight of 7). A static call graph is the graph with `kind: "calls"` edges
+(a count as the edge's `weight`), `defaultDirection: "lr"` or `"tb"`, `markBackEdges: true` and that preset. Lanes by a field, fork and
+join bars and a rank from a time field are not built (see the issue).
+
 ### One label per bundle, labels switched on in place
 
 Provisional (#1040): `options.bundleLabels: true` (default `false`, omitted from serialized options) gives one label per bundle of
