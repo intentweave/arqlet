@@ -189,7 +189,7 @@
         ],
         "notes": {
           "1": "Layered: every group is a frame around its members, and the edges run at right angles between ranks.",
-          "5": "Octilinear: every group is a frame, placed on a lattice of horizontal, vertical and 45-degree directions; the edges are still routed at right angles."
+          "5": "Octilinear: every group is a frame, placed on a compact lattice; the links run horizontally, vertically and at 45 degrees (options octilinearCompact and octilinearLinks, provisional)."
         }
       },
       "checks": [
