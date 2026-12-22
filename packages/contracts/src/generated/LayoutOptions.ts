@@ -191,6 +191,24 @@ spreadPorts?: boolean,
  */
 separateTracks?: boolean,
 /**
+ * Provisional (#1099): in single pass, the side nodes of a container of another axis than its parent (every group of a
+ * horizontal drawing that runs vertical inside) take the first rank of the container, the last one for leaving edges, as
+ * border nodes do with `sharedBorderRanks`, instead of the rank of their leaf, and are not moved beside their leaf; the
+ * ports along the frame stand together there, in the order of the inner legs and, among equal legs, of the peers outside
+ * (`borderOrderByPeers`). The inner leg of an edge becomes a long edge, which costs bends. The layout is made with and
+ * without the option and the one with the better published key is kept, the plain one when the first rank has more
+ * crossings. Omitted when off, so the default output does not change.
+ */
+sideNodesByPeers?: boolean,
+/**
+ * Provisional (#1094): after the routes of single pass are built (and the port and track passes above have run), ports
+ * closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
+ * side that has room for all its ports away from the corners; each with the first segment of its route (a straight route
+ * between two such ports moves with both ends and stays straight), when that adds no crossing point, line-node hit, shared
+ * line, near-node segment, near-parallel run or bend. Omitted when off, so the default output does not change.
+ */
+keepPortsOffCorners?: boolean,
+/**
  * Experimental: the weakly connected components of a container's children (a lone child is one) keep their own
  * arrangement and are packed as boxes in rows towards an aspect ratio (`aspect`, width over height, default 1),
  * largest first, instead of all sharing the ranks of one long drawing. Orders the components in blocks as
@@ -554,6 +572,22 @@ octilinearRefine?: boolean,
  * other values are limited to 0.1 to 100.
  */
 octilinearAspect?: number,
+/**
+ * Provisional (#1100): in an `octilinear` area whose stations are groups (an area with a container among its children) the
+ * lattice is not one square cell the size of the largest group: each column is as wide as its widest box and each row as
+ * high as its highest, with the gap between neighbours, so the groups lie near each other and the extent follows their
+ * sizes (`tree::octilinear_arrange_capped`). An area of nodes only keeps the square lattice, whose diagonals are at 45
+ * degrees. Only the `octilinear` strategy reads it. Off by default and omitted when off.
+ */
+octilinearCompact?: boolean,
+/**
+ * Provisional (#1100): a link of an `octilinear` area that no routing style is set for (`defaultRouting`, `containerRouting`,
+ * `edgeRouting`) is drawn as a straight segment between its ports with no slanted segment: a segment that is neither
+ * horizontal, vertical nor at 45 degrees becomes a 45 degree and an axis-parallel part (one bend), also between nodes of
+ * different groups of the area, and a segment through a node is led round it on the 45 degree grid. Without the option such
+ * a link goes through the orthogonal router. Only the `octilinear` strategy reads it. Off by default and omitted when off.
+ */
+octilinearLinks?: boolean,
 /**
  * Use the hierarchical layered pipeline where the graph's area modes support it. Set false to use the previous
  * layered layout for comparison. The pipeline does not change explicit tree, radial or organic area strategies.

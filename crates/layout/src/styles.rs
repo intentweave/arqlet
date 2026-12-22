@@ -248,6 +248,15 @@ fn edge_choices(graph: &Graph, options: &LayoutOptions) -> Result<Choices, Strin
             }
             (Some(c), _) => c.clone(),
             (None, Some(style)) => RoutingConstraint::Fixed(style),
+            // Provisional (#1100): the links of an octilinear area are straight (drawn on the 45 degree grid) unless a style is set.
+            (None, None)
+                if options.octilinear_links
+                    && target != edge.source
+                    && refusals.get(&edge.id).is_none()
+                    && matches!(graph.area_mode(area.as_deref()), Ok(Mode::Octilinear)) =>
+            {
+                RoutingConstraint::Fixed(RoutingStyle::Straight)
+            }
             (None, None) => RoutingConstraint::Fixed(RoutingStyle::Orthogonal),
         };
         let mut list = candidates(&requirement, refusals.get(&edge.id), who)?;
@@ -437,6 +446,98 @@ fn detour(
     })
 }
 
+/// Provisional (#1100): the ways from `start` to `end` made of a 45 degree part and axis-parallel parts whose parts are clear of
+/// the nodes: the diagonal first, the diagonal last (one bend each), and the diagonal after a quarter, half and three quarters
+/// of the axis-parallel run (two bends). In that order, so that a tie keeps the way with fewer bends.
+fn bent_ways(
+    start: &Point,
+    end: &Point,
+    clear_of: &dyn Fn(&Point, &Point) -> bool,
+) -> Vec<Vec<Point>> {
+    let (dx, dy) = (end.x - start.x, end.y - start.y);
+    let (sx, sy) = (dx.signum(), dy.signum());
+    let m = dx.abs().min(dy.abs());
+    // The axis-parallel run is along x when the segment is flatter than 45 degrees, else along y.
+    let along_x = dx.abs() > dy.abs();
+    let run = if along_x { dx.abs() - m } else { dy.abs() - m };
+    let mut ways = Vec::new();
+    for fraction in [0., 1., 0.5, 0.25, 0.75] {
+        let before = run * fraction;
+        let (mut a, mut b) = (start.clone(), start.clone());
+        if along_x {
+            a.x += sx * before;
+        } else {
+            a.y += sy * before;
+        }
+        b.x = a.x + sx * m;
+        b.y = a.y + sy * m;
+        let mut path = vec![start.clone()];
+        if before > 0. {
+            path.push(a.clone());
+        }
+        if before < run {
+            path.push(b);
+        }
+        path.push(end.clone());
+        if path.windows(2).all(|w| clear_of(&w[0], &w[1])) {
+            ways.push(path);
+        }
+    }
+    ways
+}
+
+/// How many segments of `routes` the path crosses properly (not counting a shared end). Counted only for a drawing of at most
+/// `OCTILINEAR_CROSSING_ROUTES` routes: a larger one keeps the first way round.
+fn crossings_with(path: &[Point], routes: &[Route], skip: usize) -> usize {
+    const OCTILINEAR_CROSSING_ROUTES: usize = 2000;
+    if routes.len() > OCTILINEAR_CROSSING_ROUTES {
+        return 0;
+    }
+    let side = |a: &Point, b: &Point, c: &Point| {
+        let v = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        (v > 1e-9) as i8 - (v < -1e-9) as i8
+    };
+    let mut count = 0;
+    for w in path.windows(2) {
+        for (k, route) in routes.iter().enumerate() {
+            if k == skip {
+                continue;
+            }
+            for r in route.points.windows(2) {
+                if side(&w[0], &w[1], &r[0]) * side(&w[0], &w[1], &r[1]) < 0
+                    && side(&r[0], &r[1], &w[0]) * side(&r[0], &r[1], &w[1]) < 0
+                {
+                    count += 1;
+                }
+            }
+        }
+    }
+    count
+}
+
+/// The smallest container that holds both nodes (`None`: the root), from the parents.
+fn common_area<'a>(
+    parent_of: &BTreeMap<&'a str, Option<&'a str>>,
+    a: &'a str,
+    b: &'a str,
+) -> Option<&'a str> {
+    let up = |id: &'a str| parent_of.get(id).copied().flatten();
+    let mut chain: BTreeSet<&str> = BTreeSet::new();
+    let mut at = up(a);
+    while let Some(id) = at {
+        chain.insert(id);
+        at = up(id);
+    }
+    let mut at = up(b);
+    while let Some(id) = at {
+        if chain.contains(id) {
+            return Some(id);
+        }
+        at = up(id);
+    }
+    None
+}
+
 /// Whether the segment from `a` to `b` is neither horizontal nor vertical nor at 45 degrees (within the metrics' tolerance).
 fn slanted(a: &Point, b: &Point) -> bool {
     let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
@@ -580,6 +681,19 @@ pub fn apply_straight_edges(
         .map(|id| outlines.get(id).cloned())
         .collect();
     let mut routes = Vec::new();
+    // Provisional (#1100): whether a segment from `a` to `b` is clear of the nodes outside `holding`, and the routes that were
+    // bent (their index and holding set), whose way round is chosen again when all routes are drawn.
+    let clear_in = |holding: &BTreeSet<&str>, a: &Point, b: &Point| {
+        grid.near_segment(a.x, a.y, b.x, b.y, 1.)
+            .into_iter()
+            .all(|k| {
+                holding.contains(grid.ids[k as usize])
+                    || outline_at[k as usize]
+                        .as_ref()
+                        .is_none_or(|o| !o.segment_enters(a.x, a.y, b.x, b.y, 0.))
+            })
+    };
+    let mut bent_at: Vec<(usize, BTreeSet<&str>)> = Vec::new();
     let mut issues = Vec::new();
     for e in graph.edges.iter().filter(|e| e.target.is_some()) {
         let target = e.target.as_deref().unwrap_or_default();
@@ -603,6 +717,14 @@ pub fn apply_straight_edges(
                     graph.area_mode(parent_of.get(target).copied().flatten()),
                     Ok(Mode::Octilinear)
                 );
+            // Provisional (#1100, `octilinearLinks`): also an edge whose smallest common container is an octilinear area, which
+            // holds its ends in different groups, and a segment that is not blocked but slanted.
+            let area_octilinear = snapshot.options.octilinear_links
+                && matches!(
+                    graph.area_mode(common_area(&parent_of, e.source.as_str(), target)),
+                    Ok(Mode::Octilinear)
+                );
+            let octilinear = octilinear || area_octilinear;
             let position =
                 |source: bool| port_of.get(&(e.id.as_str(), source)).map(|p| (*p).clone());
             let (Some(start), Some(end)) = (position(true), position(false)) else {
@@ -638,6 +760,22 @@ pub fn apply_straight_edges(
                 )
             })
             .flatten();
+            // Provisional (#1100): a segment that is clear of the nodes but slanted becomes a 45 degree and an axis-parallel part:
+            // of the two ways round (the diagonal first, or last) the one that crosses fewer of the routes drawn so far.
+            let bent = (area_octilinear
+                && detour.is_none()
+                && blocked.is_empty()
+                && slanted(&start, &end))
+            .then(|| {
+                bent_ways(&start, &end, &|a, b| clear_in(&holding, a, b))
+                    .into_iter()
+                    .min_by_key(|path| (crossings_with(path, &routes, usize::MAX), path.len()))
+            })
+            .flatten();
+            if bent.is_some() {
+                bent_at.push((routes.len(), holding.clone()));
+            }
+            let detour = detour.or(bent);
             if detour.is_none() {
                 for node in blocked {
                     issues.push(format!("straight edge {} passes through node {node}", e.id));
@@ -657,6 +795,33 @@ pub fn apply_straight_edges(
                 ));
             }
             routes.push(route.clone());
+        }
+    }
+    // Provisional (#1100): each bent route takes again, with every other route drawn, the way round that crosses fewer of them
+    // (the current one on a tie), a few rounds while any changes.
+    for _ in 0..3 {
+        let mut changed = false;
+        for (k, holding) in &bent_at {
+            let (Some(start), Some(end)) = (
+                routes[*k].points.first().cloned(),
+                routes[*k].points.last().cloned(),
+            ) else {
+                continue;
+            };
+            let now = crossings_with(&routes[*k].points, &routes, *k);
+            let best = bent_ways(&start, &end, &|a, b| clear_in(holding, a, b))
+                .into_iter()
+                .map(|path| (crossings_with(&path, &routes, *k), path))
+                .min_by_key(|(n, path)| (*n, path.len()));
+            if let Some((n, path)) = best {
+                if n < now {
+                    routes[*k].points = path;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
         }
     }
     // With `straightDetours` the findings for the straight edges follow their drawn routes: the placement's finding for a

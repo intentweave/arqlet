@@ -81,6 +81,48 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         const kids = [...g.children], strokes = new Set(kids.map(k => k.getAttribute('stroke')));
         return {routes: kids.length, curved: kids.filter(k => /Q/.test(k.getAttribute('d') ?? '')).length, colours: strokes.size, width: Number(g.getAttribute('stroke-width')), discsAfter: [...s.children].indexOf(s.querySelector('circle.disc')) > [...s.children].indexOf(g), thin: Number(s.querySelector('circle.disc')?.getAttribute('stroke-width')) }; })())`).then(JSON.parse);
       if (ov) check(ov.discsAfter && ov.width > ov.thin && (ov.routes === 0 || ov.colours >= 2), `${id}: overview routes under the discs, coloured per source (${ov.colours} colours), thicker than the disc outline (${ov.width} > ${ov.thin}), ${ov.curved} of ${ov.routes} rounded`);
+      // The liquid style (#1097): a toggle (default off: the rounded routes of #1090 are drawn), and with it on bridges for neighbouring pairs and faint lines for the rest,
+      // under the discs, no arrows, and no bridge's outline enters a disc that is not one of its two ends, holds one of them or lies inside one of them.
+      const toggle = await evaluate(`!!document.querySelector('#${id} .style-toggle')`);
+      if (toggle) {
+        const state = () => evaluate(`JSON.stringify((() => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'), g = s?.querySelector('g.overview-liquid'); const bs = [...document.querySelectorAll('#${id} .style-toggle button')];
+          return {routes: !!s?.querySelector('g.overview-edges'), liquid: !!g, pressed: bs.map(b => b.getAttribute('aria-pressed')), active: document.activeElement?.dataset?.style ?? null, swap: !!s?.classList.contains('swap')}; })())`).then(JSON.parse);
+        const off = await state();
+        check(off.routes && !off.liquid && off.pressed.join() === 'true,false', `${id}: the toggle is off by default and the rounded routes are drawn (${JSON.stringify(off)})`);
+        // By keyboard: focus the second button and press Enter.
+        await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=liquid]').focus()`);
+        await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r'});
+        await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+        await sleep(reduced ? 100 : 300);
+        const on = await state();
+        check(on.liquid && !on.routes && on.pressed.join() === 'false,true' && on.active === 'liquid', `${id}: Enter on the focused toggle switches to the liquid style (${JSON.stringify(on)})`);
+        if (reduced) check(!on.swap, `${id}: reduced motion: the switch is instant (no fade class)`);
+      }
+      const lq = await evaluate(`JSON.stringify((() => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'), g = s?.querySelector('g.overview-liquid'); if (!g) return null;
+        const discs = new Map([...s.querySelectorAll('circle.disc')].map(c => [c.dataset.nodeId, {x: +c.getAttribute('cx'), y: +c.getAttribute('cy'), r: +c.getAttribute('r')}]));
+        const holds = (o, i) => Math.hypot(o.x - i.x, o.y - i.y) + i.r <= o.r + 1e-6;
+        let kinds = {bridge: 0, faint: 0}, crossing = 0, missing = 0, thin = 0;
+        for (const p of g.children) {
+          kinds[p.dataset.kind] = (kinds[p.dataset.kind] ?? 0) + 1;
+          const a = discs.get(p.dataset.a), b = discs.get(p.dataset.b);
+          if (!a || !b) { missing++; continue; }
+          if (p.dataset.kind === 'faint') { if (p.getAttribute('stroke-width') === '1' && p.getAttribute('vector-effect') === 'non-scaling-stroke' && Number(p.getAttribute('stroke').split(',')[3]?.replace(')', '')) <= 0.35) thin++; continue; }
+          const total = p.getTotalLength();
+          for (let i = 0; i <= 120; i++) {
+            const q = p.getPointAtLength(total * i / 120);
+            for (const [id, o] of discs) if (o !== a && o !== b && !holds(o, a) && !holds(o, b) && !holds(a, o) && !holds(b, o) && Math.hypot(q.x - o.x, q.y - o.y) < o.r - 1e-6) crossing++;
+          }
+        }
+        return {pairs: g.children.length, kinds, crossing, missing, thin, arrows: s.querySelectorAll('g.overview-arrows').length, discsAfter: [...s.children].indexOf(s.querySelector('circle.disc')) > [...s.children].indexOf(g)}; })())`).then(JSON.parse);
+      if (lq) check(lq.discsAfter && lq.crossing === 0 && lq.missing === 0 && lq.kinds.bridge >= 1 && lq.thin === lq.kinds.faint && lq.arrows === 0, `${id}: liquid style: ${JSON.stringify(lq.kinds)} (${lq.thin} faint lines, 1 px, low opacity), ${lq.crossing} bridge points inside a third disc, no arrows, under the discs`);
+      if (toggle) {
+        await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=rounded]').click()`);
+        await sleep(200);
+        const back = await evaluate(`!!document.querySelector('#${id} svg.drawing:not([hidden]) g.overview-edges') && !document.querySelector('#${id} svg.drawing:not([hidden]) g.overview-liquid')`);
+        check(back, `${id}: the toggle back gives the rounded routes again`);
+        await evaluate(`document.querySelector('#${id} .style-toggle button[data-style=liquid]').click()`);
+        await sleep(200);
+      }
       // The first beat as the caption's middle shows it: the camera is a function of the position, so the same position gives the same camera.
       await goBeat(id, 0);
       await sleep(200);

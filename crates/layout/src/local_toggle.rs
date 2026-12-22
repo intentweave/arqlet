@@ -2290,6 +2290,8 @@ pub fn in_place_options_apply(
     }
     if options.octilinear_refine
         || options.octilinear_aspect != 0.
+        || options.octilinear_compact
+        || options.octilinear_links
         || options.force_directed
         || options.edge_routing.is_some()
     {

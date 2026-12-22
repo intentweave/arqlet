@@ -29,47 +29,98 @@ fn crossing_points(drawing: &Drawing, route: usize) -> usize {
         .sum()
 }
 
+/// The drawing, the ports and the sides the port passes work on (#1072, #1094).
+pub(crate) struct Sides {
+    pub(crate) drawing: Drawing,
+    /// The leaf nodes that are plain rectangles: the only ones whose ports may move.
+    pub(crate) plain: BTreeMap<String, Rect>,
+    pub(crate) edge_index: BTreeMap<String, usize>,
+    pub(crate) ports: Vec<ResolvedPort>,
+    /// Every port of a side counts as a neighbour; the ones that may move are those of plain nodes and automatic ports.
+    pub(crate) groups: BTreeMap<(String, u8), Vec<usize>>,
+}
+
+impl Sides {
+    /// `None` for a drawing the scene pulls taut (a routing style): that is not the routes as built.
+    pub(crate) fn new(snapshot: &Snapshot) -> Option<Sides> {
+        if snapshot.graph.default_routing.is_some() || !snapshot.graph.container_routing.is_empty()
+        {
+            return None;
+        }
+        let mut drawing = crate::published_drawing(snapshot);
+        // The quality gate counts the members of a bus like any other routes: so does this pass.
+        drawing.buses.clear();
+        drawing.track_spacing = RUN_GAP;
+        let plain: BTreeMap<String, Rect> = drawing
+            .nodes
+            .iter()
+            .filter(|n| !n.container && n.shape == NodeShape::Rect && n.corners.is_none())
+            .map(|n| {
+                (
+                    n.id.clone(),
+                    Rect {
+                        x0: n.x,
+                        y0: n.y,
+                        x1: n.x + n.width,
+                        y1: n.y + n.height,
+                    },
+                )
+            })
+            .collect();
+        let edge_index: BTreeMap<String, usize> = drawing
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.id.clone(), i))
+            .collect();
+        let ports = snapshot.resolved_ports.clone();
+        let mut groups: BTreeMap<(String, u8), Vec<usize>> = BTreeMap::new();
+        for (i, p) in ports.iter().enumerate() {
+            groups
+                .entry((p.node_id.clone(), p.side as u8))
+                .or_default()
+                .push(i);
+        }
+        Some(Sides {
+            drawing,
+            plain,
+            edge_index,
+            ports,
+            groups,
+        })
+    }
+
+    /// Keeps the moves when the shared metric does not see everything the engine reports (a route through the header of a
+    /// container): with a new conflict of that kind nothing is changed.
+    pub(crate) fn commit(self, snapshot: &mut Snapshot) -> bool {
+        let known: BTreeSet<(String, String)> = crate::labels::route_node_conflicts(snapshot)
+            .into_iter()
+            .collect();
+        let mut trial = with_points(snapshot, &self.drawing);
+        trial.resolved_ports = self.ports;
+        if crate::labels::route_node_conflicts(&trial)
+            .into_iter()
+            .any(|c| !known.contains(&c))
+        {
+            return false;
+        }
+        *snapshot = trial;
+        true
+    }
+}
+
 /// Spreads ports as the module comment says. Returns the number of ports moved.
 pub(crate) fn spread_ports(snapshot: &mut Snapshot) -> usize {
-    // A drawing the scene pulls taut (a routing style) is not the routes as built.
-    if snapshot.graph.default_routing.is_some() || !snapshot.graph.container_routing.is_empty() {
+    let Some(mut sides) = Sides::new(snapshot) else {
         return 0;
-    }
-    let mut drawing = crate::published_drawing(snapshot);
-    // The quality gate counts the members of a bus like any other routes: so does this pass.
-    drawing.buses.clear();
-    drawing.track_spacing = RUN_GAP;
-    let plain: BTreeMap<String, Rect> = drawing
-        .nodes
-        .iter()
-        .filter(|n| !n.container && n.shape == NodeShape::Rect && n.corners.is_none())
-        .map(|n| {
-            (
-                n.id.clone(),
-                Rect {
-                    x0: n.x,
-                    y0: n.y,
-                    x1: n.x + n.width,
-                    y1: n.y + n.height,
-                },
-            )
-        })
-        .collect();
-    let edge_index: BTreeMap<String, usize> = drawing
-        .edges
-        .iter()
-        .enumerate()
-        .map(|(i, e)| (e.id.clone(), i))
-        .collect();
-    let mut ports = snapshot.resolved_ports.clone();
-    // Every port of a side counts as a neighbour; the ones that may move are those of plain nodes and automatic ports.
-    let mut groups: BTreeMap<(String, u8), Vec<usize>> = BTreeMap::new();
-    for (i, p) in ports.iter().enumerate() {
-        groups
-            .entry((p.node_id.clone(), p.side as u8))
-            .or_default()
-            .push(i);
-    }
+    };
+    let Sides {
+        drawing,
+        plain,
+        edge_index,
+        ports,
+        groups,
+    } = &mut sides;
     let mut moved_ports = 0;
     for _ in 0..ROUNDS {
         let mut progress = false;
@@ -91,15 +142,7 @@ pub(crate) fn spread_ports(snapshot: &mut Snapshot) -> usize {
                 }
                 // The later port moves on, else the earlier one moves back.
                 for (port, to) in [(cur, pa + PORT_GAP), (prev, pb - PORT_GAP)] {
-                    if try_move(
-                        &mut drawing,
-                        &mut ports,
-                        &plain,
-                        &edge_index,
-                        &order,
-                        port,
-                        to,
-                    ) {
+                    if try_move(drawing, ports, plain, edge_index, &order, port, to) {
                         moved_ports += 1;
                         progress = true;
                         break;
@@ -114,25 +157,15 @@ pub(crate) fn spread_ports(snapshot: &mut Snapshot) -> usize {
     if moved_ports == 0 {
         return 0;
     }
-    // The shared metric does not see everything the engine reports (a route through the header of a container): with a new
-    // conflict of that kind nothing is changed.
-    let known: BTreeSet<(String, String)> = crate::labels::route_node_conflicts(snapshot)
-        .into_iter()
-        .collect();
-    let mut trial = with_points(snapshot, &drawing);
-    trial.resolved_ports = ports;
-    if crate::labels::route_node_conflicts(&trial)
-        .into_iter()
-        .any(|c| !known.contains(&c))
-    {
-        return 0;
+    if sides.commit(snapshot) {
+        moved_ports
+    } else {
+        0
     }
-    *snapshot = trial;
-    moved_ports
 }
 
 /// Moves `port` to `to` along its side with the first segment of its route, when that is allowed (module comment).
-fn try_move(
+pub(crate) fn try_move(
     drawing: &mut Drawing,
     ports: &mut [ResolvedPort],
     plain: &BTreeMap<String, Rect>,
