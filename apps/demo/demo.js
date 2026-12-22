@@ -84,7 +84,7 @@ document.addEventListener('themechange', applyLook);
 
 // --- Skip list and beat buttons --------------------------------------------------------------------------------------------
 const list = $('section-list');
-const names = [['top', 'The map'], ...tour.steps.map(s => [s.id, s.title]), ['explorer', 'Explore Wikidata']];
+const names = [['top', 'The object'], ...tour.steps.map(s => [s.id, s.title]), ['explorer', 'Explore Wikidata']];
 for (const [id, name] of names) { const a = document.createElement('a'); a.href = `#${id}`; a.textContent = name; const li = document.createElement('li'); li.append(a); list.append(li); }
 const behavior = () => reduced() ? 'auto' : 'smooth';
 const headingOf = id => $(id)?.querySelector('h2');
