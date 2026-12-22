@@ -554,6 +554,22 @@ octilinearRefine?: boolean,
  */
 octilinearAspect?: number,
 /**
+ * Provisional (#1100): in an `octilinear` area whose stations are groups (an area with a container among its children) the
+ * lattice is not one square cell the size of the largest group: each column is as wide as its widest box and each row as
+ * high as its highest, with the gap between neighbours, so the groups lie near each other and the extent follows their
+ * sizes (`tree::octilinear_arrange_capped`). An area of nodes only keeps the square lattice, whose diagonals are at 45
+ * degrees. Only the `octilinear` strategy reads it. Off by default and omitted when off.
+ */
+octilinearCompact?: boolean,
+/**
+ * Provisional (#1100): a link of an `octilinear` area that no routing style is set for (`defaultRouting`, `containerRouting`,
+ * `edgeRouting`) is drawn as a straight segment between its ports with no slanted segment: a segment that is neither
+ * horizontal, vertical nor at 45 degrees becomes a 45 degree and an axis-parallel part (one bend), also between nodes of
+ * different groups of the area, and a segment through a node is led round it on the 45 degree grid. Without the option such
+ * a link goes through the orthogonal router. Only the `octilinear` strategy reads it. Off by default and omitted when off.
+ */
+octilinearLinks?: boolean,
+/**
  * Use the hierarchical layered pipeline where the graph's area modes support it. Set false to use the previous
  * layered layout for comparison. The pipeline does not change explicit tree, radial or organic area strategies.
  */
