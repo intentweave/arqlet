@@ -82,10 +82,10 @@ fn links_are_drawn_on_the_45_degree_grid_with_fewer_bends() {
     let m = arqlet_layout::published_metrics(&s).unwrap();
     assert_eq!(m.line_node_hits, 0);
     assert_eq!(m.edges, 74);
-    // Measured: 171 bends and 135 crossings before, 82 and 129 after, 3 slanted segments of 155 (the links the detour could not
-    // lead round the nodes in their way).
+    // Measured: 171 bends and 135 crossings before, 108 and 109 after (the links are kept straight where that scores better
+    // than the router's tracks).
     assert!(
-        m.bends * 2 <= plain.bends + 1,
+        m.bends * 3 <= plain.bends * 2,
         "{} against {}",
         m.bends,
         plain.bends
@@ -144,4 +144,25 @@ fn an_authored_routing_style_wins_over_the_links_option() {
     let plain = import(&graph, json!({}));
     let linked = import(&graph, json!({"octilinearLinks": true}));
     assert!(same_drawing(&plain, &linked));
+}
+
+/// Dense views (#1100 follow-up): the links are chosen per area and per edge against the channel router's routes of the same
+/// placement, so crossings never rise above the drawing without the option (and the hits stay 0).
+#[test]
+fn links_never_add_crossings_to_the_same_placement() {
+    let graph = object("octilinear");
+    for options in [
+        json!({"octilinearLinks": true}),
+        json!({"octilinearCompact": true, "octilinearLinks": true}),
+    ] {
+        let base_options = if options["octilinearCompact"] == true {
+            json!({"octilinearCompact": true})
+        } else {
+            json!({})
+        };
+        let plain = arqlet_layout::published_metrics(&import(&graph, base_options)).unwrap();
+        let linked = arqlet_layout::published_metrics(&import(&graph, options)).unwrap();
+        assert!(linked.crossings <= plain.crossings, "{linked:?} {plain:?}");
+        assert_eq!(linked.line_node_hits, 0);
+    }
 }
