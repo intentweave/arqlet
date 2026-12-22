@@ -15,6 +15,8 @@ export interface HullOptions {
   neck?: number;
   /** Radius of the blur of the distance field, which rounds the outline; 0 for none (default 24). */
   blur?: number;
+  /** How far the hull keeps from the boxes of other groups: its field is 0 nearer than this (default 30: the margin and two samples). */
+  clearance?: number;
   /** Rounds of corner cutting of the outline (default 2). */
   smooth?: number;
 }
@@ -43,3 +45,14 @@ export function pointInPolygon(p: HullPoint, poly: HullPoint[]): boolean;
 /** Signed area (positive when the points run clockwise on screen). */
 export function polygonArea(poly: HullPoint[]): number;
 export function hullPath(polygons: HullPoint[][]): string;
+/** Whether two closed polygons overlap (an edge crosses an edge, or one lies inside the other). */
+export function polygonsOverlap(a: HullPoint[], b: HullPoint[]): boolean;
+/** The pairs of hull ids of groups with no member in common whose outlines overlap; empty for the result of `bubbleHulls` bar a neck with no other way. */
+export function hullOverlaps(hulls: Hull[], groups: HullGroup[]): [string, string][];
+export interface HullTitle {id: string; width: number; height: number}
+export interface HullTitlePlace {id: string; x: number; y: number; width: number; height: number; free: boolean}
+/**
+ * A box for the title of every hull in free space at the top of its own outline: wholly inside it, clear of the boxes, of earlier titles and of the
+ * outlines of nested groups. `titles` in the order of the placing (the outer group first). `free` is false when no free place exists.
+ */
+export function titlePlacements(input: {hulls: Hull[]; groups: HullGroup[]; boxes: HullBox[]; titles: HullTitle[]; step?: number; pad?: number}): HullTitlePlace[];

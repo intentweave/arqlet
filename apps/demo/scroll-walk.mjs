@@ -258,7 +258,15 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
         const b = r.getBBox(); for (const [x, y] of [[b.x, b.y], [b.x + b.width, b.y], [b.x, b.y + b.height], [b.x + b.width, b.y + b.height]]) if (!h.isPointInFill(new DOMPoint(x, y))) { missed.push(h.dataset.hullId + ':' + id); break; } } });
       const first = [...s.children].find(c => !['defs', 'title', 'desc'].includes(c.localName));
       const frames = [...s.querySelectorAll('[data-container-id]:not(text):not(.lw-header)')].filter(f => f.getAttribute('stroke') !== 'none').length;
-      return {routes: s.querySelectorAll('polyline[data-route-id]').length, diagonal, hulls: hulls.length, missed, under: layer === first, frames,
+      // Hulls of different top-level groups do not overlap (the outline of one, sampled along its length, is not inside the other); the title boxes do not intersect and each lies inside its own hull.
+      const top = hulls.filter(h => h.dataset.depth === '0'); let overlaps = 0;
+      for (const a of top) for (const b of top) if (a !== b) { const n = a.getTotalLength(); let hit = false; for (let d = 0; d < n && !hit; d += 5) { const p = a.getPointAtLength(d); if (b.isPointInFill(new DOMPoint(p.x, p.y))) hit = true; } if (hit) overlaps++; }
+      const titles = [...s.querySelectorAll('text[data-container-id][data-title-free]')].map(t => ({id: t.dataset.containerId, box: t.getBBox(), free: t.dataset.titleFree === 'true'}));
+      let titleHits = 0, titleOut = 0;
+      for (let i = 0; i < titles.length; i++) { const a = titles[i].box; const h = hulls.find(x => x.dataset.hullId === titles[i].id);
+        if (h && ![[a.x, a.y], [a.x + a.width, a.y], [a.x, a.y + a.height], [a.x + a.width, a.y + a.height]].every(([x, y]) => h.isPointInFill(new DOMPoint(x, y)))) titleOut++;
+        for (let j = i + 1; j < titles.length; j++) { const b = titles[j].box; if (a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height) titleHits++; } }
+      return {routes: s.querySelectorAll('polyline[data-route-id]').length, diagonal, hulls: hulls.length, missed, under: layer === first, frames, overlaps, topHulls: top.length, titles: titles.length, titleHits, titleOut, titlesFree: titles.filter(t => t.free).length,
         outside: hulls.reduce((a, h) => a + Number(h.dataset.outside), 0), strays: hulls.reduce((a, h) => a + Number(h.dataset.strays), 0), summary: document.querySelector('#strategies .summary').textContent};
     })())`).then(JSON.parse);
     const layered = await drawn();
@@ -270,9 +278,13 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     check(organic.strays <= 3, `strategies b1: boxes of other groups inside a hull are few (${organic.strays})`);
     check(organic.diagonal >= organic.routes * 0.4, `strategies b1: the edges are curves (${organic.diagonal} of ${organic.routes} routes have a diagonal segment)`);
     check(/soft hull/.test(organic.summary), 'strategies b1: the summary says what the hulls are');
+    check(organic.topHulls >= 4 && organic.overlaps === 0, `strategies b1: ${organic.overlaps} overlaps between the ${organic.topHulls} top-level hulls`);
+    check(organic.titles >= 8 && organic.titleHits === 0 && organic.titleOut === 0 && organic.titlesFree === organic.titles, `strategies b1: ${organic.titles} titles, ${organic.titleHits} intersecting pairs, ${organic.titleOut} not inside their hull, ${organic.titlesFree} in free space`);
+    check(!/hull/i.test(layered.summary), `strategies b0: the summary does not describe hulls ("${layered.summary.slice(0, 80)}")`);
     await goBeat('strategies', 2); await sleep(400);
     const octi = await drawn();
     check(octi.hulls === 0 && octi.frames >= 6, `strategies b2: octilinear keeps its frames (${octi.frames})`);
+    check(!/hull/i.test(octi.summary) && /octilinear/i.test(octi.summary), `strategies b2: the summary matches the octilinear drawing, not the hulls ("${octi.summary.slice(0, 120)}")`);
     await shot('strategies-octilinear');
     await goBeat('strategies', 1); await sleep(400);
     await shot('strategies-organic');

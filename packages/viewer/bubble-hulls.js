@@ -13,13 +13,20 @@
 //    towards the boxes of non-members (core exempt). The contour is the level 1/2 of the field: it lies about `reach / 2` outside the core.
 // 4. Contour: marching squares with linear interpolation, the loops chained, the largest one the outline (others inside it are holes), two
 //    rounds of corner cutting for softness. If the cutting would leave a member's box outside the outline, the uncut outline is kept.
+// 5. Separation (decision of 2026-12-22): hulls of unrelated groups (no member in common) do not overlap. The groups are done in order; the samples
+//    inside the outline of an earlier unrelated group (one sample more all round) are forbidden to a later one: its core does not grow into them, its
+//    field is 0 there, and a neck pays a lot to cross them. Boxes of non-members keep `clearance` of every outline (the field is 0 nearer than that),
+//    so the core of a later group never meets an earlier hull. Nested groups (a member in common) may overlap: the inner hull lies in the outer one.
 // Cost: O(cells) per group plus one search per extra piece; deterministic (no random numbers, fixed order, integer-valued sort keys only).
 
 /** Defaults of `bubbleHulls`, in the units of the boxes. */
-export const DEFAULTS = {cell: 8, margin: 14, reach: 60, neck: 8, smooth: 2, blur: 24};
+export const DEFAULTS = {cell: 8, margin: 14, reach: 60, neck: 8, smooth: 2, blur: 24, clearance: 30};
 const NEAR_NON_MEMBER = 3;      // core is not grown next to a non-member nearer than this
 const COST_BLOCKED = 40;         // a sample inside a non-member's box costs this much for a neck
 const COST_GUIDE = 0.3;          // a sample next to an edge between two members
+const COST_CLEAR = 6;            // a sample nearer than `clearance` to a non-member's box (a neck keeps clear of boxes)
+const COST_CLAIMED = 1000;       // a sample inside the hull of an unrelated group (a neck avoids it unless there is no other way)
+const CLAIM_KEY = 1 << 20;       // global lattice index -> number key of the claims
 const smooth01 = t => { const u = Math.min(1, Math.max(0, t)); return u * u * (3 - 2 * u); };
 
 /** Whether `p` is inside the polygon `poly` (even-odd rule; points of the border count as outside or inside arbitrarily). */
@@ -232,10 +239,14 @@ const segmentSamples = (pts, step) => {
 export function bubbleHulls({boxes, groups, guides = [], options = {}}) {
   const o = {...DEFAULTS, ...options};
   const byId = new Map(boxes.map(b => [b.id, b]));
-  return groups.map(group => {
+  const memberSets = groups.map(g => new Set(g.members));
+  const claims = [];                                         // per finished group: the global lattice samples inside its outline (and the ring round them)
+  const rectDist = (b, x, y) => Math.hypot(Math.max(b.x - x, 0, x - (b.x + b.width)), Math.max(b.y - y, 0, y - (b.y + b.height)));
+  return groups.map((group, index) => {
     const members = group.members.map(id => byId.get(id)).filter(Boolean);
     const memberIds = new Set(members.map(m => m.id));
     const others = boxes.filter(b => !memberIds.has(b.id));
+    const unrelated = groups.map((_, h) => h).filter(h => h < index && claims[h] && !group.members.some(id => memberSets[h].has(id)));
     if (!members.length) return {id: group.id, outline: [], holes: [], path: '', members: 0, outside: [], nonMembers: [], necks: 0, smoothed: false};
     const pad = o.margin + o.reach + 2 * o.cell;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -249,12 +260,21 @@ export function bubbleHulls({boxes, groups, guides = [], options = {}}) {
     const nx = Math.ceil((maxX + pad - x0) / o.cell) + 1, ny = Math.ceil((maxY + pad - y0) / o.cell) + 1;
     const px = i => x0 + i * o.cell, py = j => y0 + j * o.cell;
     const near = (b, x, y, d) => x >= b.x - d && x <= b.x + b.width + d && y >= b.y - d && y <= b.y + b.height + d;
-    // Samples inside a non-member box (and the samples near one), and the core.
-    const blocked = new Uint8Array(nx * ny), nearOther = new Uint8Array(nx * ny), core = new Uint8Array(nx * ny);
+    // Samples inside a non-member box (and the samples near one), the samples forbidden by earlier unrelated hulls, and the core.
+    const blocked = new Uint8Array(nx * ny), nearOther = new Uint8Array(nx * ny), forbidden = new Uint8Array(nx * ny), core = new Uint8Array(nx * ny);
+    const gi0 = Math.round(x0 / o.cell), gj0 = Math.round(y0 / o.cell);
+    for (const h of unrelated) for (const key of claims[h]) {
+      const gj = Math.floor(key / CLAIM_KEY), i = key - gj * CLAIM_KEY - CLAIM_KEY / 2 - gi0, j = gj - CLAIM_KEY / 2 - gj0;
+      if (i >= 0 && j >= 0 && i < nx && j < ny) forbidden[j * nx + i] = 1;
+    }
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
       const x = px(i), y = py(j), k = j * nx + i;
-      for (const b of others) { if (near(b, x, y, 0)) blocked[k] = 1; if (near(b, x, y, NEAR_NON_MEMBER)) nearOther[k] = 1; }
-      for (const m of members) if (near(m, x, y, o.cell / 2) || (!nearOther[k] && near(m, x, y, o.margin))) { core[k] = 1; break; }
+      let dn = Infinity, dm = Infinity;
+      for (const b of others) { const d = rectDist(b, x, y); if (d < dn) dn = d; }
+      for (const m of members) { const d = rectDist(m, x, y); if (d < dm) dm = d; }
+      if (dn <= 0) blocked[k] = 1;
+      if (dn < o.clearance) nearOther[k] = 1;
+      if (dm <= o.cell / 2 || (dm <= o.margin && dm < dn - NEAR_NON_MEMBER && !forbidden[k])) core[k] = 1;
     }
     // The edges between two members guide the necks.
     const guide = new Uint8Array(nx * ny);
@@ -282,7 +302,7 @@ export function bubbleHulls({boxes, groups, guides = [], options = {}}) {
         for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
           const a = i + di, b = j + dj;
           if (a < 0 || b < 0 || a >= nx || b >= ny) continue;
-          const n = b * nx + a, step = blocked[n] ? COST_BLOCKED : guide[n] ? COST_GUIDE : 1, nd = d + step;
+          const n = b * nx + a, step = blocked[n] ? COST_BLOCKED : forbidden[n] ? COST_CLAIMED : guide[n] ? COST_GUIDE : nearOther[n] ? COST_CLEAR : 1, nd = d + step;
           if (nd < dist[n]) { dist[n] = nd; prev[n] = k; heap.push([nd, n]); }
         }
       }
@@ -292,7 +312,7 @@ export function bubbleHulls({boxes, groups, guides = [], options = {}}) {
         core[k] = 1;
         for (let b = -radius; b <= radius; b++) for (let a = -radius; a <= radius; a++) {
           const ii = i + a, jj = j + b;
-          if (ii >= 0 && jj >= 0 && ii < nx && jj < ny && !blocked[jj * nx + ii]) core[jj * nx + ii] = 1;
+          if (ii >= 0 && jj >= 0 && ii < nx && jj < ny && !blocked[jj * nx + ii] && !forbidden[jj * nx + ii]) core[jj * nx + ii] = 1;
         }
       }
       necks++;
@@ -307,8 +327,8 @@ export function bubbleHulls({boxes, groups, guides = [], options = {}}) {
       const k = j * nx + i;
       let f = 1;
       if (!core[k]) {
-        f = smooth01(1 - (Math.sqrt(dCore[k]) * o.cell) / o.reach);
-        if (dOther) f *= smooth01((Math.sqrt(dOther[k]) * o.cell) / o.reach);
+        f = forbidden[k] ? 0 : smooth01(1 - (Math.sqrt(dCore[k]) * o.cell) / o.reach);
+        if (dOther) f *= smooth01((Math.sqrt(dOther[k]) * o.cell - o.clearance) / Math.max(1, o.reach - o.clearance));
       }
       field[(j + 1) * W + i + 1] = f;
     }
@@ -321,7 +341,73 @@ export function bubbleHulls({boxes, groups, guides = [], options = {}}) {
     let smoothed = true, outline = chaikin(outer, o.smooth), cut = holes.map(h => chaikin(h, o.smooth));
     if (holds(outline, cut).length) { smoothed = false; outline = outer; cut = holes; }
     const outside = holds(outline, cut);
+    if (index < groups.length - 1 && outline.length) {         // claim the samples inside the outline, and the ring of one sample round them
+      const claim = new Set(), at = inside(outline, cut);
+      const xs = outline.map(p => p.x), ys = outline.map(p => p.y);
+      const i0 = Math.floor(Math.min(...xs) / o.cell), i1 = Math.ceil(Math.max(...xs) / o.cell), j0 = Math.floor(Math.min(...ys) / o.cell), j1 = Math.ceil(Math.max(...ys) / o.cell);
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (at({x: i * o.cell, y: j * o.cell})) {
+        for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) claim.add((j + b + CLAIM_KEY / 2) * CLAIM_KEY + (i + a + CLAIM_KEY / 2));
+      }
+      claims[index] = claim;
+    }
     const nonMembers = others.filter(b => inside(outline, cut)({x: b.x + b.width / 2, y: b.y + b.height / 2})).map(b => b.id);
     return {id: group.id, outline, holes: cut, path: hullPath([outline, ...cut]), members: members.length, outside, nonMembers, necks, smoothed};
   });
+}
+
+const segmentsCross = (a, b, c, d) => {
+  const o = (p, q, r) => Math.sign((q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x));
+  return o(a, b, c) !== o(a, b, d) && o(c, d, a) !== o(c, d, b);
+};
+/** Whether two closed polygons overlap: an edge of one crosses an edge of the other, or one lies inside the other. */
+export function polygonsOverlap(a, b) {
+  if (a.length < 3 || b.length < 3) return false;
+  for (let i = 0; i < a.length; i++) for (let j = 0; j < b.length; j++) if (segmentsCross(a[i], a[(i + 1) % a.length], b[j], b[(j + 1) % b.length])) return true;
+  return pointInPolygon(a[0], b) || pointInPolygon(b[0], a);
+}
+/** The pairs of hulls (ids, in the groups' order) of groups with no member in common whose outlines overlap: always empty for the result of `bubbleHulls`, bar a neck with no other way. */
+export function hullOverlaps(hulls, groups) {
+  const sets = groups.map(g => new Set(g.members)), out = [];
+  for (let a = 0; a < hulls.length; a++) for (let b = a + 1; b < hulls.length; b++) {
+    if (groups[b].members.some(id => sets[a].has(id))) continue;
+    if (polygonsOverlap(hulls[a].outline, hulls[b].outline)) out.push([hulls[a].id, hulls[b].id]);
+  }
+  return out;
+}
+
+/**
+ * A place for the title of every hull (provisional, #1107): a box `width` by `height` in free space at the top of its own outline, wholly inside
+ * the outline (and outside its holes), clear of the boxes of the drawing, of the titles placed before it and, for a group with nested groups, of
+ * the outlines of these. The topmost free place is taken, and among those the one nearest the middle of the hull. `titles`: `{id, width, height}`
+ * per group id, in the order of the placing (the outer group first). Returns `{id, x, y, width, height, free}` per title (`x`, `y` the top left
+ * corner of the box); `free` is false when no free place exists and the box is put at the top of the outline.
+ */
+export function titlePlacements({hulls, groups, boxes, titles, step = 6, pad = 3}) {
+  const sets = new Map(groups.map(g => [g.id, new Set(g.members)]));
+  const hullOf = new Map(hulls.map(h => [h.id, h]));
+  const placed = [], out = [];
+  const hit = (a, b) => a.x < b.x + b.width + pad && b.x < a.x + a.width + pad && a.y < b.y + b.height + pad && b.y < a.y + a.height + pad;
+  for (const t of titles) {
+    const hull = hullOf.get(t.id);
+    if (!hull || !hull.outline.length) continue;
+    const mine = sets.get(t.id), inner = groups.filter(g => g.id !== t.id && g.members.every(m => mine.has(m)) && g.members.length < mine.size && hullOf.get(g.id)?.outline.length).map(g => hullOf.get(g.id));
+    const xs = hull.outline.map(p => p.x), ys = hull.outline.map(p => p.y);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), mid = (x0 + x1) / 2;
+    const within = p => pointInPolygon(p, hull.outline) && !hull.holes.some(h => pointInPolygon(p, h));
+    const fits = r => {
+      const cs = [{x: r.x, y: r.y}, {x: r.x + r.width, y: r.y}, {x: r.x, y: r.y + r.height}, {x: r.x + r.width, y: r.y + r.height}, {x: r.x + r.width / 2, y: r.y}, {x: r.x + r.width / 2, y: r.y + r.height}];
+      return cs.every(within) && !inner.some(h => cs.some(p => pointInPolygon(p, h.outline))) && !boxes.some(b => hit(r, b)) && !placed.some(q => hit(r, q));
+    };
+    let best = null;
+    for (let y = y0; y + t.height <= y1 && !best; y += step) {
+      for (let x = x0; x + t.width <= x1; x += step) {
+        const r = {x, y, width: t.width, height: t.height};
+        if (fits(r) && (!best || Math.abs(x + t.width / 2 - mid) < Math.abs(best.x + t.width / 2 - mid))) best = r;
+      }
+    }
+    const top = hull.outline.reduce((a, p) => (p.y < a.y ? p : a));
+    const r = best ?? {x: top.x - t.width / 2, y: top.y, width: t.width, height: t.height};
+    placed.push(r); out.push({id: t.id, ...r, free: !!best});
+  }
+  return out;
 }

@@ -2,7 +2,7 @@
 // (necks round the boxes of others), non-members inside a hull counted and minimised, determinism.
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {bubbleHulls, pointInPolygon, polygonArea, hullPath, DEFAULTS} from './bubble-hulls.js';
+import {bubbleHulls, pointInPolygon, polygonArea, hullPath, hullOverlaps, polygonsOverlap, titlePlacements, DEFAULTS} from './bubble-hulls.js';
 
 const box = (id, x, y, w = 80, h = 40) => ({id, x, y, width: w, height: h});
 const corners = b => [{x: b.x, y: b.y}, {x: b.x + b.width, y: b.y}, {x: b.x + b.width, y: b.y + b.height}, {x: b.x, y: b.y + b.height}];
@@ -84,7 +84,7 @@ test('a group stays one connected outline: two far boxes are joined by a neck, a
   assert.deepEqual(hull.outside, []);
   // The neck passes the wall (above or below), not through its middle.
   assert.deepEqual(hull.nonMembers, []);
-  assert.ok(pointInPolygon({x: 300, y: -72}, hull.outline) || pointInPolygon({x: 300, y: 112}, hull.outline), 'the neck runs round the wall');
+  assert.ok(pointInPolygon({x: 300, y: -100}, hull.outline) || pointInPolygon({x: 300, y: 140}, hull.outline), 'the neck runs round the wall');
 });
 
 test('every random group is one connected piece', () => {
@@ -172,4 +172,61 @@ test('the same input gives the same output, and the hull has a margin around the
 
 test('hullPath writes one closed subpath per polygon with one decimal', () => {
   assert.equal(hullPath([[{x: 0, y: 0}, {x: 10.04, y: 0}, {x: 10, y: 5.55}], [{x: 1, y: 1}, {x: 2, y: 1}]]), 'M 0 0 L 10 0 L 10 5.6 Z');
+});
+
+test('hulls of different groups do not overlap (2026-12-22): close pairs, interleaved groups, random drawings', () => {
+  // Two groups side by side with a narrow lane between them: the hulls would meet without the separation.
+  const close = [box('a', 0, 0), box('b', 100, 0), box('c', 0, 80), box('d', 100, 80)];
+  const groups = [{id: 'top', members: ['a', 'b']}, {id: 'low', members: ['c', 'd']}];
+  assert.deepEqual(hullOverlaps(bubbleHulls({boxes: close, groups}), groups), []);
+  for (const hull of bubbleHulls({boxes: close, groups})) assert.deepEqual(hull.outside, []);
+  // Interleaved: a member of group g between two members of h.
+  const mixed = [box('p', 0, 0), box('q', 400, 0), box('r', 200, 0), box('s', 200, 120)];
+  const g2 = [{id: 'h', members: ['p', 'q']}, {id: 'g', members: ['r', 's']}];
+  const out = bubbleHulls({boxes: mixed, groups: g2});
+  assert.deepEqual(hullOverlaps(out, g2), []);
+  for (const hull of out) assert.deepEqual(hull.outside, []);
+  // Random drawings with groups that occupy a region each (thirds of the width): no overlap and every member inside. Interleaved groups
+  // (every third box) may have to overlap, a neck cannot go round everything; there the members stay inside all the same.
+  for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+    const boxes = scatter(seed, 30), gs = [0, 1, 2].map(g => ({id: `r${g}`, members: boxes.filter(b => Math.min(2, Math.floor(b.x / 300)) === g).map(b => b.id)}));
+    const hulls = bubbleHulls({boxes, groups: gs});
+    assert.deepEqual(hullOverlaps(hulls, gs), [], `seed ${seed}`);
+    for (const hull of hulls) assert.deepEqual(hull.outside, [], `seed ${seed} ${hull.id}`);
+    for (const hull of runScatter(seed).hulls) assert.deepEqual(hull.outside, [], `interleaved seed ${seed} ${hull.id}`);
+  }
+});
+
+test('nested groups are not counted as overlapping, and polygonsOverlap sees crossing, containment and distance', () => {
+  const boxes = [box('a', 0, 0), box('b', 120, 0), box('c', 400, 0)];
+  const gs = [{id: 'o', members: ['a', 'b', 'c']}, {id: 'i', members: ['a', 'b']}];
+  assert.deepEqual(hullOverlaps(bubbleHulls({boxes, groups: gs}), gs), []);
+  const sq = (x, y, s) => [{x, y}, {x: x + s, y}, {x: x + s, y: y + s}, {x, y: y + s}];
+  assert.ok(polygonsOverlap(sq(0, 0, 10), sq(5, 5, 10)));
+  assert.ok(polygonsOverlap(sq(0, 0, 10), sq(2, 2, 3)));
+  assert.ok(!polygonsOverlap(sq(0, 0, 10), sq(11, 0, 10)));
+});
+
+test('titles of nested groups are placed in free space at the top of their own hull and do not intersect', () => {
+  // Two levels, like Orders with Checkout and Orders-inside: the titles of the outer and the two inner hulls.
+  const boxes = [box('a', 0, 0), box('b', 100, 0), box('c', 400, 0), box('d', 500, 0), box('e', 250, 200)];
+  const groups = [{id: 'outer', members: ['a', 'b', 'c', 'd', 'e']}, {id: 'left', members: ['a', 'b']}, {id: 'right', members: ['c', 'd']}];
+  const hulls = bubbleHulls({boxes, groups});
+  const titles = groups.map(g => ({id: g.id, width: 90, height: 16}));
+  const places = titlePlacements({hulls, groups, boxes, titles});
+  assert.equal(places.length, 3);
+  for (const p of places) {
+    assert.ok(p.free, `${p.id} has a free place`);
+    const hull = hulls.find(h => h.id === p.id);
+    for (const c of [{x: p.x, y: p.y}, {x: p.x + p.width, y: p.y}, {x: p.x, y: p.y + p.height}, {x: p.x + p.width, y: p.y + p.height}]) assert.ok(pointInPolygon(c, hull.outline), `${p.id} title inside its hull`);
+    for (const b of boxes) assert.ok(!(p.x < b.x + b.width && b.x < p.x + p.width && p.y < b.y + b.height && b.y < p.y + p.height), `${p.id} title clear of ${b.id}`);
+  }
+  for (let i = 0; i < places.length; i++) for (let j = i + 1; j < places.length; j++) {
+    const a = places[i], b = places[j];
+    assert.ok(!(a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height), `${a.id} and ${b.id} titles do not intersect`);
+  }
+  // The title of the outer hull is not inside an inner hull.
+  const outer = places.find(p => p.id === 'outer');
+  for (const id of ['left', 'right']) assert.ok(!pointInPolygon({x: outer.x + outer.width / 2, y: outer.y + outer.height / 2}, hulls.find(h => h.id === id).outline));
+  assert.deepEqual(places, titlePlacements({hulls, groups, boxes, titles}), 'deterministic');
 });
