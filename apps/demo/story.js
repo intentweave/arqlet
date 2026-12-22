@@ -27,6 +27,9 @@ export function buildSection(step, index, record) {
     el('div', {class: 'story-grid'},
       el('div', {class: 'stage', 'data-section': id, 'data-beat': '0', 'data-camera': '', 'aria-busy': 'false'},
         el('div', {class: 'view'}, svg),
+        ...(step.view?.style === 'liquid' ? [el('div', {class: 'style-toggle', role: 'group', 'aria-label': 'Edge style'},
+          el('button', {type: 'button', 'data-style': 'rounded', 'aria-pressed': 'true', text: 'Rounded routes'}),
+          el('button', {type: 'button', 'data-style': 'liquid', 'aria-pressed': 'false', text: 'Liquid bridges'}))] : []),
         el('p', {class: 'summary', role: 'status', 'aria-live': 'polite'})),
       el('div', {class: 'beats'}, ...beats)),
     el('details', {class: 'text-view'}, el('summary', {text: 'Result as text'}), el('div', {class: 'text'})),
@@ -54,6 +57,7 @@ export function createStory({step, record, graph, engine, reduced, built, look})
   let failed = false;
   const drawings = new Map();   // key -> {svg, geometry, summary, text}: each distinct drawing is kept, so a revisit shows the same drawing
   let shown = null;
+  let liquidOn = false;         // the style toggle of a liquid section (#1097): off = the rounded routes of #1090, on = liquid bridges
   let applied = null;
   let manual = null;
   const keyframes = [];
@@ -118,7 +122,7 @@ export function createStory({step, record, graph, engine, reduced, built, look})
         hits: hitsAnswer ? Object.values(hitsAnswer.shown?.nodes ?? {}).filter(Boolean) : [],
         query: hitsAnswer ? {answer: hitsAnswer, text: step.requests[show.highlight].query} : undefined});
     } else if (show.overview !== undefined) {
-      result = drawOverview(svg, answers[show.overview].overview, {title, record, subgraph: step.view.subgraph, request: step.requests[show.overview]});
+      result = drawOverview(svg, answers[show.overview].overview, {title, record, subgraph: step.view.subgraph, liquid: step.view.style === 'liquid' && liquidOn, request: step.requests[show.overview]});
     } else {
       const open = show.scope;
       result = drawScope(svg, sceneOf(open), answers[open], {title, anchor: step.requests[0].scope.anchors[0], before: open > 0 ? sceneOf(open - 1) : undefined, sheet: look.sheetOf(step.id)});
@@ -309,15 +313,21 @@ export function createStory({step, record, graph, engine, reduced, built, look})
   };
   const onPositionNow = () => applyCamera(lastPosition);
   section.addEventListener('keydown', canvasKeys);
-  document.addEventListener('themechange', () => {
+  // The theme (and the style toggle) changes the drawing: the drawings are made again from the answers held (no request), at once, with no fade.
+  function redraw() {
     if (!shown) return;
-    // The theme changes the drawing's colours: the drawings are made again from the answers held (no request).
-    const current = shown.svg.dataset.drawing;
     transitions.clear(); endGlide();
     for (const d of drawings.values()) if (d.svg !== firstSvg) d.svg.remove();
     drawings.clear(); shown = null; applied = null;
     if (beat >= 0) { swapTo(showOf(beat)); for (const k of step.beats.keys()) if (have(showOf(k))) setKeyframe(k); applyCamera(lastPosition); }
-    void current;
+  }
+  document.addEventListener('themechange', redraw);
+  for (const button of section.querySelectorAll('.style-toggle button')) button.addEventListener('click', () => {
+    const on = button.dataset.style === 'liquid';
+    for (const other of section.querySelectorAll('.style-toggle button')) other.setAttribute('aria-pressed', String(other === button));
+    if (on === liquidOn) return;
+    liquidOn = on;
+    redraw();
   });
   return {id: step.id, element: section, beats, onBeat, onPosition, warm, release, get failed() { return failed; }, get answers() { return answers; }};
 }

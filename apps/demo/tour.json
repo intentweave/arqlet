@@ -15,7 +15,14 @@
           "graph": {
             "$ref": "graph"
           },
-          "limit": 100
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true
+          }
         },
         {
           "op": "scene",
@@ -101,7 +108,7 @@
       "title": "One graph, three drawings",
       "dataset": "arqlet-object",
       "provisional": true,
-      "caption": "The same graph, drawn three ways: layered (ranks, as before), organic (a force placement) and octilinear (lines at multiples of 45 degrees). Each is a separate layout of the same data.",
+      "caption": "The same graph, drawn three ways: layered (ranks, as before), organic (a force placement) and octilinear (groups placed on a metro-style lattice). Each is a separate layout of the same data.",
       "limits": "The engine does not keep places between strategies: each drawing is its own layout, and the page glides the boxes from one to the next. Organic and octilinear are provisional.",
       "doc": "docs/configuration.md",
       "requests": [
@@ -228,7 +235,7 @@
           }
         },
         {
-          "caption": "Octilinear: every line runs horizontally, vertically or at 45 degrees, as on a metro map.",
+          "caption": "Octilinear: the groups are placed on a lattice of horizontal, vertical and 45-degree directions, as stations on a metro map. On a nested graph like this one the links are still routed at right angles, and the groups sit far apart; both are open work.",
           "show": {
             "scene": 5
           },
@@ -274,7 +281,14 @@
           "graph": {
             "$ref": "graph"
           },
-          "limit": 100
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true
+          }
         },
         {
           "op": "scene",
@@ -411,7 +425,14 @@
           "graph": {
             "$ref": "graph"
           },
-          "limit": 100
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true
+          }
         },
         {
           "op": "scene",
@@ -498,7 +519,14 @@
           "graph": {
             "$ref": "graph"
           },
-          "limit": 100
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true
+          }
         },
         {
           "op": "scene",
@@ -689,7 +717,8 @@
         }
       ],
       "view": {
-        "type": "overview"
+        "type": "overview",
+        "style": "liquid"
       },
       "checks": [
         {
