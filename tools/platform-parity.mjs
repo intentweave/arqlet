@@ -195,6 +195,8 @@ const requests = [
   ['import vehicle-metro refined', {op: 'import', graph: graph('benchmarks/datasets/vehicle-metro.json'), limit: 100, options: {octilinearRefine: true}}],
   // Ports at the lines between the centres and detours without slanted segments (#1088).
   ['import lineages octilinear refined', {op: 'import', graph: lineages(), limit: 1000, options: {busStyle: 'lines', octilinearRefine: true}}],
+  // The groups of a nested octilinear drawing on columns and rows of their own sizes, and their links on the 45 degree grid (#1100).
+  ['import object octilinear compact links', {op: 'import', graph: (({containerDirections, ...g}) => ({...g, defaultDirection: 'auto', defaultStrategy: 'octilinear'}))(graph('apps/demo/data/arqlet-object.json')), limit: 100, options: {octilinearCompact: true, octilinearLinks: true}}],
   // Several components of an octilinear drawing packed in shelves towards a width to height (octilinearAspect, #717).
   ['import octilinear components aspect', {op: 'import', graph: componentsGraph(9, 4), limit: 100, options: {octilinearAspect: 0.6}}],
   // Edge labels beyond the layered import (#714): the scene's omitted labels, and the overview's label boxes.
@@ -284,6 +286,12 @@ for (const name of ['bpmn-pools', 'workflow-dag']) {
   requests.push([`import ${name}, ports and tracks`, {op: 'import', graph: graph(`benchmarks/inputs/${name}.json`), limit: 100,
     options: {orderPortsByApproach: true, spreadPorts: true, alignPorts: true, separateTracks: true}}]);
 }
+// Side nodes in the first rank of a container across the flow (#1099, `sideNodesByPeers`): the demo's object, whose groups are all
+// vertical inside a horizontal root, and a benchmark input; the drawing must be the same natively and in WASM.
+requests.push(['import object, side nodes by peers', {op: 'import', graph: graph('apps/demo/data/arqlet-object.json'), limit: 100,
+  options: {sideNodesByPeers: true}}]);
+requests.push(['import bpmn-pools, side nodes by peers', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
+  options: {sideNodesByPeers: true}}]);
 // Ports off the corners (#1094, `keepPortsOffCorners`): with the port and track passes, on the benchmark inputs; the routes and the
 // resolved ports must be the same natively and in WASM.
 for (const name of ['network-vlan', 'org-chart']) {

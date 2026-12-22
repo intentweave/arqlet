@@ -3765,6 +3765,15 @@ pub struct LayoutOptions {
     /// 12 units or their length. Runs after `alignPorts`. Omitted when off, so the default output does not change.
     #[serde(default, skip_serializing_if = "is_false")]
     pub separate_tracks: bool,
+    /// Provisional (#1099): in single pass, the side nodes of a container of another axis than its parent (every group of a
+    /// horizontal drawing that runs vertical inside) take the first rank of the container, the last one for leaving edges, as
+    /// border nodes do with `sharedBorderRanks`, instead of the rank of their leaf, and are not moved beside their leaf; the
+    /// ports along the frame stand together there, in the order of the inner legs and, among equal legs, of the peers outside
+    /// (`borderOrderByPeers`). The inner leg of an edge becomes a long edge, which costs bends. The layout is made with and
+    /// without the option and the one with the better published key is kept, the plain one when the first rank has more
+    /// crossings. Omitted when off, so the default output does not change.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub side_nodes_by_peers: bool,
     /// Provisional (#1094): after the routes of single pass are built (and the port and track passes above have run), ports
     /// closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
     /// side that has room for all its ports away from the corners; each with the first segment of its route (a straight route
@@ -4145,6 +4154,20 @@ pub struct LayoutOptions {
     /// other values are limited to 0.1 to 100.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub octilinear_aspect: f64,
+    /// Provisional (#1100): in an `octilinear` area whose stations are groups (an area with a container among its children) the
+    /// lattice is not one square cell the size of the largest group: each column is as wide as its widest box and each row as
+    /// high as its highest, with the gap between neighbours, so the groups lie near each other and the extent follows their
+    /// sizes (`tree::octilinear_arrange_capped`). An area of nodes only keeps the square lattice, whose diagonals are at 45
+    /// degrees. Only the `octilinear` strategy reads it. Off by default and omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub octilinear_compact: bool,
+    /// Provisional (#1100): a link of an `octilinear` area that no routing style is set for (`defaultRouting`, `containerRouting`,
+    /// `edgeRouting`) is drawn as a straight segment between its ports with no slanted segment: a segment that is neither
+    /// horizontal, vertical nor at 45 degrees becomes a 45 degree and an axis-parallel part (one bend), also between nodes of
+    /// different groups of the area, and a segment through a node is led round it on the 45 degree grid. Without the option such
+    /// a link goes through the orthogonal router. Only the `octilinear` strategy reads it. Off by default and omitted when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub octilinear_links: bool,
     /// Use the hierarchical layered pipeline where the graph's area modes support it. Set false to use the previous
     /// layered layout for comparison. The pipeline does not change explicit tree, radial or organic area strategies.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
@@ -4808,6 +4831,7 @@ impl Default for LayoutOptions {
             order_ports_by_approach: false,
             spread_ports: false,
             separate_tracks: false,
+            side_nodes_by_peers: false,
             keep_ports_off_corners: false,
             pack_components: None,
             lens_scene: None,
@@ -4871,6 +4895,8 @@ impl Default for LayoutOptions {
             size_aware_stress: false,
             octilinear_refine: false,
             octilinear_aspect: 0.,
+            octilinear_compact: false,
+            octilinear_links: false,
             layered_construction: true,
             abstract_routing: true,
             single_pass: true,
@@ -7986,6 +8012,21 @@ mod container_sizing_tests {
             serde_json::to_value(options).unwrap()["sizeAwareStress"],
             true
         );
+    }
+
+    #[test]
+    fn octilinear_compact_and_links_are_opt_in_and_round_trip() {
+        let defaults = serde_json::to_value(LayoutOptions::default()).unwrap();
+        assert!(defaults.get("octilinearCompact").is_none(), "{defaults}");
+        assert!(defaults.get("octilinearLinks").is_none(), "{defaults}");
+        let options: LayoutOptions = serde_json::from_value(
+            serde_json::json!({"octilinearCompact": true, "octilinearLinks": true}),
+        )
+        .unwrap();
+        assert!(options.octilinear_compact && options.octilinear_links);
+        let written = serde_json::to_value(options).unwrap();
+        assert_eq!(written["octilinearCompact"], true);
+        assert_eq!(written["octilinearLinks"], true);
     }
 
     #[test]

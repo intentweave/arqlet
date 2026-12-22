@@ -590,7 +590,7 @@ pub fn octilinear_arrange_aspect(
     aspect: f64,
 ) -> (BTreeMap<String, Rect>, (f64, f64)) {
     let (placed, size, _, _) =
-        octilinear_arrange_capped(ids, links, sizes, grid, lines, refine, aspect, None);
+        octilinear_arrange_capped(ids, links, sizes, grid, lines, refine, aspect, None, false);
     (placed, size)
 }
 
@@ -598,6 +598,12 @@ pub fn octilinear_arrange_aspect(
 /// `layoutWorkBudget`; it can only lower the built-in bound; the groups of one call share it, in their order). Returns the
 /// work units the refinements took, and whether the cap, not the built-in bound or the search itself, stopped one: the
 /// drawing is then partial and the caller refuses it.
+///
+/// With `compact` (provisional, #1100, option `octilinearCompact`) the lattice of the whole area is not one square cell the
+/// size of the largest box: each lattice column is as wide as its widest box and each row as high as its highest, with the
+/// gap between neighbours, so a few large groups do not set the distance of all. The cells keep their order, so the drawing
+/// has the same topology; only the distances change, and a link between two stations is at 45 degrees no more than its
+/// columns and rows allow. The caller asks for it where the stations are groups.
 #[allow(clippy::too_many_arguments)]
 pub fn octilinear_arrange_capped(
     ids: &[String],
@@ -608,6 +614,7 @@ pub fn octilinear_arrange_capped(
     refine: bool,
     aspect: f64,
     cap: Option<u64>,
+    compact: bool,
 ) -> (BTreeMap<String, Rect>, (f64, f64), u64, bool) {
     let mut spent: u64 = 0;
     let mut capped = false;
@@ -864,6 +871,54 @@ pub fn octilinear_arrange_capped(
         }
         (single_row, origin)
     };
+    // The lattice cell of every node in the area, from the groups' offsets (`shelve`).
+    let cells_of = |single_row: bool, origin: &BTreeMap<usize, (i64, i64)>| {
+        let mut cells: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
+        for (g, cell) in groups.iter().enumerate() {
+            let ((min_i, min_j), _) = extent(cell);
+            let (ox, oy) = origin[&g];
+            for (id, (i, j)) in cell {
+                let y = if single_row { *j } else { oy + j - min_j };
+                cells.insert(*id, (ox + i - min_i, y));
+            }
+        }
+        cells
+    };
+    // The centre of every node: its cell on the square lattice, or with `compact` on columns and rows as wide and as high as
+    // their largest box (a gap between neighbours; an empty column or row between two keeps one gap).
+    let lay = |cells: &BTreeMap<&str, (i64, i64)>| -> BTreeMap<String, (f64, f64)> {
+        if !compact {
+            return cells
+                .iter()
+                .map(|(id, c)| (id.to_string(), (c.0 as f64 * step_x, c.1 as f64 * step_y)))
+                .collect();
+        }
+        let positions =
+            |axis: fn(&(i64, i64)) -> i64, size_of: fn(&(f64, f64)) -> f64, gap: f64| {
+                let mut extent_of: BTreeMap<i64, f64> = BTreeMap::new();
+                for (id, cell) in cells {
+                    let e = extent_of.entry(axis(cell)).or_insert(0.);
+                    *e = e.max(size_of(&sizes[*id]));
+                }
+                let mut at: BTreeMap<i64, f64> = BTreeMap::new();
+                let mut previous: Option<(i64, f64)> = None;
+                for (&k, &width) in &extent_of {
+                    let centre = match previous {
+                        None => 0.,
+                        Some((pk, edge)) => edge + gap * (k - pk) as f64 + width / 2.,
+                    };
+                    at.insert(k, centre);
+                    previous = Some((k, centre + width / 2.));
+                }
+                at
+            };
+        let xs = positions(|c| c.0, |s| s.0, GAP_X);
+        let ys = positions(|c| c.1, |s| s.1, GAP_Y);
+        cells
+            .iter()
+            .map(|(id, c)| (id.to_string(), (xs[&c.0], ys[&c.1])))
+            .collect()
+    };
     let (single_row, origin) = if set_aspect && groups.len() > 1 {
         // The row limit whose drawing (boxes included) has the width to height nearest to the aspect, by the log of the
         // ratio; ties keep the narrower row. At most 65 candidates between the widest group and one row.
@@ -890,6 +945,18 @@ pub fn octilinear_arrange_capped(
         let shape = |limit: i64| {
             let (single, origin) = shelve(limit);
             let mut b = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            if compact {
+                for (id, (cx, cy)) in lay(&cells_of(single, &origin)) {
+                    let (w, h) = sizes[&id];
+                    b = (
+                        b.0.min(cx - w / 2.),
+                        b.1.min(cy - h / 2.),
+                        b.2.max(cx + w / 2.),
+                        b.3.max(cy + h / 2.),
+                    );
+                }
+                return ((b.2 - b.0) / (b.3 - b.1)).ln();
+            }
             for (g, cell) in groups.iter().enumerate() {
                 let ((_, min_j), _) = extent(cell);
                 let (ox, oy) = origin[&g];
@@ -922,18 +989,8 @@ pub fn octilinear_arrange_capped(
     } else {
         shelve(row_limit)
     };
-    let mut centre: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-    for (g, cell) in groups.iter().enumerate() {
-        let ((min_i, min_j), _) = extent(cell);
-        let (ox, oy) = origin[&g];
-        for (id, (i, j)) in cell {
-            let y = if single_row { *j } else { oy + j - min_j };
-            centre.insert(
-                id.to_string(),
-                ((ox + i - min_i) as f64 * step_x, y as f64 * step_y),
-            );
-        }
-    }
+    let cells = cells_of(single_row, &origin);
+    let centre = lay(&cells);
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -1837,6 +1894,52 @@ mod tests {
             .iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect()
+    }
+
+    /// Provisional (#1100): with `compact` a small station is not a cell of the largest one away from its neighbour.
+    #[test]
+    fn compact_columns_follow_the_widest_box_of_each() {
+        let names = ["big", "small", "tiny"];
+        let ids: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let sizes: BTreeMap<String, (f64, f64)> = [
+            ("big".to_string(), (1000., 400.)),
+            ("small".to_string(), (200., 60.)),
+            ("tiny".to_string(), (200., 60.)),
+        ]
+        .into_iter()
+        .collect();
+        let links = links_of(&[("big", "small"), ("small", "tiny")]);
+        let run = |compact| {
+            octilinear_arrange_capped(
+                &ids,
+                &links,
+                &sizes,
+                0.,
+                &BTreeMap::new(),
+                false,
+                0.,
+                None,
+                compact,
+            )
+        };
+        let (square, (square_w, square_h), _, _) = run(false);
+        let (compact, (compact_w, compact_h), _, _) = run(true);
+        // The square lattice puts every station 1048 units from the next; compact puts the two small ones 248 apart.
+        let gap = |p: &BTreeMap<String, Rect>, a: &str, b: &str| {
+            (p[a].x + p[a].width / 2. - p[b].x - p[b].width / 2.)
+                .abs()
+                .max((p[a].y + p[a].height / 2. - p[b].y - p[b].height / 2.).abs())
+        };
+        assert_eq!(gap(&square, "small", "tiny"), 1048.);
+        assert_eq!(gap(&compact, "small", "tiny"), 248.);
+        assert!(compact_w < square_w && compact_h <= square_h);
+        for id in &ids {
+            assert_eq!(
+                (compact[id].width, compact[id].height),
+                sizes[id],
+                "the boxes keep their sizes"
+            );
+        }
     }
 
     /// A parent is centred over its children, and depths are columns: the chain goes left to right.

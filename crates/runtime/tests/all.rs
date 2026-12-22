@@ -267,6 +267,8 @@ mod node_shapes;
 mod now_path;
 #[path = "objectives.rs"]
 mod objectives;
+#[path = "octilinear_nested.rs"]
+mod octilinear_nested;
 #[path = "octilinear_slant.rs"]
 mod octilinear_slant;
 #[path = "open_end_levels.rs"]
@@ -473,6 +475,8 @@ mod shape_change;
 mod shape_geometry;
 #[path = "shared_structure.rs"]
 mod shared_structure;
+#[path = "side_nodes.rs"]
+mod side_nodes;
 #[path = "simulate.rs"]
 mod simulate;
 #[path = "single_pass.rs"]
