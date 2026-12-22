@@ -73,7 +73,12 @@ fn score(snapshot: &Snapshot, straight: &BTreeSet<String>) -> (bool, Vec<i64>) {
     let mut trial = snapshot.clone();
     // The choice compares the straight segment itself with the orthogonal route: a detour (`straightDetours`) is drawn for
     // edges that are straight, it does not make a blocked segment win the choice.
-    trial.options.straight_detours = false;
+    // Provisional (#1100, `octilinearLinks`): the choice is made on the drawing as it is finished, with the detours, and by what
+    // the objectives order first: hits, crossings, bends.
+    let linked = trial.options.octilinear_links;
+    if !linked {
+        trial.options.straight_detours = false;
+    }
     let routed = apply_straight_edges(&mut trial, straight).and_then(|()| {
         route_orthogonal_around(
             &mut trial,
@@ -84,6 +89,14 @@ fn score(snapshot: &Snapshot, straight: &BTreeSet<String>) -> (bool, Vec<i64>) {
         .map_err(|_| "interrupted".to_string())
     });
     match routed {
+        Ok(()) if linked => match crate::published_evaluation(&trial) {
+            Ok((key, m)) => {
+                let mut head = vec![m.line_node_hits as i64, m.crossings as i64, m.bends as i64];
+                head.extend(key);
+                (false, head)
+            }
+            Err(_) => (true, vec![]),
+        },
         Ok(()) => match published_key(&trial) {
             Ok(key) => (false, key),
             Err(_) => (true, vec![]),
@@ -255,7 +268,7 @@ fn edge_choices(graph: &Graph, options: &LayoutOptions) -> Result<Choices, Strin
                     && refusals.get(&edge.id).is_none()
                     && matches!(graph.area_mode(area.as_deref()), Ok(Mode::Octilinear)) =>
             {
-                RoutingConstraint::Fixed(RoutingStyle::Straight)
+                RoutingConstraint::Auto
             }
             (None, None) => RoutingConstraint::Fixed(RoutingStyle::Orthogonal),
         };
@@ -336,6 +349,50 @@ pub(crate) fn plan_straight_edges(snapshot: &Snapshot) -> Result<BTreeSet<String
             if best.as_ref().is_none_or(|b| trial_score < *b) {
                 best = Some(trial_score);
                 current = trial;
+            }
+        }
+    }
+    // Provisional (#1100, `octilinearLinks`): the area choice is coarse (one edge that crosses more spoils the whole area), so
+    // each edge with a choice is then flipped alone, in id order, and kept when the whole drawing scores better (hits, crossings,
+    // bends first). Two rounds at most; only for a drawing of at most `OCTILINEAR_FLIP_EDGES` such edges (each flip routes the
+    // drawing once).
+    const OCTILINEAR_FLIP_EDGES: usize = 150;
+    if snapshot.options.octilinear_links {
+        let mut ids: Vec<&String> = areas.values().flatten().collect();
+        ids.sort();
+        if ids.len() <= OCTILINEAR_FLIP_EDGES {
+            // Two descents, one from the assignment the areas gave and one from every edge straight (where a single flip of
+            // the first rarely helps, since only all links together leave the crossings of the router's tracks behind).
+            let mut all = current.clone();
+            all.extend(ids.iter().map(|id| (*id).clone()));
+            let mut result: Option<((bool, Vec<i64>), BTreeSet<String>)> = None;
+            for start in [current.clone(), all] {
+                let mut at = start;
+                let mut at_score = score(snapshot, &at);
+                for _ in 0..2 {
+                    let mut changed = false;
+                    for id in &ids {
+                        let mut trial = at.clone();
+                        if !trial.remove(*id) {
+                            trial.insert((*id).clone());
+                        }
+                        let trial_score = score(snapshot, &trial);
+                        if trial_score < at_score {
+                            at_score = trial_score;
+                            at = trial;
+                            changed = true;
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+                if result.as_ref().is_none_or(|(r, _)| at_score < *r) {
+                    result = Some((at_score, at));
+                }
+            }
+            if let Some((_, chosen)) = result {
+                current = chosen;
             }
         }
     }

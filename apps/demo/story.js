@@ -29,7 +29,8 @@ export function buildSection(step, index, record) {
         el('div', {class: 'view'}, svg),
         ...(step.view?.style === 'liquid' ? [el('div', {class: 'style-toggle', role: 'group', 'aria-label': 'Edge style'},
           el('button', {type: 'button', 'data-style': 'rounded', 'aria-pressed': 'true', text: 'Rounded routes'}),
-          el('button', {type: 'button', 'data-style': 'liquid', 'aria-pressed': 'false', text: 'Liquid bridges'}))] : []),
+          el('button', {type: 'button', 'data-style': 'liquid', 'aria-pressed': 'false', text: 'Liquid bridges'}),
+          el('button', {type: 'button', 'data-style': 'bundled', 'aria-pressed': 'false', text: 'Bundled'}))] : []),
         el('p', {class: 'summary', role: 'status', 'aria-live': 'polite'})),
       el('div', {class: 'beats'}, ...beats)),
     el('details', {class: 'text-view'}, el('summary', {text: 'Result as text'}), el('div', {class: 'text'})),
@@ -57,7 +58,7 @@ export function createStory({step, record, graph, engine, reduced, built, look})
   let failed = false;
   const drawings = new Map();   // key -> {svg, geometry, summary, text}: each distinct drawing is kept, so a revisit shows the same drawing
   let shown = null;
-  let liquidOn = false;         // the style toggle of a liquid section (#1097): off = the rounded routes of #1090, on = liquid bridges
+  let edgeStyle = 'rounded';    // the style toggle of a liquid section (#1097, #1109): the rounded routes of #1090, liquid bridges or hierarchical bundling
   let applied = null;
   let manual = null;
   const keyframes = [];
@@ -118,11 +119,11 @@ export function createStory({step, record, graph, engine, reduced, built, look})
     if (show.scene !== undefined && step.view.type === 'scene') {
       const hitsAnswer = show.highlight === undefined ? null : answers[show.highlight];
       result = drawScene(svg, sceneOf(show.scene), {title, nodeCount: record.nodes + (show.before === undefined ? 0 : 1), before: show.before === undefined ? undefined : sceneOf(show.before),
-        refused: show.refused === undefined ? undefined : answers[show.refused], revision: show.before === undefined ? undefined : answers[show.scene - 1]?.snapshot?.revision, sheet: look.sheetOf(step.id),
+        hulls: !!step.view.hulls?.includes(show.scene), note: step.view.notes?.[show.scene], refused: show.refused === undefined ? undefined : answers[show.refused], revision: show.before === undefined ? undefined : answers[show.scene - 1]?.snapshot?.revision, sheet: look.sheetOf(step.id),
         hits: hitsAnswer ? Object.values(hitsAnswer.shown?.nodes ?? {}).filter(Boolean) : [],
         query: hitsAnswer ? {answer: hitsAnswer, text: step.requests[show.highlight].query} : undefined});
     } else if (show.overview !== undefined) {
-      result = drawOverview(svg, answers[show.overview].overview, {title, record, subgraph: step.view.subgraph, liquid: step.view.style === 'liquid' && liquidOn, request: step.requests[show.overview]});
+      result = drawOverview(svg, answers[show.overview].overview, {title, record, subgraph: step.view.subgraph, edgeStyle: step.view.style === 'liquid' ? edgeStyle : 'rounded', reduced: reduced(), request: step.requests[show.overview]});
     } else {
       const open = show.scope;
       result = drawScope(svg, sceneOf(open), answers[open], {title, anchor: step.requests[0].scope.anchors[0], before: open > 0 ? sceneOf(open - 1) : undefined, sheet: look.sheetOf(step.id)});
@@ -323,10 +324,10 @@ export function createStory({step, record, graph, engine, reduced, built, look})
   }
   document.addEventListener('themechange', redraw);
   for (const button of section.querySelectorAll('.style-toggle button')) button.addEventListener('click', () => {
-    const on = button.dataset.style === 'liquid';
+    const chosen = button.dataset.style;
     for (const other of section.querySelectorAll('.style-toggle button')) other.setAttribute('aria-pressed', String(other === button));
-    if (on === liquidOn) return;
-    liquidOn = on;
+    if (chosen === edgeStyle) return;
+    edgeStyle = chosen;
     redraw();
   });
   return {id: step.id, element: section, beats, onBeat, onPosition, warm, release, get failed() { return failed; }, get answers() { return answers; }};
