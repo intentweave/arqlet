@@ -3,7 +3,7 @@
 Date: 2026-12-22.
 Status: proposed (owner decisions of 2026-12-22 are the base; every name and field is a sketch, provisional). Nothing is built.
 Issues: [#1150](https://github.com/intentweave/arqlet/issues/1150) (collapsible compartments), [#1151](https://github.com/intentweave/arqlet/issues/1151) (labels at edge ends), [#1152](https://github.com/intentweave/arqlet/issues/1152) (arrowheads and line styles), [#1153](https://github.com/intentweave/arqlet/issues/1153) (member as association), [#1154](https://github.com/intentweave/arqlet/issues/1154) (the profile format); all milestone 0.22.
-Relates to: [ADR 0011](0011-diagram-notations-are-adapters.md) (notations are adapters, rows, ports, labels), the style sheets of `packages/viewer/style.js` (`STYLE_PRESETS`: `callGraph`, `ruleDependencies`, `causeEffect`; #1003, #1006, #1008), [ADR 0055](0055-lens-with-chosen-rendering.md) (lenses), block diagrams (#769, #1136 to #1143), statecharts (#1007), swimlanes (#1115).
+Relates to: [ADR 0011](0011-notations-as-adapters-and-label-constraints.md) (notations are adapters, rows, ports, labels), the style sheets of `packages/viewer/style.js` (`STYLE_PRESETS`: `callGraph`, `ruleDependencies`, `causeEffect`; #1003, #1006, #1008), [ADR 0055](0055-lens-with-chosen-rendering.md) (lenses), block diagrams (#769, #1136 to #1143), statecharts (#1007), swimlanes (#1115).
 
 ## 1. Context
 
