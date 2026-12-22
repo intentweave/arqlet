@@ -50,6 +50,7 @@ mod placement_order;
 mod placement_region;
 mod placement_structure;
 mod port_align;
+mod port_corner;
 mod port_order;
 mod port_spread;
 mod region_ports;
@@ -646,6 +647,10 @@ fn compute_finished(
         }
         if options.separate_tracks {
             track_separate::separate_tracks(snapshot);
+        }
+        // Provisional (#1094): last, so that a port moved to its track is not moved back.
+        if options.keep_ports_off_corners {
+            port_corner::off_corners(snapshot);
         }
     }
     // Provisional (phase timings): the time of this layout and its phases, for a host that installed a clock.
