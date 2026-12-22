@@ -1,0 +1,1594 @@
+{
+ "bounds": {
+  "height": 1053,
+  "width": 662,
+  "x": -30,
+  "y": -30
+ },
+ "crossings": [
+  {
+   "containerId": "obj:Customer",
+   "derived": true,
+   "edgeId": "rd:R1:Customer.tier",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 702
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "rd:R1:Customer.tier",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 351
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Order",
+   "derived": true,
+   "edgeId": "wr:R1:Order.discount",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 288
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "wr:R1:Order.discount",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 345
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Order",
+   "derived": true,
+   "edgeId": "rd:R2:Order.discount",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 276
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "rd:R2:Order.discount",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 270
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Order",
+   "derived": true,
+   "edgeId": "rd:R2:Order.total",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 126
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "rd:R2:Order.total",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 264
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Invoice",
+   "derived": true,
+   "edgeId": "wr:R2:Invoice.amount",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 468
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "wr:R2:Invoice.amount",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 276
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Customer",
+   "derived": true,
+   "edgeId": "rd:R3:Customer.limit",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 774
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "rd:R3:Customer.limit",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 432
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Invoice",
+   "derived": true,
+   "edgeId": "rd:R3:Invoice.amount",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 474
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "rd:R3:Invoice.amount",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 426
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Order",
+   "derived": true,
+   "edgeId": "wr:R3:Order.status",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 204
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "wr:R3:Order.status",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 420
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Invoice",
+   "derived": true,
+   "edgeId": "rd:R4:Invoice.amount",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 489
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "rd:R4:Invoice.amount",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 489
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Ledger",
+   "derived": true,
+   "edgeId": "wr:R4:Ledger.balance",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 924
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "wr:R4:Ledger.balance",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 510
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Invoice",
+   "derived": true,
+   "edgeId": "wr:R4:Invoice.state",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 552
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "wr:R4:Invoice.state",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 504
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Order",
+   "derived": true,
+   "edgeId": "rd:R5:Order.status",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 198
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "rd:R5:Order.status",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 198
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Order",
+   "derived": true,
+   "edgeId": "wr:R5:Order.total",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 120
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "wr:R5:Order.total",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 186
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Customer",
+   "derived": true,
+   "edgeId": "rd:R6:Customer.limit",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 780
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "rd:R6:Customer.limit",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 582
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Ledger",
+   "derived": true,
+   "edgeId": "wr:R6:Ledger.balance",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 930
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "wr:R6:Ledger.balance",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 588
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Ledger",
+   "derived": true,
+   "edgeId": "rd:R7:Ledger.balance",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 936
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "rd:R7:Ledger.balance",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 666
+   },
+   "side": "left"
+  },
+  {
+   "containerId": "obj:Customer",
+   "derived": true,
+   "edgeId": "rd:R7:Customer.limit",
+   "ordinal": 0,
+   "position": {
+    "x": 254,
+    "y": 795
+   },
+   "side": "right"
+  },
+  {
+   "containerId": "rules",
+   "derived": true,
+   "edgeId": "rd:R7:Customer.limit",
+   "ordinal": 0,
+   "position": {
+    "x": 338,
+    "y": 660
+   },
+   "side": "left"
+  }
+ ],
+ "labels": [],
+ "layoutVersion": 0,
+ "nodes": [
+  {
+   "aggregate": true,
+   "bounds": {
+    "height": 600,
+    "width": 264,
+    "x": 338,
+    "y": 114
+   },
+   "childCount": 7,
+   "collapsed": false,
+   "container": true,
+   "id": "rules",
+   "invalid": false,
+   "kind": "ruleSet",
+   "label": "Rules",
+   "parentId": null
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 398,
+    "y": 321
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "R1",
+   "invalid": false,
+   "kind": "rule",
+   "label": "R1",
+   "parentId": "rules"
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 398,
+    "y": 243
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "R2",
+   "invalid": false,
+   "kind": "rule",
+   "label": "R2",
+   "parentId": "rules"
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 398,
+    "y": 399
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "R3",
+   "invalid": false,
+   "kind": "rule",
+   "label": "R3",
+   "parentId": "rules"
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 398,
+    "y": 477
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "R4",
+   "invalid": false,
+   "kind": "rule",
+   "label": "R4",
+   "parentId": "rules"
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 398,
+    "y": 162
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "R5",
+   "invalid": false,
+   "kind": "rule",
+   "label": "R5",
+   "parentId": "rules"
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 398,
+    "y": 558
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "R6",
+   "invalid": false,
+   "kind": "rule",
+   "label": "R6",
+   "parentId": "rules"
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 398,
+    "y": 636
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "R7",
+   "invalid": false,
+   "kind": "rule",
+   "label": "R7",
+   "parentId": "rules"
+  },
+  {
+   "aggregate": true,
+   "bounds": {
+    "height": 204,
+    "width": 230,
+    "x": 24,
+    "y": 627
+   },
+   "childCount": 2,
+   "collapsed": false,
+   "container": true,
+   "id": "obj:Customer",
+   "invalid": false,
+   "kind": "businessObject",
+   "label": "Customer",
+   "parentId": null
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 48,
+    "y": 675
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "Customer.tier",
+   "invalid": false,
+   "kind": "field",
+   "label": "tier",
+   "parentId": "obj:Customer"
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 48,
+    "y": 753
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "Customer.limit",
+   "invalid": false,
+   "kind": "field",
+   "label": "limit",
+   "parentId": "obj:Customer"
+  },
+  {
+   "aggregate": true,
+   "bounds": {
+    "height": 282,
+    "width": 230,
+    "x": 24,
+    "y": 48
+   },
+   "childCount": 3,
+   "collapsed": false,
+   "container": true,
+   "id": "obj:Order",
+   "invalid": false,
+   "kind": "businessObject",
+   "label": "Order",
+   "parentId": null
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 48,
+    "y": 174
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "Order.status",
+   "invalid": false,
+   "kind": "field",
+   "label": "status",
+   "parentId": "obj:Order"
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 48,
+    "y": 96
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "Order.total",
+   "invalid": false,
+   "kind": "field",
+   "label": "total",
+   "parentId": "obj:Order"
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 48,
+    "y": 252
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "Order.discount",
+   "invalid": false,
+   "kind": "field",
+   "label": "discount",
+   "parentId": "obj:Order"
+  },
+  {
+   "aggregate": true,
+   "bounds": {
+    "height": 204,
+    "width": 230,
+    "x": 24,
+    "y": 399
+   },
+   "childCount": 2,
+   "collapsed": false,
+   "container": true,
+   "id": "obj:Invoice",
+   "invalid": false,
+   "kind": "businessObject",
+   "label": "Invoice",
+   "parentId": null
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 48,
+    "y": 447
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "Invoice.amount",
+   "invalid": false,
+   "kind": "field",
+   "label": "amount",
+   "parentId": "obj:Invoice"
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 48,
+    "y": 525
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "Invoice.state",
+   "invalid": false,
+   "kind": "field",
+   "label": "state",
+   "parentId": "obj:Invoice"
+  },
+  {
+   "aggregate": true,
+   "bounds": {
+    "height": 138,
+    "width": 230,
+    "x": 24,
+    "y": 855
+   },
+   "childCount": 1,
+   "collapsed": false,
+   "container": true,
+   "id": "obj:Ledger",
+   "invalid": false,
+   "kind": "businessObject",
+   "label": "Ledger",
+   "parentId": null
+  },
+  {
+   "aggregate": false,
+   "bounds": {
+    "height": 54,
+    "width": 180,
+    "x": 48,
+    "y": 903
+   },
+   "collapsed": false,
+   "container": false,
+   "id": "Ledger.balance",
+   "invalid": false,
+   "kind": "field",
+   "label": "balance",
+   "parentId": "obj:Ledger"
+  }
+ ],
+ "ports": [
+  {
+   "edgeId": "rd:R1:Customer.tier",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:rd:R1:Customer.tier:source",
+   "nodeId": "Customer.tier",
+   "position": {
+    "x": 228,
+    "y": 702
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "rd:R1:Customer.tier",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:rd:R1:Customer.tier:target",
+   "nodeId": "R1",
+   "position": {
+    "x": 398,
+    "y": 351
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "rd:R2:Order.discount",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:rd:R2:Order.discount:source",
+   "nodeId": "Order.discount",
+   "position": {
+    "x": 228,
+    "y": 276
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "rd:R2:Order.discount",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:rd:R2:Order.discount:target",
+   "nodeId": "R2",
+   "position": {
+    "x": 398,
+    "y": 270
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "rd:R2:Order.total",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:rd:R2:Order.total:source",
+   "nodeId": "Order.total",
+   "position": {
+    "x": 228,
+    "y": 126
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "rd:R2:Order.total",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:rd:R2:Order.total:target",
+   "nodeId": "R2",
+   "position": {
+    "x": 398,
+    "y": 264
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "rd:R3:Customer.limit",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:rd:R3:Customer.limit:source",
+   "nodeId": "Customer.limit",
+   "position": {
+    "x": 228,
+    "y": 774
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "rd:R3:Customer.limit",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:rd:R3:Customer.limit:target",
+   "nodeId": "R3",
+   "position": {
+    "x": 398,
+    "y": 432
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "rd:R3:Invoice.amount",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:rd:R3:Invoice.amount:source",
+   "nodeId": "Invoice.amount",
+   "position": {
+    "x": 228,
+    "y": 474
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "rd:R3:Invoice.amount",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:rd:R3:Invoice.amount:target",
+   "nodeId": "R3",
+   "position": {
+    "x": 398,
+    "y": 426
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "rd:R4:Invoice.amount",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:rd:R4:Invoice.amount:source",
+   "nodeId": "Invoice.amount",
+   "position": {
+    "x": 228,
+    "y": 480
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "rd:R4:Invoice.amount",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:rd:R4:Invoice.amount:target",
+   "nodeId": "R4",
+   "position": {
+    "x": 398,
+    "y": 498
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "rd:R5:Order.status",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:rd:R5:Order.status:source",
+   "nodeId": "Order.status",
+   "position": {
+    "x": 228,
+    "y": 198
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "rd:R5:Order.status",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:rd:R5:Order.status:target",
+   "nodeId": "R5",
+   "position": {
+    "x": 398,
+    "y": 192
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "rd:R6:Customer.limit",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:rd:R6:Customer.limit:source",
+   "nodeId": "Customer.limit",
+   "position": {
+    "x": 228,
+    "y": 780
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "rd:R6:Customer.limit",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:rd:R6:Customer.limit:target",
+   "nodeId": "R6",
+   "position": {
+    "x": 398,
+    "y": 582
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "rd:R7:Customer.limit",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:rd:R7:Customer.limit:source",
+   "nodeId": "Customer.limit",
+   "position": {
+    "x": 228,
+    "y": 786
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "rd:R7:Customer.limit",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:rd:R7:Customer.limit:target",
+   "nodeId": "R7",
+   "position": {
+    "x": 398,
+    "y": 660
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "rd:R7:Ledger.balance",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:rd:R7:Ledger.balance:source",
+   "nodeId": "Ledger.balance",
+   "position": {
+    "x": 228,
+    "y": 936
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "rd:R7:Ledger.balance",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:rd:R7:Ledger.balance:target",
+   "nodeId": "R7",
+   "position": {
+    "x": 398,
+    "y": 666
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "wr:R1:Order.discount",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:wr:R1:Order.discount:source",
+   "nodeId": "R1",
+   "position": {
+    "x": 398,
+    "y": 345
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "wr:R1:Order.discount",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:wr:R1:Order.discount:target",
+   "nodeId": "Order.discount",
+   "position": {
+    "x": 228,
+    "y": 282
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "wr:R2:Invoice.amount",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:wr:R2:Invoice.amount:source",
+   "nodeId": "R2",
+   "position": {
+    "x": 398,
+    "y": 276
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "wr:R2:Invoice.amount",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:wr:R2:Invoice.amount:target",
+   "nodeId": "Invoice.amount",
+   "position": {
+    "x": 228,
+    "y": 468
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "wr:R3:Order.status",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:wr:R3:Order.status:source",
+   "nodeId": "R3",
+   "position": {
+    "x": 398,
+    "y": 420
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "wr:R3:Order.status",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:wr:R3:Order.status:target",
+   "nodeId": "Order.status",
+   "position": {
+    "x": 228,
+    "y": 204
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "wr:R4:Invoice.state",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:wr:R4:Invoice.state:source",
+   "nodeId": "R4",
+   "position": {
+    "x": 398,
+    "y": 504
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "wr:R4:Invoice.state",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:wr:R4:Invoice.state:target",
+   "nodeId": "Invoice.state",
+   "position": {
+    "x": 228,
+    "y": 552
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "wr:R4:Ledger.balance",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:wr:R4:Ledger.balance:source",
+   "nodeId": "R4",
+   "position": {
+    "x": 398,
+    "y": 510
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "wr:R4:Ledger.balance",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:wr:R4:Ledger.balance:target",
+   "nodeId": "Ledger.balance",
+   "position": {
+    "x": 228,
+    "y": 924
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "wr:R5:Order.total",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:wr:R5:Order.total:source",
+   "nodeId": "R5",
+   "position": {
+    "x": 398,
+    "y": 186
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "wr:R5:Order.total",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:wr:R5:Order.total:target",
+   "nodeId": "Order.total",
+   "position": {
+    "x": 228,
+    "y": 120
+   },
+   "side": "right"
+  },
+  {
+   "edgeId": "wr:R6:Ledger.balance",
+   "endpoint": "source",
+   "explicit": false,
+   "id": "auto:wr:R6:Ledger.balance:source",
+   "nodeId": "R6",
+   "position": {
+    "x": 398,
+    "y": 588
+   },
+   "side": "left"
+  },
+  {
+   "edgeId": "wr:R6:Ledger.balance",
+   "endpoint": "target",
+   "explicit": false,
+   "id": "auto:wr:R6:Ledger.balance:target",
+   "nodeId": "Ledger.balance",
+   "position": {
+    "x": 228,
+    "y": 930
+   },
+   "side": "right"
+  }
+ ],
+ "revision": 0,
+ "routes": [
+  {
+   "id": "rd:R1:Customer.tier",
+   "invalid": false,
+   "kind": "reads",
+   "points": [
+    {
+     "x": 228,
+     "y": 702
+    },
+    {
+     "x": 290,
+     "y": 702
+    },
+    {
+     "x": 290,
+     "y": 351
+    },
+    {
+     "x": 398,
+     "y": 351
+    }
+   ],
+   "source": "Customer.tier",
+   "target": "R1",
+   "weight": 1
+  },
+  {
+   "id": "wr:R1:Order.discount",
+   "invalid": false,
+   "kind": "writes",
+   "points": [
+    {
+     "x": 398,
+     "y": 345
+    },
+    {
+     "x": 302,
+     "y": 345
+    },
+    {
+     "x": 302,
+     "y": 288
+    },
+    {
+     "x": 246,
+     "y": 288
+    },
+    {
+     "x": 246,
+     "y": 282
+    },
+    {
+     "x": 228,
+     "y": 282
+    }
+   ],
+   "source": "R1",
+   "target": "Order.discount",
+   "weight": 1
+  },
+  {
+   "id": "rd:R2:Order.discount",
+   "invalid": false,
+   "kind": "reads",
+   "points": [
+    {
+     "x": 228,
+     "y": 276
+    },
+    {
+     "x": 272,
+     "y": 276
+    },
+    {
+     "x": 272,
+     "y": 270
+    },
+    {
+     "x": 398,
+     "y": 270
+    }
+   ],
+   "source": "Order.discount",
+   "target": "R2",
+   "weight": 1
+  },
+  {
+   "id": "rd:R2:Order.total",
+   "invalid": false,
+   "kind": "reads",
+   "points": [
+    {
+     "x": 228,
+     "y": 126
+    },
+    {
+     "x": 302,
+     "y": 126
+    },
+    {
+     "x": 302,
+     "y": 264
+    },
+    {
+     "x": 398,
+     "y": 264
+    }
+   ],
+   "source": "Order.total",
+   "target": "R2",
+   "weight": 1
+  },
+  {
+   "id": "wr:R2:Invoice.amount",
+   "invalid": false,
+   "kind": "writes",
+   "points": [
+    {
+     "x": 398,
+     "y": 276
+    },
+    {
+     "x": 278,
+     "y": 276
+    },
+    {
+     "x": 278,
+     "y": 468
+    },
+    {
+     "x": 228,
+     "y": 468
+    }
+   ],
+   "source": "R2",
+   "target": "Invoice.amount",
+   "weight": 1
+  },
+  {
+   "id": "rd:R3:Customer.limit",
+   "invalid": false,
+   "kind": "reads",
+   "points": [
+    {
+     "x": 228,
+     "y": 774
+    },
+    {
+     "x": 296,
+     "y": 774
+    },
+    {
+     "x": 296,
+     "y": 432
+    },
+    {
+     "x": 398,
+     "y": 432
+    }
+   ],
+   "source": "Customer.limit",
+   "target": "R3",
+   "weight": 1
+  },
+  {
+   "id": "rd:R3:Invoice.amount",
+   "invalid": false,
+   "kind": "reads",
+   "points": [
+    {
+     "x": 228,
+     "y": 474
+    },
+    {
+     "x": 284,
+     "y": 474
+    },
+    {
+     "x": 284,
+     "y": 426
+    },
+    {
+     "x": 398,
+     "y": 426
+    }
+   ],
+   "source": "Invoice.amount",
+   "target": "R3",
+   "weight": 1
+  },
+  {
+   "id": "wr:R3:Order.status",
+   "invalid": false,
+   "kind": "writes",
+   "points": [
+    {
+     "x": 398,
+     "y": 420
+    },
+    {
+     "x": 296,
+     "y": 420
+    },
+    {
+     "x": 296,
+     "y": 204
+    },
+    {
+     "x": 228,
+     "y": 204
+    }
+   ],
+   "source": "R3",
+   "target": "Order.status",
+   "weight": 1
+  },
+  {
+   "id": "rd:R4:Invoice.amount",
+   "invalid": false,
+   "kind": "reads",
+   "points": [
+    {
+     "x": 228,
+     "y": 480
+    },
+    {
+     "x": 246,
+     "y": 480
+    },
+    {
+     "x": 246,
+     "y": 489
+    },
+    {
+     "x": 386,
+     "y": 489
+    },
+    {
+     "x": 386,
+     "y": 498
+    },
+    {
+     "x": 398,
+     "y": 498
+    }
+   ],
+   "source": "Invoice.amount",
+   "target": "R4",
+   "weight": 1
+  },
+  {
+   "id": "wr:R4:Ledger.balance",
+   "invalid": false,
+   "kind": "writes",
+   "points": [
+    {
+     "x": 398,
+     "y": 510
+    },
+    {
+     "x": 308,
+     "y": 510
+    },
+    {
+     "x": 308,
+     "y": 924
+    },
+    {
+     "x": 228,
+     "y": 924
+    }
+   ],
+   "source": "R4",
+   "target": "Ledger.balance",
+   "weight": 1
+  },
+  {
+   "id": "wr:R4:Invoice.state",
+   "invalid": false,
+   "kind": "writes",
+   "points": [
+    {
+     "x": 398,
+     "y": 504
+    },
+    {
+     "x": 302,
+     "y": 504
+    },
+    {
+     "x": 302,
+     "y": 552
+    },
+    {
+     "x": 228,
+     "y": 552
+    }
+   ],
+   "source": "R4",
+   "target": "Invoice.state",
+   "weight": 1
+  },
+  {
+   "id": "rd:R5:Order.status",
+   "invalid": false,
+   "kind": "reads",
+   "points": [
+    {
+     "x": 228,
+     "y": 198
+    },
+    {
+     "x": 386,
+     "y": 198
+    },
+    {
+     "x": 386,
+     "y": 192
+    },
+    {
+     "x": 398,
+     "y": 192
+    }
+   ],
+   "source": "Order.status",
+   "target": "R5",
+   "weight": 1
+  },
+  {
+   "id": "wr:R5:Order.total",
+   "invalid": false,
+   "kind": "writes",
+   "points": [
+    {
+     "x": 398,
+     "y": 186
+    },
+    {
+     "x": 308,
+     "y": 186
+    },
+    {
+     "x": 308,
+     "y": 120
+    },
+    {
+     "x": 228,
+     "y": 120
+    }
+   ],
+   "source": "R5",
+   "target": "Order.total",
+   "weight": 1
+  },
+  {
+   "id": "rd:R6:Customer.limit",
+   "invalid": false,
+   "kind": "reads",
+   "points": [
+    {
+     "x": 228,
+     "y": 780
+    },
+    {
+     "x": 302,
+     "y": 780
+    },
+    {
+     "x": 302,
+     "y": 582
+    },
+    {
+     "x": 398,
+     "y": 582
+    }
+   ],
+   "source": "Customer.limit",
+   "target": "R6",
+   "weight": 1
+  },
+  {
+   "id": "wr:R6:Ledger.balance",
+   "invalid": false,
+   "kind": "writes",
+   "points": [
+    {
+     "x": 398,
+     "y": 588
+    },
+    {
+     "x": 320,
+     "y": 588
+    },
+    {
+     "x": 320,
+     "y": 930
+    },
+    {
+     "x": 228,
+     "y": 930
+    }
+   ],
+   "source": "R6",
+   "target": "Ledger.balance",
+   "weight": 1
+  },
+  {
+   "id": "rd:R7:Ledger.balance",
+   "invalid": false,
+   "kind": "reads",
+   "points": [
+    {
+     "x": 228,
+     "y": 936
+    },
+    {
+     "x": 326,
+     "y": 936
+    },
+    {
+     "x": 326,
+     "y": 666
+    },
+    {
+     "x": 398,
+     "y": 666
+    }
+   ],
+   "source": "Ledger.balance",
+   "target": "R7",
+   "weight": 1
+  },
+  {
+   "id": "rd:R7:Customer.limit",
+   "invalid": false,
+   "kind": "reads",
+   "points": [
+    {
+     "x": 228,
+     "y": 786
+    },
+    {
+     "x": 246,
+     "y": 786
+    },
+    {
+     "x": 246,
+     "y": 795
+    },
+    {
+     "x": 314,
+     "y": 795
+    },
+    {
+     "x": 314,
+     "y": 660
+    },
+    {
+     "x": 398,
+     "y": 660
+    }
+   ],
+   "source": "Customer.limit",
+   "target": "R7",
+   "weight": 1
+  }
+ ],
+ "schemaVersion": 1,
+ "showPorts": true
+}

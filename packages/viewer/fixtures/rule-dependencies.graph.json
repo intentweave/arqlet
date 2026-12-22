@@ -1,0 +1,228 @@
+{
+ "nodes": [
+  {
+   "id": "rules",
+   "kind": "ruleSet",
+   "label": "Rules",
+   "parentId": null
+  },
+  {
+   "id": "R1",
+   "kind": "rule",
+   "label": "R1",
+   "parentId": "rules"
+  },
+  {
+   "id": "R2",
+   "kind": "rule",
+   "label": "R2",
+   "parentId": "rules"
+  },
+  {
+   "id": "R3",
+   "kind": "rule",
+   "label": "R3",
+   "parentId": "rules"
+  },
+  {
+   "id": "R4",
+   "kind": "rule",
+   "label": "R4",
+   "parentId": "rules"
+  },
+  {
+   "id": "R5",
+   "kind": "rule",
+   "label": "R5",
+   "parentId": "rules"
+  },
+  {
+   "id": "R6",
+   "kind": "rule",
+   "label": "R6",
+   "parentId": "rules"
+  },
+  {
+   "id": "R7",
+   "kind": "rule",
+   "label": "R7",
+   "parentId": "rules"
+  },
+  {
+   "id": "obj:Customer",
+   "kind": "businessObject",
+   "label": "Customer",
+   "parentId": null
+  },
+  {
+   "id": "Customer.tier",
+   "kind": "field",
+   "label": "tier",
+   "parentId": "obj:Customer"
+  },
+  {
+   "id": "Customer.limit",
+   "kind": "field",
+   "label": "limit",
+   "parentId": "obj:Customer"
+  },
+  {
+   "id": "obj:Order",
+   "kind": "businessObject",
+   "label": "Order",
+   "parentId": null
+  },
+  {
+   "id": "Order.status",
+   "kind": "field",
+   "label": "status",
+   "parentId": "obj:Order"
+  },
+  {
+   "id": "Order.total",
+   "kind": "field",
+   "label": "total",
+   "parentId": "obj:Order"
+  },
+  {
+   "id": "Order.discount",
+   "kind": "field",
+   "label": "discount",
+   "parentId": "obj:Order"
+  },
+  {
+   "id": "obj:Invoice",
+   "kind": "businessObject",
+   "label": "Invoice",
+   "parentId": null
+  },
+  {
+   "id": "Invoice.amount",
+   "kind": "field",
+   "label": "amount",
+   "parentId": "obj:Invoice"
+  },
+  {
+   "id": "Invoice.state",
+   "kind": "field",
+   "label": "state",
+   "parentId": "obj:Invoice"
+  },
+  {
+   "id": "obj:Ledger",
+   "kind": "businessObject",
+   "label": "Ledger",
+   "parentId": null
+  },
+  {
+   "id": "Ledger.balance",
+   "kind": "field",
+   "label": "balance",
+   "parentId": "obj:Ledger"
+  }
+ ],
+ "edges": [
+  {
+   "id": "rd:R1:Customer.tier",
+   "kind": "reads",
+   "source": "Customer.tier",
+   "target": "R1"
+  },
+  {
+   "id": "wr:R1:Order.discount",
+   "kind": "writes",
+   "source": "R1",
+   "target": "Order.discount"
+  },
+  {
+   "id": "rd:R2:Order.discount",
+   "kind": "reads",
+   "source": "Order.discount",
+   "target": "R2"
+  },
+  {
+   "id": "rd:R2:Order.total",
+   "kind": "reads",
+   "source": "Order.total",
+   "target": "R2"
+  },
+  {
+   "id": "wr:R2:Invoice.amount",
+   "kind": "writes",
+   "source": "R2",
+   "target": "Invoice.amount"
+  },
+  {
+   "id": "rd:R3:Customer.limit",
+   "kind": "reads",
+   "source": "Customer.limit",
+   "target": "R3"
+  },
+  {
+   "id": "rd:R3:Invoice.amount",
+   "kind": "reads",
+   "source": "Invoice.amount",
+   "target": "R3"
+  },
+  {
+   "id": "wr:R3:Order.status",
+   "kind": "writes",
+   "source": "R3",
+   "target": "Order.status"
+  },
+  {
+   "id": "rd:R4:Invoice.amount",
+   "kind": "reads",
+   "source": "Invoice.amount",
+   "target": "R4"
+  },
+  {
+   "id": "wr:R4:Ledger.balance",
+   "kind": "writes",
+   "source": "R4",
+   "target": "Ledger.balance"
+  },
+  {
+   "id": "wr:R4:Invoice.state",
+   "kind": "writes",
+   "source": "R4",
+   "target": "Invoice.state"
+  },
+  {
+   "id": "rd:R5:Order.status",
+   "kind": "reads",
+   "source": "Order.status",
+   "target": "R5"
+  },
+  {
+   "id": "wr:R5:Order.total",
+   "kind": "writes",
+   "source": "R5",
+   "target": "Order.total"
+  },
+  {
+   "id": "rd:R6:Customer.limit",
+   "kind": "reads",
+   "source": "Customer.limit",
+   "target": "R6"
+  },
+  {
+   "id": "wr:R6:Ledger.balance",
+   "kind": "writes",
+   "source": "R6",
+   "target": "Ledger.balance"
+  },
+  {
+   "id": "rd:R7:Ledger.balance",
+   "kind": "reads",
+   "source": "Ledger.balance",
+   "target": "R7"
+  },
+  {
+   "id": "rd:R7:Customer.limit",
+   "kind": "reads",
+   "source": "Customer.limit",
+   "target": "R7"
+  }
+ ]
+}

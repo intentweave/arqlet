@@ -73,6 +73,8 @@ mod box_details;
 mod build_checkpoint;
 #[path = "bundle_labels.rs"]
 mod bundle_labels;
+#[path = "call_graph.rs"]
+mod call_graph;
 #[path = "chunked_seal.rs"]
 mod chunked_seal;
 #[path = "column_import.rs"]
