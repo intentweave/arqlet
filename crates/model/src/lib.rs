@@ -3657,6 +3657,12 @@ pub struct LayoutOptions {
     /// `PlacedLabel::edges` names every member. Off by default (omitted), so every drawing is unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bundle_labels: bool,
+    /// Provisional (#1003, call graphs): a route that runs against the flow of the area both ends lie in (the target's box
+    /// before the source's along the flow axis, which is what a back edge of a cycle or a recursion looks like), and a
+    /// self-loop, carries `back: true` in the scene, so a renderer can mark it (a call graph draws recursion dashed). It only
+    /// reads the finished drawing: no box and no route moves. Off by default (omitted), so every drawing is unchanged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mark_back_edges: bool,
     pub port_labels: BTreeMap<String, LabelSpec>,
     /// Ordering strategies to evaluate, by mode number 1..=4 (see layout::CANDIDATES).
     pub candidates: Vec<usize>,
@@ -3781,6 +3787,16 @@ pub struct LayoutOptions {
     /// crossings. Omitted when off, so the default output does not change.
     #[serde(default, skip_serializing_if = "is_false")]
     pub side_nodes_by_peers: bool,
+    /// Provisional (#1115): the lanes of a pool as parallel stripes across its flow. The containers named in `containers` or of
+    /// a kind in `kinds` are lanes; the parent of a lane is its pool (the root for a lane at the top level). In the view a
+    /// lane is no container: its children are children of the pool, ranked together with those of its sister lanes in one rank
+    /// grid, and the lane is a band across the flow (a membership dimension `swimlanes`, drawn as the scene's `membershipLanes`
+    /// with the pool as `area`). The lanes of a pool stand in the data's order, or in `order[pool]` (the root is `<root>`);
+    /// a lane it does not name follows the ones it names. The source graph keeps the lanes as containers. Not together with a
+    /// `groupingPriority` other than `parent`. Omitted when off, so the default output does not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub swimlanes: Option<Swimlanes>,
     /// Provisional (#1094): after the routes of single pass are built (and the port and track passes above have run), ports
     /// closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
     /// side that has room for all its ports away from the corners; each with the first segment of its route (a straight route
@@ -4314,7 +4330,7 @@ pub struct LayoutOptions {
     pub partial: BTreeMap<String, Vec<String>>,
     /// Provisional (view state, set by `toggle` of a lane, #727): the groups of the first criterion drawn as lanes
     /// (`groupingPriority` `as: lanes`) that are collapsed, sorted. A collapsed lane is one aggregated box of the view in its
-    /// band. Omitted when empty.
+    /// band. Under `swimlanes` (#1115) the ids of the lane containers that are collapsed. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collapsed_lanes: Vec<String>,
     /// Experimental (plan section 4a, global layering, iteration 2; needs `layered_construction`): in a layered area with a
@@ -4809,6 +4825,7 @@ impl Default for LayoutOptions {
             appearance: AppearanceConfig::default(),
             edge_labels: BTreeMap::new(),
             bundle_labels: false,
+            mark_back_edges: false,
             port_labels: BTreeMap::new(),
             candidates: vec![1, 2, 3, 4],
             routing_candidate: true,
@@ -4839,6 +4856,7 @@ impl Default for LayoutOptions {
             spread_ports: false,
             separate_tracks: false,
             side_nodes_by_peers: false,
+            swimlanes: None,
             keep_ports_off_corners: false,
             pack_components: None,
             lens_scene: None,
@@ -4975,6 +4993,12 @@ impl LayoutOptions {
     /// Provisional (#727): the collapsed lanes that are groups of the first criterion's dimension, sorted and without repeats; a
     /// group of no dimension, or a first criterion that draws no lanes, leaves no state.
     pub fn normalize_lanes(&mut self, memberships: &Memberships) {
+        // Provisional (#1115): under `swimlanes` the lanes are containers of the graph; the view drops what is none.
+        if self.swimlanes_on() {
+            self.collapsed_lanes.stable_sort();
+            self.collapsed_lanes.dedup();
+            return;
+        }
         let dimension = self
             .grouping_priority
             .first()
@@ -4994,6 +5018,13 @@ impl LayoutOptions {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Provisional (#1115): whether the view makes lanes of containers (`swimlanes` names at least one container or kind).
+    pub fn swimlanes_on(&self) -> bool {
+        self.swimlanes
+            .as_ref()
+            .is_some_and(|s| !s.containers.is_empty() || !s.kinds.is_empty())
     }
 
     /// Drops container entries that follow their content, so that they are stored only when they differ from content.
@@ -5029,6 +5060,11 @@ impl LayoutOptions {
             return Err(format!(
                 "groupingPriority has {lanes} criteria as lanes; two at most (across and along the flow)"
             ));
+        }
+        if self.swimlanes_on() && !grouping::is_default(&self.grouping_priority) {
+            return Err(
+                "swimlanes and a groupingPriority other than parent cannot be used together".into(),
+            );
         }
         if !self.groups.is_empty() && !grouping::is_default(&self.grouping_priority) {
             return Err(
@@ -5110,6 +5146,28 @@ pub enum EdgeRouting {
     #[default]
     Orthogonal,
     Straight,
+}
+
+/// Provisional (#1115): which containers are lanes (`LayoutOptions::swimlanes`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase", default)]
+pub struct Swimlanes {
+    /// The ids of the containers that are lanes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
+    pub containers: Vec<String>,
+    /// The kinds of the containers that are lanes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
+    pub kinds: Vec<String>,
+    /// By pool (`<root>` for the top level), the lanes in the order they stand across the flow.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "ts",
+        ts(optional, as = "Option<BTreeMap<String, Vec<String>>>")
+    )]
+    pub order: BTreeMap<String, Vec<String>>,
 }
 
 /// Provisional: which edges share a track in a channel (`LayoutOptions::shared_tracks`).

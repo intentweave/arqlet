@@ -28,6 +28,7 @@ import type { RoutingEngine } from "./RoutingEngine";
 import type { Row } from "./Row";
 import type { RowPortOrder } from "./RowPortOrder";
 import type { SharedTracks } from "./SharedTracks";
+import type { Swimlanes } from "./Swimlanes";
 import type { Trunks } from "./Trunks";
 
 /**
@@ -46,7 +47,14 @@ configId?: string | null, appearance: AppearanceConfig, edgeLabels: { [key in st
  * is kept). The first of them (the leader of a merged route, else the earlier edge) gives text and size; the label's
  * `PlacedLabel::edges` names every member. Off by default (omitted), so every drawing is unchanged.
  */
-bundleLabels: boolean, portLabels: { [key in string]: LabelSpec },
+bundleLabels: boolean,
+/**
+ * Provisional (#1003, call graphs): a route that runs against the flow of the area both ends lie in (the target's box
+ * before the source's along the flow axis, which is what a back edge of a cycle or a recursion looks like), and a
+ * self-loop, carries `back: true` in the scene, so a renderer can mark it (a call graph draws recursion dashed). It only
+ * reads the finished drawing: no box and no route moves. Off by default (omitted), so every drawing is unchanged.
+ */
+markBackEdges?: boolean, portLabels: { [key in string]: LabelSpec },
 /**
  * Ordering strategies to evaluate, by mode number 1..=4 (see layout::CANDIDATES).
  */
@@ -200,6 +208,16 @@ separateTracks?: boolean,
  * crossings. Omitted when off, so the default output does not change.
  */
 sideNodesByPeers?: boolean,
+/**
+ * Provisional (#1115): the lanes of a pool as parallel stripes across its flow. The containers named in `containers` or of
+ * a kind in `kinds` are lanes; the parent of a lane is its pool (the root for a lane at the top level). In the view a
+ * lane is no container: its children are children of the pool, ranked together with those of its sister lanes in one rank
+ * grid, and the lane is a band across the flow (a membership dimension `swimlanes`, drawn as the scene's `membershipLanes`
+ * with the pool as `area`). The lanes of a pool stand in the data's order, or in `order[pool]` (the root is `<root>`);
+ * a lane it does not name follows the ones it names. The source graph keeps the lanes as containers. Not together with a
+ * `groupingPriority` other than `parent`. Omitted when off, so the default output does not change.
+ */
+swimlanes?: Swimlanes,
 /**
  * Provisional (#1094): after the routes of single pass are built (and the port and track passes above have run), ports
  * closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
@@ -717,7 +735,7 @@ partial?: { [key in string]: Array<string> },
 /**
  * Provisional (view state, set by `toggle` of a lane, #727): the groups of the first criterion drawn as lanes
  * (`groupingPriority` `as: lanes`) that are collapsed, sorted. A collapsed lane is one aggregated box of the view in its
- * band. Omitted when empty.
+ * band. Under `swimlanes` (#1115) the ids of the lane containers that are collapsed. Omitted when empty.
  */
 collapsedLanes?: Array<string>,
 /**

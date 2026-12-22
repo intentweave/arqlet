@@ -189,7 +189,7 @@
         ],
         "notes": {
           "1": "Layered: every group is a frame around its members, and the edges run at right angles between ranks.",
-          "5": "Octilinear: every group is a frame, placed on a lattice of horizontal, vertical and 45-degree directions; the edges are still routed at right angles."
+          "5": "Octilinear: every group is a frame, placed on a compact lattice; the links run horizontally, vertically and at 45 degrees (options octilinearCompact and octilinearLinks, provisional)."
         }
       },
       "checks": [
@@ -261,6 +261,20 @@
           "caption": "Octilinear: the groups sit on a compact lattice, and the links run horizontally, vertically and at 45 degrees, as lines on a metro map (options octilinearCompact and octilinearLinks, provisional). On this object they halve the bends; on dense graphs they still add crossings, which is open work.",
           "show": {
             "scene": 5
+          },
+          "needs": [
+            4,
+            5
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "The same octilinear drawing in the metro style (a provisional preset of the viewer): the links drawn as thick coloured lines, one colour for each kind of edge. Nothing is laid out again; only the look changes.",
+          "show": {
+            "scene": 5,
+            "style": "metro"
           },
           "needs": [
             4,
@@ -644,6 +658,171 @@
       "fragment": "grouping"
     },
     {
+      "id": "swimlanes",
+      "title": "Pools and lanes",
+      "dataset": "order-process",
+      "provisional": true,
+      "caption": "A process drawn in pools and lanes: a customer, an online shop with a sales lane and a fulfilment lane, and a logistics provider. First the pools and lanes as plain containers, then as lanes: parallel stripes across the pool.",
+      "limits": "No BPMN notation, only the layout. The option swimlanes is provisional and off by default; a lane is a container in the data and a stripe in the view, and an edge that ends at a lane is refused.",
+      "doc": "docs/configuration.md",
+      "requests": [
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true,
+            "keepPortsOffCorners": true,
+            "sideNodesByPeers": true
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        },
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true,
+            "keepPortsOffCorners": true,
+            "sideNodesByPeers": true,
+            "swimlanes": {
+              "containers": [
+                "lane:sales",
+                "lane:fulfilment"
+              ]
+            }
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          }
+        }
+      ],
+      "view": {
+        "type": "scene",
+        "notes": {
+          "1": "Plain containers: the pools and lanes are boxes that the engine places by their edges, so the lanes are not stacked in rows.",
+          "3": "Lanes: the shop's two lanes are stripes of one rank grid, one behind the other across the flow, inside the pool box."
+        }
+      },
+      "checks": [
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "2.ok",
+          "equals": true
+        },
+        {
+          "at": "1.scene.nodes.length",
+          "min": 26
+        },
+        {
+          "at": "1.scene.routes.length",
+          "min": 24
+        },
+        {
+          "at": "3.scene.routes.length",
+          "min": 24
+        },
+        {
+          "at": "3.scene.membershipLanes.length",
+          "min": 2
+        }
+      ],
+      "beats": [
+        {
+          "caption": "An order process, made up for this page. Three pools, Customer, Online shop and Logistics provider, and in the shop two lanes, Sales and Fulfilment, all plain containers (with the port options and sideNodesByPeers, as in the sections before): the engine places the lane boxes by their edges, so Sales and Fulfilment are not stacked in rows.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "prefetch": [
+            2,
+            3
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "The same process with the option swimlanes (provisional), everything else as before: the two lanes of the shop become parallel stripes across the pool, Sales above Fulfilment, over one rank grid, so a step stands in the same rank for both lanes. The stripe's name stands at its start.",
+          "show": {
+            "scene": 3
+          },
+          "needs": [
+            2,
+            3
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "The stripes: each one spans the pool's whole width along the flow, they do not overlap, and the lane's steps stand inside it. The pool box around them carries the shop's name.",
+          "show": {
+            "scene": 3
+          },
+          "needs": [
+            2,
+            3
+          ],
+          "camera": {
+            "nodes": [
+              "s-validate",
+              "s-stock",
+              "f-pick",
+              "f-handover"
+            ]
+          }
+        },
+        {
+          "caption": "A message between two pools: the customer's order reaches the shop's first step. The edge keeps its direction, from the customer to the shop.",
+          "show": {
+            "scene": 3
+          },
+          "needs": [
+            2,
+            3
+          ],
+          "camera": {
+            "edge": [
+              "c-place",
+              "s-msg"
+            ]
+          }
+        }
+      ],
+      "warm": [
+        0,
+        1
+      ],
+      "fragment": "swimlanes"
+    },
+    {
       "id": "edit",
       "title": "Edit with a stable layout",
       "dataset": "arqlet-object",
@@ -890,8 +1069,8 @@
       "title": "Collapse and open",
       "dataset": "arqlet-object",
       "provisional": false,
-      "caption": "The groups fold into boxes, and one of them is opened again to show what is inside. Only what a container hides is laid out again.",
-      "limits": "A collapsed group shows its edges to the others, drawn between the boxes; opening it lays out that part again. The last beat hands over to a larger graph.",
+      "caption": "The groups fold into boxes, and one of them is opened again to show what is inside. Only what a container hides is laid out again. At the end three read operations (provisional) show one hidden node, a look into a folded group, and a hidden node brought into view.",
+      "limits": "A collapsed group shows its edges to the others, drawn between the boxes; opening it lays out that part again. Details and peek only read: they change neither the graph nor the view. The dataset of this section has no properties on its nodes, so the details list none.",
       "doc": "docs/adr/0037-local-toggle-default.md",
       "requests": [
         {
@@ -954,6 +1133,42 @@
           "snapshot": {
             "$ref": "4.snapshot"
           }
+        },
+        {
+          "op": "details",
+          "snapshot": {
+            "$ref": "4.snapshot"
+          },
+          "nodeId": "pricing"
+        },
+        {
+          "op": "peek",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          },
+          "nodeId": "catalog"
+        },
+        {
+          "op": "reveal",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          },
+          "expectedRevision": {
+            "$ref": "2.snapshot.revision"
+          },
+          "expectedLayoutVersion": {
+            "$ref": "2.snapshot.layoutVersion"
+          },
+          "nodeIds": [
+            "ledger"
+          ],
+          "partial": true
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "8.snapshot"
+          }
         }
       ],
       "view": {
@@ -979,6 +1194,46 @@
         {
           "at": "5.scene.nodes.length",
           "min": 7
+        },
+        {
+          "at": "6.ok",
+          "equals": true
+        },
+        {
+          "at": "6.node.shownAs",
+          "equals": "checkout"
+        },
+        {
+          "at": "6.node.incoming",
+          "equals": 1
+        },
+        {
+          "at": "6.node.outgoing",
+          "equals": 3
+        },
+        {
+          "at": "7.ok",
+          "equals": true
+        },
+        {
+          "at": "7.children",
+          "equals": 6
+        },
+        {
+          "at": "7.omitted",
+          "equals": 0
+        },
+        {
+          "at": "7.scene.nodes.length",
+          "equals": 6
+        },
+        {
+          "at": "8.ok",
+          "equals": true
+        },
+        {
+          "at": "9.scene.nodes.length",
+          "equals": 10
         }
       ],
       "beats": [
@@ -1020,7 +1275,7 @@
           ]
         },
         {
-          "caption": "Everything folded. The next graph is larger than this one: the page cuts to it here, and does not pretend that its boxes are these.",
+          "caption": "Everything folded: six boxes, and the edges between them.",
           "show": {
             "scene": 3
           },
@@ -1030,7 +1285,61 @@
           ],
           "camera": {
             "all": true
-          }
+          },
+          "prefetch": [
+            6,
+            7,
+            8,
+            9
+          ]
+        },
+        {
+          "caption": "Details of one node (the engine's `details` answer, provisional, read only). Pricing is a module inside Checkout inside Orders. The drawing shows the section as in the beat before, with Orders open and Checkout still folded: the answer says that Pricing is shown as the box Checkout (highlighted), that it has one incoming and three outgoing edges, and that the groups above it are Orders and Checkout. This graph has no properties on its nodes, so the answer lists none.",
+          "show": {
+            "scene": 5,
+            "mark": 6
+          },
+          "needs": [
+            2,
+            4,
+            5,
+            6
+          ],
+          "camera": {
+            "nodes": [
+              "checkout"
+            ]
+          },
+          "noGlide": true
+        },
+        {
+          "caption": "Peek (the `peek` operation, provisional, read only): a look into the folded group Catalog without opening it. The engine lays out what Catalog holds on its own, six boxes in a small scene of their own, and counts per box the edges that cross the group's border. Nothing is opened: the answer has no new snapshot, and the drawing before it is unchanged.",
+          "show": {
+            "scene": 7
+          },
+          "needs": [
+            2,
+            7
+          ],
+          "camera": {
+            "all": true
+          },
+          "noGlide": true
+        },
+        {
+          "caption": "Reveal (the `reveal` operation, provisional): Ledger is hidden inside Payments inside Billing, and everything is folded. Reveal opens the groups on the way to it and no more (`partial`): Billing and Payments are open and Ledger is drawn; what else they hold is gathered into one box each, and the other groups stay folded.",
+          "show": {
+            "scene": 9
+          },
+          "needs": [
+            2,
+            8,
+            9
+          ],
+          "camera": {
+            "all": true
+          },
+          "noGlide": true
         }
       ],
       "warm": [
@@ -1459,6 +1768,138 @@
         0
       ],
       "fragment": "partial"
+    },
+    {
+      "id": "galaxy",
+      "title": "The galaxy view",
+      "dataset": "code-index-3000",
+      "provisional": true,
+      "caption": "The overview of a generated code index drawn as a galaxy: glows for containers and communities, stars for nodes, faint threads for edges, in WebGL. As you scroll, the camera orbits the drawing and travels through it; scrolling back plays the tour in reverse.",
+      "limits": "A bounded cut of the graph: the request's node budget is 400 nodes, the rest is counted, not drawn. The galaxy style, its cosmic motion and the orbit (a pseudo-3D turn of the flat layout, depth from the clusters) are provisional (ADR 0025). The camera is the page's: a function of the scroll position. With reduced motion there is no orbit and no motion, and the camera jumps between the beats. Without WebGL the page draws a static SVG overview instead.",
+      "doc": "docs/adr/0025-scene-renderer-webgl-far-svg-near.md",
+      "requests": [
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": {
+              "split": 20
+            },
+            "edgeRoutes": "detour"
+          },
+          "nodeBudget": 400
+        }
+      ],
+      "view": {
+        "type": "galaxy"
+      },
+      "checks": [
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "0.overview.stats.nodes",
+          "equals": 400
+        },
+        {
+          "at": "0.overview.stats.communities",
+          "min": 1
+        }
+      ],
+      "beats": [
+        {
+          "caption": "The whole overview seen from the front: containers as large glows, communities and nodes inside them as stars, edges as faint threads.",
+          "show": {
+            "overview": 0
+          },
+          "needs": [
+            0
+          ],
+          "camera": {
+            "galaxy": {
+              "at": "centre",
+              "zoom": 1,
+              "yaw": 0,
+              "pitch": 0
+            }
+          }
+        },
+        {
+          "caption": "The orbit: the camera turns around the centre. The drawing is flat; the turn gives every cluster a depth taken from its place, so clusters pass each other (pseudo-3D, provisional).",
+          "show": {
+            "overview": 0
+          },
+          "needs": [
+            0
+          ],
+          "camera": {
+            "galaxy": {
+              "at": "centre",
+              "zoom": 1.05,
+              "yaw": 0.8,
+              "pitch": 0.3
+            }
+          }
+        },
+        {
+          "caption": "Moving in: the camera travels to the container d10, a child of the largest one, and looks at it from the other side.",
+          "show": {
+            "overview": 0
+          },
+          "needs": [
+            0
+          ],
+          "camera": {
+            "galaxy": {
+              "at": "d10",
+              "zoom": 2.6,
+              "yaw": -0.5,
+              "pitch": 0.2
+            }
+          }
+        },
+        {
+          "caption": "Moving across: on to the second large container d1 on the far side of the drawing, turning the other way.",
+          "show": {
+            "overview": 0
+          },
+          "needs": [
+            0
+          ],
+          "camera": {
+            "galaxy": {
+              "at": "d1",
+              "zoom": 2.2,
+              "yaw": 0.4,
+              "pitch": -0.3
+            }
+          }
+        },
+        {
+          "caption": "Back out: the whole galaxy again, slightly turned. Scroll up to run the tour backwards.",
+          "show": {
+            "overview": 0
+          },
+          "needs": [
+            0
+          ],
+          "camera": {
+            "galaxy": {
+              "at": "centre",
+              "zoom": 0.9,
+              "yaw": 0.35,
+              "pitch": 0.25
+            }
+          }
+        }
+      ],
+      "warm": [
+        0
+      ],
+      "fragment": "galaxy"
     }
   ]
 }

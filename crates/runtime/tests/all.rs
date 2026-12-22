@@ -73,6 +73,8 @@ mod box_details;
 mod build_checkpoint;
 #[path = "bundle_labels.rs"]
 mod bundle_labels;
+#[path = "call_graph.rs"]
+mod call_graph;
 #[path = "chunked_seal.rs"]
 mod chunked_seal;
 #[path = "column_import.rs"]
@@ -507,6 +509,8 @@ mod strategy_values;
 mod structure_cache;
 #[path = "structured_communities.rs"]
 mod structured_communities;
+#[path = "swimlanes.rs"]
+mod swimlanes;
 #[path = "text_ports_labels.rs"]
 mod text_ports_labels;
 #[path = "text_requests.rs"]
