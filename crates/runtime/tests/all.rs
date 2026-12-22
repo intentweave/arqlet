@@ -375,6 +375,8 @@ mod pin_search;
 mod pinned_overlap;
 #[path = "pins.rs"]
 mod pins;
+#[path = "port_corners.rs"]
+mod port_corners;
 #[path = "port_tracks.rs"]
 mod port_tracks;
 #[path = "query.rs"]

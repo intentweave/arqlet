@@ -554,6 +554,7 @@ fn metrics_equal(stored: &Metrics, current: &Metrics) -> bool {
     current.close_port_pairs = stored.close_port_pairs;
     current.near_parallel_runs = stored.near_parallel_runs;
     current.port_jogs = stored.port_jogs;
+    current.corner_ports = stored.corner_ports;
     serde_json::to_value(stored).ok() == serde_json::to_value(current).ok()
 }
 

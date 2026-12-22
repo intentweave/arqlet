@@ -74,6 +74,11 @@ nearParallelRuns?: number,
  */
 portJogs?: number,
 /**
+ * Route ends closer than `CORNER_MARGIN` to a corner of their node side, where the side has room for all its ports away
+ * from the corners (#1094). Ends naming the same explicit port or bundle count once.
+ */
+cornerPorts?: number,
+/**
  * Direction changes after removing repeated and collinear points.
  */
 bends: number, bendsMax: number, bendsMean: number, length: number, lengthMean: number, lengthMax: number, };
