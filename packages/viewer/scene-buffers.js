@@ -365,7 +365,12 @@ export function sceneBuffers(input, state = {}) {
         }
         box(leafLayer, n.id, r, 0, 0, 0, NONE, NONE);
       } else if (sk) sketchBox(leafLayer, n.id, sk, n.shape === 'circle' ? 'circle' : 'rect', n.shape === 'circle' ? {cx, cy, r: Math.min(r.width, r.height) / 2} : {rect: r, radius: radiusOf(look, r, 7)}, n.shape === 'circle' ? {rect: {x: cx - Math.min(r.width, r.height) / 2, y: cy - Math.min(r.width, r.height) / 2, width: Math.min(r.width, r.height), height: Math.min(r.width, r.height)}, radius: Math.min(r.width, r.height) / 2, kind: 1} : {rect: r, radius: radiusOf(look, r, 7), kind: 0}, strokeWidth, fill, stroke, dash);
-      else if (n.shape === 'circle') { const rad = Math.min(r.width, r.height) / 2; box(leafLayer, n.id, {x: cx - rad, y: cy - rad, width: 2 * rad, height: 2 * rad}, rad, 1, strokeWidth, fill, stroke, dash); }
+      else if (n.shape === 'circle') {
+        const rad = Math.min(r.width, r.height) / 2; box(leafLayer, n.id, {x: cx - rad, y: cy - rad, width: 2 * rad, height: 2 * rad}, rad, 1, strokeWidth, fill, stroke, dash);
+        // Provisional (#1007): `ring` (a final state): a second disc in the stroke's colour inside the outline.
+        const inner = rad - strokeWidth / 2 - look.ring;
+        if (look.ring > 0 && inner > 0) box(leafLayer, null, {x: cx - inner, y: cy - inner, width: 2 * inner, height: 2 * inner}, inner, 1, 0, stroke, stroke);
+      }
       else box(leafLayer, n.id, r, radiusOf(look, r, 7), 0, strokeWidth, fill, stroke, dash);
     }
     // A pinned leaf: renderSvg's dot (drawn there when the host has no pin control, which the far layer never has).

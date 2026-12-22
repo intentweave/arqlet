@@ -59,7 +59,7 @@ function matches(selector, type, item) {
 }
 
 // `strokeStyle`, `roughness` and `hatch` (provisional, #1000): the hand-drawn look, see sketch.js.
-const NODE_PROPERTIES = ['fill', 'stroke', 'strokeWidth', 'text', 'dash', 'radius', 'glyph', 'glyphSize', 'strokeStyle', 'roughness', 'hatch'];
+const NODE_PROPERTIES = ['fill', 'stroke', 'strokeWidth', 'text', 'dash', 'radius', 'glyph', 'glyphSize', 'ring', 'strokeStyle', 'roughness', 'hatch'];
 const EDGE_PROPERTIES = ['stroke', 'arrow', 'width', 'widthBy', 'opacity', 'dash', 'strokeStyle', 'roughness'];
 
 // Provisional (#1003): `widthBy: 'weight'` draws a route as wide as its weight (a call count) says, on a logarithmic scale
@@ -478,6 +478,26 @@ export const STYLE_PRESETS = Object.freeze({
       {selector: 'edge[kind=flow]', style: {stroke: '#8aa2bb', width: 1.6}},
       {selector: 'edge[kind=negated]', style: {stroke: '#e5484d', arrow: '#e5484d', width: 2.4, dash: '2 3'}},
       {selector: 'edge[kind=constraint]', style: {stroke: '#c99af0', arrow: 'none', width: 1.4, dash: '5 4', opacity: 0.95}},
+    ],
+  },
+  // Provisional (#1007): a state machine (kinds in state-machine.js; laid out with `stateMachineOptions`): states as rounded boxes,
+  // composite states as rounded frames (their regions are lane bands with dashed separators), an initial node a filled disc, a final
+  // node a ringed disc (`ring`), a decision or merge a diamond, a fork or join a bar, a history node a disc with its name (H, H*). A
+  // transition against the flow (a cycle's back edge, a self-transition) is dashed in the accent colour, as in `callGraph`.
+  stateMachine: {
+    rules: [
+      {selector: 'container[kind=state]', style: {stroke: '#6f93b8', strokeWidth: 1.5, radius: 14}},
+      {selector: 'leaf[kind=state]', style: {fill: '#24364b', stroke: '#8fb4f0', radius: 12}},
+      {selector: 'leaf[kind=initial]', style: {fill: '#dbe6f3', stroke: '#dbe6f3'}},
+      {selector: 'leaf[kind=final]', style: {fill: '#142133', stroke: '#dbe6f3', strokeWidth: 2, ring: 2}},
+      {selector: 'leaf[kind=decision]', style: {fill: '#4a3a1c', stroke: '#e6a560', strokeWidth: 1.5}},
+      {selector: 'leaf[kind=merge]', style: {fill: '#4a3a1c', stroke: '#e6a560', strokeWidth: 1.5}},
+      {selector: 'leaf[kind=fork]', style: {fill: '#dbe6f3', stroke: '#dbe6f3', radius: 2}},
+      {selector: 'leaf[kind=join]', style: {fill: '#dbe6f3', stroke: '#dbe6f3', radius: 2}},
+      {selector: 'leaf[kind=history]', style: {fill: '#142133', stroke: '#c99af0', strokeWidth: 1.5}},
+      {selector: 'leaf[kind=deepHistory]', style: {fill: '#142133', stroke: '#c99af0', strokeWidth: 1.5}},
+      {selector: 'edge[kind=transition]', style: {stroke: '#8aa2bb', width: 1.4}},
+      {selector: 'edge[back]', style: {stroke: '#e6a560', arrow: '#e6a560', dash: '6 4', opacity: 1}},
     ],
   },
   // A light theme (the host's background must be light too).

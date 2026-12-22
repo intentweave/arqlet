@@ -1,0 +1,242 @@
+{
+ "markBackEdges": true,
+ "layerHints": {
+  "order.init": "first",
+  "pay.init": "first",
+  "ful.init": "first",
+  "order.final": "last"
+ },
+ "swimlanes": {
+  "kinds": [
+   "region"
+  ]
+ },
+ "nodeSizes": {
+  "order.init": {
+   "width": 16,
+   "height": 16
+  },
+  "fork1": {
+   "width": 8,
+   "height": 48
+  },
+  "join1": {
+   "width": 8,
+   "height": 48
+  },
+  "decide": {
+   "width": 28,
+   "height": 28
+  },
+  "rejected": {
+   "width": 83,
+   "height": 40
+  },
+  "pay.init": {
+   "width": 16,
+   "height": 16
+  },
+  "onhold": {
+   "width": 80,
+   "height": 40
+  },
+  "pay.h": {
+   "width": 26,
+   "height": 26
+  },
+  "ful.init": {
+   "width": 16,
+   "height": 16
+  },
+  "pack": {
+   "width": 80,
+   "height": 40
+  },
+  "paused": {
+   "width": 80,
+   "height": 40
+  },
+  "ful.hs": {
+   "width": 30,
+   "height": 30
+  },
+  "cancelled": {
+   "width": 90,
+   "height": 40
+  },
+  "merge1": {
+   "width": 28,
+   "height": 28
+  },
+  "order.final": {
+   "width": 24,
+   "height": 24
+  }
+ },
+ "nodeRows": {
+  "draft": [
+   {
+    "id": "entry",
+    "label": "entry / openCart",
+    "width": 116,
+    "height": 18
+   },
+   {
+    "id": "do",
+    "label": "do / autosave",
+    "width": 96,
+    "height": 18
+   },
+   {
+    "id": "exit",
+    "label": "exit / lockCart",
+    "width": 109,
+    "height": 18
+   }
+  ],
+  "credit": [
+   {
+    "id": "entry",
+    "label": "entry / requestScore",
+    "width": 142,
+    "height": 18
+   }
+  ],
+  "stock": [
+   {
+    "id": "do",
+    "label": "do / reserveItems",
+    "width": 123,
+    "height": 18
+   }
+  ],
+  "authorize": [
+   {
+    "id": "entry",
+    "label": "entry / holdFunds",
+    "width": 123,
+    "height": 18
+   }
+  ],
+  "capture": [
+   {
+    "id": "entry",
+    "label": "entry / chargeCard",
+    "width": 129,
+    "height": 18
+   },
+   {
+    "id": "exit",
+    "label": "exit / releaseHold",
+    "width": 129,
+    "height": 18
+   }
+  ],
+  "pick": [
+   {
+    "id": "do",
+    "label": "do / scanItems",
+    "width": 103,
+    "height": 18
+   }
+  ],
+  "ship": [
+   {
+    "id": "entry",
+    "label": "entry / handOver",
+    "width": 116,
+    "height": 18
+   }
+  ],
+  "delivered": [
+   {
+    "id": "entry",
+    "label": "entry / sendReceipt",
+    "width": 136,
+    "height": 18
+   }
+  ]
+ },
+ "edgeLabels": {
+  "t2": {
+   "text": "edit / recalculate",
+   "width": 129,
+   "height": 18
+  },
+  "t3": {
+   "text": "submit",
+   "width": 50,
+   "height": 18
+  },
+  "t6": {
+   "text": "creditOk",
+   "width": 63,
+   "height": 18
+  },
+  "t7": {
+   "text": "reserved",
+   "width": 63,
+   "height": 18
+  },
+  "t9": {
+   "text": "[approved]",
+   "width": 76,
+   "height": 18
+  },
+  "t11": {
+   "text": "revise",
+   "width": 50,
+   "height": 18
+  },
+  "t13": {
+   "text": "authorized",
+   "width": 76,
+   "height": 18
+  },
+  "t14": {
+   "text": "timeout",
+   "width": 57,
+   "height": 18
+  },
+  "t15": {
+   "text": "resume",
+   "width": 50,
+   "height": 18
+  },
+  "t18": {
+   "text": "picked",
+   "width": 50,
+   "height": 18
+  },
+  "t19": {
+   "text": "packed / printLabel",
+   "width": 136,
+   "height": 18
+  },
+  "t20": {
+   "text": "suspend",
+   "width": 57,
+   "height": 18
+  },
+  "t21": {
+   "text": "resume",
+   "width": 50,
+   "height": 18
+  },
+  "t23": {
+   "text": "done",
+   "width": 37,
+   "height": 18
+  },
+  "t24": {
+   "text": "cancel [not shipped]",
+   "width": 142,
+   "height": 18
+  },
+  "t25": {
+   "text": "cancel",
+   "width": 50,
+   "height": 18
+  }
+ }
+}
