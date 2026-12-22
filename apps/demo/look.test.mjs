@@ -7,7 +7,7 @@ import {CANDIDATE_SHEETS, MONO_DARK, MONO_LIGHT, contrastRatio} from '../../pack
 import {makeLook, toneOf, MONO_EXTRAS} from './look.js';
 
 const sheets = {...CANDIDATE_SHEETS, monoLight: MONO_LIGHT, monoDark: MONO_DARK};
-const order = ['top', 'about', 'import', 'edit', 'lenses', 'drill-down', 'query', 'lens-expression', 'partial', 'explorer'];
+const order = ['top', 'about', 'import', 'strategies', 'edit', 'query', 'drill-down', 'lenses', 'lens-expression', 'partial', 'explorer'];
 const hex = rgb => '#' + rgb.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
 const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 const blend = (a, b, k) => hex(rgb(a).map((v, i) => v * k + rgb(b)[i] * (1 - k)));

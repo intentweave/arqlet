@@ -1,0 +1,756 @@
+{
+ "containerDirections": {
+  "edge": "tb",
+  "orders": "tb",
+  "checkout": "tb",
+  "fulfil": "tb",
+  "catalog": "tb",
+  "people": "tb",
+  "money": "tb",
+  "payments": "tb",
+  "platform": "tb"
+ },
+ "defaultDirection": "lr",
+ "nodes": [
+  {
+   "id": "edge",
+   "kind": "group",
+   "label": "Edge",
+   "parentId": null
+  },
+  {
+   "id": "gateway",
+   "kind": "service",
+   "label": "Gateway",
+   "parentId": "edge"
+  },
+  {
+   "id": "auth",
+   "kind": "service",
+   "label": "Auth",
+   "parentId": "edge"
+  },
+  {
+   "id": "limits",
+   "kind": "module",
+   "label": "Rate limits",
+   "parentId": "edge"
+  },
+  {
+   "id": "sessions",
+   "kind": "store",
+   "label": "Sessions",
+   "parentId": "edge"
+  },
+  {
+   "id": "cache",
+   "kind": "store",
+   "label": "Edge cache",
+   "parentId": "edge"
+  },
+  {
+   "id": "orders",
+   "kind": "group",
+   "label": "Orders",
+   "parentId": null
+  },
+  {
+   "id": "order-svc",
+   "kind": "service",
+   "label": "Order service",
+   "parentId": "orders"
+  },
+  {
+   "id": "stock",
+   "kind": "store",
+   "label": "Stock",
+   "parentId": "orders"
+  },
+  {
+   "id": "checkout",
+   "kind": "group",
+   "label": "Checkout",
+   "parentId": "orders"
+  },
+  {
+   "id": "cart",
+   "kind": "module",
+   "label": "Cart",
+   "parentId": "checkout"
+  },
+  {
+   "id": "pricing",
+   "kind": "module",
+   "label": "Pricing",
+   "parentId": "checkout"
+  },
+  {
+   "id": "promo",
+   "kind": "module",
+   "label": "Promotions",
+   "parentId": "checkout"
+  },
+  {
+   "id": "submit",
+   "kind": "module",
+   "label": "Submit",
+   "parentId": "checkout"
+  },
+  {
+   "id": "fulfil",
+   "kind": "group",
+   "label": "Fulfilment",
+   "parentId": "orders"
+  },
+  {
+   "id": "pick",
+   "kind": "module",
+   "label": "Picking",
+   "parentId": "fulfil"
+  },
+  {
+   "id": "pack",
+   "kind": "module",
+   "label": "Packing",
+   "parentId": "fulfil"
+  },
+  {
+   "id": "ship",
+   "kind": "module",
+   "label": "Shipping",
+   "parentId": "fulfil"
+  },
+  {
+   "id": "returns",
+   "kind": "module",
+   "label": "Returns",
+   "parentId": "fulfil"
+  },
+  {
+   "id": "labels",
+   "kind": "module",
+   "label": "Labels",
+   "parentId": "fulfil"
+  },
+  {
+   "id": "catalog",
+   "kind": "group",
+   "label": "Catalog",
+   "parentId": null
+  },
+  {
+   "id": "catalog-svc",
+   "kind": "service",
+   "label": "Catalog service",
+   "parentId": "catalog"
+  },
+  {
+   "id": "search",
+   "kind": "service",
+   "label": "Search",
+   "parentId": "catalog"
+  },
+  {
+   "id": "index",
+   "kind": "store",
+   "label": "Search index",
+   "parentId": "catalog"
+  },
+  {
+   "id": "media",
+   "kind": "module",
+   "label": "Media",
+   "parentId": "catalog"
+  },
+  {
+   "id": "prices",
+   "kind": "store",
+   "label": "Price lists",
+   "parentId": "catalog"
+  },
+  {
+   "id": "reviews",
+   "kind": "module",
+   "label": "Reviews",
+   "parentId": "catalog"
+  },
+  {
+   "id": "people",
+   "kind": "group",
+   "label": "Customers",
+   "parentId": null
+  },
+  {
+   "id": "accounts",
+   "kind": "service",
+   "label": "Accounts",
+   "parentId": "people"
+  },
+  {
+   "id": "profiles",
+   "kind": "store",
+   "label": "Profiles",
+   "parentId": "people"
+  },
+  {
+   "id": "consent",
+   "kind": "module",
+   "label": "Consent",
+   "parentId": "people"
+  },
+  {
+   "id": "notify",
+   "kind": "service",
+   "label": "Notifications",
+   "parentId": "people"
+  },
+  {
+   "id": "money",
+   "kind": "group",
+   "label": "Billing",
+   "parentId": null
+  },
+  {
+   "id": "payments",
+   "kind": "group",
+   "label": "Payments",
+   "parentId": "money"
+  },
+  {
+   "id": "charge",
+   "kind": "module",
+   "label": "Charge",
+   "parentId": "payments"
+  },
+  {
+   "id": "refund",
+   "kind": "module",
+   "label": "Refund",
+   "parentId": "payments"
+  },
+  {
+   "id": "fraud",
+   "kind": "module",
+   "label": "Fraud check",
+   "parentId": "payments"
+  },
+  {
+   "id": "ledger",
+   "kind": "store",
+   "label": "Ledger",
+   "parentId": "payments"
+  },
+  {
+   "id": "invoice",
+   "kind": "service",
+   "label": "Invoices",
+   "parentId": "money"
+  },
+  {
+   "id": "tax",
+   "kind": "module",
+   "label": "Tax rules",
+   "parentId": "money"
+  },
+  {
+   "id": "platform",
+   "kind": "group",
+   "label": "Platform",
+   "parentId": null
+  },
+  {
+   "id": "bus",
+   "kind": "queue",
+   "label": "Event bus",
+   "parentId": "platform"
+  },
+  {
+   "id": "jobs",
+   "kind": "queue",
+   "label": "Job queue",
+   "parentId": "platform"
+  },
+  {
+   "id": "scheduler",
+   "kind": "service",
+   "label": "Scheduler",
+   "parentId": "platform"
+  },
+  {
+   "id": "audit",
+   "kind": "store",
+   "label": "Audit log",
+   "parentId": "platform"
+  },
+  {
+   "id": "metrics",
+   "kind": "service",
+   "label": "Metrics",
+   "parentId": "platform"
+  },
+  {
+   "id": "config",
+   "kind": "store",
+   "label": "Config",
+   "parentId": "platform"
+  },
+  {
+   "id": "logs",
+   "kind": "store",
+   "label": "Logs",
+   "parentId": "platform"
+  },
+  {
+   "id": "flags",
+   "kind": "store",
+   "label": "Feature flags",
+   "parentId": "platform"
+  }
+ ],
+ "edges": [
+  {
+   "id": "e1",
+   "kind": "call",
+   "source": "gateway",
+   "target": "auth"
+  },
+  {
+   "id": "e2",
+   "kind": "call",
+   "source": "gateway",
+   "target": "limits"
+  },
+  {
+   "id": "e3",
+   "kind": "data",
+   "source": "auth",
+   "target": "sessions"
+  },
+  {
+   "id": "e4",
+   "kind": "call",
+   "source": "limits",
+   "target": "sessions"
+  },
+  {
+   "id": "e5",
+   "kind": "call",
+   "source": "gateway",
+   "target": "order-svc"
+  },
+  {
+   "id": "e6",
+   "kind": "call",
+   "source": "gateway",
+   "target": "search"
+  },
+  {
+   "id": "e7",
+   "kind": "call",
+   "source": "gateway",
+   "target": "accounts"
+  },
+  {
+   "id": "e8",
+   "kind": "call",
+   "source": "auth",
+   "target": "accounts"
+  },
+  {
+   "id": "e9",
+   "kind": "call",
+   "source": "order-svc",
+   "target": "cart"
+  },
+  {
+   "id": "e10",
+   "kind": "call",
+   "source": "cart",
+   "target": "pricing"
+  },
+  {
+   "id": "e11",
+   "kind": "call",
+   "source": "pricing",
+   "target": "promo"
+  },
+  {
+   "id": "e12",
+   "kind": "call",
+   "source": "cart",
+   "target": "submit"
+  },
+  {
+   "id": "e13",
+   "kind": "call",
+   "source": "promo",
+   "target": "submit"
+  },
+  {
+   "id": "e14",
+   "kind": "data",
+   "source": "pricing",
+   "target": "prices"
+  },
+  {
+   "id": "e15",
+   "kind": "call",
+   "source": "pricing",
+   "target": "tax"
+  },
+  {
+   "id": "e16",
+   "kind": "call",
+   "source": "submit",
+   "target": "order-svc"
+  },
+  {
+   "id": "e17",
+   "kind": "call",
+   "source": "order-svc",
+   "target": "pick"
+  },
+  {
+   "id": "e18",
+   "kind": "call",
+   "source": "pick",
+   "target": "pack"
+  },
+  {
+   "id": "e19",
+   "kind": "call",
+   "source": "pack",
+   "target": "ship"
+  },
+  {
+   "id": "e20",
+   "kind": "call",
+   "source": "ship",
+   "target": "returns"
+  },
+  {
+   "id": "e21",
+   "kind": "call",
+   "source": "returns",
+   "target": "pick"
+  },
+  {
+   "id": "e22",
+   "kind": "event",
+   "source": "ship",
+   "target": "bus"
+  },
+  {
+   "id": "e23",
+   "kind": "event",
+   "source": "returns",
+   "target": "bus"
+  },
+  {
+   "id": "e24",
+   "kind": "call",
+   "source": "search",
+   "target": "index"
+  },
+  {
+   "id": "e25",
+   "kind": "data",
+   "source": "catalog-svc",
+   "target": "index"
+  },
+  {
+   "id": "e26",
+   "kind": "call",
+   "source": "catalog-svc",
+   "target": "media"
+  },
+  {
+   "id": "e27",
+   "kind": "data",
+   "source": "catalog-svc",
+   "target": "prices"
+  },
+  {
+   "id": "e28",
+   "kind": "call",
+   "source": "search",
+   "target": "catalog-svc"
+  },
+  {
+   "id": "e29",
+   "kind": "call",
+   "source": "cart",
+   "target": "catalog-svc"
+  },
+  {
+   "id": "e30",
+   "kind": "data",
+   "source": "accounts",
+   "target": "profiles"
+  },
+  {
+   "id": "e31",
+   "kind": "call",
+   "source": "accounts",
+   "target": "consent"
+  },
+  {
+   "id": "e32",
+   "kind": "call",
+   "source": "notify",
+   "target": "accounts"
+  },
+  {
+   "id": "e33",
+   "kind": "event",
+   "source": "bus",
+   "target": "notify"
+  },
+  {
+   "id": "e34",
+   "kind": "call",
+   "source": "consent",
+   "target": "notify"
+  },
+  {
+   "id": "e35",
+   "kind": "call",
+   "source": "submit",
+   "target": "charge"
+  },
+  {
+   "id": "e36",
+   "kind": "call",
+   "source": "charge",
+   "target": "ledger"
+  },
+  {
+   "id": "e37",
+   "kind": "call",
+   "source": "refund",
+   "target": "ledger"
+  },
+  {
+   "id": "e38",
+   "kind": "call",
+   "source": "returns",
+   "target": "refund"
+  },
+  {
+   "id": "e39",
+   "kind": "event",
+   "source": "charge",
+   "target": "bus"
+  },
+  {
+   "id": "e40",
+   "kind": "event",
+   "source": "bus",
+   "target": "order-svc"
+  },
+  {
+   "id": "e41",
+   "kind": "call",
+   "source": "invoice",
+   "target": "tax"
+  },
+  {
+   "id": "e42",
+   "kind": "call",
+   "source": "invoice",
+   "target": "ledger"
+  },
+  {
+   "id": "e43",
+   "kind": "call",
+   "source": "charge",
+   "target": "invoice"
+  },
+  {
+   "id": "e44",
+   "kind": "data",
+   "source": "tax",
+   "target": "config"
+  },
+  {
+   "id": "e45",
+   "kind": "event",
+   "source": "order-svc",
+   "target": "bus"
+  },
+  {
+   "id": "e46",
+   "kind": "event",
+   "source": "order-svc",
+   "target": "bus"
+  },
+  {
+   "id": "e47",
+   "kind": "call",
+   "source": "bus",
+   "target": "jobs"
+  },
+  {
+   "id": "e48",
+   "kind": "call",
+   "source": "jobs",
+   "target": "scheduler"
+  },
+  {
+   "id": "e49",
+   "kind": "call",
+   "source": "scheduler",
+   "target": "scheduler"
+  },
+  {
+   "id": "e50",
+   "kind": "call",
+   "source": "scheduler",
+   "target": "bus"
+  },
+  {
+   "id": "e51",
+   "kind": "data",
+   "source": "order-svc",
+   "target": "audit"
+  },
+  {
+   "id": "e52",
+   "kind": "data",
+   "source": "ledger",
+   "target": "audit"
+  },
+  {
+   "id": "e53",
+   "kind": "data",
+   "source": "gateway",
+   "target": "metrics"
+  },
+  {
+   "id": "e54",
+   "kind": "data",
+   "source": "scheduler",
+   "target": "metrics"
+  },
+  {
+   "id": "e55",
+   "kind": "data",
+   "source": "gateway",
+   "target": "config"
+  },
+  {
+   "id": "e56",
+   "kind": "data",
+   "source": "limits",
+   "target": "config"
+  },
+  {
+   "id": "e57",
+   "kind": "call",
+   "source": "jobs",
+   "target": "invoice"
+  },
+  {
+   "id": "e58",
+   "kind": "call",
+   "source": "scheduler",
+   "target": "refund"
+  },
+  {
+   "id": "e59",
+   "kind": "call",
+   "source": "scheduler",
+   "target": "pack"
+  },
+  {
+   "id": "e60",
+   "kind": "data",
+   "source": "bus",
+   "target": "audit"
+  },
+  {
+   "id": "e61",
+   "kind": "call",
+   "source": "media",
+   "target": "metrics"
+  },
+  {
+   "id": "e62",
+   "kind": "data",
+   "source": "accounts",
+   "target": "audit"
+  },
+  {
+   "id": "e63",
+   "kind": "call",
+   "source": "pack",
+   "target": "catalog-svc"
+  },
+  {
+   "id": "e64",
+   "kind": "call",
+   "source": "catalog-svc",
+   "target": "search"
+  },
+  {
+   "id": "e65",
+   "kind": "call",
+   "source": "notify",
+   "target": "bus"
+  },
+  {
+   "id": "e66",
+   "kind": "data",
+   "source": "gateway",
+   "target": "cache"
+  },
+  {
+   "id": "e67",
+   "kind": "call",
+   "source": "catalog-svc",
+   "target": "reviews"
+  },
+  {
+   "id": "e68",
+   "kind": "call",
+   "source": "submit",
+   "target": "fraud"
+  },
+  {
+   "id": "e69",
+   "kind": "call",
+   "source": "fraud",
+   "target": "charge"
+  },
+  {
+   "id": "e70",
+   "kind": "call",
+   "source": "flags",
+   "target": "gateway"
+  },
+  {
+   "id": "e71",
+   "kind": "call",
+   "source": "pack",
+   "target": "labels"
+  },
+  {
+   "id": "e72",
+   "kind": "call",
+   "source": "labels",
+   "target": "ship"
+  },
+  {
+   "id": "e73",
+   "kind": "data",
+   "source": "order-svc",
+   "target": "stock"
+  },
+  {
+   "id": "e74",
+   "kind": "data",
+   "source": "metrics",
+   "target": "logs"
+  }
+ ]
+}

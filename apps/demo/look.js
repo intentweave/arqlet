@@ -9,7 +9,7 @@ export const toneOf = (index, dark) => ((index + (dark ? 1 : 0)) % 2 === 0 ? 'li
 
 // The sheet by section and tone. Colour sheets on the stories (signal on light, volt or tide on dark), the monochrome pair for the query
 // (a line drawing in which only the hits are bright). Sections where the whole drawing is shown small use the bold strokes.
-const DARK = {query: 'monoDark', lenses: 'tide', 'drill-down': 'tide', 'lens-expression': 'tide', partial: 'tide', explorer: 'tide'};
+const DARK = {query: 'monoDark', lenses: 'tide', 'lens-expression': 'tide', partial: 'tide', explorer: 'tide'};
 const BOLD = new Set(['edit']);
 /** The name of the sheet of section `id` in `tone`: signal, signalBold, volt, voltBold, tide, monoLight or monoDark. */
 export function sheetNameOf(id, tone) {
