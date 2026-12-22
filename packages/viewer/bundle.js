@@ -62,28 +62,85 @@ export function segmentsPath(segments) {
   return `M ${p(segments[0][0])}` + segments.map(([, c1, c2, e]) => ` C ${p(c1)} ${p(c2)} ${p(e)}`).join('');
 }
 
+const TRIM_SAMPLES = 48;      // samples per Bezier segment when looking for where the strand leaves the source disc and enters the target disc
+const lerp = (a, b, t) => ({x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t});
+/** The point of a cubic Bezier segment at `t`. */
+function cubicAt([p0, c1, c2, p3], t) {
+  const u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+  return {x: a * p0.x + b * c1.x + c * c2.x + d * p3.x, y: a * p0.y + b * c1.y + c * c2.y + d * p3.y};
+}
+/** The cubic Bezier segment split at `t` (de Casteljau): `[left, right]`. */
+export function splitCubic([p0, c1, c2, p3], t) {
+  const a = lerp(p0, c1, t), b = lerp(c1, c2, t), c = lerp(c2, p3, t), d = lerp(a, b, t), e = lerp(b, c, t), m = lerp(d, e, t);
+  return [[p0, a, d, m], [m, e, c, p3]];
+}
 /**
- * The bundled path of one edge between discs `s` and `t`: `{path, segments, controls}`, from the centre of `s` to the centre of `t`.
- * `beta` in [0, 1] is the strength (default `DEFAULT_BETA`; 0 gives the straight line).
+ * The strand cut where it leaves the disc (`cs`, radius `rs`) and where it enters the disc (`ct`, `rt`): the part of the chain of segments from
+ * the first point at distance `rs` from `cs` (the first time it is that far out) to the last point at distance `rt` from `ct`. The distance is
+ * found on a fine sampling and refined by bisection. A strand that never leaves the source disc, or never enters the target disc (an edge to an
+ * ancestor: the strand stays inside it), keeps that end as it is. Returns `{segments, from, to}`; `from` and `to` tell which ends were cut.
  */
-export function bundlePath(overview, s, t, beta = DEFAULT_BETA) {
-  const controls = straighten(treePath(overview, s, t), beta);
-  const segments = splineSegments(controls);
-  return {path: segmentsPath(segments), segments, controls};
+export function trimSegments(segments, cs, rs, ct, rt) {
+  const n = segments.length, dist = (c, p) => Math.hypot(p.x - c.x, p.y - c.y);
+  const at = u => { const k = Math.min(n - 1, Math.floor(u)); return cubicAt(segments[k], u - k); };
+  const steps = n * TRIM_SAMPLES, par = i => (i * n) / steps;
+  // The point between `inside` and `outside` (parameters) where `isOut` turns true, found by bisection; returns the parameter on the outside.
+  const bisect = (inside, outside, isOut) => { let a = inside, b = outside; for (let k = 0; k < 40; k++) { const m = (a + b) / 2; if (isOut(at(m))) b = m; else a = m; } return b; };
+  let start = 0, end = n, from = false, to = false;
+  if (rs > 0) for (let i = 0; i <= steps; i++) if (dist(cs, at(par(i))) >= rs) { if (i > 0) { start = bisect(par(i - 1), par(i), p => dist(cs, p) >= rs); from = true; } break; }
+  if (rt > 0) for (let i = steps; i >= 0; i--) if (dist(ct, at(par(i))) >= rt) { if (i < steps) { end = bisect(par(i + 1), par(i), p => dist(ct, p) >= rt); to = true; } break; }
+  if (end <= start) return {segments, from: false, to: false};
+  const out = [];
+  for (let k = Math.floor(start); k < Math.ceil(end) && k < n; k++) {
+    let seg = segments[k], lo = Math.max(start, k) - k, hi = Math.min(end, k + 1) - k;
+    if (hi - lo < 1e-12) continue;
+    if (hi < 1) seg = splitCubic(seg, hi)[0];
+    if (lo > 0) seg = splitCubic(seg, hi < 1 ? lo / hi : lo)[1];
+    out.push(seg);
+  }
+  return out.length ? {segments: out, from, to} : {segments, from: false, to: false};
 }
 
 /**
- * One bundled path per edge of an overview answer (`edges` as flat source target index pairs; `parent`, `x`, `y`): a list of
- * `{edge, source, target, weight, path}` in the order of the edges, edges of a disc to itself left out. The direction is the edge's: the path
- * runs from the source to the target.
+ * The bundled path of one edge between discs `s` and `t`: `{path, segments, controls, trimmed}`. `beta` in [0, 1] is the strength (default `DEFAULT_BETA`;
+ * 0 gives the straight line). `trim` (default on, needs `overview.r`) cuts the strand where it leaves the source disc and enters the target disc,
+ * so it starts and ends on the discs' boundaries; without it the path runs from centre to centre. `offset` moves every control point by that
+ * vector (the two strands of a pair with edges both ways are offset to opposite sides).
  */
-export function bundleEdges(overview, {beta = DEFAULT_BETA} = {}) {
+export function bundlePath(overview, s, t, beta = DEFAULT_BETA, {trim = true, offset = null} = {}) {
+  let controls = straighten(treePath(overview, s, t), beta);
+  if (offset) controls = controls.map(p => ({x: p.x + offset.x, y: p.y + offset.y}));
+  let segments = splineSegments(controls), trimmed = false;
+  if (trim && overview.r) {
+    const cut = trimSegments(segments, {x: overview.x[s], y: overview.y[s]}, overview.r[s], {x: overview.x[t], y: overview.y[t]}, overview.r[t]);
+    segments = cut.segments; trimmed = cut.from && cut.to;
+  }
+  return {path: segmentsPath(segments), segments, controls, trimmed};
+}
+
+/**
+ * One bundled path per edge of an overview answer (`edges` as flat source target index pairs; `parent`, `x`, `y`, `r`): a list of
+ * `{edge, source, target, weight, path, trimmed, bothWays}` in the order of the edges, edges of a disc to itself left out. The direction is the edge's: the path
+ * runs from the source to the target. Where a pair has edges both ways (`bothWays`) each direction is its own strand, offset to its own side of the
+ * pair's chord by `max(0.12 * the smaller radius, separation)`; options: `beta`, `trim` (default true), `separation` (units, default 0).
+ */
+export function bundleEdges(overview, {beta = DEFAULT_BETA, trim = true, separation = 0} = {}) {
   const out = [];
-  const {edges, edgeWeight} = overview;
+  const {edges, edgeWeight, x, y, r} = overview;
+  const directed = new Set();
+  for (let k = 0; k + 1 < edges.length; k += 2) if (edges[k] !== edges[k + 1]) directed.add(`${edges[k]}>${edges[k + 1]}`);
   for (let k = 0; k + 1 < edges.length; k += 2) {
     const source = edges[k], target = edges[k + 1];
     if (source === target) continue;
-    out.push({edge: k / 2, source, target, weight: edgeWeight?.[k / 2] ?? 1, path: bundlePath(overview, source, target, beta).path});
+    const bothWays = directed.has(`${target}>${source}`);
+    let offset = null;
+    if (bothWays) {
+      const a = Math.min(source, target), b = Math.max(source, target), dx = x[b] - x[a], dy = y[b] - y[a], len = Math.hypot(dx, dy) || 1;
+      const d = Math.max(0.12 * Math.min(r?.[source] ?? 0, r?.[target] ?? 0), separation) * (source === a ? 1 : -1);
+      offset = {x: (-dy / len) * d, y: (dx / len) * d};
+    }
+    const b = bundlePath(overview, source, target, beta, {trim, offset});
+    out.push({edge: k / 2, source, target, weight: edgeWeight?.[k / 2] ?? 1, path: b.path, trimmed: b.trimmed, bothWays});
   }
   return out;
 }

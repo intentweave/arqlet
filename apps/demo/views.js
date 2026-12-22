@@ -134,7 +134,7 @@ let gradients = 0;
  * Flowing edges (#1108, provisional) for the thin lines of the overview styles: the attributes that make the dashes of a line drawn from its source to its
  * target move along it (viewer `flow.js`, speed capped; the rules are in demo.css, as the page's content security policy has no inline style element). With
  * reduced motion nothing moves: the dashes stand still and a small arrowhead at the target carries the direction. `forward` false (a pair with edges both
- * ways) gives a plain line, as it has no one direction.
+ * ways is drawn as two strands, one per direction.
  */
 function flowing(arrow, {weight, forward, reduced}) {
   if (!forward) return {};
@@ -170,14 +170,22 @@ function liquidEdges(canvas, overview, model, colour, R, reduced) {
       defs.append(gradient);
       group.append(svgEl('path', {...common, d: e.bridge.path, fill: `url(#${id})`, stroke: 'none'}));
     } else {
-      const oneWay = e.forward !== e.backward, reverse = oneWay && e.backward;
-      const faint = {...common, fill: 'none', stroke: colour(e.forward || !e.backward ? e.a : e.b, 0.3), 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
-        ...flowing(arrow, {weight: e.count, forward: oneWay, reduced})};
-      // The line is drawn from the source to the target of the pair's one direction, so the dashes move that way.
-      let points = e.route ?? [overview.x[e.a], overview.y[e.a], overview.x[e.b], overview.y[e.b]];
-      if (reverse) { const flipped = []; for (let i = points.length - 2; i >= 0; i -= 2) flipped.push(points[i], points[i + 1]); points = flipped; }
-      faint.class = `${common.class}${faint.class ? ` ${faint.class}` : ''}`; faint['data-way'] = oneWay ? 'one' : 'both';
-      group.append(svgEl('path', {...faint, d: e.route ? roundedPath(points, R / 25) : `M ${points[0]} ${points[1]} L ${points[2]} ${points[3]}`}));
+      // One strand per direction (decision of 2026-12-22): a pair with edges both ways is two slightly offset lines, one flowing each way, offset to opposite sides of
+      // the pair's chord. Each line is drawn from its source to its target, so the dashes move that way.
+      const both = e.forward && e.backward, base = e.route ?? [overview.x[e.a], overview.y[e.a], overview.x[e.b], overview.y[e.b]];
+      const dx = overview.x[e.b] - overview.x[e.a], dy = overview.y[e.b] - overview.y[e.a], len = Math.hypot(dx, dy) || 1;
+      const d = Math.max(0.12 * Math.min(overview.r[e.a], overview.r[e.b]), R / 300);
+      const strands = both ? [{from: e.a, flip: false, side: 1}, {from: e.b, flip: true, side: -1}] : [{from: e.forward || !e.backward ? e.a : e.b, flip: !!e.backward && !e.forward, side: 0}];
+      for (const st of strands) {
+        let points = base;
+        if (st.flip) { const flipped = []; for (let i = base.length - 2; i >= 0; i -= 2) flipped.push(base[i], base[i + 1]); points = flipped; }
+        if (st.side) points = points.map((v, i) => v + (i % 2 ? dx : -dy) / len * d * st.side);
+        const faint = {...common, fill: 'none', stroke: colour(st.from, 0.3), 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+          ...flowing(arrow, {weight: e.count, forward: true, reduced})};
+        faint.class = `${common.class}${faint.class ? ` ${faint.class}` : ''}`; faint['data-way'] = both ? 'both' : 'one';
+        faint['data-from'] = overview.ids[st.from];
+        group.append(svgEl('path', {...faint, d: e.route ? roundedPath(points, R / 25) : `M ${points[0]} ${points[1]} L ${points[2]} ${points[3]}`}));
+      }
     }
   }
   canvas.append(defs, group);
@@ -190,12 +198,12 @@ function liquidEdges(canvas, overview, model, colour, R, reduced) {
  * (they may pass over them). The strands flow from the source to the target (#1108), or with reduced motion stand still with a small arrowhead.
  */
 function bundledEdges(canvas, overview, colour, R, reduced) {
-  const strands = bundleEdges(overview);
+  const strands = bundleEdges(overview, {separation: R / 300});
   const group = svgEl('g', {class: 'overview-bundled', fill: 'none', 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke', 'stroke-linecap': 'round', 'stroke-linejoin': 'round'});
   const defs = svgEl('defs');
   const arrow = arrowMarker(defs, R);
   for (const e of strands) {
-    group.append(svgEl('path', {d: e.path, class: 'strand', 'data-source': overview.ids[e.source], 'data-target': overview.ids[e.target], stroke: colour(e.source, 0.45), 'vector-effect': 'non-scaling-stroke',
+    group.append(svgEl('path', {d: e.path, class: 'strand', 'data-trimmed': e.trimmed, 'data-both-ways': e.bothWays, 'data-source': overview.ids[e.source], 'data-target': overview.ids[e.target], stroke: colour(e.source, 0.45), 'vector-effect': 'non-scaling-stroke',
       ...flowing(arrow, {weight: e.weight, forward: true, reduced})}));
   }
   canvas.append(defs, group);
@@ -243,8 +251,8 @@ export function drawOverview(canvas, overview, {title, record, subgraph, step, r
   const stats = overview.stats, sub = subgraph ? overview.subgraph : null;
   const summary = sub
     ? `The lens expression selected ${sub.members} of ${record.nodes.toLocaleString('en')} nodes and the ${sub.edges} edges among them${sub.bound?.reached ? `; the expansion stopped at its limit of ${sub.bound.limit} added nodes (${sub.bound.left} candidates were left out)` : ''}. The graph stayed in the engine session between the two requests.`
-    : strands ? `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs, drawn bundled along the container hierarchy (provisional): ${strands.length} strands, each from its source disc up through the containers and down to its target, in the colour of the source, flowing from the source to the target${reduced ? ' (with reduced motion the dashes stand still and a small arrowhead marks the target)' : ''}; the list of connections in the text view gives the directions in words.`
-    : plan ? `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs, drawn in the liquid style (provisional): ${plan.length} connected pairs, ${kinds.bridge} joined by a bridge between neighbouring discs (thicker the more edges the pair has; its colour runs from the source disc to the target disc) and ${kinds.faint} by a thin, faint line; the list of connections in the text view gives the directions in words.`
+    : strands ? `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs, drawn bundled along the container hierarchy (provisional): ${strands.length} strands (${strands.filter(e => e.trimmed).length} cut at the boundaries of their source and target discs, which they leave and enter; ${strands.filter(e => e.bothWays).length / 2} pairs with edges both ways have one offset strand per direction), each from its source disc up through the containers and down to its target, in the colour of the source, flowing from the source to the target${reduced ? ' (with reduced motion the dashes stand still and a small arrowhead marks the target)' : ''}; the list of connections in the text view gives the directions in words.`
+    : plan ? `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs, drawn in the liquid style (provisional): ${plan.length} connected pairs, ${kinds.bridge} joined by a bridge between neighbouring discs (thicker the more edges the pair has; its colour runs from the source disc to the target disc) and ${kinds.faint} by a thin, faint line (${plan.filter(e => e.kind !== 'bridge' && e.forward && e.backward).length} of these pairs have edges both ways: two slightly offset lines, one per direction); the list of connections in the text view gives the directions in words.`
     : `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs, ${routed ? `${routed} of them drawn around the discs in their way (the engine's routes, provisional) and the rest as straight lines` : 'drawn as straight lines'}.`;
   const text = [];
   if (sub) text.push(el('p', {text: `Seed query: ${request.lenses[request.lens].subgraph.seeds.query}`}), el('p', {text: `Expansion: ${JSON.stringify(request.lenses[request.lens].subgraph.expand)}`}));
