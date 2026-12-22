@@ -798,53 +798,66 @@ fn same_bus(drawing: &Drawing, a: &str, b: &str) -> bool {
 }
 
 pub fn route_conflicts(drawing: &Drawing, edge_id: &str) -> Result<RouteConflicts, String> {
+    Ok(route_conflicts_of(drawing, &[edge_id])?.remove(0))
+}
+
+/// The conflicts of several routes (one per id, in order), sharing the checks and the route data of the drawing.
+pub fn route_conflicts_of(
+    drawing: &Drawing,
+    edge_ids: &[&str],
+) -> Result<Vec<RouteConflicts>, String> {
     let parents = validate(drawing)?;
     let rects: Vec<(&DrawNode, Rect)> = drawing.nodes.iter().map(|n| (n, rect_of(n))).collect();
     let leaves: Vec<&(&DrawNode, Rect)> = rects.iter().filter(|(n, _)| !n.container).collect();
     let containers: Vec<&(&DrawNode, Rect)> = rects.iter().filter(|(n, _)| n.container).collect();
     let routes: Vec<Route> = drawing.edges.iter().map(Route::new).collect();
-    let index = routes
+    edge_ids
         .iter()
-        .position(|r| r.edge.id == edge_id)
-        .ok_or_else(|| format!("no route {edge_id}"))?;
-    let route = &routes[index];
-    let nodes = node_stats(route, &leaves, &containers, &parents, HUG_MARGIN, false);
-    let mut conflicts = RouteConflicts {
-        edge: edge_id.to_string(),
-        line_node_hits: nodes.hits.iter().map(|s| s.to_string()).collect(),
-        container_traversals: nodes.traversals.iter().map(|s| s.to_string()).collect(),
-        hugging: nodes.hug.iter().map(|(s, _)| s.to_string()).collect(),
-        container_hugging: nodes
-            .container_hug
-            .iter()
-            .map(|(s, _)| s.to_string())
-            .collect(),
-        bends: route.bends,
-        length: route.length,
-        ..RouteConflicts::default()
-    };
-    for other in routes
-        .iter()
-        .filter(|r| r.edge.id != edge_id && !same_bus(drawing, edge_id, &r.edge.id))
-    {
-        let Some(stats) = pair_stats_near(route, other, drawing.track_spacing) else {
-            continue;
-        };
-        let id = other.edge.id.clone();
-        if stats.shared > EPS {
-            conflicts.shared_lines.push(id.clone());
-        }
-        if stats.near > EPS {
-            conflicts.near_parallel.push(id.clone());
-        }
-        if stats.crossings > 0 {
-            conflicts.crossings.push(id.clone());
-        }
-        if stats.shared_endpoint_crossings > 0 {
-            conflicts.shared_endpoint_crossings.push(id);
-        }
-    }
-    Ok(conflicts)
+        .map(|&edge_id| {
+            let index = routes
+                .iter()
+                .position(|r| r.edge.id == edge_id)
+                .ok_or_else(|| format!("no route {edge_id}"))?;
+            let route = &routes[index];
+            let nodes = node_stats(route, &leaves, &containers, &parents, HUG_MARGIN, false);
+            let mut conflicts = RouteConflicts {
+                edge: edge_id.to_string(),
+                line_node_hits: nodes.hits.iter().map(|s| s.to_string()).collect(),
+                container_traversals: nodes.traversals.iter().map(|s| s.to_string()).collect(),
+                hugging: nodes.hug.iter().map(|(s, _)| s.to_string()).collect(),
+                container_hugging: nodes
+                    .container_hug
+                    .iter()
+                    .map(|(s, _)| s.to_string())
+                    .collect(),
+                bends: route.bends,
+                length: route.length,
+                ..RouteConflicts::default()
+            };
+            for other in routes
+                .iter()
+                .filter(|r| r.edge.id != edge_id && !same_bus(drawing, edge_id, &r.edge.id))
+            {
+                let Some(stats) = pair_stats_near(route, other, drawing.track_spacing) else {
+                    continue;
+                };
+                let id = other.edge.id.clone();
+                if stats.shared > EPS {
+                    conflicts.shared_lines.push(id.clone());
+                }
+                if stats.near > EPS {
+                    conflicts.near_parallel.push(id.clone());
+                }
+                if stats.crossings > 0 {
+                    conflicts.crossings.push(id.clone());
+                }
+                if stats.shared_endpoint_crossings > 0 {
+                    conflicts.shared_endpoint_crossings.push(id);
+                }
+            }
+            Ok(conflicts)
+        })
+        .collect()
 }
 
 /// Checks the drawing and returns the parent of every node. Errors name the first problem found.
