@@ -36,6 +36,8 @@ fn options(graph: &Graph, hold: bool) -> LayoutOptions {
         options.grouping_priority.push(by(&d.id));
     }
     options.hold_memberships = hold;
+    // The budgets of the fixtures count the crossings of the drawing before the track exchange (on by default since 0.21).
+    options.uncross_tracks = false;
     options
 }
 
