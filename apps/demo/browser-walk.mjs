@@ -75,7 +75,7 @@ try {
     const parse = c => { const m = /rgba?\\(([^)]+)\\)/.exec(c) ?? /color\\(srgb ([^)]+)\\)/.exec(c); const v = m[1].split(/[ ,\\/]+/).map(Number); return m[0].startsWith('color(') ? v.slice(0, 3).map(x => x * 255) : v.slice(0, 3); };
     const lum = c => { const [r, g, b] = c.map(x => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
     const fg = parse(getComputedStyle(document.querySelector(${JSON.stringify(selector)}))[${JSON.stringify(property)}]);
-    const bg = parse(getComputedStyle(document.querySelector(${JSON.stringify(backgroundSelector)})).backgroundColor);
+    const at = document.querySelector(${JSON.stringify(selector)}); const bg = parse(getComputedStyle(at.closest('[data-tone]') ?? document.querySelector(${JSON.stringify(backgroundSelector)})).backgroundColor);
     const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x);
     return (a + 0.05) / (b + 0.05);
   })()`);

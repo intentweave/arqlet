@@ -661,6 +661,41 @@ Built in the order of decision 5: the explorer, then the scroll controller, then
 - **Checks:** `smoke.mjs` (each beat's indices and named nodes, the scope's stubs and members), `scroll-walk.mjs` and `explorer-walk.mjs` in the browser walk,
   a normal pass in both themes and a pass with `prefers-reduced-motion` emulated.
 
+### 9.10 Visual language as built (#1058, provisional)
+
+What 9.8 asked and what the page does now; the differences are deliberate and are open for the owner (below).
+
+- **Page** (`demo.css`, `look.js`). One scrolling page with very large type (one line per section, a gradient rule under it), a hairline grid (the edges
+  of the stage and of the captions) with "+" markers where they meet the rule above the stage, system fonts only, a 2 px focus ring in the ink. Every
+  section, the header and the footer have `data-tone`; the tones alternate down the page and the visitor's light/dark choice decides which tone the first
+  has (decision 4). The sheet's colours (`--bg`, `--text`, `--canvas`, the surface gradient, the heading rule) are set on the section by `look.js` from the
+  sheet's page tokens, so page and drawing share one palette; `color-scheme` follows the tone, so the explorer's `light-dark()` colours follow it too.
+- **Sheet by section.** Light tone: `signal` (`signalBold` for `edit` and `partial`, which show many boxes small), `monoLight` for `query`. Dark tone: `volt`
+  (`voltBold` for `edit`), `tide` for `lenses`, `drill-down`, `lens-expression`, `partial` and the explorer, `monoDark` for `query`. The monochrome sheets
+  run as a line drawing with `highlight` set from the query's rows and `dimOpacity` 0.5 (dimmed ink keeps 3:1, tested in `look.test.mjs`); the hit is a
+  heavy stroke in the ink, not a hue. `clay` is not used. The overview sections (discs) keep the viewer's cluster colours on the section's surface.
+- **Transitions** (`glide.js`, `story.js`). `glideAt(position, settledBeat)` is a pure function that says which pair of beats the page is between and the
+  eased `t` over the second part of a beat (the same window as the camera). The frame is `sceneTransition(from, to, {align: "none"}).at(t)` drawn by
+  `renderSvg` with `keyed: true` into a second svg (`class="drawing transition"`, `data-glide="0>1@0.866"`, hidden at rest). Applied to the pairs of beats
+  that show two scenes of one answer chain: `edit` (revision 0 to 1) and `partial` (scope before and after the expansion). `align: "none"` because the camera's
+  keyframes are in each answer's own coordinates; the glide is therefore consistent at both ends, but a layout that moves its origin slides. With reduced
+  motion `glideAt` is always null: the drawing is the one of the settled beat. To have both ends, `edit` and `partial` prefetch the second beat's request
+  while beat 0 is on screen (the rule of 9.3, one beat ahead); the box or the members are drawn at beat 1 only. Between unrelated graphs there is no
+  morph: the stage cuts, as 9.8 item 1 says.
+- **Viewer side change.** The frames of `sceneTransition` were ordered by depth, which gave containers other colours in a multicolour sheet than the
+  drawing at rest had; they now keep the order of `from` (test in `scene-transition.test.mjs`).
+- **Wiring.** `edgeRoutes: "detour"` (#1042) in the `lenses`, `drill-down` and `lens-expression` requests; `drawOverview` draws the engine's route per edge
+  and falls back to the straight line (checked in `smoke.mjs`: `routes.routing`). `bundleLabels: true` (#1040) beside `edgeLabels` in the explorer.
+  Not wired: labels without moving the boxes (`configure` with `keepBoxes`, a session operation; the explorer filters statelessly).
+- **Checks.** `look.test.mjs` (tone alternation, a sheet in both tones, contrast of every sheet's ink and of the muted text, the dim level),
+  `glide.test.mjs`, and in the browser walk: tones alternate, the sheet of each tone, text at 4.5:1 on every surface, the transition state halfway between
+  two beats (the frame, the camera and the position agree, no engine request), and no intermediate scene with reduced motion.
+- **Not built:** the hand-authored `arqlet-object` and the `strategies` section (9.8 item 1; the page still shows the datasets of 9.9), label visibility by
+  scale (`labels.minSize`; the camera zooms, and the scale is not known when a drawing is made), posters in both tones, a test under `forced-colors`.
+- **Open for the owner.** (1) Straight edges while moving look busy on the 34-node edit drawing (long diagonals); fading them or `routes: "interpolate"`
+  where both routes have as many points are options. (2) The tone assignment (header and top light, then alternating) and the sheet per section.
+  (3) Whether the big type should carry the gradient itself (the rule under it does now). (4) The object section: build `arqlet-object` or accept the datasets.
+
 ## Consequences
 
 A new directory `apps/demo/` with its own build and tests; some shared playground code moves into packages; datasets get recorded sources

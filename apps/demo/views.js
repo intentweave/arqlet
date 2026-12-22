@@ -4,7 +4,6 @@
 // `{all, node(id), edge(source, target), hits}` with boxes `{x, y, width, height}`. Nothing is placed here. Provisional.
 import {renderSvg} from './vendor/viewer/svg.js';
 import {hoverPath, markHoverPath} from './vendor/viewer/hover-path.js';
-import {STYLE_PRESETS} from './vendor/viewer/style.js';
 import {overviewModel, nameOf, clusterColour} from './vendor/viewer/overview.js';
 import {scopeModel} from './tour.js';
 
@@ -21,7 +20,8 @@ const svgEl = (tag, attrs = {}, text) => {
   if (text !== undefined) e.textContent = text;
   return e;
 };
-const isDark = () => document.documentElement.dataset.theme === 'dark';
+// The tone is the section's (look.js), not the page's choice: sections alternate.
+const isDark = element => (element?.closest?.('[data-tone]')?.dataset.tone ?? document.documentElement.dataset.theme) === 'dark';
 const cell = value => value === null || typeof value !== 'object' ? String(value) : (value.id ?? JSON.stringify(value));
 const table = (columns, rows) => el('table', {}, el('thead', {}, el('tr', {}, ...columns.map(c => el('th', {text: c})))),
   el('tbody', {}, ...rows.map(r => el('tr', {}, ...r.map(c => el('td', {text: c}))))));
@@ -42,15 +42,16 @@ let clearHover = null;
  * A scene. `view` = {before (an earlier scene, to count the boxes that kept their place), refused (the refusal's answer), hits (node ids)}.
  * Returns `{geometry, summary, text}`.
  */
-export function drawScene(canvas, scene, {title, nodeCount, before, refused, query, hits = [], revision}) {
+export function drawScene(canvas, scene, {title, nodeCount, before, refused, query, hits = [], revision, sheet}) {
   // Hover path (#984, stage 1): what comes before and after the box or line under the pointer, from this scene alone.
   clearHover?.(); clearHover = null; canvas.classList.remove('lw-hp-on');
   const onHover = target => {
     clearHover?.(); clearHover = null;
     const path = target && hoverPath(scene, target);
-    if (path) clearHover = markHoverPath(canvas, scene, path, {document, colour: isDark() ? '#ffc861' : '#d98a00', inject: false});
+    if (path) clearHover = markHoverPath(canvas, scene, path, {document, colour: isDark(canvas) ? '#ffc861' : '#d98a00', inject: false});
   };
-  renderSvg(canvas, scene, {document, style: isDark() ? undefined : STYLE_PRESETS.light, onHover});
+  // The query section's sheet is a line drawing in which only the hits stay bright (`highlight`); the others are dimmed, not hidden.
+  renderSvg(canvas, scene, {document, style: sheet, onHover, ...(hits.length ? {highlight: hits} : {})});
   canvas.removeAttribute('width'); canvas.removeAttribute('height');
   canvas.setAttribute('aria-label', `${title}: ${scene.nodes.length} boxes and ${scene.routes.length} edges`);
   for (const id of hits) canvas.querySelector(`g[data-node-id="${CSS.escape(id)}"]`)?.classList.add('hit');
@@ -72,8 +73,9 @@ export function drawScene(canvas, scene, {title, nodeCount, before, refused, que
 }
 
 /**
- * An overview as discs. HOOK (#1042): the engine's overview and reference routes replace the straight lines below when they land;
- * until then the edges between the shown discs are straight lines, which the section's limits say.
+ * An overview as discs. With `options.edgeRoutes: "detour"` (#1042, provisional) the answer holds a route per edge (`overview.routes.edges`:
+ * `starts` and `points`, x y pairs) around the discs in the way, and the edge is drawn along it; an edge without a route is a straight line
+ * between its two discs.
  */
 export function drawOverview(canvas, overview, {title, record, subgraph, step, request}) {
   const model = overviewModel(overview);
@@ -91,10 +93,17 @@ export function drawOverview(canvas, overview, {title, record, subgraph, step, r
     disc.append(svgEl('title', {}, `${nameOf(model, i)}${collapsed.has(i) ? ` (${collapsed.get(i)} more inside)` : ''}`));
     canvas.append(disc);
   }
+  let routed = 0;
   const edges = svgEl('g', {class: 'overview-edges', 'stroke-width': R / 900, fill: 'none'});
   for (let k = 0; k + 1 < overview.edges.length; k += 2) {
     const a = overview.edges[k], b = overview.edges[k + 1];
-    if (a !== b) edges.append(svgEl('line', {x1: overview.x[a], y1: overview.y[a], x2: overview.x[b], y2: overview.y[b]}));
+    if (a === b) continue;
+    const set = overview.routes?.edges, pair = k / 2;
+    if (set && set.starts[pair + 1] - set.starts[pair] >= 2) {
+      const points = set.points.slice(2 * set.starts[pair], 2 * set.starts[pair + 1]);
+      routed++;
+      edges.append(svgEl('polyline', {points: points.join(' ')}));
+    } else edges.append(svgEl('line', {x1: overview.x[a], y1: overview.y[a], x2: overview.x[b], y2: overview.y[b]}));
   }
   canvas.append(edges);
   const labelled = order.filter(i => model.depth[i] === 0 || collapsed.has(i)).slice(0, 40);
@@ -103,7 +112,7 @@ export function drawOverview(canvas, overview, {title, record, subgraph, step, r
   const stats = overview.stats, sub = subgraph ? overview.subgraph : null;
   const summary = sub
     ? `The lens expression selected ${sub.members} of ${record.nodes.toLocaleString('en')} nodes and the ${sub.edges} edges among them${sub.bound?.reached ? `; the expansion stopped at its limit of ${sub.bound.limit} added nodes (${sub.bound.left} candidates were left out)` : ''}. The graph stayed in the engine session between the two requests.`
-    : `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs, drawn as straight lines.`;
+    : `Showing ${stats.nodes} of ${record.nodes.toLocaleString('en')} nodes (the node budget of the request); ${stats.containers} containers, ${stats.communities} communities, ${stats.edges} edges between the shown discs, ${routed ? `${routed} of them drawn around the discs in their way (the engine's routes, provisional) and the rest as straight lines` : 'drawn as straight lines'}.`;
   const text = [];
   if (sub) text.push(el('p', {text: `Seed query: ${request.lenses[request.lens].subgraph.seeds.query}`}), el('p', {text: `Expansion: ${JSON.stringify(request.lenses[request.lens].subgraph.expand)}`}));
   if (collapsed.size) text.push(el('p', {text: `Containers that are shut (the count inside): ${[...collapsed].map(([i, hidden]) => `${nameOf(model, i)} (${hidden})`).join(', ')}.`}));
@@ -113,8 +122,8 @@ export function drawOverview(canvas, overview, {title, record, subgraph, step, r
 }
 
 /** A scope: the engine's scene with open ends (#447). `answer` is the openScope or expandScope answer, `scene` the scene after it. */
-export function drawScope(canvas, scene, answer, {title, anchor, before}) {
-  renderSvg(canvas, scene, {document, style: isDark() ? undefined : STYLE_PRESETS.light});
+export function drawScope(canvas, scene, answer, {title, anchor, before, sheet}) {
+  renderSvg(canvas, scene, {document, style: sheet});
   canvas.removeAttribute('width'); canvas.removeAttribute('height');
   const m = answer.stubs && answer.boundary ? scopeModel(answer) : null;
   const stubs = scene.stubs ?? [];

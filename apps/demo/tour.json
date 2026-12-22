@@ -185,7 +185,11 @@
             "nodes": [
               "app-a"
             ]
-          }
+          },
+          "prefetch": [
+            2,
+            3
+          ]
         },
         {
           "caption": "One node is added below app-a. Only the part that changed is laid out again; the boxes that were on screen keep their place, and the page counts how many did.",
@@ -243,7 +247,8 @@
             "$ref": "graph"
           },
           "options": {
-            "containment": true
+            "containment": true,
+            "edgeRoutes": "detour"
           },
           "nodeBudget": 150
         },
@@ -255,7 +260,8 @@
           "options": {
             "containment": {
               "split": 20
-            }
+            },
+            "edgeRoutes": "detour"
           },
           "nodeBudget": 150
         }
@@ -283,6 +289,10 @@
         {
           "at": "1.overview.stats.communities",
           "min": 1
+        },
+        {
+          "at": "0.overview.routes.routing",
+          "equals": "detour"
         }
       ],
       "beats": [
@@ -336,7 +346,8 @@
             "$ref": "graph"
           },
           "options": {
-            "containment": true
+            "containment": true,
+            "edgeRoutes": "detour"
           },
           "nodeBudget": 40
         },
@@ -346,7 +357,8 @@
             "$ref": "graph"
           },
           "options": {
-            "containment": true
+            "containment": true,
+            "edgeRoutes": "detour"
           },
           "nodeBudget": 40,
           "expand": [
@@ -381,6 +393,10 @@
         {
           "at": "1.overview.ids.length",
           "equals": 39
+        },
+        {
+          "at": "0.overview.routes.routing",
+          "equals": "detour"
         }
       ],
       "beats": [
@@ -531,7 +547,8 @@
             "$ref": "graph"
           },
           "options": {
-            "containment": true
+            "containment": true,
+            "edgeRoutes": "detour"
           },
           "nodeBudget": 150,
           "lenses": {
@@ -566,7 +583,8 @@
         {
           "op": "overview",
           "options": {
-            "containment": true
+            "containment": true,
+            "edgeRoutes": "detour"
           },
           "nodeBudget": 150,
           "lenses": {
@@ -736,7 +754,10 @@
             "nodes": [
               "CLOSED"
             ]
-          }
+          },
+          "prefetch": [
+            1
+          ]
         },
         {
           "caption": "One open end is opened. New members appear and the earlier ones stay where they were; the camera fits the grown scope.",

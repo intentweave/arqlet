@@ -14,7 +14,11 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   const busy = id => evaluate(`${stage(id)}.getAttribute('aria-busy') === 'true'`);
   const goBeat = async (id, k) => {
     await evaluate(`document.getElementById(${JSON.stringify(`${id}-b${k}`)}).scrollIntoView({block: 'center', behavior: 'instant'})`);
-    await until(async () => (await beatOf(id)) === String(k) && !(await busy(id)), `${label}, ${id}: beat ${k} is shown`, 90000);
+    try {
+      await until(async () => (await beatOf(id)) === String(k) && !(await busy(id)), `${label}, ${id}: beat ${k} is shown`, 90000);
+    } catch (error) {
+      throw Error(`${error.message}; state: beat ${await beatOf(id)}, busy ${await busy(id)}, y ${await evaluate('scrollY')}, summary "${(await evaluate(`${stage(id)}.querySelector('.summary').textContent`)).slice(0, 120)}"`);
+    }
   };
   // The page scrolls smoothly (`scroll-behavior: smooth`); the walk reads the state after a jump, so it asks for jumps.
   const noSmooth = () => evaluate(`document.documentElement.style.scrollBehavior = 'auto'`);
@@ -41,7 +45,7 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   const tooMany = Object.entries(Object.groupBy ? Object.groupBy(sent, o => o) : {}).filter(([op, list]) => list.length > (allowed[op] ?? 0) + 8).map(([op, list]) => `${op} ${list.length}`);
   check(tooMany.length === 0 && sent.length < 80, `a burst of 80 scroll events sent ${sent.length} requests and no operation more often than the tour holds it plus the explorer's (${tooMany.join(', ')})`);
 
-  for (const step of tour.steps) {
+  for (const step of tour.steps.filter(x => !process.env.WALK_ONLY || process.env.WALK_ONLY.split(',').includes(x.id))) { // WALK_ONLY=a,b: only those sections' beats (while developing)
     const id = step.id;
     try {
       await load(id);
@@ -104,6 +108,70 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     }
   }
 
+
+  // --- The look (ADR 0047, 9.8): tones alternate down the page, each section has the sheet of its tone, text keeps 4.5:1 on its surface.
+  try {
+    const looks = JSON.parse(await evaluate(`JSON.stringify([...document.querySelectorAll('[data-tone]')].map(e => [e.id || e.tagName.toLowerCase(), e.dataset.tone, e.dataset.sheet]))`));
+    const sections = looks.filter(([id]) => !['header', 'footer'].includes(id));
+    check(sections.length === tour.steps.length + 3, `look: ${sections.length} sections have a tone`);
+    check(looks.every(([, tone], i) => i === 0 || tone !== looks[i - 1][1]) || sections.every(([, tone], i) => i === 0 || tone !== sections[i - 1][1]), `look: tones alternate (${sections.map(x => x[1][0]).join('')})`);
+    check(sections.every(([id, tone, sheet]) => tone === 'light' ? /^(signal|signalBold|monoLight)$/.test(sheet) : /^(volt|voltBold|tide|monoDark)$/.test(sheet)), `look: light sections use signal or mono, dark ones volt, tide or mono (${sections.map(x => x[2]).join(' ')})`);
+    check(sections.find(([id]) => id === 'query')[2].startsWith('mono'), 'look: the query section uses the monochrome sheet');
+    const low = JSON.parse(await evaluate(`(() => {
+      const parse = c => { const m = /rgba?\\(([^)]+)\\)/.exec(c) ?? /color\\(srgb ([^)]+)\\)/.exec(c); const v = m[1].split(/[ ,\\/]+/).map(Number); return m[0].startsWith('color(') ? v.slice(0, 3).map(x => x * 255) : v.slice(0, 3); };
+      const lum = c => { const [r, g, b] = c.map(x => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+      const out = [];
+      for (const section of document.querySelectorAll('[data-tone]')) {
+        const bg = parse(getComputedStyle(section).backgroundColor);
+        for (const e of section.querySelectorAll('.caption, .summary, .limits, h2, h1, p.lede, .note, footer p, #about li, summary, button')) {
+          if (e.offsetParent === null && e.tagName !== 'H1') continue;
+          const [a, b] = [lum(parse(getComputedStyle(e).color)), lum(bg)].sort((x, y) => y - x);
+          const r = (a + 0.05) / (b + 0.05);
+          if (r < 4.5) out.push((section.id || section.tagName) + ' ' + e.tagName + '.' + e.className + ' ' + r.toFixed(2));
+        }
+      }
+      return JSON.stringify(out.slice(0, 8));
+    })()`));
+    check(low.length === 0, `look: text on every section's surface is at least 4.5:1${low.length ? ` (${low.join('; ')})` : ''}`);
+  } catch (error) {
+    fail(`${label}, look: ${error.message}`);
+  }
+
+  // --- Transitions (ADR 0047, 9.8, 3): between two beats of one section the drawing is an intermediate scene, a function of the position;
+  // with reduced motion it is never one, only the two scenes of the beats.
+  for (const id of ['edit', 'partial']) {
+    try {
+      await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)), `${label}: ${id} b0`, 90000);
+      const op = id === 'edit' ? 'add' : 'expandScope';
+      await until(async () => (await count(op)) >= 1, `${label}: ${id}: the answer for beat 1 is prefetched`, 90000);
+      // The engine may still be answering the prefetch (one request per round of demand): wait until the count of requests holds still.
+      for (let was = -1, now = 0; was !== now;) { was = now; await sleep(1200); now = (await stats()).requests.length; }
+      const at = progress => evaluate(`(() => { const b = document.getElementById(${JSON.stringify(`${id}-b0`)}).getBoundingClientRect(); scrollTo(0, scrollY + b.top + ${progress} * b.height - innerHeight / 2); })()`);
+      const visible = () => evaluate(`JSON.stringify([...${stage(id)}.querySelectorAll('svg.drawing:not([hidden])')].map(s => [s.dataset.drawing, s.dataset.glide ?? '', s.querySelectorAll('g[data-node-id]').length, s.getAttribute('viewBox')]))`).then(JSON.parse);
+      const sent = await count(op);
+      await at(0.8); await sleep(400);
+      let now = await visible();
+      if (reduced) {
+        check(now.length === 1 && now[0][0] !== 'transition', `${id}: reduced motion draws no intermediate scene between the beats (${now[0]?.[0]})`);
+      } else {
+        check(now.length === 1 && now[0][0] === 'transition' && /^0>1@0\.\d+$/.test(now[0][1]), `${id}: halfway between beats 0 and 1 the drawing is an intermediate scene (${now[0]?.[1]})`);
+        const first = now[0];
+        await at(0.9); await sleep(300);
+        const later = (await visible())[0];
+        check(later[1] !== first[1] && later[3] !== first[3], `${id}: the frame and the camera change with the position (${first[1]} to ${later[1]})`);
+        await at(0.8); await sleep(300);
+        check((await visible())[0][1] === first[1], `${id}: the same position gives the same frame (scrolling back plays it in reverse)`);
+        await shot(`transition-${id}`);
+        await at(0.2); await sleep(400);
+        const rest = await visible();
+        check(rest.length === 1 && rest[0][0] !== 'transition', `${id}: at rest before the window the drawing is beat 0's (${rest[0]?.[0]})`);
+      }
+      check((await count(op)) === sent, `${id}: no ${op} request during the transition (the answer of beat 1 was prefetched)`);
+    } catch (error) {
+      fail(`${label}, ${id} transition: ${error.message}`);
+    }
+  }
+
   // --- The requests of each section, counted at the worker, on a fresh load of each.
   try {
     // import: one import and one scene across b0 to b2.
@@ -113,16 +181,20 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     const after = await stats();
     // Going to b2 brings the next section within one screen, which opens its first beat (`warm`): those requests, and no other, are allowed.
     const next = tour.steps[tour.steps.findIndex(x => x.id === 'import') + 1];
-    const warmOps = (next.warm ?? [0]).map(i => next.requests[i].op);
+    const warmOps = [...(next.warm ?? [0]), ...(next.beats[0].prefetch ?? [])].map(i => next.requests[i].op);
     const added = after.requests.slice(before.requests.length);
     // Only the kinds of request of that warm-up (which section is near when decides how often: a section is warmed once, so the count is bounded by two screens).
     check(added.length <= 2 * warmOps.length && added.every(o => warmOps.includes(o)), `import: no request at b1, b2 or back besides the next section's warm-up (${added.join(' ')} sent; the next section warms ${warmOps.join(' ')})`);
-    check((await count('import')) <= 2 && (await count('scene')) <= 2, `import: its own import and scene, at most the next section's (${await count('import')} imports, ${await count('scene')} scenes in all)`);
+    check((await count('import')) <= 2 && (await count('scene')) <= 4, `import: its own import and scene, at most the next section's (${await count('import')} imports, ${await count('scene')} scenes in all)`);
     // edit: no add before b1, one at b1, the refused one at b2, none on the way back and forward again.
     await load('edit'); await until(async () => (await beatOf('edit')) === '0' && !(await busy('edit')), `${label}: edit b0`, 90000);
-    check((await count('add')) === 0, 'edit: no add before beat 1');
+    // The add is prefetched while beat 0 is on screen (ADR 0047 9.3, one beat ahead) so that the transition to beat 1 has both ends; its box is drawn at beat 1 only.
+    const boxesIn = id => evaluate(`${stage(id)}.querySelectorAll('svg.drawing:not([hidden]) g[data-node-id]').length`);
+    await until(async () => (await boxesIn('edit')) > 0, `${label}: edit b0 is drawn`, 30000);
+    const boxesAt0 = await boxesIn('edit');
     await goBeat('edit', 1);
-    check((await count('add')) === 1, `edit: one add at beat 1 (${await count('add')})`);
+    check((await count('add')) === 1, `edit: one add by beat 1 (${await count('add')})`);
+    check((await evaluate(`${stage('edit')}.querySelectorAll('svg.drawing:not([hidden]) g[data-node-id]').length`)) === boxesAt0 + 1, `edit: beat 1 draws one box more than beat 0 (${boxesAt0})`);
     const text1 = await evaluate(`${stage('edit')}.querySelector('.summary').textContent`);
     check(/\d+ of \d+ boxes that existed before the edit kept their position/.test(text1), `edit: the text counts the boxes that kept their place`);
     await goBeat('edit', 2);
@@ -170,11 +242,13 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     pass(`${label}: lens-expression: the session closed when the section was two screens away`);
     // partial: expanding once at b1, not at b0.
     await load('partial'); await until(async () => (await beatOf('partial')) === '0' && !(await busy('partial')), `${label}: partial b0`, 90000);
-    check((await count('expandScope')) === 0, 'partial: no expansion at beat 0');
+    await until(async () => (await boxesIn('partial')) > 0, `${label}: partial b0 is drawn`, 30000);
+    const membersAt0 = await boxesIn('partial');
     await goBeat('partial', 1);
     // An expansion is one request per round of demand (the page answers the engine's block requests): at least one, and none more on the way back and forward.
     const expansions = await count('expandScope');
-    check(expansions >= 1, `partial: the expansion at beat 1 (${expansions} requests, one per round of demand)`);
+    check(expansions >= 1, `partial: the expansion by beat 1 (${expansions} requests, one per round of demand)`);
+    check((await evaluate(`${stage('partial')}.querySelectorAll('svg.drawing:not([hidden]) g[data-node-id]').length`)) > membersAt0, 'partial: beat 1 draws more boxes than beat 0');
     await goBeat('partial', 0); await goBeat('partial', 1);
     check((await count('expandScope')) === expansions, 'partial: going back and forward sent no second expansion');
   } catch (error) {

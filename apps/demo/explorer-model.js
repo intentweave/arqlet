@@ -44,7 +44,7 @@ export function membershipsOf(graph, relation) {
  *  parent groups), `hulls` is a second dimension of lower priority (its groups held softly, drawn as outlines), `lanes` is a second dimension
  *  as swimlanes (at most two lane criteria). */
 export function groupedImport(graph, relation, as, edgeLabels, second) {
-  const labels = edgeLabels ? {edgeLabels} : {};
+  const labels = edgeLabels ? {edgeLabels, bundleLabels: true} : {};
   if (!second?.relation) {
     const dimension = membershipsOf(graph, relation);
     return groupedRequest({...graph, memberships: {dimensions: [dimension]}}, {options: {groupingPriority: [{by: dimension.id, as}, {by: 'parent'}], ...labels}});
