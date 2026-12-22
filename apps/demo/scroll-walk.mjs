@@ -58,6 +58,12 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
       const shapes = await evaluate(`${stage(id)}.querySelectorAll('svg.drawing:not([hidden]) rect, svg.drawing:not([hidden]) circle, svg.drawing:not([hidden]) path, svg.drawing:not([hidden]) polyline, svg.drawing:not([hidden]) line').length`);
       check(!/failed|refused by|could not/i.test(summary) && shapes >= 3, `${id}: ${shapes} shapes, "${summary.slice(0, 160)}..."`);
       check((await evaluate(`document.querySelector('#${id} .text').textContent.length > 0`)), `${id}: the text view is not empty`);
+      // The overview drawings (#1089): the discs come after the routes in the document (drawn over them), each route has a colour of its own
+      // (not the one grey) and is thicker than a hairline, and a route of the engine is a path with curves (no polyline).
+      const ov = await evaluate(`JSON.stringify((() => { const s = document.querySelector('#${id} svg.drawing:not([hidden])'), g = s?.querySelector('g.overview-edges'); if (!g) return null;
+        const kids = [...g.children], strokes = new Set(kids.map(k => k.getAttribute('stroke')));
+        return {routes: kids.length, curved: kids.filter(k => /Q/.test(k.getAttribute('d') ?? '')).length, colours: strokes.size, width: Number(g.getAttribute('stroke-width')), discsAfter: [...s.children].indexOf(s.querySelector('circle.disc')) > [...s.children].indexOf(g), thin: Number(s.querySelector('circle.disc')?.getAttribute('stroke-width')) }; })())`).then(JSON.parse);
+      if (ov) check(ov.discsAfter && ov.width > ov.thin && (ov.routes === 0 || ov.colours >= 2), `${id}: overview routes under the discs, coloured per source (${ov.colours} colours), thicker than the disc outline (${ov.width} > ${ov.thin}), ${ov.curved} of ${ov.routes} rounded`);
       // The first beat as the caption's middle shows it: the camera is a function of the position, so the same position gives the same camera.
       await goBeat(id, 0);
       await sleep(200);
@@ -156,6 +162,10 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
       } else {
         check(now.length === 1 && now[0][0] === 'transition' && /^0>1@0\.\d+$/.test(now[0][1]), `${id}: halfway between beats 0 and 1 the drawing is an intermediate scene (${now[0]?.[1]})`);
         const first = now[0];
+        // No edge is a diagonal while it moves (#1089): every segment of every route in the frame is horizontal or vertical.
+        const diagonals = await evaluate(`[...${stage(id)}.querySelectorAll('svg.drawing.transition polyline[data-route-id]')].filter(l => l.getAttribute('points').trim().split(/\\s+/).map(p => p.split(',').map(Number)).some((p, i, all) => i && Math.abs(p[0] - all[i - 1][0]) > 0.01 && Math.abs(p[1] - all[i - 1][1]) > 0.01)).length`);
+        const routesIn = await evaluate(`${stage(id)}.querySelectorAll('svg.drawing.transition polyline[data-route-id]').length`);
+        check(routesIn > 0 && diagonals === 0, `${id}: no route is a diagonal while it moves (${diagonals} of ${routesIn})`);
         await at(0.9); await sleep(300);
         const later = (await visible())[0];
         check(later[1] !== first[1] && later[3] !== first[3], `${id}: the frame and the camera change with the position (${first[1]} to ${later[1]})`);

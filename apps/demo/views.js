@@ -6,6 +6,7 @@ import {renderSvg} from './vendor/viewer/svg.js';
 import {hoverPath, markHoverPath} from './vendor/viewer/hover-path.js';
 import {overviewModel, nameOf, clusterColour} from './vendor/viewer/overview.js';
 import {scopeModel} from './tour.js';
+import {roundedPath} from './round.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 export const el = (tag, props = {}, ...children) => {
@@ -86,6 +87,21 @@ export function drawOverview(canvas, overview, {title, record, subgraph, step, r
   const collapsed = new Map((overview.cut?.collapsed ?? []).map((index, k) => [index, overview.cut.hidden[k]]));
   const colour = (i, alpha) => { const [r, g, b] = clusterColour(Math.max(0, model.tops.indexOf(model.cluster[i]))); return `rgba(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)},${alpha})`; };
   const order = [...overview.ids.keys()].sort((a, b) => model.depth[a] - model.depth[b]);
+  // The routes go first, so the discs are drawn over them (#1089): rounded at the corners, in the colour of the disc they start at, and thicker than a hairline.
+  let routed = 0;
+  const edges = svgEl('g', {class: 'overview-edges', 'stroke-width': R / 380, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round'});
+  for (let k = 0; k + 1 < overview.edges.length; k += 2) {
+    const a = overview.edges[k], b = overview.edges[k + 1];
+    if (a === b) continue;
+    const set = overview.routes?.edges, pair = k / 2;
+    const stroke = colour(a, 0.85);
+    if (set && set.starts[pair + 1] - set.starts[pair] >= 2) {
+      const points = set.points.slice(2 * set.starts[pair], 2 * set.starts[pair + 1]);
+      routed++;
+      edges.append(svgEl('path', {d: roundedPath(points, R / 25), stroke}));
+    } else edges.append(svgEl('line', {x1: overview.x[a], y1: overview.y[a], x2: overview.x[b], y2: overview.y[b], stroke}));
+  }
+  canvas.append(edges);
   for (const i of order) {
     const leaf = model.children[i].length === 0;
     const disc = svgEl('circle', {cx: overview.x[i], cy: overview.y[i], r: overview.r[i], fill: colour(i, leaf ? 0.8 : 0.16),
@@ -93,19 +109,6 @@ export function drawOverview(canvas, overview, {title, record, subgraph, step, r
     disc.append(svgEl('title', {}, `${nameOf(model, i)}${collapsed.has(i) ? ` (${collapsed.get(i)} more inside)` : ''}`));
     canvas.append(disc);
   }
-  let routed = 0;
-  const edges = svgEl('g', {class: 'overview-edges', 'stroke-width': R / 900, fill: 'none'});
-  for (let k = 0; k + 1 < overview.edges.length; k += 2) {
-    const a = overview.edges[k], b = overview.edges[k + 1];
-    if (a === b) continue;
-    const set = overview.routes?.edges, pair = k / 2;
-    if (set && set.starts[pair + 1] - set.starts[pair] >= 2) {
-      const points = set.points.slice(2 * set.starts[pair], 2 * set.starts[pair + 1]);
-      routed++;
-      edges.append(svgEl('polyline', {points: points.join(' ')}));
-    } else edges.append(svgEl('line', {x1: overview.x[a], y1: overview.y[a], x2: overview.x[b], y2: overview.y[b]}));
-  }
-  canvas.append(edges);
   const labelled = order.filter(i => model.depth[i] === 0 || collapsed.has(i)).slice(0, 40);
   for (const i of labelled) canvas.append(svgEl('text', {x: overview.x[i], y: overview.y[i], 'text-anchor': 'middle', 'font-size': R / 40, class: 'overview-label', 'pointer-events': 'none'},
     nameOf(model, i) + (collapsed.has(i) ? ` +${collapsed.get(i)}` : '')));

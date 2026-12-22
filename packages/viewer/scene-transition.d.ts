@@ -16,8 +16,8 @@ export type TransitionAlign = {anchor: string} | 'shared' | 'none';
 export interface TransitionOptions {
   /** Maps t to the progress (default linear; `smoothstep` is exported). Applied inside 0 < t < 1 only. */
   ease?: (t: number) => number;
-  /** `"straight"` (default): a segment between the borders of the moving boxes; `"interpolate"`: interpolated points where both routes have as many. */
-  routes?: 'straight' | 'interpolate';
+  /** `"straight"` (default): a segment between the borders of the moving boxes; `"interpolate"`: interpolated points where both routes have as many; `"orthogonal"`: interpolated points where both routes have as many points and every segment runs the same way (horizontal or vertical) in both, else a horizontal-vertical-horizontal (or vertical) route between the moving boxes: never a diagonal. */
+  routes?: 'straight' | 'interpolate' | 'orthogonal';
   /** Default `"shared"`. */
   align?: TransitionAlign;
 }

@@ -10,7 +10,10 @@
 //    at u; fade-in in place without one). Leaving: the mirror, folding into the nearest ancestor present in `to`.
 //    `opacity` (0..1, only below 1) follows the growth: u entering, 1 - u leaving. renderSvg does not read it yet.
 //  - routes, matched by route id: straight segment between the borders of the interpolated end boxes (`routes: "straight"`,
-//    the default) or the polyline of interpolated points when both have as many points (`routes: "interpolate"`). Source and
+//    the default), or the polyline of interpolated points when both have as many points (`routes: "interpolate"`), or only
+//    axis-parallel lines (`routes: "orthogonal"`): the interpolated polyline when both routes have as many points and every
+//    segment runs the same way (horizontal or vertical) in both, else one horizontal-vertical-horizontal (or vertical-horizontal-
+//    vertical) route between the moving boxes, so a route is never a diagonal while it moves. Source and
 //    target are kept, so the arrowhead stays on the logical target. A self-loop keeps its shape, mapped into the moving box.
 //    Aggregates (weight, members, kinds, backWeight) are routes like any: from's before u = .5, to's after; only on one side:
 //    `opacity` u or 1 - u. They are never split into members.
@@ -83,9 +86,28 @@ const border = (r, target) => {
   return {x: c.x + dx * k, y: c.y + dy * k};
 };
 
+// "h" or "v" for an axis-parallel segment, "." for a point, null for a diagonal.
+const direction = (p, q) => (p.x === q.x && p.y === q.y ? '.' : p.y === q.y ? 'h' : p.x === q.x ? 'v' : null);
+// True when both polylines have as many points and every segment runs the same way in both (no diagonal in either): their interpolation is orthogonal.
+const sameDirections = (a, b) => a.length === b.length && a.length >= 2 && a.every((p, i) => {
+  if (i === 0) return true;
+  const d = direction(a[i - 1], p);
+  return d !== null && d === direction(b[i - 1], b[i]);
+});
+// A route of two bends (or a straight axis-parallel line) between two boxes: along the longer distance between their centres, the middle part across.
+const orthogonal = (s, t) => {
+  const c = centre(s), d = centre(t), dx = d.x - c.x, dy = d.y - c.y;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    const x0 = c.x + Math.sign(dx) * s.width / 2, x1 = d.x - Math.sign(dx) * t.width / 2, m = (x0 + x1) / 2;
+    return [{x: x0, y: c.y}, {x: m, y: c.y}, {x: m, y: d.y}, {x: x1, y: d.y}];
+  }
+  const y0 = c.y + Math.sign(dy) * s.height / 2, y1 = d.y - Math.sign(dy) * t.height / 2, m = (y0 + y1) / 2;
+  return [{x: c.x, y: y0}, {x: c.x, y: m}, {x: d.x, y: m}, {x: d.x, y: y1}];
+};
+
 /**
  * Provisional. A transition from `from` to `to` (scenes). Options: `ease` (t -> u, default linear; `smoothstep` is exported),
- * `routes` ("straight" | "interpolate", default "straight"), `align` ({anchor: id} | "shared" | "none", default "shared").
+ * `routes` ("straight" | "interpolate" | "orthogonal", default "straight"), `align` ({anchor: id} | "shared" | "none", default "shared").
  */
 export function sceneTransition(from, to, options = {}) {
   const ease = options.ease ?? (t => t), routeMode = options.routes ?? 'straight';
@@ -129,7 +151,9 @@ export function sceneTransition(from, to, options = {}) {
       return route.points.map(p => ({x: s.x + (p.x - home.x) / home.width * s.width, y: s.y + (p.y - home.y) / home.height * s.height}));
     }
     if (routeMode === 'interpolate' && a && b && a.points.length === b.points.length) return a.points.map((p, i) => ({x: lerp(p.x, b.points[i].x, u), y: lerp(p.y, b.points[i].y, u)}));
+    if (routeMode === 'orthogonal' && a && b && sameDirections(a.points, b.points)) return a.points.map((p, i) => ({x: lerp(p.x, b.points[i].x, u), y: lerp(p.y, b.points[i].y, u)}));
     const t = boxAt(route.target, u);
+    if (routeMode === 'orthogonal') return orthogonal(s, t);
     return [border(s, centre(t)), border(t, centre(s))];
   };
 
