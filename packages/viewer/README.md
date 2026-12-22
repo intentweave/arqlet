@@ -10,6 +10,9 @@ Rendering helpers for Arqlet scenes. The engine computes all geometry; these mod
 - `navigation.js`: wheel zoom at the pointer and drag panning; options for a touchpad pinch (`wheel: 'modifier'`), Safari gestures, keys and presses that must not pan;
 - `scene.js`, `routes.js`: schema check, path data and route details;
 - `liquid.js` (provisional, #1097): the liquid style for an overview. `bridge(a, b, count)` is the closed shape that joins two discs (two arcs and two cubic curves, tangent to both circles, neck width on a capped square-root scale of the connection count; `null` when the discs are far apart, overlap or hold one another), and `liquidPlan(overview)` makes one entry per connected pair: a bridge for discs that are near each other with nothing in the way, and for every other connected pair a `faint` entry (the page draws a thin, faint line along the engine's `edgeRoutes: "detour"` route, or straight). There are no thick bands. It draws nothing: the page draws the paths.
+- `bundle.js` (provisional, #1109): hierarchical edge bundling for an overview. `bundleEdges(overview, {beta})` makes one smooth path per edge, from the source disc up the container hierarchy to the lowest common ancestor and down to the target, as a cubic B-spline through the discs' centres (so edges that share ancestors share a strand); `beta` in [0, 1] is the strength (0 is a straight line, default 0.85). `bundlePath`, `treePath`, `straighten`, `splineSegments` are the parts. It draws nothing: the page draws the paths. Strands start and end on the discs' boundaries (`trim`, default on), and a pair with edges both ways has one offset strand per direction (`bothWays`, `separation`).
+- `flow.js` (provisional, #1108): flowing edges, an animated direction without arrowheads. `flowAttributes({weight, speed, dash})` gives a line's class, dash pattern and animation duration (speed capped); `FLOW_CSS` holds the rules, which stop the motion under `prefers-reduced-motion`. `renderSvg(host, scene, {flow: true})` uses it for the routes (no arrowhead; with reduced motion static dashes and the arrowhead stay).
+- `bubble-hulls.js` (provisional, #1107): soft group hulls for organic drawings. `bubbleHulls({boxes, groups, guides?, options?})` returns one hull per group: a closed, smooth outline (and holes where a non-member is surrounded) around every member box, `path` as SVG path data for `fill-rule="evenodd"`, and the checks the tests run (`outside`: members not wholly inside, always empty; `nonMembers`: boxes of other groups whose centre is inside, avoided and minimised). Members far apart stay one connected hull: a neck, found by a cheapest-path search over the grid that goes round the boxes of others and follows the edges between members (`guides`, the routes), joins the pieces. The math is our own (a field over a grid thresholded with marching squares, the distance blurred and the outline corner-cut); no third-party code. It draws nothing: the page draws the paths in the sheet's group colours under the edges and boxes. Hulls of unrelated groups do not overlap (`hullOverlaps` counts), and `titlePlacements` puts each hull's title in free space at the top of its own hull.
 - `hover-path.js` (provisional): the path before and after a hovered node or line from the scene alone (`hoverPath`, pure), its drawing over a `renderSvg` drawing (`markHoverPath`), and the engine's full path laid over the scene (`foldedPath`);
 - `scene-view.js`: a scene for large views (provisional, ADR 0025): `await openSceneView(element, scene, options)` draws
   it on the GPU from afar (WebGPU, else WebGL 2: `scene-gpu.js`, `scene-gl.js`) and with `renderSvg` up close, switching
@@ -31,6 +34,7 @@ Rendering helpers for Arqlet scenes. The engine computes all geometry; these mod
   pass it as `style` to `renderSvg`, the scene view or `toReactFlow`; theme colours may come from CSS custom properties
   (`--arqlet-leaf-fill`, `themeFromCss`);
 - `style.js` themes (provisional, #1065, ADR 0047 section 9.8): the sheets `MONO_LIGHT` and `MONO_DARK` (greys only), `CANDIDATE_SHEETS.tide` and `.clay` (two colour proposals, to be chosen on the built page), the multicolour `.volt` (dark) and `.signal` (light) with `.voltBold` and `.signalBold` (#1071: a colour per container, an edge colour, stroke widths, optional glow, label weight; the page tokens `groups`, `edge`, `strokes`, `glow`, `labelWeight`), `themeSheet({surface, ink, accent, highlight, hair?, invalid?, gradient?, surfaceGradient?, groups?, edge?, strokes?, glow?, labelWeight?})` for a palette of your own, and `sheetFromCss(element, {mode, lineDrawing, dimOpacity})`, which reads `--arqlet-surface`, `--arqlet-ink`, `--arqlet-accent`, `--arqlet-highlight` (and the gradients, `hair`, `invalid`, every theme token) into a sheet. `contrastRatio(a, b)` is the WCAG measure the tests use (at least 4.5 for text on every built-in sheet). Looks that need a switch are options of the sheet or of `renderSvg` (SVG and `sceneToSvg` only; the GPU layers do not read them): `lineDrawing` (sheet: no fills, one-pixel hairlines that do not scale, filled arrowheads), `dimOpacity` (sheet: also dims `faded` nodes), `highlight: ids` (full strength for the ids and routes between two of them, the rest at `dimOpacity`, default 0.25; the sheet's highlight colour or gradient on the strokes), `labels: {minSize}` (texts below that drawn size, font size times `scale`, are left out; container titles at 0.6 of it), and the `opacity` of nodes and routes of `sceneTransition` frames. `sceneToSvg(scene, {style, background: true})` draws the sheet's surface. Without these, the drawing is byte-identical to before.
+- `findings.js` (provisional, #1008): `findingsOverlay(scene, findings, {base})` lays a list of findings `{kind, elements, text}` over a drawing as style and markers (see below);
 - `sketch.js` (provisional, #1000): the geometry of the `sketch` look (see below), pure and deterministic;
 - `measure.js`: label measurement (provisional, #772): `createMeasurer()` (canvas text metrics, else SVG `getBBox`, else a deterministic width table), `measureText`, and `measureLabels({edges, ports, nodes})`, which returns the `edgeLabels`, `portLabels` and `nodeText` options with measured sizes, so a host need not measure. `renderSvg` draws node text blocks (`kind: "node"`), multi-line labels, anchored edge labels with a leader line, and declared ports without an edge as hollow dots;
 - `overview.js`, `overview-gl.js`: the cluster overview of a whole graph (engine operation `overview`), drawn with WebGPU,
@@ -39,6 +43,48 @@ Rendering helpers for Arqlet scenes. The engine computes all geometry; these mod
 
 > **Status: prototype.** The API, the JSON protocol and the snapshot format are
 > provisional and may change in any release.
+
+## Rule dependencies and the findings overlay (provisional, #1008)
+
+`STYLE_PRESETS.ruleDependencies` draws a rule dependency graph: `rule` leaves (pills) in a `ruleSet` container, `businessObject`
+containers with `field` children, and the edge kinds `reads` (field to rule, thin and blue) and `writes` (rule to field,
+thick and orange). Edges go the way the data flows, so a rule cycle is a directed cycle in the drawing and the layout marks it
+with back edges. Name a graph's kinds so (a kind `attribute` is the entity-relationship row, which this preset does not
+style).
+
+A findings overlay is style only. The host names problems by the ids of their elements and the viewer knows no rule semantics:
+
+```js
+import {findingsOverlay} from '@arqlet/viewer/findings.js';
+const findings = [
+  {kind: 'conflict', elements: ['Ledger.balance', 'wr:R4:Ledger.balance', 'wr:R6:Ledger.balance'], text: 'R4 and R6 write Ledger.balance'},
+  {kind: 'unchecked', elements: ['Invoice.state'], text: 'Invoice.state is written and never read'},
+  {kind: 'cycle', elements: ['R2', 'R3', 'R5', 'wr:R2:Invoice.amount', 'rd:R3:Invoice.amount' /* , … */]},
+];
+const {scene: shown, style} = findingsOverlay(scene, findings, {base: STYLE_PRESETS.ruleDependencies});
+renderSvg(svg, shown, {style});   // or sceneBuffers(shown, {style}), the scene view, toReactFlow
+```
+
+- `conflict`: red, thick, and the finding's `text` as a label at the middle of every named route; `unchecked`: grey;
+  `cycle`: dashed amber. Where an element is in several findings, conflict wins over cycle over unchecked. Other kinds take
+  `options.looks[kind]` (a `NodeStyle` and `EdgeStyle` together) or mark nothing; `options.labelKinds` chooses the labelled kinds.
+- The scene's nodes and routes are the same objects: the layout is byte-identical, only `labels` gains the markers. SVG and the
+  GPU layers read the style alike. An id of an edge inside a bundle marks the bundle's route; ids that are not in the scene (hidden
+  or collapsed) come back in `unknown`. The markers are not placed against other labels.
+- Findings come from the host. The simple ones are Cypher queries over the graph (`arqlet-query GRAPH.json '…'`, or the
+  `query` operation); these three give, on `fixtures/rule-dependencies.graph.json`, the findings above:
+
+```cypher
+// several writers of one attribute (conflict candidates)
+MATCH (a:field)<-[w:writes]-(:rule) WITH a, count(w) AS n WHERE n > 1 RETURN a.id AS attribute ORDER BY attribute
+// attributes written and never read (unchecked)
+MATCH (a:field) WHERE EXISTS { (a)<-[:writes]-() } AND NOT EXISTS { (a)-[:reads]->() } RETURN a.id AS attribute ORDER BY attribute
+// rules on a cycle of the trigger relation (a rule changes an attribute that the next one reads)
+MATCH (r:rule)-[:writes|reads*2..20]->(r) RETURN DISTINCT r.id AS rule ORDER BY rule
+```
+
+Not built: binding a style rule to a query's result set directly (a host maps rows to `elements` itself), and the analysis
+(trigger relation, overlapping conditions), which belongs in the helper crate of #1006.
 
 ## The sketch preset (provisional)
 

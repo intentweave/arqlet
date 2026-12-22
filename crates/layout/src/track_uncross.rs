@@ -337,10 +337,16 @@ pub(crate) fn with_points(snapshot: &Snapshot, drawing: &Drawing) -> Snapshot {
 fn improve(drawing: &Drawing, a: usize, b: usize) -> Option<(Vec<Point>, Vec<Point>)> {
     let (ea, eb) = (&drawing.edges[a], &drawing.edges[b]);
     let (oa, ob) = (orientations(&ea.points)?, orientations(&eb.points)?);
+    // A segment next to one of its own axis (a route not yet simplified) is not exchanged: moving it would slant the neighbour.
+    let lone = |o: &[bool], i: usize| o[i - 1] != o[i] && o[i + 1] != o[i];
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     for (i, &hi) in oa.iter().enumerate().take(oa.len() - 1).skip(1) {
         for (j, &hj) in ob.iter().enumerate().take(ob.len() - 1).skip(1) {
-            if hi == hj && (across(&ea.points, i, hi) - across(&eb.points, j, hj)).abs() > EPS {
+            if hi == hj
+                && lone(&oa, i)
+                && lone(&ob, j)
+                && (across(&ea.points, i, hi) - across(&eb.points, j, hj)).abs() > EPS
+            {
                 pairs.push((i, j));
             }
         }

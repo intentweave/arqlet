@@ -21,7 +21,9 @@
             "orderPortsByApproach": true,
             "spreadPorts": true,
             "separateTracks": true,
-            "uncrossTracks": true
+            "uncrossTracks": true,
+            "keepPortsOffCorners": true,
+            "sideNodesByPeers": true
           }
         },
         {
@@ -108,7 +110,7 @@
       "title": "One graph, three drawings",
       "dataset": "arqlet-object",
       "provisional": true,
-      "caption": "The same graph, drawn three ways: layered (ranks, as before), organic (a force placement) and octilinear (groups placed on a metro-style lattice). Each is a separate layout of the same data.",
+      "caption": "The same graph, drawn three ways: layered (ranks, as before), organic (a force placement) and octilinear (groups on a compact metro-style lattice, links at 45 degrees). Each is a separate layout of the same data.",
       "limits": "The engine does not keep places between strategies: each drawing is its own layout, and the page glides the boxes from one to the next. Organic and octilinear are provisional.",
       "doc": "docs/configuration.md",
       "requests": [
@@ -117,7 +119,16 @@
           "graph": {
             "$ref": "graph"
           },
-          "limit": 100
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true,
+            "keepPortsOffCorners": true,
+            "sideNodesByPeers": true
+          }
         },
         {
           "op": "scene",
@@ -131,6 +142,7 @@
             "$ref": "graph",
             "with": {
               "defaultDirection": "auto",
+              "defaultRouting": "curve",
               "defaultStrategy": "organic"
             },
             "omit": [
@@ -157,7 +169,11 @@
               "containerDirections"
             ]
           },
-          "limit": 100
+          "limit": 100,
+          "options": {
+            "octilinearCompact": true,
+            "octilinearLinks": true
+          }
         },
         {
           "op": "scene",
@@ -167,7 +183,14 @@
         }
       ],
       "view": {
-        "type": "scene"
+        "type": "scene",
+        "hulls": [
+          3
+        ],
+        "notes": {
+          "1": "Layered: every group is a frame around its members, and the edges run at right angles between ranks.",
+          "5": "Octilinear: every group is a frame, placed on a lattice of horizontal, vertical and 45-degree directions; the edges are still routed at right angles."
+        }
       },
       "checks": [
         {
@@ -218,7 +241,7 @@
           }
         },
         {
-          "caption": "Organic: the same graph placed by forces. Related boxes sit near each other; the groups stay boxes.",
+          "caption": "Organic: the same graph placed by forces, with curved edges. Related boxes sit near each other; each group is a soft hull joined by narrow necks along its edges, not a box.",
           "show": {
             "scene": 3
           },
@@ -235,7 +258,7 @@
           }
         },
         {
-          "caption": "Octilinear: the groups are placed on a lattice of horizontal, vertical and 45-degree directions, as stations on a metro map. On a nested graph like this one the links are still routed at right angles, and the groups sit far apart; both are open work.",
+          "caption": "Octilinear: the groups sit on a compact lattice, and the links run horizontally, vertically and at 45 degrees, as lines on a metro map (options octilinearCompact and octilinearLinks, provisional). On this object they halve the bends; on dense graphs they still add crossings, which is open work.",
           "show": {
             "scene": 5
           },
@@ -268,6 +291,359 @@
       "fragment": "strategies"
     },
     {
+      "id": "grouping",
+      "title": "Group a graph",
+      "dataset": "arqlet-object-flat",
+      "provisional": true,
+      "caption": "The same layered drawing of one graph, grouped two ways: by the groups its domain gives (the option groups), and by communities that the engine finds from the links (the option communities). Both are provisional.",
+      "limits": "The graph is the shared object without its groups: no containers. A view's groups are containers of kind group or community that exist only in the view; the data is unchanged. The engine does not keep places between the three drawings: each is its own layout, and the page glides the boxes from one to the next. Both options are provisional.",
+      "doc": "docs/configuration.md",
+      "requests": [
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true,
+            "keepPortsOffCorners": true
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        },
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true,
+            "keepPortsOffCorners": true,
+            "groups": {
+              "gateway": [
+                "Edge"
+              ],
+              "auth": [
+                "Edge"
+              ],
+              "limits": [
+                "Edge"
+              ],
+              "sessions": [
+                "Edge"
+              ],
+              "cache": [
+                "Edge"
+              ],
+              "order-svc": [
+                "Orders"
+              ],
+              "stock": [
+                "Orders"
+              ],
+              "cart": [
+                "Orders",
+                "Checkout"
+              ],
+              "pricing": [
+                "Orders",
+                "Checkout"
+              ],
+              "promo": [
+                "Orders",
+                "Checkout"
+              ],
+              "submit": [
+                "Orders",
+                "Checkout"
+              ],
+              "pick": [
+                "Orders",
+                "Fulfilment"
+              ],
+              "pack": [
+                "Orders",
+                "Fulfilment"
+              ],
+              "ship": [
+                "Orders",
+                "Fulfilment"
+              ],
+              "returns": [
+                "Orders",
+                "Fulfilment"
+              ],
+              "labels": [
+                "Orders",
+                "Fulfilment"
+              ],
+              "catalog-svc": [
+                "Catalog"
+              ],
+              "search": [
+                "Catalog"
+              ],
+              "index": [
+                "Catalog"
+              ],
+              "media": [
+                "Catalog"
+              ],
+              "prices": [
+                "Catalog"
+              ],
+              "reviews": [
+                "Catalog"
+              ],
+              "accounts": [
+                "Customers"
+              ],
+              "profiles": [
+                "Customers"
+              ],
+              "consent": [
+                "Customers"
+              ],
+              "notify": [
+                "Customers"
+              ],
+              "charge": [
+                "Billing",
+                "Payments"
+              ],
+              "refund": [
+                "Billing",
+                "Payments"
+              ],
+              "fraud": [
+                "Billing",
+                "Payments"
+              ],
+              "ledger": [
+                "Billing",
+                "Payments"
+              ],
+              "invoice": [
+                "Billing"
+              ],
+              "tax": [
+                "Billing"
+              ],
+              "bus": [
+                "Platform"
+              ],
+              "jobs": [
+                "Platform"
+              ],
+              "scheduler": [
+                "Platform"
+              ],
+              "audit": [
+                "Platform"
+              ],
+              "metrics": [
+                "Platform"
+              ],
+              "config": [
+                "Platform"
+              ],
+              "logs": [
+                "Platform"
+              ],
+              "flags": [
+                "Platform"
+              ]
+            }
+          }
+        },
+        {
+          "op": "toggle",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          },
+          "expectedRevision": {
+            "$ref": "2.snapshot.revision"
+          },
+          "expectedLayoutVersion": {
+            "$ref": "2.snapshot.layoutVersion"
+          },
+          "containers": "all",
+          "to": "expanded"
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "3.snapshot"
+          }
+        },
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph"
+          },
+          "limit": 100,
+          "options": {
+            "alignPorts": true,
+            "orderPortsByApproach": true,
+            "spreadPorts": true,
+            "separateTracks": true,
+            "uncrossTracks": true,
+            "keepPortsOffCorners": true,
+            "communities": 6,
+            "communityResolution": 0.5
+          }
+        },
+        {
+          "op": "toggle",
+          "snapshot": {
+            "$ref": "5.snapshot"
+          },
+          "expectedRevision": {
+            "$ref": "5.snapshot.revision"
+          },
+          "expectedLayoutVersion": {
+            "$ref": "5.snapshot.layoutVersion"
+          },
+          "containers": "all",
+          "to": "expanded"
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "6.snapshot"
+          }
+        }
+      ],
+      "view": {
+        "type": "scene",
+        "grouped": true
+      },
+      "checks": [
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "2.ok",
+          "equals": true
+        },
+        {
+          "at": "3.ok",
+          "equals": true
+        },
+        {
+          "at": "5.ok",
+          "equals": true
+        },
+        {
+          "at": "6.ok",
+          "equals": true
+        },
+        {
+          "at": "1.scene.nodes.length",
+          "equals": 40
+        },
+        {
+          "at": "4.scene.nodes.length",
+          "min": 49
+        },
+        {
+          "at": "4.scene.routes.length",
+          "equals": 74
+        },
+        {
+          "at": "7.scene.nodes.length",
+          "min": 44
+        }
+      ],
+      "beats": [
+        {
+          "caption": "The graph without groups, laid out in ranks from left to right. Nothing says which nodes belong together.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "prefetch": [
+            2,
+            3,
+            4
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "Grouped by the domain: the option groups maps each node to a path of names (Orders, then Checkout inside it). The engine draws nine boxes of kind group, nested as the paths say, each laid out as its own layered area. Same nodes, same edges.",
+          "show": {
+            "scene": 4
+          },
+          "needs": [
+            2,
+            3,
+            4
+          ],
+          "prefetch": [
+            5,
+            6,
+            7
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "Grouped by communities: nobody names them. The engine divides the nodes by their links (option communities, resolution 0.5, both provisional), and names each community after its best connected member. Edges between two communities are drawn as one weighted route per pair.",
+          "show": {
+            "scene": 7
+          },
+          "needs": [
+            5,
+            6,
+            7
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "Back to the domain's groups. The data did not change, only how the view groups it.",
+          "show": {
+            "scene": 4
+          },
+          "needs": [
+            2,
+            3,
+            4
+          ],
+          "camera": {
+            "all": true
+          }
+        }
+      ],
+      "warm": [
+        0,
+        1
+      ],
+      "fragment": "grouping"
+    },
+    {
       "id": "edit",
       "title": "Edit with a stable layout",
       "dataset": "arqlet-object",
@@ -287,7 +663,9 @@
             "orderPortsByApproach": true,
             "spreadPorts": true,
             "separateTracks": true,
-            "uncrossTracks": true
+            "uncrossTracks": true,
+            "keepPortsOffCorners": true,
+            "sideNodesByPeers": true
           }
         },
         {
@@ -431,7 +809,9 @@
             "orderPortsByApproach": true,
             "spreadPorts": true,
             "separateTracks": true,
-            "uncrossTracks": true
+            "uncrossTracks": true,
+            "keepPortsOffCorners": true,
+            "sideNodesByPeers": true
           }
         },
         {
@@ -510,8 +890,8 @@
       "title": "Collapse and open",
       "dataset": "arqlet-object",
       "provisional": false,
-      "caption": "The groups fold into boxes, and one of them is opened again to show what is inside. Only what a container hides is laid out again.",
-      "limits": "A collapsed group shows its edges to the others, drawn between the boxes; opening it lays out that part again. The last beat hands over to a larger graph.",
+      "caption": "The groups fold into boxes, and one of them is opened again to show what is inside. Only what a container hides is laid out again. At the end three read operations (provisional) show one hidden node, a look into a folded group, and a hidden node brought into view.",
+      "limits": "A collapsed group shows its edges to the others, drawn between the boxes; opening it lays out that part again. Details and peek only read: they change neither the graph nor the view. The dataset of this section has no properties on its nodes, so the details list none.",
       "doc": "docs/adr/0037-local-toggle-default.md",
       "requests": [
         {
@@ -525,7 +905,9 @@
             "orderPortsByApproach": true,
             "spreadPorts": true,
             "separateTracks": true,
-            "uncrossTracks": true
+            "uncrossTracks": true,
+            "keepPortsOffCorners": true,
+            "sideNodesByPeers": true
           }
         },
         {
@@ -572,6 +954,42 @@
           "snapshot": {
             "$ref": "4.snapshot"
           }
+        },
+        {
+          "op": "details",
+          "snapshot": {
+            "$ref": "4.snapshot"
+          },
+          "nodeId": "pricing"
+        },
+        {
+          "op": "peek",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          },
+          "nodeId": "catalog"
+        },
+        {
+          "op": "reveal",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          },
+          "expectedRevision": {
+            "$ref": "2.snapshot.revision"
+          },
+          "expectedLayoutVersion": {
+            "$ref": "2.snapshot.layoutVersion"
+          },
+          "nodeIds": [
+            "ledger"
+          ],
+          "partial": true
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "8.snapshot"
+          }
         }
       ],
       "view": {
@@ -597,6 +1015,46 @@
         {
           "at": "5.scene.nodes.length",
           "min": 7
+        },
+        {
+          "at": "6.ok",
+          "equals": true
+        },
+        {
+          "at": "6.node.shownAs",
+          "equals": "checkout"
+        },
+        {
+          "at": "6.node.incoming",
+          "equals": 1
+        },
+        {
+          "at": "6.node.outgoing",
+          "equals": 3
+        },
+        {
+          "at": "7.ok",
+          "equals": true
+        },
+        {
+          "at": "7.children",
+          "equals": 6
+        },
+        {
+          "at": "7.omitted",
+          "equals": 0
+        },
+        {
+          "at": "7.scene.nodes.length",
+          "equals": 6
+        },
+        {
+          "at": "8.ok",
+          "equals": true
+        },
+        {
+          "at": "9.scene.nodes.length",
+          "equals": 10
         }
       ],
       "beats": [
@@ -638,7 +1096,7 @@
           ]
         },
         {
-          "caption": "Everything folded. The next graph is larger than this one: the page cuts to it here, and does not pretend that its boxes are these.",
+          "caption": "Everything folded: six boxes, and the edges between them.",
           "show": {
             "scene": 3
           },
@@ -648,7 +1106,61 @@
           ],
           "camera": {
             "all": true
-          }
+          },
+          "prefetch": [
+            6,
+            7,
+            8,
+            9
+          ]
+        },
+        {
+          "caption": "Details of one node (the engine's `details` answer, provisional, read only). Pricing is a module inside Checkout inside Orders. The drawing shows the section as in the beat before, with Orders open and Checkout still folded: the answer says that Pricing is shown as the box Checkout (highlighted), that it has one incoming and three outgoing edges, and that the groups above it are Orders and Checkout. This graph has no properties on its nodes, so the answer lists none.",
+          "show": {
+            "scene": 5,
+            "mark": 6
+          },
+          "needs": [
+            2,
+            4,
+            5,
+            6
+          ],
+          "camera": {
+            "nodes": [
+              "checkout"
+            ]
+          },
+          "noGlide": true
+        },
+        {
+          "caption": "Peek (the `peek` operation, provisional, read only): a look into the folded group Catalog without opening it. The engine lays out what Catalog holds on its own, six boxes in a small scene of their own, and counts per box the edges that cross the group's border. Nothing is opened: the answer has no new snapshot, and the drawing before it is unchanged.",
+          "show": {
+            "scene": 7
+          },
+          "needs": [
+            2,
+            7
+          ],
+          "camera": {
+            "all": true
+          },
+          "noGlide": true
+        },
+        {
+          "caption": "Reveal (the `reveal` operation, provisional): Ledger is hidden inside Payments inside Billing, and everything is folded. Reveal opens the groups on the way to it and no more (`partial`): Billing and Payments are open and Ledger is drawn; what else they hold is gathered into one box each, and the other groups stay folded.",
+          "show": {
+            "scene": 9
+          },
+          "needs": [
+            2,
+            8,
+            9
+          ],
+          "camera": {
+            "all": true
+          },
+          "noGlide": true
         }
       ],
       "warm": [
@@ -1077,6 +1589,138 @@
         0
       ],
       "fragment": "partial"
+    },
+    {
+      "id": "galaxy",
+      "title": "The galaxy view",
+      "dataset": "code-index-3000",
+      "provisional": true,
+      "caption": "The overview of a generated code index drawn as a galaxy: glows for containers and communities, stars for nodes, faint threads for edges, in WebGL. As you scroll, the camera orbits the drawing and travels through it; scrolling back plays the tour in reverse.",
+      "limits": "A bounded cut of the graph: the request's node budget is 400 nodes, the rest is counted, not drawn. The galaxy style, its cosmic motion and the orbit (a pseudo-3D turn of the flat layout, depth from the clusters) are provisional (ADR 0025). The camera is the page's: a function of the scroll position. With reduced motion there is no orbit and no motion, and the camera jumps between the beats. Without WebGL the page draws a static SVG overview instead.",
+      "doc": "docs/adr/0025-scene-renderer-webgl-far-svg-near.md",
+      "requests": [
+        {
+          "op": "overview",
+          "graph": {
+            "$ref": "graph"
+          },
+          "options": {
+            "containment": {
+              "split": 20
+            },
+            "edgeRoutes": "detour"
+          },
+          "nodeBudget": 400
+        }
+      ],
+      "view": {
+        "type": "galaxy"
+      },
+      "checks": [
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "0.overview.stats.nodes",
+          "equals": 400
+        },
+        {
+          "at": "0.overview.stats.communities",
+          "min": 1
+        }
+      ],
+      "beats": [
+        {
+          "caption": "The whole overview seen from the front: containers as large glows, communities and nodes inside them as stars, edges as faint threads.",
+          "show": {
+            "overview": 0
+          },
+          "needs": [
+            0
+          ],
+          "camera": {
+            "galaxy": {
+              "at": "centre",
+              "zoom": 1,
+              "yaw": 0,
+              "pitch": 0
+            }
+          }
+        },
+        {
+          "caption": "The orbit: the camera turns around the centre. The drawing is flat; the turn gives every cluster a depth taken from its place, so clusters pass each other (pseudo-3D, provisional).",
+          "show": {
+            "overview": 0
+          },
+          "needs": [
+            0
+          ],
+          "camera": {
+            "galaxy": {
+              "at": "centre",
+              "zoom": 1.05,
+              "yaw": 0.8,
+              "pitch": 0.3
+            }
+          }
+        },
+        {
+          "caption": "Moving in: the camera travels to the container d10, a child of the largest one, and looks at it from the other side.",
+          "show": {
+            "overview": 0
+          },
+          "needs": [
+            0
+          ],
+          "camera": {
+            "galaxy": {
+              "at": "d10",
+              "zoom": 2.6,
+              "yaw": -0.5,
+              "pitch": 0.2
+            }
+          }
+        },
+        {
+          "caption": "Moving across: on to the second large container d1 on the far side of the drawing, turning the other way.",
+          "show": {
+            "overview": 0
+          },
+          "needs": [
+            0
+          ],
+          "camera": {
+            "galaxy": {
+              "at": "d1",
+              "zoom": 2.2,
+              "yaw": 0.4,
+              "pitch": -0.3
+            }
+          }
+        },
+        {
+          "caption": "Back out: the whole galaxy again, slightly turned. Scroll up to run the tour backwards.",
+          "show": {
+            "overview": 0
+          },
+          "needs": [
+            0
+          ],
+          "camera": {
+            "galaxy": {
+              "at": "centre",
+              "zoom": 0.9,
+              "yaw": 0.35,
+              "pitch": 0.25
+            }
+          }
+        }
+      ],
+      "warm": [
+        0
+      ],
+      "fragment": "galaxy"
     }
   ]
 }

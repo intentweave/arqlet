@@ -47,7 +47,14 @@ configId?: string | null, appearance: AppearanceConfig, edgeLabels: { [key in st
  * is kept). The first of them (the leader of a merged route, else the earlier edge) gives text and size; the label's
  * `PlacedLabel::edges` names every member. Off by default (omitted), so every drawing is unchanged.
  */
-bundleLabels: boolean, portLabels: { [key in string]: LabelSpec },
+bundleLabels: boolean,
+/**
+ * Provisional (#1003, call graphs): a route that runs against the flow of the area both ends lie in (the target's box
+ * before the source's along the flow axis, which is what a back edge of a cycle or a recursion looks like), and a
+ * self-loop, carries `back: true` in the scene, so a renderer can mark it (a call graph draws recursion dashed). It only
+ * reads the finished drawing: no box and no route moves. Off by default (omitted), so every drawing is unchanged.
+ */
+markBackEdges?: boolean, portLabels: { [key in string]: LabelSpec },
 /**
  * Ordering strategies to evaluate, by mode number 1..=4 (see layout::CANDIDATES).
  */
@@ -156,7 +163,8 @@ borderOrderByPeers?: boolean,
  * Provisional (#1022): after the routes of single pass are built, two routes that share an end node and cross are tried
  * with the track coordinates of up to three pairs of their parallel segments exchanged; the exchange is kept when the
  * pair's routes and their partners have fewer crossings and no more line-node hits, shared lines, near-node segments,
- * near-parallel runs or bends. Omitted when off, so the default output does not change.
+ * near-parallel runs or bends. On by default since 0.21 (a snapshot without the field means on); written as `false`
+ * when turned off.
  */
 uncrossTracks?: boolean,
 /**

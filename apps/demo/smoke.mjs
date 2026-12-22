@@ -79,6 +79,42 @@ for (const step of tour.steps) {
     assert.notEqual(sig(organic), sig(layered)); assert.notEqual(sig(octilinear), sig(layered)); assert.notEqual(sig(octilinear), sig(organic));
     // The requests differ only in the strategy: the graph of the second is the dataset with a free direction and the strategy set.
     assert.equal(step.requests[2].graph.with.defaultStrategy, 'organic'); assert.equal(step.requests[4].graph.with.defaultStrategy, 'octilinear');
+    // The organic drawing has curved edges (#1110) and soft group hulls (#1107): the edges are valid and none is orthogonal, and every leaf of a group lies inside its hull.
+    assert.equal(step.requests[2].graph.with.defaultRouting, 'curve');
+    assert.ok(organic.scene.routes.every(r => !r.invalid), 'the curved routes are valid');
+    assert.ok(organic.scene.routes.some(r => r.points.some((p, i, all) => i && Math.abs(p.x - all[i - 1].x) > 0.5 && Math.abs(p.y - all[i - 1].y) > 0.5)), 'the organic routes are curves');
+    const {bubbleHulls} = await import(pathToFileURL(join(dist, 'vendor', 'viewer', 'bubble-hulls.js')));
+    const nodes = new Map(organic.scene.nodes.map(n => [n.id, n]));
+    const leaves = id => organic.scene.nodes.filter(n => n.parentId === id).flatMap(n => (n.container ? leaves(n.id) : [n.id]));
+    const containers = organic.scene.nodes.filter(n => n.container);
+    const hulls = bubbleHulls({boxes: organic.scene.nodes.filter(n => !n.container).map(n => ({id: n.id, ...n.bounds})),
+      groups: containers.map(c => ({id: c.id, members: leaves(c.id)})), guides: organic.scene.routes.map(r => ({source: r.source, target: r.target, points: r.points}))});
+    assert.equal(hulls.length, containers.length); assert.ok(nodes.size > 0);
+    for (const h of hulls) assert.deepEqual(h.outside, [], `${h.id}: every member inside its hull`);
+    assert.ok(hulls.reduce((a, h) => a + h.nonMembers.length, 0) <= 3, 'boxes of other groups inside a hull are few');
+  }
+  if (step.id === 'grouping') {
+    // One graph, three views: the same 40 nodes and the same edge ids in each; the groups option gives nine group boxes named by the domain, the communities
+    // are found by the engine (kind community) and carry weighted routes between them; the nodes are the same, the boxes are not.
+    const [, flat, , , groupedBy, , , communities] = first;
+    const leafIds = a => a.scene.nodes.filter(n => !a.scene.nodes.some(m => m.parentId === n.id) && !n.collapsed).map(n => n.id).sort().join();
+    assert.equal(leafIds(groupedBy), leafIds(flat), 'the groups view draws the nodes of the flat view'); assert.equal(leafIds(communities), leafIds(flat), 'the communities view draws the nodes of the flat view');
+    const kinds = a => [...new Set(a.scene.nodes.filter(n => a.scene.nodes.some(m => m.parentId === n.id)).map(n => n.kind))];
+    assert.deepEqual(kinds(groupedBy), ['group']); assert.deepEqual(kinds(communities), ['community']);
+    assert.equal(groupedBy.scene.nodes.filter(n => n.kind === 'group').length, 9, 'nine groups');
+    assert.ok(communities.scene.routes.some(r => r.weight > 1), 'the communities view lifts the edges between communities into weighted routes');
+    assert.ok(Object.keys(step.requests[2].options.groups).length === graph.nodes.length, 'every node has a path in the groups option');
+  }
+  // The section's drawings of the layered views (ports, side nodes, groups): no line crosses a box that is not one of its ends (0 line-node hits, the engine's metrics).
+  if (['import', 'edit', 'query', 'drill-down', 'grouping'].includes(step.id)) {
+    for (const [k, a] of first.entries()) {
+      if (!a.scene || step.requests[k].op !== 'scene') continue;
+      const drawing = {nodes: a.scene.nodes.map(n => ({id: n.id, parentId: n.parentId ?? null, container: n.container, ...n.bounds})),
+        edges: a.scene.routes.map(r => ({id: r.id, source: r.source, target: r.target, points: r.points}))};
+      const m = await run({op: 'metrics', drawing});
+      assert.equal(m.ok, true, `${step.id} answer ${k}: metrics: ${m.error}`);
+      assert.equal(m.metrics.lineNodeHits, 0, `${step.id} answer ${k}: ${m.metrics.lineNodeHits} line-node hits`);
+    }
   }
   if (step.id === 'drill-down') {
     // Folded, every group is one box (six); opened, Orders shows its own children and the others stay folded; nothing is lost on the way.
@@ -136,7 +172,7 @@ for (const step of tour.steps) {
     }
   }
   // The beats (ADR 0047, 9.1): every index and every named node exists in the answers, and each beat's drawing is one of the step's answers.
-  assert.ok(step.beats.length >= 2 && step.beats.length <= 4, `${step.id}: two to four beats`);
+  assert.ok(step.beats.length >= 2 && step.beats.length <= 6, `${step.id}: two to six beats`);
   for (const [k, beat] of step.beats.entries()) {
     const at = `${step.id} beat ${k}`;
     for (const i of [...beat.needs, ...(beat.prefetch ?? []), ...(beat.switch?.needs ?? [])]) assert.ok(i >= 0 && i < step.requests.length, `${at}: request ${i} does not exist`);
@@ -146,6 +182,7 @@ for (const step of tour.steps) {
       const drawn = show.scene ?? show.overview ?? show.scope;
       assert.ok(drawn >= 0 && drawn < first.length, `${at}: draws answer ${drawn}, which does not exist`);
       const ids = drawnIds(first[drawn]);
+      if (beat.camera.galaxy?.at && beat.camera.galaxy.at !== 'centre') assert.ok(ids.has(beat.camera.galaxy.at), `${at}: the camera names ${beat.camera.galaxy.at}, which answer ${drawn} does not draw`);
       for (const id of beat.camera.nodes ?? []) assert.ok(ids.has(id), `${at}: the camera names ${id}, which answer ${drawn} does not draw`);
       if (beat.camera.edge) {
         const route = first[drawn].scene.routes.find(r => r.source === beat.camera.edge[0] && r.target === beat.camera.edge[1]);

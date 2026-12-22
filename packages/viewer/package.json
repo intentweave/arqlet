@@ -59,6 +59,18 @@
       "types": "./liquid.d.ts",
       "default": "./liquid.js"
     },
+    "./bundle.js": {
+      "types": "./bundle.d.ts",
+      "default": "./bundle.js"
+    },
+    "./flow.js": {
+      "types": "./flow.d.ts",
+      "default": "./flow.js"
+    },
+    "./bubble-hulls.js": {
+      "types": "./bubble-hulls.d.ts",
+      "default": "./bubble-hulls.js"
+    },
     "./hover-path.js": {
       "types": "./hover-path.d.ts",
       "default": "./hover-path.js"
@@ -111,6 +123,10 @@
       "types": "./zoom-handover.d.ts",
       "default": "./zoom-handover.js"
     },
+    "./findings.js": {
+      "types": "./findings.d.ts",
+      "default": "./findings.js"
+    },
     "./scene-transition.js": {
       "types": "./scene-transition.d.ts",
       "default": "./scene-transition.js"
@@ -135,6 +151,12 @@
     "hover-path.d.ts",
     "liquid.js",
     "liquid.d.ts",
+    "bundle.js",
+    "bundle.d.ts",
+    "flow.js",
+    "flow.d.ts",
+    "bubble-hulls.js",
+    "bubble-hulls.d.ts",
     "overview.js",
     "overview.d.ts",
     "overview-gl.js",
@@ -155,6 +177,8 @@
     "zoom-handover.d.ts",
     "scene-transition.js",
     "scene-transition.d.ts",
+    "findings.js",
+    "findings.d.ts",
     "style.js",
     "style.d.ts",
     "sketch.js",
