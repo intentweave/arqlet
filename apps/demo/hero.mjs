@@ -30,13 +30,17 @@ const scoped = (text, name) => {
   return ids.reduce((s, id) => s.replaceAll(` id="${id}"`, ` id="${id}-${name}"`).replaceAll(`url(#${id})`, `url(#${id}-${name})`).replaceAll(` aria-labelledby="${id}"`, ` aria-labelledby="${id}-${name}"`), text);
 };
 
+// The port and track options of #1072 and uncrossTracks: on this object they spread bunched ports and parallel runs apart without
+// adding crossings or bends (#1099). Not defaults; the import sections use the same options, so the drawing does not change between them.
+const HERO_OPTIONS = {alignPorts: true, orderPortsByApproach: true, spreadPorts: true, separateTracks: true, uncrossTracks: true};
+
 /**
  * The SVG markup of the hero image in each of `sheets` (`{name: sheet}`), from the graph and the engine function `run` (as `loadEngine`
  * returns it). One import and one scene: the drawings differ in colour only. Returns `{markup, nodes, routes}`.
  */
 export async function heroSvg({root, graph, run, label, sheets}) {
   const {renderSvg} = await import(pathToFileURL(join(root, 'packages', 'viewer', 'svg.js')));
-  const imported = await run({op: 'import', graph, limit: 100});
+  const imported = await run({op: 'import', graph, limit: 100, options: HERO_OPTIONS});
   if (!imported.ok) throw Error(`hero: import failed: ${imported.error}`);
   const {scene} = await run({op: 'scene', snapshot: imported.snapshot});
   const drawings = Object.entries(sheets).map(([name, style]) => {
