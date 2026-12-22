@@ -3765,6 +3765,13 @@ pub struct LayoutOptions {
     /// 12 units or their length. Runs after `alignPorts`. Omitted when off, so the default output does not change.
     #[serde(default, skip_serializing_if = "is_false")]
     pub separate_tracks: bool,
+    /// Provisional (#1094): after the routes of single pass are built (and the port and track passes above have run), ports
+    /// closer than 22 units (the corner radius 12 plus a port gap of 10) to a corner of their node side move away from it, on a
+    /// side that has room for all its ports away from the corners; each with the first segment of its route (a straight route
+    /// between two such ports moves with both ends and stays straight), when that adds no crossing point, line-node hit, shared
+    /// line, near-node segment, near-parallel run or bend. Omitted when off, so the default output does not change.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_ports_off_corners: bool,
     /// Experimental: the weakly connected components of a container's children (a lone child is one) keep their own
     /// arrangement and are packed as boxes in rows towards an aspect ratio (`aspect`, width over height, default 1),
     /// largest first, instead of all sharing the ranks of one long drawing. Orders the components in blocks as
@@ -4801,6 +4808,7 @@ impl Default for LayoutOptions {
             order_ports_by_approach: false,
             spread_ports: false,
             separate_tracks: false,
+            keep_ports_off_corners: false,
             pack_components: None,
             lens_scene: None,
             shared_border_ranks: true,

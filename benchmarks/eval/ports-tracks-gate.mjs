@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Quality gate of the port and track options (issue #1072, provisional): the 15 fingerprint views, import and refine, scored with the
 // shared metrics (crates/scene/src/metrics.rs through `metrics`): crossings, crossings at a shared endpoint, bends, line-node hits,
-// length, geometry issues, time, and the three counts of the issue (close port pairs, near-parallel runs, jogs in front of a port).
+// length, geometry issues, time, and the counts of the issues (close port pairs, near-parallel runs, jogs in front of a port; corner ports, #1094).
 // One JSONL row per dataset, arm and stage. Arms: `off` (default options) and one per `--arm NAME=JSON` (options object).
 // Usage: node ports-tracks-gate.mjs [--limit 100] [--out FILE.jsonl] [--arm NAME=JSON ...] [DATASET ...]
 import {readFileSync, mkdirSync, writeFileSync} from 'node:fs';
@@ -33,11 +33,11 @@ for (const name of selected) {
       const m = metrics(normalizeArqlet(result.snapshot));
       rows.push({dataset: name, arm, stage, crossings: m.crossings, sharedEndpointCrossings: m.sharedEndpointCrossings,
         totalCrossings: m.crossings + m.sharedEndpointCrossings, bends: m.bends, lineNodeHits: m.lineNodeHits, length: Math.round(m.length),
-        closePortPairs: m.closePortPairs ?? 0, nearParallelRuns: m.nearParallelRuns ?? 0, portJogs: m.portJogs ?? 0,
+        closePortPairs: m.closePortPairs ?? 0, nearParallelRuns: m.nearParallelRuns ?? 0, portJogs: m.portJogs ?? 0, cornerPorts: m.cornerPorts ?? 0,
         geometryIssues: (result.snapshot.geometryIssues ?? []).length, ms: Math.round(result.ms)});
     }
     const r = rows.at(-1);
-    console.log(`${name.padEnd(20)} ${arm.padEnd(10)} refined: crossings ${r.totalCrossings} (shared ${r.sharedEndpointCrossings}) bends ${r.bends} hits ${r.lineNodeHits} close ${r.closePortPairs} runs ${r.nearParallelRuns} jogs ${r.portJogs} issues ${r.geometryIssues} ${r.ms} ms`);
+    console.log(`${name.padEnd(20)} ${arm.padEnd(10)} refined: crossings ${r.totalCrossings} (shared ${r.sharedEndpointCrossings}) bends ${r.bends} hits ${r.lineNodeHits} close ${r.closePortPairs} runs ${r.nearParallelRuns} jogs ${r.portJogs} corners ${r.cornerPorts} issues ${r.geometryIssues} ${r.ms} ms`);
   }
 }
 if (OUT) {
@@ -47,6 +47,6 @@ if (OUT) {
 const sum = (arm, stage, key) => rows.filter(r => r.arm === arm && r.stage === stage).reduce((s, r) => s + r[key], 0);
 for (const stage of ['import', 'refine']) {
   for (const [arm] of ARMS) {
-    console.log(`${stage} TOTAL ${arm}: crossings ${sum(arm, stage, 'totalCrossings')} shared ${sum(arm, stage, 'sharedEndpointCrossings')} bends ${sum(arm, stage, 'bends')} hits ${sum(arm, stage, 'lineNodeHits')} close ${sum(arm, stage, 'closePortPairs')} runs ${sum(arm, stage, 'nearParallelRuns')} jogs ${sum(arm, stage, 'portJogs')} ms ${sum(arm, stage, 'ms')}`);
+    console.log(`${stage} TOTAL ${arm}: crossings ${sum(arm, stage, 'totalCrossings')} shared ${sum(arm, stage, 'sharedEndpointCrossings')} bends ${sum(arm, stage, 'bends')} hits ${sum(arm, stage, 'lineNodeHits')} close ${sum(arm, stage, 'closePortPairs')} runs ${sum(arm, stage, 'nearParallelRuns')} jogs ${sum(arm, stage, 'portJogs')} corners ${sum(arm, stage, 'cornerPorts')} ms ${sum(arm, stage, 'ms')}`);
   }
 }
