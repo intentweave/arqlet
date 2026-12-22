@@ -3765,6 +3765,15 @@ pub struct LayoutOptions {
     /// 12 units or their length. Runs after `alignPorts`. Omitted when off, so the default output does not change.
     #[serde(default, skip_serializing_if = "is_false")]
     pub separate_tracks: bool,
+    /// Provisional (#1099): in single pass, the side nodes of a container of another axis than its parent (every group of a
+    /// horizontal drawing that runs vertical inside) take the first rank of the container, the last one for leaving edges, as
+    /// border nodes do with `sharedBorderRanks`, instead of the rank of their leaf, and are not moved beside their leaf; the
+    /// ports along the frame stand together there, in the order of the inner legs and, among equal legs, of the peers outside
+    /// (`borderOrderByPeers`). The inner leg of an edge becomes a long edge, which costs bends. The layout is made with and
+    /// without the option and the one with the better published key is kept, the plain one when the first rank has more
+    /// crossings. Omitted when off, so the default output does not change.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub side_nodes_by_peers: bool,
     /// Experimental: the weakly connected components of a container's children (a lone child is one) keep their own
     /// arrangement and are packed as boxes in rows towards an aspect ratio (`aspect`, width over height, default 1),
     /// largest first, instead of all sharing the ranks of one long drawing. Orders the components in blocks as
@@ -4801,6 +4810,7 @@ impl Default for LayoutOptions {
             order_ports_by_approach: false,
             spread_ports: false,
             separate_tracks: false,
+            side_nodes_by_peers: false,
             pack_components: None,
             lens_scene: None,
             shared_border_ranks: true,
