@@ -678,7 +678,8 @@
             "spreadPorts": true,
             "separateTracks": true,
             "uncrossTracks": true,
-            "keepPortsOffCorners": true
+            "keepPortsOffCorners": true,
+            "sideNodesByPeers": true
           }
         },
         {
@@ -751,7 +752,7 @@
       ],
       "beats": [
         {
-          "caption": "An order process, made up for this page. Three pools, Customer, Online shop and Logistics provider, and in the shop two lanes, Sales and Fulfilment, all plain containers: the engine places the lane boxes by their edges, so Sales and Fulfilment are not stacked in rows.",
+          "caption": "An order process, made up for this page. Three pools, Customer, Online shop and Logistics provider, and in the shop two lanes, Sales and Fulfilment, all plain containers (with the port options and sideNodesByPeers, as in the sections before): the engine places the lane boxes by their edges, so Sales and Fulfilment are not stacked in rows.",
           "show": {
             "scene": 1
           },
@@ -768,7 +769,7 @@
           }
         },
         {
-          "caption": "The same process with the option swimlanes (provisional) and sideNodesByPeers: the two lanes of the shop become parallel stripes across the pool, Sales above Fulfilment, over one rank grid, so a step stands in the same rank for both lanes. The stripe's name stands at its start.",
+          "caption": "The same process with the option swimlanes (provisional), everything else as before: the two lanes of the shop become parallel stripes across the pool, Sales above Fulfilment, over one rank grid, so a step stands in the same rank for both lanes. The stripe's name stands at its start.",
           "show": {
             "scene": 3
           },
