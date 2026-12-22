@@ -465,6 +465,8 @@ mod shape_change;
 mod shape_geometry;
 #[path = "shared_structure.rs"]
 mod shared_structure;
+#[path = "simulate.rs"]
+mod simulate;
 #[path = "single_pass.rs"]
 mod single_pass;
 #[path = "single_pass_reversed.rs"]

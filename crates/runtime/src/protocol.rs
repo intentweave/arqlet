@@ -1094,7 +1094,7 @@ impl Request {
             }
             Some(
                 op @ ("payload" | "change" | "batch" | "build" | "changesSince" | "exportRows" | "diffRows" | "rowsToChange" | "lookup" | "join" | "payloadColumns" | "openIndex" | "closeIndex" | "exportIndex" | "content" | "memory" | "fold" | "release" | "hold" | "holdBudget" | "layout"
-                | "layoutMode" | "index"),
+                | "layoutMode" | "index" | "simulate"),
             ) => {
                 return Err(format!(
                     "{op} needs a resident session (the content and the change log are kept by the session)"
