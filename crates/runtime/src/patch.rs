@@ -314,12 +314,20 @@ pub fn patch_snapshot_in_place(
 /// every write the in-place path does not take: a shape it leaves out, a refusal (the copying path gives the reasons), a snapshot
 /// that anything else holds. After `Some` the snapshot holds the new source graph and structure, and the caller records the staged
 /// write as it does one of the copying path; a deferred write has no layout that could fail, so no undo log is kept.
-pub(crate) fn stage_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Option<Staged> {
+pub(crate) fn stage_in_place(
+    snapshot: &mut Snapshot,
+    patch: &GraphPatch,
+) -> Option<(Staged, Gone)> {
     if patch.is_empty()
         || snapshot.revision.checked_add(1).is_none()
         || refuse_open_edges(snapshot, patch).is_err()
-        || !fast::detachable(snapshot, patch)
     {
+        return None;
+    }
+    if fast::removable(snapshot, patch) {
+        return stage_removal_in_place(snapshot, patch);
+    }
+    if !fast::detachable(snapshot, patch) {
         return None;
     }
     let detached = fast::Detached::take(snapshot)?;
@@ -344,7 +352,7 @@ pub(crate) fn stage_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Opt
         .filter(|e| e.target.is_some())
         .map(|e| e.id.clone())
         .collect();
-    Some(Staged {
+    let staged = Staged {
         edges_before: done.source.edges.len() - edges_added.len(),
         source: done.source,
         whole: None,
@@ -359,7 +367,57 @@ pub(crate) fn stage_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Opt
         edges_re_ended: Vec::new(),
         edges_changed: Vec::new(),
         delta: None,
-    })
+    };
+    Some((staged, Gone::default()))
+}
+
+/// The places (before the write) of the nodes and edges a write in place removed, ascending: what the id tables of the session
+/// renumber by.
+#[derive(Default)]
+pub(crate) struct Gone {
+    pub nodes: Vec<usize>,
+    pub edges: Vec<usize>,
+}
+
+/// Provisional (#1046): `stage_in_place` for a patch that only removes (`fast::Detached::remove`).
+fn stage_removal_in_place(snapshot: &mut Snapshot, patch: &GraphPatch) -> Option<(Staged, Gone)> {
+    let detached = fast::Detached::take(snapshot)?;
+    let omitted = snapshot.omitted_unresolved_edges;
+    let communities = snapshot.options.communities;
+    let done = match phases::time("stage.in_place", || detached.remove(patch, communities)) {
+        Ok(done) => done,
+        Err(detached) => {
+            detached.attach(snapshot);
+            return None;
+        }
+    };
+    #[cfg(test)]
+    fast::TAKEN.with(|t| t.set(t.get() + 1));
+    snapshot.source_graph = Some(done.source.clone());
+    snapshot.structure = Some(done.structure.clone());
+    let staged = Staged {
+        edges_before: done.edges_before,
+        source: done.source,
+        whole: None,
+        omitted,
+        removed: done.removed,
+        structure: Some(done.structure),
+        edges_dropped: done.edges_dropped,
+        edges_added: Vec::new(),
+        nodes_added: Vec::new(),
+        nodes_changed: Vec::new(),
+        nodes_moved: Vec::new(),
+        edges_re_ended: Vec::new(),
+        edges_changed: Vec::new(),
+        delta: None,
+    };
+    Some((
+        staged,
+        Gone {
+            nodes: done.nodes,
+            edges: done.edges,
+        },
+    ))
 }
 
 /// `patch_snapshot` without the incremental update of the structure (#260): the whole-graph path, which the tests hold the

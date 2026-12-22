@@ -6547,15 +6547,27 @@ impl EngineSession {
             .and_then(|s| s.source_graph.as_ref())
             .cloned();
         match (taken, source) {
-            (Some(staged), Some(source)) => {
-                if let Some((nodes, edges)) = tables {
+            (Some((staged, gone)), Some(source)) => {
+                if let Some((mut nodes, mut edges)) = tables {
                     let (n, e) = (source.nodes.len(), source.edges.len());
-                    let nodes = nodes.extended(n, n - staged.nodes_added.len(), |p| {
-                        arqlet_model::GraphRead::node_id_str(&*source, p)
-                    });
-                    let edges = edges.extended(e, staged.edges_before, |p| {
-                        arqlet_model::GraphRead::edge_id_str(&*source, p)
-                    });
+                    // A removal renumbers the tables where they stand; an addition extends them by a tail.
+                    nodes.renumber_removed(&gone.nodes);
+                    edges.renumber_removed(&gone.edges);
+                    let removal = !gone.nodes.is_empty() || !gone.edges.is_empty();
+                    let nodes = if removal {
+                        nodes
+                    } else {
+                        nodes.extended(n, n - staged.nodes_added.len(), |p| {
+                            arqlet_model::GraphRead::node_id_str(&*source, p)
+                        })
+                    };
+                    let edges = if removal {
+                        edges
+                    } else {
+                        edges.extended(e, staged.edges_before, |p| {
+                            arqlet_model::GraphRead::edge_id_str(&*source, p)
+                        })
+                    };
                     let ids = crate::content::GraphIds::from_tables(&source, nodes, edges);
                     self.content.carry_unknown(
                         unknown,
