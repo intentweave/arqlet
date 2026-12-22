@@ -1,0 +1,15 @@
+{"nodes":30,"edges":49,"groups":3,"label":"organic plain","importMs":12,"hits":0,"crossings":8,"bends":145,"area":3158458,"outside":0,"routesMissing":0,"routes":49,"invalidRoutes":0,"containers":0}
+{"nodes":30,"edges":49,"groups":3,"label":"organic+groups","importMs":16,"hits":0,"crossings":80,"bends":229,"area":4315442,"outside":0,"routesMissing":0,"routes":49,"invalidRoutes":0,"containers":3}
+{"nodes":30,"edges":49,"groups":3,"label":"layered+groups","importMs":21,"hits":0,"crossings":15,"bends":124,"area":2016767,"outside":0,"routesMissing":0,"routes":49,"invalidRoutes":0,"containers":3}
+{"nodes":60,"edges":94,"groups":5,"label":"organic plain","importMs":24,"hits":0,"crossings":19,"bends":328,"area":10121345,"outside":0,"routesMissing":0,"routes":94,"invalidRoutes":0,"containers":0}
+{"nodes":60,"edges":94,"groups":5,"label":"organic+groups","importMs":32,"hits":0,"crossings":156,"bends":537,"area":6899134,"outside":0,"routesMissing":0,"routes":94,"invalidRoutes":0,"containers":5}
+{"nodes":60,"edges":94,"groups":5,"label":"layered+groups","importMs":29,"hits":0,"crossings":39,"bends":222,"area":4799250,"outside":0,"routesMissing":0,"routes":94,"invalidRoutes":0,"containers":5}
+{"nodes":100,"edges":154,"groups":6,"label":"organic plain","importMs":98,"hits":7,"crossings":119,"bends":720,"area":6059503,"outside":0,"routesMissing":0,"routes":154,"invalidRoutes":6,"containers":0}
+{"nodes":100,"edges":154,"groups":6,"label":"organic+groups","importMs":51,"hits":0,"crossings":353,"bends":866,"area":13212742,"outside":0,"routesMissing":0,"routes":154,"invalidRoutes":0,"containers":6}
+{"nodes":100,"edges":154,"groups":6,"label":"layered+groups","importMs":50,"hits":0,"crossings":170,"bends":422,"area":20631551,"outside":0,"routesMissing":0,"routes":154,"invalidRoutes":0,"containers":6}
+{"nodes":200,"edges":304,"groups":8,"label":"organic plain","importMs":1606,"hits":191,"crossings":661,"bends":1256,"area":13173842,"outside":0,"routesMissing":0,"routes":304,"invalidRoutes":87,"containers":0}
+{"nodes":200,"edges":304,"groups":8,"label":"organic+groups","importMs":309,"hits":38,"crossings":1475,"bends":1694,"area":33983134,"outside":0,"routesMissing":0,"routes":304,"invalidRoutes":10,"containers":8}
+{"nodes":200,"edges":304,"groups":8,"label":"layered+groups","importMs":88,"hits":0,"crossings":864,"bends":831,"area":44723003,"outside":0,"routesMissing":0,"routes":304,"invalidRoutes":0,"containers":8}
+{"nodes":300,"edges":454,"groups":10,"label":"organic plain","importMs":8803,"hits":1526,"crossings":2231,"bends":2102,"area":15914583,"outside":0,"routesMissing":0,"routes":454,"invalidRoutes":263,"containers":0}
+{"nodes":300,"edges":454,"groups":10,"label":"organic+groups","importMs":945,"hits":20,"crossings":4522,"bends":2878,"area":58616199,"outside":0,"routesMissing":0,"routes":454,"invalidRoutes":6,"containers":10}
+{"nodes":300,"edges":454,"groups":10,"label":"layered+groups","importMs":178,"hits":0,"crossings":1773,"bends":1274,"area":218807595,"outside":0,"routesMissing":0,"routes":454,"invalidRoutes":0,"containers":10}

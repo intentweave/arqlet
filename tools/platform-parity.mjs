@@ -890,6 +890,31 @@ requests.push(['import graphForm compact refused', {op: 'import', graph: graph('
     ['lane set all expanded', on(closed.snapshot, {containers: 'all', to: 'expanded'})],
     ['lane collapse carry', on(view.snapshot, {nodeId: 'c', start: {carry: true}})]);
 }
+// #724: the organic drawing together with a grouping as containers (`groupingPriority` by a dimension of memberships), with a
+// person in two groups, a cycle, parallel edges and a self-loop; the lanes form with the organic strategy, a toggle of a group
+// and a second one back.
+{
+  const nodes = [], teams = {a: [], b: [], c: []};
+  for (let i = 0; i < 18; i++) { nodes.push({id: `p${i}`, kind: 'person', label: `p${i}`}); teams['abc'[i % 3]].push(`p${i}`); }
+  teams.b.push('p0');
+  const edge = (id, source, target) => ({id, kind: 'knows', source, target});
+  const edges = [];
+  for (let i = 0; i < 18; i++) edges.push(edge(`k${i}`, `p${i}`, `p${(i * 5 + 3) % 18}`), edge(`m${i}`, `p${i}`, `p${(i + 1) % 18}`));
+  edges.push(edge('par1', 'p0', 'p1'), edge('par2', 'p0', 'p1'), edge('loop', 'p4', 'p4'), edge('back', 'p1', 'p0'));
+  const graph = {nodes, edges, defaultStrategy: 'organic', memberships: {dimensions: [{id: 'team', label: 'Team', groups: ['a', 'b', 'c'].map(id => ({id, label: id, members: teams[id]}))}]}};
+  const nativeCall = request => JSON.parse(execFileSync(native, {input: JSON.stringify(request), maxBuffer: 1 << 30}).toString());
+  const containers = {groupingPriority: [{by: 'team'}, {by: 'parent'}]};
+  const view = nativeCall({op: 'import', graph, limit: 100, options: containers});
+  if (!view.ok) { console.error(`organic groups import: ${view.error}`); process.exit(1); }
+  const on = (snapshot, extra) => ({op: 'toggle', snapshot, expectedRevision: snapshot.revision, expectedLayoutVersion: snapshot.layoutVersion, ...extra});
+  const closed = nativeCall(on(view.snapshot, {nodeId: 'membership:team/b'}));
+  if (!closed.ok) { console.error(`organic groups toggle: ${closed.error}`); process.exit(1); }
+  requests.push(['organic with groups as containers', {op: 'import', graph, limit: 100, options: containers}],
+    ['organic with groups as containers, values', {op: 'import', graph, limit: 100, options: {groupingPriority: [{by: 'team', values: ['b']}, {by: 'parent'}]}}],
+    ['organic with groups as lanes', {op: 'import', graph, limit: 100, options: {groupingPriority: [{by: 'team', as: 'lanes'}, {by: 'parent'}]}}],
+    ['organic groups collapse', on(view.snapshot, {nodeId: 'membership:team/b'})],
+    ['organic groups expand', on(closed.snapshot, {nodeId: 'membership:team/b'})]);
+}
 // #769: the declared ports of a collapsed container keep their ids (`standsFor` names the member ports); collapsed and
 // expanded again, with a self-loop, a cycle and parallel edges, natively and in WASM.
 {
