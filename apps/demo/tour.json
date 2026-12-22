@@ -108,7 +108,7 @@
       "title": "One graph, three drawings",
       "dataset": "arqlet-object",
       "provisional": true,
-      "caption": "The same graph, drawn three ways: layered (ranks, as before), organic (a force placement) and octilinear (groups placed on a metro-style lattice). Each is a separate layout of the same data.",
+      "caption": "The same graph, drawn three ways: layered (ranks, as before), organic (a force placement) and octilinear (groups on a compact metro-style lattice, links at 45 degrees). Each is a separate layout of the same data.",
       "limits": "The engine does not keep places between strategies: each drawing is its own layout, and the page glides the boxes from one to the next. Organic and octilinear are provisional.",
       "doc": "docs/configuration.md",
       "requests": [
@@ -157,7 +157,11 @@
               "containerDirections"
             ]
           },
-          "limit": 100
+          "limit": 100,
+          "options": {
+            "octilinearCompact": true,
+            "octilinearLinks": true
+          }
         },
         {
           "op": "scene",
@@ -235,7 +239,7 @@
           }
         },
         {
-          "caption": "Octilinear: the groups are placed on a lattice of horizontal, vertical and 45-degree directions, as stations on a metro map. On a nested graph like this one the links are still routed at right angles, and the groups sit far apart; both are open work.",
+          "caption": "Octilinear: the groups sit on a compact lattice, and the links run horizontally, vertically and at 45 degrees, as lines on a metro map (options octilinearCompact and octilinearLinks, provisional). On this object they halve the bends; on dense graphs they still add crossings, which is open work.",
           "show": {
             "scene": 5
           },
