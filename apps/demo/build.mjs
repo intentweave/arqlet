@@ -31,7 +31,7 @@ const datasets = JSON.parse(readFileSync(join(demo, 'datasets.json'), 'utf8'));
 const demoSet = datasets.find(d => d.generator?.includes('--demo-out'));
 if (demoSet) execFileSync('python3', [...demoSet.generator.slice(0, 1), '--demo-out', scratch, '--no-manifest'], {cwd: root, stdio: 'ignore'});
 for (const d of datasets) {
-  // A committed extract of public data (the explorer's, and the hero image's) is read as it is; the others are made by their generators.
+  // A committed extract of public data (the explorer's) is read as it is; the others are made by their generators.
   const made = d.committed ? join(root, d.committed) : join(scratch, d.generated ?? d.file);
   if (!d.committed && !d.generator.includes('--demo-out')) {
     execFileSync('python3', d.generator.map(a => a === '{file}' ? made : a), {cwd: root, stdio: 'ignore'});
@@ -63,12 +63,15 @@ vendor('viewer');
 const engineDir = vendor('engine-client');
 cpSync(wasmSource, join(engineDir, 'arqlet-engine-query.wasm'));
 
-// The hero image: the committed knowledge-graph extract, laid out by the engine module just copied and drawn by the viewer into
-// static SVG, which goes into index.html in place of its placeholder (inline, so that the page's CSS variables style it).
+// The hero image: the shared object (arqlet-object), laid out by the engine module just copied and drawn by the viewer into static SVG,
+// once per sheet of the first section (signal on the light tone, volt on the dark one), which goes into index.html in place of its
+// placeholder. The page's CSS shows the drawing of the tone.
 const {loadEngine} = await import(pathToFileURL(join(engineDir, 'engine.js')));
 const {heroSvg} = await import(pathToFileURL(join(demo, 'hero.mjs')));
-const hero = await heroSvg({root, graphFile: join(root, datasets.find(d => d.id === 'wikidata-physicists').committed), run: await loadEngine({query: true}),
-  label: 'A metro-style map of doctoral-advisor relations among physicists in the academic family of Arnold Sommerfeld, from Wikidata, laid out by Arqlet'});
+const {CANDIDATE_SHEETS} = await import(pathToFileURL(join(out, 'vendor', 'viewer', 'style.js')));
+const hero = await heroSvg({root, graph: JSON.parse(readFileSync(join(out, 'data', 'arqlet-object.json'), 'utf8')), run: await loadEngine({query: true}),
+  sheets: {signal: CANDIDATE_SHEETS.signal, volt: CANDIDATE_SHEETS.volt},
+  label: 'A software system invented for this page: six groups of services, modules, stores and queues, nested two levels deep, with cycles, laid out by Arqlet'});
 const indexFile = join(out, 'index.html');
 const indexHtml = readFileSync(indexFile, 'utf8');
 if (!indexHtml.includes('<!--hero-->')) throw Error('index.html has no <!--hero--> placeholder');

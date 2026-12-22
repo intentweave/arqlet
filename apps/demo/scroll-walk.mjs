@@ -45,6 +45,23 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   const tooMany = Object.entries(Object.groupBy ? Object.groupBy(sent, o => o) : {}).filter(([op, list]) => list.length > (allowed[op] ?? 0) + 8).map(([op, list]) => `${op} ${list.length}`);
   check(tooMany.length === 0 && sent.length < 80, `a burst of 80 scroll events sent ${sent.length} requests and no operation more often than the tour holds it plus the explorer's (${tooMany.join(', ')})`);
 
+  // The hero (9.10): the camera of the first section goes from the whole object to the group Orders and back, and the drawing is the one of the tone.
+  try {
+    await load('top');
+    await until(async () => (await beatOf('top')) === '0' && (await cameraOf('top')).length > 0, `${label}, top: the first beat is drawn`, 90000);
+    await sleep(300);
+    await goBeat('top', 0); await sleep(400);
+    const whole = await cameraOf('top');
+    await goBeat('top', 1); await sleep(400);
+    const near = await cameraOf('top');
+    const [, , w0, h0] = whole.split(' ').map(Number), [, , w1, h1] = near.split(' ').map(Number);
+    check(w1 * h1 < w0 * h0 / 2, `top: beat 1 zooms into Orders (${whole} then ${near})`);
+    const shown = await evaluate(`JSON.stringify([...document.querySelectorAll('#top svg.hero-svg')].filter(v => v.getClientRects().length).map(v => v.dataset.sheet + ':' + v.getAttribute('viewBox')))`).then(JSON.parse);
+    check(shown.length === 1 && shown[0].endsWith(near), `top: one hero drawing shows, with the camera's view box (${shown})`);
+    await goBeat('top', 0); await sleep(400);
+    check((await cameraOf('top')) === whole, 'top: back at the first beat the camera is the whole object again');
+  } catch (error) { check(false, `top: ${error.message}`); }
+
   for (const step of tour.steps.filter(x => !process.env.WALK_ONLY || process.env.WALK_ONLY.split(',').includes(x.id))) { // WALK_ONLY=a,b: only those sections' beats (while developing)
     const id = step.id;
     try {

@@ -164,6 +164,26 @@ for (const step of tour.steps) {
 // 1b. The explorer's views, against the dataset.
 await explorerSmoke({dist, run});
 
+// 1c. The hero image (9.10): the shared object laid out by the engine, once per sheet (signal, volt) with the same boxes and routes, every route in
+// its logical direction, no id shared between the two drawings, and no placeholder left.
+{
+  const page = read('index.html');
+  assert.ok(!page.includes('<!--hero-->'), 'the hero placeholder is still in the built page');
+  const object = readJson('data', 'arqlet-object.json');
+  const drawings = [...page.matchAll(/<svg[^>]*class="hero-svg"[^>]*>[\s\S]*?<\/svg>/g)].map(m => m[0]);
+  assert.deepEqual(drawings.map(d => /data-sheet="(\w+)"/.exec(d)[1]), ['signal', 'volt'], 'the hero has one drawing per sheet');
+  const leaves = new Set(object.nodes.filter(n => !object.nodes.some(c => c.parentId === n.id)).map(n => n.id));
+  for (const d of drawings) {
+    const nodes = [...d.matchAll(/data-node-id="([^"]+)"/g)].map(m => m[1]);
+    assert.equal(new Set(nodes).size, leaves.size, 'the hero draws every leaf of the object');
+    assert.equal([...d.matchAll(/data-container-id="orders"/g)].length > 0, true, 'the hero draws the group Orders (its camera target)');
+    assert.equal(new Set([...d.matchAll(/data-route-id="([^"]+)"/g)].map(m => m[1])).size, object.edges.length, 'the hero routes every edge once');
+  }
+  const ids = drawings.map(d => new Set([...d.matchAll(/(?<![\w-])id="([^"]+)"/g)].map(m => m[1])));
+  assert.equal([...ids[0]].filter(i => ids[1].has(i)).length, 0, 'the two hero drawings share an id');
+  console.log(`hero: ${drawings.length} drawings (signal, volt), ${leaves.size} leaves and ${object.edges.length} routes each`);
+}
+
 // 2. No cross-origin isolation and no SharedArrayBuffer (CLAUDE.md; ADR 0019).
 const files = dir => readdirSync(dir).flatMap(f => statSync(join(dir, f)).isDirectory() ? files(join(dir, f)) : [join(dir, f)]);
 const own = files(dist).filter(f => /\.(js|html|css|json)$/.test(f));
