@@ -23,6 +23,8 @@ pub const RUN_GAP: f64 = 8.;
 pub const RUN_LENGTH: f64 = 40.;
 /// A step between the last two parallel segments of a route shorter than this is a jog in front of its port (#1072).
 pub const JOG_LENGTH: f64 = 12.;
+/// A segment is horizontal, vertical or diagonal when the offset from that direction over its whole length is below this (#1088).
+pub const SLANT_TOLERANCE: f64 = 0.01;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -164,6 +166,11 @@ pub struct Metrics {
     /// Route ends where a step shorter than `JOG_LENGTH` joins two parallel segments right in front of the port (#1072).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub port_jogs: usize,
+    /// Segments of a route whose angle is not a multiple of 45 degrees (#1088): neither horizontal, vertical nor diagonal, within
+    /// `SLANT_TOLERANCE` units. Set only for a drawing with an octilinear area (`slanted_segments`); the shared measurement
+    /// leaves it 0, since other drawings are not meant to be octilinear.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub slanted_segments: usize,
     /// Direction changes after removing repeated and collinear points.
     pub bends: usize,
     pub bends_max: usize,
@@ -1189,6 +1196,24 @@ fn near_parallel_runs(drawing: &Drawing, routes: &[Route]) -> usize {
     count
 }
 
+/// Segments of the routes of a drawing whose angle is not a multiple of 45 degrees (#1088, `Metrics::slanted_segments`).
+pub fn slanted_segments(drawing: &Drawing) -> usize {
+    let slanted = |a: &Point, b: &Point| {
+        let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+        dx.min(dy) > SLANT_TOLERANCE && (dx - dy).abs() > SLANT_TOLERANCE
+    };
+    drawing
+        .edges
+        .iter()
+        .map(|e| {
+            e.points
+                .windows(2)
+                .filter(|w| slanted(&w[0], &w[1]))
+                .count()
+        })
+        .sum()
+}
+
 /// The jogs in front of the two ends of a route: three segments at the end, the middle one shorter than `JOG_LENGTH` and
 /// perpendicular to its two parallel neighbours. A route of exactly three segments has one jog, seen from both ends.
 fn port_jogs(route: &Route) -> usize {
@@ -1650,6 +1675,28 @@ mod tests {
         );
         assert_eq!(m.near_parallel_runs, 1, "e1 and e2 run 6 apart over 200");
         assert_eq!(m.port_jogs, 1, "e3 steps 5 units in front of f");
+    }
+
+    #[test]
+    fn slanted_segments_are_those_off_the_45_degree_grid() {
+        let d = drawing(
+            vec![node("a", 0., 0.), node("b", 200., 0.)],
+            vec![edge(
+                "e",
+                "a",
+                "b",
+                // horizontal, diagonal, vertical, slanted by 4 over 100, and slanted 30 degrees
+                vec![
+                    p(0., 0.),
+                    p(50., 0.),
+                    p(100., 50.),
+                    p(100., 150.),
+                    p(104., 250.),
+                    p(204., 308.),
+                ],
+            )],
+        );
+        assert_eq!(slanted_segments(&d), 2);
     }
 
     #[test]
