@@ -1,3 +1,4 @@
+import {FLOW_CSS,FLOW_DASH,flowAttributes} from './flow.js';
 import {isSceneColumns,sceneOfColumns} from './scene-columns.js';
 import {createStyle, glyphOf, orientGlyphs, outlineOf, routeToGlyphs} from './style.js';
 import {hatchPath, sketchHatch, sketchOf, sketchPath, sketchPoints, sketchShape} from './sketch.js';
@@ -46,7 +47,7 @@ export function renderSvg(host,scene,options={}){
 }
 // Draws the scene's elements into `svg` (the host, or a stage that is compared with it afterwards); the host carries the view box
 // and the arrow marker's identity.
-function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,onHover,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH,idPrefix,highlight,labels}){
+function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=null,selectedRoute=null,pinned=new Set(),sized=new Map(),onSelect,onSelectRoute,onNodeDragStart,onToggle,onPin,onReset,onResize,onOpenEnd,onHover,scale=1,document=host.ownerDocument,style,labelWidth=DEFAULT_LABEL_WIDTH,idPrefix,highlight,labels,flow,reducedMotion}){
  if(scene.schemaVersion!==1)throw Error('Unsupported scene schema');
  const T=style.theme,HOVER_STROKE=T.hover,looks=style.bind(scene);
  // Provisional (#1000): the hand-drawn look (sketch.js). A sketched box is one path holding both strokes, a sketched route one
@@ -64,6 +65,10 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
  svg.replaceChildren();const r=scene.bounds;
  host.setAttribute('viewBox',`${r.x} ${r.y} ${r.width} ${r.height}`);host.setAttribute('width',r.width*scale);host.setAttribute('height',r.height*scale);
  const defs=element('defs'),marker=element('marker',{id:markerId,viewBox:'0 0 10 10',refX:9,refY:5,markerUnits:'userSpaceOnUse',markerWidth:8,markerHeight:8,orient:'auto-start-reverse'});marker.append(element('path',{d:'M 0 0 L 10 5 L 0 10 z',fill:T.arrow}));defs.append(marker);svg.append(defs);
+ // Provisional (#1108): flowing routes (`flow`): dashes that move from the source to the target, no arrowhead; under reduced motion (the option, else the
+ // media query) the dashes stand still and the arrowhead stays.
+ const still=reducedMotion??(typeof globalThis.matchMedia==='function'&&globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches),flowOn=!!flow,flowMoves=flowOn&&!still,flowOptions=typeof flow==='object'?flow:{};
+ if(flowMoves)svg.append(element('style',{},FLOW_CSS));
  // One marker per arrowhead colour: the theme's is the first (its id is the host's), a style's others follow.
  const markers=new Map([[T.arrow,markerId]]);
  const markerFor=colour=>{if(!colour||colour===T.arrow)return markerId;if(!markers.has(colour)){const id=`${markerId}-${markers.size}`;const m=element('marker',{id,viewBox:'0 0 10 10',refX:9,refY:5,markerUnits:'userSpaceOnUse',markerWidth:8,markerHeight:8,orient:'auto-start-reverse'});m.append(element('path',{d:'M 0 0 L 10 5 L 0 10 z',fill:colour}));defs.append(m);markers.set(colour,id);}return markers.get(colour);};
@@ -278,9 +283,9 @@ function drawScene(svg,host,scene,{onPortDragStart,onLabelDragStart,selected=nul
   const look=looks.edge(route);
   const width=look.width??(aggregated?Math.min(7,1+1.2*Math.log2(total+1)):Math.min(4,1.6+0.4*(weight-1)));
   const opacity=look.opacity??(aggregated?0.3+0.55*Math.min(1,Math.log2(total+1)/6):.75);
-  const arrow=look.arrow==='none'?null:markerFor(look.arrow);
+  const arrow=look.arrow==='none'||flowMoves?null:markerFor(look.arrow);
   const skR=sketchOf(look);
-  const line=element('polyline',{'data-route-id':route.id,points:skR?sketchPoints(drawn,route.id,skR.roughness,!!look.dash):points,fill:'none',stroke:route.invalid||conflictedRoutes.has(route.id)?T.invalid:isActive?T.activeRoute:look.stroke??(hl&&routeLit(route)?routeInk:T.route),'stroke-width':lineMode?1:(look.width===undefined&&hl&&routeLit(route)&&strokes.route!==undefined?strokes.route:width)+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:{}),...(arrow?{'marker-end':`url(#${arrow})`,...(back>0?{'marker-start':`url(#${arrow})`}:{})}:{}),'pointer-events':'none',...(skR?{...SKETCH_ATTRS,class:'lw-sketch'}:groupColours?SKETCH_ATTRS:{})});
+  const line=element('polyline',{'data-route-id':route.id,points:skR?sketchPoints(drawn,route.id,skR.roughness,!!look.dash):points,fill:'none',stroke:route.invalid||conflictedRoutes.has(route.id)?T.invalid:isActive?T.activeRoute:look.stroke??(hl&&routeLit(route)?routeInk:T.route),'stroke-width':lineMode?1:(look.width===undefined&&hl&&routeLit(route)&&strokes.route!==undefined?strokes.route:width)+(isActive?1.5:0),'stroke-opacity':dim?.2:isActive?1:opacity,...(look.dash?{'stroke-dasharray':look.dash}:flowOn?{'stroke-dasharray':flowOptions.dash??FLOW_DASH}:{}),...(flowMoves?flowAttributes({weight:total,speed:flowOptions.speed,dash:look.dash??flowOptions.dash}):{}),...(arrow?{'marker-end':`url(#${arrow})`,...(back>0?{'marker-start':`url(#${arrow})`}:{})}:{}),'pointer-events':'none',...(skR?{...SKETCH_ATTRS,class:'lw-sketch'}:groupColours?SKETCH_ATTRS:{})});
   if(hl&&routeLit(route))glow(line);if(lineMode)line.setAttribute('vector-effect','non-scaling-stroke');{const f=routeFactor(route);if(f<1)line.setAttribute('opacity',round4(f));}
   if(aggregated&&total>1){line.append(element('title',{},`${weight} edge${weight===1?'':'s'} ${route.source} → ${route.target}${back?`, ${back} back`:''}`));const mid=route.points[Math.floor(route.points.length/2)];svg.append(element('text',{x:mid.x+6,y:mid.y-6,fill:T.text,'font-size':12,'pointer-events':'none'},back?`${weight} ⇄ ${back}`:String(weight)));}
   else if(weight>1){line.append(element('title',{},`${weight} bundled edges${route.members?.length?': '+route.members.join(', '):''}`));const mid=route.points[Math.floor(route.points.length/2)];svg.append(element('text',{x:mid.x+6,y:mid.y-6,fill:T.text,'font-size':12,'pointer-events':'none'},String(weight)));}
