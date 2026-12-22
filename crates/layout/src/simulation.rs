@@ -24,6 +24,46 @@ pub fn node_spacing(extent: &[(f64, f64)]) -> f64 {
         / extent.len() as f64
 }
 
+/// The factors `clear_lines` spreads the drawing by, in turn, while the push does not come to rest.
+const CLEAR_SPREAD: [f64; 6] = [1.1, 1.2, 1.35, 1.5, 1.75, 2.];
+
+/// Pushes the boxes off the straight lines between the centres of linked boxes, and keeps the gap between boxes (provisional,
+/// #1086): the organic refinement's last ticks without its springs and repulsion, so the shape of the drawing stays. The finish
+/// of a simulation at rest runs it before the repair, which clears a line through a node one trial scan at a time. In a frame
+/// too dense for the push to come to rest (it only moves a box into the way of another line), the drawing is spread out about
+/// its centre by the smallest of `CLEAR_SPREAD` at which it does; a uniform spread keeps every crossing. `positions` are the
+/// centres, `extent` the box sizes, `pinned` the boxes that stay. Pure and deterministic.
+pub fn clear_lines(
+    positions: &mut [(f64, f64)],
+    extent: &[(f64, f64)],
+    edges: &[(usize, usize)],
+    pinned: &[bool],
+) {
+    let first = positions.to_vec();
+    if crate::organic::clear_lines(positions, edges, extent, pinned).is_some() || first.is_empty() {
+        return;
+    }
+    let n = first.len() as f64;
+    let (cx, cy) = first
+        .iter()
+        .fold((0., 0.), |(a, b), p| (a + p.0 / n, b + p.1 / n));
+    for factor in CLEAR_SPREAD {
+        for (k, at) in positions.iter_mut().enumerate() {
+            *at = if pinned[k] {
+                first[k]
+            } else {
+                (
+                    cx + (first[k].0 - cx) * factor,
+                    cy + (first[k].1 - cy) * factor,
+                )
+            };
+        }
+        if crate::organic::clear_lines(positions, edges, extent, pinned).is_some() {
+            return;
+        }
+    }
+}
+
 /// Why a request to the simulation is refused. `Dims` and `Option` name the offending field.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SimError {

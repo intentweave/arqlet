@@ -20,8 +20,9 @@ pub const MAX_NODES: usize = 500;
 /// at 500 boxes in the measurement was 1.11 ms, so 14; the file named above). It bounds how long a call can hold up another request of the same worker.
 pub const MAX_STEPS_PER_CALL: u64 = 14;
 
-/// The most runs of the finish (one, and again while it leaves a conflict).
-const REST_PASSES: usize = 4;
+/// The most runs of the finish (one, and again while it leaves a conflict). A run of the repair ends at its scan budget; a dense
+/// frame with straight edges takes several (186 conflicts at 400 boxes: 33, 16, 4 and 4 after the first four runs, #1086).
+const REST_PASSES: usize = 12;
 
 /// A box that the finish moved by more than this (layout units, the whole drawing's shift taken off) counts as moved.
 const MOVED_ABOVE: f64 = 0.5;
@@ -445,15 +446,37 @@ pub(crate) fn rest_snapshot(
             json!({"message": "rest runs the organic finish: the view has no organic area"}),
         ));
     }
-    // With straight lines the repair leaves lines through nodes on chain-and-chord views (`benchmarks/results/simulate-20261222.md`,
-    // #1086): refused, not applied, until that is fixed. Any routing the layout does not draw orthogonally counts.
+    let (mut xs, mut ys) = (running.sim.column(0), running.sim.column(1));
+    let frame = (xs.clone(), ys.clone());
+    // Straight edges (#1086): a dense frame has many lines through nodes (186 at 400 boxes), and the repair clears one at a time
+    // by trial scans (it took 9 runs and 33 s there). The refinement's push off the lines runs first, on the frame's positions;
+    // orthogonal routing is not touched.
     if !source.routing_laid_out_orthogonally(true) {
-        return Err(refuse(
-            "straightRouting",
-            json!({"message": "rest is refused for a view with straight routing until #1086 fixes the lines through nodes it leaves; the simulation stays open"}),
-        ));
+        let index = |id: &str| running.ids.binary_search_by(|k| k.as_str().cmp(id)).ok();
+        let edges: Vec<(usize, usize)> = snapshot
+            .graph
+            .edges
+            .iter()
+            .filter_map(|e| Some((index(&e.source)?, index(e.target.as_deref()?)?)))
+            .filter(|(a, b)| a != b)
+            .collect();
+        let extent: Vec<(f64, f64)> = running
+            .ids
+            .iter()
+            .map(|id| {
+                snapshot
+                    .boxes
+                    .get(id)
+                    .map_or((0., 0.), |b| (b.width, b.height))
+            })
+            .collect();
+        let pinned: Vec<bool> = (0..running.ids.len())
+            .map(|k| running.sim.is_pinned(k))
+            .collect();
+        let mut at: Vec<(f64, f64)> = xs.iter().copied().zip(ys.iter().copied()).collect();
+        arqlet_layout::simulation::clear_lines(&mut at, &extent, &edges, &pinned);
+        (xs, ys) = at.into_iter().unzip();
     }
-    let (xs, ys) = (running.sim.column(0), running.sim.column(1));
     // The frame's positions become the boxes of a copy of the view, and the layout continues from them with `organicWarmStart`
     // (#723): the organic area holds every box where the simulation left it, and the repair moves one only to resolve a conflict
     // (overlaps, lines through nodes); then the ports and the routes. No force runs again: they are the simulation's.
@@ -463,13 +486,38 @@ pub(crate) fn rest_snapshot(
         if let Some(b) = current.boxes.get_mut(id) {
             b.x = xs[k] - b.width / 2.;
             b.y = ys[k] - b.height / 2.;
-            centres.push(arqlet_model::Point { x: b.x, y: b.y });
+            centres.push(arqlet_model::Point {
+                x: frame.0[k] - b.width / 2.,
+                y: frame.1[k] - b.height / 2.,
+            });
         }
     }
     current.gesture = None;
+    // The layered pipeline is not used for a view without a ranked area, and the repair then resolves the ports without the
+    // flow-side rule; the routes of straight edges are drawn from the snapshot's options (`apply_straight_edges`), which would
+    // resolve them with it, on other sides than the repair cleared (#1086). The finish keeps the two rules the same.
+    let ranked = |parent: Option<&str>| {
+        matches!(
+            source.area_mode(parent),
+            Ok(arqlet_model::Mode::Orientation(_) | arqlet_model::Mode::Chooser(_))
+        )
+    };
+    let layered = ranked(None)
+        || source
+            .nodes
+            .iter()
+            .filter_map(|n| n.parent_id.as_deref())
+            .any(|p| ranked(Some(p)));
     let held = arqlet_model::LayoutOptions {
         organic_warm_start: true,
+        layered_construction: snapshot.options.layered_construction && layered,
         ..snapshot.options.clone()
+    };
+    // A dense frame with straight edges has many lines through nodes (186 at 400 boxes): the repair's proposals derived from the
+    // conflicts (`directedRepair`) clear them with far fewer trial scans than trying every direction of every node.
+    let held = arqlet_model::LayoutOptions {
+        directed_repair: !source.routing_laid_out_orthogonally(true),
+        ..held
     };
     let failed = |e: String| refuse("restFailed", json!({"message": e}));
     let mut next = crate::recompute_layout(&current, &held, None).map_err(failed)?;
@@ -482,7 +530,10 @@ pub(crate) fn rest_snapshot(
         passes += 1;
     }
     next.layout_version = snapshot.layout_version + 1;
-    next.options = snapshot.options.clone();
+    next.options = arqlet_model::LayoutOptions {
+        layered_construction: held.layered_construction,
+        ..snapshot.options.clone()
+    };
     next.gesture = None;
     // How far the finish moved the boxes from the frame (layout units). The layout may move the whole drawing (it keeps its
     // origin), so the mean displacement is reported as `shift` and taken off each box's move.

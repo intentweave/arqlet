@@ -133,6 +133,9 @@ pub(crate) struct Search<'a> {
     /// drawing is relaxed by the forces, and spreading it would make it jump.
     pub spread: bool,
     pub directed: bool,
+    /// The straight edges as pairs of node indices, for a directed repair: among moves that leave equally many conflicts, one
+    /// that crosses fewer edges is better (#1086). Empty: crossings are not looked at.
+    pub chords: &'a [(usize, usize)],
 }
 
 /// Where the top-left corner of a container child may lie: in the container's interior (padding and header kept).
@@ -522,6 +525,35 @@ fn greedy(search: &Search, geometry: &dyn Geometry, start: Vec<(f64, f64)>) -> S
             .map(|(a, b)| (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2))
             .sum()
     };
+    // The chords at each node, for the crossing count of a directed repair.
+    let mut incident: Vec<Vec<usize>> =
+        vec![Vec::new(); if search.chords.is_empty() { 0 } else { n }];
+    for (e, &(a, b)) in search.chords.iter().enumerate() {
+        incident[a].push(e);
+        incident[b].push(e);
+    }
+    // How many chords at node `i` cross another chord when `i` lies at `at` and the others at `centres`.
+    let crossings_at = |centres: &[(f64, f64)], i: usize, at: (f64, f64)| -> isize {
+        let place = |k: usize| if k == i { at } else { centres[k] };
+        let side = |a: (f64, f64), b: (f64, f64), c: (f64, f64)| {
+            (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+        };
+        let mut count = 0;
+        for &e in &incident[i] {
+            let (a, b) = search.chords[e];
+            let (p, q) = (place(a), place(b));
+            for (f, &(c, d)) in search.chords.iter().enumerate() {
+                if f == e || c == a || c == b || d == a || d == b {
+                    continue;
+                }
+                let (r, t) = (place(c), place(d));
+                if side(p, q, r) * side(p, q, t) < 0. && side(r, t, p) * side(r, t, q) < 0. {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
     let mut trial = centres.clone();
     let mut moves = 0;
     let mut expansion = 0;
@@ -531,9 +563,9 @@ fn greedy(search: &Search, geometry: &dyn Geometry, start: Vec<(f64, f64)>) -> S
             break;
         }
         // A move is better when it leaves fewer conflicts, at equal count less depth, at equal depth less displacement.
-        let current = (found.len(), depth, displacement(&centres));
+        let current = (found.len(), 0isize, depth, displacement(&centres));
         let region = region(search, &centres, &found, &movable, expansion, base);
-        let mut best: Option<((usize, f64, f64), usize, (f64, f64))> = None;
+        let mut best: Option<((usize, isize, f64, f64), usize, (f64, f64))> = None;
         // Try a small conflict-derived line search first. Only if it stalls, pay for all directions.
         let proposals = search
             .directed
@@ -547,7 +579,17 @@ fn greedy(search: &Search, geometry: &dyn Geometry, start: Vec<(f64, f64)>) -> S
                 if trial[i] != centres[i] {
                     let (trial_found, trial_depth) =
                         search.scan_moved(geometry, &centres, &trial, i);
-                    let key = (trial_found.len(), trial_depth, displacement(&trial));
+                    let crossed = if search.chords.is_empty() || trial_found.len() > current.0 {
+                        0
+                    } else {
+                        crossings_at(&centres, i, trial[i]) - crossings_at(&centres, i, centres[i])
+                    };
+                    let key = (
+                        trial_found.len(),
+                        crossed,
+                        trial_depth,
+                        displacement(&trial),
+                    );
                     if key < current && best.as_ref().is_none_or(|(b, _, _)| key < *b) {
                         best = Some((key, i, trial[i]));
                     }
@@ -569,7 +611,18 @@ fn greedy(search: &Search, geometry: &dyn Geometry, start: Vec<(f64, f64)>) -> S
                         trial[i] = search.place(i, moved);
                         let (trial_found, trial_depth) =
                             search.scan_moved(geometry, &centres, &trial, i);
-                        let key = (trial_found.len(), trial_depth, displacement(&trial));
+                        let crossed = if search.chords.is_empty() || trial_found.len() > current.0 {
+                            0
+                        } else {
+                            crossings_at(&centres, i, trial[i])
+                                - crossings_at(&centres, i, centres[i])
+                        };
+                        let key = (
+                            trial_found.len(),
+                            crossed,
+                            trial_depth,
+                            displacement(&trial),
+                        );
                         if key < current && best.as_ref().is_none_or(|(b, _, _)| key < *b) {
                             best = Some((key, i, trial[i]));
                         }
@@ -2222,7 +2275,10 @@ fn natural_scan_budget(options: &LayoutOptions, effort: Effort, lines: Lines) ->
         SPIKE_RESERVED_SCAN_BUDGET
     } else if options.organic_method == OrganicMethod::Constructive {
         LOCAL_SCAN_BUDGET
-    } else if options.scalable_stress {
+    } else if options.scalable_stress && !options.organic_warm_start {
+        // A held warm start (`organicWarmStart`) does not run the refinement on the boxes it holds, so nothing was pushed off
+        // the edges before the repair: it has the full budget (#1086: the simulation's rest left lines through nodes at 400
+        // boxes after 1,500 scans).
         // Experimental (scalable organic placement): the force refinement pushes nodes off edges already, and every
         // trial costs in proportion to the conflicts that remain; the moderate budget took twice the time for the same
         // result at 500 to 2000 children (benchmarks/results/organic-scalable-20261109.md).
@@ -2496,6 +2552,11 @@ fn repair_once(
             (r.x + sizes[i].0 / 2., r.y + sizes[i].1 / 2.)
         })
         .collect();
+    let chords: Vec<(usize, usize)> = if options.directed_repair {
+        edges.iter().map(|(s, t, _)| (*s, *t)).collect()
+    } else {
+        Vec::new()
+    };
     let search = Search {
         ids: &ids,
         sizes: &sizes,
@@ -2509,6 +2570,7 @@ fn repair_once(
         effort,
         spread: effort == Effort::Full && !options.force_directed,
         directed: options.directed_repair,
+        chords: &chords,
     };
     let found = search.evaluate(&geometry, &start);
     if found.is_empty() {
@@ -2703,6 +2765,7 @@ mod tests {
             effort: Effort::Full,
             spread: true,
             directed: false,
+            chords: &[],
         };
         settle(&search, geometry, start)
     }
@@ -2744,6 +2807,7 @@ mod tests {
                 effort: Effort::Full,
                 spread: false,
                 directed,
+                chords: &[],
             };
             let result = settle(&search, &geometry, vec![(0., 0.), (240., 0.), (120., 0.)]);
             (result, geometry.scans.get())
@@ -2777,6 +2841,7 @@ mod tests {
             effort: Effort::Full,
             spread: false,
             directed: true,
+            chords: &[],
         };
         // Outside conflicts have no directed proposal: the exhaustive fallback must move the first node.
         let result = settle(&search, &g, vec![(-30., 50.), (200., 50.)]);
@@ -2832,6 +2897,7 @@ mod tests {
             effort: Effort::Full,
             spread: false,
             directed: false,
+            chords: &[],
         };
         let start = vec![(20., 50.), (40., 50.)];
         let settled = settle_with_constraints(&search, &geometry, start, true, 12.);
@@ -2906,6 +2972,7 @@ mod tests {
             effort: Effort::Full,
             spread: true,
             directed: false,
+            chords: &[],
         }
         .issues(&settled.conflicts);
         assert_eq!(text[0].kind, "fixed-overlap");

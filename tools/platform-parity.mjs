@@ -1708,7 +1708,8 @@ let nowDiffer = 0;
 // refused call, `rest` (the finish: the answer is the next snapshot, with its scene), `stop` after it (refused: the rest ended it). Every answer text (the frames, so every coordinate) must be the same bytes in WASM, in the native
 // `layout-command --sessions` and, with --node, in the native Node module. The digest covers every answer, so every frame.
 let simulateDiffer = 0;
-{
+// Once with the default (orthogonal) routes and once with straight routes (#1086: `rest` was refused for them).
+for (const straight of [false, true]) {
   const nodes = [];
   const edges = [];
   for (let i = 0; i < 24; i++) {
@@ -1718,7 +1719,7 @@ let simulateDiffer = 0;
   edges.push({id: 'loop', kind: 'calls', source: 'n03', target: 'n03'}, {id: 'par', kind: 'calls', source: 'n01', target: 'n02'}, {id: 'chord', kind: 'calls', source: 'n00', target: 'n12'});
   const step = (steps, inputs) => ({op: 'simulate', action: 'step', id: 1, steps, ...(inputs ? {inputs} : {})});
   const script = [
-    {op: 'import', graph: {nodes, edges, defaultStrategy: 'organic'}, limit: 100, scene: false},
+    {op: 'import', graph: {nodes, edges, defaultStrategy: 'organic', ...(straight ? {defaultRouting: 'straight'} : {})}, limit: 100, scene: false},
     {op: 'simulate', action: 'start'},
     step(1), step(9), step(10), step(10), step(10), step(10),
     step(10, [{atStep: 60, pin: {node: 'n05', x: 400, y: -120}}, {atStep: 60, reheat: 0.5}]),
@@ -1745,7 +1746,7 @@ let simulateDiffer = 0;
   const parsed = wasmAnswers.map(a => JSON.parse(a));
   const errors = parsed.map(a => (a.ok ? null : a.error));
   const expected = [...Array(29).fill(null), 'tooManySteps', 'unknownSimulation', null, 'unknownSimulation', 'unknownSimulation'];
-  if (JSON.stringify(errors) !== JSON.stringify(expected)) { simulateDiffer++; console.error(`simulate session: the answers are not the expected ones: ${JSON.stringify(errors)}`); }
+  if (JSON.stringify(errors) !== JSON.stringify(expected)) { simulateDiffer++; console.error(`simulate session (straight ${straight}): the answers are not the expected ones: ${JSON.stringify(errors)}`); }
   if (parsed[2].step !== 1 || parsed[7].step !== 50 || parsed[28].step !== 260 || !parsed[31].rest || parsed[31].action !== 'rest') { simulateDiffer++; console.error('simulate session: the frames are at other steps than expected'); }
   script.forEach((request, i) => {
     const tag = `${request.op} ${request.action || ''} #${i}`;
@@ -1753,7 +1754,7 @@ let simulateDiffer = 0;
     if (node && viaNode[i] !== wasmAnswers[i]) { simulateDiffer++; console.error(`simulate session: native Node module and WASM differ: ${tag}`); }
   });
   const hash = createHash('sha256').update(wasmAnswers.join('\n')).digest('hex').slice(0, 16);
-  console.log(`${simulateDiffer ? 'DIFFERENT' : 'same     '} simulation session (${script.length} requests)${digest ? `  ${hash}` : ''}`);
+  console.log(`${simulateDiffer ? 'DIFFERENT' : 'same     '} simulation session${straight ? ' with straight routes' : ''} (${script.length} requests)${digest ? `  ${hash}` : ''}`);
 }
 // Held revisions (ADR 0057, D1 and D4, provisional): `hold`, reads and a `diffRows` that name it, `release`, a key that is gone, an
 // over-budget hold. Every answer text must be the same bytes in WASM, in the native `layout-command --sessions` and, with --node, in the
