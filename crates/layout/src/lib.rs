@@ -8325,7 +8325,13 @@ fn area_ranks(
                 .copied()
                 .filter(|&i| tier_of[i] == current)
                 .find(|&i| open(i))
-                .or_else(|| remaining.iter().copied().find(|&i| tier_of[i] == current))
+                // A cycle: first a node that a node already taken links to (the cycle is broken where it was entered, as a
+                // state machine's is, from its initial node), else the first in id order.
+                .or_else(|| {
+                    let entered = |i: usize| incoming[i].iter().any(|&j| !remaining.contains(&j));
+                    let tier = || remaining.iter().copied().filter(|&i| tier_of[i] == current);
+                    tier().find(|&i| entered(i)).or_else(|| tier().next())
+                })
                 .unwrap_or(first)
         } else if phased {
             let current = remaining.iter().map(|&i| phase_of[i]).min().unwrap_or(0);
