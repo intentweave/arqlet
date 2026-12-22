@@ -1992,6 +1992,191 @@
         1
       ],
       "fragment": "force"
+    },
+    {
+      "id": "diagram-types",
+      "title": "Diagram types",
+      "dataset": "diagram-types",
+      "provisional": true,
+      "caption": "Three diagram types on the one layered engine, each with a style preset of the viewer: a call graph, a rule dependency graph with findings, and a cause-effect graph with its decision table.",
+      "limits": "Provisional throughout. The call graph is the static form only: no lanes by a field, no fork and join bars, no rank from time (#1003). In the rule graph the findings come from the host, here two queries; binding a style to a query result and the analysis itself are not built (#1008). The cause-effect table is given by the host and nothing is evaluated; there is no negation circle and no link between a table column and the drawing (#1006). The presets are drawn for a dark surface, and the page keeps the text of their dark boxes light on a light section.",
+      "doc": "packages/viewer/README.md",
+      "requests": [
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph.graphs.calls"
+          },
+          "limit": 100,
+          "options": {
+            "markBackEdges": true
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "0.snapshot"
+          }
+        },
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph.graphs.rules"
+          },
+          "limit": 100,
+          "options": {}
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          }
+        },
+        {
+          "op": "query",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          },
+          "query": "MATCH (a:field)<-[w:writes]-(:rule) WITH a, count(w) AS n WHERE n > 1 RETURN a.id AS attribute ORDER BY attribute"
+        },
+        {
+          "op": "query",
+          "snapshot": {
+            "$ref": "2.snapshot"
+          },
+          "query": "MATCH (r:rule) WHERE NOT EXISTS { (r)<-[:reads]-() } RETURN r.id AS rule ORDER BY rule"
+        },
+        {
+          "op": "import",
+          "graph": {
+            "$ref": "graph.graphs.cause-effect"
+          },
+          "limit": 100,
+          "options": {
+            "layerHints": {
+              "C1": "first",
+              "C2": "first",
+              "C3": "first",
+              "C4": "first",
+              "E1": "last",
+              "E2": "last",
+              "E3": "last"
+            }
+          }
+        },
+        {
+          "op": "scene",
+          "snapshot": {
+            "$ref": "6.snapshot"
+          }
+        }
+      ],
+      "view": {
+        "type": "scene",
+        "decor": {
+          "1": "callGraph",
+          "3": "ruleDependencies",
+          "7": "causeEffect"
+        }
+      },
+      "checks": [
+        {
+          "at": "0.ok",
+          "equals": true
+        },
+        {
+          "at": "2.ok",
+          "equals": true
+        },
+        {
+          "at": "6.ok",
+          "equals": true
+        },
+        {
+          "at": "1.scene.routes.length",
+          "min": 14
+        },
+        {
+          "at": "3.scene.routes.length",
+          "min": 13
+        },
+        {
+          "at": "7.scene.routes.length",
+          "min": 10
+        },
+        {
+          "at": "4.rowCount",
+          "min": 1
+        },
+        {
+          "at": "5.rowCount",
+          "min": 1
+        }
+      ],
+      "beats": [
+        {
+          "caption": "A call graph, in its static form, of a report generator made up for this page: the functions, and a call from one to another with the number of times it runs. The engine lays it out as any layered graph; the option markBackEdges (provisional) marks every call that runs against the flow. The viewer's preset callGraph draws a call as wide as its count and a back call dashed: walk and visit call each other, and visit calls itself. The layering of that cycle also puts one ordinary call, visit to format, against the flow, so it is dashed too.",
+          "show": {
+            "scene": 1
+          },
+          "needs": [
+            0,
+            1
+          ],
+          "prefetch": [
+            2,
+            3,
+            4,
+            5
+          ],
+          "camera": {
+            "all": true
+          }
+        },
+        {
+          "caption": "A rule dependency graph, also made up: rules as pills, the attributes they read (thin, blue) and write (thick, orange), grouped by their business object. Two Cypher queries on the same graph give the findings, and the findings overlay lays them over the drawing without moving anything. Tier discount and Promo code both write the discount of the order (red, with its label). Stamp order reads no attribute, so it checks nothing (grey).",
+          "show": {
+            "scene": 3,
+            "with": [
+              4,
+              5
+            ]
+          },
+          "needs": [
+            2,
+            3,
+            4,
+            5
+          ],
+          "prefetch": [
+            6,
+            7
+          ],
+          "camera": {
+            "all": true
+          },
+          "noGlide": true
+        },
+        {
+          "caption": "A cause-effect graph: causes on the left, effects on the right and AND, OR and NOT gates between, by the same layered layout with the causes held in the first layer and the effects in the last (the option layerHints). A constraint, C4 requires C3, is a dashed bracket laid over the finished drawing. Below it the decision table lists the combinations, with a dash where a cause does not matter; the host gives the table and nothing is evaluated here.",
+          "show": {
+            "scene": 7
+          },
+          "needs": [
+            6,
+            7
+          ],
+          "camera": {
+            "all": true
+          },
+          "noGlide": true
+        }
+      ],
+      "warm": [
+        0,
+        1
+      ],
+      "fragment": "diagram-types"
     }
   ]
 }

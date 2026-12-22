@@ -254,3 +254,10 @@ footer { padding: 40px 24px 56px; border-top: 1px solid var(--hair); }
 @media (max-width: 1000px) { .story-grid { border: 0; } .story-grid::before, .story-grid::after, .beats::before { display: none; } .beats { border: 0; padding: 0; } .stage { height: 60vh; } }
 /* The monochrome sections keep to ink: a hit is a heavy stroke in the ink (a weight, not a hue), the rest is dimmed by the sheet. */
 [data-sheet^="mono"] .drawing .hit rect, [data-sheet^="mono"] .drawing .hit ellipse, [data-sheet^="mono"] .drawing .hit path, [data-sheet^="mono"] .drawing .hit circle { stroke: var(--text); stroke-width: 5; }
+
+/* The decision table of the section diagram-types (viewer cause-effect.js): below the drawing, in the colours of the section. */
+.stage .diagram-table:not([hidden]) { display: block; flex: none; margin: 8px 12px 0; max-height: 34vh; overflow: auto; font-size: 13px; }
+.diagram-table table { border-collapse: collapse; }
+.diagram-table th, .diagram-table td { border: 1px solid var(--hair, var(--control)); padding: 2px 8px; text-align: center; font-weight: normal; }
+.diagram-table th[scope="row"] { text-align: left; font-weight: 600; }
+.diagram-table tr[data-group="effect"] th, .diagram-table tr[data-group="effect"] td { background: var(--raised); }
