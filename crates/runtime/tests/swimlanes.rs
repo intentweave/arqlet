@@ -365,3 +365,261 @@ fn a_patch_and_a_refinement_keep_the_stripes() {
     let r: Snapshot = serde_json::from_value(refined["snapshot"].clone()).unwrap();
     check(&grown, &r, &lanes, &expected);
 }
+
+// Collapsing a lane (#1115): `toggle` of a lane id (or of its box) under `swimlanes`. The lane's stripe stays in its place
+// in the pool as a thin stripe that holds one aggregate node, its members' edges to other lanes are aggregated routes to it
+// with weight and members, and a second toggle opens the lane again (the answer a fresh import gives).
+
+const LANES: [&str; 3] = ["lane:a", "lane:b", "lane:c"];
+
+fn open_small() -> Snapshot {
+    import(&small(), Some(json!({"containers": LANES})))
+}
+
+fn toggled(s: &Snapshot, id: &str) -> Snapshot {
+    let r = call(
+        json!({"op": "toggle", "nodeId": id, "snapshot": s, "expectedRevision": s.revision, "expectedLayoutVersion": s.layout_version}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    serde_json::from_value(r["snapshot"].clone()).unwrap()
+}
+
+fn boxed(lane: &str) -> String {
+    format!("membership:swimlanes/{lane}")
+}
+
+/// The oracle: the edges of `graph` with the members of the collapsed lanes replaced by the box of their lane, the edges
+/// inside a collapsed lane dropped, as the number of edges per (source, target) pair, the logical direction kept.
+fn expected_pairs(graph: &Value, collapsed: &[&str]) -> BTreeMap<(String, String), usize> {
+    let parent: BTreeMap<&str, &str> = graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| Some((n["id"].as_str()?, n["parentId"].as_str()?)))
+        .collect();
+    let stand = |n: &str| match parent.get(n) {
+        Some(l) if collapsed.contains(l) => boxed(l),
+        _ => n.to_string(),
+    };
+    let mut out = BTreeMap::new();
+    for e in graph["edges"].as_array().unwrap() {
+        let (s, t) = (
+            stand(e["source"].as_str().unwrap()),
+            stand(e["target"].as_str().unwrap()),
+        );
+        if !(s == t && s.starts_with("membership:")) {
+            *out.entry((s, t)).or_insert(0) += 1;
+        }
+    }
+    out
+}
+
+/// The scene's routes as the total weight per (source, target) pair, and the members every one carries.
+fn scene_pairs(s: &Snapshot) -> BTreeMap<(String, String), usize> {
+    let r = call(json!({"op": "scene", "snapshot": s}));
+    assert_eq!(r["ok"], true, "{r}");
+    let mut out = BTreeMap::new();
+    for route in r["scene"]["routes"].as_array().unwrap() {
+        let weight = route["weight"].as_u64().unwrap_or(1) as usize;
+        let members = route["members"].as_array().map_or(weight, Vec::len);
+        assert_eq!(members, weight, "{route}");
+        *out.entry((
+            route["source"].as_str().unwrap().to_string(),
+            route["target"].as_str().unwrap().to_string(),
+        ))
+        .or_insert(0) += weight;
+    }
+    out
+}
+
+/// The stripes of the pool: in the data's order, the same extent along the flow, no overlap; the box of every node of the
+/// view that stands in a lane lies in its stripe. Returns the stripes.
+fn check_stripes(s: &Snapshot, pool: &str, order: &[&str]) -> Vec<(String, f64, f64, f64, f64)> {
+    let found = stripes(&scene_lanes(s), pool);
+    assert_eq!(
+        found.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
+        order
+    );
+    for f in &found {
+        assert!(
+            (f.1 - found[0].1).abs() < 1e-6 && (f.2 - found[0].2).abs() < 1e-6,
+            "{f:?}"
+        );
+    }
+    for pair in found.windows(2) {
+        assert!(pair[0].4 <= pair[1].3 + 1e-6, "{pair:?}");
+    }
+    let at = arqlet_layout::absolute_all(&s.graph, &s.boxes);
+    for f in &found {
+        let group = s.graph.memberships.dimension("swimlanes").unwrap();
+        let g = group.groups.iter().find(|g| g.id == f.0).unwrap();
+        for m in &g.members {
+            let b = &at[m.as_str()];
+            assert!(
+                b.y >= f.3 - 1e-6 && b.y + b.height <= f.4 + 1e-6,
+                "{m} outside {}",
+                f.0
+            );
+        }
+    }
+    found
+}
+
+#[test]
+fn collapsing_a_lane_keeps_its_stripe_and_aggregates_its_edges() {
+    let g = small();
+    let open = open_small();
+    let before = check_stripes(&open, "pool:p", &LANES);
+    let c = toggled(&open, "lane:b");
+    assert_eq!(c.options.collapsed_lanes, vec!["lane:b".to_string()]);
+    // The lane is one aggregate node (its members hidden); the stripe keeps its place and its extent along the flow.
+    let b = c
+        .graph
+        .nodes
+        .iter()
+        .find(|n| n.id == boxed("lane:b"))
+        .unwrap();
+    assert_eq!(b.parent_id.as_deref(), Some("pool:p"));
+    assert!(c.collapsed_ids.contains(&boxed("lane:b")));
+    assert!(c.graph.nodes.iter().all(|n| n.id != "b1" && n.id != "b2"));
+    let after = check_stripes(&c, "pool:p", &LANES);
+    assert!(after[1].4 - after[1].3 <= before[1].4 - before[1].3 + 1e-6);
+    // Aggregated routes in the logical direction, with weight, against the oracle from the source graph.
+    assert_eq!(scene_pairs(&c), expected_pairs(&g, &["lane:b"]));
+    assert!(scene_pairs(&c).contains_key(&("a1".into(), boxed("lane:b"))));
+    assert!(scene_pairs(&c).contains_key(&(boxed("lane:b"), "c1".into())));
+    check_valid(&c);
+    check_grid(&c, "pool:p");
+    // The box names the lane as well as the lane's id; the source graph is unchanged.
+    let by_box = toggled(&open, &boxed("lane:b"));
+    assert_eq!(by_box.boxes, c.boxes);
+    assert!(c
+        .source_graph
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .any(|n| n.id == "lane:b"));
+    // Open again: the drawing a fresh import gives, and no trace in the options.
+    let back = toggled(&c, "lane:b");
+    assert!(back.options.collapsed_lanes.is_empty());
+    assert_eq!(back.boxes, open.boxes);
+    assert_eq!(
+        serde_json::to_value(&back.routes).unwrap(),
+        serde_json::to_value(&open.routes).unwrap()
+    );
+    assert!(serde_json::to_value(&back.options)
+        .unwrap()
+        .get("collapsedLanes")
+        .is_none());
+}
+
+#[test]
+fn several_lanes_collapse_at_once_with_a_cycle_a_self_loop_and_parallel_edges() {
+    let g = small();
+    let open = open_small();
+    for set in [
+        &["lane:a"][..],
+        &["lane:c"],
+        &["lane:a", "lane:c"],
+        &LANES[..],
+    ] {
+        let mut s = open.clone();
+        for l in set {
+            s = toggled(&s, l);
+        }
+        assert_eq!(s.options.collapsed_lanes.len(), set.len());
+        assert_eq!(scene_pairs(&s), expected_pairs(&g, set), "{set:?}");
+        check_stripes(&s, "pool:p", &LANES);
+        check_valid(&s);
+        // The other pool is not touched.
+        assert!(s.boxes.contains_key("q1") && s.boxes.contains_key("q2"));
+        // Opened in another order: the same as the open lane.
+        for l in set.iter().rev() {
+            s = toggled(&s, l);
+        }
+        assert_eq!(s.boxes, open.boxes, "{set:?}");
+    }
+}
+
+#[test]
+fn an_empty_lane_is_no_container_and_a_pool_collapses_as_before() {
+    let mut g = small();
+    g["nodes"].as_array_mut().unwrap().push(
+        json!({"id": "lane:empty", "kind": "container", "label": "empty", "parentId": "pool:p"}),
+    );
+    let s = import(
+        &g,
+        Some(json!({"containers": ["lane:a", "lane:b", "lane:c", "lane:empty"]})),
+    );
+    let r = call(
+        json!({"op": "toggle", "nodeId": "lane:empty", "snapshot": s, "expectedRevision": s.revision, "expectedLayoutVersion": s.layout_version}),
+    );
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(r["error"], "Not a container");
+    // A pool still collapses as the container it is; its lanes are in it.
+    let p = toggled(&s, "pool:q");
+    assert!(p.collapsed_ids.contains(&"pool:q".to_string()));
+    assert!(p.options.collapsed_lanes.is_empty());
+}
+
+#[test]
+fn a_collapsed_lane_survives_a_patch_a_refinement_and_a_change_of_options() {
+    let g = small();
+    let c = toggled(&open_small(), "lane:b");
+    let patched = call(
+        json!({"op": "patch", "snapshot": c, "expectedRevision": c.revision, "expectedLayoutVersion": c.layout_version,
+        "patch": {"nodes": [{"id": "b3", "kind": "task", "label": "b3", "parentId": "lane:b"},
+                            {"id": "c3", "kind": "task", "label": "c3", "parentId": "lane:c"}],
+            "edges": [{"id": "e11", "kind": "flow", "source": "b3", "target": "c3"}, {"id": "e12", "kind": "flow", "source": "c3", "target": "b2"},
+                      {"id": "e13", "kind": "flow", "source": "b3", "target": "b1"}]}}),
+    );
+    assert_eq!(patched["ok"], true, "{patched}");
+    let p: Snapshot = serde_json::from_value(patched["snapshot"].clone()).unwrap();
+    let mut grown = g.clone();
+    grown["nodes"].as_array_mut().unwrap().extend([
+        json!({"id": "b3", "kind": "task", "label": "b3", "parentId": "lane:b"}),
+        json!({"id": "c3", "kind": "task", "label": "c3", "parentId": "lane:c"}),
+    ]);
+    grown["edges"].as_array_mut().unwrap().extend([
+        json!({"id": "e11", "kind": "flow", "source": "b3", "target": "c3"}),
+        json!({"id": "e12", "kind": "flow", "source": "c3", "target": "b2"}),
+        json!({"id": "e13", "kind": "flow", "source": "b3", "target": "b1"}),
+    ]);
+    assert_eq!(p.options.collapsed_lanes, vec!["lane:b".to_string()]);
+    assert!(p.graph.nodes.iter().all(|n| n.id != "b3"));
+    assert_eq!(scene_pairs(&p), expected_pairs(&grown, &["lane:b"]));
+    check_stripes(&p, "pool:p", &LANES);
+    check_valid(&p);
+    let refined = call(
+        json!({"op": "refine", "snapshot": p, "expectedRevision": p.revision, "expectedLayoutVersion": p.layout_version}),
+    );
+    assert_eq!(refined["ok"], true, "{refined}");
+    let r: Snapshot = serde_json::from_value(refined["snapshot"].clone()).unwrap();
+    assert_eq!(r.options.collapsed_lanes, vec!["lane:b".to_string()]);
+    assert_eq!(scene_pairs(&r), expected_pairs(&grown, &["lane:b"]));
+    check_stripes(&r, "pool:p", &LANES);
+    check_valid(&r);
+    // Swimlanes off: the collapsed lane is no state any more; the lanes are containers again.
+    let off = call(
+        json!({"op": "configure", "snapshot": r, "expectedRevision": r.revision,
+        "expectedLayoutVersion": r.layout_version, "options": {"swimlanes": null}}),
+    );
+    assert_eq!(off["ok"], true, "{off}");
+    let plain: Snapshot = serde_json::from_value(off["snapshot"].clone()).unwrap();
+    assert!(plain.options.collapsed_lanes.is_empty());
+    assert!(plain.graph.nodes.iter().any(|n| n.id == "b3"));
+}
+
+#[test]
+fn a_lane_of_bpmn_pools_collapses_and_opens_again() {
+    let g = bpmn();
+    let lanes = ["lane:sales", "lane:fulfilment"];
+    let open = import(&g, Some(json!({"containers": lanes})));
+    let c = toggled(&open, "lane:sales");
+    check_stripes(&c, "pool:shop", &lanes);
+    check_valid(&c);
+    assert_eq!(scene_pairs(&c), expected_pairs(&g, &["lane:sales"]));
+    let back = toggled(&c, "lane:sales");
+    assert_eq!(back.boxes, open.boxes);
+}
