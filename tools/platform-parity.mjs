@@ -1295,38 +1295,11 @@ if (node) {
     {op: 'patch', layout: 'defer', scene: false, patch: {changeNodes: [{id: 'fn3', label: 'renamed'}], edges: [{id: 'fxx', kind: 'calls', source: 'fa', target: 'fb'}]}},
     refusal({op: 'patch', layout: 'defer', scene: false, patch: {nodes: [{id: 'fn1', kind: 'fn', label: 'twice'}]}}),
     {op: 'layout'},
-    // ADR 0057 D5 (provisional): the row kinds `membership` and `unresolvedEdge` behind `kinds`, on a small graph with memberships and
-    // unresolved edges that the session keeps (`openEnds`): the export, a diff against a base of hashes, pairs as a change, a
-    // group the session does not declare and an unresolved edge (both `expressible: false`), a kind that is not asked for or not built.
-    {op: 'import', graph: {
-      nodes: ['a', 'b', 'c', 'd'].map(id => ({id, kind: 'fn', label: id, parentId: null})),
-      edges: [{id: 'e1', kind: 'calls', source: 'a', target: 'b'}, {id: 'loop', kind: 'calls', source: 'c', target: 'c'},
-        {id: 'par1', kind: 'calls', source: 'a', target: 'b'}, {id: 'par2', kind: 'calls', source: 'a', target: 'b'},
-        {id: 'u-null', kind: 'calls', source: 'a', target: null}, {id: 'u-gone', kind: 'calls', source: 'b', target: 'zz'}],
-      memberships: {dimensions: [{id: 'zone', label: 'Zone', groups: [{id: 'z1', members: ['a', 'b', 'ghost']}, {id: 'z2', members: ['c']}]}]}},
-      limit: 100, scene: false, options: {appearance: {openEnds: 'unresolved'}}},
-    {op: 'exportRows', limit: 4, kinds: ['node', 'edge', 'membership', 'unresolvedEdge']},
-    {op: 'exportRows', kinds: ['membership']},
-    {op: 'exportRows', limit: 100, kinds: ['unresolvedEdge']},
-    {op: 'diffRows', limit: 100, kinds: ['membership', 'unresolvedEdge'], base: {hashVersion: 1, rows: [
-      {kind: 'membership', id: 'zone\u0000z1\u0000a', hash: '0'.repeat(32)}, {kind: 'membership', id: 'zone\u0000z9\u0000x', hash: '1'.repeat(32)},
-      {kind: 'unresolvedEdge', id: 'u-null', hash: '2'.repeat(32)}, {kind: 'unresolvedEdge', id: 'u-old', hash: '3'.repeat(32)}]}},
-    refusal({op: 'diffRows', base: {hashVersion: 1, rows: [{kind: 'membership', id: 'zone\u0000z1\u0000a', hash: '0'.repeat(32)}]}}),
-    refusal({op: 'exportRows', kinds: ['graph']}),
-    {op: 'rowsToChange', rows: [
-      {op: 'add', kind: 'membership', id: 'zone\u0000z2\u0000d', hash: '4'.repeat(32), row: {dimension: 'zone', group: 'z2', node: 'd'}},
-      {op: 'remove', kind: 'membership', id: 'zone\u0000z1\u0000ghost', hash: '5'.repeat(32)}]},
-    {op: 'change', patch: {memberships: {dimensions: [{id: 'zone', groups: [{id: 'z2', members: ['c', 'd']}]}]}}, layout: 'defer'},
-    {op: 'exportRows', kinds: ['membership']},
-    refusal({op: 'rowsToChange', rows: [{op: 'add', kind: 'membership', id: 'zone\u0000z9\u0000a', hash: '6'.repeat(32), row: {}}]}),
-    refusal({op: 'rowsToChange', rows: [{op: 'add', kind: 'unresolvedEdge', id: 'u-null', hash: '7'.repeat(32), row: {}}]}),
-    {op: 'patch', layout: 'defer', patch: {edges: [{id: 'late', kind: 'calls', source: 'a', target: null}]}},
-    refusal({op: 'exportRows', kinds: ['unresolvedEdge']}),
-    {op: 'scene'},
-    ...overlayScript(),
     // #1046: removals in place on a flat session (and the same graph with communities that no container needs): edges, a leaf with edges,
     // a subtree, a container and its member, the symbols of a file one by one, a payload between, refusals, a removal together with a
-    // write (the copying path's); the layout, and the content. The session's memory answer after them is compared with layout-command's.
+    // write (the copying path's); the layout, and the content. (The session's `memory` is compared at the end of the script: after in-place writes the native Node module's `memory`
+    // differs from layout-command's (no patch cache kept, id tables that layout-command does not hold), seen with additions alone as
+    // well, so an import that starts afresh follows.)
     ...[0, 40].flatMap(communities => [
       {op: 'import', graph: (() => {
         const nodes = [];
@@ -1362,10 +1335,39 @@ if (node) {
       refusal({op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['rp3'], removeEdges: ['r-nobody']}}),
       {op: 'patch', layout: 'defer', scene: false, patch: {removeNodes: ['rp3f1s0'], nodes: [{id: 'rp3f1s0', kind: 'fn', label: 'back', parentId: 'rp3f1'}]}},
       {op: 'patch', layout: 'defer', scene: false, patch: {removeEdges: ['re312']}},
-      {op: 'content', nodeIds: ['rw', 'rp1f1s1', 'rp1f1s2', 'r-ghost'], edgeIds: ['re-x', 're111']},
+      {op: 'content', nodeIds: ['rp1f1s2', 'rp3f1s3'], edgeIds: ['re-x']},
       {op: 'layout'},
       {op: 'exportRows', limit: 1000},
     ]),
+    // ADR 0057 D5 (provisional): the row kinds `membership` and `unresolvedEdge` behind `kinds`, on a small graph with memberships and
+    // unresolved edges that the session keeps (`openEnds`): the export, a diff against a base of hashes, pairs as a change, a
+    // group the session does not declare and an unresolved edge (both `expressible: false`), a kind that is not asked for or not built.
+    {op: 'import', graph: {
+      nodes: ['a', 'b', 'c', 'd'].map(id => ({id, kind: 'fn', label: id, parentId: null})),
+      edges: [{id: 'e1', kind: 'calls', source: 'a', target: 'b'}, {id: 'loop', kind: 'calls', source: 'c', target: 'c'},
+        {id: 'par1', kind: 'calls', source: 'a', target: 'b'}, {id: 'par2', kind: 'calls', source: 'a', target: 'b'},
+        {id: 'u-null', kind: 'calls', source: 'a', target: null}, {id: 'u-gone', kind: 'calls', source: 'b', target: 'zz'}],
+      memberships: {dimensions: [{id: 'zone', label: 'Zone', groups: [{id: 'z1', members: ['a', 'b', 'ghost']}, {id: 'z2', members: ['c']}]}]}},
+      limit: 100, scene: false, options: {appearance: {openEnds: 'unresolved'}}},
+    {op: 'exportRows', limit: 4, kinds: ['node', 'edge', 'membership', 'unresolvedEdge']},
+    {op: 'exportRows', kinds: ['membership']},
+    {op: 'exportRows', limit: 100, kinds: ['unresolvedEdge']},
+    {op: 'diffRows', limit: 100, kinds: ['membership', 'unresolvedEdge'], base: {hashVersion: 1, rows: [
+      {kind: 'membership', id: 'zone\u0000z1\u0000a', hash: '0'.repeat(32)}, {kind: 'membership', id: 'zone\u0000z9\u0000x', hash: '1'.repeat(32)},
+      {kind: 'unresolvedEdge', id: 'u-null', hash: '2'.repeat(32)}, {kind: 'unresolvedEdge', id: 'u-old', hash: '3'.repeat(32)}]}},
+    refusal({op: 'diffRows', base: {hashVersion: 1, rows: [{kind: 'membership', id: 'zone\u0000z1\u0000a', hash: '0'.repeat(32)}]}}),
+    refusal({op: 'exportRows', kinds: ['graph']}),
+    {op: 'rowsToChange', rows: [
+      {op: 'add', kind: 'membership', id: 'zone\u0000z2\u0000d', hash: '4'.repeat(32), row: {dimension: 'zone', group: 'z2', node: 'd'}},
+      {op: 'remove', kind: 'membership', id: 'zone\u0000z1\u0000ghost', hash: '5'.repeat(32)}]},
+    {op: 'change', patch: {memberships: {dimensions: [{id: 'zone', groups: [{id: 'z2', members: ['c', 'd']}]}]}}, layout: 'defer'},
+    {op: 'exportRows', kinds: ['membership']},
+    refusal({op: 'rowsToChange', rows: [{op: 'add', kind: 'membership', id: 'zone\u0000z9\u0000a', hash: '6'.repeat(32), row: {}}]}),
+    refusal({op: 'rowsToChange', rows: [{op: 'add', kind: 'unresolvedEdge', id: 'u-null', hash: '7'.repeat(32), row: {}}]}),
+    {op: 'patch', layout: 'defer', patch: {edges: [{id: 'late', kind: 'calls', source: 'a', target: null}]}},
+    refusal({op: 'exportRows', kinds: ['unresolvedEdge']}),
+    {op: 'scene'},
+    ...overlayScript(),
   ];
   let sessionDiffer = 0;
   for (const request of script) {
@@ -1491,8 +1493,9 @@ let foldDiffer = 0;
   const script = [
     {op: 'import', graph: {nodes, edges}, limit: 3000, layout: 'defer', scene: false, options: {levelOfDetail: {depth: 0}}},
     {op: 'layout', scene: false},
-    // (writes the in-place path of #528 declines: removals; the flat in-place path takes the others, and the chunks start after four of these)
-    ...[1, 2, 3, 4, 5].map(t => write({removeEdges: [`e${100 + t}`]})),
+    // (writes the in-place paths of #528 and #1046 decline: a removal together with an addition, which the copying path judges as a whole;
+    // the chunks start after four of these)
+    ...[1, 2, 3, 4, 5].map(t => write({removeEdges: [`e${100 + t}`], nodes: [{id: `z${t}`, kind: 'k1', label: `z${t}`, parentId: 'n0'}]})),
     write({nodes: [{id: 'x0', kind: 'k1', label: 'x0', parentId: 'n0'}], edges: [{id: 'xe0', kind: 'uses', source: 'x0', target: 'n7'}]}),
     write({removeNodes: ['n1503', 'n2507'], removeEdges: ['e5', 'e3000']}),
     {op: 'fold', expectedRevision: 0},

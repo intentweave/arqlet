@@ -7,7 +7,9 @@
 //! It covers the common small write: new nodes (under a node that exists, or a new one before them), new edges between nodes
 //! that exist or are new, and `changeNodes` of kind, label and shape; where every container the write touches (the parent of a
 //! new node, the lowest common container of a new edge's ends) stays within `communities` members, so that no community
-//! changes but its label (the nodes below it, the best connected one). Anything else (removals, moves, changed edges,
+//! changes but its label (the nodes below it, the best connected one). Provisional (#1046): a patch that only removes
+//! (`Detached::remove`) edits the lists and the lookups where they stand, order-preserving, where the view has no communities (a
+//! deferred write without a layout, so no undo log). Anything else (removals with a write, moves, changed edges,
 //! memberships, a container that would be divided, a graph another holder shares) and every doubt (an id that exists, a parent
 //! that is missing) returns the structure untouched before anything is changed, and the caller takes the borrowing path, which
 //! answers the same and gives the reasons. Tests compare both on random streams of writes.
