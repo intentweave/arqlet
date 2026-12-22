@@ -141,6 +141,10 @@ h3 { margin: 16px 0 6px; font-size: 16px; }
 .stage .view, figure.view { flex: 1; min-height: 0; margin: 0; background: var(--canvas); border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; }
 .stage[aria-busy="true"] .view { opacity: .6; }
 .stage svg, .stage .view > svg { display: block; width: 100%; height: 100%; }
+.stage .view { position: relative; }
+.stage canvas.galaxy, .stage canvas.galaxy-labels { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.stage canvas.galaxy-labels { pointer-events: none; }
+.stage canvas.galaxy:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
 .stage svg.hero-svg { max-width: none; max-height: none; }
 /* The hero is built once per sheet of the first section (hero.mjs); only the one of its tone shows. */
 #top[data-sheet="signal"] svg.hero-svg[data-sheet="volt"], #top[data-sheet="volt"] svg.hero-svg[data-sheet="signal"] { display: none; }

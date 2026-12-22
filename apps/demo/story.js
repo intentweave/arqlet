@@ -28,8 +28,8 @@ export function buildSection(step, index, record) {
       el('div', {class: 'stage', 'data-section': id, 'data-beat': '0', 'data-camera': '', 'aria-busy': 'false'},
         el('div', {class: 'view'}, svg),
         ...(step.view?.style === 'liquid' ? [el('div', {class: 'style-toggle', role: 'group', 'aria-label': 'Edge style'},
-          el('button', {type: 'button', 'data-style': 'rounded', 'aria-pressed': 'true', text: 'Rounded routes'}),
-          el('button', {type: 'button', 'data-style': 'liquid', 'aria-pressed': 'false', text: 'Liquid bridges'}),
+          el('button', {type: 'button', 'data-style': 'rounded', 'aria-pressed': 'false', text: 'Rounded routes'}),
+          el('button', {type: 'button', 'data-style': 'liquid', 'aria-pressed': 'true', text: 'Liquid bridges'}),
           el('button', {type: 'button', 'data-style': 'bundled', 'aria-pressed': 'false', text: 'Bundled'}))] : []),
         el('p', {class: 'summary', role: 'status', 'aria-live': 'polite'})),
       el('div', {class: 'beats'}, ...beats)),
@@ -58,7 +58,7 @@ export function createStory({step, record, graph, engine, reduced, built, look})
   let failed = false;
   const drawings = new Map();   // key -> {svg, geometry, summary, text}: each distinct drawing is kept, so a revisit shows the same drawing
   let shown = null;
-  let edgeStyle = 'rounded';    // the style toggle of a liquid section (#1097, #1109): the rounded routes of #1090, liquid bridges or hierarchical bundling
+  let edgeStyle = 'liquid';     // the style toggle of a liquid section (#1097, #1109): liquid bridges (the default since #1058), the rounded routes of #1090 or hierarchical bundling
   let applied = null;
   let manual = null;
   const keyframes = [];
