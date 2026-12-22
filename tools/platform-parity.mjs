@@ -298,6 +298,12 @@ for (const name of ['network-vlan', 'org-chart']) {
   requests.push([`import ${name}, ports off the corners`, {op: 'import', graph: graph(`benchmarks/inputs/${name}.json`), limit: 100,
     options: {keepPortsOffCorners: true, spreadPorts: true, alignPorts: true}}]);
 }
+// Swimlanes (#1115, `swimlanes`): the lanes of the pools of a benchmark input as stripes over one rank grid, and the scene read from it
+// (the bands of the lanes); the drawing and the bands must be the same natively and in WASM.
+requests.push(['import bpmn-pools, swimlanes', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
+  options: {swimlanes: {containers: ['lane:sales', 'lane:fulfilment']}}}]);
+requests.push(['import bpmn-pools, swimlanes in another order', {op: 'import', graph: graph('benchmarks/inputs/bpmn-pools.json'), limit: 100,
+  options: {swimlanes: {containers: ['lane:sales', 'lane:fulfilment'], order: {'pool:shop': ['lane:fulfilment', 'lane:sales']}}}}]);
 // Nets (#770, `trunks`): the edges of one source port drawn as a trunk with branches; the drawing, and the scene's nets read from
 // it (trunk, branches, junctions, the branches of each edge), must be the same natively and in WASM.
 for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100], ['workflow-dag', 'benchmarks/datasets/workflow-dag.json', 100], ['network-vlan', 'benchmarks/datasets/network-vlan.json', 100]]) {

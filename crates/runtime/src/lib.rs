@@ -223,7 +223,7 @@ pub fn structured<'a>(
     let compact = options.hidden.compacts();
     // The grouping priority first (ADR 0022 §2): a non-default one hands the rest of the projection another tree.
     let prioritized = !arqlet_model::grouping::is_default(&options.grouping_priority);
-    if !derives_groups(options) && !prioritized {
+    if !derives_groups(options) && !prioritized && !options.swimlanes_on() {
         if !compact {
             return Ok(std::borrow::Cow::Borrowed(source));
         }
@@ -236,13 +236,22 @@ pub fn structured<'a>(
     // Provisional (#262): each step hands the graph on as it is when it changes nothing (a copy of a million-node graph
     // for every step otherwise); the result equals what the copying steps gave.
     use std::borrow::Cow;
+    // Provisional (#1115): the lanes of `swimlanes` are taken out of the tree (bands of their pool).
+    let source: Cow<'a, Graph> = match options
+        .swimlanes
+        .as_ref()
+        .filter(|_| options.swimlanes_on())
+    {
+        Some(lanes) => Cow::Owned(arqlet_layout::communities::with_swimlanes(source, lanes)?),
+        None => Cow::Borrowed(source),
+    };
     let source: Cow<'a, Graph> = if prioritized {
         Cow::Owned(arqlet_layout::communities::with_grouping_priority(
-            source,
+            &source,
             &options.grouping_priority,
         )?)
     } else {
-        Cow::Borrowed(source)
+        source
     };
     // Provisional (#727): the collapsed lanes of the first criterion are containers the projection collapses.
     let source: Cow<'a, Graph> = if options.collapsed_lanes.is_empty() {
@@ -691,6 +700,7 @@ fn structure_key(options: &LayoutOptions) -> String {
         &options.hidden,
         &options.grouping_priority,
         &options.collapsed_lanes,
+        &options.swimlanes,
         focus_block(options),
     ))
     .expect("options serialize")
@@ -1184,6 +1194,7 @@ fn prepare_selection_searching(
     let plain = base.groups.is_empty()
         && base.partial.is_empty()
         && arqlet_model::grouping::is_default(&base.grouping_priority)
+        && !base.swimlanes_on()
         && !linear_search();
     let divided = |threshold: usize| counts.len() - counts.partition_point(|&c| c <= threshold);
     let first = candidate(None);
@@ -1526,6 +1537,7 @@ fn select_visible(
     // The view's nodes and edges stand where the graph's do (the first of them are the graph's, the edges are the same
     // list) unless a filter removes some or a grouping priority makes another tree.
     let same_order = !options.hidden.compacts()
+        && !options.swimlanes_on()
         && arqlet_model::grouping::is_default(&options.grouping_priority);
     // A view that is the graph itself is indexed through the graph's `Arc` (no copy of the ids, no sort), and the import keeps
     // that index with the structure (#262).
@@ -2533,7 +2545,10 @@ fn prepare_selection(
     // Experimental (global layering, iteration 1): within a node budget the first view collapses containers, the
     // outermost first, and a collapsed container takes the size estimated from its content. A grouping priority other
     // than the parent hierarchy (ADR 0022, M1) projects another tree, so it takes this path too.
-    if aggregates(options) || !arqlet_model::grouping::is_default(&options.grouping_priority) {
+    if aggregates(options)
+        || options.swimlanes_on()
+        || !arqlet_model::grouping::is_default(&options.grouping_priority)
+    {
         // The source graph shared, and its structure kept with the snapshot for the next views (`structure_of`).
         let reuse = prepared.filter(|_| everything);
         // The view is the source graph itself, which `validate` accepted above and the selection did not change (it kept every

@@ -97,6 +97,7 @@ pub(crate) fn base_of(snapshot: &Snapshot) -> Option<Arc<ViewStructure>> {
         || !kept.source_validated
         || kept.key != crate::structure_key(options)
         || !options.groups.is_empty()
+        || options.swimlanes_on()
         || !arqlet_model::grouping::is_default(&options.grouping_priority)
         || options.hidden.compacts()
     {

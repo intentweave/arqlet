@@ -54,14 +54,15 @@ pub(crate) fn phases(graph: &Graph, options: &LayoutOptions) -> BTreeMap<String,
 /// Provisional (ADR 0022 M4d): whether the second criterion is drawn as lanes inside every area, behind a first criterion that
 /// is not: the containers it gives (the parent hierarchy, or a dimension's boxes) are cut into bands.
 pub(crate) fn inner(options: &LayoutOptions) -> bool {
-    options
-        .grouping_priority
-        .first()
-        .is_some_and(|c| c.render != GroupingRendering::Lanes || c.by == PARENT)
-        && options
+    options.swimlanes_on()
+        || options
             .grouping_priority
-            .get(1)
-            .is_some_and(|c| c.by != PARENT && c.render == GroupingRendering::Lanes)
+            .first()
+            .is_some_and(|c| c.render != GroupingRendering::Lanes || c.by == PARENT)
+            && options
+                .grouping_priority
+                .get(1)
+                .is_some_and(|c| c.by != PARENT && c.render == GroupingRendering::Lanes)
 }
 
 /// The lanes of the children of `area`, where it has any: the first criterion's at the top level (M4a), or the second's in
@@ -77,9 +78,18 @@ pub(crate) fn of_area(
     if !inner(options) {
         return None;
     }
-    let by = &options.grouping_priority[1].by;
+    // Provisional (#1115): the lanes of `swimlanes` are the groups of a dimension the view made; an area with none of them
+    // (every area but the pools) is no area of lanes.
+    let by = if options.swimlanes_on() {
+        grouping::SWIM_DIMENSION
+    } else {
+        &options.grouping_priority[1].by
+    };
     let count = graph.memberships.dimension(by)?.groups.len();
     let mut lanes = grouping::area_groups(graph, by, area);
+    if options.swimlanes_on() && lanes.is_empty() {
+        return None;
+    }
     for n in graph
         .nodes
         .iter()

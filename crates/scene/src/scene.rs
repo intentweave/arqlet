@@ -1105,11 +1105,12 @@ fn banded(snapshot: &Snapshot, rank: usize) -> bool {
 /// not drawn as lanes.
 fn inner_lanes(snapshot: &Snapshot) -> bool {
     let p = &snapshot.options.grouping_priority;
-    p.first().is_some_and(|c| {
-        c.render != GroupingRendering::Lanes || c.by == arqlet_model::grouping::PARENT
-    }) && p.get(1).is_some_and(|c| {
-        c.render == GroupingRendering::Lanes && c.by != arqlet_model::grouping::PARENT
-    })
+    snapshot.options.swimlanes_on()
+        || p.first().is_some_and(|c| {
+            c.render != GroupingRendering::Lanes || c.by == arqlet_model::grouping::PARENT
+        }) && p.get(1).is_some_and(|c| {
+            c.render == GroupingRendering::Lanes && c.by != arqlet_model::grouping::PARENT
+        })
 }
 
 /// The flow of an area of the view: `Some(true)` along y; `None` where it has none.
@@ -1135,9 +1136,16 @@ fn inner_bands(
     if !inner_lanes(snapshot) {
         return (Vec::new(), None);
     }
-    let criterion = &snapshot.options.grouping_priority[1];
-    let source = snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph);
-    let Some(dimension) = source.memberships.dimension(&criterion.by) else {
+    // Provisional (#1115): the lanes of `swimlanes` are a dimension of the view, which the source graph does not have.
+    let (by, source) = if snapshot.options.swimlanes_on() {
+        (arqlet_model::grouping::SWIM_DIMENSION, &snapshot.graph)
+    } else {
+        (
+            snapshot.options.grouping_priority[1].by.as_str(),
+            snapshot.source_graph.as_deref().unwrap_or(&snapshot.graph),
+        )
+    };
+    let Some(dimension) = source.memberships.dimension(by) else {
         return (Vec::new(), None);
     };
     let mut areas: Vec<Option<&str>> = vec![None];
@@ -1156,7 +1164,7 @@ fn inner_bands(
             continue;
         };
         any = true;
-        let groups = arqlet_model::grouping::area_groups(&snapshot.graph, &criterion.by, area);
+        let groups = arqlet_model::grouping::area_groups(&snapshot.graph, by, area);
         let mut extent: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
         for (id, &i) in &groups {
             let Some(r) = positions.get(id.as_str()) else {
@@ -1239,7 +1247,7 @@ fn inner_bands(
             };
             let group = &dimension.groups[i];
             out.push(SceneLane {
-                dimension: criterion.by.clone(),
+                dimension: by.to_string(),
                 dimension_label: dimension.label.clone(),
                 group: group.id.clone(),
                 label: if group.label.is_empty() {

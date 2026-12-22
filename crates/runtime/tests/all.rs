@@ -507,6 +507,8 @@ mod strategy_values;
 mod structure_cache;
 #[path = "structured_communities.rs"]
 mod structured_communities;
+#[path = "swimlanes.rs"]
+mod swimlanes;
 #[path = "text_ports_labels.rs"]
 mod text_ports_labels;
 #[path = "text_requests.rs"]
