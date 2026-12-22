@@ -100,7 +100,7 @@ export function createGalaxyStory({step, record, graph, engine, reduced, built, 
         svg.removeAttribute('hidden');
         const box = drawn.geometry.all;
         svg.setAttribute('viewBox', `${box.x} ${box.y} ${box.width} ${box.height}`);
-        summary.textContent = `WebGL is not available here (${error?.message ?? error}), so the galaxy view is not drawn: this is the same answer as a static SVG overview, without the camera tour and without motion. ${drawn.summary}`;
+        summary.textContent = `WebGL is not available here, so the galaxy view is not drawn: this is the same answer as a static SVG overview, without the camera tour and without motion. ${drawn.summary}`;
       }
       stage.dataset.mode = mode;
     })();
