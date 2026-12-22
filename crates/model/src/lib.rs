@@ -3651,6 +3651,12 @@ pub struct LayoutOptions {
     /// `PlacedLabel::edges` names every member. Off by default (omitted), so every drawing is unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bundle_labels: bool,
+    /// Provisional (#1003, call graphs): a route that runs against the flow of the area both ends lie in (the target's box
+    /// before the source's along the flow axis, which is what a back edge of a cycle or a recursion looks like), and a
+    /// self-loop, carries `back: true` in the scene, so a renderer can mark it (a call graph draws recursion dashed). It only
+    /// reads the finished drawing: no box and no route moves. Off by default (omitted), so every drawing is unchanged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mark_back_edges: bool,
     pub port_labels: BTreeMap<String, LabelSpec>,
     /// Ordering strategies to evaluate, by mode number 1..=4 (see layout::CANDIDATES).
     pub candidates: Vec<usize>,
@@ -4813,6 +4819,7 @@ impl Default for LayoutOptions {
             appearance: AppearanceConfig::default(),
             edge_labels: BTreeMap::new(),
             bundle_labels: false,
+            mark_back_edges: false,
             port_labels: BTreeMap::new(),
             candidates: vec![1, 2, 3, 4],
             routing_candidate: true,
