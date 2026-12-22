@@ -45,6 +45,23 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
   const tooMany = Object.entries(Object.groupBy ? Object.groupBy(sent, o => o) : {}).filter(([op, list]) => list.length > (allowed[op] ?? 0) + 8).map(([op, list]) => `${op} ${list.length}`);
   check(tooMany.length === 0 && sent.length < 80, `a burst of 80 scroll events sent ${sent.length} requests and no operation more often than the tour holds it plus the explorer's (${tooMany.join(', ')})`);
 
+  // The hero (9.10): the camera of the first section goes from the whole object to the group Orders and back, and the drawing is the one of the tone.
+  try {
+    await load('top');
+    await until(async () => (await beatOf('top')) === '0' && (await cameraOf('top')).length > 0, `${label}, top: the first beat is drawn`, 90000);
+    await sleep(300);
+    await goBeat('top', 0); await sleep(400);
+    const whole = await cameraOf('top');
+    await goBeat('top', 1); await sleep(400);
+    const near = await cameraOf('top');
+    const [, , w0, h0] = whole.split(' ').map(Number), [, , w1, h1] = near.split(' ').map(Number);
+    check(w1 * h1 < w0 * h0 / 2, `top: beat 1 zooms into Orders (${whole} then ${near})`);
+    const shown = await evaluate(`JSON.stringify([...document.querySelectorAll('#top svg.hero-svg')].filter(v => v.getClientRects().length).map(v => v.dataset.sheet + ':' + v.getAttribute('viewBox')))`).then(JSON.parse);
+    check(shown.length === 1 && shown[0].endsWith(near), `top: one hero drawing shows, with the camera's view box (${shown})`);
+    await goBeat('top', 0); await sleep(400);
+    check((await cameraOf('top')) === whole, 'top: back at the first beat the camera is the whole object again');
+  } catch (error) { check(false, `top: ${error.message}`); }
+
   for (const step of tour.steps.filter(x => !process.env.WALK_ONLY || process.env.WALK_ONLY.split(',').includes(x.id))) { // WALK_ONLY=a,b: only those sections' beats (while developing)
     const id = step.id;
     try {
@@ -145,11 +162,13 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
 
   // --- Transitions (ADR 0047, 9.8, 3): between two beats of one section the drawing is an intermediate scene, a function of the position;
   // with reduced motion it is never one, only the two scenes of the beats.
-  for (const id of ['edit', 'partial']) {
+  // The request that the first transition of each section needs, and how many of it the page has sent when beat 1 is prefetched.
+  const ahead = {strategies: ['import', 2], edit: ['add', 1], 'drill-down': ['toggle', 2], partial: ['expandScope', 1]};
+  for (const id of Object.keys(ahead)) {
     try {
       await load(id); await until(async () => (await beatOf(id)) === '0' && !(await busy(id)), `${label}: ${id} b0`, 90000);
-      const op = id === 'edit' ? 'add' : 'expandScope';
-      await until(async () => (await count(op)) >= 1, `${label}: ${id}: the answer for beat 1 is prefetched`, 90000);
+      const [op, prefetched] = ahead[id];
+      await until(async () => (await count(op)) >= prefetched, `${label}: ${id}: the answer for beat 1 is prefetched`, 90000);
       // The engine may still be answering the prefetch (one request per round of demand): wait until the count of requests holds still.
       for (let was = -1, now = 0; was !== now;) { was = now; await sleep(1200); now = (await stats()).requests.length; }
       const at = progress => evaluate(`(() => { const b = document.getElementById(${JSON.stringify(`${id}-b0`)}).getBoundingClientRect(); scrollTo(0, scrollY + b.top + ${progress} * b.height - innerHeight / 2); })()`);
@@ -195,7 +214,8 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     const added = after.requests.slice(before.requests.length);
     // Only the kinds of request of that warm-up (which section is near when decides how often: a section is warmed once, so the count is bounded by two screens).
     check(added.length <= 2 * warmOps.length && added.every(o => warmOps.includes(o)), `import: no request at b1, b2 or back besides the next section's warm-up (${added.join(' ')} sent; the next section warms ${warmOps.join(' ')})`);
-    check((await count('import')) <= 2 && (await count('scene')) <= 4, `import: its own import and scene, at most the next section's (${await count('import')} imports, ${await count('scene')} scenes in all)`);
+    const mine = op => 1 + warmOps.filter(o => o === op).length;
+    check((await count('import')) <= mine('import') && (await count('scene')) <= mine('scene') + 1, `import: its own import and scene, at most the next section's (${await count('import')} imports, ${await count('scene')} scenes in all)`);
     // edit: no add before b1, one at b1, the refused one at b2, none on the way back and forward again.
     await load('edit'); await until(async () => (await beatOf('edit')) === '0' && !(await busy('edit')), `${label}: edit b0`, 90000);
     // The add is prefetched while beat 0 is on screen (ADR 0047 9.3, one beat ahead) so that the transition to beat 1 has both ends; its box is drawn at beat 1 only.
@@ -213,28 +233,25 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     pass(`${label}: edit: the refusal is shown as text`);
     await goBeat('edit', 0); await goBeat('edit', 1); await goBeat('edit', 2);
     check((await count('add')) === 2, `edit: scrolling back and forward sends no second add (${await count('add')})`);
-    // drill-down: the expand request after b1, once.
+    // drill-down: the two toggles are prefetched while beat 0 is on screen, none is sent again on the way through, and the boxes fold and open.
     await load('drill-down'); await until(async () => (await beatOf('drill-down')) === '0' && !(await busy('drill-down')) && (await cameraOf('drill-down')).length > 0, `${label}: drill-down b0`, 90000);
-    const discs0 = await drawingOf('drill-down');
-    const overviews0 = await count('overview');
+    await until(async () => (await boxesIn('drill-down')) > 0, `${label}: drill-down b0 is drawn`, 30000);
+    const whole = await boxesIn('drill-down'), whole0 = await drawingOf('drill-down');
+    await until(async () => (await count('toggle')) >= 2, `${label}: drill-down: both toggles are prefetched`, 90000);
+    for (let was = -1, now = 0; was !== now;) { was = now; await sleep(1200); now = (await stats()).requests.length; }
+    const toggles = await count('toggle');
     await goBeat('drill-down', 1);
-    await evaluate(`(() => { const b = document.getElementById('drill-down-b1').getBoundingClientRect(); scrollBy(0, b.height * 0.7 - (innerHeight / 2 - b.top)); })()`);
-    try {
-      await until(async () => (await evaluate(`${stage('drill-down')}.querySelector('svg.drawing:not([hidden])').dataset.drawing`)) === 'overview:1', `${label}: the opened container is drawn`, 40000);
-    } catch (error) {
-      throw Error(`${error.message}; state: ${await evaluate(`[...document.querySelectorAll('.stage[data-section=drill-down] svg.drawing')].map(s => s.dataset.drawing + (s.hidden ? ' hidden' : '')).join(', ') + ' beat=' + ${stage('drill-down')}.dataset.beat + ' busy=' + ${stage('drill-down')}.getAttribute('aria-busy') + ' y=' + scrollY + ' b1=' + Math.round(document.getElementById('drill-down-b1').getBoundingClientRect().top) + '/' + Math.round(document.getElementById('drill-down-b1').getBoundingClientRect().height) + ' ' + ${stage('drill-down')}.querySelector('.summary').textContent.slice(0, 80)`)}`);
-    }
-    check((await count('overview')) === overviews0 + 1, `drill-down: the expand request was sent once (${await count('overview') - overviews0})`);
-    check((await drawingOf('drill-down')) !== discs0, 'drill-down: the discs after opening differ from those before');
+    const opened = await boxesIn('drill-down');
+    await goBeat('drill-down', 2);
+    const folded = await boxesIn('drill-down');
+    check(whole > opened && opened > folded && folded === 6, `drill-down: boxes ${whole} whole, ${opened} with Orders open, ${folded} folded`);
     await goBeat('drill-down', 0);
-    await until(async () => (await evaluate(`${stage('drill-down')}.querySelector('svg.drawing:not([hidden])').dataset.drawing`)) === 'overview:0', `${label}: the shut cut returns`, 30000);
     // The camera is the position's: the viewBox is left out of the comparison.
     const bare = text => text.replace(/ viewBox="[^"]*"/, '');
-    const discsAgain = bare(await drawingOf('drill-down'));
-    const where = [...discsAgain].findIndex((c, i) => c !== bare(discs0)[i]);
-    check(discsAgain === bare(discs0), `drill-down: scrolling back restores the discs before${where < 0 ? '' : ` (differs at ${where}: ${JSON.stringify(bare(discs0).slice(Math.max(0, where - 50), where + 50))} then ${JSON.stringify(discsAgain.slice(Math.max(0, where - 50), where + 50))})`}`);
-    // Going back brings the lenses section within one screen, which opens its first beat (`warm`, one overview request).
-    check((await count('overview')) <= overviews0 + 2, `drill-down: going back sent no second expansion (${await count('overview') - overviews0} overview requests since the first beat)`);
+    const wholeAgain = bare(await drawingOf('drill-down'));
+    const where = [...wholeAgain].findIndex((c, i) => c !== bare(whole0)[i]);
+    check(wholeAgain === bare(whole0), `drill-down: scrolling back restores the whole drawing${where < 0 ? '' : ` (differs at ${where})`}`);
+    check((await count('toggle')) === toggles, `drill-down: folding, opening and scrolling back sent no further toggle (${await count('toggle') - toggles})`);
     // query: sent at b0 or b1, the highlighted nodes are in view.
     await load('query'); await until(async () => (await beatOf('query')) === '0' && !(await busy('query')), `${label}: query b0`, 90000);
     await goBeat('query', 1);
@@ -242,11 +259,13 @@ export async function walkSections({base, tour, send, evaluate, until, fail, pas
     const hits = await evaluate(`${stage('query')}.querySelectorAll('svg.drawing:not([hidden]) g.hit').length`);
     check(hits >= 2, `query: ${hits} nodes are highlighted`);
     // lens-expression: one session opened, and closed when the section is two screens away.
-    const opened0 = (await stats()).opened, closed0 = (await stats()).closed;
+    // The counts of a page start at 0 (the sessions the page before this load had opened do not count).
+    const opened0 = 0, closed0 = 0;
     await load('lens-expression'); await until(async () => (await beatOf('lens-expression')) === '0' && !(await busy('lens-expression')), `${label}: lens b0`, 90000);
     await goBeat('lens-expression', 1);
     check(/stopped at its limit/.test(await evaluate(`${stage('lens-expression')}.querySelector('.summary').textContent`)), 'lens-expression: the summary names the limit');
-    check((await stats()).opened - opened0 === 1, `lens-expression: one session opened (${(await stats()).opened - opened0})`);
+    // Its own session, and at most the next section's (partial opens its session when it comes within one screen, at the end of this one).
+    check([1, 2].includes((await stats()).opened - opened0), `lens-expression: its session opened, and at most the next section's (${(await stats()).opened - opened0})`);
     await evaluate(`scrollTo(0, 0)`);
     await until(async () => (await stats()).closed - closed0 >= 1, `${label}: the session closes when the section is far`, 30000);
     pass(`${label}: lens-expression: the session closed when the section was two screens away`);

@@ -1770,6 +1770,16 @@ fn nudge_apart(
                         || b[3] < o[1] - EPS
                         || o[3] < b[1] - EPS)
                 })
+                // A shared line needs a segment of the candidate inside the bounds of the other route (a long route has big
+                // bounds and few lines): the others cannot share one, and are left out of the comparison.
+                .filter(|(_, o)| {
+                    candidate.points.windows(2).any(|w| {
+                        w[0].x.min(w[1].x) <= o[2] + EPS
+                            && w[0].x.max(w[1].x) >= o[0] - EPS
+                            && w[0].y.min(w[1].y) <= o[3] + EPS
+                            && w[0].y.max(w[1].y) >= o[1] - EPS
+                    })
+                })
                 .map(|(i, _)| &routes[*i])
                 .collect()
         };
@@ -1779,20 +1789,17 @@ fn nudge_apart(
         let shared_before: BTreeSet<&str> = if relaxed {
             let mut with_original: Vec<&Route> = vec![&original];
             with_original.extend(refs[1..].iter().copied());
-            shared_pairs(&with_original)
+            shared_with_first(&with_original)
                 .into_iter()
-                .filter(|(a, _)| *a == 0)
-                .map(|(_, b)| with_original[b].id.as_str())
+                .map(|b| with_original[b].id.as_str())
                 .collect()
         } else {
             BTreeSet::new()
         };
-        if shared_pairs(&refs).into_iter().any(|(a, b)| {
-            a == 0 && {
-                let (x, y) = (&refs[a].id, &refs[b].id);
-                !(relaxed && (*y == routes[other].id || shared_before.contains(y.as_str())))
-                    && !was.contains(&(x.min(y).clone(), x.max(y).clone()))
-            }
+        if shared_with_first(&refs).into_iter().any(|b| {
+            let (x, y) = (&refs[0].id, &refs[b].id);
+            !(relaxed && (*y == routes[other].id || shared_before.contains(y.as_str())))
+                && !was.contains(&(x.min(y).clone(), x.max(y).clone()))
         }) {
             return false;
         }
@@ -1955,6 +1962,55 @@ fn trimmed(points: &[Point], length: f64) -> Vec<Point> {
     let mut out = cut(&back, length);
     out.reverse();
     out
+}
+
+/// The routes of `routes[1..]` that share a line segment with `routes[0]`, as indices into `routes`: the pairs `(0, j)` of
+/// `shared_pairs`, found without the pairs the other routes make among themselves (which a candidate of the nudge never asks
+/// for, and which grow with the square of the neighbours).
+fn shared_with_first(routes: &[&Route]) -> BTreeSet<usize> {
+    let mut found = BTreeSet::new();
+    let Some((first, rest)) = routes.split_first() else {
+        return found;
+    };
+    // (horizontal, coordinate in 1e-4 units) -> (from, to)
+    let segment = |a: &Point, b: &Point| -> Option<((bool, i64), (f64, f64))> {
+        if (a.y - b.y).abs() <= EPS && (a.x - b.x).abs() > EPS {
+            Some((
+                (true, (a.y * 1e4).round() as i64),
+                (a.x.min(b.x), a.x.max(b.x)),
+            ))
+        } else if (a.x - b.x).abs() <= EPS && (a.y - b.y).abs() > EPS {
+            Some((
+                (false, (a.x * 1e4).round() as i64),
+                (a.y.min(b.y), a.y.max(b.y)),
+            ))
+        } else {
+            None
+        }
+    };
+    // The lines of the first route: a handful, so a scan is cheaper than a map.
+    let lines: Vec<((bool, i64), (f64, f64))> = first
+        .points
+        .windows(2)
+        .filter_map(|w| segment(&w[0], &w[1]))
+        .collect();
+    if lines.is_empty() {
+        return found;
+    }
+    for (k, route) in rest.iter().enumerate() {
+        for w in route.points.windows(2) {
+            if let Some((key, (lo, hi))) = segment(&w[0], &w[1]) {
+                if lines
+                    .iter()
+                    .any(|&(own, (a, b))| own == key && b.min(hi) - a.max(lo) > EPS)
+                {
+                    found.insert(k + 1);
+                    break;
+                }
+            }
+        }
+    }
+    found
 }
 
 /// Pairs of routes that share a line segment (collinear, overlapping by more than `EPS`), as indices into `routes` with

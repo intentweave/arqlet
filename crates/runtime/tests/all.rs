@@ -267,6 +267,8 @@ mod node_shapes;
 mod now_path;
 #[path = "objectives.rs"]
 mod objectives;
+#[path = "octilinear_slant.rs"]
+mod octilinear_slant;
 #[path = "open_end_levels.rs"]
 mod open_end_levels;
 #[path = "open_ends.rs"]
@@ -291,6 +293,8 @@ mod organic_warm_start;
 mod orientation;
 #[path = "overlaps.rs"]
 mod overlaps;
+#[path = "overlay_1078.rs"]
+mod overlay_1078;
 #[path = "overlay_add.rs"]
 mod overlay_add;
 #[path = "overlay_followups.rs"]

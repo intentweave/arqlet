@@ -28,6 +28,8 @@ pub const JOG_LENGTH: f64 = 12.;
 /// when the side has room for all its ports away from the corners (#1094).
 pub const CORNER_RADIUS: f64 = 12.;
 pub const CORNER_MARGIN: f64 = CORNER_RADIUS + PORT_GAP;
+/// A segment is horizontal, vertical or diagonal when the offset from that direction over its whole length is below this (#1088).
+pub const SLANT_TOLERANCE: f64 = 0.01;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,6 +175,11 @@ pub struct Metrics {
     /// from the corners (#1094). Ends naming the same explicit port or bundle count once.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub corner_ports: usize,
+    /// Segments of a route whose angle is not a multiple of 45 degrees (#1088): neither horizontal, vertical nor diagonal, within
+    /// `SLANT_TOLERANCE` units. Set only for a drawing with an octilinear area (`slanted_segments`); the shared measurement
+    /// leaves it 0, since other drawings are not meant to be octilinear.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub slanted_segments: usize,
     /// Direction changes after removing repeated and collinear points.
     pub bends: usize,
     pub bends_max: usize,
@@ -834,53 +841,66 @@ fn same_bus(drawing: &Drawing, a: &str, b: &str) -> bool {
 }
 
 pub fn route_conflicts(drawing: &Drawing, edge_id: &str) -> Result<RouteConflicts, String> {
+    Ok(route_conflicts_of(drawing, &[edge_id])?.remove(0))
+}
+
+/// The conflicts of several routes (one per id, in order), sharing the checks and the route data of the drawing.
+pub fn route_conflicts_of(
+    drawing: &Drawing,
+    edge_ids: &[&str],
+) -> Result<Vec<RouteConflicts>, String> {
     let parents = validate(drawing)?;
     let rects: Vec<(&DrawNode, Rect)> = drawing.nodes.iter().map(|n| (n, rect_of(n))).collect();
     let leaves: Vec<&(&DrawNode, Rect)> = rects.iter().filter(|(n, _)| !n.container).collect();
     let containers: Vec<&(&DrawNode, Rect)> = rects.iter().filter(|(n, _)| n.container).collect();
     let routes: Vec<Route> = drawing.edges.iter().map(Route::new).collect();
-    let index = routes
+    edge_ids
         .iter()
-        .position(|r| r.edge.id == edge_id)
-        .ok_or_else(|| format!("no route {edge_id}"))?;
-    let route = &routes[index];
-    let nodes = node_stats(route, &leaves, &containers, &parents, HUG_MARGIN, false);
-    let mut conflicts = RouteConflicts {
-        edge: edge_id.to_string(),
-        line_node_hits: nodes.hits.iter().map(|s| s.to_string()).collect(),
-        container_traversals: nodes.traversals.iter().map(|s| s.to_string()).collect(),
-        hugging: nodes.hug.iter().map(|(s, _)| s.to_string()).collect(),
-        container_hugging: nodes
-            .container_hug
-            .iter()
-            .map(|(s, _)| s.to_string())
-            .collect(),
-        bends: route.bends,
-        length: route.length,
-        ..RouteConflicts::default()
-    };
-    for other in routes
-        .iter()
-        .filter(|r| r.edge.id != edge_id && !same_bus(drawing, edge_id, &r.edge.id))
-    {
-        let Some(stats) = pair_stats_near(route, other, drawing.track_spacing) else {
-            continue;
-        };
-        let id = other.edge.id.clone();
-        if stats.shared > EPS {
-            conflicts.shared_lines.push(id.clone());
-        }
-        if stats.near > EPS {
-            conflicts.near_parallel.push(id.clone());
-        }
-        if stats.crossings > 0 {
-            conflicts.crossings.push(id.clone());
-        }
-        if stats.shared_endpoint_crossings > 0 {
-            conflicts.shared_endpoint_crossings.push(id);
-        }
-    }
-    Ok(conflicts)
+        .map(|&edge_id| {
+            let index = routes
+                .iter()
+                .position(|r| r.edge.id == edge_id)
+                .ok_or_else(|| format!("no route {edge_id}"))?;
+            let route = &routes[index];
+            let nodes = node_stats(route, &leaves, &containers, &parents, HUG_MARGIN, false);
+            let mut conflicts = RouteConflicts {
+                edge: edge_id.to_string(),
+                line_node_hits: nodes.hits.iter().map(|s| s.to_string()).collect(),
+                container_traversals: nodes.traversals.iter().map(|s| s.to_string()).collect(),
+                hugging: nodes.hug.iter().map(|(s, _)| s.to_string()).collect(),
+                container_hugging: nodes
+                    .container_hug
+                    .iter()
+                    .map(|(s, _)| s.to_string())
+                    .collect(),
+                bends: route.bends,
+                length: route.length,
+                ..RouteConflicts::default()
+            };
+            for other in routes
+                .iter()
+                .filter(|r| r.edge.id != edge_id && !same_bus(drawing, edge_id, &r.edge.id))
+            {
+                let Some(stats) = pair_stats_near(route, other, drawing.track_spacing) else {
+                    continue;
+                };
+                let id = other.edge.id.clone();
+                if stats.shared > EPS {
+                    conflicts.shared_lines.push(id.clone());
+                }
+                if stats.near > EPS {
+                    conflicts.near_parallel.push(id.clone());
+                }
+                if stats.crossings > 0 {
+                    conflicts.crossings.push(id.clone());
+                }
+                if stats.shared_endpoint_crossings > 0 {
+                    conflicts.shared_endpoint_crossings.push(id);
+                }
+            }
+            Ok(conflicts)
+        })
+        .collect()
 }
 
 /// Checks the drawing and returns the parent of every node. Errors name the first problem found.
@@ -1186,6 +1206,24 @@ fn near_parallel_runs(drawing: &Drawing, routes: &[Route]) -> usize {
         }
     }
     count
+}
+
+/// Segments of the routes of a drawing whose angle is not a multiple of 45 degrees (#1088, `Metrics::slanted_segments`).
+pub fn slanted_segments(drawing: &Drawing) -> usize {
+    let slanted = |a: &Point, b: &Point| {
+        let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+        dx.min(dy) > SLANT_TOLERANCE && (dx - dy).abs() > SLANT_TOLERANCE
+    };
+    drawing
+        .edges
+        .iter()
+        .map(|e| {
+            e.points
+                .windows(2)
+                .filter(|w| slanted(&w[0], &w[1]))
+                .count()
+        })
+        .sum()
 }
 
 /// The jogs in front of the two ends of a route: three segments at the end, the middle one shorter than `JOG_LENGTH` and
@@ -1681,6 +1719,28 @@ mod tests {
         );
         // A port at 12 is near the corner, the ones at 22 and 32 are not.
         assert_eq!(measure_at([12., 22., 32.]).corner_ports, 1);
+    }
+
+    #[test]
+    fn slanted_segments_are_those_off_the_45_degree_grid() {
+        let d = drawing(
+            vec![node("a", 0., 0.), node("b", 200., 0.)],
+            vec![edge(
+                "e",
+                "a",
+                "b",
+                // horizontal, diagonal, vertical, slanted by 4 over 100, and slanted 30 degrees
+                vec![
+                    p(0., 0.),
+                    p(50., 0.),
+                    p(100., 50.),
+                    p(100., 150.),
+                    p(104., 250.),
+                    p(204., 308.),
+                ],
+            )],
+        );
+        assert_eq!(slanted_segments(&d), 2);
     }
 
     #[test]
