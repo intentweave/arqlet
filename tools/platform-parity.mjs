@@ -284,6 +284,12 @@ for (const name of ['bpmn-pools', 'workflow-dag']) {
   requests.push([`import ${name}, ports and tracks`, {op: 'import', graph: graph(`benchmarks/inputs/${name}.json`), limit: 100,
     options: {orderPortsByApproach: true, spreadPorts: true, alignPorts: true, separateTracks: true}}]);
 }
+// Ports off the corners (#1094, `keepPortsOffCorners`): with the port and track passes, on the benchmark inputs; the routes and the
+// resolved ports must be the same natively and in WASM.
+for (const name of ['network-vlan', 'org-chart']) {
+  requests.push([`import ${name}, ports off the corners`, {op: 'import', graph: graph(`benchmarks/inputs/${name}.json`), limit: 100,
+    options: {keepPortsOffCorners: true, spreadPorts: true, alignPorts: true}}]);
+}
 // Nets (#770, `trunks`): the edges of one source port drawn as a trunk with branches; the drawing, and the scene's nets read from
 // it (trunk, branches, junctions, the branches of each edge), must be the same natively and in WASM.
 for (const [name, file, limit] of [['small', 'examples/fixtures/small.json', 100], ['workflow-dag', 'benchmarks/datasets/workflow-dag.json', 100], ['network-vlan', 'benchmarks/datasets/network-vlan.json', 100]]) {
