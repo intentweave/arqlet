@@ -61,7 +61,8 @@ try {
     const msg = JSON.parse(event.data), p = msg.params;
     if (msg.method === 'Runtime.exceptionThrown') problems.push(`exception: ${p.exceptionDetails.exception?.description ?? p.exceptionDetails.text}`);
     if (msg.method === 'Runtime.consoleAPICalled' && (p.type === 'error' || p.type === 'warning')) problems.push(`console.${p.type}: ${p.args.map(a => a.value ?? a.description).join(' ')}`);
-    if (msg.method === 'Log.entryAdded' && (p.entry.level === 'error' || p.entry.level === 'warning')) problems.push(`log ${p.entry.level}: ${p.entry.text} ${p.entry.url ?? ''}`);
+    // A GPU driver's performance notes (software GL on CI: "GPU stall due to ReadPixels") are not faults of the page.
+    if (msg.method === 'Log.entryAdded' && (p.entry.level === 'error' || p.entry.level === 'warning') && !/GL Driver Message \([^)]*, Performance,/.test(p.entry.text)) problems.push(`log ${p.entry.level}: ${p.entry.text} ${p.entry.url ?? ''}`);
     if (msg.method === 'Network.loadingFailed' && !p.canceled) problems.push(`request failed: ${p.errorText} ${p.blockedReason ?? ''} (${p.requestId})`);
     if (msg.method === 'Network.responseReceived' && p.response.status >= 400) problems.push(`HTTP ${p.response.status}: ${p.response.url}`);
   });
