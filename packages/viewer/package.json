@@ -67,6 +67,10 @@
       "types": "./flow.d.ts",
       "default": "./flow.js"
     },
+    "./bubble-hulls.js": {
+      "types": "./bubble-hulls.d.ts",
+      "default": "./bubble-hulls.js"
+    },
     "./hover-path.js": {
       "types": "./hover-path.d.ts",
       "default": "./hover-path.js"
@@ -147,6 +151,8 @@
     "bundle.d.ts",
     "flow.js",
     "flow.d.ts",
+    "bubble-hulls.js",
+    "bubble-hulls.d.ts",
     "overview.js",
     "overview.d.ts",
     "overview-gl.js",

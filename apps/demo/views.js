@@ -10,6 +10,7 @@ import {roundedPath} from './round.js';
 import {liquidPlan} from './vendor/viewer/liquid.js';
 import {bundleEdges} from './vendor/viewer/bundle.js';
 import {flowAttributes, FLOW_DASH} from './vendor/viewer/flow.js';
+import {bubbleHulls, hullOverlaps, titlePlacements} from './vendor/viewer/bubble-hulls.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 export const el = (tag, props = {}, ...children) => {
@@ -41,12 +42,56 @@ const edgeBoxOf = scene => (source, target) => {
   return {x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y};
 };
 
+/**
+ * Soft group hulls (#1107, provisional) in place of the frames of the containers: one hull per container around its leaves (viewer `bubble-hulls.js`),
+ * under the edges and the boxes, in the colour of the frame it replaces; the frame's rectangle is not drawn, its title stays and moves to the top of the hull.
+ * Returns the counts the summary reports (members inside, boxes of other groups inside a hull) and the hulls.
+ */
+function drawHulls(canvas, scene) {
+  const nodes = new Map(scene.nodes.map(n => [n.id, n]));
+  const kids = new Map();
+  for (const n of scene.nodes) if (n.parentId && nodes.has(n.parentId)) (kids.get(n.parentId) ?? kids.set(n.parentId, []).get(n.parentId)).push(n.id);
+  const leaves = id => (kids.get(id) ?? []).flatMap(k => nodes.get(k).container ? leaves(k) : [k]);
+  const containers = scene.nodes.filter(n => n.container && leaves(n.id).length);
+  const boxes = scene.nodes.filter(n => !n.container).map(n => ({id: n.id, ...n.bounds}));
+  const guides = scene.routes.map(r => ({source: r.source, target: r.target, points: r.points}));
+  const result = bubbleHulls({boxes, groups: containers.map(c => ({id: c.id, members: leaves(c.id)})), guides});
+  const layer = svgEl('g', {class: 'bubble-hulls', 'aria-hidden': 'true'});
+  let inside = 0, members = 0, strays = 0;
+  const depthOf = n => (n.parentId && nodes.has(n.parentId) ? 1 + depthOf(nodes.get(n.parentId)) : 0);
+  const titles = [];
+  result.forEach((hull, k) => {
+    const id = containers[k].id, depth = depthOf(containers[k]);
+    const frame = canvas.querySelector(`[data-container-id="${CSS.escape(id)}"]:not(text):not(.lw-header)`);
+    const colour = frame?.getAttribute('stroke') ?? '#888';
+    members += hull.members; inside += hull.members - hull.outside.length; strays += hull.nonMembers.filter(s => !leaves(id).includes(s)).length;
+    layer.append(svgEl('path', {d: hull.path, 'fill-rule': 'evenodd', fill: colour, 'fill-opacity': depth ? 0.1 : 0.16, stroke: colour, 'stroke-opacity': 0.8, 'stroke-width': 1.5,
+      'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round', class: 'bubble-hull', 'data-hull-id': id, 'data-depth': depth, 'data-members': leaves(id).join(' '), 'data-outside': hull.outside.length, 'data-strays': hull.nonMembers.length}));
+    frame?.setAttribute('fill', 'none'); frame?.setAttribute('stroke', 'none');
+    const title = canvas.querySelector(`text[data-container-id="${CSS.escape(id)}"]`);
+    if (title && hull.outline.length) titles.push({id, depth, title, width: Math.ceil((title.textContent.length * 8.8 + 8)), height: 20});
+  });
+  // The titles (decision of 2026-12-22): each in free space at the top of its own hull, none over another title or a box; the outer group first.
+  const groupsOf = containers.map(c => ({id: c.id, members: leaves(c.id)}));
+  const placed = titlePlacements({hulls: result, groups: groupsOf, boxes, titles: titles.sort((a, b) => a.depth - b.depth).map(t => ({id: t.id, width: t.width, height: t.height}))});
+  for (const place of placed) {
+    const t = titles.find(x => x.id === place.id).title;
+    t.setAttribute('x', String(Math.round(place.x + place.width / 2))); t.setAttribute('y', String(Math.round(place.y + 15))); t.setAttribute('text-anchor', 'middle');
+    t.setAttribute('data-title-free', String(place.free));
+  }
+  const overlaps = hullOverlaps(result, groupsOf).length;
+  // Under the edges and the boxes: before the first drawn element that is not a definition.
+  const first = [...canvas.children].find(c => !['defs', 'title', 'desc'].includes(c.localName));
+  canvas.insertBefore(layer, first ?? null);
+  return {inside, members, strays, overlaps, hulls: result};
+}
+
 let clearHover = null;
 /**
  * A scene. `view` = {before (an earlier scene, to count the boxes that kept their place), refused (the refusal's answer), hits (node ids)}.
  * Returns `{geometry, summary, text}`.
  */
-export function drawScene(canvas, scene, {title, nodeCount, before, refused, query, hits = [], revision, sheet}) {
+export function drawScene(canvas, scene, {title, nodeCount, before, refused, query, hits = [], revision, sheet, hulls = false, note}) {
   // Hover path (#984, stage 1): what comes before and after the box or line under the pointer, from this scene alone.
   clearHover?.(); clearHover = null; canvas.classList.remove('lw-hp-on');
   const onHover = target => {
@@ -58,9 +103,12 @@ export function drawScene(canvas, scene, {title, nodeCount, before, refused, que
   renderSvg(canvas, scene, {document, style: sheet, onHover, ...(hits.length ? {highlight: hits} : {})});
   canvas.removeAttribute('width'); canvas.removeAttribute('height');
   canvas.setAttribute('aria-label', `${title}: ${scene.nodes.length} boxes and ${scene.routes.length} edges`);
+  const hullInfo = hulls ? drawHulls(canvas, scene) : null;
   for (const id of hits) canvas.querySelector(`g[data-node-id="${CSS.escape(id)}"]`)?.classList.add('hit');
   const parts = [`Showing ${scene.nodes.length} of ${nodeCount} nodes in the bounded view.`];
   const text = [];
+  if (hullInfo) parts.push(`Each group is a soft hull around its members, joined by narrow necks along the edges between them; ${hullInfo.inside} of ${hullInfo.members} members lie inside their hull and ${hullInfo.strays} boxes of other groups lie inside a hull. ${hullInfo.overlaps} pairs of hulls of different groups overlap; a nested group keeps its own lighter hull inside the outer one, with its title at the top.`);
+  if (note && !hullInfo) parts.push(note);
   if (before) {
     const was = new Map(before.nodes.map(n => [n.id, n]));
     const same = scene.nodes.filter(n => { const b = was.get(n.id); return b && b.x === n.x && b.y === n.y && b.width === n.width && b.height === n.height; }).length;
