@@ -808,9 +808,59 @@ pub fn route_conflicts_of(
 ) -> Result<Vec<RouteConflicts>, String> {
     let parents = validate(drawing)?;
     let rects: Vec<(&DrawNode, Rect)> = drawing.nodes.iter().map(|n| (n, rect_of(n))).collect();
+    let routes: Vec<Route> = drawing.edges.iter().map(Route::new).collect();
+    let routes: Vec<&Route> = routes.iter().collect();
+    conflicts_among(drawing, &parents, &rects, &routes, edge_ids)
+}
+
+/// The conflicts of the routes `edge_ids` in `drawing` and in the drawing in which the points of the edges named in
+/// `replaced` are those given (the checks and the routes of all other edges are shared): `(before, after)`.
+pub fn route_conflicts_replaced(
+    drawing: &Drawing,
+    edge_ids: &[&str],
+    replaced: &[(&str, &[Point])],
+) -> Result<(Vec<RouteConflicts>, Vec<RouteConflicts>), String> {
+    let parents = validate(drawing)?;
+    let rects: Vec<(&DrawNode, Rect)> = drawing.nodes.iter().map(|n| (n, rect_of(n))).collect();
+    let routes: Vec<Route> = drawing.edges.iter().map(Route::new).collect();
+    let new_edges: Vec<(usize, DrawEdge)> = replaced
+        .iter()
+        .map(|(id, points)| {
+            let at = drawing
+                .edges
+                .iter()
+                .position(|e| e.id == *id)
+                .ok_or_else(|| format!("no route {id}"))?;
+            Ok((
+                at,
+                DrawEdge {
+                    points: points.to_vec(),
+                    ..drawing.edges[at].clone()
+                },
+            ))
+        })
+        .collect::<Result<_, String>>()?;
+    let new_routes: Vec<Route> = new_edges.iter().map(|(_, e)| Route::new(e)).collect();
+    let before: Vec<&Route> = routes.iter().collect();
+    let mut after = before.clone();
+    for ((at, _), route) in new_edges.iter().zip(&new_routes) {
+        after[*at] = route;
+    }
+    Ok((
+        conflicts_among(drawing, &parents, &rects, &before, edge_ids)?,
+        conflicts_among(drawing, &parents, &rects, &after, edge_ids)?,
+    ))
+}
+
+fn conflicts_among(
+    drawing: &Drawing,
+    parents: &BTreeMap<&str, Option<&str>>,
+    rects: &[(&DrawNode, Rect)],
+    routes: &[&Route],
+    edge_ids: &[&str],
+) -> Result<Vec<RouteConflicts>, String> {
     let leaves: Vec<&(&DrawNode, Rect)> = rects.iter().filter(|(n, _)| !n.container).collect();
     let containers: Vec<&(&DrawNode, Rect)> = rects.iter().filter(|(n, _)| n.container).collect();
-    let routes: Vec<Route> = drawing.edges.iter().map(Route::new).collect();
     edge_ids
         .iter()
         .map(|&edge_id| {
@@ -818,8 +868,8 @@ pub fn route_conflicts_of(
                 .iter()
                 .position(|r| r.edge.id == edge_id)
                 .ok_or_else(|| format!("no route {edge_id}"))?;
-            let route = &routes[index];
-            let nodes = node_stats(route, &leaves, &containers, &parents, HUG_MARGIN, false);
+            let route = routes[index];
+            let nodes = node_stats(route, &leaves, &containers, parents, HUG_MARGIN, false);
             let mut conflicts = RouteConflicts {
                 edge: edge_id.to_string(),
                 line_node_hits: nodes.hits.iter().map(|s| s.to_string()).collect(),
