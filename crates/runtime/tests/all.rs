@@ -285,6 +285,8 @@ mod option_defaults;
 mod organic_fallback;
 #[path = "organic_forces.rs"]
 mod organic_forces;
+#[path = "organic_groups.rs"]
+mod organic_groups;
 #[path = "organic_hybrid.rs"]
 mod organic_hybrid;
 #[path = "organic_repair.rs"]
